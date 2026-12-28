@@ -196,7 +196,7 @@ func preparePageProjectsRestore(ctx context.Context, payload *ExtractedPayload, 
 		return nil, nil, err
 	}
 	if refs.empty() {
-		if payload.pageProjectsPath != "" {
+		if payload.pageProjectsPath != "" && (payload.kept == nil || payload.kept.refs.empty()) {
 			return nil, nil, errors.New("restore: unreferenced Page project section")
 		}
 		return noop, func() {}, nil
@@ -259,6 +259,9 @@ func preparePageProjectsRestore(ctx context.Context, payload *ExtractedPayload, 
 			}
 			if seen[hdr.Name] {
 				return errors.New("restore: duplicate Page archive entry")
+			}
+			if payload.kept.skips(hdr.Name, refs) {
+				continue
 			}
 			seen[hdr.Name] = true
 			parts := strings.Split(hdr.Name, "/")

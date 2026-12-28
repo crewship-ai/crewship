@@ -60,12 +60,12 @@ func TestEvaluateRestoreChecks(t *testing.T) {
 					t.Fatal("instance bundle accepted a workspace target")
 				}
 			}},
-		{name: "arch mismatch warns and says rebuilt", in: RestoreCheckInput{Manifest: ws, Target: TargetReplace, FreeBytes: 1 << 30, HostPlatform: "linux/amd64", UnsafeChecked: true, WorkspaceExists: exists},
+		{name: "arch mismatch warns and says rebuilt", in: RestoreCheckInput{Manifest: ws, Target: TargetInPlace, FreeBytes: 1 << 30, HostPlatform: "linux/amd64", UnsafeChecked: true, WorkspaceExists: exists},
 			check: func(t *testing.T, got RestoreChecks) {
 				if !got.Runtime.OK || len(got.Runtime.Warnings) != 1 || !strings.Contains(got.Runtime.Warnings[0], "rebuilt from the crew image") {
 					t.Fatalf("runtime = %+v", got.Runtime)
 				}
-				if !strings.Contains(got.Conflicts.Detail, "replaces workspace lab") {
+				if !got.Conflicts.OK || !strings.Contains(got.Conflicts.Detail, "adds what is missing") {
 					t.Fatalf("conflicts = %+v", got.Conflicts)
 				}
 			}},

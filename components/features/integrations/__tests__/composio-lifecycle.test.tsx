@@ -63,10 +63,16 @@ describe("managed integration lifecycle", () => {
   await waitFor(() => expect(state.fetch.mock.calls.filter(([url]) => String(url).includes("/inventory")).length).toBe(3))
   expect(screen.queryByRole("heading", { name: "Integrations" })).not.toBeInTheDocument()
  })
- it.each(["env", "workspace"])("reports a configured %s key without a label", async source => {
-  settings = { ...settings, source, label: undefined }
+ it.each([undefined, ""])("reports a configured key without a label (%o)", async label => {
+  settings = { ...settings, label }
   const status = vi.fn(); render(<ComposioIntegrations onStatus={status} />)
-  await waitFor(() => expect(latest(status).keyLabel).toBe(source === "env" ? "env" : "set"))
+  await waitFor(() => expect(latest(status).keyLabel).toBe("set"))
+ })
+ it("reports the apps to connect again", async () => {
+  const apps = [{ agent_id: "a1", agent_name: "Mia", agent_slug: "mia", toolkit: "gmail", mode: "read" as const }]
+  settings = { ...settings, reconnect: true, reconnect_apps: apps }
+  const status = vi.fn(); render(<ComposioIntegrations onStatus={status} />)
+  await waitFor(() => expect(latest(status)).toMatchObject({ reconnect: true, reconnectApps: apps }))
  })
  it("opens the key editor from the unconfigured state and closes without writing", async () => {
   settings = { configured: false, source: "" }; inventory.enabled = false

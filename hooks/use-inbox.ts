@@ -48,6 +48,8 @@ export interface InboxActResult {
   state: "resolved"
   action: InboxAction
   receipt: InboxActReceipt
+  /** Sent only as true: the agent starts when an administrator resumes the queue. */
+  queue_paused?: boolean
 }
 
 /**
@@ -197,6 +199,12 @@ export interface InboxItem {
   second_approver_required?: boolean
   second_approver_by_workspace?: boolean
   second_approver_by_tier?: boolean
+  /** Nobody answered for the agent when it asked, so nobody can approve this. */
+  second_approver_owner_unknown?: boolean
+  /** It is not recorded who asked, so nobody can approve this. */
+  second_approver_requester_unknown?: boolean
+  /** The agent the credential is for, where a second approver is required. */
+  requesting_agent_slug?: string
   /** The linked credential's tier, e.g. "L4 · critical". */
   security_level_label?: string
   /**

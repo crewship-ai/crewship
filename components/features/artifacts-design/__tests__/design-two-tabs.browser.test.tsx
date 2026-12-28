@@ -43,6 +43,7 @@ window.fetch=async(url,init)=>{
  if(path.includes('/api/auth/signout')){f.signedOut=true;return Response.json({ok:true})}
  if(path.includes('/api/auth/csrf'))return Response.json({csrfToken:'t'});
  if(path.includes('/auth/')&&path.includes('refresh'))return Response.json({ok:true});
+ if(path==='/api/v1/ws-token')return Response.json({token:'ticket'});
  if(path.includes('/comments?'))return Response.json({comments:[]});
  if(path.includes('/versions?'))return Response.json({versions:[],latest_version:1,shared_version:1});
  if(f.deny&&path.includes('/design'))return Response.json({error:'not found'},{status:404});

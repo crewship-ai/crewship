@@ -52,7 +52,7 @@ func TestMemoryVersions_List_HappyPath(t *testing.T) {
 	seedMemoryVersion(t, db, blobRoot, wsID, "crew:c1/learned-X.md", "v2", "a1")
 
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions?path=crew:c1/learned-X.md", nil)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 
@@ -79,7 +79,7 @@ func TestMemoryVersions_List_HappyPath(t *testing.T) {
 func TestMemoryVersions_List_MissingPath_400(t *testing.T) {
 	h, _, userID, wsID, _ := newMemVerHandlerTest(t)
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions", nil)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -103,7 +103,7 @@ func TestMemoryVersions_List_CrossWorkspace_Empty(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions?path=crew:o1/learned.md", nil)
-	req = withWorkspaceUser(req, "viewer", wsID, "MEMBER")
+	req = withWorkspaceUser(req, "viewer", wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 
@@ -128,7 +128,7 @@ func TestMemoryVersions_Show_StreamsContent(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions/"+sha+"?path=crew:c1/AGENT.md", nil)
 	req.SetPathValue("sha", sha)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Show(rr, req)
 
@@ -150,7 +150,7 @@ func TestMemoryVersions_Show_UnknownSha_404(t *testing.T) {
 	h, _, userID, wsID, _ := newMemVerHandlerTest(t)
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions/deadbeef?path=any.md", nil)
 	req.SetPathValue("sha", "deadbeef")
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Show(rr, req)
 	if rr.Code != http.StatusNotFound {

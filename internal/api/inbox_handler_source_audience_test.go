@@ -26,19 +26,24 @@ const (
 	chatReaders
 	// The private source is gone and the host marker is what remains.
 	nobody
+	// A question without a verified run: whoever can read its chat now.
+	chatNow
+	// Nothing says whose question it was: owners and admins.
+	operators
 )
 
 type sourceAudienceReader struct {
 	user, role string
 	private    bool // reads the author's private chat
+	operator   bool
 }
 
 var sourceAudienceReaders = []sourceAudienceReader{
-	{"owner", "OWNER", true},
-	{"admin", "ADMIN", true},
-	{"author", "MEMBER", true},
-	{"peer", "MEMBER", false},
-	{"guest", "MEMBER", false},
+	{"owner", "OWNER", true, true},
+	{"admin", "ADMIN", true, true},
+	{"author", "MEMBER", true, false},
+	{"peer", "MEMBER", false, false},
+	{"guest", "MEMBER", false, false},
 }
 
 type sourceAudienceRow struct {
@@ -46,10 +51,11 @@ type sourceAudienceRow struct {
 	audience sourceAudience
 }
 
-func visibleSourceIDs(rows []sourceAudienceRow, private bool) []string {
+func visibleSourceIDs(rows []sourceAudienceRow, private, chat, operator bool) []string {
 	out := []string{}
 	for _, row := range rows {
-		if row.audience == everyone || (row.audience == chatReaders && private) {
+		if row.audience == everyone || (row.audience == chatReaders && private) ||
+			(row.audience == chatNow && chat) || (row.audience == operators && operator) {
 			out = append(out, row.id)
 		}
 	}
@@ -84,27 +90,27 @@ var sourceAudienceJournal = []sourceAudienceRow{
 	{"j28-soft-deleted", nobody},
 	{"j27-gone", nobody},
 	{"j26-gone-twice", nobody},
-	{"j25-gone-unmarked", everyone},
-	{"j24-legacy", everyone},
-	{"j23-agent-marker", everyone},
-	{"j22-other-type-marker", everyone},
-	{"j21-foreign-marker", everyone},
+	{"j25-gone-unmarked", operators},
+	{"j24-legacy", chatNow},
+	{"j23-agent-marker", operators},
+	{"j22-other-type-marker", operators},
+	{"j21-foreign-marker", operators},
 	// Between two journal refs the JSON types must agree.
 	{"j20-number", nobody},
-	{"j19-number-as-text", everyone},
+	{"j19-number-as-text", operators},
 	{"j18-approval-live", chatReaders},
 	{"j17-approval-live-retired", nobody},
 	{"j16-approval-gone", nobody},
 	{"j15-approval-gone-twice", nobody},
-	{"j14-approval-gone-unmarked", everyone},
-	{"j13-approval-legacy", everyone},
-	{"j12-approval-agent-marker", everyone},
-	{"j11-approval-foreign-marker", everyone},
+	{"j14-approval-gone-unmarked", operators},
+	{"j13-approval-legacy", operators},
+	{"j12-approval-agent-marker", operators},
+	{"j11-approval-foreign-marker", operators},
 	{"j10-approval-number", nobody},
-	{"j09-approval-number-as-text", everyone},
-	{"j08-no-refs", everyone},
-	{"j07-null-refs", everyone},
-	{"j06-broken-refs", everyone},
+	{"j09-approval-number-as-text", operators},
+	{"j08-no-refs", operators},
+	{"j07-null-refs", operators},
+	{"j06-broken-refs", operators},
 }
 
 func sourceAudienceFixture(t *testing.T) *sql.DB {
@@ -331,11 +337,13 @@ func assertSourceAudience(t *testing.T, db *sql.DB, workspace, user, role string
 
 func TestSourceAudienceMatrix(t *testing.T) {
 	db := sourceAudienceFixture(t)
+	authorLeft := false
 	assertAll := func(t *testing.T, private func(sourceAudienceReader) bool) {
 		t.Helper()
 		for _, r := range sourceAudienceReaders {
+			chat := r.private && (r.user != "author" || !authorLeft)
 			assertSourceAudience(t, db, "ws", r.user, r.role,
-				visibleSourceIDs(sourceAudienceInbox, private(r)), visibleSourceIDs(sourceAudienceJournal, private(r)))
+				visibleSourceIDs(sourceAudienceInbox, private(r), chat, r.operator), visibleSourceIDs(sourceAudienceJournal, private(r), chat, r.operator))
 		}
 	}
 	t.Run("current members", func(t *testing.T) {
@@ -346,10 +354,11 @@ func TestSourceAudienceMatrix(t *testing.T) {
 		// A foreign owner gains nothing from the private chat even when a
 		// caller selects this workspace for them.
 		assertSourceAudience(t, db, "ws", "outsider", "OWNER",
-			visibleSourceIDs(sourceAudienceInbox, false), visibleSourceIDs(sourceAudienceJournal, false))
+			visibleSourceIDs(sourceAudienceInbox, false, false, false), visibleSourceIDs(sourceAudienceJournal, false, false, false))
 	})
 	t.Run("author removed from the workspace", func(t *testing.T) {
 		execOrFatal(t, db, `DELETE FROM workspace_members WHERE id='author-member'`)
+		authorLeft = true
 		assertAll(t, func(r sourceAudienceReader) bool { return r.private && r.user != "author" })
 	})
 	t.Run("source agent deleted", func(t *testing.T) {

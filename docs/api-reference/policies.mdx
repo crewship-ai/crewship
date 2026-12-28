@@ -21,7 +21,7 @@ or `X-Workspace-ID` and is always checked for membership.
 | Field | Values | Meaning |
 |---|---|---|
 | `autonomy_level` | `strict` / `guided` / `trusted` / `full` | How much an agent can do without operator approval. `strict` queues everything; `full` auto-applies most decisions. |
-| `behavior_mode` | `warn` / `block` | What the behavior monitor does on a flagged action -- `warn` lets it through with a journal entry, `block` rejects. |
+| `behavior_mode` | `warn` / `block` | What the behavior monitor does on a flagged action -- For a denied tool call, `warn` adds a non-blocking inbox item (at `full` only a record) and `block` a blocking one at `strict` and `guided` (at `trusted` only a record). Neither stops the agent. |
 
 **Validation rules:**
 

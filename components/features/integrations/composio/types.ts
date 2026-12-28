@@ -39,10 +39,18 @@ export type ToolkitInfo = {
 
 export type ToolkitsResp = { enabled: boolean; total: number; toolkits: ToolkitInfo[] }
 
+export type ReconnectApp = { agent_id: string; agent_name: string; agent_slug: string; toolkit: string; mode: BindingMode }
+
 export type ComposioSettings = {
   configured: boolean
   source: string
   label?: string
+  /** Apps an upgrade switched off wait for a manager to connect them again. */
+  reconnect?: boolean
+  /** Which ones; only an owner or admin gets the list. */
+  reconnect_apps?: ReconnectApp[]
+  /** A stored key that is not used; saving a key replaces it. */
+  suspended_key?: boolean
   base_url?: string
 }
 
@@ -74,6 +82,8 @@ export type AgentBinding = {
   user_id: string
   endpoint: string
   tools?: string[]
+  /** Switched off: the agent does not get the app until it is connected again. */
+  suspended?: boolean
 }
 
 // agentId → its Composio bindings.

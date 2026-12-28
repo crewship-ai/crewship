@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Server-side search, filters and paging for the Inbox. The Harbor 2 Inbox
@@ -31,10 +33,14 @@ const (
 	inboxAttentionRepair   = "repair"
 )
 
+// inboxPayloadJSON is the payload of an inbox row, empty when it is not JSON. One
+// such row must not fail the query for everybody.
+const inboxPayloadJSON = `CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END`
+
 // inboxPayloadText is payload key as a string, or NULL when it is absent or not
 // a JSON string (the client's payloadString ignores other types).
 func inboxPayloadText(key string) string {
-	return `(CASE WHEN json_type(payload_json, '$.` + key + `') = 'text' THEN json_extract(payload_json, '$.` + key + `') END)`
+	return `(CASE WHEN json_type(` + inboxPayloadJSON + `, '$.` + key + `') = 'text' THEN json_extract(` + inboxPayloadJSON + `, '$.` + key + `') END)`
 }
 
 // inboxCrewIDSQL is entryCrewId for an inbox row: invoking_crew_id, else crew_id.
@@ -58,7 +64,7 @@ END)`
 
 // inboxDeadlineAtSQL is the row's payload.timeout_at as a julian day, NULL when
 // absent or unparseable (the client folds both into "no deadline").
-const inboxDeadlineAtSQL = `julianday(` + `CASE WHEN json_type(payload_json, '$.timeout_at') = 'text' THEN json_extract(payload_json, '$.timeout_at') END)`
+const inboxDeadlineAtSQL = `julianday(` + `CASE WHEN json_type(` + inboxPayloadJSON + `, '$.timeout_at') = 'text' THEN json_extract(` + inboxPayloadJSON + `, '$.timeout_at') END)`
 
 // inboxClock fixes the instants deadline buckets are measured from, so a list
 // and a counts request made together agree. now defaults to the server clock;
@@ -180,7 +186,7 @@ func parseInboxFilters(params url.Values, nowFn func() time.Time) (inboxFilters,
 		// instr, not LIKE: the text is searched for, never interpreted, so a
 		// % or _ typed into the box means itself.
 		hay := []string{
-			`lower(title)`, `lower(COALESCE(body_md, ''))`, `lower(COALESCE(sender_name, ''))`, `lower(kind)`,
+			`lower(title)`, `lower(CASE WHEN kind='failed_run' THEN ` + setupfail.BeforeQuotedSQL("body_md") + ` ELSE COALESCE(body_md, '') END)`, `lower(COALESCE(sender_name, ''))`, `lower(kind)`,
 			`lower(COALESCE(` + inboxPayloadText("agent_name") + `, ''))`,
 			`lower(COALESCE(` + inboxPayloadText("agent_slug") + `, ''))`,
 		}

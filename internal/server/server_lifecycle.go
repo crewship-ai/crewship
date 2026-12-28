@@ -38,6 +38,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/presence"
 	"github.com/crewship-ai/crewship/internal/provider"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
@@ -405,6 +406,10 @@ func (s *Server) Start(ctx context.Context) error {
 		// nothing ever wrote it.
 		inbox.StartDigestScheduler(ctx, s.db, s.logger, inbox.DefaultDigestSweepInterval)
 
+		// One inbox card per workspace while an enabled schedule or webhook
+		// waits for somebody to approve a routine version.
+		go pipeline.KeepApprovalCards(ctx, s.db, s.logger, time.Minute)
+
 		// PR-D F5 ephemeral-agent expiry sweeper: every 5 min, flip
 		// expired_at on rows whose TTL has elapsed so they enter
 		// "ghost" state. DB row stays — only runtime is recycled by
@@ -552,6 +557,8 @@ var episodicProbeTimeout = 10 * time.Second
 // same vector/sparse-only state is exposed on /healthz (see
 // handleHealthz) and surfaced by `crewship doctor`.
 func (s *Server) startEpisodicIndexer(ctx context.Context) {
+	s.bgWg.Add(1)
+	go func() { defer s.bgWg.Done(); episodic.ForgetClosedVectors(ctx, s.db, s.logger) }()
 	if s.episodicEmbedder == nil {
 		s.logger.Warn("episodic recall running in sparse-only mode — no embedder configured; " +
 			"set KEEPER_OLLAMA_URL to an Ollama host serving nomic-embed-text to enable vector recall")

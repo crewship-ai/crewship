@@ -77,7 +77,7 @@ func TestCraftNativeProposalBackupRoundTrip(t *testing.T) {
 				opts := backup.RestoreOptions{Path: created.Path, Passphrase: "proposal-roundtrip-passphrase", Actor: actor}
 				if mode == "fork-beside-source" {
 					// First restore the original without transporting live capabilities.
-					if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+					if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -95,7 +95,7 @@ func TestCraftNativeProposalBackupRoundTrip(t *testing.T) {
 					if err := backup.RestoreDump(t.Context(), target, dump); err != nil {
 						t.Fatal(err)
 					}
-				} else if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+				} else if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 					t.Fatal(err)
 				}
 				restored := scope

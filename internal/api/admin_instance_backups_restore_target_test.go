@@ -17,7 +17,7 @@ import (
 // The restore checks judge the new name a new_workspace target lands under
 // with the same rule the restore applies: free on this server, deleted
 // workspaces included (#2990).
-func TestRestoreChecksJudgeTheNewName(t *testing.T) {
+func TestRestoreChecksRefuseEveryOtherTarget(t *testing.T) {
 	f := newInstanceFixture(t)
 	ctx := context.Background()
 	mustExec(t, f.db, `INSERT INTO workspaces (id, name, slug, deleted_at) VALUES ('ws-gone', 'Gone', 'ws-gone', datetime('now'))`)
@@ -64,19 +64,9 @@ func TestRestoreChecksJudgeTheNewName(t *testing.T) {
 		wantCode(t, rr, http.StatusOK, "restore checks "+target+" "+as)
 		return decodeAs[backup.RestoreChecks](t, rr.Body.Bytes()).Conflicts
 	}
-	if c := check("new_workspace", "ws-fresh"); !c.OK {
-		t.Fatalf("a free name was refused: %+v", c)
-	}
-	if c := check("new_workspace", "ws-new"); c.OK || !strings.Contains(c.Detail, "already exists") {
-		t.Fatalf("a live workspace's name passed: %+v", c)
-	}
-	if c := check("new_workspace", "ws-gone"); c.OK || !strings.Contains(c.Detail, "deleted") {
-		t.Fatalf("a deleted workspace's name passed: %+v", c)
-	}
-	if c := check("crew", "ops-2"); c.OK {
-		t.Fatalf("a crew target passed for a workspace backup: %+v", c)
-	}
-	if c := check("replace", ""); !c.OK || !strings.Contains(c.Detail, "replaces workspace ws-old") {
-		t.Fatalf("replace = %+v", c)
+	for _, target := range [][2]string{{"new_workspace", "ws-fresh"}, {"new_workspace", "ws-new"}, {"new_workspace", "ws-gone"}, {"crew", "ops-2"}, {"replace", ""}} {
+		if c := check(target[0], target[1]); c.OK || !strings.Contains(c.Detail, "crewship recover") {
+			t.Errorf("%s %q: %+v, want a refusal that says what works instead", target[0], target[1], c)
+		}
 	}
 }

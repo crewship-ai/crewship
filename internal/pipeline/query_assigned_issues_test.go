@@ -17,6 +17,7 @@ func assignedIssueFixture(t *testing.T) *sql.DB {
  ALTER TABLE crews ADD COLUMN deleted_at TEXT;
  ALTER TABLE agents ADD COLUMN workspace_id TEXT DEFAULT 'ws_test';
  ALTER TABLE agents ADD COLUMN deleted_at TEXT;
+ DROP TABLE missions; DROP TABLE assignments;
  CREATE TABLE missions(id TEXT PRIMARY KEY,workspace_id TEXT,crew_id TEXT,delegate_agent_id TEXT,mission_type TEXT DEFAULT 'issue',status TEXT);
  CREATE TABLE issue_work(mission_id TEXT PRIMARY KEY,mode TEXT);
  CREATE TABLE mission_relations(source_id TEXT,target_id TEXT,relation_type TEXT);

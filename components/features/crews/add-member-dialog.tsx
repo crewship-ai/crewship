@@ -35,6 +35,9 @@ interface AddMemberDialogProps {
   workspaceId: string
   existingMemberIds: string[]
   onMembersRead?: (members: CrewMember[]) => void
+  /** The signed-in person, when somebody else has to add them: the server lets
+   *  only workspace owners and admins add themselves. */
+  notSelf?: string
   onMemberAdded: (member: CrewMember) => void
 }
 
@@ -46,6 +49,7 @@ export function AddMemberDialog({
   workspaceId,
   existingMemberIds,
   onMembersRead,
+  notSelf,
   onMemberAdded,
 }: AddMemberDialogProps) {
   const [users, setUsers] = useState<WorkspaceUser[]>([])
@@ -53,9 +57,11 @@ export function AddMemberDialog({
   const [submitting, setSubmitting] = useState(false)
   const [selectedUserId, setSelectedUserId] = useState<string>("")
 
+  const [selfLeftOut, setSelfLeftOut] = useState(false)
+
   const existingMemberKey = JSON.stringify(existingMemberIds)
   useEffect(() => {
-    if (!open || !canAdd) { setSelectedUserId(""); setUsers([]); setLoading(false); return }
+    if (!open || !canAdd) { setSelectedUserId(""); setUsers([]); setSelfLeftOut(false); setLoading(false); return }
     const controller = new AbortController()
     const excluded = new Set<string>(JSON.parse(existingMemberKey))
 
@@ -72,16 +78,18 @@ export function AddMemberDialog({
         const available = members
           .map((m) => m.user)
           .filter((u) => !excluded.has(u.id))
-        setUsers(available)
+        setUsers(available.filter((u) => u.id !== notSelf))
+        setSelfLeftOut(available.some((u) => u.id === notSelf))
       })
       .catch(() => {
         if (controller.signal.aborted) return
         toast.error("Failed to load workspace members")
         setUsers([])
+        setSelfLeftOut(false)
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [open, canAdd, workspaceId, existingMemberKey])
+  }, [open, canAdd, workspaceId, existingMemberKey, notSelf])
 
   async function handleSubmit() {
     if (!open || !canAdd || !selectedUserId || !users.some(user => user.id === selectedUserId)) return
@@ -142,7 +150,7 @@ export function AddMemberDialog({
           </div>
         ) : users.length === 0 ? (
           <p className="text-body text-muted-foreground py-4 text-center">
-            All workspace members are already in this crew.
+            {selfLeftOut ? "Everyone else in the workspace is already in this crew." : "All workspace members are already in this crew."}
           </p>
         ) : (
           <Select value={selectedUserId} onValueChange={setSelectedUserId}>
@@ -157,6 +165,11 @@ export function AddMemberDialog({
               ))}
             </SelectContent>
           </Select>
+        )}
+        {!loading && selfLeftOut && (
+          <p className="mt-2 text-label text-muted-foreground">
+            You cannot add yourself. Ask a workspace owner, an admin or another manager to add you.
+          </p>
         )}
       </CreateSurfaceBody>
       <CreateSurfaceFooter

@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -43,6 +44,64 @@ func openPlainDir(dir string) (*os.Root, error) {
 		return nil, fmt.Errorf("memory: %s is not a plain directory", dir)
 	}
 	return os.OpenRoot(dir)
+}
+
+// maxPlainFileBytes bounds one server-side read from a crew tree. The files
+// read this way are capped at a few kilobytes by their writers; an agent can
+// put anything in their place.
+const maxPlainFileBytes = 10 << 20
+
+// ReadPlainFile reads a file from a memory directory an agent can write to.
+//
+// The directory is resolved by openPlainDir, so a link that leaves the crew
+// directory is refused. The file itself must be a regular file: a link is
+// refused as it is on the write path, and a named pipe is refused instead of
+// blocking the caller until someone writes to it. A missing file or directory
+// is reported as fs.ErrNotExist.
+func ReadPlainFile(path string) ([]byte, error) {
+	root, err := openPlainDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return ReadPlainFileRoot(root, filepath.Base(path))
+}
+
+// ReadPlainFileRoot is ReadPlainFile for a directory that is already open.
+func ReadPlainFileRoot(root *os.Root, name string) ([]byte, error) {
+	f, err := openRootNoFollow(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("memory: %s is not a regular file", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPlainFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxPlainFileBytes {
+		return nil, fmt.Errorf("memory: %s is larger than %d bytes", name, maxPlainFileBytes)
+	}
+	return data, nil
+}
+
+// readPlainDir lists a memory directory an agent can write to, sorted by name.
+func readPlainDir(dir string) ([]os.DirEntry, error) {
+	root, err := openPlainDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return fs.ReadDir(root.FS(), ".")
 }
 
 // RemovePlainFile removes a single entry from a confined memory directory.

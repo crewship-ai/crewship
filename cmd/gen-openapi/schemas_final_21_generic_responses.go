@@ -46,7 +46,7 @@ func final21GenericResponseSchemaCatalog() map[string]DomainSchema {
 		}),
 		"checksums": obj(map[string]any{"payload_sha256": str()}),
 	})
-	keeperResult := obj(map[string]any{"request_id": str(), "decision": str(), "reason": str(), "risk_score": integer()})
+	keeperResult := obj(map[string]any{"request_id": str(), "decision": str(), "risk_score": integer(), "security_level": integer()})
 	logLevel := obj(map[string]any{"level": str(), "baseline": str(), "expires_at": nullableString()})
 	slashField := obj(map[string]any{"name": str(), "type": str(), "required": boolean(), "default": str()})
 	slashCommand := obj(map[string]any{

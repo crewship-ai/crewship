@@ -189,6 +189,7 @@ document is written to stdout before the command exits 1.`,
 		runProbe(runCheckWorkbookEditorProxy)
 
 		runProbe(runCheckTelemetryStatus)
+		runProbe(checkAccountReviews)
 		results = append(results, runCheckDataDirPerms())
 		{
 			ctx, cancel := withTimeout()

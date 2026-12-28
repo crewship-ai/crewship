@@ -255,7 +255,9 @@ func (w *Watcher) runFsnotify(fw *fsnotify.Watcher) {
 			// goes undetected until the poll fallback ticks. Add
 			// the new dir as soon as we see its Create event.
 			if ev.Op&fsnotify.Create != 0 {
-				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
+				// Lstat: a link to a directory is not a new subdirectory of
+				// the tree, and watching its target would leave the tree.
+				if info, err := os.Lstat(ev.Name); err == nil && info.IsDir() {
 					if addErr := w.cfg.hooks.addWatch(fw, ev.Name); addErr != nil {
 						w.cfg.Logger.Warn("memory watcher: add new subdir",
 							"path", ev.Name, "error", addErr)

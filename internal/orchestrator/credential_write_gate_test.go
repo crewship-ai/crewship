@@ -295,7 +295,7 @@ func TestEveryCredentialValueReadIsGatedOrListed(t *testing.T) {
 	}
 }
 
-var credentialMaterialFields = map[string]bool{"PlainValue": true, "LocalModelAPIKey": true, "LocalModelHeaders": true, "GraceToken": true}
+var credentialMaterialFields = map[string]bool{"PlainValue": true, "LocalModelAPIKey": true, "LocalModelHeaders": true, "GraceToken": true, "brokeredValue": true}
 
 var writeGateCalls = map[string]bool{
 	"allowCredentialWrite": true, "gateCredentialWrite": true, "mcpEnvRefRefusal": true,
@@ -303,6 +303,11 @@ var writeGateCalls = map[string]bool{
 }
 
 var credentialValueReaders = map[string]string{
+	"github_broker.go#brokersGitHub":                                  "exempt: only asks whether there is a value",
+	"github_broker.go#brokerGitHubTokens":                             "exempt: replaces the value with a placeholder before any writer sees it",
+	"github_broker.go#brokersAnyGitHub":                               "exempt: only asks whether there is a value",
+	"github_broker.go#githubBrokerEnv":                                "exempt: only asks whether there is a value; writes addresses of the broker",
+	"github_broker.go#crewGitHubCredentials":                          "exempt: collects credentials for the sidecar's boot payload",
 	"mcp_codex_env.go#mcpEnvRefDelivered":                             "exempt: only asks whether the value is empty, for a warning",
 	"mcp_launch_diagnostics.go#undeliveredMCPBindings":                "exempt: only asks whether the value is empty, for a warning",
 	"auth_delivery.go#loginCredentialFor":                             "exempt: selects the run's login; renderRunLoginFile gates it before rendering",

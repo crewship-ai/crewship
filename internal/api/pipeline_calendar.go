@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"net/http"
 	"regexp"
 	"sort"
@@ -21,9 +23,19 @@ func (h *PipelineHandler) RoutineCalendar(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	resp, status, msg := h.routineCalendarEvents(r.Context(), WorkspaceIDFromContext(r.Context()), start, end)
+	resp, status, msg := h.routineCalendarEvents(r.Context(), WorkspaceIDFromContext(r.Context()), runViewer(r), start, end)
 	if status != http.StatusOK {
 		replyError(w, status, msg)
+		return
+	}
+	// What was read is what the answer carries.
+	var read []string
+	for _, e := range resp.Events {
+		if e.Kind == "pending" && e.Inputs != nil {
+			read = append(read, e.ID)
+		}
+	}
+	if !h.recordPendingRunReads(w, r, WorkspaceIDFromContext(r.Context()), read) {
 		return
 	}
 	writeJSON(w, 200, resp)
@@ -50,8 +62,9 @@ func calendarWindow(w http.ResponseWriter, r *http.Request) (start, end time.Tim
 
 // routineCalendarEvents is the calendar of one workspace for [start, end): the
 // planned, pending and recorded events with their agents. The status is 200,
-// or the HTTP error and message the handler should answer with.
-func (h *PipelineHandler) routineCalendarEvents(ctx context.Context, ws string, start, end time.Time) (routineCalendarResponse, int, string) {
+// or the HTTP error and message the handler should answer with. A handler that
+// hands out the inputs of pending events records that first.
+func (h *PipelineHandler) routineCalendarEvents(ctx context.Context, ws, viewer string, start, end time.Time) (routineCalendarResponse, int, string) {
 	events := make([]routineCalendarEvent, 0)
 	truncated := false
 	schedules, err := pipeline.NewScheduleStore(h.db).List(ctx, ws)
@@ -109,24 +122,30 @@ func (h *PipelineHandler) routineCalendarEvents(ctx context.Context, ws string, 
 	}
 	// Filter before limiting: the generic pending list caps at 200 and falls
 	// back to 50 for larger requests, hiding later months in busy workspaces.
-	pending, err := h.db.QueryContext(ctx, `SELECT q.id,q.pipeline_slug,COALESCE(p.name,q.pipeline_slug),q.fire_at,q.pinned_version,q.inputs_json
+	pending, err := h.db.QueryContext(ctx, `SELECT q.id,q.pipeline_slug,COALESCE(p.name,q.pipeline_slug),q.fire_at,q.pinned_version,CASE WHEN `+chataudience.PendingRunReadSQL("q")+` THEN q.inputs_json END
  FROM pending_runs q LEFT JOIN pipelines p ON p.id=q.pipeline_id AND p.workspace_id=q.workspace_id
  WHERE q.workspace_id=? AND q.status='pending' AND julianday(q.fire_at)>=julianday(?) AND julianday(q.fire_at)<julianday(?)
- ORDER BY julianday(q.fire_at),q.id LIMIT 1001`, ws, start.Format(time.RFC3339), end.Format(time.RFC3339))
+ ORDER BY julianday(q.fire_at),q.id LIMIT 1001`, append(chataudience.PendingRunReadArgs(viewer), ws, start.Format(time.RFC3339), end.Format(time.RFC3339))...)
 	if err != nil {
 		return routineCalendarResponse{}, 500, "load pending runs"
 	}
 	for pending.Next() {
-		var id, slug, name, at, inputsJSON string
+		var id, slug, name, at string
+		var inputsJSON sql.NullString
 		var version *int
 		if err := pending.Scan(&id, &slug, &name, &at, &version, &inputsJSON); err != nil {
 			pending.Close()
 			return routineCalendarResponse{}, 500, "read pending runs"
 		}
-		inputs, err := planPresetInputs(inputsJSON)
-		if err != nil {
-			pending.Close()
-			return routineCalendarResponse{}, 500, "read pending inputs"
+		// Without inputs for a start whose inputs the viewer may not read.
+		var shown *map[string]any
+		if inputsJSON.Valid {
+			inputs, err := planPresetInputs(inputsJSON.String)
+			if err != nil {
+				pending.Close()
+				return routineCalendarResponse{}, 500, "read pending inputs"
+			}
+			shown = &inputs
 		}
 		// One budget for the whole response, not one per source: the planned
 		// loop above already counts against len(events), and a separate
@@ -135,7 +154,7 @@ func (h *PipelineHandler) routineCalendarEvents(ctx context.Context, ws string, 
 			truncated = true
 			break
 		}
-		events = append(events, routineCalendarEvent{ID: id, Kind: "pending", Inputs: &inputs, At: at, Slug: slug, Name: name, PinnedVersion: version})
+		events = append(events, routineCalendarEvent{ID: id, Kind: "pending", Inputs: shown, At: at, Slug: slug, Name: name, PinnedVersion: version})
 	}
 	if err := pending.Err(); err != nil {
 		pending.Close()

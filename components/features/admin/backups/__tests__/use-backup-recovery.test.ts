@@ -47,7 +47,7 @@ describe("legacyReport reads the server's restore result", () => {
     expect(r.result).toBe("partial")
     expect(r.warnings).toEqual([
       "12 attachment files missing",
-      "crew files not restored: ops, infra",
+      "crew files not added yet, start the crew first: ops, infra",
       "mission_tasks: 7 of 10 rows landed",
       "chats: archive holds 4 rows, its manifest says 5",
       "2 memory files absent",

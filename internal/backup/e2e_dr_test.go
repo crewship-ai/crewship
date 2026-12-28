@@ -85,7 +85,7 @@ func TestE2E_DisasterRecovery_ReplaceModePreservesIDs(t *testing.T) {
 	}
 
 	// === 3. Restore with --replace.
-	restoreResult, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Replace:    true,
@@ -176,13 +176,13 @@ func TestE2E_DisasterRecovery_NoReplaceInSameInstance(t *testing.T) {
 	}
 
 	// Restore back into the SAME source DB without --replace.
-	_, err = backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	again, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Actor:      backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 	})
-	if !errors.Is(err, backup.ErrNoOpRestore) {
-		t.Errorf("expected ErrNoOpRestore on same-instance restore without --replace, got %v", err)
+	if err != nil || again.RowsInserted != 0 {
+		t.Errorf("a restore into the workspace as it is: %+v %v; want nothing added", again, err)
 	}
 }
 
@@ -209,7 +209,7 @@ func TestE2E_DisasterRecovery_ReplaceRejectsAsWorkspace(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	_, err = backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	_, err = backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:        createResult.Path,
 		Passphrase:  passphrase,
 		Replace:     true,
@@ -263,7 +263,7 @@ func TestE2E_DisasterRecovery_ReplaceWipesOnSlugMatchWithDifferentID(t *testing.
 
 	// Restore with --replace. The polluting crew under the same slug
 	// must vanish; the bundle's crews must replace it.
-	_, err = backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	_, err = backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Replace:    true,
@@ -341,7 +341,7 @@ func TestE2E_DisasterRecovery_SameAdminEmailDoesNotOrphanFK(t *testing.T) {
 
 	// Restore WITHOUT --replace — reconciliation should run anyway
 	// and the bundle should land cleanly.
-	restoreResult, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Actor:      backup.Actor{UserID: targetAdminID, Email: "admin@e2e.test", Role: "ADMIN"},
@@ -374,19 +374,16 @@ func TestE2E_DisasterRecovery_SameAdminEmailDoesNotOrphanFK(t *testing.T) {
 		t.Errorf("expected 1 admin row after reconciliation, got %d", adminCount)
 	}
 
-	// Assert: crew_members.user_id was rewritten to target's admin id,
-	// not the bundle's. Same-email admin retains their target identity.
-	var crewMemberUserID string
-	if err := target.QueryRowContext(ctx,
-		`SELECT user_id FROM crew_members WHERE id = ?`, "cm_alpha_admin").Scan(&crewMemberUserID); err != nil {
-		t.Fatalf("query crew_member: %v", err)
+	// Assert: the workspace is theirs, and the bundle's crew membership is not
+	// restored.
+	if n := memberRows(t, target, `SELECT count(*) FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='OWNER'`, bundleWorkspaceID, targetAdminID); n != 1 {
+		t.Errorf("owner rows = %d, want 1", n)
 	}
-	if crewMemberUserID != targetAdminID {
-		t.Errorf("FK rewrite missed: crew_members.user_id=%s, want target id %s",
-			crewMemberUserID, targetAdminID)
+	if n := memberRows(t, target, `SELECT count(*) FROM crew_members`); n != 0 {
+		t.Errorf("%d crew memberships of the bundle came back", n)
 	}
 
-	// Assert: chats.created_by was also rewritten (FK to users).
+	// Assert: chats.created_by was rewritten (FK to users).
 	var chatCreatedBy string
 	if err := target.QueryRowContext(ctx,
 		`SELECT created_by FROM chats WHERE id = ?`, "ch_alice_1").Scan(&chatCreatedBy); err != nil {
@@ -422,7 +419,7 @@ func TestE2E_DisasterRecovery_ReplaceWithNoMatchingTarget(t *testing.T) {
 
 	// Completely empty target.
 	target := openMigratedDB(t)
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Replace:    true,

@@ -10,6 +10,7 @@ import type { AgentStripAgent } from "../agent-strip"
 import type { ChatKind } from "../chat-kind"
 import { VirtualConversation } from "../virtual-conversation"
 import { V5ChatSurface } from "./v5-chat-surface"
+import { PrivateChatNote } from "./private-chat-note"
 import { useDrawerStore } from "@/stores/drawer-store"
 import { V5Composer } from "./composer/v5-composer"
 import { V5ConnectionLost } from "./states/v5-connection-lost"
@@ -389,10 +390,11 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       ) : (
         <header className="flex min-h-[52px] shrink-0 items-center border-b px-4 text-body font-semibold">{name}</header>
       )}
-      notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p> : null}
+      notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
       composer={hideComposer ? null : (
         <AttachmentAudienceContext.Provider value={agentMeta?.crew?.name ? { crewName: agentMeta.crew.name } : null}>
+        {isPrivate && canChat && <div className={`${V5_COLUMN} pb-2`}><PrivateChatNote userId={currentUserId} /></div>}
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}

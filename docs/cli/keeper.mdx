@@ -144,7 +144,7 @@ These commands update one workspace governance field at a time unless noted.
 | `keeper sampling set <N>` | Reviews one in every N tool calls per crew. N is 1 through 100; the default is 5. |
 | `keeper sampling default` | Returns the workspace to the built-in cadence of one in 5. |
 | `keeper requests` | Lists recent decision-audit rows for agents in the current workspace. |
-| `keeper history <request-id>` | Shows append-only state transitions, actors, risk, exit code, and reasons for one request. An empty result does not distinguish an old/foreign/missing ID. |
+| `keeper history <request-id>` | Shows append-only state transitions, actors, risk and exit code for one request. An empty result does not distinguish an old/foreign/missing ID. |
 | `keeper health` | Prints the rolling decision window. It exits non-zero when the Keeper collapse alarm is standing, making it suitable for cron. The window is in memory and empties on restart. |
 
 `keeper contact` rejects a missing member and rejects a member whose role is not
@@ -377,7 +377,8 @@ subject. Available flags are:
 
 Review runs are real decisions: DENY/ESCALATE findings enter the Keeper inbox
 and the request is available through `keeper history`. They are rate-limited to
-60 per hour by default.
+60 per hour by default. The command prints the decision and the risk, and says
+that the reason is not shown.
 
 ## Requests, testing, and resolution
 
@@ -532,7 +533,10 @@ described in the sections above and in the full command inventory.
 
 ### `crewship keeper ask --agent <id> --crew <id> --credential <name> --intent <text>`
 
-Asks the credential-access judge to evaluate a request.
+Asks the credential-access judge to evaluate a request. Prints the decision, the
+risk and the level of the credential, and says that the reason is not shown. No run
+asks, so the judge reads no conversation, and a request it would allow for an L3 or
+L4 credential goes to a person.
 
 ### `crewship keeper contact <email>`
 

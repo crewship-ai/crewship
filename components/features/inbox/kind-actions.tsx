@@ -17,6 +17,7 @@ import {
   ScrollText,
   XCircle,
 } from "lucide-react"
+import { fourEyesNoticeId, nobodyCanApprove } from "@/components/features/escalations/four-eyes-notice"
 import { toast } from "@/lib/toast"
 
 import { Button } from "@/components/ui/button"
@@ -24,7 +25,8 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api-fetch"
 import { isAlreadyDecidedError, waitpointDecide } from "@/lib/api/waitpoints"
-import { escalationResolve, escalationSupplyCredential } from "@/lib/api/escalations"
+import { APPROVED_QUEUE_PAUSED } from "@/lib/approval-outcome"
+import { escalationResolve, escalationSupplyCredential, isApprovalRefusal } from "@/lib/api/escalations"
 import { decideApproval } from "@/hooks/use-approvals"
 import type { InboxItem } from "@/hooks/use-inbox"
 
@@ -128,6 +130,17 @@ export function KindActions({
 }) {
   const startRoutine = useRoutineStart()
   const [busy, setBusy] = useState<string | null>(null)
+  // Whether a credential request can be approved is the server's answer, never
+  // worked out here: either it came with the request (nobody can), or the server
+  // refused this person's own attempt. Rejecting stays open in both cases.
+  const [refusal, setRefusal] = useState<{ itemId: string; reason: string } | null>(null)
+  const refused = refusal?.itemId === item.id ? refusal.reason : null
+  const approveBlocked = refused !== null || nobodyCanApprove(item)
+  const refusalId = `approve-refused-${item.id}`
+  const approveReasonId = refused !== null ? refusalId : approveBlocked ? fourEyesNoticeId(item.id) : undefined
+  const refusalNote = refused !== null && (
+    <p id={refusalId} className="m-0 w-full text-label text-muted-foreground">{refused}</p>
+  )
   const wrap = async (action: string, fn: () => Promise<void>) => {
     setBusy(action)
     try {
@@ -321,6 +334,7 @@ export function KindActions({
                 toast.error(res.error)
                 return false
               }
+              if (approved && res.queuePaused) toast.success(APPROVED_QUEUE_PAUSED)
               await onRefresh(approved ? "approved" : "denied")
               return true
             }}
@@ -381,6 +395,7 @@ export function KindActions({
                   toast.error(res.error)
                   return
                 }
+                if (res.queuePaused) toast.success(APPROVED_QUEUE_PAUSED)
                 // Server-side CompleteApproval already cascades the
                 // inbox row to resolved via inbox.ResolveBySource, so
                 // we must NOT PATCH the inbox ourselves — a waitpoint
@@ -491,15 +506,21 @@ export function KindActions({
                   try {
                     res = await apiFetch(
                       `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipeline-schedules/${encodeURIComponent(scheduleID)}/activate`,
-                      { method: "POST", headers: { "Content-Type": "application/json" } },
+                      {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        // What this card shows; a draft changed since is refused.
+                        body: JSON.stringify({ revision: item.payload?.revision }),
+                      },
                     )
                   } catch (e) {
                     toast.error(e instanceof Error ? `Activation failed: ${e.message}` : "Activation failed")
                     return
                   }
                   if (!res.ok) {
-                    const body = (await res.json().catch(() => null)) as { error?: string } | null
+                    const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null
                     toast.error(body?.error ?? `Activation failed (${res.status})`)
+                    if (body?.code === "draft_changed") await onRefresh()
                     return
                   }
                   toast.success("Trigger activated")
@@ -586,12 +607,15 @@ export function KindActions({
               // the server's message says which — so it is shown rather than
               // replaced with a generic refusal.
               let detail = `Could not resolve (HTTP ${res.status})`
+              let refusedApproval = false
               try {
-                const body = (await res.json()) as { detail?: string; error?: string }
+                const body = (await res.json()) as { detail?: string; error?: string; code?: string }
                 detail = body.detail ?? body.error ?? detail
+                refusedApproval = action === "approve" && isApprovalRefusal(res.status, body)
               } catch {
                 // Keep the status-code message.
               }
+              if (refusedApproval) setRefusal({ itemId: item.id, reason: detail })
               toast.error(detail)
               return
             }
@@ -601,6 +625,7 @@ export function KindActions({
 
         return (
           <div className={DOCK_ROW}>
+            {refusalNote}
             <Button
               size="sm"
               variant="outline"
@@ -611,7 +636,8 @@ export function KindActions({
             </Button>
             <Button
               size="sm"
-              disabled={disabled || busy !== null}
+              disabled={disabled || busy !== null || approveBlocked}
+              aria-describedby={approveReasonId}
               onClick={() => void resolveKeeper("approve")}
             >
               {busy === "approve" ? "Approving…" : "Approve"}
@@ -642,6 +668,7 @@ export function KindActions({
             item.workspace_id,
           )
           if (!res.ok) {
+            if (res.approvalRefused) setRefusal({ itemId: item.id, reason: res.error })
             // 404 = no escalations row behind this item (keeper/synthetic):
             // tell the user where to handle it instead of a raw error.
             toast.error(
@@ -668,6 +695,7 @@ export function KindActions({
         if (item.payload?.has_pending_credential === true) {
           return (
             <div className={DOCK_ROW}>
+              {refusalNote}
               <Button
                 size="sm"
                 variant="outline"
@@ -680,7 +708,8 @@ export function KindActions({
               </Button>
               <Button
                 size="sm"
-                disabled={disabled || busy !== null}
+                disabled={disabled || busy !== null || approveBlocked}
+                aria-describedby={approveReasonId}
                 onClick={() => resolveEsc("approve")}
                 className="gap-1.5"
               >
@@ -694,11 +723,15 @@ export function KindActions({
           return (
             <SupplyCredential
               disabled={disabled || busy !== null}
+              blocked={approveBlocked}
+              reasonId={approveReasonId}
+              reason={refusalNote}
               rejecting={busy === "reject"}
               onReject={() => resolveEsc("reject")}
               onSupply={(value) => wrap("approve", async () => {
                 const res = await escalationSupplyCredential(item.source_id, value, item.workspace_id)
                 if (!res.ok) {
+                  if (res.approvalRefused) setRefusal({ itemId: item.id, reason: res.error })
                   toast.error(res.status === 404 ? "Supply this from its source (crew escalations)." : res.error)
                   return
                 }
@@ -1206,8 +1239,12 @@ function AnswerQuestion({ disabled, sending, rejecting, onReject, onSend }: {
  * sent, whatever the answer; the value is not put in a toast, a log or state
  * beyond this field.
  */
-function SupplyCredential({ disabled, rejecting, onReject, onSupply }: {
+function SupplyCredential({ disabled, blocked, reasonId, reason, rejecting, onReject, onSupply }: {
   disabled: boolean
+  /** The server does not take a value here; rejecting stays open. */
+  blocked: boolean
+  reasonId?: string
+  reason?: React.ReactNode
   rejecting: boolean
   onReject: () => void
   onSupply: (value: string) => Promise<void>
@@ -1227,18 +1264,19 @@ function SupplyCredential({ disabled, rejecting, onReject, onSupply }: {
           autoComplete="off"
           spellCheck={false}
           value={value}
-          disabled={disabled}
+          disabled={disabled || blocked}
           placeholder="secret_…"
           onChange={(e) => setValue(e.target.value)}
         />
       </label>
       <p className="m-0 text-label text-muted-foreground">It goes into the vault. The agent gets the credential’s name, never the value.</p>
+      {reason}
       <div className={DOCK_ROW}>
         <Button size="sm" variant="outline" disabled={disabled} onClick={onReject} className="gap-1.5">
           <XCircle className="h-3 w-3" />
           {rejecting ? "Rejecting…" : "Reject"}
         </Button>
-        <Button size="sm" disabled={disabled || value === ""} onClick={send} className="gap-1.5">
+        <Button size="sm" disabled={disabled || blocked || value === ""} aria-describedby={reasonId} onClick={send} className="gap-1.5">
           <KeyRound className="h-3 w-3" />
           Supply credential
         </Button>

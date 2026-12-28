@@ -130,18 +130,22 @@ var identityShapes = map[string]struct {
 	"mooring_intents_anonymised":               {"mooring_intents", 2},
 	"mooring_collab_artifact_edits_anonymised": {"mooring_collab_artifact_edits", 2},
 
-	"chat_start_requests_removed":            {"chat_start_requests", 1},
-	"chat_queued_messages_removed":           {"chat_queued_messages", 1},
-	"chat_credential_waits_removed":          {"chat_credential_waits", 1},
-	"chat_ask_followups_removed":             {"chat_ask_followups", 1},
-	"artifact_content_requests_removed":      {"artifact_content_requests", 1},
-	"artifact_content_consents_removed":      {"artifact_content_consents", 1},
-	"artifact_content_consents_anonymised":   {"artifact_content_consents", 1},
-	"artifact_run_principals_removed":        {"artifact_run_principals", 1},
-	"chat_send_acceptances_removed":          {"chat_send_acceptances", 1},
-	"chat_rerun_requests_removed":            {"chat_rerun_requests", 1},
-	"chat_memory_saves_removed":              {"chat_memory_saves", 1},
-	"saved_views_removed":                    {"saved_views", 1},
+	"chat_start_requests_removed":          {"chat_start_requests", 1},
+	"chat_queued_messages_removed":         {"chat_queued_messages", 1},
+	"chat_credential_waits_removed":        {"chat_credential_waits", 1},
+	"chat_ask_followups_removed":           {"chat_ask_followups", 1},
+	"artifact_content_requests_removed":    {"artifact_content_requests", 1},
+	"artifact_content_consents_removed":    {"artifact_content_consents", 1},
+	"artifact_content_consents_anonymised": {"artifact_content_consents", 1},
+	"artifact_run_principals_removed":      {"artifact_run_principals", 1},
+	"chat_send_acceptances_removed":        {"chat_send_acceptances", 1},
+	"chat_rerun_requests_removed":          {"chat_rerun_requests", 1},
+	"chat_memory_saves_removed":            {"chat_memory_saves", 1},
+	"saved_views_removed":                  {"saved_views", 1},
+
+	"private_artifact_chat_repair_people_removed": {"private_artifact_chat_repair_people", 1},
+	"private_artifact_chat_repairs_removed":       {"private_artifact_chat_repairs", 1},
+
 	"user_notification_prefs_removed":        {"user_notification_prefs", 1},
 	"notification_deliveries_removed":        {"notification_deliveries", 1},
 	"notification_channels_removed":          {"notification_channels", 1}, // the scope='user' one
@@ -185,6 +189,11 @@ var identityShapes = map[string]struct {
 	"keeper_governance_settings_anonymised":  {"keeper_governance_settings", 1},
 	"memory_versions_anonymised":             {"memory_versions", 1},
 	"inbox_items_anonymised":                 {"inbox_items", 1},
+	"credential_request_exclusions_removed":  {"credential_request_exclusions", 1},
+	"credential_request_origins_anonymised":  {"credential_request_origins", 1},
+	"trigger_authors_anonymised":             {"trigger_authors", 1},
+	"run_trigger_authors_anonymised":         {"run_trigger_authors", 1},
+	"agent_approval_owners_anonymised":       {"agent_approval_owners", 1},
 }
 
 // seedIdentityShapes plants, in one workspace, one row per table of
@@ -263,6 +272,18 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 		VALUES (?,?,'auto','issue.created','issue',?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, id("au"), wsID, u)
 	pidExec(t, r.db, `INSERT INTO recurring_issues (id, workspace_id, crew_id, title, cron_expression, created_by)
 		VALUES (?,?,?,'weekly','0 9 * * 1',?)`, id("ri"), wsID, crew, u)
+	// Who may not approve a credential (the request, its trigger, the agent).
+	for _, p := range [][2]string{{id("cro"), u}, {id("cro-o"), o}} {
+		pidExec(t, r.db, `INSERT INTO credential_request_origins (source, request_id, workspace_id, agent_id, requester_state, requester_user_id, responsible_known, created_at)
+			VALUES ('escalation',?,?,'a','person',?,1,'2026-01-01T00:00:00Z')`, p[0], wsID, p[1])
+		pidExec(t, r.db, `INSERT INTO credential_request_exclusions (source, request_id, workspace_id, user_id, reason) VALUES ('escalation',?,?,?,'requester')`, p[0], wsID, p[1])
+		pidExec(t, r.db, `INSERT INTO trigger_authors (kind, trigger_id, workspace_id, founder_user_id, editor_user_id, updated_at)
+			VALUES ('routine_webhook',?,?,?,?,'2026-01-01T00:00:00Z')`, p[0], wsID, p[1], p[1])
+		pidExec(t, r.db, `INSERT INTO run_trigger_authors (run_kind, run_ref, workspace_id, kind, trigger_id, founder_user_id, editor_user_id)
+			VALUES ('routine',?,?,'routine_webhook','t',?,?)`, p[0], wsID, p[1], p[1])
+		pidExec(t, r.db, `INSERT INTO agent_approval_owners (id, workspace_id, agent_id, user_id, set_by_user_id, set_at, ended_at)
+			VALUES (?,?,?,?,?,'2026-01-01T00:00:00Z','2026-01-02T00:00:00Z')`, p[0], wsID, id("ag"), p[1], p[1])
+	}
 	// A schedule the subject saved names them as its person creator (#5339).
 	pidExec(t, r.db, `INSERT INTO pipeline_schedules (id, workspace_id, name, target_pipeline_id, cron_expr, creator_kind, creator_user_id, creator_member_id, creator_set_at, creator_setup_sha256)
 		VALUES (?,?,'nightly',?,'0 3 * * *','human',?,?,'2026-01-01T00:00:00Z','h')`, id("ps"), wsID, id("pl"), u, id("m"))
@@ -342,6 +363,13 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 	pidExec(t, r.db, `INSERT INTO chat_memory_saves (id, workspace_id, chat_id, agent_id, user_id, operation_id, state, items, created_at, saved_at)
 		VALUES (?,?,?,?,?,'mp_1','saved','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,?,?,'mp_1','saved','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
 		id("cms"), wsID, id("cs-chat"), id("ag-o"), u, id("cms-o"), wsID, id("cs-chat"), id("ag-o"), o)
+	// One repaired chat of the subject, and one of somebody else the subject was in.
+	pidExec(t, r.db, `INSERT INTO chats (id, workspace_id, agent_id) VALUES (?,?,?), (?,?,?)`,
+		id("par"), wsID, id("ag-o"), id("par-o"), wsID, id("ag-o"))
+	pidExec(t, r.db, `INSERT INTO private_artifact_chat_repairs (chat_id, workspace_id, author_user_id, agent_id, previous_visibility, removed_count, source, repair_id)
+		VALUES (?,?,?,?,'group',1,'upgrade',hex(randomblob(16))), (?,?,?,?,'group',1,'upgrade',hex(randomblob(16)))`, id("par"), wsID, u, id("ag-o"), id("par-o"), wsID, o, id("ag-o"))
+	pidExec(t, r.db, `INSERT INTO private_artifact_chat_repair_people (chat_id, user_id, role, joined_at)
+		VALUES (?,?,'member','2026-01-01T00:00:00Z'), (?,?,'member','2026-01-01T00:00:00Z')`, id("par"), o, id("par-o"), u)
 	pidExec(t, r.db, `INSERT INTO gate_reward_history (id, workspace_id, tool_name, args_hash, outcome, decided_by)
 		VALUES (?,?,'bash','h','approved',?)`, id("gr"), wsID, u)
 	pidExec(t, r.db, `INSERT INTO keeper_governance_settings (workspace_id, security_contact_user_id, updated_by) VALUES (?,?,?)`,
@@ -560,15 +588,16 @@ func TestGDPRErasure_PageTableCountsInAuditScope(t *testing.T) {
 
 	// Anonymising is not deleting: rows_deleted counts rows that went away,
 	// and a version whose author was cleared did not. 4 from the Pages
-	// tables, plus the nineteen rows seedIdentityShapes plants that the
+	// tables, plus the twenty-two rows seedIdentityShapes plants that the
 	// identity step DELETES (their own five records, an invitation, a trust
 	// grant, the operator-model evidence row of #1693, a workbook editor
 	// session, a first-send key, four rows of pending chat work, a send
 	// acceptance, a Remember-from-this-chat save, and a card, a permission
-	// and the run record of an agent that adds content); the
+	// and the run record of an agent that adds content, and two rows of the
+	// record of repaired chats, and one exclusion from approving); the
 	// thirty-odd anonymised and the re-attributed credential are not in it.
-	if got, _ := body["rows_deleted"].(float64); got != 23 {
-		t.Errorf("rows_deleted = %v, want 23 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 send acceptance + 1 memory save + 3 agent content rows; anonymised rows are not deletions)", got)
+	if got, _ := body["rows_deleted"].(float64); got != 26 {
+		t.Errorf("rows_deleted = %v, want 26 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 send acceptance + 1 memory save + 3 agent content rows + 2 records of repaired chats + 1 exclusion from approving; anonymised rows are not deletions)", got)
 	}
 }
 

@@ -140,7 +140,8 @@ func (p *Provider) ensureNetwork(ctx context.Context, name string) error {
 For a native server with a local Docker daemon, use `container.crew_network_crews`
 to pilot separate bridges for selected crews. Set `container.crew_network_all`
 to `true` to extend this to every crew. See [Roll out per-crew networks](/security/container-isolation#roll-out-per-crew-networks)
-for prerequisites, migration and rollback.
+for prerequisites, migration and rollback. The Apple provider has one network
+for all crews: with either setting it refuses to start the crews it covers.
 
 #### Image Management
 

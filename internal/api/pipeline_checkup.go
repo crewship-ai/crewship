@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Checkup (ODCH-RT-06): the checks `crewship routine doctor` composes in the
@@ -190,15 +192,21 @@ func (h *PipelineHandler) routineCheckup(ctx context.Context, p *pipeline.Pipeli
 	}
 
 	// Newest runs: failures in a row, a decision waiting, a missing credential.
-	type runRow struct{ status, outcome, errMsg string }
+	type runRow struct{ id, status, outcome, errMsg string }
 	var runs []runRow
+	viewer := ""
+	if user := UserFromContext(ctx); user != nil {
+		viewer = user.ID
+	}
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT status, COALESCE(outcome,''), COALESCE(error_message,'') FROM pipeline_runs
-		WHERE workspace_id = ? AND pipeline_id = ? AND mode = 'run' ORDER BY started_at DESC, id DESC LIMIT 20`, p.WorkspaceID, p.ID)
+		SELECT id, status, COALESCE(outcome,''), CASE WHEN `+chataudience.RoutineRunReadSQL("pipeline_runs.id", "pipeline_runs.workspace_id")+` THEN COALESCE(error_message,'') ELSE '' END FROM pipeline_runs
+		WHERE workspace_id = ? AND pipeline_id = ? AND mode = 'run' ORDER BY started_at DESC, id DESC LIMIT 20`,
+		append(chataudience.RoutineRunReadArgs(viewer), p.WorkspaceID, p.ID)...)
 	if err == nil {
 		for rows.Next() {
 			var r runRow
-			if rows.Scan(&r.status, &r.outcome, &r.errMsg) == nil {
+			if rows.Scan(&r.id, &r.status, &r.outcome, &r.errMsg) == nil {
+				r.errMsg = setupfail.RunText(r.errMsg)
 				runs = append(runs, r)
 			}
 		}
@@ -215,7 +223,9 @@ func (h *PipelineHandler) routineCheckup(ctx context.Context, p *pipeline.Pipeli
 		}
 		streak++
 	}
-	if len(runs) > 0 && failed(runs[0]) && strings.Contains(strings.ToLower(runs[0].errMsg), "credential") {
+	// Only the error of the newest run is shown.
+	if len(runs) > 0 && failed(runs[0]) && strings.Contains(strings.ToLower(runs[0].errMsg), "credential") &&
+		chataudience.RecordRunReads(ctx, h.db, p.WorkspaceID, viewer, []string{runs[0].id}) == nil {
 		first := strings.SplitN(runs[0].errMsg, "\n", 2)[0]
 		if len(first) > 160 {
 			first = first[:160]

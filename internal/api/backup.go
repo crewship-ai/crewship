@@ -32,9 +32,10 @@ import (
 // trivially mockable from unit tests.
 
 type BackupHandler struct {
-	db        *sql.DB
-	logger    *slog.Logger
-	dockerOps backup.DockerOps // nil-safe: Create/Restore fall back to pure-DB mode
+	db              *sql.DB
+	logger          *slog.Logger
+	appleContainers bool             // crews run in Apple containers, which a backup cannot read
+	dockerOps       backup.DockerOps // nil-safe: Create/Restore fall back to pure-DB mode
 	// crewshipVersion is stamped into created manifests so restores on
 	// future binaries can report what produced each bundle. Injected by
 	// the router from main's build-info; empty string when unknown.
@@ -314,6 +315,7 @@ func (h *BackupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Recipients:                recipients,
 		CrewContainerName:         h.resolveCrewContainerName(),
 		DockerOps:                 ops,
+		AppleContainers:           h.appleContainers,
 		BlobRoot:                  h.memoryBlobRoot,
 		PageProjectsPath:          h.pageProjectsPath,
 		AttachmentRoot:            h.attachmentRoot,
@@ -369,7 +371,7 @@ func (h *BackupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Incomplete:            nonNilIncomplete(result.ReportedGaps()),
 	})
 	if len(result.MissingContainerCrews) > 0 {
-		h.logger.Warn("backup created without files for crews whose containers are gone from the daemon",
+		h.logger.Warn("backup created without files for crews whose containers could not be read",
 			"crews", result.MissingContainerCrews, "path", result.Path, "workspace_id", workspaceID, "user", user.ID)
 	}
 }
@@ -414,6 +416,9 @@ type restoreRequest struct {
 	// without one here (refusePlaintextWithoutKey). Only a caller restoring a
 	// legacy development bundle written before encryption was required sets it.
 	AllowPlaintextLegacy bool `json:"allow_plaintext_legacy,omitempty"`
+	// ConfirmPeople is the code from the refusal that lists which people of the
+	// bundle are taken for accounts on this server. Instance administrators only.
+	ConfirmPeople string `json:"confirm_people,omitempty"`
 }
 
 // errPlaintextBundleNoFlag is the refusal for a no-key restore of a bundle
@@ -470,18 +475,19 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "discard_workbooks applies only to replace")
 		return
 	}
+	if err := backup.PostponedRestore(req.Replace, req.AsWorkspace, req.AsCrew); err != nil {
+		replyError(w, statusForBackupError(err), err.Error())
+		return
+	}
 	instanceAdmin, err := h.restoreCallerIsInstanceAdmin(ctx, user)
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize restore", err)
 		return
 	}
-	// Replace wipes the whole workspace, its membership included, and lands
-	// the bundle's members and roles in its place. That is more than a
-	// workspace ADMIN may do through the API: removing members above their
-	// own role and deleting the workspace are both OWNER-only. Without this
-	// gate an ADMIN could restore an older bundle to bring back an OWNER role
-	// they were demoted from, or drop owners added since. The dry run is
-	// refused too, so a preview never promises a restore the caller cannot run.
+	// Replace wipes the content of the whole workspace. Today's members and
+	// roles are put back, but removing everything made since the backup is as
+	// much as deleting the workspace, which only an OWNER may do. The dry run
+	// is refused too, so a preview never promises a restore the caller cannot run.
 	if req.Replace && RoleFromContext(ctx) != "OWNER" && !instanceAdmin {
 		h.logger.Warn("backup restore replace denied", "workspace_id", workspaceID, "user", user.ID, "role", RoleFromContext(ctx))
 		replyError(w, http.StatusForbidden, "replace requires the workspace OWNER or an instance administrator, because it wipes the workspace and its membership; ask an owner to run it, or restore without replace")
@@ -541,6 +547,18 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusForbidden, denyReason)
 		return
 	}
+	if !instanceAdmin {
+		ok, err := administersBundleSource(ctx, h.db, req.Path, workspaceID, user.ID)
+		if err != nil {
+			replyInternalError(w, h.logger, "authorize restore: source workspace", err)
+			return
+		}
+		if !ok {
+			h.logger.Warn("backup restore denied", "reason", "source workspace", "workspace_id", workspaceID, "user", user.ID)
+			replyError(w, http.StatusForbidden, "this backup was made of another workspace on this server; an instance administrator must restore it")
+			return
+		}
+	}
 
 	ops := h.dockerOps
 
@@ -582,6 +600,11 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		ServiceSnapshots:          h.serviceSnapshots,
 		RecoverServiceMaintenance: req.RecoverServices,
 		AllowPlaintextLegacy:      req.AllowPlaintextLegacy,
+		InstanceAdmin:             instanceAdmin,
+		ConfirmPeople:             req.ConfirmPeople,
+		OnPeopleConfirmed: func(ctx context.Context, tx *sql.Tx, people []backup.PersonMatch) error {
+			return auditInstance(ctx, r, tx, "instance.backup_people_confirmed", "backup", filepath.Base(req.Path), workspaceID, map[string]any{"people": people})
+		},
 		Logger: func(msg string) {
 			h.logger.Info("backup restore", "message", msg, "path", req.Path, "workspace_id", workspaceID)
 		},
@@ -651,6 +674,13 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		"users_created":          result.UsersCreated,
 		"instance_roles_dropped": result.InstanceRolesDropped,
 		"revoked_rows_kept":      result.RevokedRowsKept,
+		"rights_not_restored":    result.RightsNotRestored,
+		"invitations_waiting":    result.InvitationsWaiting,
+		"switched_off":           result.SwitchedOff,
+		"work_ended":             result.WorkEnded,
+		"artifacts_kept":         result.ArtifactsKept,
+		"artifacts_renamed":      result.ArtifactsRenamed,
+		"changes":                result.Changes,
 		"environment_rebuilds":   result.EnvironmentRebuilds,
 		"migration_replays":      result.MigrationReplays,
 		"addresses_kept_out":     result.AddressesKeptOut,
@@ -742,7 +772,23 @@ func (h *BackupHandler) recordRestoreReport(ctx context.Context, req restoreRequ
 
 // restoreResponseFrom maps a RestoreResult onto the wire shape.
 func restoreResponseFrom(result *backup.RestoreResult) backupRestoreResponse {
+	people := result.PeopleToConfirm
+	if people == nil {
+		people = []backup.PersonMatch{}
+	}
+	changes := result.Changes
+	if changes == nil {
+		changes = []backup.RestoreChange{}
+	}
+	crewFiles := result.CrewFiles
+	if crewFiles == nil {
+		crewFiles = []backup.CrewFiles{}
+	}
 	return backupRestoreResponse{
+		PeopleToConfirm:            people,
+		ConfirmPeople:              result.ConfirmPeople,
+		CrewFiles:                  crewFiles,
+		RowsHere:                   result.RowsHere,
 		Manifest:                   result.Manifest,
 		RestoredWs:                 result.RestoredWs,
 		RestoredWorkspaceID:        result.RestoredWorkspaceID,
@@ -770,6 +816,13 @@ func restoreResponseFrom(result *backup.RestoreResult) backupRestoreResponse {
 		UsersCreated:               result.UsersCreated,
 		InstanceRolesDropped:       result.InstanceRolesDropped,
 		RevokedRowsKept:            result.RevokedRowsKept,
+		RightsNotRestored:          result.RightsNotRestored,
+		InvitationsWaiting:         result.InvitationsWaiting,
+		SwitchedOff:                result.SwitchedOff,
+		WorkEnded:                  result.WorkEnded,
+		ArtifactsKept:              result.ArtifactsKept,
+		ArtifactsRenamed:           nonNilStrings(result.ArtifactsRenamed),
+		Changes:                    changes,
 		EnvironmentRebuilds:        nonNilStrings(result.EnvironmentRebuilds),
 		MigrationReplays:           nonNilInts(result.MigrationReplays),
 		AddressesKeptOut:           nonNilStrings(result.AddressesKeptOut),
@@ -890,6 +943,27 @@ type backupRestoreResponse struct {
 	// target holds a revoked row with the same id: what was revoked here
 	// stays revoked. null on a dry run and when nothing was kept back.
 	RevokedRowsKept map[string]int `json:"revoked_rows_kept"`
+	// RightsNotRestored counts, per table, memberships and grants of the bundle
+	// that a restore never brings back. InvitationsWaiting is how many people
+	// wait for an instance administrator to approve their invitation.
+	RightsNotRestored  map[string]int `json:"rights_not_restored"`
+	InvitationsWaiting int            `json:"invitations_waiting"`
+	// SwitchedOff counts schedules, webhooks and automations that arrived
+	// switched off.
+	SwitchedOff int `json:"switched_off"`
+	// WorkEnded counts runs, missions and queued work that were under way when
+	// the bundle was made and are not continued.
+	WorkEnded int `json:"work_ended"`
+	// ArtifactsKept counts artifacts of the bundle that are here today. They
+	// stay whole, as they are; nothing was added to them. ArtifactsRenamed are
+	// the new names of returning artifacts whose name another one has now.
+	// Always an array.
+	ArtifactsKept    int      `json:"artifacts_kept"`
+	ArtifactsRenamed []string `json:"artifacts_renamed"`
+	// Changes lists what of the bundle did not come back as it was, or on a dry
+	// run would not: consents that are asked for again, connections that are
+	// off, objects that arrive with the least they can do. Always an array.
+	Changes []backup.RestoreChange `json:"changes"`
 	// EnvironmentRebuilds names restored crews whose recorded environment
 	// image neither the bundle nor the target has; they rebuild it on their
 	// next start. MigrationReplays lists the file migrations re-applied to
@@ -899,6 +973,17 @@ type backupRestoreResponse struct {
 	// AddressesKeptOut names the short addresses of artifacts that were not
 	// brought back. Always an array.
 	AddressesKeptOut []string `json:"addresses_kept_out"`
+	// PeopleToConfirm lists, on a dry run by an instance administrator, whom the
+	// restore takes for an account here. ConfirmPeople is the code that confirms
+	// exactly these.
+	PeopleToConfirm []backup.PersonMatch `json:"people_to_confirm"`
+	ConfirmPeople   string               `json:"confirm_people"`
+	// CrewFiles says for each crew how many missing files were added, or on a
+	// dry run would be, and how many are here and stay. Always an array.
+	CrewFiles []backup.CrewFiles `json:"crew_files"`
+	// RowsHere counts, per table, bundle rows that are here already and stay as
+	// they are today. null on a dry run and when there are none.
+	RowsHere map[string]int `json:"rows_here"`
 	// Result is ok | partial | failed (backup.ClassifyRestore): partial when
 	// the report names anything skipped, missing or lowered. ReportID is the
 	// restore_reports row this restore was recorded as ("" if the record
@@ -1043,7 +1128,23 @@ func allowRestore(ctx context.Context, db *sql.DB, bundlePath, callerWorkspaceID
 	// unauthenticated probe enumerate workspace slugs by trying paths.
 	// The real bundle identity stays in the server-side log written by
 	// the caller (Restore handler logs the workspace_id at Warn level).
-	return false, "bundle is not bound to your current workspace; restore on the source instance, or use a fresh instance for cross-tenant DR", nil
+	return false, "bundle is not bound to your current workspace; a backup is restored only into the workspace it was made of. To move to another server, restore a backup of the whole instance with `crewship recover`", nil
+}
+
+// administersBundleSource says whether user may use what the bundle holds: when
+// the workspace it was made of is still here, they must run that one too today.
+// A matching slug proves nothing, because a renamed workspace frees its slug.
+func administersBundleSource(ctx context.Context, db *sql.DB, bundlePath, callerWorkspaceID, userID string) (bool, error) {
+	m, err := backup.Inspect(ctx, bundlePath)
+	if err != nil || m == nil || m.Contents.Workspace == nil || m.Contents.Workspace.ID == callerWorkspaceID {
+		// An unreadable bundle fails in the restore with a better message.
+		return true, nil
+	}
+	var ok bool
+	err = db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM workspaces WHERE id=?1)
+		OR EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=?1 AND user_id=?2 AND role IN ('OWNER','ADMIN'))`,
+		m.Contents.Workspace.ID, userID).Scan(&ok)
+	return ok, err
 }
 
 // Status handles GET /api/v1/admin/backups/status. Reports whether an
@@ -1156,6 +1257,10 @@ func statusForBackupError(err error) int {
 		errors.Is(err, backup.ErrPrivateArtifactTargetReplacement),
 		errors.Is(err, backup.ErrCredentialRelationshipConflict),
 		errors.Is(err, backup.ErrRevokedTargetReplacement),
+		errors.Is(err, backup.ErrPeopleConflict),
+		errors.Is(err, backup.ErrPeopleUnconfirmed),
+		errors.Is(err, backup.ErrMissingPeople),
+		errors.Is(err, backup.ErrRestorePostponed),
 		errors.Is(err, backup.ErrWorkbookTargetReplacement):
 		return http.StatusConflict
 	case errors.Is(err, backup.ErrFormatTooNew),

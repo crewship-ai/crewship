@@ -156,6 +156,11 @@ func (h *GoogleAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?error=signin", http.StatusSeeOther)
 		return
 	}
+	if errors.Is(err, errGoogleAddressTaken) {
+		h.logger.Warn("google sign-in refused: address not proven", "ip", clientIP(r))
+		http.Redirect(w, r, "/login?error=signin", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		replyInternalError(w, h.logger, "find or create user", err)
 		return
@@ -220,6 +225,10 @@ func (h *GoogleAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 // address is held by several older accounts in different letter case.
 var errGoogleEmailAmbiguous = errors.New("google sign-in: email matches more than one account")
 
+// errGoogleAddressTaken is the refusal when the Google address is not
+// confirmed, or the account with it has a password and an unproven address.
+var errGoogleAddressTaken = errors.New("google sign-in: address not proven")
+
 func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInfo, token *oauth2.Token) (string, error) {
 	ctx := r.Context()
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -237,6 +246,11 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 		return existingUserID, nil
 	}
 
+	// From here on the address decides, so Google has to have confirmed it.
+	if !info.EmailVerified {
+		return "", errGoogleAddressTaken
+	}
+
 	// Check if user with same email exists
 	email := canonicalEmail(info.Email)
 	userID, found, ambiguous, err := lookupUserIDByEmail(ctx, h.db, info.Email)
@@ -248,6 +262,18 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 		// Signing in to any of them would be a guess; creating another
 		// would add a third. An operator has to resolve them first.
 		return "", errGoogleEmailAmbiguous
+	}
+	if found {
+		// Somebody may have chosen the password of this account without ever
+		// showing that they read its mail. Joining a Google sign-in to it
+		// would let both of them in.
+		var unproven bool
+		if err := h.db.QueryRowContext(ctx, `SELECT COALESCE(hashed_password,'') NOT IN ('','!') AND COALESCE(email_verified,'')='' FROM users WHERE id=?`, userID).Scan(&unproven); err != nil {
+			return "", fmt.Errorf("check user: %w", err)
+		}
+		if unproven {
+			return "", errGoogleAddressTaken
+		}
 	}
 	if !found {
 		// Create new user. rand.Read failure here would produce a

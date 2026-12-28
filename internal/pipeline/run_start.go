@@ -10,12 +10,16 @@ const startPhasePreHooks = "pre_hooks"
 
 // The row and phase become visible together. A missing row therefore proves
 // that neither setup hooks nor the body passed the durable start boundary.
-func (s *RunStore) insertBeforeHooks(ctx context.Context, record *RunRecord) error {
+// admit answers in the same transaction whether the run may start.
+func (s *RunStore) insertBeforeHooks(ctx context.Context, record *RunRecord, admit func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return NewStartCheckFailed(err) // Nothing is written yet.
 	}
 	defer tx.Rollback()
+	if err := admit(tx); err != nil {
+		return err
+	}
 	if err := s.insert(ctx, tx, record); err != nil {
 		return err
 	}

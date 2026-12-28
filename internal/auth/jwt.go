@@ -82,6 +82,8 @@ type JWTValidator struct {
 	// deviceKey signs login-device cookies (device.go). Derived like the
 	// others, with its own salt, so it is independent of every token key.
 	deviceKey []byte
+	// sessionTagKey names a session to the pages opened under it (session_tag.go).
+	sessionTagKey []byte
 
 	// nowFn is the time source for issuing claims (iat/exp). Tests
 	// override it via SetClock to mint already-expired tokens without
@@ -132,7 +134,11 @@ func NewJWTValidator(secret string) (*JWTValidator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive login device key: %w", err)
 	}
-	return &JWTValidator{accessKey: a, refreshKey: r, wsKey: w, deviceKey: d, nowFn: time.Now}, nil
+	st, err := deriveEncryptionKey(secret, saltSessionTag, 32)
+	if err != nil {
+		return nil, fmt.Errorf("derive session tag key: %w", err)
+	}
+	return &JWTValidator{accessKey: a, refreshKey: r, wsKey: w, deviceKey: d, sessionTagKey: st, nowFn: time.Now}, nil
 }
 
 // SetClock overrides the issue-side clock. Tests use this to mint

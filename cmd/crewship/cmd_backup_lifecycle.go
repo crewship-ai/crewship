@@ -184,9 +184,10 @@ var backupCreateCmd = &cobra.Command{
 			}
 			if len(out.MissingContainerCrews) > 0 {
 				cli.PrintWarning(fmt.Sprintf(
-					"Bundle is DB-rows-only for %d crew(s) whose container is gone from the daemon: %s.\n"+
-						"  Their workspace, memory and volume files are NOT in this bundle. Restore the container\n"+
-						"  (re-provision the crew) and take a fresh backup before relying on it for disaster recovery.",
+					"Bundle is DB-rows-only for %d crew(s) whose container could not be read: %s.\n"+
+						"  Their workspace, memory and volume files are NOT in this bundle. The reason, and what can be done,\n"+
+						"  is in each container_missing line of the bundle. An instance backup also holds the /workspace,\n"+
+						"  /output and /crew folders of these crews. Do not rely on this bundle alone for disaster recovery.",
 					len(out.MissingContainerCrews), strings.Join(out.MissingContainerCrews, ", ")))
 			}
 			f := resolvedFormatter(cmd)
@@ -251,6 +252,10 @@ var backupRestoreCmd = &cobra.Command{
 		}
 		asWorkspace, _ := cmd.Flags().GetString("as-workspace")
 		asCrew, _ := cmd.Flags().GetString("as-crew")
+		replace, _ := cmd.Flags().GetBool("replace")
+		if err := backup.PostponedRestore(replace, asWorkspace, asCrew); err != nil {
+			return err
+		}
 		passphraseFile, _ := cmd.Flags().GetString("passphrase-file")
 		useKeyring, _ := cmd.Flags().GetBool("use-keyring")
 		identityFile, _ := cmd.Flags().GetString("identity")
@@ -304,7 +309,6 @@ var backupRestoreCmd = &cobra.Command{
 
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
 		recoverServices, _ := cmd.Flags().GetBool("recover-services")
-		replace, _ := cmd.Flags().GetBool("replace")
 		discardWorkbooks, _ := cmd.Flags().GetBool("discard-workbooks")
 		if discardWorkbooks && !replace {
 			return fmt.Errorf("--discard-workbooks applies only to --replace")
@@ -328,6 +332,9 @@ var backupRestoreCmd = &cobra.Command{
 		}
 		if allowPlaintext {
 			body["allow_plaintext_legacy"] = true
+		}
+		if code, _ := cmd.Flags().GetString("confirm-people"); code != "" {
+			body["confirm_people"] = code
 		}
 		if identity != "" {
 			body["identity"] = identity
@@ -391,10 +398,25 @@ var backupRestoreCmd = &cobra.Command{
 			UsersCreated         int            `json:"users_created" yaml:"users_created"`
 			InstanceRolesDropped int            `json:"instance_roles_dropped" yaml:"instance_roles_dropped"`
 			RevokedRowsKept      map[string]int `json:"revoked_rows_kept" yaml:"revoked_rows_kept"`
-			EnvironmentRebuilds  []string       `json:"environment_rebuilds" yaml:"environment_rebuilds"`
-			MigrationReplays     []int          `json:"migration_replays" yaml:"migration_replays"`
+			RightsNotRestored    map[string]int `json:"rights_not_restored" yaml:"rights_not_restored"`
+			InvitationsWaiting   int            `json:"invitations_waiting" yaml:"invitations_waiting"`
+			SwitchedOff          int            `json:"switched_off" yaml:"switched_off"`
+			WorkEnded            int            `json:"work_ended" yaml:"work_ended"`
+			// Artifacts that stay whole, new names, and what did not come back
+			// as it was.
+			ArtifactsKept       int                    `json:"artifacts_kept" yaml:"artifacts_kept"`
+			ArtifactsRenamed    []string               `json:"artifacts_renamed" yaml:"artifacts_renamed"`
+			Changes             []backup.RestoreChange `json:"changes" yaml:"changes"`
+			EnvironmentRebuilds []string               `json:"environment_rebuilds" yaml:"environment_rebuilds"`
+			MigrationReplays    []int                  `json:"migration_replays" yaml:"migration_replays"`
 			// Short addresses of artifacts that stayed where they are.
 			AddressesKeptOut []string `json:"addresses_kept_out" yaml:"addresses_kept_out"`
+			// Whom the restore takes for an account here (dry run).
+			PeopleToConfirm []backup.PersonMatch `json:"people_to_confirm" yaml:"people_to_confirm"`
+			ConfirmPeople   string               `json:"confirm_people" yaml:"confirm_people"`
+			// What was missing and what is here and stays.
+			CrewFiles []backup.CrewFiles `json:"crew_files" yaml:"crew_files"`
+			RowsHere  map[string]int     `json:"rows_here" yaml:"rows_here"`
 			// ok | partial | failed, as the server classified it, and the
 			// restore_reports row it was recorded as. Empty from a server
 			// older than the classification.
@@ -433,6 +455,15 @@ var backupRestoreCmd = &cobra.Command{
 			msg += " id=" + out.RestoredWorkspaceID
 		}
 		cli.PrintSuccess(msg)
+		printWhatStays(out.CrewFiles, out.RowsHere, out.DroppedCrewFilesystems, out.DockerPhaseSkipped, dryRun)
+		printRestoreChanges(out.ArtifactsKept, out.ArtifactsRenamed, out.Changes, dryRun)
+		if len(out.PeopleToConfirm) > 0 {
+			fmt.Println("Check each of these people outside this backup:")
+			for _, person := range out.PeopleToConfirm {
+				fmt.Println("  " + person.String())
+			}
+			fmt.Println("To confirm exactly these, restore with --confirm-people " + out.ConfirmPeople)
+		}
 		// The docker-phase warning only matters on a real restore —
 		// dry-run never touches docker, so surfacing "you still need
 		// to provision crews" would mislead the admin into thinking
@@ -641,6 +672,10 @@ var backupRestoreCmd = &cobra.Command{
 			UsersCreated:         out.UsersCreated,
 			InstanceRolesDropped: out.InstanceRolesDropped,
 			RevokedRowsKept:      out.RevokedRowsKept,
+			RightsNotRestored:    out.RightsNotRestored,
+			InvitationsWaiting:   out.InvitationsWaiting,
+			SwitchedOff:          out.SwitchedOff,
+			WorkEnded:            out.WorkEnded,
 			EnvironmentRebuilds:  out.EnvironmentRebuilds,
 			MigrationReplays:     out.MigrationReplays,
 			AddressesKeptOut:     out.AddressesKeptOut,
@@ -658,6 +693,58 @@ var backupRestoreCmd = &cobra.Command{
 		}
 		return restoreOutcomeError(out.Result, out.ReportID, backup.IncompleteCount(out.Incomplete), dryRun)
 	},
+}
+
+// printWhatStays says which crew files a restore adds and what it leaves as it
+// is today.
+func printWhatStays(files []backup.CrewFiles, rows map[string]int, later []string, dockerSkipped, dryRun bool) {
+	if len(files) > 0 {
+		fmt.Println(map[bool]string{false: "Files added:", true: "Files that would be added:"}[dryRun])
+		for _, f := range files {
+			fmt.Println("  " + f.String())
+		}
+	}
+	if len(rows) > 0 {
+		n := 0
+		for _, count := range rows {
+			n += count
+		}
+		fmt.Printf("%d rows of the backup are here already and stay as they are today.\n", n)
+	}
+	if dryRun {
+		fmt.Println("A dry run writes nothing. The restore checks once more that nothing here is lost, and stops if something would be.")
+	}
+	if len(later) > 0 && !dockerSkipped {
+		cli.PrintWarning("These crews are not here now, so their files are not added yet: " + strings.Join(later, ", ") +
+			". Start each with `crewship crew start <crew>`, then restore again with --files-only.")
+	}
+}
+
+// printRestoreChanges says what stays whole and what of the backup does not come
+// back as it was, with the place to turn it on again.
+func printRestoreChanges(kept int, renamed []string, changes []backup.RestoreChange, dryRun bool) {
+	if kept > 0 {
+		fmt.Printf("%d artifact(s) of the backup are here already and stay as they are. Nothing from the backup %s added to them.\n", kept, map[bool]string{false: "was", true: "would be"}[dryRun])
+	}
+	if len(renamed) > 0 {
+		fmt.Printf("Another artifact has the name now, so these %s back under a new one: %s.\n", map[bool]string{false: "came", true: "would come"}[dryRun], strings.Join(renamed, ", "))
+	}
+	if len(changes) == 0 {
+		return
+	}
+	fmt.Println(map[bool]string{false: "What did not come back as it was:", true: "What would not come back as it was:"}[dryRun])
+	states := map[string]string{backup.RestoredNot: "not restored", backup.RestoredOff: "off", backup.RestoredRestricted: "restricted"}
+	for _, change := range changes {
+		line := fmt.Sprintf("  %s: %d %s", change.What, change.Count, states[change.State])
+		if len(change.Names) > 0 {
+			line += " (" + strings.Join(change.Names, ", ")
+			if change.Count > len(change.Names) {
+				line += ", …"
+			}
+			line += ")"
+		}
+		fmt.Println(line + ". " + change.Next)
+	}
 }
 
 // printRestoreGaps prints what the server reported a restore could not bring
@@ -709,24 +796,37 @@ func printRestoreGaps(restored, present, missing, conflicts int, incomplete []ba
 // has to be told: identities it created, authority it did not grant, rows it
 // kept revoked, environments it rebuilds and migrations it re-applied.
 type restoreRepairs struct {
+	SwitchedOff          int
+	WorkEnded            int
 	UsersCreated         int
 	InstanceRolesDropped int
 	RevokedRowsKept      map[string]int
+	RightsNotRestored    map[string]int
+	InvitationsWaiting   int
 	EnvironmentRebuilds  []string
 	MigrationReplays     []int
 	AddressesKeptOut     []string
 }
 
 // printRestoreIdentityAndRepairs prints restoreRepairs in the human form.
-// Created users are a warning, not a success line: each is an account that
-// can sign in on this instance and could not before.
+// Created users are a warning: somebody has to check each of them before they
+// can sign in.
 func printRestoreIdentityAndRepairs(r restoreRepairs, dryRun bool) {
 	if r.UsersCreated > 0 {
-		msg := fmt.Sprintf("%d user account(s) from the bundle were created here and can sign in on this instance. Review them in the member list and remove any that should not have access.", r.UsersCreated)
+		msg := fmt.Sprintf("%d person(s) from the bundle had no account here. They were added suspended and without a password, so that their work keeps its author. An instance administrator checks each of them before letting them in.", r.UsersCreated)
 		if r.InstanceRolesDropped > 0 {
 			msg += fmt.Sprintf("\n  %d of them carried an instance role in the bundle; a workspace or crew bundle never grants instance authority, so they were created without it.", r.InstanceRolesDropped)
 		}
 		cli.PrintWarning(msg)
+	}
+	if n := r.RightsNotRestored["workspace_members"]; n > 0 || r.InvitationsWaiting > 0 {
+		cli.PrintWarning(fmt.Sprintf("Memberships, roles and grants are not taken from a backup: who is a member here keeps today's role. %d of the bundle's %d member(s) wait for an instance administrator to approve their invitation (crewship admin instance invitations).", r.InvitationsWaiting, n))
+	}
+	if r.SwitchedOff > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d schedule(s), webhook(s) and automation(s) came back switched off. Turn on those that should run.", r.SwitchedOff))
+	}
+	if r.WorkEnded > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d run(s), mission(s) and queued task(s) were under way when the backup was made. They were not continued. Start again those that are still needed.", r.WorkEnded))
 	}
 	if len(r.RevokedRowsKept) > 0 {
 		tables := make([]string, 0, len(r.RevokedRowsKept))

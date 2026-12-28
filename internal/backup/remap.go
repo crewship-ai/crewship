@@ -172,6 +172,11 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 	// credential_id is a bare TEXT reference too (no FK, so a routines-only
 	// bundle restores without credentials): a fork binds the approval to the
 	// fork's copy of the credential, or, if it has none, to nothing.
+	// The crew is part of what was approved: a fork binds it to its own copy.
+	"routine_version_approvals": {
+		{column: "workspace_id", refTable: "workspaces", refColumn: "id"},
+		{column: "author_crew_id", refTable: "crews", refColumn: "id"},
+	},
 	"routine_http_credential_approvals": {
 		{column: "workspace_id", refTable: "workspaces", refColumn: "id"},
 		{column: "credential_id", refTable: "credentials", refColumn: "id"},

@@ -147,7 +147,7 @@ func TestListPeerConversations_ReturnsData(t *testing.T) {
 	execOrFatal(t, db,
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('ag2', 'crew1', ?, 'Nela', 'nela')`, wsID)
 	execOrFatal(t, db,
-		`INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat1', 'ag1', ?, 'CHAT', 'ACTIVE')`, wsID)
+		`INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat1', 'ag1', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, wsID)
 	execOrFatal(t, db,
 		`INSERT INTO peer_conversations (id, workspace_id, crew_id, chat_id, from_agent_id, to_agent_id, question, response, status, created_at)
 		 VALUES ('pc1', ?, 'crew1', 'chat1', 'ag1', 'ag2', 'What framework?', 'Tailwind', 'COMPLETED', '2025-01-01T12:00:00Z')`, wsID)
@@ -156,7 +156,7 @@ func TestListPeerConversations_ReturnsData(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew1/peer-conversations", nil)
 	req.SetPathValue("crewId", "crew1")
-	ctx := context.WithValue(req.Context(), ctxWorkspaceID, wsID)
+	ctx := context.WithValue(context.WithValue(req.Context(), ctxWorkspaceID, wsID), ctxUser, &AuthUser{ID: userID})
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
 
@@ -320,12 +320,14 @@ func TestListEscalations_ReturnsData(t *testing.T) {
 		`INSERT INTO escalations (id, workspace_id, crew_id, chat_id, from_agent_id, reason, context, status, created_at)
 		 VALUES ('esc1', ?, 'crew1', 'chat1', 'ag1', 'API conflict', 'Details here', 'PENDING', '2025-01-01T15:00:00Z')`, wsID)
 
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, origin) VALUES ('chat1', 'ag1', ?, 'ROUTINE')`, wsID)
+
 	h := NewQueryHandler(db, nil, nil, "token", logger)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew1/escalations", nil)
 	req.SetPathValue("crewId", "crew1")
 	ctx := context.WithValue(req.Context(), ctxWorkspaceID, wsID)
-	req = req.WithContext(ctx)
+	req = req.WithContext(withUser(ctx, &AuthUser{ID: userID}))
 	w := httptest.NewRecorder()
 
 	h.ListEscalations(w, req)
@@ -837,12 +839,14 @@ func TestListEscalations_IncludesAction(t *testing.T) {
 		`INSERT INTO escalations (id, workspace_id, crew_id, chat_id, from_agent_id, reason, status, resolution, action, redirect_to, resolved_at, created_at)
 		 VALUES ('esc1', ?, 'crew1', 'chat1', 'ag1', 'Wrong agent', 'RESOLVED', 'Viktor handles this', 'redirect', 'viktor', '2025-01-01T16:00:00Z', '2025-01-01T15:00:00Z')`, wsID)
 
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, origin) VALUES ('chat1', 'ag1', ?, 'ROUTINE')`, wsID)
+
 	h := NewQueryHandler(db, nil, nil, "token", logger)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew1/escalations", nil)
 	req.SetPathValue("crewId", "crew1")
 	ctx := context.WithValue(context.WithValue(req.Context(), ctxWorkspaceID, wsID), ctxRole, "OWNER")
-	req = req.WithContext(ctx)
+	req = req.WithContext(withUser(ctx, &AuthUser{ID: userID}))
 	w := httptest.NewRecorder()
 
 	h.ListEscalations(w, req)
@@ -923,6 +927,7 @@ func TestStandup_WithConversationsAndEscalations(t *testing.T) {
 	execOrFatal(t, db,
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('ag2', 'crew1', ?, 'Nela', 'nela')`, wsID)
 
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, origin) VALUES ('chat1', 'ag1', ?, 'CRON')`, wsID)
 	// Insert a peer conversation
 	execOrFatal(t, db,
 		`INSERT INTO peer_conversations (id, workspace_id, crew_id, chat_id, from_agent_id, to_agent_id, question, response, status, escalated, created_at)

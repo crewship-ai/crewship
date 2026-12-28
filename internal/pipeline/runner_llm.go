@@ -105,7 +105,7 @@ var errNoAnthropicCred = errors.New("no active Anthropic credential in workspace
 // assistant's response text; cost + token counts come from the
 // llm.Response that the middleware records in the paymaster ledger.
 func (r *LLMRunner) RunStep(ctx context.Context, req AgentStepRequest) (AgentStepResult, error) {
-	systemPrompt, authorAgentID, err := r.resolveAgentSystemPrompt(ctx, req.AuthorCrewID, req.AgentSlug)
+	systemPrompt, authorAgentID, err := r.resolveAgentSystemPrompt(ctx, req.WorkspaceID, req.AuthorCrewID, req.AgentSlug)
 	if err != nil {
 		// "Agent not found" is a save-time bug we couldn't catch
 		// (slug existed at save, agent deleted between save+run).
@@ -263,7 +263,7 @@ func (r *LLMRunner) RunStep(ctx context.Context, req AgentStepRequest) (AgentSte
 // Returns ErrNotFound when the slug doesn't resolve in the author
 // crew. Empty system prompt is allowed — many lightweight agents
 // are persona-free.
-func (r *LLMRunner) resolveAgentSystemPrompt(ctx context.Context, crewID, slug string) (systemPrompt, agentID string, err error) {
+func (r *LLMRunner) resolveAgentSystemPrompt(ctx context.Context, workspaceID, crewID, slug string) (systemPrompt, agentID string, err error) {
 	if crewID == "" || slug == "" {
 		return "", "", fmt.Errorf("crew_id + agent_slug required")
 	}
@@ -274,10 +274,12 @@ func (r *LLMRunner) resolveAgentSystemPrompt(ctx context.Context, crewID, slug s
 	err = r.db.QueryRowContext(ctx, `
 SELECT a.id, a.system_prompt_legacy
 FROM agents a
+JOIN crews c ON c.id = a.crew_id
 WHERE a.crew_id = ?
+  AND c.workspace_id = ?
   AND a.slug = ?
   AND a.deleted_at IS NULL
-LIMIT 1`, crewID, slug).Scan(&id, &prompt)
+LIMIT 1`, crewID, workspaceID, slug).Scan(&id, &prompt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", fmt.Errorf("agent slug %q not found in crew %q", slug, crewID)
 	}

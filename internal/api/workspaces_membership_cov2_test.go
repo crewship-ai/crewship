@@ -50,6 +50,7 @@ func TestCovWM2AddMember_LicenseGateAndHappyPath(t *testing.T) {
 		t.Fatalf("seed user: %v", err)
 	}
 
+	mustExec(t, db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rec := httptest.NewRecorder()
 	h.AddMember(rec, covWM2Req(userID, wsID, "OWNER", "POST", `{"user_id":"u-add"}`))
 	if rec.Code != http.StatusCreated {

@@ -49,6 +49,8 @@ var roleAllows = map[string]map[string]bool{
 var roleBehaviorExcluded = map[string]string{
 	roleSelf:   "handler authorizes access to the current user's resource",
 	roleInline: "handler authorizes by resource or capability",
+	// Who created the agent and who runs its crew decide, not the role alone.
+	roleAgentEditor: "agent edit rule, pinned by agent_editors_test.go",
 	// The instance gate asks who administers the server, not what role the
 	// caller holds in the workspace this matrix seeds, so the OWNER/ADMIN/
 	// MEMBER grid has nothing to say about it. TestInstanceGate and

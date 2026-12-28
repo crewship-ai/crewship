@@ -94,7 +94,7 @@ func TestRestoreReplayFor_RegistersTheFileMigrationsThatRewriteRows(t *testing.T
 	known := knownMigrationVersionSet()
 	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757,
 		20261211090100, 20261211090200, 20261211090301, 20261211090401, 20261211100200,
-		20261217183356, 20261222003000, 20261224145858} {
+		20261217183356, 20261222003000, 20261224145858, 20261225021448, privateArtifactGroupChatsVersion} {
 		if RestoreReplayFor(v) == nil {
 			t.Errorf("v%d has no restore replay", v)
 		}
@@ -329,6 +329,7 @@ const restoreReplayFloor = 20261114034219
 // migrate_restore_replay.go or be listed here; the reason is what a reviewer
 // checks.
 var restoreReplayExemptions = map[int]string{
+	20261225102642: "installation-specific upgrade evidence is consumed before serving and cannot be inferred from restored rows",
 	20261114213809: "seeds crews.last_selected_image (image rollback bookkeeping) from cached_image; " +
 		"a restored crew with NULL is the before-first-selection state the trigger in the same migration handles",
 	20261118191400: "seeds the instance singleton run_failure_notice_state, which no workspace bundle carries (IntentExcludeRuntime)",
@@ -484,9 +485,17 @@ func TestFileMigrationsWithDMLDeclareRestoreReplay(t *testing.T) {
 			t.Errorf("exemption for v%d matches no row-writing file migration; remove it", v)
 		}
 	}
+	// A migration written in Go has no SQL file to scan, so its replay is held
+	// only to belong to one above the floor.
+	inGo := map[int]bool{}
+	for _, m := range migrations {
+		if m.fn != nil && m.version > restoreReplayFloor {
+			inGo[m.version] = true
+		}
+	}
 	for v := range restoreReplays {
-		if _, ok := writes[v]; !ok {
-			t.Errorf("restore replay for v%d matches no row-writing file migration above the floor", v)
+		if _, ok := writes[v]; !ok && !inGo[v] {
+			t.Errorf("restore replay for v%d matches no row-writing file migration above the floor and no migration in Go", v)
 		}
 	}
 }
@@ -658,14 +667,14 @@ func TestRestoreReplay_ChatRunCreateCapInRestoredWorkspaceOnly(t *testing.T) {
 		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
 		f.exec(`INSERT INTO workspace_artifact_creation_policy (workspace_id, enabled, version, updated_at, chat_run_create_limit) VALUES (?, 1, 1, '2026-12-20T00:00:00Z', ?)`, ws, limit)
 	}
-	// The audit tells a 3 an administrator set from a 3 that was only saved along.
+	// The old format stores 3 even when the audit is absent or records 3 to 3.
 	for ws, previous := range map[string]int{"ws_chose_3": 10, "ws_saved_3": 3} {
 		f.exec(`INSERT INTO audit_logs (id, workspace_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, 'workspace.artifact_creation_policy.update', 'workspace', ?, json_object('previous', json_object('limits', json_object('chat_run_create_limit', ?)), 'current', json_object('limits', json_object('chat_run_create_limit', 3))), '2026-12-20T00:00:00Z')`,
 			"audit_"+ws, ws, ws, previous)
 	}
 	for pass := 0; pass < 2; pass++ {
 		f.replay(20261224080000, "ws_a", "ws_default", "ws_chose_3", "ws_saved_3")
-		for ws, want := range map[string]int{"ws_a": 7, "ws_b": -1, "ws_default": -1, "ws_chose_3": 3, "ws_saved_3": -1} {
+		for ws, want := range map[string]int{"ws_a": 7, "ws_b": -1, "ws_default": 3, "ws_chose_3": 3, "ws_saved_3": 3} {
 			if n := f.count(`SELECT COALESCE(chat_run_create_cap, -1) FROM workspace_artifact_creation_policy WHERE workspace_id = ?`, ws); n != want {
 				t.Errorf("pass %d: %s has %d, want %d", pass, ws, n, want)
 			}

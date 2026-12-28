@@ -184,7 +184,7 @@ func TestWorkspaceServiceVolumeGaps(t *testing.T) {
 				check(proof.Absent)
 				target := openMigratedDBCov(t)
 				for _, dry := range []bool{true, false} {
-					result, err := RestoreBackup(t.Context(), target, RestoreOptions{Path: path, Passphrase: pass, Actor: covAdminActor(), DryRun: dry})
+					result, err := RestoreConfirmed(t.Context(), target, RestoreOptions{Path: path, Passphrase: pass, Actor: covAdminActor(), DryRun: dry})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -316,7 +316,7 @@ func TestServiceVolumesWithoutVaultKey(t *testing.T) {
 	}
 	target := openMigratedDBCov(t)
 	for _, dry := range []bool{true, false} {
-		_, err = RestoreBackup(t.Context(), target, RestoreOptions{Path: portable.Path, Actor: covAdminActor(), Identities: ids, DryRun: dry})
+		_, err = RestoreConfirmed(t.Context(), target, RestoreOptions{Path: portable.Path, Actor: covAdminActor(), Identities: ids, DryRun: dry})
 		if err == nil || !strings.Contains(err.Error(), "cannot be decrypted") {
 			t.Fatalf("dry %v: %v", dry, err)
 		}

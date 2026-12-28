@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -102,7 +103,12 @@ func SendEvent(ctx context.Context, cfg WebhookConfig, event WebhookEvent) error
 		// Do NOT include cfg.URL in the error: it can carry basic-auth
 		// userinfo or signed-URL query params that would land in logs.
 		// The host context is occasionally useful for debugging, so
-		// embed only the redacted scheme+host+path shape.
+		// embed only the redacted scheme+host+path shape. net/http wraps
+		// the cause in an error that quotes the whole URL; take the cause.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return fmt.Errorf("backup webhook: POST %s failed: %w", redactURL(cfg.URL), err)
 	}
 	defer func() { _ = resp.Body.Close() }()

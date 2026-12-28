@@ -30,6 +30,7 @@ type routineStateEntry struct {
 	Key       string `json:"key" yaml:"key"`
 	Value     string `json:"value" yaml:"value"`
 	UpdatedAt string `json:"updated_at" yaml:"updated_at"`
+	Withheld  bool   `json:"withheld,omitempty" yaml:"withheld,omitempty"`
 }
 
 // routineStateBucket mirrors internal/pipeline.StateBucket.
@@ -133,7 +134,11 @@ var routineStateListCmd = &cobra.Command{
 				w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 				fmt.Fprintln(w, "KEY\tVALUE\tUPDATED")
 				for _, e := range b.Entries {
-					fmt.Fprintf(w, "%s\t%s\t%s\n", e.Key, e.Value, e.UpdatedAt)
+					value := e.Value
+					if e.Withheld {
+						value = "(for owners, admins and managers)"
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\n", e.Key, value, e.UpdatedAt)
 				}
 				if err := w.Flush(); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: %v\n", err)

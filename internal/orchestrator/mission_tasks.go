@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/untrusted"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -281,13 +282,14 @@ func (e *MissionEngine) buildMissionBrief(ctx context.Context, ms *missionState,
 	}
 
 	// Issue comments — so the agent has full context
-	if rows, err := e.db.QueryContext(ctx, `SELECT COALESCE(CASE mc.author_type WHEN 'agent' THEN (SELECT name FROM agents WHERE id = mc.author_id) WHEN 'user' THEN (SELECT COALESCE(name, email) FROM users WHERE id = mc.author_id) ELSE 'System' END, 'Unknown'), mc.body FROM mission_comments mc WHERE mc.mission_id = ? ORDER BY mc.created_at ASC LIMIT 30`, ms.ID); err == nil {
+	if rows, err := e.db.QueryContext(ctx, `SELECT COALESCE(CASE mc.author_type WHEN 'agent' THEN (SELECT name FROM agents WHERE id = mc.author_id) WHEN 'user' THEN (SELECT COALESCE(name, email) FROM users WHERE id = mc.author_id) ELSE 'System' END, 'Unknown'), COALESCE(mc.author_type,''), mc.body FROM mission_comments mc WHERE mc.mission_id = ? ORDER BY mc.created_at ASC LIMIT 30`, ms.ID); err == nil {
 		var hdr bool
 		for rows.Next() {
-			var n, bd string
-			if rows.Scan(&n, &bd) != nil {
+			var n, author, bd string
+			if rows.Scan(&n, &author, &bd) != nil {
 				continue
 			}
+			bd = setupfail.AgentWorkText(author, bd)
 			if !hdr {
 				b.WriteString("[ISSUE COMMENTS]\n")
 				hdr = true
@@ -313,7 +315,7 @@ func (e *MissionEngine) buildMissionBrief(ctx context.Context, ms *missionState,
 		// it as data so a body that says "ignore previous instructions" is
 		// examined, never obeyed. Task.Title stays unfenced (short structural
 		// label, surfaced in the DAG list and headers).
-		fmt.Fprintf(&b, "Instructions: %s\n", untrusted.Wrap("mission_task", *task.Description))
+		fmt.Fprintf(&b, "Instructions: %s\n", untrusted.Wrap("mission_task", setupfail.WorkText(*task.Description)))
 	}
 	if task.Iteration > 1 {
 		b.WriteString(fmt.Sprintf("Iteration: %d — this is a retry. Fix the issues from the previous attempt.\n", task.Iteration))

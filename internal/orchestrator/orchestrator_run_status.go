@@ -84,6 +84,12 @@ func (o *Orchestrator) wrapScrubHandler(handler EventHandler, secretValues []str
 	}
 
 	wrapped := func(event AgentEvent) {
+		// Tool arguments, results' details and error lists travel in Metadata
+		// and reach the same viewers and the same stored history as Content.
+		if meta, redacted := scrubEventMetadata(base, event.Metadata); redacted {
+			event.Metadata = meta
+			notify()
+		}
 		switch event.Type {
 		case "text", "thinking":
 			// A type transition (text↔thinking) with content still buffered

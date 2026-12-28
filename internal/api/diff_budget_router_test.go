@@ -39,8 +39,8 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The authenticated caller really is MEMBER in the migrated DB.
-	if _, err := h.db.Exec(`UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, ws, owner); err != nil {
+	// The authenticated caller really is MANAGER in the migrated DB.
+	if _, err := h.db.Exec(`UPDATE workspace_members SET role='MANAGER' WHERE workspace_id=? AND user_id=?`, ws, owner); err != nil {
 		t.Fatal(err)
 	}
 	const secret = "owned-diff-router-jwt-secret-at-least-32-bytes"
@@ -63,11 +63,20 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 		}
 		return token
 	}
-	memberToken := tokenFor(owner)
+	managerToken := tokenFor(owner)
 	if _, err := h.db.Exec(`INSERT INTO users(id,email,full_name)VALUES('owned-outsider','owned-outsider@example.test','Outsider')`); err != nil {
 		t.Fatal(err)
 	}
 	outsiderToken := tokenFor("owned-outsider")
+	// A MEMBER compares routines. What an agent proposes for its memory comes from
+	// conversations, so a MEMBER does not read it.
+	if _, err := h.db.Exec(`INSERT INTO users(id,email,full_name)VALUES('owned-member','owned-member@example.test','Member')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role)VALUES('owned-membership',?,'owned-member','MEMBER')`, ws); err != nil {
+		t.Fatal(err)
+	}
+	memberToken := tokenFor("owned-member")
 	if _, err := h.db.Exec(`INSERT INTO workspaces(id,name,slug)VALUES('owned-other-workspace','Other','owned-other-workspace')`); err != nil {
 		t.Fatal(err)
 	}
@@ -106,14 +115,14 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go func() { defer close(done); request(ctx, pipelineURL, memberToken) }()
+	go func() { defer close(done); request(ctx, pipelineURL, managerToken) }()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("actual authenticated MEMBER did not enter diff computation")
+		t.Fatal("actual authenticated MANAGER did not enter diff computation")
 	}
 	for _, url := range []string{pipelineURL, proposalURL} {
-		rr := request(t.Context(), url, memberToken)
+		rr := request(t.Context(), url, managerToken)
 		if rr.Code != 429 || rr.Header().Get("Retry-After") != "1" || !strings.Contains(rr.Body.String(), "diff service is busy") {
 			t.Fatalf("shared admission: %s status%d %s", url, rr.Code, rr.Body.String())
 		}
@@ -124,9 +133,11 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 	}{
 		{pipelineURL, "", 401}, {proposalURL, "", 401},
 		{pipelineURL, outsiderToken, 403}, {proposalURL, outsiderToken, 403},
+		{pipelineURL, memberToken, 429}, {proposalURL, memberToken, 403},
 		{"/api/v1/workspaces/" + ws + "/pipelines/missing/diff?from=1&to=2", memberToken, 404},
-		{"/api/v1/workspaces/" + ws + "/pipelines/" + slug + "/diff?from=1&to=99", memberToken, 404},
-		{"/api/v1/consolidate/proposed/" + otherProposal + "/diff", memberToken, 404},
+		{"/api/v1/workspaces/" + ws + "/pipelines/missing/diff?from=1&to=2", managerToken, 404},
+		{"/api/v1/workspaces/" + ws + "/pipelines/" + slug + "/diff?from=1&to=99", managerToken, 404},
+		{"/api/v1/consolidate/proposed/" + otherProposal + "/diff", managerToken, 404},
 	} {
 		if rr := request(t.Context(), tc.url, tc.token); rr.Code != tc.status {
 			t.Fatalf("access before busy: %s status%d want%d %s", tc.url, rr.Code, tc.status, rr.Body.String())
@@ -135,14 +146,14 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if rr := request(t.Context(), proposalURL, memberToken); rr.Code != 410 {
+	if rr := request(t.Context(), proposalURL, managerToken); rr.Code != 410 {
 		t.Fatalf("missing source before busy: %d %s", rr.Code, rr.Body.String())
 	}
 	if err := os.WriteFile(path, proposalBody, 0600); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	if rr := request(t.Context(), proposalURL, memberToken); rr.Code != 429 {
+	if rr := request(t.Context(), proposalURL, managerToken); rr.Code != 429 {
 		t.Fatalf("cancel freed running compute: %d", rr.Code)
 	}
 	if computations.Load() != 1 {
@@ -155,8 +166,14 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 		t.Fatal("computation did not release")
 	}
 	for _, url := range []string{pipelineURL, proposalURL} {
-		if rr := request(t.Context(), url, memberToken); rr.Code != 200 {
+		if rr := request(t.Context(), url, managerToken); rr.Code != 200 {
 			t.Fatalf("slot leaked after completion: %s status%d %s", url, rr.Code, rr.Body.String())
+		}
+	}
+	for url, want := range map[string]int{pipelineURL: 200, proposalURL: 403} {
+		rr := request(t.Context(), url, memberToken)
+		if rr.Code != want || want == 200 && !strings.Contains(rr.Body.String(), "changed owned prompt") || want == 403 && strings.Contains(rr.Body.String(), string(proposalBody)) {
+			t.Fatalf("MEMBER %s: status%d want%d %s", url, rr.Code, want, rr.Body.String())
 		}
 	}
 }

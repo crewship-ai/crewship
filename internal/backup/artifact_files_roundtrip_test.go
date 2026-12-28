@@ -76,13 +76,14 @@ func TestArtifactFilesRideWorkspaceBundles(t *testing.T) {
 			target := openDurableArtifactBackupDB(t)
 			if c.contents != nil {
 				seedWorkspace(t, target)
+				rightsExec(t, target, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-owner','`+ws+`','u_admin','OWNER')`)
 			}
 			root := t.TempDir()
 			opts := backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: root}
 			if c.fork {
 				opts.AsWorkspace = "gallery-fork"
 			}
-			res, err := backup.RestoreBackup(t.Context(), target, opts)
+			res, err := backup.RestoreConfirmed(t.Context(), target, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +125,7 @@ func TestArtifactFilesMissingFromDiskAreReported(t *testing.T) {
 	}) {
 		t.Fatalf("gap not recorded: %+v", m.Contents)
 	}
-	res, err := backup.RestoreBackup(t.Context(), openDurableArtifactBackupDB(t), backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: t.TempDir()})
+	res, err := backup.RestoreConfirmed(t.Context(), openDurableArtifactBackupDB(t), backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestArtifactFilesBundleIsRefusedWithoutTheirMigration(t *testing.T) {
 	if _, err := older.Exec(`DELETE FROM _migrations WHERE version=?`, artifactFilesMigration); err != nil {
 		t.Fatal(err)
 	}
-	_, err := backup.RestoreBackup(t.Context(), older, backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: t.TempDir()})
+	_, err := backup.RestoreConfirmed(t.Context(), older, backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: t.TempDir()})
 	if !errors.Is(err, backup.ErrSchemaTooOld) {
 		t.Fatalf("restore = %v, want ErrSchemaTooOld", err)
 	}
@@ -178,7 +179,7 @@ func TestArtifactFilesFollowThePersonToAnotherInstance(t *testing.T) {
 	}
 	actor := artifactFilesActor
 	actor.UserID = "u_target"
-	if _, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: actor, AttachmentRoot: t.TempDir()}); err != nil {
+	if _, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: actor, AttachmentRoot: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	var owner, page string
@@ -235,7 +236,7 @@ func TestArtifactEntryPhotosRideWorkspaceBundles(t *testing.T) {
 	}
 	for _, fork := range []string{"", "garden-fork"} {
 		target, restored := openDurableArtifactBackupDB(t), t.TempDir()
-		if _, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: "artifact-photos-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: restored, AsWorkspace: fork}); err != nil {
+		if _, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: "artifact-photos-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: restored, AsWorkspace: fork}); err != nil {
 			t.Fatal(err)
 		}
 		var home, state string
@@ -251,7 +252,7 @@ func TestArtifactEntryPhotosRideWorkspaceBundles(t *testing.T) {
 		}
 		var proposal string
 		if err := target.QueryRow(`SELECT v.alt||' '||c.version_floor||' '||(SELECT client_state FROM artifact_data_documents WHERE client_state IS NOT NULL)||' '||v.human_user_id||' '||(SELECT count(*) FROM chats h JOIN agents a ON a.id=h.agent_id WHERE h.id=v.chat_id AND a.id=v.agent_id AND h.workspace_id=v.workspace_id)
-			FROM artifact_entry_proposals v JOIN pages p ON p.id=v.page_id AND p.workspace_id=v.workspace_id JOIN artifact_data_collections c ON c.page_id=p.id AND c.name='diary' WHERE v.kind='photo' AND EXISTS(SELECT 1 FROM artifact_entry_proposals WHERE kind='text' AND human_user_id IS NULL)`).Scan(&proposal); err != nil || proposal != "Pond 7 hidden u_admin 1" {
+			FROM artifact_entry_proposals v JOIN pages p ON p.id=v.page_id AND p.workspace_id=v.workspace_id JOIN artifact_data_collections c ON c.page_id=p.id AND c.name='diary' WHERE v.kind='photo' AND EXISTS(SELECT 1 FROM artifact_entry_proposals WHERE kind='text' AND human_user_id='u_left')`).Scan(&proposal); err != nil || proposal != "Pond 7 hidden u_admin 1" {
 			t.Errorf("fork %q: what waits is %q %v", fork, proposal, err)
 		}
 		if got, err := os.ReadFile(filepath.Join(restored, "attachments", home, sha[:2], sha)); err != nil || !bytes.Equal(got, content) {
@@ -282,7 +283,8 @@ func TestARestoreBringsNoEarlierFormBack(t *testing.T) {
 		return []string{`INSERT INTO artifact_entry_approved VALUES('` + ws + `','garden','diary','` + id + `','{}',0)`,
 			`INSERT INTO artifact_entry_approved_photos VALUES('` + ws + `','garden','diary','` + id + `',0,'` + sha + `',9,6,'` + sha + `',9,6,'image/jpeg','Earlier')`}
 	}
-	run(`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('garden','`+ws+`','garden','Garden','u_admin','{}')`,
+	run(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-owner','`+ws+`','u_admin','OWNER')`,
+		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('garden','`+ws+`','garden','Garden','u_admin','{}')`,
 		`INSERT INTO artifact_version_heads(workspace_id,page_id,latest_version) VALUES('`+ws+`','garden',1)`,
 		`INSERT INTO artifact_data_collections(workspace_id,page_id,name) VALUES('`+ws+`','garden','diary')`,
 		`INSERT INTO artifact_file_blobs(workspace_id,page_id,sha256,size_bytes) VALUES('`+ws+`','garden','`+sha+`',15)`)
@@ -301,11 +303,8 @@ func TestARestoreBringsNoEarlierFormBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restore := func(db *sql.DB) (out string) {
+	look := func(db *sql.DB) (out string) {
 		t.Helper()
-		if _, err := backup.RestoreBackup(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: "artifact-photos-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: t.TempDir()}); err != nil {
-			t.Fatal(err)
-		}
 		if err := db.QueryRow(`SELECT 'clients '||COALESCE((SELECT group_concat(id) FROM (SELECT id FROM artifact_client_documents ORDER BY id)),'')||', forms '||(SELECT count(*) FROM artifact_entry_approved)||', client photos '||(SELECT count(*) FROM artifact_client_photos)
 			||', photos '||COALESCE((SELECT group_concat(document_id) FROM (SELECT document_id FROM artifact_entry_photos ORDER BY 1)),'')||', files '||(SELECT count(*) FROM artifact_file_blobs)
 			||', '||(SELECT group_concat(id||' '||COALESCE(client_state,'seen')) FROM (SELECT id,client_state FROM artifact_data_documents ORDER BY id))`).Scan(&out); err != nil {
@@ -313,25 +312,35 @@ func TestARestoreBringsNoEarlierFormBack(t *testing.T) {
 		}
 		return out
 	}
-	const states = ", deleted pending,hidden hidden,photo seen,shown pending,waits pending,was hidden hidden"
+	restore := func(db *sql.DB) string {
+		t.Helper()
+		if _, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: "artifact-photos-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		return look(db)
+	}
 	// The owner hides one entry, takes the photo of another, puts a third back
-	// before clients saw any of it, and deletes three. Those come back for the
-	// owner to decide.
+	// before clients saw any of it, and deletes three. The App is here, so a
+	// restore changes nothing of that.
 	run(`UPDATE artifact_data_documents SET client_state='hidden' WHERE id='hidden'`, `DELETE FROM artifact_entry_photos`, `DELETE FROM artifact_entry_approved`,
 		`DELETE FROM artifact_data_documents WHERE id IN ('deleted','shown','was hidden')`)
-	if got, want := restore(db), "clients photo, forms 0, client photos 0, photos shown, files 1"+states; got != want {
-		t.Errorf("restored\n%s, want\n%s", got, want)
+	before := look(db)
+	if !strings.Contains(before, ", hidden hidden,photo seen,waits pending") {
+		t.Fatalf("the owner left %s", before)
 	}
-	run(`DELETE FROM artifact_entry_photos`, `DELETE FROM artifact_file_blobs`)
-	if got, want := restore(db), "clients photo, forms 0, client photos 0, photos , files 0"+states; got != want {
-		t.Errorf("restored again\n%s, want\n%s", got, want)
+	for range 2 {
+		if got := restore(db); got != before {
+			t.Errorf("restored\n%s, want\n%s", got, before)
+		}
 	}
 	// An App that comes with the restore is as it was.
 	want := "clients deleted,hidden,photo,shown,waits, forms 3, client photos 5, photos photo,shown, files 1, deleted pending,hidden pending,photo seen,shown seen,waits pending,was hidden hidden"
 	if got := restore(openDurableArtifactBackupDB(t)); got != want {
 		t.Errorf("restored elsewhere\n%s, want\n%s", got, want)
 	}
+	// A deleted App comes back to its owner alone: clients see nothing of it.
 	run(`DELETE FROM pages WHERE id='garden'`)
+	want = "clients , forms 3, client photos 0, photos photo,shown, files 1, deleted pending,hidden pending,photo seen,shown seen,waits pending,was hidden hidden"
 	if got := restore(db); got != want {
 		t.Errorf("a deleted App\n%s, want\n%s", got, want)
 	}

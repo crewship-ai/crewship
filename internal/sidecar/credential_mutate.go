@@ -5,18 +5,17 @@ package sidecar
 //
 // Differs from routine_schedule.go / skill_generate.go in one
 // material respect: the backend mirror (internal_credentials_mutate.go)
-// requires X-Caller-User-Id and 401s without it. Autonomous-agent
-// credential mutation is intentionally not supported — every
-// rotation MUST name a human in the audit log. The sidecar still
-// just forwards; the rejection lives at the backend so the rule
-// is enforced in one place.
+// requires a person named in X-Caller-User-Id with a valid
+// X-Caller-Signature: 401 without a person, 403 without proof.
+// Nothing on this side can sign, so credential mutation through
+// here is always refused — every rotation MUST name a human in the
+// audit log. The sidecar still just forwards; the rejection lives
+// at the backend so the rule is enforced in one place.
 //
 // Calling convention:
 //
 //	POST http://localhost:9119/credentials/create
 //	Content-Type: application/json
-//	X-Caller-User-Id: <user id>     (REQUIRED — backend 401s without)
-//	X-Caller-Source:  chat-ui | cli-repl
 //	{
 //	  "name": "GitHub PAT (ci-bot)",
 //	  "type": "SECRET",
@@ -25,8 +24,6 @@ package sidecar
 //
 //	POST http://localhost:9119/credentials/{credentialId}/rotate
 //	Content-Type: application/json
-//	X-Caller-User-Id: <user id>     (REQUIRED)
-//	X-Caller-Source:  chat-ui | cli-repl
 //	{
 //	  "value": "ghp_new_..."
 //	}
@@ -43,6 +40,10 @@ func (s *Server) handleCredentialCreate(w http.ResponseWriter, r *http.Request) 
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	q := url.Values{}
 	q.Set("workspace_id", s.ipc.WorkspaceID)
 	s.proxyToAPI(w, r, http.MethodPost, "/api/v1/internal/credentials?"+q.Encode())
@@ -56,6 +57,10 @@ func (s *Server) handleCredentialCreate(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleCredentialRotate(w http.ResponseWriter, r *http.Request) {
 	if s.ipc == nil {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
+		return
+	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
 		return
 	}
 	// Path shape: /credentials/{credentialId}/rotate

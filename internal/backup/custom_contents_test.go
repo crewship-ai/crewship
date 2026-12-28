@@ -59,7 +59,7 @@ func TestCreateBackup_CustomCategoriesFilterTheBundle(t *testing.T) {
 	}
 
 	// --replace would wipe everything the bundle does not hold.
-	_, err = backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	_, err = backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: "custom-contents-passphrase-123", Replace: true,
 		Actor: backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 	})

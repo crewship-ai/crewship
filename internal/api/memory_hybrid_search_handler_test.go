@@ -56,7 +56,7 @@ func TestMemoryHybridSearch_FTSOnly_HappyPath(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{"query": "outlands", "limit": 5})
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader(body))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 
@@ -100,7 +100,7 @@ func TestMemoryHybridSearch_MissingQuery_400(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{"limit": 5})
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader(body))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -115,7 +115,7 @@ func TestMemoryHybridSearch_BadJSON_400(t *testing.T) {
 	h := NewMemoryHybridSearchHandler(db, newTestLogger())
 
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader([]byte("not json")))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -134,7 +134,7 @@ func TestMemoryHybridSearch_NoEngines_EmptyResult(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{"query": "anything", "limit": 5})
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader(body))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 	if rr.Code != http.StatusOK {

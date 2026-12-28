@@ -73,6 +73,7 @@ func (r *Router) demoAutomationFailure(ctx context.Context, owner string) (strin
 	// the live journal observer cannot dispatch a paid or background run.
 	rule.Enabled = true
 	reg := automation.NewRegistry(nil, pipeline.NewPendingRunStore(queue), automation.Options{Logger: r.logger, Journal: r.Journal()})
+	reg.SetEventReaders(automation.DBEventReaders(r.db))
 	reg.SetInboxAlerter(automation.NewDBInboxAlerter(r.db, r.logger))
 	reg.Load([]automation.Resolved{{Automation: rule, PipelineID: target.ID, PipelineSlug: slug}})
 	for _, event := range events {

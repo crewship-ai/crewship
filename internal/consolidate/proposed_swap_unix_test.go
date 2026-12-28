@@ -150,7 +150,11 @@ func TestWriteProposalCleanupStaysAnchoredAfterRootOpen(t *testing.T) {
 func TestWriteProposalDatabaseCleanupStaysAnchoredAfterRootOpen(t *testing.T) {
 	outputDir := t.TempDir()
 	outsideDir := t.TempDir()
-	db := openDB(t) // Deliberately lacks memory_proposals, so the insert fails.
+	db := openDB(t)
+	// Without memory_proposals the insert fails.
+	if _, err := db.Exec(`DROP TABLE memory_proposals`); err != nil {
+		t.Fatal(err)
+	}
 	defer db.Close()
 	c := &Consolidator{DB: db, Journal: &noopEmitter{}, Logger: quietLogger()}
 	_, err := c.writeProposal(context.Background(), Config{

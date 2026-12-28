@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -131,6 +132,22 @@ func TestParseLevelAccepts(t *testing.T) {
 		got := parseLevel(tc.in)
 		if got != tc.want {
 			t.Errorf("parseLevel(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Token shapes only the output scrubber knows are redacted in the log too: a
+// provider's error can quote the key it refused.
+func TestRedactionCoversScrubberTokenShapes(t *testing.T) {
+	for _, token := range []string{
+		"github_pat_" + strings.Repeat("A", 22) + "_" + strings.Repeat("Zq7", 19),
+		"xoxb-" + strings.Repeat("1", 12) + "-" + strings.Repeat("Ab3", 8),
+		"sk-proj-" + strings.Repeat("a1B", 14),
+	} {
+		var buf bytes.Buffer
+		New("info", "json", &buf).Info("call failed", "error", errors.New("refused key "+token), "detail", token)
+		if strings.Contains(buf.String(), token) {
+			t.Errorf("log line carries the token: %s", buf.String())
 		}
 	}
 }

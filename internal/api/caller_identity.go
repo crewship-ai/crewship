@@ -18,52 +18,40 @@ package api
 //                                  instead, which doesn't carry user
 //                                  identity). The sidecar's
 //                                  proxyToAPIFiltered (coordinator.go)
-//                                  propagates the end-user's id from
-//                                  the originating chat-bridge / CLI
-//                                  repl request as X-Caller-User-Id.
+//                                  passes X-Caller-User-Id on when a
+//                                  request has it. Chat and the CLI do
+//                                  not send it.
 //
-// CallerUserIDFromRequest checks both. The header path returns empty
-// for autonomous-agent tool calls (the chat-bridge omits the header
-// when the agent itself, not a human, initiated the action), which
-// is the discriminator the dual-path handlers use to decide between
-// capability check (user-attributed) and autonomy_level check
-// (autonomous).
+// CallerUserIDFromRequest checks both. An agent can put any id in that
+// header, so it counts only with a signature over the workspace and the id
+// (internaltoken.SignCaller). Without one the internal-auth layer refuses the
+// request (unproven_caller.go), and here it names nobody.
 //
 // CallerSourceFromRequest exposes the parallel X-Caller-Source header
 // for audit logging — "chat-ui", "cli-repl", or empty. It is never
-// used for authorization decisions; the user_id absence/presence is
-// the only gate.
+// used for authorization decisions.
 
 import "net/http"
 
-// Caller source labels — sent by chat-bridge / CLI when proxying a
-// user-initiated action to the sidecar, propagated through to the
-// backend by coordinator.go. Audit log records this verbatim so
-// operators can split capability denies by surface origin without
-// re-deriving from User-Agent strings.
+// Caller source labels a request may carry. Nothing in Crewship sends them
+// today. Audit log records the value verbatim.
 const (
 	CallerSourceChatUI  = "chat-ui"
 	CallerSourceCLIRepl = "cli-repl"
 )
 
-// CallerUserIDFromRequest returns the acting user's id, preferring
-// the AuthMiddleware-populated context value over the header path.
-// Returns empty string when:
-//
-//   - The route has no auth middleware (rare — system routes only).
-//   - The route is /api/v1/internal/* and the sidecar didn't
-//     propagate X-Caller-User-Id (autonomous-agent tool call —
-//     the handler's autonomy_level gate is the authoritative check).
-//
-// Handlers that gate on capability call requireCapabilityOrForbid
-// with this return value as callerUserID — the empty-string branch
-// there bypasses the capability gate and delegates to the
-// handler's autonomy check.
-func CallerUserIDFromRequest(r *http.Request) string {
+// CallerUserIDFromRequest returns the person acting on this request in the
+// workspace: the signed-in one, or the one an internal request names with a
+// valid signature. It returns "" when nobody proved to be acting, which is
+// how an agent's own tool call looks.
+func CallerUserIDFromRequest(r *http.Request, workspaceID string) string {
 	if u := UserFromContext(r.Context()); u != nil && u.ID != "" {
 		return u.ID
 	}
-	return r.Header.Get("X-Caller-User-Id")
+	if id := r.Header.Get("X-Caller-User-Id"); id != "" && verifyCallerSignature(r, workspaceID, id) {
+		return id
+	}
+	return ""
 }
 
 // CallerSourceFromRequest returns the X-Caller-Source header. Empty

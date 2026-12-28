@@ -65,6 +65,12 @@ func (h *ChainHandler) Get(w http.ResponseWriter, r *http.Request) {
 		MaxNodes:            atoiOrZero(r.URL.Query().Get("limit")),
 		JournalAudienceSQL:  strings.ReplaceAll(chataudience.DecisionJournalReadSQL, "journal_entries.", "j."),
 		JournalAudienceArgs: chataudience.DecisionJournalReadArgs(userID),
+		CanReadAssignment: func(ctx context.Context, id string) (bool, error) {
+			var allowed bool
+			err := h.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM assignments a WHERE a.workspace_id=? AND a.id=? AND `+chataudience.AssignmentReadSQL("a")+`)`,
+				append([]any{workspaceID, id}, chataudience.HandedWorkReadArgs(userID)...)...).Scan(&allowed)
+			return allowed, err
+		},
 		// The inbox's own audience, per node (#2986, docs/specs/activity-links.md).
 		CanSeeInbox: inboxAudience(userID, RoleFromContext(r.Context())),
 		CanSeeInboxSource: func(ctx context.Context, id string) (bool, error) {
@@ -73,6 +79,11 @@ func (h *ChainHandler) Get(w http.ResponseWriter, r *http.Request) {
 			err := h.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM inbox_items WHERE workspace_id=? AND id=?`+visibility+`)`,
 				append([]any{workspaceID, id}, args...)...).Scan(&allowed)
 			return allowed, err
+		},
+		InboxTitle: func(ctx context.Context, id string) (string, error) {
+			var title string
+			err := h.db.QueryRowContext(ctx, `SELECT title FROM `+chataudience.InboxForReader(`SELECT * FROM inbox_items WHERE workspace_id=? AND id=?`), workspaceID, id, userID).Scan(&title)
+			return title, err
 		},
 	}
 

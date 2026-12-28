@@ -199,6 +199,9 @@ func (h *PersonaHandler) writeMemoryInventory(w http.ResponseWriter, agentDir, c
 		docs = append(docs, rows...)
 		states["workspace"] = state
 	}
+	if !readsMemoryText(r) {
+		withholdMemoryText(docs)
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"documents": docs, "scopes": states, "peer_generation": "unavailable", "source": "current_files"})
 }

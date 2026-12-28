@@ -7,8 +7,9 @@ import { FitAddon } from "@xterm/addon-fit"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 import { apiFetch } from "@/lib/api-fetch"
 
-/** Connection status for the WebSocket-based terminal session. */
-export type TerminalStatus = "connecting" | "connected" | "disconnected" | "error"
+/** Connection status for the WebSocket-based terminal session. "denied": the
+ *  server refused this person, so connecting again gives the same answer. */
+export type TerminalStatus = "connecting" | "connected" | "disconnected" | "error" | "denied"
 
 interface UseTerminalOptions {
   containerRef: React.RefObject<HTMLDivElement | null>
@@ -121,6 +122,7 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalResult {
 
         // Open WebSocket (without token in URL — authenticate after open).
         const ws = new WebSocket(wsUrl)
+        let denied = false
         ws.binaryType = "arraybuffer"
         wsRef.current = ws
 
@@ -150,8 +152,9 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalResult {
             try {
               const msg = JSON.parse(event.data)
               if (msg.type === "error") {
+                denied = msg.code === "access_denied"
                 terminal.writeln(`\r\n\x1b[31mError: ${msg.message}\x1b[0m`)
-                setStatus("error")
+                setStatus(denied ? "denied" : "error")
               } else if (msg.type === "info") {
                 terminal.writeln(`\r\n\x1b[33m${msg.message}\x1b[0m`)
               }
@@ -163,14 +166,14 @@ export function useTerminal(options: UseTerminalOptions): UseTerminalResult {
         }
 
         ws.onclose = () => {
-          if (!isCancelled()) {
+          if (!isCancelled() && !denied) {
             terminal.writeln("\r\n\x1b[90m[Connection closed]\x1b[0m")
             setStatus("disconnected")
           }
         }
 
         ws.onerror = () => {
-          if (!isCancelled()) setStatus("error")
+          if (!isCancelled() && !denied) setStatus("error")
         }
 
         // Terminal input → WebSocket.

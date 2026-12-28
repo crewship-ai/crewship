@@ -16,7 +16,8 @@ import (
 // same run_id filter used by Activity. Both runs deliberately use one agent.
 func TestRunDefinition_JournalToolEventsStayWithTheirRun(t *testing.T) {
 	db := testutil.MigratedSQLDB(t)
-	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES ('ws_correlation', 'Correlation', 'correlation')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES ('ws_correlation', 'Correlation', 'correlation');
+		INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew_owner', 'ws_correlation', 'Owner', 'owner')`); err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

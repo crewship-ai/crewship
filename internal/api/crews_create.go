@@ -394,6 +394,12 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if u := UserFromContext(r.Context()); u != nil {
+		if err := addCrewCreatorTx(r.Context(), tx, workspaceID, crewID, u.ID, now); err != nil {
+			replyInternalError(w, h.logger, "create crew", err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit crew creation", err)
 		return
@@ -427,8 +433,8 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		AllowedDomains:        allowedDomainsOut,
 		AllowPrivateEndpoints: req.AllowPrivateEndpoints,
 		RuntimeImage:          req.RuntimeImage,
-		DevcontainerConfig:    req.DevcontainerConfig,
-		MiseConfig:            req.MiseConfig,
+		storedDevcontainer:    req.DevcontainerConfig,
+		storedMise:            req.MiseConfig,
 		ServicesJSON:          (*publicServiceConfig)(req.ServicesJSON),
 		CreatedAt:             now,
 		UpdatedAt:             now,
@@ -443,6 +449,13 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		advisories = append(advisories, adv)
 	}
 
+	// A MANAGER may create a crew but not change it afterwards, so the answer
+	// follows the same rule as every later read.
+	visible, err := mayReadCrewSetup(r.Context(), h.db, r, crewID)
+	if err != nil {
+		h.logger.Warn("read crew Manage grant", "crew_id", crewID, "error", err)
+	}
+	created.showEnvironment(visible)
 	writeJSON(w, http.StatusCreated, crewResponseWithAdvisories{
 		crewResponse: created,
 		Warnings:     advisories,

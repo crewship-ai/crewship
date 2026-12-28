@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,6 +54,17 @@ func testUnqualifiedChatWorkbook(t *testing.T, s *sitScenario, workbook func(sit
 	w = s.humanRequest(http.MethodGet, "", preview.SessionToken, nil, documents.readSnapshot)
 	if w.Code != 200 || !bytes.Equal(workbookRead(t, w).Bytes, before) {
 		t.Fatalf("preview read: %d", w.Code)
+	}
+	next := craftNativeOpenStreamHandler(t, s.f.rig, s.human, preview.SessionToken, func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("slug", "sheet-own")
+		s.m.human.events(w, r)
+	})
+	event, snapshot := next()
+	if event != "sheet_agent_presence_snapshot" || len(snapshot) != 1 || !reflect.DeepEqual(snapshot["operations"], []any{}) {
+		t.Fatalf("preview presence: %s %v", event, snapshot)
+	}
+	if event, data := next(); event != "document_version" || len(data) != 1 || data["version"] != "2" {
+		t.Fatalf("preview version: %s %v", event, data)
 	}
 	cells := s.headSheets(preview.SessionToken)
 	cells["L"]["B8"] = "must not publish"

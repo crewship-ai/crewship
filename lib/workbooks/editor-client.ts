@@ -9,6 +9,7 @@
 
 import { apiFetch, tryRefresh, type ApiFetchInit, type RefreshResult } from "@/lib/api-fetch"
 import { getAuthMode } from "@/lib/server-base"
+import { requestSessionEpoch, SessionChangedError } from "@/lib/workspace-availability"
 import { createWorkbookHttpTransport, isBundleDigest, parseWorkbookSession, type WorkbookSession, type WorkbookTransport } from "./bridge"
 
 /** Workspace feature flag that switches a workbook Page from the read-only preview to the editor. */
@@ -125,13 +126,18 @@ export function createEditorFetch(deps: {
 }): Fetch {
   return async (url, init) => {
     const call = () => deps.apiFetch(url, { ...(init as ApiFetchInit), skipRefresh: true })
+    const startedFor = requestSessionEpoch()
     const first = await call()
     if (first.status !== 401) return first
     const body = await first.clone().json().catch(() => null)
     const error = object(body) && typeof body.error === "string" ? body.error : ""
     if (error === EDITOR_SESSION_EXPIRED_ERROR || deps.bearer() || error === "session_revoked" || error === "session_invalid") return first
+    // Neither renewed nor sent again for a session that began while this request waited.
+    if (requestSessionEpoch() !== startedFor) return first
     const refreshed = await deps.tryRefresh()
+    if (requestSessionEpoch() !== startedFor) return first
     if (refreshed === "ok") return call()
+    if (refreshed === "session_changed") throw new SessionChangedError()
     if (refreshed === "retryable_failed") return new Response(JSON.stringify({ error: "refresh_unavailable" }), { status: 503, headers: { "content-type": "application/json", "retry-after": "5" } })
     return first
   }

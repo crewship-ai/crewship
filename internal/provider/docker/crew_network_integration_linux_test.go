@@ -131,6 +131,31 @@ func TestCrewNetworkIsolationIntegration(t *testing.T) {
 			t.Fatalf("%s resolved its pg service to %q, want %q", slug, strings.TrimSpace(out), want)
 		}
 	}
+	// On the shared network the name could lead to any crew's service. On a
+	// crew's own it must lead to its own or nowhere, also when the crew has no
+	// such service or it is stopped. Asked repeatedly: Docker's DNS answers
+	// several containers with one alias in turn.
+	bare := provider.CrewConfig{ID: "crewnet-d-001", Slug: "net-d", MemoryMB: 128, CPUs: 0.25}
+	p.cfg.CrewNetworkCrews = append(p.cfg.CrewNetworkCrews, bare.Slug)
+	bareID, err := p.EnsureCrewRuntime(ctx, bare)
+	if err != nil {
+		t.Fatalf("EnsureCrewRuntime %s: %v", bare.Slug, err)
+	}
+	ids[bare.Slug] = bareID
+	defer func() {
+		_ = p.RemoveCrewRuntime(context.Background(), bareID)
+		_, _ = p.client.NetworkRemove(context.Background(), p.crewNetworkName(bare.ID), client.NetworkRemoveOptions{})
+	}()
+	if err := p.RemoveCrewServices(ctx, crews[0].ID, crews[0].Slug); err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"net-a", "net-d"} {
+		for range 6 {
+			if out, _ := crewNetExec(ctx, t, p, ids[slug], false, "sh", "-c", "nc -w 1 pg 5432 </dev/null"); strings.Contains(out, "crew-") {
+				t.Fatalf("%s has no pg service, but the name led to %q", slug, strings.TrimSpace(out))
+			}
+		}
+	}
 }
 
 // crewNetExec runs cmd in a container as root (test containers, not agents)

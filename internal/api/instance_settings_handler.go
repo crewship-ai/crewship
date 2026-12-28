@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/crewnetworks"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -93,6 +94,7 @@ var protectedKeys = []string{
 	"instance.bootstrap_at",
 	"instance.first_user_id",
 	"schema.version",
+	crewnetworks.SettingKey,
 }
 
 // isProtectedKey reports whether `key` is on the deletion-protected
@@ -243,6 +245,12 @@ func (h *InstanceSettingsHandler) Put(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if diagnosticsKey(key) {
 		writeProblem(w, r, http.StatusForbidden, "Use the instance diagnostics settings")
+		return
+	}
+	if key == crewnetworks.SettingKey {
+		// Recorded when the installation was created. A write here would skip
+		// the operator's setting and the check that the runtime can do it.
+		writeProblem(w, r, http.StatusForbidden, "Set CREWSHIP_CREW_NETWORK_ALL or container.crew_network_all on the server instead")
 		return
 	}
 	if key == "" {

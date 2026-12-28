@@ -1,11 +1,13 @@
 import React, { useEffect } from "react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { act, render, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
 vi.mock("@/lib/artifact-drafts", () => ({ suspendOtherArtifactDrafts: vi.fn(async () => {}), finishArtifactDraftIdentity: vi.fn(), captureArtifactDrafts: vi.fn(async () => []), removeCapturedArtifactDrafts: vi.fn(async () => {}), captureLegacyLocalDrafts: vi.fn(() => []), removeCapturedLegacyLocalDrafts: vi.fn() }))
 vi.mock("@/lib/document-queue", () => ({ suspendOtherDocumentDrafts: vi.fn(async () => {}), captureDocumentDrafts: vi.fn(async () => []), removeCapturedDocumentDrafts: vi.fn(async () => {}) }))
 import { AuthProvider, useAuth, sessionRetryPolicy } from "@/hooks/use-auth"
 import { AUTH_CHANNEL } from "@/lib/api-fetch"
+import { readThrough } from "@/lib/stale-cache"
 
 // The draft-admission key remounts the tree so components holding one person's
 // drafts are dropped when that person is replaced. The first settle and a
@@ -66,6 +68,54 @@ it("remounts children when the settled person is replaced by another", async () 
   await act(async () => { await auth.refresh() })
   expect(auth.session?.user.id).toBe("bob")
   expect(mounts).toBe(2)
+})
+
+it("keeps lists in memory for the same person and drops them, and late answers, for another", async () => {
+  mockFetch.mockResolvedValueOnce(user("alice"))
+  render(<AuthProvider><Probe /></AuthProvider>)
+  await waitFor(() => expect(auth.session?.user.id).toBe("alice"))
+  const never = () => new Promise<string>(() => {})
+  await readThrough("kept", async () => "alice's").fresh
+  let late!: (value: string) => void
+  const pending = readThrough("late", () => new Promise<string>((resolve) => { late = resolve })).fresh
+
+  mockFetch.mockResolvedValueOnce(user("alice"))
+  await act(async () => { await auth.refresh() })
+  expect(readThrough("kept", never).value).toBe("alice's")
+
+  mockFetch.mockResolvedValueOnce(user("bob"))
+  await act(async () => { await auth.refresh() })
+  expect(auth.session?.user.id).toBe("bob")
+  late("alice's")
+  await pending
+  expect(readThrough("kept", never).value).toBeUndefined()
+  expect(readThrough("late", never).value).toBeUndefined()
+})
+
+it("clears the query cache for another person only", async () => {
+  const queries = new QueryClient()
+  mockFetch.mockResolvedValueOnce(user("alice"))
+  render(<QueryClientProvider client={queries}><AuthProvider><Probe /></AuthProvider></QueryClientProvider>)
+  await waitFor(() => expect(auth.session?.user.id).toBe("alice"))
+  queries.setQueryData(["crews", "ws"], "alice's")
+  mockFetch.mockResolvedValueOnce(user("alice"))
+  await act(async () => { await auth.refresh() })
+  expect(queries.getQueryData(["crews", "ws"])).toBe("alice's")
+  mockFetch.mockResolvedValueOnce(user("bob"))
+  await act(async () => { await auth.refresh() })
+  expect(auth.session?.user.id).toBe("bob")
+  expect(queries.getQueryData(["crews", "ws"])).toBeUndefined()
+})
+
+it("keeps the query cache when a signed-out page signs in", async () => {
+  const queries = new QueryClient()
+  mockFetch.mockResolvedValueOnce(signedOut())
+  render(<QueryClientProvider client={queries}><AuthProvider><Probe /></AuthProvider></QueryClientProvider>)
+  await waitFor(() => expect(auth.status).toBe("unauthenticated"))
+  queries.setQueryData(["public"], "kept")
+  mockFetch.mockResolvedValueOnce(user("bob"))
+  await act(async () => { await auth.refresh() })
+  expect(queries.getQueryData(["public"])).toBe("kept")
 })
 
 it("remounts children when the settled person signs out", async () => {

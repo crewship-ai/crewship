@@ -126,6 +126,17 @@ func (h *PageHandler) artifactSlidesAuthority(r *http.Request, k artifacts.Versi
 		if run != nil {
 			isOwner = run.HumanUserID == owner
 		}
+		if run != nil && isOwner {
+			rec, e := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
+			if e != nil {
+				return "", artifacts.VersionSelection{}, e
+			}
+			sharedOnly, e := h.runReadsSharedOnly(ctx, tx, rec)
+			if e != nil {
+				return "", artifacts.VersionSelection{}, e
+			}
+			isOwner = !sharedOnly
+		}
 		isEditor := false
 		var rec *pageRecord
 		// A run answering a question reads the asked version with the person's

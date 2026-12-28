@@ -506,7 +506,7 @@ func TestCovARCallbackCredentials_NilStore_Returns500(t *testing.T) {
 	}
 }
 
-// SignOut with a valid access cookie exercises findSessionID's access-cookie
+// SignOut with a valid access cookie exercises browserSessions' access-cookie
 // branch (the existing TestNextAuth_SignOut sends no cookie, so that branch
 // returns "" immediately). Here the session id is recovered and the row is
 // revoked.

@@ -29,8 +29,8 @@ func dcSeedComposioWSServer(t *testing.T, db *sql.DB, id, wsID, name, endpoint s
 func dcSeedDefaults(t *testing.T, db *sql.DB, wsID, userID, serverID string) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO composio_settings
-		(workspace_id, encrypted_api_key, base_url, default_user_id, default_mcp_server_id, created_at, updated_at)
-		VALUES (?, 'x', '', ?, ?, datetime('now'), datetime('now'))`,
+		(workspace_id, encrypted_api_key, base_url, label, default_user_id, default_mcp_server_id, created_at, updated_at)
+		VALUES (?, 'x', '', '', ?, ?, datetime('now'), datetime('now'))`,
 		wsID, userID, serverID); err != nil {
 		t.Fatalf("dcSeedDefaults: %v", err)
 	}

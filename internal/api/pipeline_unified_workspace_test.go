@@ -20,6 +20,7 @@ func TestManualRun_PinnedVersionChecksHistoricalCredentials(t *testing.T) {
 	if _, err := h.db.Exec(`UPDATE pipeline_versions SET definition_json=? WHERE pipeline_id=? AND version=1`, old, "pin_cred"); err != nil {
 		t.Fatal(err)
 	}
+	approveStoredRoutines(t, h.db)
 	for _, tc := range []struct {
 		body   string
 		status int

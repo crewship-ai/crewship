@@ -4,7 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, expect, it, vi } from "vitest"
 import fixture from "@/internal/api/testdata/chat-e2/decision-escalation-pending.json"
 import answered from "@/internal/api/testdata/chat-e2/decision-escalation-answered.json"
+import waitpointPending from "@/internal/api/testdata/chat-e2/decision-waitpoint-pending.json"
+import waitpointApproved from "@/internal/api/testdata/chat-e2/decision-waitpoint-approved.json"
+import waitpointRejected from "@/internal/api/testdata/chat-e2/decision-waitpoint-rejected.json"
 import { DecisionRefSchema } from "@/lib/chat-e2-cards"
+import { toast } from "@/lib/toast"
 import { useChatDecisionAnswer } from "../use-chat-decision-answer"
 const { fetch } = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: fetch }))
@@ -106,4 +110,19 @@ it("a reload (no request on the wire) still shows a stored answer as unconfirmed
  expect(hook.result.current.recovery).toMatchObject({ key: "old" })
  expect(hook.result.current.handoff).toBeNull()
  expect(fetch).not.toHaveBeenCalled()
+})
+it.each([
+ ["approved", "true", 1], ["approved", "false", 0], ["approved", null, 0], ["rejected", "true", 0],
+])("a %s waitpoint with the queue header %s says %i times that it waits", async (status, header, times) => {
+ const said = vi.spyOn(toast, "success").mockImplementation(() => 1)
+ const pending = DecisionRefSchema.parse(waitpointPending)
+ const receipt = status === "approved" ? waitpointApproved : waitpointRejected
+ fetch.mockResolvedValueOnce(new Response(JSON.stringify(receipt), { status: 200, headers: header === null ? {} : { "X-Crewship-Queue-Paused": header } }))
+ const client = new QueryClient()
+ const wrapper = ({ children }: {children: React.ReactNode}) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+ const hook = renderHook(() => useChatDecisionAnswer({ workspaceId: pending.entity.workspace_id, userId: "viewer", chatId: "chat", reference: pending, onChanged: vi.fn(), onUnauthorized: vi.fn() }), { wrapper })
+ const { resolution } = receipt.decision
+ const answer = { source_id: pending.decision.source.id, expected_version: pending.decision.source.version, action: "answer" as const, action_id: resolution.action_id, values: resolution.values }
+ await act(async () => expect(await hook.result.current.answer(answer, `queue-${status}-${header}`)).toBe("saved"))
+ expect(said.mock.calls.filter(([text]) => text === "Approved. Waiting for an administrator to resume the queue.")).toHaveLength(times)
 })

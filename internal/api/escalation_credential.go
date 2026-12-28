@@ -414,6 +414,12 @@ func (h *QueryHandler) resolveCredentialDecision(ctx context.Context, d credenti
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 
+	if d.action != "reject" {
+		if err := requireIndependentApprover(ctx, tx, originEscalation, d.escalationID, d.workspaceID, d.credentialID, d.userID); err != nil {
+			return false, err
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	// A CREDENTIAL escalation stores no resolution at all (#2376). This column
 	// used to hold the human-typed secret, encrypted — a second vault with no

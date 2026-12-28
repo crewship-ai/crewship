@@ -8,16 +8,14 @@ export interface KeeperLiveEvent {
   request_type: string
   agent_name: string
   credential_name: string
-  intent: string
-  command?: string
   decision: string
-  reason: string
   risk_score: number
   exit_code?: number
   decided_at: string
 }
 
-export type KeeperWsStatus = "disconnected" | "connecting" | "connected"
+/** "denied": the server refused the channel, so no live event will arrive. */
+export type KeeperWsStatus = "disconnected" | "connecting" | "connected" | "denied"
 
 interface UseAdminWebSocketOptions {
   enabled: boolean
@@ -73,6 +71,10 @@ export function useAdminWebSocket({ enabled, workspaceId }: UseAdminWebSocketOpt
         ws.onmessage = (event) => {
           try {
             const msg = JSON.parse(event.data)
+            if (msg.type === "error" && msg.channel === `keeper:${workspaceId}`) {
+              setKeeperWsStatus("denied")
+              return
+            }
             if (msg.type === "keeper_event" && msg.payload) {
               setKeeperLiveEvents((prev) => [msg.payload as KeeperLiveEvent, ...prev].slice(0, 100))
             }

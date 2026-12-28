@@ -55,7 +55,7 @@ func TestMemoryHybridSearch_CrewShared_NonMember_403(t *testing.T) {
 	// Requesting crew B's shared memory → 403, even though B is in the same ws.
 	body, _ := json.Marshal(map[string]any{"query": "x", "scope": "crew_shared", "crew_id": crewB})
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader(body))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 	if rr.Code != http.StatusForbidden {
@@ -74,7 +74,7 @@ func TestMemoryHybridSearch_CrewShared_Member_OK(t *testing.T) {
 	// No engine wired → empty result, but the membership gate must pass (200).
 	body, _ := json.Marshal(map[string]any{"query": "x", "scope": "crew_shared", "crew_id": crewA})
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader(body))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 	if rr.Code != http.StatusOK {
@@ -90,7 +90,7 @@ func TestMemoryHybridSearch_CrewShared_MissingCrewID_400(t *testing.T) {
 	h := NewMemoryHybridSearchHandler(db, newTestLogger())
 	body, _ := json.Marshal(map[string]any{"query": "x", "scope": "crew_shared"})
 	req := httptest.NewRequest("POST", "/api/v1/memory/search/hybrid", bytes.NewReader(body))
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Search(rr, req)
 	if rr.Code != http.StatusBadRequest {

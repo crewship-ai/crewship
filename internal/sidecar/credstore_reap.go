@@ -53,6 +53,10 @@ func (s *Server) reapRevokedCredentials(ctx context.Context) {
 	if s.ipc.CrewID != "" {
 		endpoint += "&crew_id=" + url.QueryEscape(s.ipc.CrewID)
 	}
+	if s.githubBroker != nil {
+		// The listing leaves CLI tokens out, and what it leaves out is dropped.
+		endpoint += "&include_cli_tokens=true"
+	}
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		s.logger.Warn("credential reap: build request", "error", err)

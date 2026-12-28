@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,9 @@ type cacheImage struct {
 	Size         int64    `json:"size" yaml:"size"`
 	CreatedAt    int64    `json:"created_at" yaml:"created_at"`
 	ReferencedBy []string `json:"referenced_by" yaml:"referenced_by"`
+	// Only an instance administrator is told about other workspaces.
+	UsedByAnotherWorkspace bool `json:"used_by_another_workspace,omitempty" yaml:"used_by_another_workspace,omitempty"`
+	KeptForRollback        bool `json:"kept_for_rollback,omitempty" yaml:"kept_for_rollback,omitempty"`
 }
 
 var crewCacheCmd = &cobra.Command{
@@ -46,7 +50,14 @@ var crewCacheListCmd = &cobra.Command{
 		headers := []string{"TAG", "SIZE", "CREATED", "USED BY"}
 		rows := make([][]string, 0, len(imgs))
 		for _, img := range imgs {
-			used := strings.Join(img.ReferencedBy, ", ")
+			users := img.ReferencedBy
+			if img.UsedByAnotherWorkspace {
+				users = append(slices.Clone(users), "another workspace")
+			}
+			if img.KeptForRollback {
+				users = append(slices.Clone(users), "kept for rollback")
+			}
+			used := strings.Join(users, ", ")
 			if used == "" {
 				used = "—"
 			}
@@ -74,8 +85,11 @@ var crewCachePruneCmd = &cobra.Command{
 and/or not referenced by any live crew.
 
 With no flags, defaults to --older-than 30d (and leaves referenced images alone).
-Always refuses to delete an image currently referenced by a crew's cached_image
-column, unless --force is passed.`,
+An image a crew uses, in this or another workspace, is always left alone;
+--force only skips the confirmation.
+
+Images no crew uses belong to the whole server, so only an instance
+administrator sees and removes them. Anyone else finds nothing to prune.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -110,7 +124,7 @@ column, unless --force is passed.`,
 		var targets []cacheImage
 		for _, img := range imgs {
 			// Never touch images a live crew still references, regardless of age.
-			if len(img.ReferencedBy) > 0 {
+			if len(img.ReferencedBy) > 0 || img.UsedByAnotherWorkspace || img.KeptForRollback {
 				continue
 			}
 			ageOK := true

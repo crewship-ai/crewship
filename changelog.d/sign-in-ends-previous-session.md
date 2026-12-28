@@ -1,0 +1,2 @@
+- **Signing in ends the session this browser had before.** Other browsers and devices stay signed in.
+- **A page open in another tab stops when somebody else signs in.** It is hidden until Crewship knows who is signed in. Save your work, also in Word and Sheet, before you sign in as somebody else in the same browser. This does not apply when the app uses a server at another address.

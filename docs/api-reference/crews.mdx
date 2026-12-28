@@ -188,8 +188,9 @@ context where supported, or `X-Workspace-ID` as described above.
 | `mcp_config_json` | string? | Raw MCP server config JSON |
 | `escalation_config` | string? | Escalation policy config JSON |
 | `runtime_image` | string? | Custom runtime image (e.g., `ghcr.io/org/runtime:1.0`) |
-| `devcontainer_config` | string? | Raw devcontainer.json (max 100 KB) |
-| `mise_config` | string? | Mise JSON/TOML (10 KiB configuration; native lock separately bounded) |
+| `devcontainer_config` | string? | Raw devcontainer.json (max 100 KB). Returned only to an owner, an admin or a manager of this crew; left out for everyone else. |
+| `mise_config` | string? | Mise JSON/TOML (10 KiB configuration; native lock separately bounded). Returned only to an owner, an admin or a manager of this crew; left out for everyone else. |
+| `environment` | object | What everyone who sees the crew may know about its environment: `configuration_visible` (`false` when the two fields above were left out), `configured` (`false` on the built-in default), `privileged`, `features` (references without options) and `tools` (`name`, `version`). It never contains a command, an environment value or a mount. A feature or a version that is not in the ordinary form is shown as `custom feature` or an empty version |
 | `services_json` | string? | Sidecar services JSON (max 64 KB). **Redacted on every read** when any service carries a field beyond `name`, `image`, `ports`, `env_refs` and `volumes` (`env`, `command`, `healthcheck`, or any unknown key) — regardless of the caller's role: the field is then the literal string `[service configuration withheld: contains private runtime settings]`, never a services array. Crew read permission is not permission to read a password |
 | `cached_image` | string? | Locally built image tag (set by provisioner) |
 | `config_hash` | string? | Hash of devcontainer/mise/runtime inputs used for `cached_image` |
@@ -464,6 +465,8 @@ DELETE /api/v1/crews/{crewId}?workspace_id={workspaceId}
 
 Manage the per-crew membership roster and optional per-crew role overrides that win over the workspace role for crew-scoped permissions.
 
+The person who creates a crew, by hand, from a template or recipe, or with `crewship apply`, becomes its member with the inherited workspace role. Existing crews are not changed. Membership is what opens the crew's files and terminal to people who are not workspace owners or admins.
+
 ### List Members
 
 ```
@@ -480,7 +483,7 @@ GET /api/v1/crews/{crewId}/members?workspace_id={workspaceId}
 POST /api/v1/crews/{crewId}/members?workspace_id={workspaceId}
 ```
 
-**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role. Only `OWNER` and `ADMIN` may add themselves; a `MANAGER` is added by someone else.
 
 **Request Body:**
 
@@ -501,6 +504,7 @@ POST /api/v1/crews/{crewId}/members?workspace_id={workspaceId}
 | Status | Condition |
 |---|---|
 | `400` | Missing `user_id`, invalid `role`, or user is not a workspace member |
+| `403` | Role below `MANAGER` without a Manage grant for the crew, or a caller below `ADMIN` adding themselves |
 | `404` | Crew not found |
 | `409` | User is already a member of this crew |
 
@@ -652,7 +656,7 @@ get/set`](/cli/policy).
 | Field | Values | Meaning |
 |-------|--------|---------|
 | `autonomy_level` | `strict` / `guided` / `trusted` / `full` | How much an agent can do without operator approval. `strict` queues everything; `full` auto-applies most decisions. |
-| `behavior_mode` | `warn` / `block` | What the behavior monitor does on a flagged action — `warn` lets it through with a journal entry, `block` rejects. |
+| `behavior_mode` | `warn` / `block` | What the behavior monitor does on a flagged action — For a denied tool call, `warn` adds a non-blocking inbox item (at `full` only a record) and `block` a blocking one at `strict` and `guided` (at `trusted` only a record). Neither stops the agent. |
 | `whole_run_approval` | boolean, default `false` | Explicitly match the existing whole-run `agent_run` approval rule. Strict/guided block, trusted reviews asynchronously, full bypasses it. Omitted/null in PUT preserves the saved setting. |
 
 ### Get Crew Policy
@@ -1751,7 +1755,9 @@ GET /api/v1/crews/{crewId}/assignments?workspace_id={workspaceId}
 
 **Request:** `crewId` is a required path parameter and `workspace_id` is the workspace query parameter. No request body.
 
-List task assignments for a crew, newest first. `limit` (default 50, max 100)
+List task assignments for a crew, newest first. An assignment that started in a
+person's chat and belongs to no issue is listed only for people who can read that
+chat. `limit` (default 50, max 100)
 and `offset` page through the rows. Optional filters, applied before the page
 is cut:
 
@@ -1788,7 +1794,7 @@ GET /api/v1/crews/{crewId}/peer-conversations?workspace_id={workspaceId}
 
 **Request:** `crewId` is a required path parameter and `workspace_id` is the workspace query parameter. No request body.
 
-List peer-to-peer conversations between agents in a crew, newest first.
+List peer-to-peer conversations between agents in a crew, newest first. A conversation that started in a person's chat is listed only for people who can read that chat.
 
 | Query parameter | Type | Description |
 |---|---|---|
@@ -1813,7 +1819,7 @@ GET /api/v1/crews/{crewId}/standup?workspace_id={workspaceId}
 
 **Request:** `crewId` is a required path parameter; optional query parameters are `crew_id` and `since`. No request body.
 
-Get standup summary for a crew.
+Get standup summary for a crew. Conversations and escalations that started in a person's chat appear only for people who can read that chat.
 
 **Response:** `200 OK` with `crew_id`, `date`, `summary`, and `items` fields.
 
@@ -1874,6 +1880,10 @@ filter.
 
 Any past-deadline question in the workspace is settled before the list is
 built, so a row can never be listed as `PENDING` past its own `deadline_at`.
+
+A question raised in a person's chat is listed for the people who can read that
+chat. When the agent asked it during work another agent handed over, managers see
+it too, because they can answer it.
 
 **Response:** `200 OK` with an array of escalation objects. Each carries
 `deadline_at` (nullable) alongside `status`, `action`, `resolution`,
@@ -2006,7 +2016,8 @@ GET /api/v1/escalations/pending-count?workspace_id={workspaceId}
 
 Returns count of pending escalations across the workspace. Past-deadline
 questions are settled first, so an unanswered escalation stops being counted
-once its deadline passes instead of accumulating forever.
+once its deadline passes instead of accumulating forever. The count covers the
+questions the caller can see in [List Escalations](#list-escalations).
 
 **Response:** `200 OK` with `{ "count": integer }`.
 

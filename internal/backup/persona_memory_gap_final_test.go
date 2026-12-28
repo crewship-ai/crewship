@@ -122,7 +122,7 @@ func TestRestore_OldBundlePersonaMemoryGapIsNotPartial(t *testing.T) {
 			restore := func(path string, dryRun bool) (*backup.RestoreResult, []string) {
 				t.Helper()
 				var logs []string
-				res, err := backup.RestoreBackup(ctx, openMigratedDB(t), backup.RestoreOptions{
+				res, err := backup.RestoreConfirmed(ctx, openMigratedDB(t), backup.RestoreOptions{
 					Path: path, Passphrase: passphrase, Actor: actor, DryRun: dryRun,
 					BlobRoot: filepath.Join(t.TempDir(), "target-versions"),
 					Logger:   func(s string) { logs = append(logs, s) },

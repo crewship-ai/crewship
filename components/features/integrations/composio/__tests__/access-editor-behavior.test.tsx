@@ -7,6 +7,8 @@ import type { AgentBinding, Inventory } from "../types"
 const api = vi.hoisted(() => vi.fn())
 const workspace = vi.hoisted(() => ({ workspaceId: "ws1" as string | null }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api }))
+const person = vi.hoisted(() => ({ id: "alice" }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: person.id } } }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => workspace }))
 const response = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body })
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done }); return { promise, resolve } }
@@ -35,7 +37,7 @@ function editor(props: Partial<React.ComponentProps<typeof AccessEditor>> = {}) 
 const saveButton = () => screen.getByRole("button", { name: "Save access" })
 const posted = () => JSON.parse(api.mock.calls.find(([, init]) => init?.method === "POST")![1].body)
 const scope = (index = 1) => screen.getAllByRole("combobox")[index]
-beforeEach(() => { api.mockReset(); clearStaleCache(); workspace.workspaceId = "ws1" })
+beforeEach(() => { api.mockReset(); clearStaleCache(); workspace.workspaceId = "ws1"; person.id = "alice" })
 
 describe("AccessEditor grant editing", () => {
   it("loads the existing grant, disables save while loading and forwards a complete scoped save", async () => {
@@ -56,14 +58,64 @@ describe("AccessEditor grant editing", () => {
     expect(onSaved).toHaveBeenCalledTimes(1)
     expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "read" }] })
   })
-  it("omits off and removed apps from the replacement grant", async () => {
+  it.each(["turned off", "removed", "turned off or removed"])("saves an agent with every app %s as a removal, shown at once", async (how) => {
+    routes([binding, { ...binding, toolkit: "github" }])
+    const original = api.getMockImplementation()!
+    render(<AgentConnectorsCard agentId="agent1" agentName="Researcher" />)
+    await screen.findByText("alice")
+    fireEvent.click(screen.getByRole("button", { name: "Manage access" }))
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    if (how === "removed") {
+      fireEvent.click(screen.getByRole("button", { name: "Remove gmail" }))
+      fireEvent.click(screen.getByRole("button", { name: "Remove github" }))
+    } else {
+      fireEvent.change(scope(1), { target: { value: "off" } })
+      if (how === "turned off") fireEvent.change(scope(2), { target: { value: "off" } })
+      else fireEvent.click(screen.getByRole("button", { name: "Remove github" }))
+    }
+    // The check after the save never answers: what shows is the confirmed removal.
+    api.mockImplementation((url, init) => init?.method ? Promise.resolve(response({ status: "deleted" })) : url.includes("/bind?") ? new Promise(() => {}) : original(url, init))
+    fireEvent.click(saveButton())
+    expect(await screen.findByText("— no connector access —")).toBeInTheDocument()
+    const writes = api.mock.calls.filter(([, init]) => init?.method)
+    expect(writes).toEqual([["/api/v1/integrations/composio/agents/agent1/bind?workspace_id=ws1", { method: "DELETE" }]])
+  })
+  it.each(["save", "read"])("a %s answered after somebody else signed in stays out of their lists", async (which) => {
+    routes()
+    const original = api.getMockImplementation()!
+    const late = deferred<ReturnType<typeof response>>()
+    const first = render(<AgentConnectorsCard key="alice" agentId="agent1" agentName="Researcher" />)
+    await screen.findByText("alice")
+    if (which === "save") {
+      fireEvent.click(screen.getByRole("button", { name: "Manage access" }))
+      await waitFor(() => expect(saveButton()).toBeEnabled())
+      fireEvent.change(scope(), { target: { value: "read" } })
+      api.mockImplementation((url, init) => init?.method === "POST" ? late.promise : original(url, init))
+      fireEvent.click(saveButton())
+    } else {
+      clearStaleCache()
+      api.mockImplementation((url, init) => url.includes("/bind?") ? late.promise : original(url, init))
+      first.unmount()
+      render(<AgentConnectorsCard key="alice-again" agentId="agent1" agentName="Researcher" />).unmount()
+    }
+    // As the sign-in does it: the caches go, the tree is mounted anew.
+    first.unmount()
+    clearStaleCache()
+    person.id = "bob"
+    api.mockImplementation((url, init) => url.includes("/bind?") ? Promise.resolve(response({}, 500)) : original(url, init))
+    await act(async () => { late.resolve(response({ apps: [{ toolkit: "gmail", mode: "read", endpoint: "e" }], bindings: [binding] })) })
+    render(<AgentConnectorsCard key="bob" agentId="agent1" agentName="Researcher" />)
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    expect(screen.queryByText("alice")).not.toBeInTheDocument()
+  })
+  it("saves one of two apps turned off as a grant of the other", async () => {
     routes([binding, { ...binding, toolkit: "github" }])
     editor()
     await screen.findByText("Gmail")
-    fireEvent.change(scope(), { target: { value: "off" } })
-    fireEvent.click(screen.getByRole("button", { name: "Remove github" }))
+    fireEvent.change(scope(1), { target: { value: "off" } })
     fireEvent.click(saveButton())
-    await waitFor(() => expect(posted()).toEqual({ user_id: "alice", apps: [] }))
+    await waitFor(() => expect(posted().apps).toEqual([{ toolkit: "github", mode: "full" }]))
+    expect(api.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false)
   })
   it("adds a connected app once and changes the available pool with the acts-as user", async () => {
     routes([])
@@ -162,6 +214,28 @@ describe("custom tool scopes", () => {
     fireEvent.click(read)
     fireEvent.click(saveButton())
     await waitFor(() => expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "custom", tools: ["HIDDEN_TOOL", "GMAIL_LIST_MESSAGES"] }] }))
+  })
+  it("leaves out a list the server did not tell until it is changed, and sends one cleared by hand as empty", async () => {
+    routes([{ ...binding, mode: "custom" }])
+    const first = editor()
+    await screen.findByRole("checkbox", { name: /GMAIL_SEND_EMAIL/ })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(first.onSaved).toHaveBeenCalled())
+    expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "custom" }] })
+    first.unmount()
+
+    routes([{ ...binding, mode: "custom" }])
+    const original = api.getMockImplementation()!
+    api.mockClear()
+    api.mockImplementation((url, init) => init?.method === "POST" ? Promise.resolve(response({ detail: "the tool list of gmail is empty" }, 400)) : original(url, init))
+    const second = editor()
+    const box = await screen.findByRole("checkbox", { name: /GMAIL_SEND_EMAIL/ })
+    fireEvent.click(box)
+    fireEvent.click(box)
+    fireEvent.click(saveButton())
+    expect(await screen.findByText("the tool list of gmail is empty")).toBeInTheDocument()
+    expect(posted()).toEqual({ user_id: "alice", apps: [{ toolkit: "gmail", mode: "custom", tools: [] }] })
+    expect(second.onSaved).not.toHaveBeenCalled()
   })
   it("keeps current search results when an aborted request resolves late", async () => {
     const old = deferred<ReturnType<typeof response>>()

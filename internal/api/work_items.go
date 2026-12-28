@@ -209,6 +209,7 @@ func scanWorkItemView(row interface{ Scan(...any) error }) (workItemView, error)
 	); err != nil {
 		return workItemView{}, err
 	}
+	v.StateReason = work.SafeReason(v.StateReason)
 	v.DeadlineAt = workNullString(deadline)
 	v.ReplayOf = workNullString(replayOf)
 	v.TerminalAt = workNullString(terminal)
@@ -419,6 +420,7 @@ func (h *WorkItemsHandler) readAttempts(r *http.Request, workItemID string) ([]w
 			&a.EndReason, &a.ExitEvidence, &endConfirmed, &a.CostUSD); err != nil {
 			return nil, err
 		}
+		a.StartReason, a.EndReason = work.SafeReason(a.StartReason), work.SafeReason(a.EndReason)
 		a.EndedAt = workNullString(ended)
 		a.RuntimeEndConfirmedAt = workNullString(endConfirmed)
 		out = append(out, a)
@@ -438,7 +440,7 @@ func (h *WorkItemsHandler) readEvents(r *http.Request, workItemID string) ([]wor
 	for _, e := range events {
 		out = append(out, workEventView{
 			Seq: e.Seq, At: tsformat.Format(e.At), FromState: string(e.FromState),
-			ToState: string(e.ToState), RunID: e.RunID, Generation: e.Generation, Reason: e.Reason,
+			ToState: string(e.ToState), RunID: e.RunID, Generation: e.Generation, Reason: work.SafeReason(e.Reason),
 		})
 	}
 	return out, nil

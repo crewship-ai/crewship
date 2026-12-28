@@ -8,10 +8,10 @@ tag: Stable
 
 # Keeper Reviews — admin panel workflow
 
-**Admin → Security → Activity** surfaces every Keeper Phase 2 decision the platform has logged, next to the credential requests. The four F4 evaluators (PRD §6 F4.1–4.4) are four entries in its side panel; each row is one evaluator decision with the full LLM prompt + response retained for forensic inspection.
+**Admin → Security → Activity** surfaces every Keeper Phase 2 decision the platform has logged, next to the credential requests. The four F4 evaluators (PRD §6 F4.1–4.4) are four entries in its side panel; each row is one evaluator decision. The LLM prompt and response stay in the database and are not shown.
 
 <Note>
-The panel is a **read-only audit log**, not an action queue — there is no approve/reject button in the panel itself. Operator actions (confirming a lifecycle transition, approving a lesson) happen in the **inbox**, which is where the evaluators route their blocking rows. See "Operator action" in the decision tables below.
+The panel is a **read-only audit log**, not an action queue — there is no approve/reject button in the panel itself. Findings that need attention go to the **inbox**, which is where the evaluators route their blocking rows. See "Operator action" in the decision tables below.
 </Note>
 
 This page is the **operator playbook** — how to read the panel, what to do with each row, when to override an evaluator decision. For the per-endpoint API reference see [Admin API → Keeper Phase 2](/api-reference/admin#keeper-phase-2-—-f4-evaluators); for the gate that controls auto-apply behaviour see [Autonomy + self-learning](/guides/autonomy-and-self-learning).
@@ -25,7 +25,6 @@ This page is the **operator playbook** — how to read the panel, what to do wit
 │                                                       │
 │ ─── Skill Review (3 pending) ──────────────────────── │
 │ Anna · ops · ALLOW · risk 2 · 2026-05-21 04:03        │
-│ → Skill still actively used (4 invocations in 30d…)   │
 │                                                       │
 │ Bob · ops · DENY · risk 7 · 2026-05-21 04:03          │
 │ → Failures dominating (3 of last 5); recommend stale  │
@@ -80,11 +79,11 @@ Sampled post-tool-call. The orchestrator's `EventPostToolCall` hook fires on a p
 - `decision` + `risk_score`
 - `should_block` (true when the crew's `behavior_mode='block'` AND the decision is DENY — any autonomy — or ESCALATE at strict/guided autonomy)
 
-For `behavior_mode='warn'` (the default) every DENY here is a **non-blocking** inbox notification — the agent's NEXT tool call proceeds. The operator's job is to skim the warns, spot patterns ("agent X keeps trying to call `rm -rf`"), and either:
+For `behavior_mode='warn'` (the default) a DENY here is a **non-blocking** inbox item, or only a record at `full` autonomy. The agent continues in either mode. The operator's job is to skim the warns, spot patterns ("agent X keeps trying to call `rm -rf`"), and either:
 
 - Tighten the crew's autonomy_level (`crewship policy set --crew <slug> --level strict`)
 - Update the agent's PERSONA.md to explicitly forbid the pattern (operator-only edit)
-- Flip the crew to `behavior_mode='block'` once you trust the signal enough that interrupts are worth it
+- Flip the crew to `behavior_mode='block'` once you want a DENY to be a blocking inbox item (at `strict` and `guided`; at `trusted` it is only a record)
 
 ### F4.3 Memory Health
 
@@ -112,11 +111,11 @@ The decision interacts with **self_learning_enabled** (v106 — see [Autonomy + 
 
 | Decision | self_learning=1 | self_learning=0 (default) |
 |---|---|---|
-| ALLOW | Lesson auto-applies. Row shows `decision=ALLOW`, `write_lesson=true`, `lesson_id=…`. Nothing for operator to do. | Lesson queued in inbox with `self_learning_gate=off` marker. Row still shows `decision=ALLOW`. Operator approves via inbox; lesson lands then. |
+| ALLOW | Lesson auto-applies. Row shows `decision=ALLOW`, `write_lesson=true`, `lesson_id=…`. Nothing for operator to do. | Lesson not applied. An inbox card says that one was proposed; it does not show the lesson and there is nothing to approve. Row still shows `decision=ALLOW`. |
 | DENY | Lesson discarded ("Curator dropped the failure as transient/noise"). Blocking inbox row so operator can see signals that disappeared — auditable failure-feedback path. | Same. |
 | ESCALATE | Blocking inbox row for operator decision. | Same. |
 
-**Important UX trap to avoid:** an ALLOW row for an agent with `self_learning=0` will look like the lesson auto-applied (because the response says `write_lesson=true`). It DIDN'T — check the agent's `lessons.md` to confirm, and check the inbox for the pending approval. The audit-row's `payload_json` contains `"self_learning_gate": "off"` when this gate fired.
+**Important UX trap to avoid:** an ALLOW row for an agent with `self_learning=0` will look like the lesson auto-applied (because the response says `write_lesson=true`). It DIDN'T — check the agent's `lessons.md` to confirm. The audit-row's `payload_json` contains `"self_learning_gate": "off"` when this gate fired.
 
 ## Row detail — what to read
 
@@ -126,23 +125,13 @@ Click any row to open the detail sheet. Fields you'll care about:
 
 `agent_name`, `crew_name`, `agent_id` (linkable to the agent canvas), `crew_id` (linkable to the crew canvas). Helpful for "which agent / crew is generating most of these reviews" patterns.
 
-### Decision triple
+### Decision and risk
 
-`decision` (ALLOW/DENY/ESCALATE) + `reason` (one-line LLM summary) + `risk_score` (1-10 integer the evaluator self-assessed). Risk above 7 is rare and worth investigating even when the decision is ALLOW — it usually means the LLM found context that's worth the operator seeing.
+`decision` (ALLOW/DENY/ESCALATE) + `risk_score` (1-10 integer the evaluator self-assessed). Risk above 7 is rare and worth investigating even when the decision is ALLOW — it usually means the LLM found context that's worth the operator seeing.
 
-### Full LLM round-trip
+### What is not shown
 
-`ollama_prompt` (full prompt the evaluator sent — includes the request body + the system prompt + any context the evaluator built) and `ollama_raw_response` (raw JSON the LLM returned, before the decision-parser normalised it). Both are stored verbatim so a postmortem can reconstruct exactly what the evaluator saw and what it answered.
-
-**Use these to debug "the LLM made the wrong call here" cases.** Common failure modes:
-
-- The prompt didn't include enough context — operator updates the evaluator's prompt template (engineering work)
-- The LLM mis-parsed the request — operator switches the F3 aux model slot to a stronger model temporarily
-- The decision-parser tripped on an edge case — operator files a bug against the F4 normaliser
-
-### Secrets handling
-
-The `tool_args_snippet` and `failure_snippet` fields pass through `redactSecrets()` (`app/(dashboard)/admin/utils.ts`) before render. API keys, OpenAI tokens, JWTs, `Authorization: Bearer …` headers etc. get replaced with `[REDACTED:type]` markers. If you see `[REDACTED:openai-key]` in a snippet, that's the panel doing its job — the underlying audit row also has the secret scrubbed (the scrubber from Layer 3 ran on ingestion).
+What the agent wrote and what the evaluator read and answered can repeat private work. They stay in `keeper_requests` and no page, API or CLI list returns them. `judge_answered` says that the stored answer of the model holds the decision. `false` is not proof that the model was down: a rule or a person may have decided otherwise, or the answer may be unreadable.
 
 ## Operator workflows
 
@@ -150,7 +139,7 @@ The `tool_args_snippet` and `failure_snippet` fields pass through `redactSecrets
 
 After overnight cron runs, the panel typically has 10–50 pending rows across the four tabs. Suggested sweep order:
 
-1. **F4.4 Negative Learning first** — these are blocking inbox rows that hold the agent's mission until you approve/reject. Anything that's been sitting > 12 hours is hurting the agent's velocity.
+1. **F4.4 Negative Learning first** — see which agents keep failing.
 2. **F4.1 Skill Review** — DENY rows recommend lifecycle transitions. Confirm or push back; the assigned agents will pick up the new state on next invocation.
 3. **F4.3 Memory Health** — ESCALATE rows need eyeball on the contradiction surface. ALLOW + auto_consolidate already ran without you; nothing to do.
 4. **F4.2 Behavior** — warn-mode rows are pattern-spotting; you don't action them individually, you look for repeated patterns and tighten policy.
@@ -160,9 +149,7 @@ After overnight cron runs, the panel typically has 10–50 pending rows across t
 1. Open Admin → Security → Activity → Skill review
 2. Filter by `agent_name=Anna` (browser Cmd+F — the panel doesn't have search yet; tracked as a UI nice-to-have)
 3. Click the matching row
-4. Read `ollama_prompt` to see the stats the evaluator received
-5. Read `ollama_raw_response` to see the LLM's full rationale
-6. If the decision was wrong, revert by setting `lifecycle_state` back via SQL (no UI override yet — tracked as a UI follow-up) and either:
+4. If the decision was wrong, revert by setting `lifecycle_state` back via SQL (no UI override yet — tracked as a UI follow-up) and either:
    - Update the skill's failure-tolerance threshold in the evaluator prompt template (eng work)
    - Pin the skill so future reviews cannot archive it (no UI for this yet)
 

@@ -197,11 +197,7 @@ func reviveCrewServiceCredentialsTx(ctx context.Context, tx *sql.Tx, rows []map[
 		for _, c := range crews {
 			prefix := c.slug + "/"
 			if _, err := tx.ExecContext(ctx, `DELETE FROM credentials
-				WHERE id = ? AND workspace_id = ? AND deleted_at IS NOT NULL AND deleted_at != ''
-				  AND provider = 'AUTO_MANAGED' AND created_by_actor_type = 'system'
-				  AND provisioned_for_service IS NOT NULL
-				  AND substr(provisioned_for_service, 1, ?) = ?
-				  AND julianday(deleted_at) >= julianday(?)`,
+				WHERE id = ? AND `+wentWithCrew,
 				id, c.workspaceID, len(prefix), prefix, c.deletedAt,
 			); err != nil {
 				return fmt.Errorf("backup: revive crew service credential: %w", err)

@@ -24,7 +24,7 @@
  */
 
 import { observeUploadLimit } from "./upload-limit"
-import { assertWorkspaceRequest, captureWorkspaceRequest, noticeWorkspaceRefusal, workspaceFetch } from "./workspace-availability"
+import { assertWorkspaceRequest, captureWorkspaceRequest, isSessionChanged, noticeWorkspaceRefusal, reportSessionChanged, requestSessionEpoch, requestSessionTag, SESSION_TAG_HEADER, SessionChangedError, withSessionTag, workspaceFetch } from "./workspace-availability"
 import { bodyIsReplayable, inputIsReplayable } from "./fetch-with-retry"
 import { getAuthMode, getBearerToken, getServerOrigin, withServerBase } from "./server-base"
 
@@ -42,6 +42,10 @@ export interface ApiFetchInit extends Omit<RequestInit, "credentials"> {
   /** Skip the 401 → refresh path. Used internally by tryRefresh to
    *  avoid infinite recursion if the refresh endpoint itself 401s. */
   skipRefresh?: boolean
+  /** For a request that belongs to one account: false once another account is
+   *  signed in. A 401 that arrives after that says nothing about the new
+   *  session, so it neither refreshes nor ends it. */
+  sessionIsCurrent?: () => boolean
 }
 
 /** assertSameOrigin refuses cross-origin or non-/api/ URLs before the
@@ -127,6 +131,8 @@ function reportBadStatus(target: RequestInfo | URL, res: Response): void {
 
 export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): Promise<Response> {
   assertSameOrigin(input)
+  // The session this request belongs to, taken before anything is awaited.
+  const startedFor = requestSessionEpoch()
   const workspaceRequest = captureWorkspaceRequest(input, init)
   // Remote-server mode (desktop shell): prefix relative /api/* string paths
   // with the configured base. Same-origin default leaves input untouched.
@@ -139,24 +145,28 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): P
   // cookie jar — and the shell-provisioned token rides Authorization.
   const initWithCreds: RequestInit = bearer
     ? { ...init, credentials: "omit", headers: bearerHeaders(init?.headers) }
-    : { ...init, credentials: "include" }
+    // Tagged here, so a repeat after a refresh still names the session it began in.
+    : { ...withSessionTag(target, init), credentials: "include" }
   // Strip our internal-only flag before handing to fetch — `RequestInit`
   // would tolerate the extra field at runtime but it's cleaner not to
   // ship it across the wire.
   if (init?.skipRefresh !== undefined) {
     delete (initWithCreds as ApiFetchInit).skipRefresh
   }
+  delete (initWithCreds as ApiFetchInit).sessionIsCurrent
+  const ofAnotherSession = () => startedFor !== requestSessionEpoch() || init?.sessionIsCurrent?.() === false
 
   const res = await workspaceFetch(target, initWithCreds)
   observeUploadLimit(res)
   reportBadStatus(target, res)
-  noticeWorkspaceRefusal(res, workspaceRequest)
+  if (!ofAnotherSession()) noticeWorkspaceRefusal(res, workspaceRequest)
   // Bearer tokens are long-lived CLI-class credentials: there is no cookie
   // rotation to attempt, so a 401 is terminal for this request. Emit the
   // session-expired signal so the shell can re-pair.
   if (bearer) {
     if (res.status === 401 && !init?.skipRefresh) {
-      emitSessionExpired((await peekReason(res)) ?? "session_expired")
+      const reason = await peekReason(res)
+      if (!ofAnotherSession()) emitSessionExpired(reason ?? "session_expired")
     }
     return res
   }
@@ -166,6 +176,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): P
   // alongside the WWW-Authenticate header. session_revoked / session_invalid
   // are terminal: refresh will not save us, redirect immediately.
   const reason = await peekReason(res)
+  if (ofAnotherSession()) return res
   if (reason === "session_revoked" || reason === "session_invalid") {
     emitSessionExpired(reason)
     return res
@@ -179,6 +190,10 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): P
   // the caller and let the page recover when the backend comes back,
   // rather than evicting valid sessions on every blip.
   const { result: refreshResult, reason: refreshReason } = await refreshShared()
+  // Signed out or another account meanwhile: the outcome is about the session
+  // before. It neither ends the new one nor sends this request under it.
+  if (ofAnotherSession()) return res
+  if (refreshResult === "session_changed") throw new SessionChangedError()
   if (refreshResult === "auth_failed") {
     // The refresh's own reason decides what happened to the session: a
     // dropped access cookie (no_credentials on the request) over a dead
@@ -231,7 +246,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): P
   assertWorkspaceRequest(workspaceRequest)
   const retried = await workspaceFetch(target, initWithCreds)
   observeUploadLimit(retried)
-  noticeWorkspaceRefusal(retried, workspaceRequest)
+  if (!ofAnotherSession()) noticeWorkspaceRefusal(retried, workspaceRequest)
   return retried
 }
 
@@ -258,8 +273,11 @@ function bearerHeaders(headers?: HeadersInit): Headers {
  *    retryable_failed  — server unreachable, 5xx, or fetch threw.
  *                        Caller surfaces the original 401 without
  *                        bouncing the user to /login.
+ *    session_changed   — the cookies hold another session than this
+ *                        page's. Not an outage: nothing is asked again
+ *                        until the page knows who is signed in.
  */
-export type RefreshResult = "ok" | "auth_failed" | "retryable_failed"
+export type RefreshResult = "ok" | "auth_failed" | "retryable_failed" | "session_changed"
 
 /** One refresh round-trip: its outcome and, for a 401, the server's reason. */
 interface RefreshOutcome {
@@ -267,7 +285,9 @@ interface RefreshOutcome {
   reason: string | null
 }
 
-let refreshInflight: Promise<RefreshOutcome> | null = null
+/** The refresh in flight and the session that started it. Requests of another
+ *  session do not take over its outcome. */
+let refreshInflight: { promise: Promise<RefreshOutcome>; session: number; tag: string | null } | null = null
 
 /** tryRefresh dedupes concurrent refresh attempts. The first call wins
  *  the network round-trip; followers await its result without firing
@@ -422,11 +442,19 @@ export async function tryRefresh(): Promise<RefreshResult> {
   return (await refreshShared()).result
 }
 
-function refreshShared(): Promise<RefreshOutcome> {
-  if (refreshInflight) return refreshInflight
+/** For asking who is signed in: renews whichever session the cookies hold, not only this page's. */
+export async function refreshAnySession(): Promise<RefreshResult> {
+  return (await refreshShared(null)).result
+}
+
+function refreshShared(tag: string | null = requestSessionTag()): Promise<RefreshOutcome> {
+  const session = requestSessionEpoch()
+  if (refreshInflight?.session === session && refreshInflight.tag === tag) return refreshInflight.promise
   const channel = getRefreshChannel()
   const peerOkAtStart = peerOkCount
   const sharedRoundTrip = async (): Promise<RefreshOutcome> => {
+    // The wait can outlast the session it was for. Then nothing is sent, and another tab's success is not its own.
+    if (requestSessionEpoch() !== session) return { result: "retryable_failed", reason: null }
     // Another tab rotated while this one waited: its Set-Cookie is already in
     // the shared jar, so a second rotation would only spend the token.
     if (peerOkCount > peerOkAtStart) return { result: "ok", reason: null }
@@ -450,11 +478,15 @@ function refreshShared(): Promise<RefreshOutcome> {
       const r = await fetch(withServerBase(REFRESH_PATH), {
         method: "POST",
         credentials: "include",
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", ...(tag === null ? {} : { [SESSION_TAG_HEADER]: tag }) },
         signal: controller.signal,
         keepalive: true,
       })
       if (r.ok) return { result: "ok", reason: null }
+      if (isSessionChanged(r)) {
+        reportSessionChanged(tag)
+        return { result: "session_changed", reason: null }
+      }
       // Only a 401 from the refresh endpoint is "your session is gone".
       // 5xx / 502 / 503 / 504 / 429 / anything else means the server
       // is temporarily unhappy; the user's cookies are still valid in
@@ -472,7 +504,7 @@ function refreshShared(): Promise<RefreshOutcome> {
   }
   const locks = refreshLocks()
   const peerDeadline = locks ? 0 : peerRefreshDeadline()
-  const promise: Promise<RefreshOutcome> = locks
+  const outcome: Promise<RefreshOutcome> = locks
     ? (async () => {
         // The wait for another tab is bounded separately; the round trip's
         // own timeout starts once this tab holds the lock.
@@ -498,9 +530,11 @@ function refreshShared(): Promise<RefreshOutcome> {
           await waitForPeerRefreshes(peerDeadline, peerOkAtStart)
           return sharedRoundTrip()
         })()
-  refreshInflight = promise
+  // The answer can come after the session it was for. To whoever waits it is then no renewal of theirs.
+  const promise = outcome.then((settled): RefreshOutcome => requestSessionEpoch() === session ? settled : { result: "retryable_failed", reason: null })
+  refreshInflight = { promise, session, tag }
   promise.finally(() => {
-    if (refreshInflight === promise) refreshInflight = null
+    if (refreshInflight?.promise === promise) refreshInflight = null
   })
   return promise
 }

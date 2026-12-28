@@ -58,9 +58,8 @@ const (
 	// the model see warnings and self-correct rather than block on
 	// heuristic false-positives.
 	BehaviorWarn BehaviorMode = "warn"
-	// BehaviorBlock: DENY throws BlockedError in the hook handler;
-	// next tool call interrupted. Opt-in for crews that have built
-	// behavior-monitor confidence over time.
+	// BehaviorBlock: DENY lands as a blocking inbox item at strict and
+	// guided, at trusted only as a record. No tool call is stopped.
 	BehaviorBlock BehaviorMode = "block"
 )
 
@@ -727,7 +726,7 @@ func (p Policy) DecideBehaviorDeny() Decision {
 		}
 		return DecisionAutoLogInbox
 	}
-	// block mode: actually stop the agent
+	// block mode: a blocking item, or a journal entry of its own
 	switch p.AutonomyLevel {
 	case AutonomyStrict, AutonomyGuided:
 		return DecisionBlockInbox

@@ -18,6 +18,9 @@ package backup
 //     contents were checked. A run that came out incomplete rotates too, and
 //     a string of them must never push out the last copy known to be whole.
 //     Off-site copies follow: only bundles a rotation drops lose theirs;
+//   - the newest complete bundle even when only its checksum was checked,
+//     which is all a nightly run does: nights without Docker write bundles
+//     with gaps, and those must not push it out either;
 //   - pinned bundles, never deleted by any rule;
 //   - grandfather-father-son beyond the floor: the newest bundle of each of
 //     the last Daily days, Weekly ISO weeks and Monthly months;
@@ -109,7 +112,7 @@ func PlanRetention(cands []RetentionCandidate, p RetentionPolicy, now time.Time)
 		})
 		checked := 0
 		restoredOK, completeChecked := false, false
-		intactKept := false
+		intactKept, completeKept := false, false
 		days, weeks, months := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for rank, i := range idx {
 			c := cands[i]
@@ -136,6 +139,10 @@ func PlanRetention(cands []RetentionCandidate, p RetentionPolicy, now time.Time)
 			// dropped because newer damaged copies took the floor.
 			if !c.DatabaseDamaged && !intactKept {
 				intactKept = true
+				kept[i] = true
+			}
+			if c.Complete && !completeKept {
+				completeKept = true
 				kept[i] = true
 			}
 			if c.Complete && c.DrillResult == "ok" && !restoredOK {

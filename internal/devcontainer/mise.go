@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Typed errors for mise validation failures.
@@ -306,10 +308,10 @@ func InstallMise(ctx context.Context, containerID string, exec ExecFunc) error {
 		miseBootstrapHelpers, miseBootstrapURL, miseBootstrapSHA256, miseBootstrapVersion, miseBootstrapPath,
 	}, "0:0", nil)
 	if err != nil {
-		return fmt.Errorf("%w: download: %v", ErrMiseInstallFailed, err)
+		return setupfail.Wrap("mise_download", "", errors.Join(ErrMiseInstallFailed, err))
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("%w: download exited %d: %s", ErrMiseInstallFailed, exitCode, stdout)
+		return setupfail.Exit("mise_download", "", exitCode, stdout, ErrMiseInstallFailed)
 	}
 
 	// Verify installation.
@@ -321,10 +323,10 @@ case "${version#v}" in
 esac`, "crewship-mise", miseBootstrapPath, miseBootstrapVersion,
 	}, "0:0", nil)
 	if err != nil {
-		return fmt.Errorf("%w: verify: %v", ErrMiseInstallFailed, err)
+		return setupfail.Wrap("mise_verify", "", errors.Join(ErrMiseInstallFailed, err))
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("%w: verify exited %d: %s", ErrMiseInstallFailed, exitCode, stdout)
+		return setupfail.Exit("mise_verify", "", exitCode, stdout, ErrMiseInstallFailed)
 	}
 
 	return nil
@@ -428,10 +430,10 @@ func InstallMiseTools(ctx context.Context, containerID string, cfg *MiseConfig, 
 			" && cat > " + miseConfigFile + " << 'MISE_EOF'\n" + toml + "MISE_EOF",
 	}, "0:0", nil)
 	if err != nil {
-		return fmt.Errorf("mise: write config: %v", err)
+		return setupfail.Wrap("mise_config", "", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("mise: write config exited %d: %s", exitCode, stdout)
+		return setupfail.Exit("mise_config", "", exitCode, stdout, nil)
 	}
 
 	if cfg.Lock != nil {
@@ -444,10 +446,10 @@ func InstallMiseTools(ctx context.Context, containerID string, cfg *MiseConfig, 
 	chown := append([]string{"chown", "-R", "1001:1001"}, miseAgentDirs...)
 	stdout, exitCode, err = exec(ctx, containerID, chown, "0:0", nil)
 	if err != nil {
-		return fmt.Errorf("mise: chown: %v", err)
+		return setupfail.Wrap("mise_ownership", "", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("mise: chown exited %d: %s", exitCode, stdout)
+		return setupfail.Exit("mise_ownership", "", exitCode, stdout, nil)
 	}
 
 	// Install tools as agent user.
@@ -457,10 +459,10 @@ func InstallMiseTools(ctx context.Context, containerID string, cfg *MiseConfig, 
 	}
 	stdout, exitCode, err = exec(ctx, containerID, installArgs, "1001:1001", miseAgentEnv)
 	if err != nil {
-		return fmt.Errorf("mise: install tools: %v", err)
+		return setupfail.Wrap("mise_install_tools", "", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("mise: install tools exited %d: %s", exitCode, stdout)
+		return setupfail.Exit("mise_install_tools", "", exitCode, stdout, nil)
 	}
 
 	// Reshim to ensure shims are up to date.
@@ -468,10 +470,10 @@ func InstallMiseTools(ctx context.Context, containerID string, cfg *MiseConfig, 
 		"mise", "reshim",
 	}, "1001:1001", miseAgentEnv)
 	if err != nil {
-		return fmt.Errorf("mise: reshim: %v", err)
+		return setupfail.Wrap("mise_reshim", "", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("mise: reshim exited %d: %s", exitCode, stdout)
+		return setupfail.Exit("mise_reshim", "", exitCode, stdout, nil)
 	}
 
 	// Verify every shim resolves to something executable.
@@ -527,11 +529,15 @@ func verifyMiseShims(ctx context.Context, containerID string, exec ExecFunc) err
 			`[ -z "$broken" ] || { echo "$broken"; exit 1; }`,
 	}, "1001:1001", miseAgentEnv)
 	if err != nil {
-		return fmt.Errorf("%w: verify shims: %v", ErrMiseInstallFailed, err)
+		return setupfail.Wrap("mise_tool_check", "", errors.Join(ErrMiseInstallFailed, err))
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("%w: tool availability check failed (%s) — the pinned versions would be "+
-			"silently replaced by whatever the base image ships", ErrMiseInstallFailed, strings.TrimSpace(stdout))
+		// The pinned versions would silently be replaced by the base image's.
+		failed := setupfail.Exit("mise_tool_check", "", exitCode, stdout, ErrMiseInstallFailed)
+		if failed.Kind == setupfail.Unknown {
+			failed.Kind = setupfail.NotFound // the check printed the names of broken shims
+		}
+		return failed
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // guestAccountEndedReason is the suspension reason a Guest account carries
@@ -70,7 +71,7 @@ func endGuestAccountTx(ctx context.Context, tx *sql.Tx, actorID, user string) (b
 		})
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET suspended_at=?, suspended_reason=? WHERE id=? AND suspended_at IS NULL`, now, guestAccountEndedReason, user); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET suspended_at=?, suspended_reason=? WHERE id=? AND NOT `+database.OtherwiseSuspended, now, guestAccountEndedReason, user); err != nil {
 		return false, err
 	}
 	if err := MarkAccessRevokedTx(ctx, tx, user); err != nil {

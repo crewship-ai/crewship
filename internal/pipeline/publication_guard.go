@@ -102,7 +102,14 @@ func classifyGenericSelection(pin *int, archive, fingerprint sql.NullString, fin
 	return nil
 }
 
-func checkGenericTrigger(ctx context.Context, q publicationQuery, workspace, id string, version *int) error {
+func checkGenericTrigger(ctx context.Context, q sqlExecQuerier, workspace, id string, version *int) error {
+	if err := checkTriggerPublication(ctx, q, workspace, id, version); err != nil {
+		return err
+	}
+	return checkTriggerVersion(ctx, q, workspace, id, version)
+}
+
+func checkTriggerPublication(ctx context.Context, q publicationQuery, workspace, id string, version *int) error {
 	err := checkGenericPublication(ctx, q, id, workspace, version)
 	if errors.Is(err, ErrPublicationGenericRun) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPinnedVersionNotFound) {
 		return fmt.Errorf("%w: %w", ErrInvalidTrigger, err)
@@ -112,7 +119,7 @@ func checkGenericTrigger(ctx context.Context, q publicationQuery, workspace, id 
 
 // CheckGenericScheduleIn validates the stored target, numeric pin and wake in
 // the caller's writer transaction before an inline upsert or approval commits.
-func CheckGenericScheduleIn(ctx context.Context, q publicationQuery, workspace, scheduleID string) error {
+func CheckGenericScheduleIn(ctx context.Context, q sqlExecQuerier, workspace, scheduleID string) error {
 	var target string
 	var wake sql.NullString
 	var pin sql.NullInt64

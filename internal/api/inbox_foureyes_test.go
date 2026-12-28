@@ -18,6 +18,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -41,6 +42,9 @@ type inboxFourEyesRow struct {
 	SecondApproverByWorkspace bool   `json:"second_approver_by_workspace"`
 	SecondApproverByTier      bool   `json:"second_approver_by_tier"`
 	SecurityLevelLabel        string `json:"security_level_label"`
+	OwnerUnknown              bool   `json:"second_approver_owner_unknown"`
+	RequesterUnknown          bool   `json:"second_approver_requester_unknown"`
+	RequestingAgentSlug       string `json:"requesting_agent_slug"`
 }
 
 func listInbox(t *testing.T, h *InboxHandler, userID, wsID string) []inboxFourEyesRow {
@@ -119,6 +123,7 @@ func seedInboxFourEyesFixture(t *testing.T, escType string, level keeper.Securit
 		(id, workspace_id, crew_id, chat_id, from_agent_id, reason, type, credential_id, status, created_at)
 		VALUES (?, ?, ?, 'ife-chat', ?, 'need a key', ?, ?, 'PENDING', datetime('now'))`,
 		inboxFourEyesEscID, wsID, crewID, agentID, escType, credArg)
+	proveOwnerAsked(t, db, originEscalation, inboxFourEyesEscID, wsID, agentID)
 
 	// The projection, exactly as CreateEscalation writes it: a payload frozen
 	// at raise time, carrying the escalation type and whether a credential is
@@ -394,6 +399,7 @@ func seedKeeperInboxFourEyes(t *testing.T, level keeper.SecurityLevel, toggleOn 
 		(id, request_type, requesting_agent_id, requesting_crew_id, credential_id, intent, decision)
 		VALUES ('kife-kr', 'access', ?, ?, 'kife-cred', 'migrate the orders table', 'ESCALATE')`,
 		agentID, crewID)
+	proveOwnerAsked(t, db, originKeeper, "kife-kr", wsID, agentID)
 
 	execOrFatal(t, db, `INSERT INTO inbox_items
 		(id, workspace_id, kind, source_id, target_role, title, body_md,
@@ -576,4 +582,91 @@ func TestInboxList_NonCredentialKeeperRequestClaimsNothing(t *testing.T) {
 	if seen != 4 {
 		t.Fatalf("saw %d non-credential keeper rows, want 4", seen)
 	}
+}
+
+// fileUnderCriticalFolder puts a credential into a folder whose parent is held to
+// the tier that forces a second approver, past the write that would lift it.
+func fileUnderCriticalFolder(t *testing.T, db *sql.DB, wsID, credentialID string) string {
+	t.Helper()
+	floor, ok := keeper.MinSecondApproverLevel()
+	if !ok {
+		t.Fatal("no tier forces a second approver")
+	}
+	execOrFatal(t, db, `INSERT INTO credential_folders(id,workspace_id,name,min_security_level,created_at,updated_at) VALUES('fe-parent',?,'Production',?,datetime('now'),datetime('now'))`, wsID, int(floor))
+	execOrFatal(t, db, `INSERT INTO credential_folders(id,workspace_id,parent_id,name,created_at,updated_at) VALUES('fe-child',?,'fe-parent','Databases',datetime('now'),datetime('now'))`, wsID)
+	execOrFatal(t, db, `UPDATE credentials SET folder_id='fe-child' WHERE id=?`, credentialID)
+	return floor.Label()
+}
+
+// The decision is held to the tier of the folder too, so every list has to warn of
+// it: the inbox for both kinds of request, and the crew's escalations.
+func TestFourEyesNoticeFollowsTheFolderOfTheCredential(t *testing.T) {
+	low := keeper.SecurityLevels()[0]
+	t.Run("escalation in the inbox", func(t *testing.T) {
+		h, q, owner, ws := seedInboxFourEyesFixture(t, "CREDENTIAL", low, "", false, true)
+		label := fileUnderCriticalFolder(t, h.db, ws, inboxFourEyesCredID)
+		if got := listInbox(t, h, owner, ws)[0]; !got.SecondApproverRequired || !got.SecondApproverByTier || got.SecurityLevelLabel != label {
+			t.Errorf("no warning: %+v", got)
+		}
+		if rr := covEscResolve(q, owner, ws, inboxFourEyesEscID, map[string]string{"action": "approve"}); rr.Code != http.StatusForbidden {
+			t.Errorf("approved: %d %s", rr.Code, rr.Body)
+		}
+	})
+	t.Run("keeper request in the inbox", func(t *testing.T) {
+		h, owner, ws := seedKeeperInboxFourEyes(t, low, false)
+		label := fileUnderCriticalFolder(t, h.db, ws, "kife-cred")
+		if got := getInboxItem(t, h, owner, ws, "kife-inbox"); !got.SecondApproverRequired || !got.SecondApproverByTier || got.SecurityLevelLabel != label {
+			t.Errorf("no warning: %+v", got)
+		}
+	})
+	t.Run("escalation of the crew", func(t *testing.T) {
+		h, owner, ws, crew := seedFourEyesFixture(t, "CREDENTIAL", low, "", false, true)
+		label := fileUnderCriticalFolder(t, h.db, ws, "fe2-cred")
+		if got := listEscalations(t, h, owner, ws, crew)[0]; !got.SecondApproverRequired || !got.SecondApproverByTier || got.SecurityLevelLabel != label {
+			t.Errorf("no warning: %+v", got)
+		}
+	})
+}
+
+// Without anybody answering for the agent an approval is refused to everybody,
+// another approver too, so the notice must not send the reader to one.
+func TestFourEyesNoticeSaysWhenTheOwnerIsUnknown(t *testing.T) {
+	floor, _ := keeper.MinSecondApproverLevel()
+	for _, owned := range []bool{true, false} {
+		t.Run(fmt.Sprintf("owned %v", owned), func(t *testing.T) {
+			h, q, owner, ws := seedInboxFourEyesFixture(t, "CREDENTIAL", floor, "", false, owned)
+			if got := listInbox(t, h, owner, ws)[0]; !got.SecondApproverRequired || got.OwnerUnknown == owned {
+				t.Errorf("in the inbox: %+v", got)
+			}
+			execOrFatal(t, h.db, `INSERT INTO users(id,email) VALUES('fe-second','second@example.test')`)
+			execOrFatal(t, h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('fe-second-m',?,'fe-second','ADMIN')`, ws)
+			rr := covEscResolve(q, "fe-second", ws, inboxFourEyesEscID, map[string]string{"action": "approve"})
+			if refused := rr.Code == http.StatusForbidden; refused == owned {
+				t.Errorf("another approver: %d %s", rr.Code, rr.Body)
+			}
+		})
+	}
+	t.Run("crew list", func(t *testing.T) {
+		h, owner, ws, crew := seedFourEyesFixture(t, "CREDENTIAL", floor, "", false, false)
+		req := withWorkspaceUser(httptest.NewRequest("GET", "/x", nil), owner, ws, "OWNER")
+		req.SetPathValue("crewId", crew)
+		rr := httptest.NewRecorder()
+		if h.ListEscalations(rr, req); !strings.Contains(rr.Body.String(), `"second_approver_owner_unknown":true`) {
+			t.Errorf("%d %s", rr.Code, rr.Body)
+		}
+	})
+	t.Run("keeper request", func(t *testing.T) {
+		h, owner, ws := seedKeeperInboxFourEyes(t, floor, false)
+		if got := getInboxItem(t, h, owner, ws, "kife-inbox"); got.OwnerUnknown || got.RequesterUnknown || got.RequestingAgentSlug != "kife-agent" {
+			t.Errorf("an independent person can approve it: %+v", got)
+		}
+		execOrFatal(t, h.db, `UPDATE credential_request_origins SET responsible_known=0`)
+		if got := getInboxItem(t, h, owner, ws, "kife-inbox"); !got.OwnerUnknown {
+			t.Errorf("nobody answered for the agent: %+v", got)
+		}
+		execOrFatal(t, h.db, `DELETE FROM credential_request_origins`)
+		if got := getInboxItem(t, h, owner, ws, "kife-inbox"); !got.RequesterUnknown || got.OwnerUnknown {
+			t.Errorf("a request from before the rule: %+v", got)
+		}
+	})
 }

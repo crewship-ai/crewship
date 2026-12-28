@@ -408,6 +408,13 @@ func prepareMCPConfigWrite(ctx context.Context, db mcpConfigQuerier, role, works
 	if mcpBlobWriteRefused(role, raw) {
 		return "", http.StatusForbidden, errors.New(errMCPBlobCredentialRefs)
 	}
+	uses, err := mcpUsesGitHubToken(ctx, db, workspaceID, raw)
+	if err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	if uses {
+		return "", http.StatusUnprocessableEntity, errors.New(errGitHubBrokerMCP)
+	}
 	holders, err := mcpNameHolders(ctx, db, workspaceID, crewID, "")
 	if err != nil {
 		return "", http.StatusInternalServerError, err

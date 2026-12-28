@@ -191,16 +191,16 @@ func TestPrivateArtifactCatalogBatchFiltersAndAudits(t *testing.T) {
 		user    string
 		private bool
 	}{{"author", true}, {"owner", true}, {"admin", false}} {
-		allowed, err := FilterReadableArtifactConversations(t.Context(), db, "ws", tc.user, []string{"private", "group", "missing"})
+		allowed, err := FilterReadableConversations(t.Context(), db, "ws", tc.user, SurfaceChatList, []string{"private", "group", "missing"})
 		if err != nil || allowed["private"] != tc.private || !allowed["group"] || allowed["missing"] {
 			t.Errorf("batch %s: %v %v", tc.user, allowed, err)
 		}
 	}
 	audienceExec(t, db, `CREATE TRIGGER reject_batch_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)
-	if _, err := FilterReadableArtifactConversations(t.Context(), db, "ws", "owner", []string{"private"}); err == nil {
+	if _, err := FilterReadableConversations(t.Context(), db, "ws", "owner", SurfaceChatList, []string{"private"}); err == nil {
 		t.Fatal("catalog released protected output despite audit failure")
 	}
-	if _, err := FilterReadableArtifactConversations(t.Context(), db, "ws", "author", make([]string, 101)); err == nil {
+	if _, err := FilterReadableConversations(t.Context(), db, "ws", "author", SurfaceChatList, make([]string, 101)); err == nil {
 		t.Fatal("unbounded catalog accepted")
 	}
 }

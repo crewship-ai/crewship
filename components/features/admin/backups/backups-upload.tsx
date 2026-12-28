@@ -3,6 +3,7 @@
 import * as React from "react"
 import { getBearerToken, withServerBase } from "@/lib/server-base"
 import { apiErrorMessage } from "@/lib/api-error"
+import { reportSessionChanged, requestSessionTag, SESSION_TAG_HEADER } from "@/lib/workspace-availability"
 import { SmallButton } from "./backups-kit"
 import { INSTANCE_BACKUPS } from "./use-backups-data"
 
@@ -37,12 +38,15 @@ export function BackupsUpload({ disabled, onUploaded }: { disabled?: boolean; on
     request.setRequestHeader("Content-Type", "application/octet-stream")
     const token = getBearerToken()
     if (token) request.setRequestHeader("Authorization", `Bearer ${token}`)
+    const tag = token || new URL(withServerBase("/"), location.href).origin !== location.origin ? null : requestSessionTag()
+    if (tag) request.setRequestHeader(SESSION_TAG_HEADER, tag)
     request.upload.onprogress = (event) => {
       if (event.lengthComputable) setProgress(Math.round(event.loaded / event.total * 100))
     }
     const finish = () => { active.current = null; setProgress(null) }
     request.onload = () => {
       finish()
+      if (request.status === 409 && request.getResponseHeader(SESSION_TAG_HEADER) === "changed") { reportSessionChanged(tag); return }
       try {
         const result = JSON.parse(request.responseText)
         if (request.status !== 201) {

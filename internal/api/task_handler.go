@@ -443,6 +443,7 @@ func (h *MissionHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, h.logger, "read updated task", err)
 		return
 	}
+	t.readableSetup()
 
 	if req.Status != nil {
 		broadcastChannelEvent(h.hub, "mission", missionID, "task.status",

@@ -121,6 +121,51 @@ func TestStore_Save_ResurrectsSoftDeletedRow(t *testing.T) {
 	}
 }
 
+// An agent's save replaces only its own crew's live routine, decided by the row
+// the save writes and not by an earlier look at it.
+func TestStore_Save_ChecksOwnerCrewInTheWrite(t *testing.T) {
+	db := openStoreTestDB(t)
+	defer db.Close()
+	store := NewStore(db)
+	ctx := context.Background()
+	in := validSaveInput("p-owner")
+	p, err := store.Save(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE pipelines SET author_crew_id = 'crew_a' WHERE id = ?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	save := func(owner, name string) error {
+		next := in
+		next.Author.CrewID, next.Name = owner, name
+		if owner != "" {
+			next.OwnerCrewID = &owner
+		}
+		_, err := store.Save(ctx, next)
+		return err
+	}
+	if err := save("crew_b", "Taken"); !errors.Is(err, ErrOwnerCrewMismatch) {
+		t.Errorf("another crew's save: %v", err)
+	}
+	if err := save("crew_a", "Mine"); err != nil {
+		t.Errorf("own save: %v", err)
+	}
+	if got, err := store.GetByID(ctx, p.ID); err != nil || got.Name != "Mine" || got.AuthorCrewID != "crew_a" {
+		t.Errorf("routine = %+v, %v", got, err)
+	}
+	// A person's save names no owner, and a deleted slug is free again.
+	if err := save("", "By hand"); err != nil {
+		t.Errorf("person's save: %v", err)
+	}
+	if err := store.SoftDelete(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := save("crew_b", "Reused"); err != nil {
+		t.Errorf("reusing a deleted slug: %v", err)
+	}
+}
+
 // TestStore_Save_VersionedUpsert drives the saveVersionTx path through
 // Save with the v79 schema present: insert creates v1, an edit bumps
 // to v2 with parent=1, and a byte-identical re-save dedupes (no v3).

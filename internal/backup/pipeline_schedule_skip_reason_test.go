@@ -6,6 +6,37 @@ import (
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
+// A schedule that waits for an approval of its version has never run, and stays
+// on after a restore.
+func TestScheduleThatNeedsApprovalBackupRoundtrip(t *testing.T) {
+	source := testutil.MigratedSQLDB(t)
+	for _, q := range []string{
+		`INSERT INTO workspaces(id,name,slug) VALUES('w','W','w')`,
+		`INSERT INTO pipelines(id,workspace_id,name,slug,definition_json,definition_hash) VALUES('p','w','P','p','{}','hash')`,
+		`INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr,enabled,last_status,last_run_id,last_run_at) VALUES('s','w','S','p','* * * * *',1,'NEEDS_APPROVAL',NULL,'2026-11-01T10:00:00Z')`,
+	} {
+		if _, err := source.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dump, err := DumpWorkspace(t.Context(), source, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := testutil.MigratedSQLDB(t)
+	if err := RestoreDump(t.Context(), target, dump); err != nil {
+		t.Fatal(err)
+	}
+	var enabled, runs int
+	var status, reason string
+	if err := target.QueryRow(`SELECT enabled, last_status, last_skip_reason, last_run_id IS NOT NULL FROM pipeline_schedules WHERE id='s'`).Scan(&enabled, &status, &reason, &runs); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 1 || status != "NEEDS_APPROVAL" || reason != "" || runs != 0 {
+		t.Errorf("restored: enabled %d, status %q, reason %q, run %d", enabled, status, reason, runs)
+	}
+}
+
 func TestScheduleSkipReasonBackupRoundtripAndLegacyOmission(t *testing.T) {
 	source := testutil.MigratedSQLDB(t)
 	for _, q := range []string{

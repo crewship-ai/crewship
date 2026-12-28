@@ -326,7 +326,8 @@ func (h *CredentialHandler) Rotate(w http.ResponseWriter, r *http.Request) {
 // guard. In field-merge mode the existing value is decrypted and parsed, then
 // each provided field (baseURL / apiKey / headers) replaces its counterpart
 // while unspecified fields are kept, so "rotate just the token" preserves the
-// baseURL AND headers (and vice versa). Returns (value, "") on success or
+// baseURL AND headers (and vice versa). A base URL on a different origin keeps
+// neither: see below. Returns (value, "") on success or
 // ("", message) with an end-user 400 message.
 func mergeEndpointRotateValue(req *credentialRotateRequest, oldEncrypted string) (string, string) {
 	if !req.hasEndpointFields() {
@@ -349,7 +350,19 @@ func mergeEndpointRotateValue(req *credentialRotateRequest, oldEncrypted string)
 	}
 
 	if req.EndpointBaseURL != nil {
-		base = strings.TrimSpace(*req.EndpointBaseURL)
+		newBase := strings.TrimSpace(*req.EndpointBaseURL)
+		// A new host is a new recipient. The stored token and headers were
+		// given to the old one, and nobody can read them back, so they never
+		// follow the URL: the caller sends them again or clears them.
+		if perr == nil && mcpEndpointOrigin(newBase) != mcpEndpointOrigin(base) {
+			if key != "" && req.EndpointToken == nil {
+				return "", "the new base URL points at a different host, so endpoint_auth_token must be sent in the same request (empty to clear it)"
+			}
+			if len(headers) > 0 && req.EndpointHeaders == nil {
+				return "", "the new base URL points at a different host, so endpoint_headers must be sent in the same request (empty to clear them)"
+			}
+		}
+		base = newBase
 	}
 	if req.EndpointToken != nil {
 		key = *req.EndpointToken

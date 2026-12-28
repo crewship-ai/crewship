@@ -63,41 +63,87 @@ type CacheImageInfo struct {
 	Size         int64    `json:"size"`
 	CreatedAt    int64    `json:"created_at"` // Unix seconds (Docker image.Summary.Created is int64).
 	ReferencedBy []string `json:"referenced_by"`
+	// The rest is set for instance administrators only.
+	UsedByAnotherWorkspace bool `json:"used_by_another_workspace,omitempty"`
+	KeptForRollback        bool `json:"kept_for_rollback,omitempty"`
 }
 
-// referencedCacheImages returns the set of cached_image tags currently
-// referenced by live (non-deleted) crews, with the list of crew slugs that
-// reference each tag. Used by both the list and prune paths to prevent
-// deleting an image a crew still depends on.
+const usedByAnotherWorkspace = "used by another workspace"
 
-func (h *ProvisioningHandler) referencedCacheImages(ctx context.Context) (map[string][]string, error) {
+// cacheImageUses says which images live crews need, as one workspace may see
+// it: its own crews by name, everyone else's only as a fact.
+type cacheImageUses struct {
+	own, others         map[string][]string // reference of the current image -> crew slugs
+	keptOwn, keptOthers map[string][]string // references a crew can go back to
+	builds              []cacheBuild        // of the own crews
+}
+
+// cacheBuild is the image a crew runs and the tag this installation published
+// that crew's build under.
+type cacheBuild struct{ image, tag string }
+
+// cacheImageUses separates crews by workspace id: slugs repeat across
+// workspaces. What is shown follows from the current images alone; the ones a
+// crew can go back to only protect, whichever workspace is asking.
+func (h *ProvisioningHandler) cacheImageUses(ctx context.Context, workspaceID string) (cacheImageUses, error) {
+	uses := cacheImageUses{own: map[string][]string{}, others: map[string][]string{}, keptOwn: map[string][]string{}, keptOthers: map[string][]string{}}
+	h.mu.RLock()
+	installation := h.instanceID
+	h.mu.RUnlock()
 	rows, err := h.db.QueryContext(ctx,
-		`SELECT cached_image, slug FROM crews
-		 WHERE cached_image IS NOT NULL AND cached_image != '' AND deleted_at IS NULL`)
+		`SELECT workspace_id, slug, COALESCE(cached_image,''), COALESCE(last_selected_image,''), COALESCE(previous_image,''), COALESCE(config_hash,'')
+		 FROM crews WHERE deleted_at IS NULL`)
 	if err != nil {
-		return nil, err
+		return uses, err
 	}
 	defer rows.Close()
-	refs := make(map[string][]string)
 	for rows.Next() {
-		var tag, slug string
-		if err := rows.Scan(&tag, &slug); err != nil {
-			return nil, err
+		var workspace, slug, current, last, previous, hash string
+		if err := rows.Scan(&workspace, &slug, &current, &last, &previous, &hash); err != nil {
+			return uses, err
 		}
-		key := devcontainer.CanonicalCacheRef(tag)
-		refs[key] = append(refs[key], slug)
+		add := func(refs map[string][]string, ref string) {
+			if ref != "" {
+				key := devcontainer.CanonicalCacheRef(ref)
+				refs[key] = append(refs[key], slug)
+			}
+		}
+		used, kept := uses.others, uses.keptOthers
+		if workspace == workspaceID {
+			used, kept = uses.own, uses.keptOwn
+			if tag := devcontainer.CacheImageTag(installation, hash); current != "" && tag != "" {
+				uses.builds = append(uses.builds, cacheBuild{devcontainer.CanonicalCacheRef(current), tag})
+			}
+		}
+		add(used, current)
+		add(kept, last)
+		add(kept, previous)
 	}
-	return refs, rows.Err()
+	return uses, rows.Err()
 }
 
-// CacheList returns metadata for every crewship-cache:* image on the host,
-// annotated with the list of crew slugs referencing it.
-//
-// Workspace scoping: the image store is host-global (Docker has no concept
-// of workspaces), so this endpoint returns all cache images visible to the
-// daemon. The referenced_by field is filtered to crews in the requester's
-// workspace, matching how other provisioning endpoints behave.
+// shows reports whether the workspace may know this tag of the image. Crews
+// hold an image by its id, and one image can carry tags of any origin: shown
+// is the tag an own crew names, and the one this installation published that
+// very image under for an own crew that runs it. Any other stays hidden.
+func (u cacheImageUses) shows(img image.Summary, tag string) bool {
+	if len(u.own[tag]) > 0 {
+		return true
+	}
+	return slices.ContainsFunc(u.builds, func(b cacheBuild) bool {
+		return b.tag == tag && len(cacheArtifactReferences(map[string][]string{b.image: {""}}, img)) > 0
+	})
+}
 
+// keeps reports whether any crew, of any workspace, can go back to the image.
+func (u cacheImageUses) keeps(img image.Summary) bool {
+	return len(cacheArtifactReferences(u.keptOwn, img)) > 0 || len(cacheArtifactReferences(u.keptOthers, img)) > 0
+}
+
+// CacheList returns the crewship-cache:* images the caller's workspace uses,
+// with the slugs of its own crews. The image store belongs to the whole host,
+// so only an instance administrator sees all of it, images no crew uses
+// included, and even they get no crew names from other workspaces.
 func (h *ProvisioningHandler) CacheList(w http.ResponseWriter, r *http.Request) {
 	role := RoleFromContext(r.Context())
 	if !canRole(role, "read") {
@@ -111,48 +157,30 @@ func (h *ProvisioningHandler) CacheList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	workspaceID := WorkspaceIDFromContext(r.Context())
-
-	// Build referenced_by map scoped to this workspace.
-	refRows, err := h.db.QueryContext(r.Context(),
-		`SELECT cached_image, slug FROM crews
-		 WHERE cached_image IS NOT NULL AND cached_image != ''
-		       AND deleted_at IS NULL AND workspace_id = ?`,
-		workspaceID)
+	uses, err := h.cacheImageUses(r.Context(), WorkspaceIDFromContext(r.Context()))
 	if err != nil {
 		replyInternalError(w, h.logger, "query referenced cache images", err)
 		return
 	}
-	defer refRows.Close()
-	refs := make(map[string][]string)
-	for refRows.Next() {
-		var tag, slug string
-		if err := refRows.Scan(&tag, &slug); err != nil {
-			replyInternalError(w, h.logger, "scan referenced cache image", err)
-			return
-		}
-		key := devcontainer.CanonicalCacheRef(tag)
-		refs[key] = append(refs[key], slug)
-	}
-
 	imgs, err := h.listLocalImagesCached(r.Context())
 	if err != nil {
 		replyInternalError(w, h.logger, "docker image list", err)
 		return
 	}
+	everything := isInstanceAdmin(r, h.db)
 	out := make([]CacheImageInfo, 0, len(imgs))
 	for _, img := range imgs {
 		for _, tag := range img.RepoTags {
 			tag = devcontainer.CanonicalCacheRef(tag)
-			if !strings.HasPrefix(tag, cacheImagePrefix) {
+			if !strings.HasPrefix(tag, cacheImagePrefix) || !everything && !uses.shows(img, tag) {
 				continue
 			}
-			out = append(out, CacheImageInfo{
-				Tag:          tag,
-				Size:         img.Size,
-				CreatedAt:    img.Created,
-				ReferencedBy: cacheArtifactReferences(refs, img),
-			})
+			info := CacheImageInfo{Tag: tag, Size: img.Size, CreatedAt: img.Created, ReferencedBy: cacheArtifactReferences(uses.own, img)}
+			if everything {
+				info.UsedByAnotherWorkspace = len(cacheArtifactReferences(uses.others, img)) > 0
+				info.KeptForRollback = len(info.ReferencedBy) == 0 && !info.UsedByAnotherWorkspace && uses.keeps(img)
+			}
+			out = append(out, info)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"images": out})
@@ -200,6 +228,27 @@ func (h *ProvisioningHandler) invalidateImageListCache() {
 	h.imgListMu.Unlock()
 }
 
+const cacheImageNotFound = "cached image not found"
+
+// cacheTagVisible reports whether the workspace's own crews use the image the
+// tag stands for now, and the tag is one it may know.
+func (h *ProvisioningHandler) cacheTagVisible(ctx context.Context, workspaceID, tag string) (bool, error) {
+	uses, err := h.cacheImageUses(ctx, workspaceID)
+	if err != nil {
+		return false, err
+	}
+	inventory, err := h.gcClient.ImageList(ctx, client.ImageListOptions{All: true})
+	if err != nil {
+		return false, err
+	}
+	for _, img := range inventory.Items {
+		if slices.ContainsFunc(img.RepoTags, func(alias string) bool { return devcontainer.CanonicalCacheRef(alias) == tag }) && uses.shows(img, tag) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // CacheDelete removes a single crewship-cache:* image. Refuses if the image
 // is referenced by any crew (across all workspaces, not just the caller's —
 // we never want to delete a live crew's cache from another workspace).
@@ -243,6 +292,20 @@ func (h *ProvisioningHandler) CacheDelete(w http.ResponseWriter, r *http.Request
 	// daemon costs this request, not every crew edit.
 	ctx, cancel := context.WithTimeout(r.Context(), cacheDeleteGateBudget)
 	defer cancel()
+	workspaceID, everything := WorkspaceIDFromContext(ctx), isInstanceAdmin(r, h.db)
+	if !everything {
+		// Before anything below can answer differently for an image that is
+		// there: one of another workspace, or of nobody, does not exist here.
+		visible, err := h.cacheTagVisible(ctx, workspaceID, tag)
+		if err != nil {
+			replyInternalError(w, h.logger, "resolve image deletion target", err)
+			return
+		}
+		if !visible {
+			replyError(w, http.StatusNotFound, cacheImageNotFound)
+			return
+		}
+	}
 	releaseArtifact, available := resourcelifecycle.Images(h.db).TryCollectImages(tag)
 	if !available {
 		replyError(w, http.StatusConflict, "this image is being acquired or built; retry deletion later")
@@ -294,45 +357,73 @@ func (h *ProvisioningHandler) CacheDelete(w http.ResponseWriter, r *http.Request
 		removeRef = candidate.ID
 	}
 
-	if !force {
-		refs, err := h.referencedCacheImages(ctx)
-		if err != nil {
-			replyInternalError(w, h.logger, "query referenced cache images", err)
-			return
-		}
-		if crews, ok := refs[tag]; ok && len(crews) > 0 {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":         "image is referenced by live crews; pass ?force=true to delete anyway",
-				"referenced_by": crews,
-			})
-			return
-		}
-		// A tag can point at an artifact pinned by ID. Resolve against a fresh
-		// daemon list, not the UI memoization; stale aliases must not hide use.
+	// Read under the reservations above, forced or not: a crew that chose this
+	// image since the list was shown is seen, and one that wants it now waits.
+	uses, err := h.cacheImageUses(ctx, workspaceID)
+	if err != nil {
+		replyInternalError(w, h.logger, "query referenced cache images", err)
+		return
+	}
+	// Without an image in the inventory only the name can be compared.
+	target := image.Summary{RepoTags: []string{tag}}
+	if candidate != nil {
+		target = *candidate
+	}
+	own, shared := cacheArtifactReferences(uses.own, target), len(cacheArtifactReferences(uses.others, target)) > 0
+	kept := uses.keeps(target)
+	if !everything && (candidate == nil || !uses.shows(*candidate, tag)) {
+		replyError(w, http.StatusNotFound, cacheImageNotFound)
+		return
+	}
+	// A tag can point at an artifact pinned by ID. Resolve against a fresh
+	// daemon list, not the UI memoization; stale aliases must not hide use.
+	if !force || !everything {
 		hasPinned := false
-		for ref := range refs {
-			hasPinned = hasPinned || dockerutil.IsLocalImageID(ref)
+		for _, refs := range []map[string][]string{uses.own, uses.others, uses.keptOwn, uses.keptOthers} {
+			for ref := range refs {
+				hasPinned = hasPinned || dockerutil.IsLocalImageID(ref)
+			}
 		}
-		if candidate == nil && hasPinned {
-			replyError(w, http.StatusNotFound, "cached image not found")
+		if hasPinned && candidate == nil && len(own) == 0 && !shared && !kept {
+			replyError(w, http.StatusNotFound, cacheImageNotFound)
 			return
 		}
-		if candidate != nil {
-			if hasPinned && !dockerutil.IsLocalImageID(candidate.ID) {
-				replyError(w, http.StatusConflict, "cached image identity could not be established")
-				return
-			}
-			if crews := cacheArtifactReferences(refs, *candidate); len(crews) > 0 {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": "image is referenced by live crews; pass ?force=true to delete anyway", "referenced_by": crews})
-				return
-			}
+		if hasPinned && candidate != nil && !dockerutil.IsLocalImageID(candidate.ID) {
+			replyError(w, http.StatusConflict, "cached image identity could not be established")
+			return
 		}
+	}
+	if !everything && (shared || len(cacheArtifactReferences(uses.keptOthers, target)) > 0) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         "image is also " + usedByAnotherWorkspace + "; only an instance administrator can delete it",
+			"referenced_by": own, "used_by_another_workspace": true,
+		})
+		return
+	}
+	if !force && (len(own) > 0 || shared || kept) {
+		message := "image is referenced by live crews"
+		switch {
+		case len(own) == 0 && shared:
+			message = "image is " + usedByAnotherWorkspace
+		case len(own) == 0:
+			message = "image is kept so that a crew can go back to it"
+		case shared:
+			message += " and " + usedByAnotherWorkspace
+		}
+		if own == nil {
+			own = []string{}
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         message + "; pass ?force=true to delete anyway",
+			"referenced_by": own, "used_by_another_workspace": shared,
+		})
+		return
 	}
 
 	// Use the narrow gcClient interface — same underlying *client.Client, but
 	// keeps the destructive surface aligned with the orphan sweeper for both
 	// readability and test parity.
-	_, err := h.gcClient.ImageRemove(ctx, removeRef, client.ImageRemoveOptions{Force: force, PruneChildren: true})
+	_, err = h.gcClient.ImageRemove(ctx, removeRef, client.ImageRemoveOptions{Force: force, PruneChildren: true})
 	if err != nil {
 		h.logger.Error("docker image remove", "tag", tag, "error", err)
 		replyError(w, http.StatusInternalServerError, "Failed to remove cached image")

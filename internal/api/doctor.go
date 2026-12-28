@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/componentcatalog"
+	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/lookout"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -56,7 +57,12 @@ var doctorCodes = []string{
 	"MODEL_CREDENTIALS_OK", "MODEL_CREDENTIAL_MISSING", "MODEL_CREDENTIALS_PARTIAL",
 	"MODEL_CREDENTIAL_REJECTED", "CREDENTIAL_NOT_DELIVERED",
 	"NETWORK_REQUESTS_OK", "NETWORK_REQUESTS_PENDING",
+	"GITHUB_BROKER_OFF", "GITHUB_BROKER_ON", "GITHUB_BROKER_PARTIAL", "GITHUB_BROKER_NOT_READ",
+	"GITHUB_ROUTINES_AFFECTED",
+	"CREW_NETWORKS_SEPARATE", "CREW_NETWORKS_SHARED", "CREW_NETWORKS_PENDING",
+	"CREW_NETWORKS_UNAVAILABLE", "CREW_NETWORKS_NOT_PROBED",
 	"CREW_CONTAINERS_OK", "CREW_CONTAINER_ERROR", "CREW_CONTAINERS_NOT_PROBED",
+	"COMPOSIO_SERVER_KEY_UNUSED", "COMPOSIO_OLD_KEYS", "COMPOSIO_OLD_KEYS_UNKNOWN",
 }
 
 type doctorCheck struct {
@@ -95,10 +101,17 @@ type DoctorHandler struct {
 	diskUsage   func(path string) (diskusage.Stats, error)
 	imageUsage  func(ctx context.Context) (diskusage.Stats, error)
 	crewLister  func() provider.CrewContainerLister
+	crewNetwork func() provider.CrewNetworkReporter
 	resealCount func() int
 	resealFor   func(workspaceID string) bool
 	isInstance  func(r *http.Request) bool
-	now         func() time.Time
+	// githubBroker reports credentials.github_broker; nil means off.
+	githubBroker func() bool
+	// composioServerKey reports a configured COMPOSIO_API_KEY; nil means none.
+	composioServerKey func() bool
+	// composioCopies reports whether an upgrade found copies of a shared key.
+	composioCopies func(ctx context.Context) (bool, error)
+	now            func() time.Time
 }
 
 // Thresholds. Free space below doctorDiskWarnPct of a volume warns, below
@@ -174,6 +187,12 @@ func withDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
 func (h *DoctorHandler) instanceChecks(ctx context.Context) []doctorCheck {
 	checks := []doctorCheck{h.checkRuntime(ctx)}
 	checks = append(checks, h.checkDataDisk(), h.checkImageDisk(ctx), h.checkCatalog())
+	if h.hasRuntime != nil && h.hasRuntime() {
+		checks = append(checks, h.checkCrewNetworks(ctx))
+	}
+	if h.composioServerKey != nil {
+		checks = append(checks, h.checkComposioKeys(ctx))
+	}
 	if h.resealCount != nil {
 		if n := h.resealCount(); n > 0 {
 			checks = append(checks, doctorCheck{Code: "AUDIT_RESEAL_PENDING", Status: doctorWarn, Scope: "instance", Name: "audit chain (all workspaces)",
@@ -219,6 +238,130 @@ func (h *DoctorHandler) checkRuntime(ctx context.Context) doctorCheck {
 	c.Code, c.Status = "RUNTIME_OK", doctorPass
 	c.Message = name + " answers"
 	return c
+}
+
+// checkCrewNetworks compares what was asked for with the networks the running
+// crews are really on: a crew moves only when its container is recreated, so
+// the setting alone does not say who can reach whom.
+func (h *DoctorHandler) checkCrewNetworks(ctx context.Context) doctorCheck {
+	c := doctorCheck{Scope: "instance", Name: "crew networks"}
+	notProbed := func(why string) doctorCheck {
+		c.Code, c.Status, c.Message = "CREW_NETWORKS_NOT_PROBED", doctorInfo, "it is not known whether crews can reach each other: "+why
+		return c
+	}
+	var reporter provider.CrewNetworkReporter
+	if h.crewNetwork != nil {
+		reporter = h.crewNetwork()
+	}
+	if reporter == nil {
+		return notProbed("this container runtime does not report crew networks")
+	}
+	pctx, cancel := withDeadline(ctx)
+	defer cancel()
+	crews, err := h.crewRefs(pctx)
+	if err != nil {
+		return notProbed("the crews could not be read")
+	}
+	r, err := reporter.CrewNetworkReport(pctx, crews)
+	if err != nil {
+		return notProbed(err.Error())
+	}
+	c.Code, c.Status, c.Message, c.Next = crewNetworksVerdict(r)
+	return c
+}
+
+func crewNetworksVerdict(r provider.CrewNetworkReport) (code, status, message string, next []string) {
+	var wanted, running, own, sharing, unknown, toOwn, toShared []string
+	for _, s := range r.Crews {
+		name := s.Crew.Slug
+		if s.Wanted {
+			wanted = append(wanted, name)
+		}
+		if !s.Running {
+			continue
+		}
+		running = append(running, name)
+		switch s.Network {
+		case provider.CrewNetworkOwn:
+			own = append(own, name)
+		case provider.CrewNetworkShared, provider.CrewNetworkMixed:
+			sharing = append(sharing, name)
+		default:
+			unknown = append(unknown, name)
+		}
+		if s.Wanted && s.Network != provider.CrewNetworkOwn {
+			toOwn = append(toOwn, name)
+		}
+		if !s.Wanted && (s.Network == provider.CrewNetworkOwn || s.Network == provider.CrewNetworkMixed || s.Network == provider.CrewNetworkOwnAndUnknown) {
+			toShared = append(toShared, name)
+		}
+	}
+	asked := "one shared network"
+	switch {
+	case r.All:
+		asked = "a network for each crew"
+	case len(wanted) > 0:
+		asked = "their own network for " + shortList(wanted) + ", one shared network for the others"
+	}
+	source := r.Source
+	if source == "" {
+		source = "not set"
+	}
+	message = fmt.Sprintf("requested: %s (every crew: %s); running now: %d crew(s), %d on their own network", asked, source, len(running), len(own))
+	if len(sharing) > 0 {
+		message += "; on the shared network, where crews can reach each other's services: " + shortList(sharing)
+	}
+	if len(unknown) > 0 {
+		message += "; network not known: " + shortList(unknown)
+	}
+	switch {
+	case r.Unavailable != "" && (r.All || len(wanted) > 0):
+		who := "every crew"
+		if !r.All {
+			who = shortList(wanted)
+		}
+		return "CREW_NETWORKS_UNAVAILABLE", doctorFail, message + "; " + who + " cannot start, because a network of its own is not available here: " + r.Unavailable,
+			[]string{"fix the reason above, or let crews share one network: CREWSHIP_CREW_NETWORK_ALL=false and no crew in CREWSHIP_CREW_NETWORK_CREWS"}
+	case len(toOwn)+len(toShared) > 0:
+		if len(toOwn) > 0 {
+			message += "; not on their own network alone until they are recreated: " + shortList(toOwn)
+		}
+		if len(toShared) > 0 {
+			message += "; still on their own network until they are recreated: " + shortList(toShared)
+		}
+		return "CREW_NETWORKS_PENDING", doctorWarn, message, []string{"crewship crew restart-agents <crew>"}
+	case r.All:
+		return "CREW_NETWORKS_SEPARATE", doctorPass, message, nil
+	case r.Unavailable != "":
+		return "CREW_NETWORKS_SHARED", doctorWarn, message + "; separate networks are not available here: " + r.Unavailable, nil
+	default:
+		return "CREW_NETWORKS_SHARED", doctorWarn, message,
+			[]string{"set CREWSHIP_CREW_NETWORK_ALL=true and restart the server; see https://docs.crewship.ai/security/container-isolation#roll-out-per-crew-networks"}
+	}
+}
+
+func (h *DoctorHandler) crewRefs(ctx context.Context) ([]provider.CrewRef, error) {
+	rows, err := h.db.QueryContext(ctx, `SELECT id, slug FROM crews WHERE deleted_at IS NULL ORDER BY slug, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []provider.CrewRef
+	for rows.Next() {
+		var c provider.CrewRef
+		if err := rows.Scan(&c.ID, &c.Slug); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func shortList(names []string) string {
+	if len(names) > doctorListedIDs {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:doctorListedIDs], ", "), len(names)-doctorListedIDs)
+	}
+	return strings.Join(names, ", ")
 }
 
 // diskVerdict grades a volume's free share.
@@ -272,6 +415,32 @@ func (h *DoctorHandler) checkDataDisk() doctorCheck {
 	return c
 }
 
+// checkComposioKeys never says that no key was shared: a key that was set
+// earlier and removed leaves nothing on the server to tell.
+func (h *DoctorHandler) checkComposioKeys(ctx context.Context) doctorCheck {
+	c := doctorCheck{Scope: "instance", Name: "Composio server key"}
+	revoke := "in Composio, revoke every key this server ever had in COMPOSIO_API_KEY or composio.api_key, older ones too, and check that they no longer work"
+	if h.composioServerKey() {
+		c.Code, c.Status, c.Message = "COMPOSIO_SERVER_KEY_UNUSED", doctorWarn, config.ComposioServerKeyNotice
+		c.Next = []string{revoke, "remove the key from the server's configuration", "crewship integration composio key set"}
+		return c
+	}
+	copies, err := false, error(nil)
+	if h.composioCopies != nil {
+		copies, err = h.composioCopies(ctx)
+	}
+	if err == nil && copies {
+		c.Code, c.Status = "COMPOSIO_OLD_KEYS", doctorWarn
+		c.Message = "an upgrade suspended stored Composio keys that may be copies of a key shared by every workspace; Crewship can't check whether that key was revoked in Composio"
+		c.Next = []string{revoke}
+		return c
+	}
+	c.Code, c.Status = "COMPOSIO_OLD_KEYS_UNKNOWN", doctorInfo
+	c.Message = "COMPOSIO_API_KEY is not set now; whether it was set earlier can't be checked"
+	c.Next = []string{"if it was: " + revoke}
+	return c
+}
+
 func (h *DoctorHandler) checkImageDisk(ctx context.Context) doctorCheck {
 	c := doctorCheck{Scope: "instance", Name: "image storage disk"}
 	if h.imageUsage == nil {
@@ -318,7 +487,8 @@ func (h *DoctorHandler) workspaceChecks(r *http.Request, ws string) []doctorChec
 	checks = append(checks, h.checkWork(ctx, ws)...)
 	checks = append(checks, h.checkAgentStates(ctx, ws)...)
 	checks = append(checks, h.checkModelCredentials(r, ws)...)
-	checks = append(checks, h.checkNetworkRequests(ctx, ws))
+	checks = append(checks, h.checkNetworkRequests(ctx, ws), h.checkGitHubBroker(ctx, ws))
+	checks = append(checks, h.checkGitHubRoutines(ctx, ws)...)
 	if h.resealFor != nil {
 		if h.resealFor(ws) {
 			checks = append(checks, doctorCheck{Code: "AUDIT_RESEAL_PENDING", Status: doctorFail, Scope: "workspace", Name: "audit chain",

@@ -33,6 +33,8 @@ func automationSchemaCatalog() map[string]DomainSchema {
 			"description": "Values may reference the triggering entry with {{ event.mission_id }}, {{ event.agent_id }}, {{ event.crew_id }}, {{ event.run_id }} and {{ event.payload.<key> }}.",
 		},
 	})
+	notice := map[string]any{"type": "string",
+		"description": "Set when the event type can carry text from a person's chat: says what the rule will not receive."}
 	automation := obj(map[string]any{
 		"id":           str(),
 		"workspace_id": str(),
@@ -50,6 +52,7 @@ func automationSchemaCatalog() map[string]DomainSchema {
 		"created_by": str(),
 		"created_at": map[string]any{"type": "string", "format": "date-time"},
 		"updated_at": map[string]any{"type": "string", "format": "date-time"},
+		"notice":     notice,
 	})
 	// The write body. Every field is optional on both POST and PATCH: a
 	// create fills the burst controls from the documented defaults, and a
@@ -92,6 +95,7 @@ func automationSchemaCatalog() map[string]DomainSchema {
 				"scanned": map[string]any{"type": "integer",
 					"description": "Entries of this event type in the window. Zero means there is nothing to judge the rule against — NOT that the rule is wrong."},
 				"matched": integer(),
+				"notice":  notice,
 				"samples": arr(map[string]any{"type": "object", "additionalProperties": true}),
 				"top_rejection": obj(map[string]any{
 					"clause": map[string]any{"type": "string",

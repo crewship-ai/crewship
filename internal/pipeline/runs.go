@@ -19,7 +19,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -231,6 +233,8 @@ type RunStore struct {
 	// routine status from the journal alone, so without it those runs stay
 	// RUNNING there. Optional; see run_journal_terminal.go.
 	journal Emitter
+	// reader, if set, limits the lists to runs this person may read.
+	reader *string
 }
 
 // TerminalNotifier is invoked once a run reaches a completed/failed
@@ -244,6 +248,23 @@ type TerminalNotifier func(ctx context.Context, runID string, status RunStatus)
 // NewRunStore wraps a DB handle.
 func NewRunStore(db *sql.DB) *RunStore {
 	return &RunStore{db: db}
+}
+
+// ReadableBy returns a store whose ListByPipeline, ListByTag and FailureGroups
+// leave out runs from chats userID may not read. The API lists through it; the
+// executor and the recovery scans need every run.
+func (s *RunStore) ReadableBy(userID string) *RunStore {
+	limited := *s
+	limited.reader = &userID
+	return &limited
+}
+
+// readerSQL is the condition for the runs table named table, or nothing.
+func (s *RunStore) readerSQL(table string) (string, []any) {
+	if s.reader == nil {
+		return "", nil
+	}
+	return " AND " + chataudience.RoutineRunReadSQL(table+".id", table+".workspace_id"), chataudience.RoutineRunReadArgs(*s.reader)
 }
 
 // SetTerminalNotifier registers a callback fired after a run commits to
@@ -310,7 +331,14 @@ func (s *RunStore) insert(ctx context.Context, db runInserter, r *RunRecord) err
 		r.Mode = ModeRun
 	}
 	if r.TriggeredVia == "" {
+		// A start that nobody named is still stored as "manual", except for a run
+		// an agent asked for, which is a called one. So the word alone does not
+		// prove a person: who may read the run also asks for the person who
+		// started it (chataudience.RoutineRunSharedSQL).
 		r.TriggeredVia = TriggeredViaManual
+		if r.InvokingAgentID != "" {
+			r.TriggeredVia = TriggeredViaCallPipeline
+		}
 	}
 	if r.StepOutputsJSON == "" {
 		r.StepOutputsJSON = "{}"
@@ -369,6 +397,24 @@ UPDATE pipeline_runs
 SET status = 'running', current_step_id = ?, updated_at = ?
 WHERE id = ? AND status IN ('queued','running','waiting')`, stepID, formatRFC3339(time.Now()), runID)
 	return err
+}
+
+// claimWaiting takes a parked run over, so that it goes on once. It succeeds for
+// one caller only: whoever finds the run elsewhere than parked on that step gets
+// false and must neither run a step nor write a result. current_step_id stays,
+// because the parallel scheduler has no single step to name.
+func (s *RunStore) claimWaiting(ctx context.Context, runID, stepID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE pipeline_runs SET status = 'running', updated_at = ?
+WHERE id = ? AND status = 'waiting' AND COALESCE(current_step_id, '') = ?`, formatRFC3339(time.Now()), runID, stepID)
+	if err != nil {
+		return false, fmt.Errorf("pipeline_runs: claim waiting: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("pipeline_runs: claim waiting rows: %w", err)
+	}
+	return n == 1, nil
 }
 
 // MarkWaiting parks a run on a human approval (wait step): status=waiting,
@@ -836,8 +882,9 @@ func (s *RunStore) ListByPipeline(ctx context.Context, pipelineID string, status
 		q += ` AND (started_at,id) < (SELECT started_at,id FROM pipeline_runs WHERE id=? AND pipeline_id=?)`
 		args = append(args, before[0], pipelineID)
 	}
-	q += ` ORDER BY started_at DESC,id DESC LIMIT ?`
-	args = append(args, limit)
+	readable, readerArgs := s.readerSQL("pipeline_runs")
+	q += readable + ` ORDER BY started_at DESC,id DESC LIMIT ?`
+	args = append(append(args, readerArgs...), limit)
 
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -1122,6 +1169,8 @@ func scanRun(row scanRunRow) (*RunRecord, error) {
 	); err != nil {
 		return nil, err
 	}
+	// Before anything shortens it: a cut text no longer shows what it quotes.
+	r.ErrorMessage = setupfail.RunText(r.ErrorMessage)
 	r.IsReplay = isReplay != 0
 	r.Status = RunStatus(status)
 	r.Mode = RunMode(mode)

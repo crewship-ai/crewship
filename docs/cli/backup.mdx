@@ -317,35 +317,38 @@ sends the stored token to a server other than the one it belongs to.
 ## `crewship backup restore`
 
 The Pages category includes saved Document content and its creation history.
-Restoring into a new workspace remaps the document and its historical run
-identity together. Live permission to create a document is excluded; a restored
+Live permission to create a document is excluded; a restored
 run cannot reuse an old human consent.
 
-Restore a workspace or crew from a bundle. The server refuses a
-restore if a workspace (or crew) with the same slug already exists;
-pass `--as-workspace` / `--as-crew` to land the payload under a fresh
-identity.
+Restore a workspace or crew backup into the workspace it was made of. The restore
+adds what is missing there, also what was deleted since the backup, and keeps
+everything that is there as it is today: rows, crew files and agent memory. See
+[What a restore changes](/guides/backup#what-a-restore-changes).
+
+This version refuses to make a copy, to replace a workspace, to bring back a
+deleted one and to restore on another server. Restore a backup of the whole
+instance with [`crewship recover`](/cli/recover) instead.
 
 ```bash
 crewship backup restore ~/.crewship/backups/bundle.tar.zst
-crewship backup restore bundle.tar.zst --as-workspace acme-dr
-crewship backup restore bundle.tar.zst -w ws_new123 --files-only
 crewship backup restore bundle.tar.zst --dry-run
+crewship backup restore bundle.tar.zst --files-only
 crewship backup restore bundle.tar.zst --use-keyring
 crewship backup restore bundle.tar.zst --identity ops.key   # a --recipient bundle
 ```
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--as-workspace` | `string` | | Restore the workspace under a new slug. Docker phase is skipped; finish with `--files-only` (below). |
-| `--as-crew` | `string` | | Restore the crew under a new slug (`--scope=crew` only). Docker phase is skipped; finish with `--files-only`. |
-| `--files-only` | `bool` | `false` | Land ONLY per-crew container state (workspace, memory tree, named volumes, `/var/lib`) into crews that already exist. Changes no database rows. Permitted only for a workspace this instance created by restoring **this** bundle — see below. Mutually exclusive with `--as-workspace` / `--as-crew` / `--replace`. |
+| `--as-workspace` | `string` | | Refused in this version. |
+| `--as-crew` | `string` | | Refused in this version. |
+| `--files-only` | `bool` | `false` | Add only the missing crew files (workspace, memory, tools, home) and change no database rows. Only for the workspace the backup was made of. |
 | `--passphrase-file` | `string` | | Read the passphrase from a file instead of prompting. |
 | `--use-keyring` | `bool` | `false` | Read the passphrase from `~/.crewship/backup-keyring.enc` before prompting. |
 | `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`, or post-quantum `AGE-SECRET-KEY-PQ-1…`) for a bundle sealed with `backup create --recipient`. The file must hold exactly one identity. The key is sent to the server, which decrypts with it, so the same transport check as a passphrase applies. Mutually exclusive with `--passphrase-file` and `--use-keyring`. |
 | `--allow-plaintext-legacy` | `bool` | `false` | Accept a bundle whose manifest says it is not encrypted. No Crewship release writes such a bundle, so it is refused without this flag: set it only for a legacy development bundle written before encryption was required. API: `allow_plaintext_legacy`. |
-| `--replace` | `bool` | `false` | Disaster-recovery path: wipe existing target rows matching the bundle's workspace (by id **or** slug) **before** restore, so the bundle lands with its original IDs after a `nuke` or fresh-instance bootstrap re-took the slug under a new id. Needs the workspace OWNER or an instance administrator (a workspace ADMIN gets `403`). Refused (`409`) when the id and the slug belong to two different live workspaces. Mutually exclusive with `--as-workspace` / `--as-crew`. |
-| `--discard-workbooks` | `bool` | `false` | With `--replace` only. `--replace` refuses (`409`) a target workspace with workbook history and names its page IDs. This flag acknowledges the loss of target workbook history absent from the bundle. API: `discard_workbooks`. |
+| `--replace` | `bool` | `false` | Refused in this version. |
+| `--confirm-people` | `string` | | Confirm that the listed people in the bundle are the listed accounts on this server. The dry run and the refused restore print the list and the code. Instance administrators only. See [People and rights](/guides/backup#people-and-rights-after-a-restore). API: `confirm_people`. |
+| `--discard-workbooks` | `bool` | `false` | Applies only to `--replace`, which this version refuses. |
 | `--dry-run` | `bool` | `false` | Verify format / checksum / decrypt, replay the restore tx, then roll back. Writes a `backup.restore.dry_run` audit row. Exits `10` when the real restore would be partial. |
 | `--recover-services` | `bool` | `false` | Recover selected interrupted quota service maintenance after prior producer and writer leases expire. |
 
@@ -362,14 +365,14 @@ restore starts with "Restore finished with gaps" instead of "Restore
 complete" and lists attachment counts, what was **Not restored**, and one line
 per environment, including settings not carried over for safety. With
 `-f json`, `-f yaml` or `-f ndjson` the server's whole response goes to stdout
-(`result`, `report_id`, `incomplete`, `attachments_restored`,
+(`result`, `report_id`, `crew_files`, `rows_here`, `incomplete`, `attachments_restored`,
 `attachments_already_present`, `attachments_missing`, `attachments_conflicts`,
 `environments` and the rest).
 
 | Exit code | Meaning |
 |---|---|
 | `0` | The restore is `ok` (or the server is too old to classify it). |
-| `10` | The restore is `partial`: it finished, and something in the bundle did not come back. A `--as-workspace` / `--as-crew` fork of a bundle with crew files exits `10` until `--files-only` lands them. |
+| `10` | The restore is `partial`: it finished, and something in the bundle did not come back. Rows and files that are here already are not a loss. |
 | `1` | The restore `failed`. |
 | `2`–`8` | The request failed before a result: validation (`2`), not found (`3`), permission (`4`), conflict (`5`), rate limit (`6`), server error (`7`), connection (`8`). |
 
@@ -379,89 +382,18 @@ unencrypted although you gave a key, or when its payload belongs to a
 different workspace than its manifest names. See
 [What a restore refuses](/guides/backup#what-a-restore-refuses).
 
-### Finishing a renamed restore
+### Files of a crew that was not here
 
-`--as-workspace` / `--as-crew` fork the bundle's rows under a new
-identity and cannot land container state in the same call — the crews
-they create have no containers yet. Three steps:
+Files go into the running container of a crew. When a restore brings back a
+crew that was deleted, it names it, and its files are added afterwards:
 
 ```bash
-crewship backup restore bundle.tar.zst --as-workspace acme-dr
-crewship crew start <crew> -w ws_new123
-crewship backup restore bundle.tar.zst -w ws_new123 --files-only
+crewship crew start <crew>
+crewship backup restore bundle.tar.zst --files-only
 ```
-
-Step 2 is [`crew start`](/cli/crew#crewship-crew-start), not `crew
-provision`: `--files-only` writes each section by exec'ing into the
-crew's container, so the container has to be **running**. Provision only
-builds the image, which left this recipe one command short. `crew start`
-builds the image too when there is none, so it covers both.
-
-`--files-only` is authorised by provenance, not by the flag: step 1
-records which bundle the new workspace came from (matched on the
-bundle's payload digest), and step 3 is permitted only for a workspace
-that record covers. A bundle never restored into your current workspace
-is refused with the same 403 as before.
-
-It also writes to the crews step 1 created, not the crews the bundle
-names — the manifest still carries the source crew's slug, so on a
-same-instance restore the distinction is what keeps a sibling's backup
-from being written over the source crew's live data.
-
-A fork regenerates identity, not just primary keys: it also mints a new
-value for every column that must be unique across the whole *instance*
-rather than within a workspace — a mission's `trace_id` today — so the
-fork can live alongside the source instead of colliding with it and
-losing the row. Columns that are unique only per workspace (a crew slug,
-an issue identifier like `ENG-14`) carry across unchanged, because the
-workspace id in their key was remapped already.
-
-A forked restore also **re-signs the workspace's journal hash chain**.
-`--as-workspace` / `--as-crew` regenerate the ids that chain's HMAC
-commits to, so the bundle's signatures can no longer be checked against
-the rows they cover; the restore recomputes them under this
-installation's key and the fork starts at a new genesis. It prints what
-it re-signed, and writes the same fact into the fork's own journal as a
-`backup.chain_resigned` entry:
-
-```
-✓ Journal chain re-signed: 1284 entries, 3 compaction checkpoints.
-  The fork starts a NEW chain under this instance's key — it no longer links back to the source workspace.
-  Recorded in the fork's own journal as a `backup.chain_resigned` entry.
-```
-
-`--dry-run` reports the same counts as "would be re-signed" and writes
-nothing, so you can see whether a restore is about to give the
-workspace a new genesis before you commit to it.
-
-The practical consequence: `crewship journal verify -w <fork>` reports
-`ok` (before this it called every restored row tampered), but it is
-attesting to *this* instance from the restore onward, not to the source
-workspace's history. Verify the source on the source. A plain or
-`--replace` restore remaps nothing, re-signs nothing, and keeps the
-bundle's original signatures — the counts are `0` there. If the chain
-cannot be re-signed the restore fails outright, before any row lands,
-rather than producing a fork whose journal reads as tampered. See
-[Backup & restore](/guides/backup#forked-restores-re-sign-the-journal-chain).
-
-<Warning>
-  The server refuses a restore if a workspace (or crew) with the same slug
-  already exists. Use `--as-workspace` / `--as-crew` to land the payload
-  under a fresh identity, or `--dry-run` to validate before cutover.
-</Warning>
 
 A dry-run leaves only the audit row — no DB rows, no docker changes.
 Use it to prove a bundle is restorable before cutover.
-
-<Warning>
-  A backup can predate workbook edits or conversion. `--replace` refuses
-  (`409`) a target workspace with workbook history and names its page IDs.
-  Back up or export the current workbooks, restore under a new slug with
-  `--as-workspace`, or add `--discard-workbooks` to acknowledge the loss of
-  target history absent from the bundle.
-  [`crewship recover --force`](/cli/recover) applies the same check to the
-  whole target database.
-</Warning>
 
 Restore also warns when the bundle carries columns this instance's schema
 does not have — they are dropped, and any row that needed one of them to
@@ -477,7 +409,10 @@ written. See [Backup & restore](/guides/backup#columns-your-schema-does-not-have
 Retention sweep. Either flag on its own is valid. `--keep-last` is a floor:
 the N newest bundles are always kept, however old. `--keep-days` applies only
 beyond that floor; on its own the floor is one bundle, so a rotation never
-deletes the last copy. Pinned bundles are never deleted.
+deletes the last copy. More than N can remain: the newest bundle recorded as
+complete, the N newest without recorded gaps whose contents were checked and the
+newest complete one whose test restore succeeded are kept as well. Pinned bundles
+are never deleted.
 
 ```bash
 crewship backup rotate --keep-last 10

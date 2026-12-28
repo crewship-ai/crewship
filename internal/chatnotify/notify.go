@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -35,11 +36,11 @@ import (
 const previewRunes = 120
 
 // Hub is the slice of ws.Hub the notifier needs: presence ("is this
-// user watching the session channel right now?") and the workspace
-// broadcast that repaints the bell badge. *ws.Hub satisfies it.
+// user watching the session channel right now?") and the event on the
+// person's own channel that repaints the bell badge. *ws.Hub satisfies it.
 type Hub interface {
 	IsUserSubscribed(channel, userID string) bool
-	BroadcastWorkspace(wsID, eventType string, payload any)
+	BroadcastChannel(prefix, id, eventType string, payload any)
 }
 
 // Notifier is the production ReplyNotifier. Safe for concurrent use.
@@ -48,6 +49,8 @@ type Notifier struct {
 	hub    Hub
 	scrub  *scrubber.Scrubber
 	logger *slog.Logger
+
+	afterCheck func() // for tests: between checking a recipient and writing
 }
 
 // Compile-time check: Notifier satisfies the bridge-side contract.
@@ -158,7 +161,6 @@ func (n *Notifier) NotifyAssistantReply(ctx context.Context, rn chatbridge.Reply
 		itemTitle += " · " + n.preview(title.String)
 	}
 
-	notified := 0
 	for uid := range recipients {
 		if n.hub != nil && n.hub.IsUserSubscribed(sessionChannel, uid) {
 			continue // watching live — no bell needed
@@ -166,7 +168,7 @@ func (n *Notifier) NotifyAssistantReply(ctx context.Context, rn chatbridge.Reply
 		if cursor, ok := cursors[uid]; ok && cursor >= repliedAtISO {
 			continue // a racing mark-read already covered this reply
 		}
-		err := inbox.UpsertMessage(ctx, n.db, n.logger, inbox.Item{
+		item := inbox.Item{
 			WorkspaceID:  rn.WorkspaceID,
 			Kind:         inbox.KindMessage,
 			SourceID:     "chat_reply_" + rn.ChatID + "_" + uid,
@@ -186,20 +188,45 @@ func (n *Notifier) NotifyAssistantReply(ctx context.Context, rn chatbridge.Reply
 				"chat_title": title.String,
 				"chat_url":   chatURL,
 			},
-		})
+		}
+		written, err := n.writeForReader(ctx, rn.ChatID, item)
 		if err != nil {
 			n.logger.Warn("chatnotify: inbox upsert", "error", err, "chat_id", rn.ChatID, "user_id", uid)
+		}
+		if !written {
 			continue
 		}
-		notified++
+		inbox.NotifyExternalChannels(ctx, item)
+		// Only the recipient: that somebody got a reply is not for the workspace.
+		if n.hub != nil {
+			n.hub.BroadcastChannel("user", uid, "inbox.updated", map[string]string{"source": "chat_reply"})
+		}
 	}
+}
 
-	if notified > 0 && n.hub != nil {
-		n.hub.BroadcastWorkspace(rn.WorkspaceID, "inbox.updated", map[string]string{
-			"source": "chat_reply",
-			"chat":   rn.ChatID,
-		})
+// writeForReader stores a notice if its recipient may read the chat now; the
+// list of recipients says only who took part. The check and the write are one
+// transaction, so nobody loses the chat between them.
+func (n *Notifier) writeForReader(ctx context.Context, chatID string, item inbox.Item) (bool, error) {
+	tx, err := n.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
 	}
+	defer func() { _ = tx.Rollback() }()
+	ok, err := chataudience.CanReadInWorkspaceQuery(ctx, tx, chatID, item.TargetUserID, item.WorkspaceID)
+	if err != nil || !ok {
+		return false, err
+	}
+	if n.afterCheck != nil {
+		n.afterCheck()
+	}
+	if err := inbox.UpsertTx(ctx, tx, n.logger, item); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // preview scrubs credentials out of the reply text, collapses it onto a

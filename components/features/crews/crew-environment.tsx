@@ -166,7 +166,14 @@ export function CrewEnvironment({
     discard: () => setStateFull(baseline),
   })
 
-  const summary = envSummary(state.devcontainerConfig, state.miseConfig)
+  // The server leaves the full configuration out for a person who may not
+  // change this crew. Editing from an empty draft would replace it.
+  const hidden = crew.environment?.configuration_visible === false
+  const editsSetup = canEdit && !hidden
+  const own = envSummary(state.devcontainerConfig, state.miseConfig)
+  const summary = hidden && crew.environment
+    ? { ...own, features: crew.environment.features, tools: crew.environment.tools.map((t): [string, string] => [t.name, t.version || "version not shown"]), miseVisual: true }
+    : own
   const security = envSecurity(state.devcontainerConfig)
   const runtime = containers?.find((c) => c.kind === "crew") ?? null
   const running = runtime?.status === "running"
@@ -209,6 +216,7 @@ export function CrewEnvironment({
         </span>
       </div>
       {!canEdit && <p className="text-label text-muted-foreground">A manager or an admin changes the environment.</p>}
+      {hidden && <p className="text-label text-muted-foreground" data-testid="env-hidden">The full configuration is visible to an owner, an admin or a manager of this crew.</p>}
 
       <div className="grid gap-4 xl:grid-cols-2">
         {segment === "home" && <CrewHomeFolders key={crew.id} crewId={crew.id} workspaceId={workspaceId} onOpenTerminal={onOpenTerminal} />}
@@ -242,7 +250,7 @@ export function CrewEnvironment({
             title="Image"
             concept="crews"
             data-testid="env-image"
-            action={canEdit ? <Button variant="ghost" size="sm" onClick={() => { setImageDraft(effectiveBaseImage(state)); setDialog("image") }}>Change</Button> : undefined}
+            action={editsSetup ? <Button variant="ghost" size="sm" onClick={() => { setImageDraft(effectiveBaseImage(state)); setDialog("image") }}>Change</Button> : undefined}
           >
             <CrLine title={<span className="font-mono">{effectiveBaseImage(state)}</span>} sub="What the container is built from; tools and features go on top." />
             <div className="border-t border-border px-4 py-3">
@@ -261,7 +269,7 @@ export function CrewEnvironment({
             count={summary.tools.length || undefined}
             concept="crews"
             data-testid="env-tools"
-            action={canEdit ? (
+            action={editsSetup ? (
               <span className="flex items-center gap-1">
                 <Button variant="outline" size="sm" onClick={() => openPicker("tool")} disabled={!summary.miseVisual}><Plus className="size-3.5" aria-hidden /> Add a tool</Button>
                 <Button variant="ghost" size="sm" aria-expanded={rawMise} onClick={() => setRawMise((o) => !o)}><Code className="size-3.5" aria-hidden /> Edit as text</Button>
@@ -275,7 +283,7 @@ export function CrewEnvironment({
                 key={tool}
                 title={tool}
                 sub={<>mise · <span className="font-mono">{version}</span> · exact version pinned in the crew lock</>}
-                right={canEdit ? <Button variant="ghost" size="icon-sm" aria-label={`Remove ${tool}`} onClick={() => setState({ miseConfig: withoutTool(state.miseConfig, tool) })}><X className="size-3.5" /></Button> : undefined}
+                right={editsSetup ? <Button variant="ghost" size="icon-sm" aria-label={`Remove ${tool}`} onClick={() => setState({ miseConfig: withoutTool(state.miseConfig, tool) })}><X className="size-3.5" /></Button> : undefined}
               />
             ))}
             {rawMise && (
@@ -292,7 +300,7 @@ export function CrewEnvironment({
             count={summary.features.length || undefined}
             concept="crews"
             data-testid="env-features"
-            action={canEdit ? <Button variant="outline" size="sm" onClick={() => openPicker("feature")}><Plus className="size-3.5" aria-hidden /> Add a feature</Button> : undefined}
+            action={editsSetup ? <Button variant="outline" size="sm" onClick={() => openPicker("feature")}><Plus className="size-3.5" aria-hidden /> Add a feature</Button> : undefined}
           >
             {summary.features.length === 0 && <CrNote>Only what the base image has.</CrNote>}
             {summary.features.map((ref) => (
@@ -300,7 +308,7 @@ export function CrewEnvironment({
                 key={ref}
                 title={featureRefToTool(ref)}
                 sub={<span className="font-mono">{ref.replace(/^ghcr\.io\//, "")}</span>}
-                right={canEdit ? <Button variant="ghost" size="icon-sm" aria-label={`Remove ${featureRefToTool(ref)}`} onClick={() => setState({ devcontainerConfig: withoutFeature(state.devcontainerConfig, ref) })}><X className="size-3.5" /></Button> : undefined}
+                right={editsSetup ? <Button variant="ghost" size="icon-sm" aria-label={`Remove ${featureRefToTool(ref)}`} onClick={() => setState({ devcontainerConfig: withoutFeature(state.devcontainerConfig, ref) })}><X className="size-3.5" /></Button> : undefined}
               />
             ))}
           </CrCard>
@@ -353,7 +361,7 @@ export function CrewEnvironment({
 
         {show("services") && <PreviewLinks workspaceId={workspaceId} crewId={crew.id} canRevoke={canEdit} />}
 
-        {show("advanced") && (
+        {show("advanced") && !hidden && (
           <CrCard title="Environment variables" count={summary.env.length || undefined} concept="crews" data-testid="env-vars">
             <fieldset disabled={!canEdit} className="min-w-0 border-t border-border p-3 [&_section]:border-0 [&_section]:p-0">
               <RuntimeSecurityConfig parts={["env"]} value={security} onChange={(next) => setState({ devcontainerConfig: withSecurity(state.devcontainerConfig, next) })} />
@@ -362,7 +370,14 @@ export function CrewEnvironment({
           </CrCard>
         )}
 
-        {show("advanced") && (
+        {show("advanced") && hidden && (
+          <CrCard title="Security" concept="crews" data-testid="env-security">
+            <CrLine title="Privileged mode" sub={crew.environment?.privileged ? "On. The container has fewer limits than usual." : "Off"} />
+            <CrNote>Environment variables, mounts and the start command are visible to an owner, an admin or a manager of this crew.</CrNote>
+          </CrCard>
+        )}
+
+        {show("advanced") && !hidden && (
           <CrCard title="Security" concept="crews" data-testid="env-security">
             <fieldset disabled={!canEdit} className="min-w-0 space-y-3 border-t border-border p-3">
               <RuntimeSecurityConfig parts={["isolation", "capabilities", "mounts", "hook"]} value={security} canEditPrivileged={isAdmin} onChange={(next) => setState({ devcontainerConfig: withSecurity(state.devcontainerConfig, next) })} />

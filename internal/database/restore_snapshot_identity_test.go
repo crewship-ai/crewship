@@ -34,7 +34,7 @@ func TestRestoreSnapshotRotatesDocumentDatabaseIdentity(t *testing.T) {
 		t.Fatalf("stage snapshot: %v", err)
 	}
 	db.Close()
-	if err := RestoreSnapshot(dbPath, snapPath); err != nil {
+	if err := swapOnly(dbPath, snapPath); err != nil {
 		t.Fatalf("RestoreSnapshot: %v", err)
 	}
 	restored, err := Open("file:" + dbPath)
@@ -64,7 +64,7 @@ func TestRestoreSnapshotWritesIdentityWhenSnapshotHasNone(t *testing.T) {
 		t.Fatalf("stage snapshot: %v", err)
 	}
 	db.Close()
-	if err := RestoreSnapshot(dbPath, snapPath); err != nil {
+	if err := swapOnly(dbPath, snapPath); err != nil {
 		t.Fatalf("RestoreSnapshot: %v", err)
 	}
 	restored, err := Open("file:" + dbPath)

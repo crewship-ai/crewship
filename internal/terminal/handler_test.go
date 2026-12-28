@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -261,7 +262,7 @@ func TestServeHTTP_AccessDeniedForNonMember(t *testing.T) {
 	conn.WriteMessage(websocket.TextMessage, init)
 
 	got := readJSONFrame(t, conn)
-	if got["type"] != "error" || got["message"] != "access denied" {
+	if got["type"] != "error" || got["code"] != "access_denied" || got["message"] != accessDeniedMessage {
 		t.Errorf("expected access denied error, got %+v", got)
 	}
 }
@@ -437,6 +438,8 @@ func TestVerifyAccess_MemberRoleAllowed(t *testing.T) {
 	mustExec(t, db.DB, `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at) VALUES ('wm1','w1','u1','MEMBER',?)`, now)
 	mustExec(t, db.DB, `INSERT INTO crews (id, workspace_id, name, slug, created_at, updated_at) VALUES ('c1','w1','Crew','c',?,?)`, now, now)
 
+	mustExec(t, db.DB, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm1','c1','u1')`)
+
 	h := &Handler{db: db.DB, logger: silentLogger()}
 	if err := h.verifyAccess(context.Background(), "u1", "c1"); err != nil {
 		t.Errorf("unexpected: %v", err)
@@ -444,6 +447,38 @@ func TestVerifyAccess_MemberRoleAllowed(t *testing.T) {
 	mustExec(t, db.DB, `UPDATE workspace_members SET access_mode='restricted' WHERE id='wm1'`)
 	if err := h.verifyAccess(context.Background(), "u1", "c1"); err == nil {
 		t.Fatal("restricted member received a shared crew shell")
+	}
+}
+
+// A shell reads everything in the crew's container, so it follows the same
+// rule as the crew's files: workspace OWNER/ADMIN, or a member of the crew.
+func TestVerifyAccess_FollowsCrewFileReach(t *testing.T) {
+	t.Parallel()
+	db := testutil.MigratedDB(t)
+	mustExec(t, db.DB, `INSERT INTO users (id, email) VALUES ('u1','u1@x')`)
+	mustExec(t, db.DB, `INSERT INTO workspaces (id, name, slug) VALUES ('w1','WS','ws')`)
+	mustExec(t, db.DB, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('wm1','w1','u1','MEMBER')`)
+	mustExec(t, db.DB, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('c1','w1','Crew','c'), ('c2','w1','Other','other')`)
+	mustExec(t, db.DB, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm2','c2','u1')`)
+	h := &Handler{db: db.DB, logger: silentLogger()}
+
+	for _, tc := range []struct {
+		role string
+		want bool
+	}{{"MEMBER", false}, {"MANAGER", false}, {"ADMIN", true}, {"OWNER", true}} {
+		mustExec(t, db.DB, `UPDATE workspace_members SET role=? WHERE id='wm1'`, tc.role)
+		if err := h.verifyAccess(context.Background(), "u1", "c1"); (err == nil) != tc.want || (err != nil && !errors.Is(err, errAccessDenied)) {
+			t.Errorf("%s outside the crew: err = %v, want allowed = %v", tc.role, err, tc.want)
+		}
+	}
+	mustExec(t, db.DB, `UPDATE workspace_members SET role='MEMBER' WHERE id='wm1'`)
+	if err := h.verifyAccess(context.Background(), "u1", "c2"); err != nil {
+		t.Errorf("crew member refused: %v", err)
+	}
+	// An open shell rechecks this on its next frame.
+	mustExec(t, db.DB, `DELETE FROM crew_members WHERE id='cm2'`)
+	if err := h.verifyAccess(context.Background(), "u1", "c2"); err == nil {
+		t.Error("access survived removal from the crew")
 	}
 }
 

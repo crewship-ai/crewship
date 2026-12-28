@@ -49,6 +49,16 @@ describe("Crew policy and ephemeral quota controls", () => {
     expect(quota()).toHaveValue(10); expect(screen.getByTestId("autonomy-guided")).toHaveAttribute("aria-pressed", "true")
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument(); expect(writes()).toHaveLength(0)
   })
+  it("says that no behavior mode stops the agent, and saves the same value", async () => {
+    render(<CrewPolicyControls {...props} />)
+    const block = await screen.findByTestId("behavior-block")
+    expect(block).toHaveTextContent("Flag denials (agent continues)")
+    expect(block).toHaveTextContent("at Trusted only a record")
+    expect(screen.getByTestId("behavior-warn")).toHaveTextContent("The agent continues.")
+    fireEvent.click(block); expect(screen.getByRole("button", { name: "Save policy" })).toBeDisabled()
+    fireEvent.change(screen.getByRole("textbox", { name: /Reason/ }), { target: { value: "Approved change" } }); save()
+    await waitFor(() => expect(writes().some(([, init]) => String((init as RequestInit).body).includes('"behavior_mode":"block"'))).toBe(true))
+  })
   it("blocks full autonomy with block behavior until the operator chooses warn", async () => {
     vi.mocked(apiFetch).mockImplementation(async input => ok(String(input).endsWith("/policy") ? { ...policy, behavior_mode: "block" } : { max_ephemeral_agents: 10 }))
     render(<CrewPolicyControls {...props} />); await screen.findByTestId("autonomy-full")

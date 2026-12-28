@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // EnsureCrewImage is the gate crewstart consults on every crew start
@@ -25,7 +27,7 @@ func TestEnsureCrewImageWaitsForTheBuildOfACrewWithoutAnImage(t *testing.T) {
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-gate-build", wsID, "G", "gate-build")
 
-	_, err := awaitCrewImageBuild(t, h, crewID, "completed", "", "")
+	_, err := awaitCrewImageBuild(t, h, crewID, nil, "")
 	if err != nil {
 		t.Fatalf("want nil once the build completes, got %v", err)
 	}
@@ -34,7 +36,7 @@ func TestEnsureCrewImageWaitsForTheBuildOfACrewWithoutAnImage(t *testing.T) {
 // Keep the build running until the gate has reached the polling loop.
 // With real sleeps a slow database lookup could outlast the fixture and
 // the gate would enqueue an entirely new build.
-func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID, status, message, image string) (string, error) {
+func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID string, failure error, image string) (string, error) {
 	t.Helper()
 	type result struct {
 		image string
@@ -70,8 +72,13 @@ func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID, status, m
 			h.mu.Unlock()
 			t.Fatal("gate replaced the running build")
 		}
-		job.Status, job.Error = status, message
+		if failure == nil {
+			job.Status = "completed"
+		}
 		h.mu.Unlock()
+		if failure != nil {
+			h.markJobFailed(job, "", failure)
+		}
 		got = <-done
 	})
 	return got.image, got.err
@@ -84,9 +91,20 @@ func TestEnsureCrewImageReportsAFailedBuild(t *testing.T) {
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-gate-fail", wsID, "G", "gate-fail")
-	_, err := awaitCrewImageBuild(t, h, crewID, "failed", "npm ERR", "")
-	if err == nil || !strings.Contains(err.Error(), "npm ERR") {
-		t.Fatalf("err = %v, want the build failure", err)
+	_, err := awaitCrewImageBuild(t, h, crewID, errors.New("npm ERR"), "")
+	if err == nil || !strings.Contains(err.Error(), "environment setup failed") || strings.Contains(err.Error(), "npm ERR") {
+		t.Fatalf("err = %v, want the build failure without its output", err)
+	}
+	// What a real build leaves in the job arrives whole: the step and the kind.
+	for i, failure := range []error{
+		setupfail.Exit("postCreateCommand", "", 7, "MARK: no space left on device", nil).At(2, 3),
+		setupfail.AtStep("image_build", errors.New("npm ERR MARK")),
+	} {
+		crew := seedCrewRow(t, h.db, fmt.Sprintf("crew-gate-real-%d", i), wsID, "G", fmt.Sprintf("gate-real-%d", i))
+		_, err := awaitCrewImageBuild(t, h, crew, failure, "")
+		if err == nil || !strings.HasSuffix(err.Error(), safeSetupError(failure).Error()) || !strings.Contains(err.Error(), " at step ") || strings.Contains(err.Error(), "MARK") {
+			t.Errorf("err = %v, want %v", err, failure)
+		}
 	}
 }
 
@@ -149,7 +167,7 @@ func TestEnsureCrewImageReturnsTheImageAfterTheBuild(t *testing.T) {
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-gate-tag", wsID, "G", "gate-tag")
-	img, err := awaitCrewImageBuild(t, h, crewID, "completed", "", "crewship-cache:rebuilt")
+	img, err := awaitCrewImageBuild(t, h, crewID, nil, "crewship-cache:rebuilt")
 	if err != nil || img != "crewship-cache:rebuilt" {
 		t.Fatalf("EnsureCrewImage = (%q, %v), want crewship-cache:rebuilt", img, err)
 	}

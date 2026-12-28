@@ -155,4 +155,43 @@ describe("Save and leave", () => {
     await act(async () => readBack())
     await waitFor(() => expect(landed).toHaveBeenCalledTimes(1))
   })
+
+  const HIDDEN = { ...CREW, devcontainer_config: undefined, mise_config: undefined, environment: {
+    configuration_visible: false, configured: true, privileged: true,
+    features: ["ghcr.io/devcontainers/features/github-cli:1"], tools: [{ name: "node", version: "22.11.0" }, { name: "python", version: "" }],
+  } } as CrewRecord
+
+  it("shows a summary and offers no edit when the configuration is not visible", () => {
+    renderEnv({ isAdmin: false, crew: HIDDEN })
+    expect(screen.getByTestId("env-hidden")).toHaveTextContent("visible to an owner, an admin or a manager of this crew")
+    expect(screen.getByTestId("env-tools")).toHaveTextContent("22.11.0")
+    expect(screen.getByTestId("env-features")).toHaveTextContent("devcontainers/features/github-cli:1")
+    expect(screen.getByTestId("env-security")).toHaveTextContent("On.")
+    expect(screen.queryByTestId("env-vars")).toBeNull()
+    for (const name of [/Add a tool/, /Add a feature/, /Edit as text/, /^Change$/]) {
+      expect(screen.queryByRole("button", { name })).toBeNull()
+    }
+    // The network card may still offer to remove an allowed domain.
+    for (const card of ["env-tools", "env-features"]) {
+      expect(within(screen.getByTestId(card)).queryByRole("button", { name: /^Remove / })).toBeNull()
+    }
+  })
+
+  it("saves a domain without sending the configuration it was not shown", async () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.spyOn(global, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method !== "PATCH") return new Response("{}", { status: 404 })
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+      return new Response("{}")
+    })
+    renderEnv({ crew: HIDDEN })
+    const input = within(screen.getByTestId("env-network")).getByLabelText("Add an allowed domain")
+    fireEvent.change(input, { target: { value: "docs.example.com" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toEqual({ allowed_domains: ["example.com", "docs.example.com"] })
+    expect(bodies[0]).not.toHaveProperty("devcontainer_config")
+    expect(bodies[0]).not.toHaveProperty("mise_config")
+  })
 })

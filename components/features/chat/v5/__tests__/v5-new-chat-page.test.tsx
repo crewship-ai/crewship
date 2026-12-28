@@ -41,12 +41,31 @@ function pick(name: string, option: string, scope: HTMLElement = document.body) 
 }
 
 describe("V5NewChatPage · greeting and recipient (N1–N4)", () => {
+  it("explains a private chat before the first message to an agent, without touching what is written", () => {
+    localStorage.clear()
+    renderPage()
+    const note = () => screen.queryByTestId("private-chat-note")
+    expect(note()!.compareDocumentPosition(composer()) & Node.DOCUMENT_POSITION_FOLLOWING, "read before the message box").toBeTruthy()
+    fireEvent.change(composer(), { target: { value: "half written" } })
+    expect(sendButton()).toBeEnabled()
+    fireEvent.click(screen.getByRole("radio", { name: "Person" }))
+    expect(note()).toBeNull()
+    fireEvent.click(screen.getByRole("radio", { name: "Agent" }))
+    fireEvent.click(screen.getByRole("button", { name: "Got it" }))
+    expect(note()).toBeNull(); expect(composer()).toHaveValue("half written")
+  })
+  it("says nothing about private chats where there is no agent to chat with", () => {
+    localStorage.clear()
+    renderPage({ agents: [], currentUserId: "u-none" })
+    expect(screen.queryByTestId("private-chat-note")).toBeNull()
+  })
+
   it("greets by local time and first name and names the agent", () => {
     renderPage()
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Good evening, Pavel")
     expect(screen.getByTestId("help-line")).toHaveTextContent("How can Atlas help?")
     expect(screen.getByTestId("sails-mark")).toBeInTheDocument()
-    expect(screen.getByTestId("private-note")).toHaveTextContent("New private session · you and workspace admins can see it")
+    expect(screen.getByTestId("private-note")).toHaveTextContent("New private session · workspace owners, admins and managers can read it")
   })
 
   it("puts the agent chip with its model under the composer, not a picker above it (08)", async () => {

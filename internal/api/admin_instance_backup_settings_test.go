@@ -305,6 +305,28 @@ func TestBackupIncidentReachesEveryInstanceAdminsInbox(t *testing.T) {
 	if len(items) != 2 || !strings.Contains(items["boss"].body, "56 hours ago") || !strings.Contains(items["boss"].body, "2 failures · one incident") {
 		t.Fatalf("after repeat = %+v", items)
 	}
+	// The same incident again, unchanged: a card that is there stays as its
+	// owner left it, and an admin whose card was never written gets one.
+	if _, err := f.db.Exec(`DELETE FROM inbox_items WHERE target_user_id = ?`, "carol"); err != nil {
+		t.Fatal(err)
+	}
+	kept := inc.InboxItemIDs
+	inc, _, err = backupplan.RaiseIncident(ctx, f.db, "bp_1", backupplan.IncidentFailed, "unchanged", "br_3", now.Add(30*time.Hour), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, id := range inc.InboxItemIDs {
+		if !strings.HasSuffix(id, ":carol") {
+			left = append(left, id)
+		}
+	}
+	inc.InboxItemIDs = left
+	a.Unchanged(ctx, inc)
+	items = read()
+	if len(items) != 2 || strings.Contains(items["boss"].body, "unchanged") || !strings.Contains(items["carol"].body, "unchanged") {
+		t.Fatalf("after an unchanged repeat = %+v (cards before %v)", items, kept)
+	}
 	// The next good run resolves the incident and every card it delivered.
 	closed, err := backupplan.ResolveIncidents(ctx, f.db, "bp_1", []string{backupplan.IncidentFailed}, now.Add(48*time.Hour))
 	if err != nil || len(closed) != 1 {
@@ -322,7 +344,7 @@ func TestBackupIncidentReachesEveryInstanceAdminsInbox(t *testing.T) {
 	list := decodeAs[struct {
 		Data []backupplan.Incident `json:"data"`
 	}](t, rr.Body.Bytes())
-	if len(list.Data) != 1 || list.Data[0].State != "resolved" || list.Data[0].Count != 2 {
+	if len(list.Data) != 1 || list.Data[0].State != "resolved" || list.Data[0].Count != 3 {
 		t.Fatalf("incidents = %+v", list.Data)
 	}
 	wantCode(t, f.do(f.boss, "GET", "/api/v1/admin/instance/backups/incidents?state=bogus", ""), http.StatusBadRequest, "bad state")

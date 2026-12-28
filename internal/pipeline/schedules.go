@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/leader"
 	"github.com/crewship-ai/crewship/internal/quiesce"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -48,6 +50,11 @@ type Schedule struct {
 	//   FAILED    — run errored (a MANAGER inbox alert was raised)
 	//   SKIPPED   — capacity, catch-up policy, inactive target or skip-when-busy
 	//   QUEUED    — an occurrence was accepted to wait for capacity
+	//   NEEDS_APPROVAL — nobody approved the version, so nothing ran, or not
+	//               that of a routine it calls, so the run failed; the
+	//               schedule stays on and runs again once somebody does
+	//   CHECK_FAILED — nobody could tell whether the routine may start, so
+	//               nothing ran; the circuit breaker does not count it
 	//   WAITING   — run parked on a human approval gate (healthy,
 	//               non-terminal; resumes when the approval lands)
 	//   DEDUPED   — a re-fire of the same occurrence hit the idempotency
@@ -134,8 +141,10 @@ type Schedule struct {
 	// when unknown). A revocation of the creator's access after it voids
 	// the vouching.
 	CreatorSetAt string
-	// CreatorSetup is the digest of what the schedule ran when its human
-	// creator was written (ScheduleSetup), "" when unknown.
+	// CreatorSetup depends on CreatorKind. For a human it is the digest of what
+	// the schedule ran when they vouched for it (ScheduleSetup). For an agent it
+	// vouches for nothing: it is what a person can change without becoming the
+	// creator (agentScheduleSetup), or changedByPerson. "" when unknown.
 	CreatorSetup string
 	// CreatorMemberID is the workspace_members row the person creator held
 	// when they saved it; leaving and rejoining does not restore it.
@@ -153,6 +162,18 @@ const (
 	ScheduleSkipCatchup  = "catchup"
 	ScheduleSkipInactive = "inactive"
 	ScheduleSkipBusy     = "busy"
+
+	// ScheduleNeedsApproval is the last status of a schedule whose version
+	// nobody approved. It is neither a failure nor a skip.
+	ScheduleNeedsApproval = "NEEDS_APPROVAL"
+	// ScheduleCheckFailed is the last status of a schedule for which nobody
+	// could tell whether its routine may start. Nothing started, and it says
+	// nothing about the routine.
+	ScheduleCheckFailed = "CHECK_FAILED"
+
+	// scheduleCheckRetries bounds how many ticks try one occurrence again while
+	// the database is busy.
+	scheduleCheckRetries = 5
 )
 
 // Schedule creator kinds (pipeline_schedules.creator_kind, #5339).
@@ -283,6 +304,9 @@ type SaveScheduleInput struct {
 	// enable, disable, rename or timing tweak does not change what the
 	// schedule runs, so it neither vouches for nor un-vouches it.
 	KeepCreator bool `json:"-"`
+	// Agent is set when an agent writes the schedule. Such a write can end in
+	// ScheduleKept.
+	Agent *ScheduleAgent `json:"-"`
 }
 
 // ScheduleStore is the persistence + listing API for
@@ -331,6 +355,11 @@ func createSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 	prepared, err := prepareScheduleWrite(in)
 	if err != nil {
 		return nil, err
+	}
+	if in.Agent != nil {
+		if err := checkAgentAdds(ctx, x, in); err != nil {
+			return nil, err
+		}
 	}
 	// Unpinned schedules resolve the current head at dispatch. Only an
 	// explicit requesting chat may freeze an independent schedule binding.
@@ -462,6 +491,14 @@ func prepareScheduleWrite(in SaveScheduleInput) (preparedSchedule, error) {
 	}, nil
 }
 
+// scheduleSaver is the person who saves the schedule, "" for an agent.
+func scheduleSaver(in SaveScheduleInput) string {
+	if in.CreatorKind == ScheduleCreatorHuman {
+		return in.CreatorUserID
+	}
+	return ""
+}
+
 // insertScheduleRow inserts a new row for a validated preparedSchedule and
 // reads it back through the same executor (so a caller inside a tx sees
 // its own uncommitted write).
@@ -501,18 +538,24 @@ INSERT INTO pipeline_schedules (
 	if err := saveCreatorSetup(ctx, x, id); err != nil {
 		return nil, err
 	}
+	if err := triggerauthor.Save(ctx, x, triggerauthor.RoutineSchedule, id, p.in.WorkspaceID, scheduleSaver(p.in)); err != nil {
+		return nil, err
+	}
 	return getScheduleByID(ctx, x, id)
 }
 
 // saveCreatorSetup records what the schedule runs, as written, for the person
 // just stored as its creator. Until it is recorded the schedule
-// reaches no artifact.
+// reaches no artifact. For an agent it records what a person may change
+// without taking the schedule over.
 func saveCreatorSetup(ctx context.Context, x sqlExecQuerier, id string) error {
 	var kind string
 	err := x.QueryRowContext(ctx, `SELECT COALESCE(creator_kind,'') FROM pipeline_schedules WHERE id=?`, id).Scan(&kind)
 	setup := ""
 	if err == nil && kind == ScheduleCreatorHuman {
 		setup, err = savableScheduleSetup(ctx, x, id)
+	} else if err == nil && kind == ScheduleCreatorAgent {
+		setup, err = agentScheduleSetup(ctx, x, id)
 	}
 	if err == nil {
 		_, err = x.ExecContext(ctx, `UPDATE pipeline_schedules SET creator_setup_sha256=NULLIF(?,'') WHERE id=?`, setup, id)
@@ -540,21 +583,53 @@ func upsertTriggerSchedule(ctx context.Context, x sqlExecQuerier, in SaveSchedul
 	if err != nil {
 		return nil, err
 	}
+	strict := false
+	if in.Agent != nil {
+		if strict, err = in.Agent.strict(ctx, x); err != nil {
+			return nil, err
+		}
+	}
 	var existingID string
 	var existingSpread int
-	var existingCron, existingTZ, existingOrigin string
+	var existingCron, existingTZ, existingOrigin, existingActivation string
 	var existingNext sql.NullString
 	err = x.QueryRowContext(ctx,
-		`SELECT id, spread_seconds, cron_expr, timezone, next_run_at, COALESCE(chat_origin_id,'') FROM pipeline_schedules
+		`SELECT id, spread_seconds, cron_expr, timezone, next_run_at, COALESCE(chat_origin_id,''), COALESCE(activation,'') FROM pipeline_schedules
 		 WHERE workspace_id = ? AND target_pipeline_id = ? AND deleted_at IS NULL
 		 ORDER BY created_at ASC LIMIT 1`,
 		in.WorkspaceID, in.TargetPipelineID,
-	).Scan(&existingID, &existingSpread, &existingCron, &existingTZ, &existingNext, &existingOrigin)
+	).Scan(&existingID, &existingSpread, &existingCron, &existingTZ, &existingNext, &existingOrigin, &existingActivation)
+	if in.Agent != nil && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+		if kept := checkNotDeleted(ctx, x, in.WorkspaceID, in.TargetPipelineID); kept != nil {
+			return nil, kept
+		}
+	}
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		if strict {
+			prepared.enabled, prepared.in.Activation = false, TriggerActivationDraft
+		}
 		return insertScheduleRow(ctx, x, generateScheduleID(), prepared)
 	case err != nil:
 		return nil, fmt.Errorf("look up existing trigger schedule: %w", err)
+	}
+	if in.Agent != nil {
+		if err := checkAgentChanges(ctx, x, in, existingID); err != nil {
+			return nil, err
+		}
+		// A draft waits for a person, also when the agent saves it again.
+		if existingActivation == TriggerActivationDraft {
+			prepared.enabled, prepared.in.Activation = false, TriggerActivationDraft
+		} else if strict {
+			same, err := sameTrigger(ctx, x, existingID, prepared)
+			if err != nil {
+				return nil, err
+			}
+			if !same {
+				return nil, &ScheduleKept{ScheduleKeptStrict}
+			}
+			return getScheduleByID(ctx, x, existingID)
+		}
 	}
 	origin, err := scheduleOrigin(ctx, x, in, existingOrigin)
 	if err != nil {
@@ -601,7 +676,23 @@ WHERE id = ?`,
 	if err := saveCreatorSetup(ctx, x, existingID); err != nil {
 		return nil, err
 	}
+	if err := triggerauthor.Save(ctx, x, triggerauthor.RoutineSchedule, existingID, in.WorkspaceID, scheduleSaver(in)); err != nil {
+		return nil, err
+	}
 	return getScheduleByID(ctx, x, existingID)
+}
+
+// triggerSchedule is the schedule a routine save would update, nil when there
+// is none.
+func triggerSchedule(ctx context.Context, x sqlExecQuerier, workspaceID, pipelineID string) (*Schedule, error) {
+	var id string
+	if err := x.QueryRowContext(ctx, `SELECT id FROM pipeline_schedules WHERE workspace_id = ? AND target_pipeline_id = ? AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 1`,
+		workspaceID, pipelineID).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("read the kept schedule: %w", err)
+	}
+	return getScheduleByID(ctx, x, id)
 }
 
 // nullIntIfPositive mirrors the update() CASE: a non-positive
@@ -759,10 +850,13 @@ WHERE id = ? AND deleted_at IS NULL`,
 	if err != nil {
 		return nil, fmt.Errorf("update schedule: %w", err)
 	}
-	if !in.KeepCreator {
-		if err := saveCreatorSetup(ctx, x, in.ID); err != nil {
-			return nil, err
-		}
+	if in.KeepCreator {
+		err = markPersonsEdit(ctx, x, in.ID)
+	} else if err = saveCreatorSetup(ctx, x, in.ID); err == nil {
+		err = triggerauthor.Save(ctx, x, triggerauthor.RoutineSchedule, in.ID, in.WorkspaceID, scheduleSaver(in))
+	}
+	if err != nil {
+		return nil, err
 	}
 	return getScheduleByID(ctx, x, in.ID)
 }
@@ -1077,6 +1171,9 @@ type PipelineScheduler struct {
 	// tests do) still takes effect.
 	sem      chan struct{}
 	poolOnce sync.Once
+	// checkRetries counts, by schedule, the ticks that could not check whether
+	// its due occurrence may start. A restart begins again.
+	checkRetries sync.Map
 	// dispatchSaturatedCount counts ticks where at least one due
 	// schedule had to wait for a free pool slot — the observability
 	// breadcrumb #1406 asks for so an under-provisioned scheduler (more
@@ -1336,15 +1433,24 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// the one occurrence is still counted and surfaced via
 	// notifyMissedOccurrences so it isn't silently invisible.
 	if sched.WakePipelineID != "" {
-		proceed, wakeStatus := s.runWakeCheck(ctx, sched)
-		if err := s.store.recordWakeCheck(ctx, sched.ID, wakeStatus, nextRun, !proceed); err != nil {
-			s.logger.Warn("pipeline scheduler: record wake check", "error", err, "schedule", sched.ID)
-		}
-		if !proceed {
-			return
-		}
 		dueAt := scheduleDueAt(sched, now)
 		missed := len(missedOccurrencesSince(cronSched, dueAt, now))
+		wake := s.runWakeCheck(ctx, sched)
+		if wake.unchecked != nil {
+			// Not the probe's failure, so its fail-open policy does not apply:
+			// nothing was asked. The occurrence waits as the main run's would.
+			s.startUnchecked(ctx, sched, nil, dueAt, nextRun, missed, wake.unchecked)
+			return
+		}
+		// An answer from an earlier tick has been counted already.
+		if !wake.earlier || !wake.proceed {
+			if err := s.store.recordWakeCheck(ctx, sched.ID, wake.status, nextRun, !wake.proceed); err != nil {
+				s.logger.Warn("pipeline scheduler: record wake check", "error", err, "schedule", sched.ID)
+			}
+		}
+		if !wake.proceed {
+			return
+		}
 		s.notifyMissedOccurrences(ctx, sched, dueAt, missed, CatchupOnce)
 		s.fireSingleOccurrence(ctx, sched, dueAt, nextRun, missed)
 		return
@@ -1480,6 +1586,10 @@ func (s *PipelineScheduler) notifyMissedOccurrences(ctx context.Context, sched *
 // per occurrence in a CatchupAll loop.
 func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Schedule, occurrence, nextRun time.Time, missedCount int) bool {
 	pipeline, err := s.pipelines.GetByID(ctx, sched.TargetPipelineID)
+	var unread *StartCheckFailed
+	if errors.As(NewStartCheckFailed(err), &unread) && unread.Temporary {
+		return s.startUnchecked(ctx, sched, nil, occurrence, nextRun, missedCount, unread)
+	}
 	if err != nil {
 		s.logger.Error("pipeline scheduler: load pipeline", "error", err, "schedule", sched.ID)
 		_ = s.store.recordRun(ctx, sched.ID, "", "FAILED", nextRun, missedCount)
@@ -1596,6 +1706,21 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 		return true
 	}
 
+	// The routine moved to another crew while this run was starting. Nothing
+	// ran; the next tick starts it as it is then.
+	if errors.Is(runErr, ErrRoutineChanged) && (res == nil || res.RunID == "") {
+		return false
+	}
+
+	// Nobody could tell whether the routine may start. A busy database is asked
+	// again at the next few ticks; anything else, or a longer trouble, is said
+	// aloud. Neither is the routine's failure.
+	var unchecked *StartCheckFailed
+	if errors.As(runErr, &unchecked) && (res == nil || res.RunID == "") {
+		return s.startUnchecked(ctx, sched, pipeline, occurrence, nextRun, missedCount, unchecked)
+	}
+	s.checked(sched.ID)
+
 	// Governance airbag: a routine that is 'proposed' (unapproved) or
 	// 'disabled' (admin-killed) is refused by the executor. On the cron path
 	// that is a SKIP, not a failure — advance next_run_at and stay quiet
@@ -1607,6 +1732,19 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 		if err := s.store.recordSkippedRun(ctx, sched.ID, ScheduleSkipInactive, nextRun, missedCount); err != nil {
 			s.logger.Warn("pipeline scheduler: record skipped run", "error", err)
 		}
+		return true
+	}
+
+	// So is a version nobody approved: the schedule stays on and starts again
+	// once somebody approves it. Unlike a disabled routine nobody decided this,
+	// so the schedule's one inbox card says who can.
+	var refused *VersionRefused
+	if errors.As(runErr, &refused) && (res == nil || res.RunID == "") {
+		if err := s.store.recordRun(ctx, sched.ID, "", ScheduleNeedsApproval, nextRun, missedCount); err != nil {
+			s.logger.Warn("pipeline scheduler: record run", "error", err)
+			return false
+		}
+		s.alertRefused(ctx, sched, pipeline, "", refused)
 		return true
 	}
 
@@ -1636,6 +1774,12 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 			}
 		}
 	}
+	// A routine it calls waits for an approval. The run did fail, but as above
+	// that is no reason to switch the schedule off.
+	unapprovedCall := runErr == nil && status == "FAILED" && res != nil && res.refusedCall != nil
+	if unapprovedCall {
+		status = ScheduleNeedsApproval
+	}
 	if runErr != nil {
 		s.logger.Warn("pipeline scheduler: run failed", "schedule", sched.ID, "pipeline", pipeline.Slug, "error", runErr)
 	}
@@ -1646,6 +1790,9 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 		s.logger.Warn("pipeline scheduler: record run", "error", err)
 	}
 
+	if unapprovedCall {
+		s.alertRefused(ctx, sched, pipeline, runID, res.refusedCall)
+	}
 	if status == "FAILED" {
 		errLine := "the run did not complete"
 		if runErr != nil {
@@ -1656,6 +1803,48 @@ func (s *PipelineScheduler) fireSingleOccurrence(ctx context.Context, sched *Sch
 	}
 	return recorded
 }
+
+// startUnchecked settles an occurrence for which nobody could tell whether its
+// routine may start, and says whether it is done with. pipeline is nil when the
+// routine itself was not read.
+func (s *PipelineScheduler) startUnchecked(ctx context.Context, sched *Schedule, pipeline *Pipeline, occurrence, nextRun time.Time, missedCount int, unchecked *StartCheckFailed) bool {
+	if unchecked.Temporary && s.retryCheck(sched.ID, occurrence) {
+		return false
+	}
+	s.checked(sched.ID)
+	id, slug := sched.TargetPipelineID, ""
+	if pipeline != nil {
+		slug = pipeline.Slug
+	}
+	s.logger.Error("pipeline scheduler: start could not be checked", "schedule", sched.ID, "pipeline", slug, "error", unchecked)
+	if err := s.store.recordRun(ctx, sched.ID, "", ScheduleCheckFailed, nextRun, missedCount); err != nil {
+		s.logger.Warn("pipeline scheduler: record run", "error", err)
+		return false
+	}
+	s.alertFailedScheduledRun(ctx, sched, id, slug, "", "Crewship could not check whether the routine may start, so it did not start. The server log has the reason")
+	return true
+}
+
+// checkTries is how many ticks could not check one occurrence.
+type checkTries struct {
+	occurrence time.Time
+	n          int
+}
+
+// retryCheck counts one more try of the occurrence and says whether another one
+// is allowed. One schedule is fired by one worker at a time.
+func (s *PipelineScheduler) retryCheck(id string, occurrence time.Time) bool {
+	v, _ := s.checkRetries.Load(id)
+	tries, _ := v.(checkTries)
+	if !tries.occurrence.Equal(occurrence) {
+		tries = checkTries{occurrence: occurrence}
+	}
+	tries.n++
+	s.checkRetries.Store(id, tries)
+	return tries.n <= scheduleCheckRetries
+}
+
+func (s *PipelineScheduler) checked(id string) { s.checkRetries.Delete(id) }
 
 // maybeTripCircuitBreaker checks whether this FAILED fire pushed the
 // schedule's consecutive-failure streak to (or past) its trip
@@ -1849,8 +2038,13 @@ func evalWakeProbe(res *RunResult, runErr error, failClosed bool) (bool, string)
 	// return falsey. It is neither a truthy probe nor a failure: do NOT fire,
 	// and don't touch the fail-open/closed policy (there is nothing broken to
 	// protect against — a probe IS deciding). Record it as a skipped tick.
-	if runErr == nil && res != nil && res.Status == "DEDUPED" {
-		return false, WakeStatusSkipped
+	// The same goes for a probe that has not finished, for example because it
+	// waits for a person: its later answer is not for this occurrence.
+	if runErr == nil && res != nil {
+		switch res.Status {
+		case "DEDUPED", "WAITING", "QUEUED", "RUNNING":
+			return false, WakeStatusSkipped
+		}
 	}
 	if runErr != nil || res == nil || res.Status != "COMPLETED" {
 		if failClosed {
@@ -1868,7 +2062,13 @@ func evalWakeProbe(res *RunResult, runErr error, failClosed bool) (bool, string)
 // outcome mapping to evalWakeProbe (which owns the fail-open/fail-closed
 // policy). A non-affirmative probe is logged so a broken gate stays
 // visible whether it failed open (fired anyway) or closed (held).
-func (s *PipelineScheduler) runWakeCheck(ctx context.Context, sched *Schedule) (bool, string) {
+//
+// A tick that comes back to an occurrence finds the probe already run. The
+// probe is not repeated: its stored run is judged as it was the first time, so
+// a main run that could not start then can start now. The main run's own key
+// keeps it to one. A probe that has no result yet still decides nothing, and
+// neither does one that answered for another set-up of the schedule.
+func (s *PipelineScheduler) runWakeCheck(ctx context.Context, sched *Schedule) wakeAnswer {
 	var wakeInputs map[string]any
 	if sched.WakeInputsJSON != "" {
 		_ = json.Unmarshal([]byte(sched.WakeInputsJSON), &wakeInputs)
@@ -1881,7 +2081,12 @@ func (s *PipelineScheduler) runWakeCheck(ctx context.Context, sched *Schedule) (
 	if sched.NextRunAt != nil {
 		wakeBucket = sched.NextRunAt.UTC().Format(time.RFC3339)
 	}
+	setup, err := json.Marshal(map[string]string{wakeSetupKey: wakeSetup(sched)})
+	if err != nil {
+		return wakeAnswer{unchecked: &StartCheckFailed{err: err}}
+	}
 	res, err := s.executor.Run(ctx, RunInput{
+		MetadataJSON:   string(setup),
 		PipelineID:     sched.WakePipelineID,
 		WorkspaceID:    sched.WorkspaceID,
 		Inputs:         wakeInputs,
@@ -1890,7 +2095,28 @@ func (s *PipelineScheduler) runWakeCheck(ctx context.Context, sched *Schedule) (
 		TriggeredByID:  sched.ID,
 		IdempotencyKey: ScheduledFireIdempotencyKey("sched-wake", sched.ID, wakeBucket),
 	})
+	var answer wakeAnswer
+	if errors.As(err, &answer.unchecked) && (res == nil || res.RunID == "") {
+		return answer
+	}
+	answer.unchecked = nil
+	if err == nil && res != nil && res.Status == "DEDUPED" {
+		stored, readErr := s.earlierProbe(ctx, sched, res.RunID)
+		if readErr != nil {
+			if !errors.As(NewStartCheckFailed(readErr), &answer.unchecked) {
+				answer.unchecked = &StartCheckFailed{Temporary: true, err: readErr} // Shutdown: ask again.
+			}
+			return answer
+		}
+		if stored != nil {
+			res, answer.earlier = stored, true
+		} else {
+			s.logger.Warn("pipeline scheduler: the earlier wake check has no answer for the schedule as it is now, main run not started",
+				"schedule", sched.ID, "wake_pipeline", sched.WakePipelineID, "run", res.RunID)
+		}
+	}
 	proceed, status := evalWakeProbe(res, err, sched.WakeFailClosed)
+	answer.proceed, answer.status = proceed, status
 	if status == WakeStatusError || status == WakeStatusHeld {
 		// Scrub before logging: a wake-probe error can echo rendered step
 		// content, which may include a templated secret ({{ secrets.* }}).
@@ -1908,7 +2134,66 @@ func (s *PipelineScheduler) runWakeCheck(ctx context.Context, sched *Schedule) (
 			"schedule", sched.ID, "wake_pipeline", sched.WakePipelineID,
 			"fail_closed", sched.WakeFailClosed, "error", errMsg)
 	}
-	return proceed, status
+	return answer
+}
+
+// wakeAnswer is what the wake gate says about one occurrence. unchecked means
+// that the probe could not even be started or its result not read. earlier
+// means that the answer comes from a run of an earlier tick.
+type wakeAnswer struct {
+	proceed, earlier bool
+	status           string
+	unchecked        *StartCheckFailed
+}
+
+// wakeSetupKey is where a probe's run keeps the wakeSetup it answered for.
+const wakeSetupKey = "wake_setup"
+
+// wakeSetup names what the schedule asks its probe and what it starts then.
+func wakeSetup(sched *Schedule) string {
+	version := ""
+	if sched.TargetPipelineVersion != nil {
+		version = strconv.Itoa(*sched.TargetPipelineVersion)
+	}
+	line := fmt.Sprintf("%q", []string{sched.WakePipelineID, sched.WakeInputsJSON, strconv.FormatBool(sched.WakeFailClosed), sched.TargetPipelineID, version, sched.InputsJSON})
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(line)))
+}
+
+// earlierProbe is the finished probe run under runID, nil when there is none
+// for this schedule as it is now and the probe's present version.
+func (s *PipelineScheduler) earlierProbe(ctx context.Context, sched *Schedule, runID string) (*RunResult, error) {
+	if s.executor.runStore == nil || runID == "" {
+		return nil, nil
+	}
+	rec, err := s.executor.runStore.Get(ctx, runID)
+	if errors.Is(err, ErrRunNotFoundInStore) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the earlier wake check: %w", err)
+	}
+	if rec.WorkspaceID != sched.WorkspaceID || rec.PipelineID != sched.WakePipelineID || rec.TriggeredByID != sched.ID {
+		return nil, nil
+	}
+	var meta map[string]any
+	if json.Unmarshal([]byte(rec.MetadataJSON), &meta) != nil || meta[wakeSetupKey] != wakeSetup(sched) {
+		return nil, nil
+	}
+	probe, err := s.pipelines.GetByID(ctx, rec.PipelineID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the wake routine: %w", err)
+	}
+	if rec.DefinitionHash == "" || rec.DefinitionHash != probe.DefinitionHash {
+		return nil, nil
+	}
+	switch rec.Status {
+	case RunStatusCompleted, RunStatusFailed, RunStatusCancelled:
+		return &RunResult{RunID: rec.ID, PipelineID: rec.PipelineID, Status: strings.ToUpper(string(rec.Status)), Output: rec.Output, ErrorMessage: rec.ErrorMessage}, nil
+	}
+	return nil, nil
 }
 
 const scheduleSelect = `

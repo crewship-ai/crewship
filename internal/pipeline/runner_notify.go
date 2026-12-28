@@ -230,6 +230,12 @@ func (e *Executor) runNotifyStep(ctx context.Context, step Step, parentRender Re
 	// token regexes would miss) can never land in a broadcast inbox row.
 	title := inbox.CleanTitle(secrets.scrub(inbox.RedactSecrets(Render(step.Notify.Title, parentRender))), 120, senderName)
 	body := secrets.scrub(inbox.RedactSecrets(Render(step.Notify.Body, parentRender)))
+	if in.closedEvent.hidesNotice(step.Notify.Title, step.Notify.Body) {
+		title, body = inbox.CleanTitle(senderName+" ran", 120, senderName), in.closedEvent.notice()
+	}
+	if in.chatText != nil && carriesRunValues(step.Notify.Title, step.Notify.Body) && !e.onlyAsker(ctx, in, recipients) {
+		title, body = inbox.CleanTitle(senderName+" ran", 120, senderName), chatTextNotice
+	}
 	// baseSourceID keeps the historical one-item-per-(run, step) idempotency
 	// key. A crew fan-out writes one item per member, so each carries a
 	// per-recipient suffix — still fully deterministic, so re-running the

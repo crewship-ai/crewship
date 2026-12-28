@@ -133,7 +133,7 @@ func crewWorkspaceGETSchemaCatalogV1() (map[string]map[string]DomainSchema, map[
 	add("/api/v1/crews/{crewId}/git-diff", "CrewGitDiffResponseV1", object(map[string]any{"diff": str(), "base_ref": str(), "head_ref": str(), "files": array(anyObject())}))
 
 	addList("/api/v1/workspaces/{workspaceId}/members", "WorkspaceMembersResponseV1", member)
-	addList("/api/v1/workspaces/{workspaceId}/invitations", "WorkspaceInvitationsResponseV1", object(map[string]any{"id": str(), "email": str(), "role": str(), "status": str(), "expires_at": str(), "created_at": str()}))
+	addList("/api/v1/workspaces/{workspaceId}/invitations", "WorkspaceInvitationsResponseV1", object(map[string]any{"id": str(), "email": str(), "role": str(), "status": str(), "approved": boolean(), "cancelled_by_upgrade": boolean(), "expires_at": str(), "created_at": str()}))
 	add("/api/v1/workspaces/{workspaceId}/members/capabilities", "WorkspaceCapabilitiesResponseV1", object(map[string]any{"members": array(object(map[string]any{"user_id": str(), "role": str(), "capabilities": array(str())}))}))
 	add("/api/v1/workspaces/{workspaceId}/members/{memberId}/capabilities", "WorkspaceMemberCapabilitiesResponseV1", object(map[string]any{"user_id": str(), "role": str(), "capabilities": array(str())}))
 	addList("/api/v1/workspaces/{workspaceId}/pipelines", "WorkspacePipelinesResponseV1", pipeline)
@@ -149,7 +149,7 @@ func crewWorkspaceGETSchemaCatalogV1() (map[string]map[string]DomainSchema, map[
 		"id": str(), "pipeline_slug": str(), "pinned_version": nullable("integer"), "debounce_key": str(),
 		"priority": integer(), "fire_at": str(), "expires_at": nullable("string"), "next_attempt_at": nullable("string"),
 		"status":      map[string]any{"type": "string", "enum": []string{"pending", "fired", "failed", "expired", "cancelled"}},
-		"reason_code": str(), "run_id": str(), "dispatch_attempts": integer(), "last_error": str(), "can_cancel": boolean(),
+		"reason_code": str(), "run_id": str(), "dispatch_attempts": integer(), "last_error": str(), "can_cancel": boolean(), "inputs_withheld": boolean(),
 		"inputs": map[string]any{"type": "object", "additionalProperties": true, "description": "Read-only preset projection: safe primitives, type markers for credential/file/redacted values, empty containers for structured values. Not replay inputs."},
 	})
 	pending["required"] = []string{"inputs", "pinned_version", "id", "pipeline_slug", "priority", "fire_at", "expires_at", "next_attempt_at", "status", "run_id", "dispatch_attempts", "last_error", "can_cancel", "reason_code"}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -23,6 +24,11 @@ import (
 var (
 	ErrNotFound          = errors.New("pipeline: not found")
 	ErrSlugConflict      = errors.New("pipeline: slug already exists in workspace")
+	ErrOwnerCrewMismatch = errors.New("pipeline: routine belongs to another crew")
+	// ErrAuthorCrewUnknown refuses a save whose author crew is not a crew of
+	// the routine's workspace. Steps run in the author crew's context.
+	ErrAuthorCrewUnknown = errors.New("pipeline: author crew is not in this workspace")
+	ErrRoutineChanged    = errors.New("pipeline: the routine changed while this was being checked")
 	ErrTestRunGateFailed = errors.New("pipeline: save requires a fresh, passing test_run")
 	// ErrRoutineNotActive is the governance airbag enforced INSIDE the
 	// executor: a real run (ModeRun) of a routine that is not 'active'
@@ -49,7 +55,13 @@ type Store struct {
 	// writes at exact, colliding instants instead of racing a real clock —
 	// same pattern as TrustGrantStore.now in trust_grants.go.
 	now func() time.Time
+	// auditJournal, when wired, signs approvals with the configured key.
+	// Without it they are appended with the default one.
+	auditJournal journal.TransactionEmitter
 }
+
+// SetAuditJournal wires the configured journal writer for approvals.
+func (s *Store) SetAuditJournal(j journal.TransactionEmitter) { s.auditJournal = j }
 
 // NewStore returns a Store backed by the given DB handle. The handle
 // must already be open and migrated to v78 or later.
@@ -114,6 +126,29 @@ func purgeJournalForPipeline(ctx context.Context, tx *sql.Tx, workspaceID, pipel
 		if err := journal.WriteChainCheckpointWithKeys(ctx, tx, keys, ws, removed); err != nil {
 			return fmt.Errorf("pipeline: checkpoint stale journal purge: %w", err)
 		}
+	}
+	return nil
+}
+
+// checkAuthorCrewTx covers every door that saves a routine. A removed crew
+// still counts as the workspace's own, so its routines stay editable.
+func checkAuthorCrewTx(ctx context.Context, tx *sql.Tx, in SaveInput) error {
+	return authorCrewInWorkspace(ctx, tx, in.WorkspaceID, in.Author.CrewID)
+}
+
+func authorCrewInWorkspace(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, workspaceID, crewID string) error {
+	if crewID == "" {
+		return nil
+	}
+	var known bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crews WHERE id = ? AND workspace_id = ?)`,
+		crewID, workspaceID).Scan(&known); err != nil {
+		return fmt.Errorf("pipeline: check author crew: %w", err)
+	}
+	if !known {
+		return ErrAuthorCrewUnknown
 	}
 	return nil
 }
@@ -215,6 +250,35 @@ func (s *Store) save(ctx context.Context, in SaveInput, trigger *TriggerInput) (
 			return nil, nil, fmt.Errorf("pipeline: begin tx: %w", err)
 		}
 		defer func() { _ = tx.Rollback() }()
+		// It may have been deleted or brought back since it was looked up.
+		var deletedAt sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT deleted_at FROM pipelines WHERE id = ?`, existingID).Scan(&deletedAt); errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrRoutineChanged
+		} else if err != nil {
+			return nil, nil, fmt.Errorf("pipeline: read existing routine: %w", err)
+		}
+		wasDeleted = deletedAt.Valid
+		// The caller checked this before validating; the routine may have
+		// appeared or changed hands since.
+		if in.OwnerCrewID != nil {
+			var foreign bool
+			if err := tx.QueryRowContext(ctx,
+				`SELECT deleted_at IS NULL AND COALESCE(author_crew_id, '') <> ? FROM pipelines WHERE id = ?`,
+				*in.OwnerCrewID, existingID).Scan(&foreign); err != nil {
+				return nil, nil, fmt.Errorf("pipeline: read owner crew: %w", err)
+			}
+			if foreign {
+				return nil, nil, ErrOwnerCrewMismatch
+			}
+		}
+		if err := checkAuthorCrewTx(ctx, tx, in); err != nil {
+			return nil, nil, err
+		}
+		if in.Reviewed != nil {
+			if err := in.Reviewed.unchanged(ctx, tx, existingID); err != nil {
+				return nil, nil, err
+			}
+		}
 		if err := checkSavedPublicationCalls(ctx, tx, in.WorkspaceID, in.DefinitionJSON); err != nil {
 			return nil, nil, err
 		}
@@ -260,6 +324,11 @@ func (s *Store) save(ctx context.Context, in SaveInput, trigger *TriggerInput) (
 		// IS a new routine — it must not show up with someone else's
 		// stale "N invocations, last FAILED" history attached before it
 		// has ever actually run.
+		if in.Agent != nil {
+			if err := in.Agent.keepPlannedVersion(ctx, tx, in, existingID, wasDeleted, hash); err != nil {
+				return nil, nil, err
+			}
+		}
 		resurrectClause := ""
 		if wasDeleted {
 			resurrectClause = `, invocation_count = 0, last_invoked_at = NULL, last_invocation_status = NULL`
@@ -279,8 +348,10 @@ UPDATE pipelines SET
     -- the acting agent, after which the routine kept working in a quieter,
     -- wronger way — audit rows filed under "system", and no actor for the
     -- delegation cap to measure from. Clearing it deliberately gets an
-    -- explicit door if anything ever needs one.
-    author_agent_id = COALESCE(NULLIF(?, ''), author_agent_id),
+    -- explicit door if anything ever needs one. An agent that is not in the
+    -- crew this save names does not stay: the routine moved away from it.
+    author_agent_id = COALESCE(NULLIF(?, ''), CASE WHEN ? = '' OR EXISTS(
+        SELECT 1 FROM agents WHERE id = pipelines.author_agent_id AND crew_id = ?) THEN author_agent_id END),
     author_user_id = ?, author_chat_id = ?, author_run_id = ?,
     authored_via = ?, imported_from_url = ?,
     last_test_run_at = ?, last_test_run_passed = 1,
@@ -291,7 +362,7 @@ UPDATE pipelines SET
 WHERE id = ?`,
 			in.Name, in.PreserveDescription && !wasDeleted, nullStr(in.Description),
 			in.DSLVersion, in.DefinitionJSON, hash,
-			nullStr(in.Author.CrewID), nullStr(in.Author.AgentID), nullStr(in.Author.UserID),
+			nullStr(in.Author.CrewID), nullStr(in.Author.AgentID), in.Author.CrewID, in.Author.CrewID, nullStr(in.Author.UserID),
 			nullStr(in.Author.ChatID), nullStr(in.Author.RunID),
 			string(in.Author.Via), nullStr(in.Author.ImportedURL),
 			tsformat.Format(*in.LastTestRunAt),
@@ -305,6 +376,9 @@ WHERE id = ?`,
 		}
 
 		if wasDeleted {
+			if err := dropApprovalsTx(ctx, tx, existingID); err != nil {
+				return nil, nil, err
+			}
 			// This purge deletes mid-chain journal rows, so it must sign a
 			// checkpoint covering them (per workspace) or the resulting seq gap
 			// would later read as tampering in VerifyChain.
@@ -318,6 +392,9 @@ WHERE id = ?`,
 		// re-saving identical bytes is idempotent.
 		if err := s.saveVersionTx(ctx, tx, existingID, in, hash, now); err != nil {
 			return nil, nil, fmt.Errorf("pipeline: save version (update): %w", err)
+		}
+		if err := s.approveSavedTx(ctx, tx, in, existingID, status); err != nil {
+			return nil, nil, err
 		}
 
 		// Trigger, inside the SAME tx: a bad cron/timezone here rolls back
@@ -359,12 +436,18 @@ WHERE id = ?`,
 		return p, sched, err
 	}
 
+	if in.Reviewed != nil && in.Reviewed.live != nil {
+		return nil, nil, ErrRoutineChanged
+	}
 	id := generatePipelineID()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("pipeline: begin tx (insert): %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkAuthorCrewTx(ctx, tx, in); err != nil {
+		return nil, nil, err
+	}
 	if err := checkSavedPublicationCalls(ctx, tx, in.WorkspaceID, in.DefinitionJSON); err != nil {
 		return nil, nil, err
 	}
@@ -373,6 +456,11 @@ WHERE id = ?`,
 	}
 	if err := s.consumeDraftTx(ctx, tx, in); err != nil {
 		return nil, nil, err
+	}
+	if in.Agent != nil {
+		if err := in.Agent.keepPlannedVersion(ctx, tx, in, "", false, hash); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -426,6 +514,9 @@ INSERT INTO pipelines (
 	if err := s.saveVersionTx(ctx, tx, id, in, hash, now); err != nil {
 		return nil, nil, fmt.Errorf("pipeline: save version (insert): %w", err)
 	}
+	if err := s.approveSavedTx(ctx, tx, in, id, status); err != nil {
+		return nil, nil, err
+	}
 
 	// Trigger, inside the SAME tx as the insert above (B8, #2359): the
 	// rollback test proves a bad cron/timezone leaves NEITHER the pipeline
@@ -475,6 +566,25 @@ func (s *Store) createTriggerTx(ctx context.Context, tx *sql.Tx, in SaveInput, p
 			return nil, fmt.Errorf("%w: %s", ErrInvalidTrigger, verr.Error())
 		}
 	}
+	if trigger.Agent != nil {
+		err := checkAgentCrew(ctx, tx, trigger.Agent, in.WorkspaceID, pipelineID)
+		if errors.As(err, &trigger.Kept) {
+			return triggerSchedule(ctx, tx, in.WorkspaceID, pipelineID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if trigger.Kind == TriggerKindOnce && trigger.Agent != nil {
+		strict, err := trigger.Agent.strict(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if strict {
+			trigger.Kept = &ScheduleKept{ScheduleKeptStrict}
+			return nil, nil
+		}
+	}
 	if trigger.Kind == TriggerKindOnce {
 		now := s.now().UTC()
 		if !trigger.FireAt.After(now) || trigger.FireAt.After(now.AddDate(2, 0, 0)) {
@@ -504,6 +614,14 @@ func (s *Store) createTriggerTx(ctx context.Context, tx *sql.Tx, in SaveInput, p
 		origin, err := onceTriggerOrigin(ctx, tx, in, trigger, id)
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: one-time start origin: %w", err)
+		}
+		// Before the row: accepting the start copies who set it up.
+		saver := ""
+		if trigger.CreatorKind == ScheduleCreatorHuman {
+			saver = trigger.CreatorUserID
+		}
+		if err := triggerauthor.Save(ctx, tx, triggerauthor.RoutineOnce, id, in.WorkspaceID, saver); err != nil {
+			return nil, err
 		}
 		// Stable authoring identity makes a repeated save update one pending
 		// start. A consumed/cancelled start is never rearmed by editing a
@@ -544,8 +662,12 @@ func (s *Store) createTriggerTx(ctx context.Context, tx *sql.Tx, in SaveInput, p
 		Activation:             trigger.Activation,
 		CreatorKind:            trigger.CreatorKind,
 		CreatorUserID:          trigger.CreatorUserID,
+		Agent:                  trigger.Agent,
 	}
 	schedule, err := upsertTriggerSchedule(ctx, tx, schedIn)
+	if errors.As(err, &trigger.Kept) {
+		return triggerSchedule(ctx, tx, in.WorkspaceID, pipelineID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -762,6 +884,10 @@ func (s *Store) SoftDelete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	// Nor does any approval of its versions outlive it.
+	if err := dropApprovalsTx(ctx, tx, id); err != nil {
+		return err
+	}
 	// Cascade on target_pipeline_id only. wake_pipeline_id is a probe
 	// whose absence has its own fail-open/fail-closed semantics in
 	// runWakeCheck — deleting the probe is not deleting the schedule.
@@ -783,8 +909,34 @@ func (s *Store) SoftDelete(ctx context.Context, id string) error {
 // via SoftDelete), and disable (→disabled) governance endpoints. Returns
 // ErrNotFound when no live row matches so callers can map to 404.
 func (s *Store) SetStatus(ctx context.Context, id, status string) error {
+	return s.setStatus(ctx, id, status, nil, "")
+}
+
+// SetReviewedStatus is SetStatus for the routine that was reviewed: one that
+// changed since is ErrRoutineChanged.
+func (s *Store) SetReviewedStatus(ctx context.Context, p *Pipeline, status string) error {
+	return s.setStatus(ctx, p.ID, status, ReviewedAs(p), "")
+}
+
+// ActivateReviewed makes the routine userID reviewed live and records the
+// approval of its version. One that changed since is ErrRoutineChanged.
+func (s *Store) ActivateReviewed(ctx context.Context, p *Pipeline, userID string) error {
+	return s.setStatus(ctx, p.ID, "active", ReviewedAs(p), userID)
+}
+
+func (s *Store) setStatus(ctx context.Context, id, status string, reviewed *ReviewedRoutine, approvedBy string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("pipeline: begin set status: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if reviewed != nil {
+		if err := reviewed.unchanged(ctx, tx, id); err != nil {
+			return err
+		}
+	}
 	now := tsformat.Format(s.now())
-	res, err := s.db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE pipelines SET status = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
 		status, now, id)
 	if err != nil {
@@ -792,6 +944,14 @@ func (s *Store) SetStatus(ctx context.Context, id, status string) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	if approvedBy != "" {
+		if err := s.approveLiveTx(ctx, tx, id, approvedBy, decisionApproved); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("pipeline: commit set status: %w", err)
 	}
 	return nil
 }
@@ -849,6 +1009,10 @@ func (s *Store) scanOne(ctx context.Context, q string, args ...any) (*Pipeline, 
 	}
 	defer rows.Close()
 	if !rows.Next() {
+		// A read that failed is not a routine that does not exist.
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("pipeline: read: %w", err)
+		}
 		return nil, ErrNotFound
 	}
 	p, err := scanPipeline(rows)

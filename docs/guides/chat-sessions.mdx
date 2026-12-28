@@ -371,7 +371,7 @@ and `404` when the chat is unavailable to the caller.
 
 #### POST /api/v1/chats/{chatId}/participants
 
-**Auth:** Authenticated chat owner or workspace `OWNER`/`ADMIN`. **Request:** `chatId` path parameter and JSON `{ "user_id": "…", "role": "member" | "owner" }`; `role` is optional. **Response:** no body. **Statuses:** `204 No Content`; `400` for a non-member target or an attempt to remove the owner, `403` for an unauthorised manager, and `404` for an unknown or cross-workspace chat.
+**Auth:** Authenticated chat owner or workspace `OWNER`/`ADMIN`. **Request:** `chatId` path parameter and JSON `{ "user_id": "…", "role": "member" | "owner" }`; `role` is optional. **Response:** no body. **Statuses:** `204 No Content`; `400` for a non-member target or an attempt to remove the owner, `403` for an unauthorised manager, `404` for an unknown or cross-workspace chat, and `409` for a chat that was used for a private artifact.
 
 #### DELETE /api/v1/chats/{chatId}/participants/{userId}
 
@@ -767,7 +767,9 @@ runs as usual. In a private 1:1 chat every message runs the agent, unchanged.
 **Managing participants (CLI).** Adding the first participant flips the chat to
 group visibility. You can only add people who already belong to the workspace.
 Only the chat owner or a workspace `OWNER`/`ADMIN` can add or remove
-participants, and the chat owner cannot be removed.
+participants, and the chat owner cannot be removed. Nobody can be added to a chat
+that was used for a private artifact, because it has to stay private. Start a new
+chat to work together.
 
 ```bash
 crewship chat participants add <chat-id> <user-id>                # add (promotes to group)
@@ -799,6 +801,23 @@ participant count.
   today.
 - **Adding a participant does not introduce per-message visibility controls** —
   anyone who can see the chat sees the whole transcript.
+- **A private chat is not hidden from the workspace's owners, admins and
+  managers.** See [what a private chat keeps apart](#what-a-private-chat-keeps-apart).
+
+## What a private chat keeps apart
+
+**A private chat limits people, not the crew.** Other workspace members can't
+open it unless they are an owner, admin or manager, and Crewship logs access
+through these roles. See
+[who can read a private chat](/security/rbac#who-can-read-a-private-chat).
+
+The agent itself runs in its crew's container, which all runs of that crew share.
+Files and other output a run leaves there can be read by later runs of the same
+crew, also when somebody else started them, and can appear in their answers. Use a
+separate crew that is not connected to this one for work that must stay apart.
+
+Crewship says this above the message box until you choose **Got it**, once in each
+browser you use. Choose **Private** next to the chat's name to read it again.
 
 ## Related
 

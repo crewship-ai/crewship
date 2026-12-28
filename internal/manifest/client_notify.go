@@ -2,7 +2,9 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -130,29 +132,36 @@ type ComposioBinding struct {
 	Toolkit string `json:"toolkit"`
 	Mode    string `json:"mode"`
 	UserID  string `json:"user_id"`
+	// ToolsHash identifies a custom grant's tool list (composio.ToolsHash). The
+	// server does not know the list itself; empty = not a custom grant, or the
+	// server cannot say which tools it holds.
+	ToolsHash string `json:"tools_hash"`
 }
 
 // ListAgentToolkits returns an agent's current Composio grants.
 //
-// Read during planning so a grant that already matches reports as unchanged.
-// Best-effort: an instance with no Composio key answers 4xx here, and that is
-// "nothing granted", not a reason to fail a plan that is mostly about crews.
-func (c *Client) ListAgentToolkits(ctx context.Context, agentID string) []ComposioBinding {
+// A failed read is an error, never "nothing granted": a bind replaces the
+// agent's whole set, so what is not known here would be taken away. (The read
+// needs no Composio key; an instance without one answers an empty list.)
+func (c *Client) ListAgentToolkits(ctx context.Context, agentID string) ([]ComposioBinding, error) {
 	resp, err := c.api.Get(ctx, "/api/v1/integrations/composio/agents/"+agentID+"/bind")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if err := cli.CheckError(resp); err != nil {
-		return nil
+		return nil, err
 	}
 	var body struct {
-		Bindings []ComposioBinding `json:"bindings"`
+		Bindings *[]ComposioBinding `json:"bindings"`
 	}
 	if err := decodeJSON(resp.Body, &body); err != nil {
-		return nil
+		return nil, err
 	}
-	return body.Bindings
+	if body.Bindings == nil {
+		return nil, fmt.Errorf("the answer has no bindings")
+	}
+	return *body.Bindings, nil
 }
 
 // prefCell mirrors notifyroute.PrefCell on the wire.
@@ -192,17 +201,35 @@ func (c *Client) SetComposioAPIKey(ctx context.Context, key string) error {
 	return cli.CheckError(resp)
 }
 
-// BindAgentToolkit grants an agent access to a Composio toolkit.
+// ComposioApp is one app of an agent's set. Custom without Tools keeps the tool
+// list the agent already has.
+type ComposioApp struct {
+	Toolkit string   `json:"toolkit"`
+	Mode    string   `json:"mode"`
+	Tools   []string `json:"tools,omitempty"`
+}
+
+// BindAgentApps replaces an agent's whole set of Composio apps, provided the
+// agent still holds the expected one.
 //
 // Applying a grant for a toolkit nobody has connected yet is legitimate — the
 // account behind it is a per-user OAuth handshake no manifest can perform, and
 // the grant takes effect the moment someone connects. So a "no connected
 // account" refusal is not an apply failure.
-func (c *Client) BindAgentToolkit(ctx context.Context, agentID string, body map[string]any) error {
+func (c *Client) BindAgentApps(ctx context.Context, agentID, userID string, apps []ComposioApp, expected []ComposioBinding) error {
+	// Never null: that would ask for no comparison.
+	body := map[string]any{"user_id": userID, "apps": apps, "expected": append([]ComposioBinding{}, expected...)}
 	resp, err := c.api.Post(ctx, "/api/v1/integrations/composio/agents/"+agentID+"/bind", body)
 	if err != nil {
-		return fmt.Errorf("bind composio toolkit: %w", err)
+		return fmt.Errorf("bind composio apps: %w", err)
 	}
 	defer resp.Body.Close()
-	return cli.CheckError(resp)
+	err = cli.CheckError(resp)
+	var refused *cli.APIError
+	if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Extensions["code"] == "changed_elsewhere" {
+		return errComposioChangedElsewhere
+	}
+	return err
 }
+
+var errComposioChangedElsewhere = errors.New("the agent's apps were changed elsewhere since this plan was made; none of them were changed by this apply — run it again to plan against what the agent has now")

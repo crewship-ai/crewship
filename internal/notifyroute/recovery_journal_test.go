@@ -2,6 +2,7 @@ package notifyroute
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -112,5 +113,30 @@ func TestRecovery_InboxSourcedDeliveriesAreUnaffected(t *testing.T) {
 
 	if status, _ := deliveryStatus(t, r, id); status != StatusSent {
 		t.Fatalf("status = %q, want sent", status)
+	}
+}
+
+// A notification leaves the server, so an entry of an earlier version is sent
+// without the setup command and its output.
+func TestRecovery_SetupFailureIsSentWithoutItsText(t *testing.T) {
+	const raw = `postCreateCommand \"setup --key MARK-COMMAND\" exited with code 1: MARK-OUTPUT`
+	for _, kind := range []string{"provisioning.failed", "provisioning.build_failed"} {
+		db := newRouteTestDB(t)
+		rs := newRecordingWebhookServer(t)
+		r := newTestRouter(db, nil, nil)
+		ch := seedWebhookChannel(t, db, rs.URL)
+		insertJournalEntry(t, r, "je_setup", kind, "warn", "provisioning failed for crew c1: MARK-OUTPUT", `{"error":"`+raw+`","detail":"#8 MARK-OUTPUT"}`)
+		if kind == "provisioning.build_failed" {
+			if _, err := db.Exec(`UPDATE journal_entries SET summary='provision build_failed (failed)'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		insertStuckDelivery(t, r, ch, "journal:"+kind, "je_setup", notify.CategoryAgentsError, StatusFailed)
+		if _, sent := r.RecoverStuckDeliveries(context.Background()); sent != 1 || rs.count() != 1 {
+			t.Fatalf("%s: sent %d, posts %d", kind, sent, rs.count())
+		}
+		if post := fmt.Sprint(rs.posts[0]); strings.Contains(post, "MARK-") || strings.Contains(post, "postCreateCommand") || !strings.Contains(post, "failed") {
+			t.Errorf("%s: %s", kind, post)
+		}
 	}
 }

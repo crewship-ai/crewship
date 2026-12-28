@@ -36,6 +36,15 @@ describe("accessChange", () => {
     })
   })
 
+  it.each([[undefined], [[]]])("leaves out a custom list the server did not tell: %j", (tools) => {
+    const notion = { toolkit: "notion", mode: "custom" as const, user_id: "u1", endpoint: "", tools }
+    expect(accessChange([...bindings.a1, notion], "github", "read", "u1")).toEqual({
+      kind: "bind",
+      payload: { user_id: "u1", apps: [{ toolkit: "notion", mode: "custom" }, { toolkit: "github", mode: "read" }] },
+    })
+    expect(accessChange([notion], "notion", "custom", "u1")).toEqual({ kind: "bind", payload: { user_id: "u1", apps: [{ toolkit: "notion", mode: "custom" }] } })
+  })
+
   it("adds an app for an agent without one, as this account's user", () => {
     expect(accessChange([], "linear", "full", "u1")).toEqual({ kind: "bind", payload: { user_id: "u1", apps: [{ toolkit: "linear", mode: "full" }] } })
   })

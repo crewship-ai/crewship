@@ -333,7 +333,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 	var credName string
 	var secLevel int
 	err = h.db.QueryRowContext(r.Context(), `
-		SELECT c.name, COALESCE(c.security_level, 1)
+		SELECT c.name, `+credentialEffectiveLevelSQL("c")+`
 		FROM credentials c
 		JOIN agent_credentials ac ON ac.credential_id = c.id
 		WHERE c.id = ? AND ac.agent_id = ? AND c.workspace_id = ?
@@ -543,6 +543,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var gkResp keeper.GatekeeperResponse
+	var read map[string]any // about the judge, see judgeRecord
 	if approvedVia != nil {
 		// The human already ruled on this exact command with this exact
 		// credential — re-judging would re-escalate at L4 and turn the
@@ -555,8 +556,9 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			RiskScore: approvedVia.RiskScore,
 		}
 	} else {
-		// Load agent's recent conversation history for Keeper context
-		execConvHistory := h.loadConversationHistory(r.Context(), body.RequestingAgentID)
+		// Load the conversation of the asking run for Keeper context
+		execConvHistory, why := h.conversationHistory(r.Context(), body.WorkspaceID, body.RequestingAgentID, body.RequestingRunID)
+		from := h.escalateFrom()
 
 		// Gatekeeper evaluation (include the command so the LLM can reason about it).
 		//
@@ -575,12 +577,13 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			CrewName:           crewName,
 			Command:            body.Command,
 			ConvHistory:        execConvHistory,
+			NeedsConversation:  true,
 			Evidence:           execFacts,
 			HardGate:           execHardGate,
 			EvidenceFacts:      execFactKeys,
 			EvidenceInPrompt:   execInPrompt,
 			PromptBudgetTokens: h.promptBudget(),
-			EscalateFrom:       h.escalateFrom(),
+			EscalateFrom:       from,
 		}
 
 		judgeStart := time.Now()
@@ -612,6 +615,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 				RiskScore: 10,
 			}
 		}
+		read = judgeRecord(gkResp, why, from)
 	}
 
 	// A judge may finish after its calling run. Persist a system denial through
@@ -675,7 +679,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusInternalServerError, "audit persistence failed")
 			return
 		}
-		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, gkResp.Decision, gkResp.Reason, gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorType(decidedActorType), decidedActorID)
+		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, gkResp.Decision, gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorType(decidedActorType), decidedActorID, read)
 
 		h.logger.Info("keeper execute: denied",
 			"request_id", reqID, "agent", agentName, "credential", credName, "decision", gkResp.Decision)
@@ -685,10 +689,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 				"request_type":    "execute",
 				"agent_name":      agentName,
 				"credential_name": credName,
-				"intent":          body.Intent,
-				"command":         body.Command,
 				"decision":        gkResp.Decision,
-				"reason":          gkResp.Reason,
 				"risk_score":      gkResp.RiskScore,
 				"decided_at":      now,
 			})
@@ -792,7 +793,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusInternalServerError, "audit persistence failed")
 			return
 		}
-		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, "DENY", reason, gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorSystem, "keeper-run-admission")
+		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, "DENY", gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorSystem, "keeper-run-admission", read)
 		replyError(w, http.StatusForbidden, msg)
 	}
 	denyUnavailableRun := func() {
@@ -1054,7 +1055,7 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.emitExecuteDecision(auditCtx, body, reqID, agentName, credName,
-		string(keeper.DecisionAllow), gkResp.Reason, gkResp.RiskScore, secLevel, &exitCode, approvedVia, journal.ActorType(decidedActorType), decidedActorID)
+		string(keeper.DecisionAllow), gkResp.RiskScore, secLevel, &exitCode, approvedVia, journal.ActorType(decidedActorType), decidedActorID, read)
 
 	h.logger.Info("keeper execute: completed",
 		"request_id", reqID, "agent", agentName, "credential", credName,
@@ -1066,20 +1067,21 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 			"request_type":    "execute",
 			"agent_name":      agentName,
 			"credential_name": credName,
-			"intent":          body.Intent,
-			"command":         body.Command,
 			"decision":        string(keeper.DecisionAllow),
-			"reason":          gkResp.Reason,
 			"risk_score":      gkResp.RiskScore,
 			"exit_code":       exitCode,
 			"decided_at":      now,
 		})
 	}
 
+	reason := gkResp.Reason
+	if approvedVia != nil {
+		reason = keeperApprovalReason(approvedVia, body.RequestingRunID)
+	}
 	writeJSON(w, http.StatusOK, keeper.ExecuteResult{
 		RequestID: reqID,
 		Decision:  keeper.DecisionAllow,
-		Reason:    gkResp.Reason,
+		Reason:    reason,
 		RiskScore: gkResp.RiskScore,
 		Output:    scrubbedOutput,
 		ExitCode:  exitCode,
@@ -1107,12 +1109,13 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 func (h *KeeperHandler) emitExecuteDecision(
 	ctx context.Context,
 	body keeperExecuteBody,
-	reqID, agentName, credName, decision, reason string,
+	reqID, agentName, credName, decision string,
 	riskScore, secLevel int,
 	exitCode *int,
 	approvedVia *consumedApproval,
 	actorType journal.ActorType,
 	actorID string,
+	read map[string]any,
 ) {
 	if h.journal == nil {
 		return
@@ -1129,14 +1132,11 @@ func (h *KeeperHandler) emitExecuteDecision(
 		"credential_id":   body.CredentialID,
 		"credential_name": credName,
 		"decision":        decision,
-		"reason":          reason,
 		"risk_score":      riskScore,
 		"security_level":  secLevel,
-		"intent":          body.Intent,
-		// The command is already stored in keeper_requests.command and shown in
-		// the admin log; including it here is what makes the chained entry
-		// self-sufficient if that row is ever pruned.
-		"command": body.Command,
+		// Intent, command and reason stay in keeper_requests and its append-only
+		// ledger. They can repeat what was said in
+		// a person's chat, and every member reads the journal.
 	}
 	if exitCode != nil {
 		payload["exit_code"] = *exitCode
@@ -1147,6 +1147,9 @@ func (h *KeeperHandler) emitExecuteDecision(
 		// (#2574).
 		payload["approval_request_id"] = approvedVia.RequestID
 		payload["approved_by_user_id"] = approvedVia.ApproverID
+	}
+	for field, value := range read {
+		payload[field] = value
 	}
 	if _, err := h.journal.Emit(ctx, journal.Entry{
 		WorkspaceID: body.WorkspaceID,

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -102,9 +103,9 @@ func TestVerifiedTextPrivateSourceHiddenAcrossInboxAndJournal(t *testing.T) {
 
 func TestVerifiedTextSourceSafeRealtimeHint(t *testing.T) {
 	d := newDecisionTestRig(t)
-	hidden := "hint-hidden-manager"
+	hidden := "hint-hidden-member"
 	execOrFatal(t, d.f.h.db, `INSERT INTO users(id,email) VALUES (?,?)`, hidden, hidden+"@example.test")
-	execOrFatal(t, d.f.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES (?,?,?,'MANAGER','trusted')`, "hint-hidden-member", d.f.workspace, hidden)
+	execOrFatal(t, d.f.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES (?,?,?,'MEMBER','trusted')`, "hint-hidden-membership", d.f.workspace, hidden)
 	hub := startedTestHub(t)
 	hub.SetChannelAuthorizer(ws.NewDBChannelAuthorizer(d.f.h.db))
 	d.router.queryHandler.hub = hub
@@ -113,6 +114,16 @@ func TestVerifiedTextSourceSafeRealtimeHint(t *testing.T) {
 	defer hub.RemoveObserver(channel, allowed)
 	if allowed, err := hub.CanSubscribeChannel(t.Context(), hidden, channel); err != nil || allowed {
 		t.Fatalf("hidden subscription admitted: %v %v", allowed, err)
+	}
+	// A manager may watch, and that is on the record before anything is sent.
+	execOrFatal(t, d.f.h.db, `INSERT INTO users(id,email) VALUES ('hint-manager','hint-manager@example.test')`)
+	execOrFatal(t, d.f.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES ('hint-manager-membership',?,'hint-manager','MANAGER','trusted')`, d.f.workspace)
+	if allowed, err := hub.CanSubscribeChannel(t.Context(), "hint-manager", channel); err != nil || !allowed {
+		t.Fatalf("manager subscription refused: %v %v", allowed, err)
+	}
+	var records int
+	if err := d.f.h.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action=? AND entity_id=? AND user_id IN ('hint-manager',?)`, chataudience.OversightAction, d.f.chat, hidden).Scan(&records); err != nil || records != 1 {
+		t.Fatalf("%d records of watching, want the manager's alone: %v", records, err)
 	}
 	workspace := hub.AddObserver("workspace:"+d.f.workspace, hidden, 16)
 	defer hub.RemoveObserver("workspace:"+d.f.workspace, workspace)

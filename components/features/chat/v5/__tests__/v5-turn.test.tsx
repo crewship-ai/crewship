@@ -60,6 +60,22 @@ it("hides Word and App activity while disconnected even if the run keeps streami
   expect(activity).toHaveTextContent("saving the app")
 })
 
+it.each([["one’s own private chat, also begun before", true, true, true], ["a shared chat", false, true, false], ["a private chat one may only read", true, false, false]])("explains who can open it above the message box in %s", (_, isPrivate, canChat, says) => {
+  localStorage.clear()
+  const props: V5ChatPanelSurfaceProps = {
+    ...base, agentSlug: "ledger", agentMeta: null, sessionId: "c1", sessionKind: "direct", currentUserId: "u-explained",
+    canChat, isPrivate, turns: [t({})], turnKeys: ["t1"], isStreaming: false, stopping: false,
+    historyLoading: false, historyDenied: false, virtual: false, pinNonce: 0, lastUserTurnId: null,
+    connectionStatus: "connected", runView: { kind: "working", label: "" }, onFileClick: vi.fn(),
+    renderEntityCards: () => null, resolveAuthorName: () => null, suggestions: [], onPickSuggestion: vi.fn(),
+    suggestionsDisabled: false, onCommands: vi.fn(), onExport: vi.fn(), credentialWillAnswerAfter: false,
+    verifiedChatReadScope: true, unavailable: null, sharedRestrictedChat: false, threadFooter: null,
+    aboveComposer: null, composer: null, overlays: null,
+  }
+  render(<V5ChatPanelSurface {...props} />)
+  expect(Boolean(screen.queryByRole("region", { name: "Who can see this chat" }))).toBe(says)
+})
+
 describe("V5Turn", () => {
   it.each(["interrupted", "stopped", "stopping"] as const)("clears the current step on %s even with stale streaming data", state => {
     const turn = t({ isStreaming: true, parts: [part({ id: "c", type: "tool_call", content: "craft_call",

@@ -251,7 +251,7 @@ func (d *Dispatcher) claimOne(ctx context.Context) (bool, error) {
 		if err != nil {
 			// Could not decide. Not permission, and not a failure of the work
 			// either — park it rather than guess in either direction.
-			d.park(ctx, a, "authorization could not be checked at dispatch: "+err.Error())
+			d.park(ctx, a, "authorization could not be checked at dispatch")
 			return true, nil
 		}
 		switch decision.kind {
@@ -265,10 +265,10 @@ func (d *Dispatcher) claimOne(ctx context.Context) (bool, error) {
 			// than taking this code's word for it.
 			until := d.now().Add(decision.retryAfter)
 			if err := d.store.Defer(ctx, a.Item.ID, a.RunID, a.Generation, until,
-				"deferred at dispatch: "+decision.reason); err != nil {
+				work.SafeReason("deferred at dispatch: "+decision.reason)); err != nil {
 				d.logger.Error("dispatch: could not defer work the authorizer held",
 					"work_id", a.Item.ID, "run_id", a.RunID, "error", err)
-				d.park(ctx, a, "authorization deferred this work and it could not be requeued: "+err.Error())
+				d.park(ctx, a, "authorization deferred this work and it could not be requeued")
 			}
 			return true, nil
 		}
@@ -310,7 +310,7 @@ func (d *Dispatcher) start(ctx context.Context, a Assignment) {
 	if err := d.store.MarkStarting(ctx, a.Item.ID, a.RunID, a.Generation, locator); err != nil {
 		d.logger.Error("dispatch: could not record the start intent; not starting a runtime",
 			"work_id", a.Item.ID, "run_id", a.RunID, "error", err)
-		d.park(ctx, a, "start intent could not be recorded: "+err.Error())
+		d.park(ctx, a, "start intent could not be recorded")
 		return
 	}
 
@@ -468,7 +468,7 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 	// particular a late cancel must not turn a completed action into CANCELLED
 	// merely because its durable capture acknowledgement was lost.
 	if errors.Is(runErr, work.ErrRunResultUnstored) {
-		d.park(ctx, a, "execution result requires reconciliation: "+runErr.Error())
+		d.park(ctx, a, "execution result requires reconciliation")
 		return
 	}
 
@@ -478,7 +478,7 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 	requested, err := d.store.CancelRequested(ctx, a.RunID)
 	if err != nil {
 		d.logger.Error("dispatch: could not read the cancel request while settling", "run_id", a.RunID, "error", err)
-		d.park(ctx, a, "cancel state could not be checked while settling: "+err.Error())
+		d.park(ctx, a, "cancel state could not be checked while settling")
 		return
 	}
 	// A run that reports success completed. A cancel that was requested but
@@ -494,7 +494,7 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 		alive, err := d.runtime.Alive(ctx, live.locator)
 		switch {
 		case err != nil:
-			d.park(ctx, a, "cancel requested and the runtime could not be checked: "+err.Error())
+			d.park(ctx, a, "cancel requested and the runtime could not be checked")
 		case alive:
 			d.park(ctx, a, "cancel requested and the runtime is still alive at "+live.locator)
 		default:
@@ -515,23 +515,25 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 	// reads "the run returned an error" as "nothing happened". An agent turn
 	// can make an external change and then fail, and repeating it repeats
 	// whatever it did — the one outcome a durable queue is supposed to prevent.
+	d.logger.Warn("dispatch: the attempt failed",
+		"work_id", a.Item.ID, "run_id", a.RunID, "attempt", a.Item.Attempts, "reason", d.failureReason(runErr))
 	switch d.runtime.Classify(a, runErr) {
 	case OutcomeRetained:
 		d.park(ctx, a, RetainedCapturePendingReason)
 	case OutcomeRetryable:
-		d.finish(ctx, a, work.StateRetryWait, runErr.Error())
+		d.finish(ctx, a, work.StateRetryWait, d.failureReason(runErr))
 	case OutcomeFailed:
-		d.finish(ctx, a, work.StateFailed, runErr.Error())
+		d.finish(ctx, a, work.StateFailed, d.failureReason(runErr))
 	case OutcomeDetached:
 		// The detached runtime is confirmed gone, but nothing captured its
 		// terminal result — the stream ended before the process did. The
 		// work is not a success and must not be retried blind: reconciliation
 		// carries it, with the reason saying exactly what is unknown (#2626).
-		d.park(ctx, a, "detached runtime ended without a captured terminal result: "+runErr.Error())
+		d.park(ctx, a, "detached runtime ended without a captured terminal result")
 	case OutcomeSucceeded:
 		// A runtime that reports success alongside an error is confused, and
 		// the work is not the place to resolve that.
-		d.park(ctx, a, "the runtime classified a failure as success: "+runErr.Error())
+		d.park(ctx, a, "the runtime classified a failure as success")
 	default:
 		// Failed execution and uncertain external effects are different facts.
 		// Preserve a failed run only if the provider confirms it is gone; the
@@ -543,7 +545,7 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 		// caller's deadline (notably the shutdown settlement context).
 		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), d.cfg.StopGrace)
 		defer persistCancel()
-		d.finishWithRunProof(persistCtx, a, work.StateNeedsReconciliation, "the runtime's outcome is unclear: "+runErr.Error(), probeErr == nil && !alive)
+		d.finishWithRunProof(persistCtx, a, work.StateNeedsReconciliation, "the runtime's outcome is unclear", probeErr == nil && !alive)
 	}
 }
 
@@ -704,7 +706,18 @@ func (d *Dispatcher) finish(ctx context.Context, a Assignment, to work.State, re
 	d.finishWithRunProof(ctx, a, to, reason, false)
 }
 
+// failureReason is runErr as it is stored and logged. That no process was
+// created is said only when the runtime knows it from the error's type.
+func (d *Dispatcher) failureReason(runErr error) string {
+	if rt, ok := d.runtime.(interface{ NotCreated(error) bool }); ok && rt.NotCreated(runErr) {
+		return work.ReasonNotCreated
+	}
+	return work.SafeReason(runErr.Error())
+}
+
 func (d *Dispatcher) finishWithRunProof(ctx context.Context, a Assignment, to work.State, reason string, stoppedFailed bool) {
+	// Everyone who can read the ledger reads this, so no error text enters it.
+	reason = work.SafeReason(reason)
 	err := d.store.Transition(ctx, work.TransitionRequest{
 		WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation, To: to, Reason: reason, StoppedRunFailed: stoppedFailed,
 	})
@@ -724,7 +737,7 @@ func (d *Dispatcher) finishWithRunProof(ctx context.Context, a Assignment, to wo
 	if perr := d.store.Transition(ctx, work.TransitionRequest{
 		WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation,
 		To:     work.StateNeedsReconciliation,
-		Reason: "the outcome " + string(to) + " could not be recorded (" + err.Error() + "); it was: " + reason,
+		Reason: "the outcome " + string(to) + " could not be recorded; it was: " + reason,
 	}); perr != nil {
 		d.logger.Error("dispatch: the outcome could not be recorded and the work could not be parked either",
 			"work_id", a.Item.ID, "run_id", a.RunID, "to", to, "error", perr)

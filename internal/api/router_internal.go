@@ -45,6 +45,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// resolver and the operator surface agree on whether it's armed.
 	if r.composioConfig != nil {
 		internal.SetComposioDefaultConnector(r.composioConfig.DefaultConnector, r.composioConfig.BaseURL)
+		internal.SetComposioServerKey(r.composioConfig.APIKey)
 	}
 	internal.SetJournal(r.Journal())
 	internal.documentCreationEnabled = r.pages != nil && r.pages.documentCall != nil
@@ -116,6 +117,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// account for, it asks the process that owns the ledger.
 	runStatus := NewRunStatusHandler(r.db, r.logger)
 	r.mux.Handle("GET /api/v1/internal/runs/{runId}/status", internalAuth(http.HandlerFunc(runStatus.Status)))
+	r.mux.Handle("GET /api/v1/internal/runs/{runId}/executing", internalAuth(http.HandlerFunc(r.runExecuting)))
 
 	r.mux.Handle("POST /api/v1/internal/bedrock/resolve", internalAuth(http.HandlerFunc(internal.ResolveBedrock)))
 	r.mux.Handle("GET /api/v1/internal/credential-grants", internalAuth(http.HandlerFunc(internal.CredentialGrants)))
@@ -123,7 +125,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// its two-phase audit. See internal_mcp_gateway.go.
 	r.mux.Handle("POST /api/v1/internal/mcp-gateway/servers", internalAuth(http.HandlerFunc(internal.MCPGatewayServers)))
 	r.mux.Handle("POST /api/v1/internal/mcp-gateway/audit", internalAuth(http.HandlerFunc(internal.MCPGatewayAudit)))
-	r.mux.Handle("GET /api/v1/internal/credentials", internalAuth(http.HandlerFunc(internal.ListCredentials)))
+	r.mux.Handle("GET /api/v1/internal/credentials", internalAuth(internal.agentRead(internal.ListCredentials)))
 	r.mux.Handle("PATCH /api/v1/internal/credentials/{credentialId}", internalAuth(http.HandlerFunc(internal.UpdateCredentialStatus)))
 	r.mux.Handle("POST /api/v1/internal/chats", internalAuth(http.HandlerFunc(internal.CreateChat)))
 	r.mux.Handle("GET /api/v1/internal/chats/{chatId}/resolve", internalAuth(http.HandlerFunc(internal.ResolveChat)))
@@ -138,8 +140,8 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	r.mux.Handle("GET /api/v1/internal/crews", internalAuth(http.HandlerFunc(internal.ListCrews)))
 	r.mux.Handle("GET /api/v1/internal/crews/telemetry", internalAuth(http.HandlerFunc(internal.WorkspaceCrewTelemetry)))
 	r.mux.Handle("GET /api/v1/internal/workspace/overview", internalAuth(http.HandlerFunc(internal.WorkspaceOverview)))
-	r.mux.Handle("POST /api/v1/internal/crews", internalAuth(http.HandlerFunc(internal.CreateCrew)))
-	r.mux.Handle("POST /api/v1/internal/agents", internalAuth(http.HandlerFunc(internal.CreateAgent)))
+	r.mux.Handle("POST /api/v1/internal/crews", internalAuth(internal.agentWrite("crew_created", internal.CreateCrew)))
+	r.mux.Handle("POST /api/v1/internal/agents", internalAuth(internal.agentWrite("agent_created", internal.CreateAgent)))
 	// PR-D F5: LEAD-initiated ephemeral hire. Sidecar /spawn proxies
 	// here; the adapter injects workspace + MANAGER role into the
 	// context so the public Hire handler's RBAC + policy gate path
@@ -147,7 +149,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// init / test routers); the adapter returns 500 in that case.
 	if r.agentHandler != nil {
 		hireAdapter := NewHireInternalAdapter(r.agentHandler)
-		r.mux.Handle("POST /api/v1/internal/agents/hire", internalAuth(http.HandlerFunc(hireAdapter.Hire)))
+		r.mux.Handle("POST /api/v1/internal/agents/hire", internalAuth(internal.agentWrite("agent_hired", hireAdapter.Hire)))
 	}
 	// PRD-SLASH-CAPABILITIES-2026 §6.4 — three internal mirrors so
 	// the sidecar's slash-action routes (commit 5) have a backend
@@ -191,12 +193,12 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 		// as the resolver. A nil skillPropHandler leaves the held arm with
 		// nowhere to stage and it fails closed (403) rather than registering.
 		skillAdapter.SetAutonomyGate(r.PolicyResolver(), r.skillPropHandler)
-		r.mux.Handle("POST /api/v1/internal/skills/generate", internalAuth(http.HandlerFunc(skillAdapter.Generate)))
+		r.mux.Handle("POST /api/v1/internal/skills/generate", internalAuth(internal.agentWrite("skill_generated", skillAdapter.Generate)))
 	}
 	if r.skillPropHandler != nil {
 		r.skillPropHandler.SetPolicyResolver(r.PolicyResolver())
 		authorAdapter := NewSkillAuthorAdapter(r.skillPropHandler)
-		r.mux.Handle("POST /api/v1/internal/skills/author", internalAuth(http.HandlerFunc(authorAdapter.Author)))
+		r.mux.Handle("POST /api/v1/internal/skills/author", internalAuth(internal.agentWrite("skill_proposed", authorAdapter.Author)))
 	}
 	if r.credentialHandler != nil {
 		credAdapter := NewCredentialInternalAdapter(r.credentialHandler)
@@ -276,13 +278,13 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	r.mux.Handle("POST /api/v1/internal/crew-messages", internalAuth(http.HandlerFunc(crewMsg.SendMessage)))
 	r.mux.Handle("GET /api/v1/internal/crew-messages", internalAuth(http.HandlerFunc(crewMsg.ListMessages)))
 	r.mux.Handle("GET /api/v1/internal/crew-files/{crewId}", internalAuth(http.HandlerFunc(crewMsg.ReadFile)))
-	r.mux.Handle("POST /api/v1/internal/crew-files/{crewId}", internalAuth(http.HandlerFunc(crewMsg.WriteFile)))
+	r.mux.Handle("POST /api/v1/internal/crew-files/{crewId}", internalAuth(internal.agentWrite("", crewMsg.WriteFile)))
 
 	// Assignment routes (internal auth, called by sidecar on behalf of lead agents).
 	// AssignmentHandler instance comes from registerOrchestrationRoutes so the
 	// public list endpoint shares state with the internal create/get.
 	r.mux.Handle("POST /api/v1/internal/assignments", internalAuth(withRoutineStepEffect(r.db, "assignment.create", http.HandlerFunc(oh.assign.Create))))
-	r.mux.Handle("GET /api/v1/internal/assignments/{assignmentId}", internalAuth(http.HandlerFunc(oh.assign.Get)))
+	r.mux.Handle("GET /api/v1/internal/assignments/{assignmentId}", internalAuth(internal.agentRead(oh.assign.Get)))
 
 	// Internal mission routes (called by sidecar on behalf of lead agents)
 	var missionEngineForInternal *orchestrator.MissionEngine
@@ -293,7 +295,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// #1768: mission_create gate + the Start-side hold check.
 	internalMissions.SetAutonomyGate(r.PolicyResolver(), r.Journal())
 	r.mux.Handle("POST /api/v1/internal/missions", internalAuth(http.HandlerFunc(internalMissions.Create)))
-	r.mux.Handle("GET /api/v1/internal/missions/{missionId}", internalAuth(http.HandlerFunc(internalMissions.Get)))
+	r.mux.Handle("GET /api/v1/internal/missions/{missionId}", internalAuth(internal.agentRead(internalMissions.Get)))
 	r.mux.Handle("POST /api/v1/internal/missions/{missionId}/start", internalAuth(http.HandlerFunc(internalMissions.Start)))
 
 	// Internal issue routes (called by sidecar on behalf of agents). The write

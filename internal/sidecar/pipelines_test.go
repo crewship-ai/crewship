@@ -593,3 +593,34 @@ func TestSavePipeline_DescriptionForwardedOnlyWhenSent_2405(t *testing.T) {
 		})
 	}
 }
+
+// The slug is agent input and becomes one segment of the server path. It must
+// not be able to name another path or add a query.
+func TestPipelineRoutesRefuseASlugThatIsNotOneSegment(t *testing.T) {
+	var reached []string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = append(reached, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer mock.Close()
+	s := newPipelineTestServer(t, &IPCConfig{BaseURL: mock.URL, Token: "t", WorkspaceID: "ws", CrewID: "crew", AgentID: "agent"})
+	for _, slug := range []string{"", ".", "..", "a/b", "a?x=1", "a#b", "a%2fb", "../../other"} {
+		for name, call := range map[string]func(http.ResponseWriter, *http.Request){
+			"get":     func(w http.ResponseWriter, r *http.Request) { s.handlePipelinesGet(w, r, slug) },
+			"dry_run": func(w http.ResponseWriter, r *http.Request) { s.handlePipelinesDryRun(w, r, slug) },
+			"run dry": func(w http.ResponseWriter, r *http.Request) { s.handlePipelinesRun(w, r, slug) },
+		} {
+			body := `{"dry_run":true}`
+			req := httptest.NewRequest("POST", "/pipelines", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			call(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("%s %q: status = %d, want 400", name, slug, rr.Code)
+			}
+		}
+	}
+	if len(reached) != 0 {
+		t.Errorf("the server was asked for %q", reached)
+	}
+}

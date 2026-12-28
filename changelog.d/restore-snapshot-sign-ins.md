@@ -1,0 +1,1 @@
+- **`crewship db restore-snapshot` removes the sign-ins stored in the snapshot.** Everybody signs in again after going back to an earlier database, with the password they had when the snapshot was taken. The backup guide now uses the command instead of copying the file by hand.

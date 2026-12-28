@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // featuresCfg is a devcontainer.json that both crewNeedsProvision and
@@ -359,7 +360,7 @@ func TestEnsureProvisioned_FailedBuild(t *testing.T) {
 		time.Sleep(provisionJobFlipDelay)
 		h.mu.Lock()
 		h.jobs[crewID].Status = "failed"
-		h.jobs[crewID].Error = "feature download failed"
+		h.jobs[crewID].failure = &setupfail.Error{Step: "feature_download"}
 		h.mu.Unlock()
 	}()
 
@@ -367,7 +368,7 @@ func TestEnsureProvisioned_FailedBuild(t *testing.T) {
 	// build would start and fail for another reason (no feature downloader),
 	// and a bare err != nil check would pass without exercising this path.
 	err := h.EnsureProvisioned(context.Background(), crewID, wsID, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "failed: feature download failed") {
+	if err == nil || !strings.Contains(err.Error(), "failed: environment setup failed at step feature_download") {
 		t.Fatalf("want the in-flight job's failure, got %v", err)
 	}
 }

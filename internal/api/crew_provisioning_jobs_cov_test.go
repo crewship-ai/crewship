@@ -119,7 +119,7 @@ func TestRunProvisioning_ParseError_MarksFailed(t *testing.T) {
 	if job.Status != "failed" {
 		t.Errorf("status = %q, want failed", job.Status)
 	}
-	if !strings.Contains(job.Error, "parse devcontainer_config") {
+	if !strings.Contains(job.Error, "at step devcontainer_config") {
 		t.Errorf("error = %q", job.Error)
 	}
 	if job.CompletedAt == nil {
@@ -147,7 +147,7 @@ func TestRunProvisioning_ProvisionError_PlanAndProgressEmitted(t *testing.T) {
 	cfg := `{"image":"` + covLocalRef + `","containerEnv":{"FOO":"bar"}}`
 	h.runProvisioning(crewID, wsID, cfg, "", "", job)
 
-	if job.Status != "failed" || !strings.Contains(job.Error, "daemon exploded") {
+	if job.Status != "failed" || !strings.Contains(job.Error, "at step container_create") || strings.Contains(job.Error, "exploded") {
 		t.Fatalf("status=%q error=%q", job.Status, job.Error)
 	}
 	if len(job.Steps) == 0 {
@@ -214,7 +214,7 @@ func TestRunProvisioning_ImageListError_MarksFailed(t *testing.T) {
 
 	h.runProvisioning(crewID, wsID, `{"image":"ubuntu:22.04"}`, "", "", job)
 
-	if job.Status != "failed" || !strings.Contains(job.Error, "daemon down") {
+	if job.Status != "failed" || !strings.Contains(job.Error, "at step provision.start") || !errors.Is(job.failure, fake.listErr) {
 		t.Errorf("status=%q error=%q", job.Status, job.Error)
 	}
 }

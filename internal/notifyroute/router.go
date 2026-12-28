@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/notify"
@@ -141,12 +140,6 @@ func (r *Router) route(ctx context.Context, category string, item inbox.Item) {
 		return
 	}
 	for _, uid := range recipients {
-		if item.Kind == inbox.KindEscalation {
-			allowed, checkErr := chataudience.CanReadVerifiedEscalation(ctx, r.db, item.WorkspaceID, item.SourceID, uid)
-			if checkErr != nil || !allowed {
-				continue
-			}
-		}
 		if r.presence != nil && item.Kind == inbox.KindMessage {
 			if chatID, ok := item.Payload["chat_id"].(string); ok && chatID != "" {
 				if r.presence.IsUserSubscribed("session:"+chatID, uid) {
@@ -220,10 +213,7 @@ func (r *Router) routeToUser(ctx context.Context, category string, item inbox.It
 	idx := indexCells(cells)
 	dedupKey := category + ":" + item.SourceID
 	var routeErr error
-	sourceKind := item.Kind
-	if item.Payload["subkind"] == privateWorkFailureSource {
-		sourceKind = privateWorkFailureSource
-	}
+	sourceKind := sourceKindOf(item)
 
 	for _, ch := range channels {
 		if sourceKind == privateWorkFailureSource && (ch.Scope != notify.ScopeUser || ch.OwnerUserID != uid) {
@@ -291,15 +281,32 @@ func (r *Router) applyTemplate(ctx context.Context, msg notify.CategoryMessage, 
 // deliverToChannel runs the rate gate, writes the outbox row (coalescing
 // on (channel_id, dedup_key)), attempts delivery, and updates the log.
 func (r *Router) deliverToChannel(ctx context.Context, category string, item inbox.Item, uid string, ch notify.Channel, dedupKey string) error {
-	sourceKind := item.Kind
-	privateFailure := item.Payload["subkind"] == privateWorkFailureSource
-	if privateFailure {
-		sourceKind = privateWorkFailureSource
-		allowed, err := r.canDeliverRunFailure(ctx, item.WorkspaceID, item.SourceID, uid)
-		if err != nil || !allowed {
-			return err
+	sourceKind := sourceKindOf(item)
+	privateFailure := sourceKind == privateWorkFailureSource
+	cleared, ok, err := r.clear(ctx, category, item, uid, ch.ID)
+	if err != nil {
+		if privateFailure {
+			return err // the notice stays behind its own watermark
 		}
+		// Not sent, not lost: the recovery sweep asks again. Whether the
+		// title may be read is not known, so the row does not hold it.
+		waiting := Delivery{
+			WorkspaceID: item.WorkspaceID, ChannelID: ch.ID, UserID: uid, Category: category,
+			DedupKey: dedupKey, SourceKind: sourceKind, SourceID: item.SourceID,
+		}
+		id, created, qerr := r.deliveries.InsertPending(ctx, waiting)
+		if qerr != nil {
+			return errors.Join(err, qerr)
+		}
+		if waiting.ID = id; created {
+			r.stillWanted(ctx, waiting, false, err)
+		}
+		return err
 	}
+	if !ok {
+		return nil
+	}
+	item, ch = cleared.item, cleared.ch
 	// The message is composed FIRST, template included, so everything that
 	// records a title records the one the recipient will actually see. The
 	// outbox row and the Activity timeline used to capture the producer's
@@ -307,19 +314,8 @@ func (r *Router) deliverToChannel(ctx context.Context, category string, item inb
 	// did that message say something else?" reading a log showing the wording
 	// they did not receive, which is the one question this log exists to
 	// answer.
-	links, vars := notificationFacts(item.Kind, item.Payload)
-	msg := notify.CategoryMessage{
-		WorkspaceID: item.WorkspaceID,
-		Category:    category,
-		Title:       item.Title,
-		Body:        item.BodyMD,
-		Priority:    item.Priority,
-		SourceKind:  item.Kind,
-		SourceID:    item.SourceID,
-		Links:       links,
-		Vars:        vars,
-	}
-	msg = r.applyTemplate(ctx, msg, ch.ID)
+	msg := r.compose(ctx, category, item, ch.ID)
+	chat, _ := item.Payload["chat_id"].(string)
 
 	d := Delivery{
 		WorkspaceID: item.WorkspaceID,
@@ -338,7 +334,7 @@ func (r *Router) deliverToChannel(ctx context.Context, category string, item inb
 		}
 		if !privateFailure {
 			r.emitDeliveryJournal(ctx, journal.EntryNotificationDropped, journal.SeverityNotice,
-				ch, category, msg.Title, "rate limit")
+				ch, category, msg.Title, "rate limit", chat)
 		}
 		return nil
 	}
@@ -358,7 +354,7 @@ func (r *Router) deliverToChannel(ctx context.Context, category string, item inb
 		} else {
 			r.logger.Warn("notifyroute: delivery failed", "error", err, "channel_id", ch.ID, "category", category)
 			r.emitDeliveryJournal(ctx, journal.EntryNotificationFailed, journal.SeverityError,
-				ch, category, msg.Title, reason)
+				ch, category, msg.Title, reason, chat)
 		}
 		if merr := r.deliveries.MarkFailed(ctx, id, reason); merr != nil {
 			r.logger.Warn("notifyroute: mark delivery failed", "error", merr)
@@ -370,7 +366,7 @@ func (r *Router) deliverToChannel(ctx context.Context, category string, item inb
 	}
 	if !privateFailure {
 		r.emitDeliveryJournal(ctx, journal.EntryNotificationDelivered, journal.SeverityInfo,
-			ch, category, msg.Title, "")
+			ch, category, msg.Title, "", chat)
 	}
 	return nil
 }

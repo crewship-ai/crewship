@@ -7,7 +7,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 
 import { HeadChip } from "./cr-card"
 import { CrewTile } from "./crew-tile"
-import { isCrewPrivileged } from "./crew-privileged-badge"
+import { isPrivilegedCrew } from "./crew-privileged-badge"
 import type { CrewStatus } from "./crews-panel-model"
 import type { AgentSummary, CrewRecord } from "./crew-canvas-tabs/types"
 
@@ -101,7 +101,7 @@ export function CrewHeader({
           <HeadChip icon={<Box className="size-3.5" aria-hidden />}>
             {imageLabel(crew.runtime_image)}{containerState ? ` · ${containerState.replace(/_/g, " ")}` : ""}
           </HeadChip>
-          {isCrewPrivileged(crew.devcontainer_config) && (
+          {isPrivilegedCrew(crew) && (
             <HeadChip tone="warn" icon={<AlertTriangle className="size-3.5" aria-hidden />}>Privileged container</HeadChip>
           )}
         </div>

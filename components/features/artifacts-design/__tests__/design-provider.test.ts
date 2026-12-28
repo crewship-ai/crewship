@@ -3,7 +3,7 @@ import * as Y from "yjs"
 import * as encoding from "lib0/encoding"
 import * as decoding from "lib0/decoding"
 import * as sync from "y-protocols/sync"
-import { DesignProvider } from "../design-provider"
+import { DesignProvider, type DesignAdmission } from "../design-provider"
 import { designNodes, removeDesignNode, upsertDesignNode } from "../design-document"
 
 class Socket {
@@ -16,7 +16,7 @@ class Socket {
  onerror: (() => void) | null = null
  onclose: ((event: { code: number }) => void) | null = null
  sent: Uint8Array[] = []
- constructor(readonly url: string) { Socket.instances.push(this) }
+ constructor(readonly url: string, readonly protocols?: string[]) { Socket.instances.push(this) }
  send(bytes: ArrayBuffer) { this.sent.push(new Uint8Array(bytes)) }
  close(code = 1000) { this.onclose?.({ code }) }
  /** `since`: what the frame leaves out, as the server's update or step 2 diff does. */
@@ -31,8 +31,9 @@ class Socket {
  }
 }
 const active: DesignProvider[] = []
+const admitted = { ticket: "abc.-_1" }
 afterEach(() => { active.splice(0).forEach(provider => provider.destroy()); vi.unstubAllGlobals(); vi.useRealTimers(); Socket.instances = [] })
-function setup(editable: boolean, url = "ws://localhost/design/ws", start: { doc?: Y.Doc; baseline?: Uint8Array; unconfirmed?: boolean; prepare?: () => Promise<"ready"> } = {}) {
+function setup(editable: boolean, url = "ws://localhost/design/ws", start: { doc?: Y.Doc; baseline?: Uint8Array; unconfirmed?: boolean; prepare?: () => Promise<DesignAdmission> } = {}) {
  vi.stubGlobal("WebSocket", Socket)
  const doc = start.doc ?? new Y.Doc(), status = vi.fn(), dirty = vi.fn(), pending = vi.fn(), conflicts = vi.fn()
  const provider = new DesignProvider(doc, url, editable, { name: "Test", color: "#2563eb" }, status, dirty, start.prepare, { baseline: start.baseline, unconfirmed: start.unconfirmed, pending, conflicts })
@@ -71,6 +72,38 @@ describe("Design standard sync provider", () => {
   expect(provider.awareness.getLocalState()?.selection).toBeNull()
   expect(documentFrames(socket).filter(kind => kind !== 0)).toEqual([])
   expect(designNodes(doc)).toEqual(before)
+ })
+ it("brings the ticket beside the socket, never in its address", async () => {
+  vi.stubGlobal("WebSocket", Socket)
+  active.push(new DesignProvider(new Y.Doc(), "ws://localhost/design/ws", true, { name: "Test", color: "#2563eb" }, vi.fn(), vi.fn(), async () => admitted))
+  await vi.waitFor(() => expect(Socket.instances).toHaveLength(1))
+  expect(Socket.instances[0]).toMatchObject({ url: "ws://localhost/design/ws", protocols: ["crewship.design.v1", "crewship.ticket.abc.-_1"] })
+ })
+ it("sends nothing after a lost connection until its session is confirmed again, and asks for a new ticket", async () => {
+  vi.stubGlobal("WebSocket", Socket)
+  vi.useFakeTimers()
+  const doc = new Y.Doc(), answers: ((value: DesignAdmission) => void)[] = []
+  active.push(new DesignProvider(doc, "ws://localhost/design/ws", true, { name: "Test", color: "#2563eb" }, vi.fn(), vi.fn(), () => new Promise<DesignAdmission>(resolve => { answers.push(resolve) })))
+  answers[0]({ ticket: "first" })
+  await vi.advanceTimersByTimeAsync(0)
+  const [first] = Socket.instances
+  first.onopen?.()
+  // How a refused upgrade looks to a page: closed, without a reason.
+  first.close(1006)
+  const before = first.sent.length
+  upsertDesignNode(doc, { id: "mine", type: "text", text: "Kept", x: 0, y: 0, width: 200, height: 40 })
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(answers).toHaveLength(2)
+  expect(Socket.instances).toHaveLength(1)
+  answers[1]("retry")
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(answers).toHaveLength(3)
+  expect(Socket.instances).toHaveLength(1)
+  expect(first.sent).toHaveLength(before)
+  answers[2]({ ticket: "second" })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Socket.instances[1].protocols).toEqual(["crewship.design.v1", "crewship.ticket.second"])
+  expect(designNodes(doc).map(node => node.id)).toEqual(["mine"])
  })
  it("keeps the immutable Page target during an offline reconnect", () => {
   vi.useFakeTimers()
@@ -158,9 +191,9 @@ describe("Design standard sync provider", () => {
 })
 
 describe("Design authenticated transport renewal", () => {
- async function prepared(outcomes: ("ready" | "denied" | "retry")[] = ["ready"]) {
+ async function prepared(outcomes: DesignAdmission[] = [admitted]) {
   vi.stubGlobal("WebSocket", Socket)
-  const doc = new Y.Doc(), status = vi.fn(), prepare = vi.fn(async () => outcomes.shift() ?? "ready" as const)
+  const doc = new Y.Doc(), status = vi.fn(), prepare = vi.fn(async () => outcomes.shift() ?? admitted)
   const provider = new DesignProvider(doc, "ws://localhost/design/ws?authority_revision=1", true, { name: "Owner", color: "#2563eb" }, status, vi.fn(), prepare)
   active.push(provider)
   await Promise.resolve(); await Promise.resolve()
@@ -193,7 +226,7 @@ describe("Design authenticated transport renewal", () => {
   expect(doc.getMap("nodes").get("pending")).toBe("Same authority draft")
  })
  it("does not reconnect after fresh authority denies or changes", async () => {
-  const { socket, prepare, provider, status } = await prepared(["ready", "denied"])
+  const { socket, prepare, provider, status } = await prepared([admitted, "denied"])
   socket.close(1008)
   await Promise.resolve(); await Promise.resolve()
   expect(prepare).toHaveBeenCalledTimes(2)
@@ -212,10 +245,10 @@ describe("Design authenticated transport renewal", () => {
  })
  it("does not open a socket after unmount during credential refresh", async () => {
   vi.stubGlobal("WebSocket", Socket)
-  let finish!: (value: "ready") => void
-  const prepare = () => new Promise<"ready">(resolve => { finish = resolve })
+  let finish!: (value: DesignAdmission) => void
+  const prepare = () => new Promise<DesignAdmission>(resolve => { finish = resolve })
   const provider = new DesignProvider(new Y.Doc(), "ws://localhost/design/ws", true, {name:"Owner",color:"#2563eb"}, vi.fn(), vi.fn(), prepare)
-  active.push(provider);provider.destroy();finish("ready")
+  active.push(provider);provider.destroy();finish(admitted)
   await Promise.resolve();await Promise.resolve()
   expect(Socket.instances).toHaveLength(0)
  })
@@ -407,7 +440,7 @@ describe("Design provider work the server has not confirmed", () => {
  })
  it("keeps comparing across a credential rotation, which closes the socket without a drop", async () => {
   vi.useFakeTimers()
-  const prepare = vi.fn(async () => "ready" as const)
+  const prepare = vi.fn(async () => admitted)
   const server = new Y.Doc(); upsertDesignNode(server, label)
   const { doc, pending, conflicts } = setup(true, undefined, { prepare })
   await vi.advanceTimersByTimeAsync(0)

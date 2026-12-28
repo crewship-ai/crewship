@@ -45,6 +45,10 @@ var ErrResumeQueueHeld = errors.New("pipeline: boot resume deferred while the in
 // so tests can swap it without touching the process-wide holds.
 var resumeQueueHeld = func() bool { return quiesce.DefaultHolds().Held(quiesce.HoldQueue) }
 
+// resumeHoldPoll is how often a postponed run looks whether the hold is gone.
+// A variable so tests need not wait for it.
+var resumeHoldPoll = 5 * time.Second
+
 // WaitQueueHoldReleased blocks until the instance queue hold is cleared
 // (`crewship holds resume queue`), checking every poll (<= 0: 5s). It returns
 // nil at once when the hold is not set, and ctx.Err() when ctx ends first.
@@ -72,6 +76,10 @@ func WaitQueueHoldReleased(ctx context.Context, poll time.Duration) error {
 // errResumePlanStale means another lifetime progressed this run while the
 // plan waited for admission. Stand down; the current wait owns its next wake.
 var errResumePlanStale = errors.New("pipeline: resume plan superseded")
+
+// errResumeNotClaimed means the database did not say whether the parked run was
+// claimed. No step ran; the run stays as it is and is tried again.
+var errResumeNotClaimed = errors.New("pipeline: parked run could not be claimed")
 
 // ErrResumeDefinitionChanged is returned by Run when a boot-time
 // resume's re-validation (see resumeDefinitionDrift) detects that the
@@ -225,8 +233,37 @@ func (e *Executor) ResumeInterruptedRuns(ctx context.Context, logger *slog.Logge
 // so it outlives the approve request; a shutdown mid-resume leaves the row
 // in-flight for the next boot scan. Safe to call for non-resumable rows — it
 // no-ops with a logged reason rather than erroring.
+//
+// The instance queue hold postpones only this: the decision or the timeout is
+// already recorded and stays as it is. The run continues after the resume, or
+// after a restart through the boot scan.
 func (e *Executor) ResumeAfterApproval(runID string, logger *slog.Logger) {
+	e.resumeAfterApproval(runID, logger, 0)
+}
+
+// resumeReadPause is the pause before the first repeated read of a decided
+// run; it doubles up to resumeReadRetries times. A variable for tests.
+var resumeReadPause = time.Second
+
+const resumeReadRetries = 5
+
+func (e *Executor) lifetimeContext() context.Context {
+	if e.lifetime != nil {
+		return e.lifetime
+	}
+	return context.Background()
+}
+
+func (e *Executor) resumeAfterApproval(runID string, logger *slog.Logger, reads int) {
 	if e.runStore == nil {
+		return
+	}
+	if resumeQueueHeld() {
+		go func() {
+			if WaitQueueHoldReleased(e.lifetimeContext(), resumeHoldPoll) == nil {
+				e.resumeAfterApproval(runID, logger, reads)
+			}
+		}()
 		return
 	}
 	// The decision can commit before MarkWaiting, or while the parked run
@@ -236,7 +273,7 @@ func (e *Executor) ResumeAfterApproval(runID string, logger *slog.Logger) {
 		if released := e.runs.released(runID); released != nil {
 			go func() {
 				<-released
-				e.ResumeAfterApproval(runID, logger)
+				e.resumeAfterApproval(runID, logger, reads)
 			}()
 			return
 		}
@@ -246,8 +283,28 @@ func (e *Executor) ResumeAfterApproval(runID string, logger *slog.Logger) {
 	}
 	ctx := context.Background()
 	rec, err := e.runStore.Get(ctx, runID)
-	if err != nil || rec == nil {
-		logger.Warn("approval resume: run not found", "run_id", runID, "error", err)
+	if errors.Is(err, ErrRunNotFoundInStore) || (err == nil && rec == nil) {
+		logger.Warn("approval resume: run not found", "run_id", runID)
+		return
+	}
+	if err != nil {
+		// No sweeper takes a decided approval over, so try again here.
+		if reads == resumeReadRetries {
+			logger.Error("approval resume: the run could not be read and stays waiting; its decision is saved. Check the database, then restart the server to continue the run",
+				"run_id", runID, "error", err)
+			return
+		}
+		pause := resumeReadPause << reads
+		logger.Warn("approval resume: read failed; trying again", "run_id", runID, "pause", pause, "error", err)
+		go func() {
+			timer := time.NewTimer(pause)
+			defer timer.Stop()
+			select {
+			case <-e.lifetimeContext().Done():
+			case <-timer.C:
+				e.resumeAfterApproval(runID, logger, reads+1)
+			}
+		}()
 		return
 	}
 	if rec.Status != RunStatusWaiting {
@@ -432,6 +489,7 @@ func (e *Executor) runResumedRunWithRetry(ctx context.Context, plan *resumePlan,
 			resumeDefinitionHash: rec.DefinitionHash,
 			resumeDefinitionJSON: plan.definitionJSON,
 			resumeCurrentStepID:  rec.CurrentStepID,
+			resumeParked:         rec.Status == RunStatusWaiting,
 		})
 		switch {
 		case err == nil:
@@ -462,12 +520,12 @@ func (e *Executor) runResumedRunWithRetry(ctx context.Context, plan *resumePlan,
 			logger.Info("pipeline run marked interrupted (definition changed while waiting to resume)",
 				"run_id", rec.ID, "pipeline_slug", rec.PipelineSlug, "error", err)
 			return
-		case errors.Is(err, ErrConcurrencyLimitReached):
+		case errors.Is(err, ErrConcurrencyLimitReached), errors.Is(err, errResumeNotClaimed):
 			if !waitForSlot {
 				return
 			} // sweep retries durably on a later tick
-			logger.Info("pipeline resume: concurrency slot busy; will retry",
-				"run_id", rec.ID, "retry_in", backoff)
+			logger.Info("pipeline resume: run not taken over yet; will retry",
+				"run_id", rec.ID, "retry_in", backoff, "reason", err)
 			// Test rendezvous (nil in production): the run is now
 			// demonstrably parked on the slot, and no Run attempt is
 			// in flight, so anything the hook does lands strictly

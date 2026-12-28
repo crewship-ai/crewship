@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net/http"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -93,6 +94,12 @@ func (m *craftNativeHTTP) checkEntry(ctx context.Context, tx *sql.Tx, entry *cra
 	return proof, nil
 }
 func (m *craftNativeHTTP) bound(r *http.Request) (*craftNativeSession, error) {
+	return m.boundForDelivery(r, false, nil)
+}
+
+// A reader stream selects its visible version in the same snapshot as the
+// authority check. Never derive it from a pending or completed operation.
+func (m *craftNativeHTTP) boundForDelivery(r *http.Request, editor bool, version *int64) (*craftNativeSession, error) {
 	if !m.enabled || m.pages == nil || m.clock == nil {
 		return nil, errCraftNativeAccess
 	}
@@ -137,8 +144,29 @@ func (m *craftNativeHTTP) bound(r *http.Request) (*craftNativeSession, error) {
 			return nil, err
 		}
 	}
-	if _, err = m.checkEntry(ctx, tx, entry, false); err != nil {
+	proof, err := m.checkEntry(ctx, tx, entry, false)
+	if err != nil {
 		return nil, err
+	}
+	// Recheck Edit in the same snapshot as Read, even for an admission
+	// that still has private read or was originally a realtime writer.
+	if editor {
+		edit, err := m.checkEntry(ctx, tx, entry, true)
+		if err != nil {
+			return nil, err
+		}
+		if entry.chatID != "" && (!entry.realtimeWrite || !craftNativePersonalSpace(edit.record, entry.source.UserID) || !m.apps.in(tx).allows(ctx, entry.application, craftapps.OpContinue)) {
+			return nil, errCraftNativeAccess
+		}
+	}
+	if version != nil {
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(CASE WHEN ? THEN latest_version ELSE shared_version END,0)
+   FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, proof.privateRead, entry.scope.WorkspaceID, entry.scope.ArtifactID).Scan(version)
+		if err == sql.ErrNoRows {
+			*version = 0
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	return entry, nil
 }

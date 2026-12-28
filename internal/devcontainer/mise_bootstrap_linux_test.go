@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 func TestPinnedMiseBootstrapAuthenticatesBeforeExecution(t *testing.T) {
@@ -18,9 +20,9 @@ func TestPinnedMiseBootstrapAuthenticatesBeforeExecution(t *testing.T) {
 		badDigest, failedDownload, wrongVersion bool
 	}{
 		{name: "verified download"},
-		{name: "checksum mismatch", badDigest: true, failure: "checksum mismatch"},
-		{name: "partial download", failedDownload: true, failure: "download exited"},
-		{name: "wrong installed version", wrongVersion: true, failure: "version did not match"},
+		{name: "checksum mismatch", badDigest: true, failure: setupfail.KindText(setupfail.Checksum)},
+		{name: "partial download", failedDownload: true, failure: setupfail.KindText(setupfail.Network)},
+		{name: "wrong installed version", wrongVersion: true, failure: setupfail.KindText(setupfail.Version)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

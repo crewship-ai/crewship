@@ -66,8 +66,7 @@ package api
 // reason: a page is a per-object ACL (§7.2), its owner may be a MEMBER, and
 // only the handler can answer "is this caller the owner" — or, for issuing,
 // "is this caller a human at all", which middleware that knows roles cannot
-// answer. scopeForRoute's existing `pages` case covers all three
-// (workspace:admin); no change to rbac_routes.go is needed.
+// answer. A scoped CLI token needs pages:write (selfPageScope).
 //
 // The golden is regenerated with
 //

@@ -205,6 +205,12 @@ func (e *Executor) runScriptStep(ctx context.Context, step Step, parentRender Re
 	if step.Script == nil {
 		return "", 0, 0, fmt.Errorf("script step %q missing body", step.ID)
 	}
+	if in.chatText != nil && scriptGetsValues(step, parentRender.Inputs) {
+		return "", 0, 0, fmt.Errorf("%s step %q: %w: %s", step.Type, step.ID, errClosedEvent, chatTextScript)
+	}
+	if err := in.closedEvent.refuseScript(step, parentRender.Inputs); err != nil {
+		return "", 0, 0, err
+	}
 	// Resolve {{ secrets.<type> }} into the render context and load the
 	// scrubber; the deferred scrub strips the resolved value out of the
 	// step output and any error before either leaves this runner.

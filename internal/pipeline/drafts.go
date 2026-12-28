@@ -44,6 +44,9 @@ type Draft struct {
 	// TestResult is the latest Test run of exactly this definition, set on
 	// read (never stored with the draft); absent when it was not tested.
 	TestResult *TestResult `json:"test_result,omitempty"`
+	// Warning says why publishing this draft would be refused, set on read and
+	// on save (never stored). It does not stop the draft from being saved.
+	Warning string `json:"warning,omitempty"`
 }
 
 // DraftPublication is internal to the validated publication path. The document

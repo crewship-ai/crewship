@@ -95,7 +95,7 @@ func TestProposedDiff_BoundedCanonicalLines(t *testing.T) {
 // does not inject authorization context into a directly invoked diff method.
 func requestDiffBoundary(t *testing.T, db *sql.DB, user, ws, url string, opts ...RouterOption) *httptest.ResponseRecorder {
 	t.Helper()
-	changed, e := db.Exec(`UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, ws, user)
+	changed, e := db.Exec(`UPDATE workspace_members SET role='MANAGER' WHERE workspace_id=? AND user_id=?`, ws, user)
 	if e != nil {
 		t.Fatal(e)
 	}

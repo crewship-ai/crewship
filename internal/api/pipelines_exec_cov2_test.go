@@ -55,16 +55,16 @@ func TestPE2_Run_LoadDBError500(t *testing.T) {
 	}
 }
 
-func TestPE2_Run_ExecutorError500(t *testing.T) {
+func TestPE2_Run_UnreadableDefinition409(t *testing.T) {
 	h, userID, wsID := newPipelineHandlerForCRUDTest(t)
 	h.SetRunner(&stubRunner{output: "ok"})
 	seedPipelineRowDef(t, h.db, wsID, "pipe-pe2-bad", "pe2-bad", `this is not json`)
 	rr := httptest.NewRecorder()
 	h.Run(rr, covPE2Req(t, "POST", "/x", `{"inputs":{},"tier_override":"warp-drive","triggered_via":"carrier-pigeon"}`, userID, wsID, "pe2-bad"))
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body=%s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "Failed to start pipeline run") {
+	if !strings.Contains(rr.Body.String(), `"code":"version_unreadable"`) {
 		t.Errorf("body = %q", rr.Body.String())
 	}
 }

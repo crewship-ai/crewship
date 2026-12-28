@@ -48,6 +48,7 @@ func TestImporter_LockedSkillContentIsNeverRewritten(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := setupSkillTestDB(t)
 			imp := skills.NewImporter(db, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+			imp.MayRewrite = skills.TrustedRewrite
 			id := lockSkillRow(t, imp, func(q string, a ...any) {
 				if _, err := db.Exec(q, a...); err != nil {
 					t.Fatal(err)

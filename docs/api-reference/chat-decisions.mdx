@@ -15,6 +15,7 @@ remain available on their existing Inbox surfaces.
 - `GET /api/v1/chats/{chatId}/decisions` returns a replacement `ChatCardPage`.
 - `GET /api/v1/chats/{chatId}/decisions/{sourceType}/{sourceId}` returns a `ChatCardResponse`.
 - `POST /api/v1/chats/{chatId}/decisions/{sourceType}/{sourceId}/answer` answers the existing source.
+  For a `waitpoint`, the response header `X-Crewship-Queue-Paused: true` means that the answer is saved and the run waits until an administrator resumes the queue. The header is left out when the server cannot tell.
 
 `sourceType` is `escalation`, `waitpoint`, or `run_approval`. Each source retains
 its existing scope: information answers supply data; workflow answers select a
@@ -68,7 +69,7 @@ Ordinary restarts preserve exact retries with an unchanged chat generation.
 A true workspace restore or same-ID chat recreation rotates that generation;
 old invocation-backed sources fail closed with 404 in E2 even for current
 readers, while source aliases, outcomes and receipts remain persisted. Canonical
-Inbox behavior is preserved. Forks without verified original invocation are
+Inbox behavior is preserved. Workspace copies made by an earlier release without verified original invocation are
 also omitted; history is not rebound to new authority.
 
 Form-less boolean workflow waitpoints accept `--action approve` or `--action
@@ -94,7 +95,7 @@ retain their existing Inbox behavior and receive no E2 correlation.
 Verified direct-human TEXT creation atomically appends a host-only, content-free
 `escalation.source_classified` journal marker containing only workspace and source
 identity. The ephemeral escalation table remains outside backups. When a restore
-or fork omits that source, the marker withholds retained Inbox/journal/chain
+omits that source, the marker withholds retained Inbox/journal/chain
 projections; it creates no read grant or answer state and never expires through
 compaction. Source creation rolls back if the marker cannot commit.
 

@@ -22,6 +22,7 @@ import {
   type ChatTreeAgent,
   type ChatTreeThread,
 } from "@/components/features/chat/chat-tree-data"
+import { useMayWrite } from "@/components/features/chat/use-may-write"
 import { ChatAgentProvider, type ChatAgent } from "@/components/features/chat/chat-agent-context"
 import { applyReadOverrides } from "@/components/features/chat/conversations-sidebar"
 import {
@@ -824,6 +825,14 @@ function ChatClientBody() {
     () => (agent && sessionId ? threadsByAgent[agent.id]?.find((t) => t.id === sessionId) ?? (pickedThread?.workspaceId === workspaceId && pickedThread.agentId === agent.id && pickedThread.thread.id === sessionId ? pickedThread.thread : null) : null),
     [agent, sessionId, threadsByAgent, pickedThread, workspaceId],
   )
+  const { mayWrite, retry: retryMayWrite } = useMayWrite({
+    workspaceId,
+    agentId: agent?.id,
+    sessionId,
+    row: activeThread,
+    created: sessionId !== null && (draftConversation?.id === sessionId || sentDraftsRef.current.has(sessionId)),
+    listed: tree.threadsLoaded,
+  })
 
   /**
    * Bring the column to the conversation the URL named.
@@ -957,6 +966,8 @@ function ChatClientBody() {
           // something to "start").
           agentMeta={agent}
           sessionKind={activeThread ? classifyThread(activeThread) : "direct"}
+          mayWrite={mayWrite}
+          onRetryMayWrite={retryMayWrite}
           sessionId={sessionId}
           // Minted here and not sent yet: the server has no row to read, so the
           // panel waits for its first send instead of probing the id (#4369).

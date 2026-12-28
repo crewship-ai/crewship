@@ -99,7 +99,7 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Search runs before pagination, including matches beyond the loaded sidebar.
-	audienceWhere := " AND (" + chataudience.VisibleSQL + ") AND " + chatStartVisibleSQL
+	audienceWhere := " AND (" + chataudience.OversightVisibleSQL + ") AND " + chatStartVisibleSQL
 	args := append([]any{agentID, workspaceID}, chataudience.Args(userID)...)
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 		kindWhere += " AND instr(crewship_casefold(c.title), crewship_casefold(?)) > 0"
@@ -158,12 +158,12 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 			COALESCE(c.last_activity_at,
 				strftime('%Y-%m-%dT%H:%M:%fZ', c.started_at),
 				c.started_at) AS last_activity_at,
-			c.visibility, COALESCE(c.created_by = ?, 0), `+callerParticipatesSQL+`
+			c.visibility, COALESCE(c.created_by = ?, 0), `+callerParticipatesSQL+`, (`+chataudience.VisibleSQL+`)
 		FROM chats c
 		WHERE c.agent_id = ? AND c.workspace_id = ?`+audienceWhere+kindWhere+`
 		ORDER BY last_activity_at DESC
 		LIMIT ? OFFSET ?
-	`, append(append([]any{userID, userID, userID}, args...), limit, offset)...)
+	`, append(append(callerArgs(userID), args...), limit, offset)...)
 	if err != nil {
 		replyInternalError(w, h.logger, "list agent chats", err)
 		return
@@ -180,7 +180,7 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&c.ID, &c.AgentID, &c.WorkspaceID, &c.Title,
 			&c.Mode, &c.Status, &c.MessageCount,
 			&c.StartedAt, &c.EndedAt, &c.CreatedAt, &c.Origin,
-			&c.LastActivityAt, &c.Visibility, &c.CreatedByCaller, &c.CallerParticipates); err != nil {
+			&c.LastActivityAt, &c.Visibility, &c.CreatedByCaller, &c.CallerParticipates, &c.CallerCanWrite); err != nil {
 			replyInternalError(w, h.logger, "scan chat", err)
 			return
 		}
@@ -258,7 +258,11 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 	for i := range result {
 		ids[i] = result[i].ID
 	}
-	allowed, err := chataudience.FilterReadableArtifactConversations(r.Context(), h.db, workspaceID, userID, ids)
+	surface := chataudience.SurfaceChatList
+	if strings.TrimSpace(r.URL.Query().Get("q")) != "" {
+		surface = chataudience.SurfaceChatSearch
+	}
+	allowed, err := chataudience.FilterReadableConversations(r.Context(), h.db, workspaceID, userID, surface, ids)
 	if err != nil {
 		replyInternalError(w, h.logger, "audit private conversation listing", err)
 		return
@@ -462,10 +466,11 @@ func (h *AgentHandler) MarkChatRead(w http.ResponseWriter, r *http.Request) {
 
 	// Scope check: the chat must belong to this agent AND this
 	// workspace. A cross-tenant or mis-nested id 404s (don't leak
-	// existence, don't write a cursor).
+	// existence, don't write a cursor). The cursor is the caller's own, so
+	// whoever may read the chat may keep one.
 	var one int
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT 1 FROM chats c WHERE c.id = ? AND c.agent_id = ? AND c.workspace_id = ? AND (`+chataudience.VisibleSQL+`)`,
+		`SELECT 1 FROM chats c WHERE c.id = ? AND c.agent_id = ? AND c.workspace_id = ? AND (`+chataudience.OversightVisibleSQL+`)`,
 		append([]any{chatID, agentID, workspaceID}, chataudience.Args(user.ID)...)...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "Chat not found")
@@ -626,7 +631,7 @@ func (h *AgentHandler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, chataudience.ErrPrivateArtifactContext) || (err == nil && privateContext.Sealed) {
-		replyError(w, http.StatusConflict, "Chat contains private artifact provenance and cannot be deleted while retained copies depend on it")
+		replyError(w, http.StatusConflict, "This chat was used to make a private artifact, so it cannot be deleted. It is needed to check who may read the saved copies.")
 		return
 	}
 	if err != nil {
@@ -781,6 +786,8 @@ func (h *AgentHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "list agent runs", err)
 		return
 	}
+
+	withholdRunErrors(r.Context(), h.db, h.logger, workspaceID, aggregated)
 
 	// Per-agent endpoint doesn't enrich with crew/agent names — caller
 	// already knows the agent context. Convert directly.

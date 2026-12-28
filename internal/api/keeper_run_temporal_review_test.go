@@ -72,11 +72,7 @@ func TestKeeperApprovalSpendAndRequestAdmissionAreAtomic(t *testing.T) {
 		t.Fatalf("fixture did not escalate: %s %v", initialDecision.Decision, err)
 	}
 	approval := latestRequestID(t, db)
-	var owner string
-	if err := db.QueryRow(`SELECT created_by FROM credentials WHERE id=?`, credential).Scan(&owner); err != nil {
-		t.Fatal(err)
-	}
-	if out := resolveDecision(t, h, ws, approval, "ALLOW", owner); out.Code != http.StatusOK {
+	if out := resolveDecision(t, h, ws, approval, "ALLOW", "user-approver"); out.Code != http.StatusOK {
 		t.Fatalf("resolve: %d", out.Code)
 	}
 	const run = "keeper-spend-race"

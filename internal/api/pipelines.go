@@ -26,7 +26,11 @@ import (
 type PipelineHandler struct {
 	// syncRunHooks are test seams of runSynchronously; zero in production.
 	syncRunHooks syncRunHooks
-	diffs        *diffComputeBudget
+	// Shorter times for tests of agent runs; zero in production.
+	agentAnswerWithin, agentStopEvery time.Duration
+	// beforeAgentRun is a test seam ahead of an agent's run; nil in production.
+	beforeAgentRun func(context.Context)
+	diffs          *diffComputeBudget
 	// runTokenSecret authenticates optional fresh invocation provenance.
 	runTokenSecret string
 	// queuedKeys serialises same-key manual starts around capacity queuing.
@@ -351,6 +355,7 @@ func (h *PipelineHandler) newExecutor() *pipeline.Executor {
 		// builds registers its async verdict goroutine here so shutdown can
 		// drain them all (DrainVerdicts) before the journal writer closes.
 		VerdictWG: &h.verdictWG,
+		Lifetime:  h.webhookDispatchContext(),
 	})
 }
 

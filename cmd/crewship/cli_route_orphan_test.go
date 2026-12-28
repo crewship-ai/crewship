@@ -183,6 +183,7 @@ var browserOrInboundNoCLI = map[string]string{
 	"GET /api/auth/session":               "NextAuth-compat: session read via the browser's cookie",
 	"GET /api/auth/signin":                "NextAuth-compat: browser sign-in page",
 	"POST /api/auth/callback/credentials": "NextAuth-compat: credentials callback the next-auth client posts to",
+	"POST /api/auth/signin/withdraw":      "browser sign-in: ends the session of a sign-in whose browser lost its slot",
 	"POST /api/auth/token/refresh":        "NextAuth-compat: session-cookie refresh, not a CLI bearer-token flow",
 
 	// OAuth provider redirect target — documented in

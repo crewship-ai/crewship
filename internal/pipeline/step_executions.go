@@ -131,6 +131,11 @@ func (e *Executor) runStep(
 	return
 }
 func (e *Executor) runRecordedAgent(ctx context.Context, req AgentStepRequest) (res AgentStepResult, err error) {
+	if agreed, ok := ctx.Value(toldKey{}).(toldAgent); ok {
+		if req.StillAgreed, err = agreed(ctx, req.AuthorCrewID, req.AgentSlug); err != nil {
+			return res, err
+		}
+	}
 	if e.executionStore == nil || executionIn(ctx).id == "" {
 		return e.runner.RunStep(ctx, req)
 	}

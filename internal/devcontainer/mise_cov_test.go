@@ -168,10 +168,10 @@ func TestInstallMise_StepFailures(t *testing.T) {
 		withErr bool
 		wantSub string
 	}{
-		{"download error", 0, true, "download"},
-		{"download exit", 0, false, "download exited"},
-		{"verify error", 1, true, "verify"},
-		{"verify exit", 1, false, "verify exited"},
+		{"download error", 0, true, "mise_download"},
+		{"download exit", 0, false, "mise_download, exit code 9"},
+		{"verify error", 1, true, "mise_verify"},
+		{"verify exit", 1, false, "mise_verify, exit code 9"},
 	}
 	for _, tt := range tests {
 		err := InstallMise(context.Background(), "cid", covStepExec(tt.failAt, 9, tt.withErr, nil))
@@ -182,7 +182,7 @@ func TestInstallMise_StepFailures(t *testing.T) {
 		if !errors.Is(err, ErrMiseInstallFailed) {
 			t.Errorf("%s: error %v is not ErrMiseInstallFailed", tt.name, err)
 		}
-		if !strings.Contains(err.Error(), tt.wantSub) {
+		if !strings.Contains(err.Error(), tt.wantSub) || strings.Contains(err.Error(), "step-output") {
 			t.Errorf("%s: error = %v, want substring %q", tt.name, err, tt.wantSub)
 		}
 	}
@@ -200,14 +200,14 @@ func TestInstallMiseTools_StepFailures(t *testing.T) {
 		withErr bool
 		wantSub string
 	}{
-		{"write config error", 0, true, "write config"},
-		{"write config exit", 0, false, "write config exited"},
-		{"chown error", 1, true, "chown"},
-		{"chown exit", 1, false, "chown exited"},
-		{"install error", 2, true, "install tools"},
-		{"install exit", 2, false, "install tools exited"},
-		{"reshim error", 3, true, "reshim"},
-		{"reshim exit", 3, false, "reshim exited"},
+		{"write config error", 0, true, "mise_config"},
+		{"write config exit", 0, false, "mise_config, exit code 3"},
+		{"chown error", 1, true, "mise_ownership"},
+		{"chown exit", 1, false, "mise_ownership, exit code 3"},
+		{"install error", 2, true, "mise_install_tools"},
+		{"install exit", 2, false, "mise_install_tools, exit code 3"},
+		{"reshim error", 3, true, "mise_reshim"},
+		{"reshim exit", 3, false, "mise_reshim, exit code 3"},
 	}
 	for _, tt := range tests {
 		err := InstallMiseTools(context.Background(), "cid", cfg, covStepExec(tt.failAt, 3, tt.withErr, nil))
@@ -215,7 +215,7 @@ func TestInstallMiseTools_StepFailures(t *testing.T) {
 			t.Errorf("%s: expected error", tt.name)
 			continue
 		}
-		if !strings.Contains(err.Error(), tt.wantSub) {
+		if !strings.Contains(err.Error(), tt.wantSub) || strings.Contains(err.Error(), "step-output") {
 			t.Errorf("%s: error = %v, want substring %q", tt.name, err, tt.wantSub)
 		}
 	}

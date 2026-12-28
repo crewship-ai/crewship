@@ -81,7 +81,7 @@ func TestRestore_RefusesPlaintextBundleWhenKeySupplied(t *testing.T) {
 			"identity":   {Identities: covIdentities(t)},
 		} {
 			opts.Path, opts.Actor, opts.DryRun = p, covAdminActor(), dry
-			_, err := RestoreBackup(ctx, openMigratedDBCov(t), opts)
+			_, err := RestoreConfirmed(ctx, openMigratedDBCov(t), opts)
 			if !errors.Is(err, ErrPlaintextBundleRefused) || !errors.Is(err, ErrInvalidManifest) {
 				t.Fatalf("%s dry=%v: err = %v, want ErrPlaintextBundleRefused", name, dry, err)
 			}
@@ -100,7 +100,7 @@ func TestRestore_RefusesPlaintextBundleWhenKeySupplied(t *testing.T) {
 		opts.Path, opts.Actor, opts.DryRun = p, covAdminActor(), true
 		var logged []string
 		opts.Logger = func(s string) { logged = append(logged, s) }
-		if _, err := RestoreBackup(ctx, openMigratedDBCov(t), opts); err != nil {
+		if _, err := RestoreConfirmed(ctx, openMigratedDBCov(t), opts); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if !slices.ContainsFunc(logged, func(s string) bool { return strings.Contains(s, "unencrypted legacy bundle") }) {
@@ -155,7 +155,7 @@ func TestRestoreBackup_RefusesPayloadWorkspaceMismatch(t *testing.T) {
 			opts.Path, opts.Actor = p, covAdminActor()
 			target := openMigratedDBCov(t)
 			seedCovWorkspace(t, target, "victim")
-			_, err := RestoreBackup(ctx, target, opts)
+			_, err := RestoreConfirmed(ctx, target, opts)
 			if !errors.Is(err, ErrPayloadWorkspaceMismatch) || !errors.Is(err, ErrInvalidManifest) {
 				t.Fatalf("%s %+v: err = %v, want ErrPayloadWorkspaceMismatch", name, opts, err)
 			}
@@ -182,13 +182,13 @@ func TestRestoreBackup_RefusesPayloadWorkspaceMismatch(t *testing.T) {
 	foreignCrew["id"], foreignCrew["slug"], foreignCrew["workspace_id"] = "c_foreign", "foreign", "ws_someone_else"
 	forged.Tables["crews"] = append(crews, foreignCrew)
 	p := plaintextBundleFromDump(t, &forged, nil)
-	_, err = RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
+	_, err = RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
 	if !errors.Is(err, ErrPayloadWorkspaceMismatch) || !strings.Contains(err.Error(), "crews: 1 row(s)") || !strings.Contains(err.Error(), "ws_someone_else") {
 		t.Fatalf("foreign row: err = %v", err)
 	}
 
 	// The intact bundle passes.
-	if _, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{Path: plaintextBundleFromDump(t, dump, nil), Actor: covAdminActor(), DryRun: true}); err != nil {
+	if _, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{Path: plaintextBundleFromDump(t, dump, nil), Actor: covAdminActor(), DryRun: true}); err != nil {
 		t.Fatalf("an intact bundle was refused: %v", err)
 	}
 }
@@ -202,6 +202,8 @@ func TestRestore_PreRC4Bundle_ReplaysMCPAndRoutineApprovals(t *testing.T) {
 	source := openMigratedDBCov(t)
 	ws, crew := seedCovWorkspace(t, source, "prerc4")
 	user, agent := "u_cov_prerc4", "a_cov_prerc4"
+	// Whoever restores owns the restored workspace, so their approvals count.
+	author := Actor{UserID: user, Email: "prerc4@cov.test", Role: "ADMIN"}
 	const def = `{"name":"r","steps":[{"id":"one","type":"http","http":{"method":"GET","url":"https://api.partner.com/a","credential_ref":{"type":"API_KEY"}}}]}`
 	execAll(t, source,
 		[]any{`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m_prerc4',?,?,'ADMIN')`, ws, user},
@@ -240,7 +242,7 @@ func TestRestore_PreRC4Bundle_ReplaysMCPAndRoutineApprovals(t *testing.T) {
 
 	t.Run("bundle predates the migrations", func(t *testing.T) {
 		p := plaintextBundleFromDump(t, dump, withoutVersions(applied, 20261205151434, 20261205185757))
-		dry, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
+		dry, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{Path: p, Actor: author, DryRun: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +250,7 @@ func TestRestore_PreRC4Bundle_ReplaysMCPAndRoutineApprovals(t *testing.T) {
 			t.Errorf("dry run MigrationReplays = %v", dry.MigrationReplays)
 		}
 		target := openMigratedDBCov(t)
-		res, err := RestoreBackup(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor()})
+		res, err := RestoreConfirmed(ctx, target, RestoreOptions{Path: p, Actor: author})
 		if err != nil {
 			t.Fatalf("restore: %v", err)
 		}
@@ -266,7 +268,7 @@ func TestRestore_PreRC4Bundle_ReplaysMCPAndRoutineApprovals(t *testing.T) {
 
 	t.Run("bundle already carries the migrations", func(t *testing.T) {
 		target := openMigratedDBCov(t)
-		res, err := RestoreBackup(ctx, target, RestoreOptions{Path: plaintextBundleFromDump(t, dump, applied), Actor: covAdminActor()})
+		res, err := RestoreConfirmed(ctx, target, RestoreOptions{Path: plaintextBundleFromDump(t, dump, applied), Actor: author})
 		if err != nil {
 			t.Fatalf("restore: %v", err)
 		}
@@ -320,7 +322,7 @@ func TestRestore_PreRC4Bundle_ReplayLeavesTargetOwnRowsUnapproved(t *testing.T) 
 		[]any{`INSERT INTO pipeline_versions(id,pipeline_id,version,definition_json,definition_hash,author_type,author_id)
 			VALUES('v_guard_native','p_guard_native',1,?,'hash1','user',?)`, def, user},
 	)
-	res, err := RestoreBackup(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
+	res, err := RestoreConfirmed(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor(), postponed: true})
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -376,7 +378,7 @@ func TestRestore_SkillReplayPreservesExistingUnownedSkills(t *testing.T) {
 		[]any{`INSERT INTO skills(id,name,slug,display_name) VALUES ('sk_local','local','local','Local')`},
 		[]any{`INSERT INTO agent_skills(id,agent_id,skill_id) VALUES ('as_local','a_cov_skillguard','sk_local')`},
 	)
-	res, err := RestoreBackup(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
+	res, err := RestoreConfirmed(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,9 +388,12 @@ func TestRestore_SkillReplayPreservesExistingUnownedSkills(t *testing.T) {
 	if n := countRows(t, db, `SELECT COUNT(*) FROM skills WHERE id = 'sk_new' AND workspace_id = ?`, ws); n != 1 {
 		t.Error("newly restored skill did not get its owner")
 	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM skills WHERE id IN ('sk_existing','sk_local') AND workspace_id IS NULL`); n != 2 {
+		t.Errorf("%d of the 2 unowned skills that were here are still unowned", n)
+	}
 	if n := countRows(t, db, `SELECT COUNT(*) FROM skills s JOIN agent_skills h ON h.skill_id = s.id
-		WHERE s.id IN ('sk_existing','sk_local') AND s.workspace_id IS NULL AND h.agent_id = 'a_cov_skillguard'`); n != 2 {
-		t.Errorf("existing unowned skills still held after restore = %d, want 2", n)
+		WHERE s.id IN ('sk_existing','sk_local') AND s.workspace_id IS NULL AND h.agent_id = 'a_cov_skillguard'`); n != 1 {
+		t.Errorf("existing unowned skills still held after restore = %d, want the one assigned here", n)
 	}
 }
 
@@ -419,7 +424,7 @@ func TestRestore_PreRevokeBundleDropsTombstonedAgentGrants(t *testing.T) {
 	applied := AppliedMigrationVersions(ctx, source)
 
 	target := openMigratedDBCov(t)
-	res, err := RestoreBackup(ctx, target, RestoreOptions{
+	res, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path: plaintextBundleFromDump(t, dump, withoutVersions(applied, 20261119175019)), Actor: covAdminActor(),
 	})
 	if err != nil {
@@ -524,7 +529,7 @@ func TestValidateRestoreTarget_ReplaceNamesEveryWorkspaceItWipes(t *testing.T) {
 		{"id unknown", SlugFree, "", SlugFree, false, []string{"is not on this server"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			spec := RestoreTargetSpec{Target: TargetReplace, WorkspaceByID: byID(tc.idSlug, tc.idState)}
+			spec := RestoreTargetSpec{postponed: true, Target: TargetReplace, WorkspaceByID: byID(tc.idSlug, tc.idState)}
 			detail, err := ValidateRestoreTarget(ctx, m, spec, slugs(tc.slug))
 			if (err != nil) != tc.refused {
 				t.Fatalf("err = %v, want refused=%v", err, tc.refused)
@@ -560,7 +565,7 @@ func TestRestoreBackup_ReportsLinksTheExtractionLeftOut(t *testing.T) {
 		{name: "memory/web/runs/r1/.local/bin/tool", typeflag: tar.TypeSymlink, linkname: "/home/agent/.local/pipx/venvs/tool/bin/tool"},
 	})
 	p := writeRawBundle(t, t.TempDir(), m, payload, WriteBundleOptions{NoEncrypt: true}, "")
-	res, err := RestoreBackup(context.Background(), openMigratedDBCov(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
+	res, err := RestoreConfirmed(context.Background(), openMigratedDBCov(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,7 +611,7 @@ func TestRestoreBackup_ResultCarriesKeptRevocationsAndCreatedUsers(t *testing.T)
 	p := plaintextBundleFromDump(t, dump, AppliedMigrationVersions(ctx, source))
 
 	target := openMigratedDBCov(t)
-	first, err := RestoreBackup(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor()})
+	first, err := RestoreConfirmed(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor()})
 	if err != nil {
 		t.Fatalf("first restore: %v", err)
 	}
@@ -617,7 +622,7 @@ func TestRestoreBackup_ResultCarriesKeptRevocationsAndCreatedUsers(t *testing.T)
 		[]any{`UPDATE pipeline_webhooks SET deleted_at='2026-12-01T00:00:00Z', enabled=0 WHERE id='keep-hook'`},
 		[]any{`DELETE FROM workspace_members WHERE id='keep-m'`},
 	)
-	second, err := RestoreBackup(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor()})
+	second, err := RestoreConfirmed(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor()})
 	if err != nil && !errors.Is(err, ErrNoOpRestore) {
 		t.Fatalf("second restore: %v", err)
 	}

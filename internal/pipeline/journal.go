@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -96,6 +97,10 @@ type pipelineEmitContext struct {
 	// are NOT gated — per-run observability isn't the noise problem.
 	depth  int
 	dryRun bool
+	// private marks a run that does not prove to belong to the workspace. The
+	// workspace channel then gets its progress without content; readers load the
+	// rest themselves.
+	private bool
 }
 
 // broadcastRunLevel reports whether run-level events from this context
@@ -115,6 +120,15 @@ func (c *pipelineEmitContext) broadcast(eventType string, payload map[string]any
 	if payload == nil {
 		payload = map[string]any{}
 	}
+	// The channel reaches every member, and the run may work with what was said
+	// in a chat. Readers load the text from the run.
+	payload = maps.Clone(payload)
+	for _, field := range journal.QuotingFields {
+		delete(payload, field)
+	}
+	if c.private {
+		payload = contentFreeEvent(payload)
+	}
 	// Always include the run + pipeline pair so the frontend can
 	// route the event to the right PipelineRunNode without parsing
 	// nested fields.
@@ -122,6 +136,21 @@ func (c *pipelineEmitContext) broadcast(eventType string, payload map[string]any
 	payload["pipeline_slug"] = c.pipelineSlug
 	payload["run_id"] = c.runID
 	c.ws.BroadcastWorkspace(c.workspaceID, eventType, payload)
+}
+
+// contentFreeKeys are the event fields that say how a run is going, not what
+// it works on. A field that is not listed is left out.
+var contentFreeKeys = []string{"mode", "status", "step_id", "step_index", "step_type", "step_count", "failed_at_step", "resumed", "resume_reason", "restored_steps",
+	"duration_ms", "total_duration_ms", "cost_usd", "total_cost_usd", "attempt", "max", "sleep_ms", "action", "chain_depth", "max_chain_depth"}
+
+func contentFreeEvent(payload map[string]any) map[string]any {
+	out := make(map[string]any, len(contentFreeKeys))
+	for _, k := range contentFreeKeys {
+		if v, ok := payload[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // emitRunStarted records that a pipeline run kicked off. summaryArgs

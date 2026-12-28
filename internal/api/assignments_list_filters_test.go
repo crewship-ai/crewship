@@ -7,7 +7,6 @@ package api
 // row in a busy crew; these tests pin the server half of that fix.
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -55,9 +54,9 @@ func seedAssignmentFilterFixture(t *testing.T, db *sql.DB) {
 	} {
 		execOrFatal(t, db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES (?, ?, ?, ?, ?)`, a[0], a[1], a[2], a[3], a[3])
 	}
-	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat-a', 'ag-lead', ?, 'CHAT', 'ACTIVE')`, filterWS)
-	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat-b', 'ag-other', ?, 'CHAT', 'ACTIVE')`, filterWS)
-	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat-c', 'ag-foreign', ?, 'CHAT', 'ACTIVE')`, filterOtherWS)
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat-a', 'ag-lead', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, filterWS)
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat-b', 'ag-other', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, filterWS)
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat-c', 'ag-foreign', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, filterOtherWS)
 
 	n := 0
 	add := func(ws, chat, by, to, status string, count int) {
@@ -89,7 +88,7 @@ func listCrewAssignments(t *testing.T, h *AssignmentHandler, crewID, query strin
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/"+crewID+"/assignments?"+query, nil)
 	req.SetPathValue("crewId", crewID)
-	req = req.WithContext(context.WithValue(req.Context(), ctxWorkspaceID, filterWS))
+	req = withWorkspaceUser(req, "test-user-id", filterWS, "OWNER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 	return rr

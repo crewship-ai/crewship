@@ -18,6 +18,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -151,6 +152,10 @@ func (h *AgentHandler) RotateWebhookSecret(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
+	if err := triggerauthor.Save(r.Context(), tx, triggerauthor.AgentWebhook, agentID, workspaceID, signedInSaver(r)); err != nil {
+		replyInternalError(w, h.logger, "record who set the webhook secret", err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit webhook secret rotate", err)
 		return
@@ -270,7 +275,9 @@ func (h *AgentHandler) ConfirmWebhookSecret(w http.ResponseWriter, r *http.Reque
 			replyError(w, http.StatusNotFound, "Agent not found, or it has no webhook secret")
 			return
 		}
-		err = tx.Commit()
+		if err = triggerauthor.Save(r.Context(), tx, triggerauthor.AgentWebhook, agentID, workspaceID, signedInSaver(r)); err == nil {
+			err = tx.Commit()
+		}
 	}
 	if err != nil {
 		replyInternalError(w, h.logger, "confirm webhook secret", err)

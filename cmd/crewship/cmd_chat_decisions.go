@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/chatentities"
+	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/spf13/cobra"
 )
 
@@ -86,7 +88,19 @@ func newChatDecisionCommand() *cobra.Command {
 				default:
 					return fmt.Errorf("unsupported decision source type")
 				}
-				err = postJSON(client.WithHeader("Idempotency-Key", key), chatDecisionSourcePath(args[0], args[1], args[2])+"/answer", body, &result)
+				var resp *http.Response
+				resp, err = client.WithHeader("Idempotency-Key", key).Post(chatDecisionSourcePath(args[0], args[1], args[2])+"/answer", body)
+				if err != nil {
+					return err
+				}
+				if err = cli.CheckError(resp); err != nil {
+					return err
+				}
+				paused := resp.Header.Get("X-Crewship-Queue-Paused") == "true"
+				err = cli.ReadJSON(resp, &result)
+				if decision, _ := result["decision"].(map[string]any); err == nil && paused && decision["status"] == "approved" {
+					fmt.Fprintln(cmd.ErrOrStderr(), approvedQueuePaused)
+				}
 			} else {
 				err = getJSON(client, chatDecisionSourcePath(args[0], args[1], args[2]), &result)
 			}

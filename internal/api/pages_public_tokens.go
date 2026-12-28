@@ -269,13 +269,23 @@ func (h *PageHandler) Publish(w http.ResponseWriter, r *http.Request) {
 
 	tokenID := generateCUID()
 	now := h.evaluator().Now().UTC().Format(time.RFC3339)
-	if _, err := h.db.ExecContext(r.Context(), `
+	// The page may have been returned to private since it was read above, so the
+	// statement that writes the link checks it once more.
+	res, err := h.db.ExecContext(r.Context(), `
 		INSERT INTO page_public_tokens
 			(id, page_id, token_hash, password_hash, expires_at, show_provenance, created_by_user_id, created_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
-		tokenID, rec.ID, tokenHash, passwordHash, expiresAt.UTC().Format(time.RFC3339),
-		boolToInt(showProvenance), user.ID, now); err != nil {
+		SELECT ?, id, ?, NULLIF(?, ''), ?, ?, ?, ? FROM pages WHERE id = ? AND workspace_id = ? AND private_audience = 0`,
+		tokenID, tokenHash, passwordHash, expiresAt.UTC().Format(time.RFC3339),
+		boolToInt(showProvenance), user.ID, now, rec.ID, wsID)
+	if err != nil {
 		replyInternalError(w, h.logger, "insert public page token", err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		replyInternalError(w, h.logger, "insert public page token", err)
+		return
+	} else if n == 0 {
+		replyError(w, http.StatusConflict, "the page is private now; no public link was made")
 		return
 	}
 

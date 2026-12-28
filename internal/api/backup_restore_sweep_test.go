@@ -66,7 +66,7 @@ func newRestoreSweepRig(t *testing.T) restoreSweepRig {
 }
 
 // beforeCommit runs fn once during the next restore, between its file writes
-// and its commit, with the path of the file written for the new workspace.
+// and its commit, with the path of the file it wrote.
 func (r restoreSweepRig) beforeCommit(t *testing.T, fn func(ctx context.Context, blob string)) (ran *bool) {
 	t.Helper()
 	ran = new(bool)
@@ -76,20 +76,23 @@ func (r restoreSweepRig) beforeCommit(t *testing.T, fn func(ctx context.Context,
 			return nil, err
 		}
 		for _, blob := range blobs {
-			if blob != blobPathFor(r.storage, r.wsID, r.sha) {
-				*ran = true
-				fn(ctx, blob)
-			}
+			*ran = true
+			fn(ctx, blob)
 		}
 		return r.store.LockTranscripts(ctx)
 	})
 	return ran
 }
 
-func (r restoreSweepRig) fork(t *testing.T) *httptest.ResponseRecorder {
+// bringBack restores after somebody deleted the attachment and the chat.
+func (r restoreSweepRig) bringBack(t *testing.T) *httptest.ResponseRecorder {
 	t.Helper()
-	return postRestore(t, r.h, r.userID, r.wsID, map[string]any{
-		"as_workspace": "restored-files", "path": r.path, "passphrase": r.pass, "allow_plaintext_legacy": false,
+	db := r.attachFixture.h.db
+	mustExec(t, db, `DELETE FROM chats WHERE workspace_id=?`, r.wsID)
+	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, r.wsID)
+	require.NoError(t, os.Remove(blobPathFor(r.storage, r.wsID, r.sha)))
+	return postRestoreConfirmed(t, r.h, r.userID, r.wsID, map[string]any{
+		"path": r.path, "passphrase": r.pass, "allow_plaintext_legacy": false,
 	})
 }
 
@@ -102,19 +105,17 @@ func TestRestoredAttachmentFilesSurviveACollectorPass(t *testing.T) {
 	ran := r.beforeCommit(t, func(ctx context.Context, _ string) {
 		sweepAttachmentBlobs(ctx, db, newTestLogger(), r.storage)
 	})
-	rr := r.fork(t)
+	rr := r.bringBack(t)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.True(t, *ran, "the collector did not run between the file writes and the commit")
-	var res backupRestoreResponse
-	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &res))
 	var rows int
-	require.NoError(t, db.QueryRow(`SELECT count(*) FROM attachments WHERE workspace_id=? AND sha256=?`, res.RestoredWorkspaceID, r.sha).Scan(&rows))
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM attachments WHERE workspace_id=? AND sha256=?`, r.wsID, r.sha).Scan(&rows))
 	require.Equal(t, 1, rows)
-	got, err := os.ReadFile(blobPathFor(r.storage, res.RestoredWorkspaceID, r.sha))
+	got, err := os.ReadFile(blobPathFor(r.storage, r.wsID, r.sha))
 	require.NoError(t, err, "the restore reported success and the attachment's file is gone")
 	require.Equal(t, r.content, got)
 
-	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, res.RestoredWorkspaceID)
+	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, r.wsID)
 	require.Equal(t, 1, sweepAttachmentBlobs(t.Context(), db, newTestLogger(), r.storage), "the collector stayed off after the restore")
 }
 
@@ -126,17 +127,17 @@ func TestRestoreFailsWhenAnAttachmentFileIsGoneBeforeTheCommit(t *testing.T) {
 	ran := r.beforeCommit(t, func(_ context.Context, blob string) {
 		require.NoError(t, os.Remove(blob))
 	})
-	rr := r.fork(t)
+	rr := r.bringBack(t)
 	require.True(t, *ran)
 	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "attachment ids: ")
 	require.NotContains(t, rr.Body.String(), "deploy.log")
-	var workspaces int
-	require.NoError(t, db.QueryRow(`SELECT count(*) FROM workspaces WHERE slug='restored-files'`).Scan(&workspaces))
-	require.Zero(t, workspaces, "the failed restore was committed")
+	var rows int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM attachments WHERE workspace_id=?`, r.wsID).Scan(&rows))
+	require.Zero(t, rows, "the failed restore was committed")
 
 	// The failure ends the hold as well.
-	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, r.wsID)
+	require.NoError(t, os.WriteFile(blobPathFor(r.storage, r.wsID, r.sha), r.content, 0o600))
 	require.Equal(t, 1, sweepAttachmentBlobs(t.Context(), db, newTestLogger(), r.storage), "the collector stayed off after a failed restore")
 }
 

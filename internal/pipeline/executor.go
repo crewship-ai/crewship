@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,6 +248,10 @@ type Executor struct {
 	// (see WithResumeCutoff). Zero = the scan uses its own entry time.
 	resumeCutoff time.Time
 
+	// lifetime ends with the server. It bounds only the wait of a decided run
+	// for the queue hold and for another read, not the run itself. Nil = no end.
+	lifetime context.Context
+
 	// resumeRetryBase / resumeRetryMax tune the backoff for resumed
 	// runs that lose the concurrency-slot race (see
 	// WithResumeRetryBackoff). Zero = production defaults.
@@ -268,6 +273,10 @@ type Executor struct {
 	// the window in which a cancel can reach the resumed lifetime (#2910).
 	// Test rendezvous; nil in production.
 	afterResumeRegistryAcquire func(runID string)
+
+	// beforeResumeClaim fires on a resumed Run between reading the parked run and
+	// claiming it. Test rendezvous; nil in production.
+	beforeResumeClaim func(runID string)
 
 	// sleepFn / jitterFn make the per-step retry backoff (runStepWithRetry)
 	// injectable so tests drive the retry schedule deterministically without
@@ -702,6 +711,8 @@ type WaitpointApprovalRequest struct {
 	// decided by a person every time. No standing trust grant is consumed
 	// (which would approve it without asking) and none is offered.
 	NoStandingTrust bool
+	// OnlyUserID: the card is this person's alone.
+	OnlyUserID string
 }
 
 // NewExecutor wires the dependencies together. emitter and pipes may
@@ -799,6 +810,10 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	if in.Mode == ModeRun && !routineStatusRunnable(p.Status) {
 		return nil, fmt.Errorf("%w: status=%s", ErrRoutineNotActive, p.Status)
 	}
+	// Refused here as well as in runDSL, so nothing is written for the run.
+	if err := e.checkAuthorCrewOfRun(ctx, RunInput{WorkspaceID: in.WorkspaceID, AuthorCrewID: p.AuthorCrewID}); err != nil {
+		return nil, err
+	}
 	// Version pinning: a trigger carrying target_pipeline_version
 	// (schedule, webhook, force-fire, resume of a pinned run) executes
 	// that immutable version's definition instead of head. The pinned
@@ -828,7 +843,18 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		pinned.DefinitionHash = v.DefinitionHash
 		p = &pinned
 	}
+	// After the version is selected and before anything is written or started.
+	// The transaction that writes the run asks again.
+	if err := e.checkRunVersion(ctx, in, p, nil); err != nil {
+		return nil, err
+	}
 	if err := e.bindRunOrigin(ctx, &in, p); err != nil {
+		return nil, err
+	}
+	// A replay of a webhook run carries the sender's words like a called
+	// routine does. Which of its values came from the sender is not recorded,
+	// so all of them count as external.
+	if in.calledFromWebhook, err = e.replaysWebhook(ctx, in); err != nil {
 		return nil, err
 	}
 	dsl, err := Parse([]byte(p.DefinitionJSON))
@@ -852,6 +878,9 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	}
 	in.pipeline = p
 	in.dsl = dsl
+	if err := e.checkRunVersion(ctx, in, p, dsl); err != nil {
+		return nil, err
+	}
 
 	// A parked run keeps its existing execution recipe and skipped branches.
 	// Its remaining executed agent steps validate a pin before their hooks.
@@ -928,7 +957,7 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		if idemErr != nil {
 			return nil, fmt.Errorf("executor: idempotency: %w", idemErr)
 		}
-		if !isNew {
+		if !isNew && !(in.ClaimReservedRun && resolvedID == in.RunIDOverride) {
 			// Duplicate — return a recovery handle pointing at the
 			// original run. The HTTP handler maps this to 200 with
 			// the original run's id so retried webhooks see a stable
@@ -965,7 +994,7 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 			// Author wanted a gate but the rendered value is empty.
 			// Free the idempotency reservation (mirrors the Acquire
 			// failure path below) and surface the misconfiguration.
-			if in.IdempotencyKey != "" && e.idempotency != nil {
+			if in.releasesKey() && e.idempotency != nil {
 				_ = e.idempotency.Forget(ctx, in.WorkspaceID, p.ID, in.IdempotencyKey)
 			}
 			return nil, fmt.Errorf("%w: template %q", keyErr, dsl.ConcurrencyKey)
@@ -983,7 +1012,7 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 			// Retry is safe only after releasing this pre-run reservation.
 			// Otherwise a retry returns DEDUPED for a run that never existed.
 			// Surface cleanup failure as a dispatch error, not capacity retry.
-			if in.IdempotencyKey != "" && e.idempotency != nil {
+			if in.releasesKey() && e.idempotency != nil {
 				if err := e.idempotency.Forget(ctx, in.WorkspaceID, p.ID, in.IdempotencyKey); err != nil {
 					return nil, fmt.Errorf("executor: release rejected run reservation: %w", err)
 				}
@@ -1023,6 +1052,26 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		}
 		in.restoredOutputs = outputs
 		in.restoredCostUSD = rec.CostUSD
+		// The run may have waited for its slot since the first question.
+		if err := e.checkRunVersion(ctx, in, p, dsl); err != nil {
+			return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, err)
+		}
+		// The registry knows this process and the row was read a moment ago, so
+		// only the change of the row decides who goes on. A run found running
+		// was left by a process that ended, unless the plan saw it parked: then
+		// somebody else has claimed it.
+		if in.resumeParked || rec.Status == RunStatusWaiting {
+			if e.beforeResumeClaim != nil {
+				e.beforeResumeClaim(preallocRunID)
+			}
+			claimed, err := e.runStore.claimWaiting(ctx, preallocRunID, in.resumeCurrentStepID)
+			if err != nil {
+				return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, fmt.Errorf("%w: %w", errResumeNotClaimed, err))
+			}
+			if !claimed {
+				return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, errResumePlanStale)
+			}
+		}
 	}
 
 	// Sweeper admission is bounded separately from full execution. Release its
@@ -1040,9 +1089,18 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	if in.Mode != ModeDryRun && !in.resume && e.runStore != nil {
 		in.startPrepared = true
 		if err := e.persistRunStart(ctx, in, preallocRunID, in.PipelineID, hookSlug, mergeInputs(in.Inputs, in.dsl), startedAt); err != nil {
+			// Refused, so no run exists for the key to point at.
+			if refusedStart(err) && in.releasesKey() && e.idempotency != nil {
+				if ferr := e.idempotency.Forget(ctx, in.WorkspaceID, p.ID, in.IdempotencyKey); ferr != nil {
+					return nil, fmt.Errorf("executor: release rejected run reservation: %w", ferr)
+				}
+			}
 			return nil, err
 		}
 	}
+	in.closedEvent = e.startedByClosedEvent(ctx, in, preallocRunID)
+	in.chatText = e.startedFromChat(ctx, in, preallocRunID)
+	in.notices = &notices{run: preallocRunID}
 	bodyEntered := false
 	res, err := e.runHooksAround(ctx, in, preallocRunID, hookSlug, func() (*RunResult, error) {
 		if in.startPrepared {
@@ -1114,12 +1172,16 @@ func (e *Executor) RunDefinition(ctx context.Context, dsl *DSL, in RunInput) (*R
 	return e.runDSL(ctx, in, 0)
 }
 
+// releasesKey reports whether a refused start gives its key back.
+func (in RunInput) releasesKey() bool { return in.IdempotencyKey != "" && !in.ClaimReservedRun }
+
 // RunInput carries everything the executor needs to start a run.
 // The unexported pipeline + dsl fields are populated internally by
 // Run / RunDefinition; callers leave them zero.
 type RunInput struct {
 	ChatOriginID          string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	InvocationSourceRunID string `json:"-"` // Fresh verified invocation only; never inherited recipe authority.
+	privateToChat         bool   // Set once the run's audience is known; called routines inherit it.
 	// OnStarted runs after the run row is durable, before the first step.
 	OnStarted func(runID string)
 	// OnHumanWait runs when a step of this run starts blocking on a pending
@@ -1155,6 +1217,10 @@ type RunInput struct {
 	// (workspace_id, key) within the TTL returns the original run id
 	// with Status="DEDUPED" instead of executing again.
 	IdempotencyKey string
+	// ClaimReservedRun binds the key to RunIDOverride for good. A start that is
+	// refused keeps the reservation, because another attempt may hold the same
+	// one, and the next attempt starts under the same id.
+	ClaimReservedRun bool `json:"-" yaml:"-"`
 	// BindScheduleTarget is set only for a server-keyed manual schedule fire.
 	BindScheduleTarget bool `json:"-" yaml:"-"`
 	// IdempotencyKeyTTL bounds how long the dedupe key is honored. Zero
@@ -1262,6 +1328,18 @@ type RunInput struct {
 	// to the current run's own slug) with ErrRuntimeCycleDetected before
 	// dispatching it. Set only by buildNestedRunInput.
 	callPath []string
+	// closedEvent marks a run whose inputs come from an event that not
+	// everybody may read (closed_event.go). Set only by Run and
+	// buildNestedRunInput.
+	closedEvent *closedEvent
+	// chatText marks a run that carries what was said in a chat.
+	chatText *chatText
+	// running are the called routines this one is in, the last one itself.
+	running []runningRoutine
+	// agreed: a person agreed to the request this step is about to make.
+	agreed bool
+	// notices are about stopped steps (not_sent.go).
+	notices *notices
 	// stateSnapshot is the routine's cross-run state bucket loaded once at
 	// run start (#1420), threaded into every step's render context as the
 	// {{ routine.state.* }} namespace. Populated internally by runDSL from
@@ -1292,6 +1370,9 @@ type RunInput struct {
 	resumeDefinitionHash string
 	resumeDefinitionJSON string
 	resumeCurrentStepID  string
+	// resumeParked says the plan was made of a run that waited, so this
+	// lifetime has to claim it before anything else.
+	resumeParked bool
 	// resumeReason names the resume cause for the journal summary:
 	// resumeReasonRestart (boot scan) or resumeReasonApproval
 	// (waitpoint approved in-process). Set only by runResumedRun.
@@ -1436,10 +1517,14 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 		in.AuthorCrewID = in.pipeline.AuthorCrewID
 		in.AuthorAgentID = in.pipeline.AuthorAgentID
 	}
-	if err := e.checkInvokingUser(ctx, in); err != nil {
+	err = e.checkInvokingUser(ctx, in)
+	if err == nil {
+		err = e.checkAuthorCrewOfRun(ctx, in)
+	}
+	if err != nil {
 		// Only unstarted execution may release its reservation. Once setup
 		// could have run, a retry must resolve to the durable identity.
-		if !in.startPrepared && depth == 0 && in.pipeline != nil && in.IdempotencyKey != "" && e.idempotency != nil {
+		if !in.startPrepared && depth == 0 && in.pipeline != nil && in.releasesKey() && e.idempotency != nil {
 			_ = e.idempotency.Forget(ctx, in.WorkspaceID, in.pipeline.ID, in.IdempotencyKey)
 		}
 		return nil, err
@@ -1520,6 +1605,8 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 		dryRun:          in.Mode == ModeDryRun,
 	}
 
+	emit.private = in.privateToChat
+
 	// Render-context env carries safe runtime metadata that templates
 	// can reference. Only pre-approved keys go in — never raw env vars.
 	renderEnv := map[string]string{
@@ -1561,6 +1648,10 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 		result.CostUSD = in.restoredCostUSD
 	}
 
+	if depth == 0 && (in.resume || in.startPrepared || in.Mode == ModeDryRun) {
+		ctx, emit.private = e.bindChatAudience(ctx, in, runID)
+		in.privateToChat = emit.private
+	}
 	if in.Mode != ModeDryRun && depth == 0 {
 		if in.resume {
 			// The pipeline_runs row already exists (status=running
@@ -1573,6 +1664,8 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 				if startErr := e.persistRunStart(ctx, in, runID, pipelineID, pipelineSlug, inputsForCtx, startedAt); startErr != nil {
 					return nil, startErr
 				}
+				ctx, emit.private = e.bindChatAudience(ctx, in, runID)
+				in.privateToChat = emit.private
 			}
 			// Live consumers refetch immediately; publish only after the row is readable.
 			emit.emitRunStarted(ctx, in.Mode, fmt.Sprintf("%v", inputsForCtx), len(dsl.Steps))
@@ -2011,6 +2104,8 @@ func (e *Executor) runLinearStep(
 			// spend analytics (the cost-cap branch below always
 			// recorded it, so the two failure paths disagreed).
 			result.CostUSD += stepCost
+			_ = errors.As(stepErr, &result.refusedCall)
+			result.unreportedStop = unreportedStop(stepErr)
 			return e.failRun(ctx, in, emit, result, step.ID, stepErr.Error(), true, startedAt)
 		}
 		result.StepOutputs[step.ID] = output
@@ -2167,10 +2262,37 @@ func (e *Executor) dispatchStep(
 	}
 	switch step.Type {
 	case StepAgentRun:
-		return e.runAgentStep(ctx, step, renderedPrompt, primary, fallback, in, runID, pipelineID, emit)
+		if err := in.closedEvent.refuseAgent(step, in.Inputs); err != nil {
+			return "", 0, 0, err
+		}
+		if in.chatText == nil {
+			return e.runAgentStep(ctx, step, renderedPrompt, primary, fallback, in, runID, pipelineID, emit)
+		}
+		// An agent that changed after the answer is asked about again.
+		start := time.Now()
+		for {
+			agreed, err := e.agreeToTell(ctx, step, in, depth)
+			if err != nil {
+				return "", 0, time.Since(start).Milliseconds(), err
+			}
+			out, cost, dur, err := e.runAgentStep(agreed, step, renderedPrompt, primary, fallback, in, runID, pipelineID, emit)
+			if !errors.Is(err, ErrAgentAccessChanged) {
+				return out, cost, dur, err
+			}
+			if err := ctx.Err(); err != nil {
+				return "", cost, dur, err
+			}
+		}
 	case StepCallPipeline:
 		return e.runCallPipelineStep(ctx, step, in, parentRender, depth, runID, priorCostUSD, emit)
 	case StepHTTP:
+		if in.chatText != nil && step.HTTP != nil && carriesRunValues(requestTemplates(step)...) {
+			start := time.Now()
+			if err := e.agreeToSend(ctx, step, in, runID, depth, requestSending(step, parentRender)); err != nil {
+				return "", 0, time.Since(start).Milliseconds(), err
+			}
+			in.agreed = true
+		}
 		return e.runHTTPStep(ctx, step, parentRender, in)
 	case StepCode:
 		return e.runCodeStep(ctx, step, parentRender, in)
@@ -2538,6 +2660,9 @@ func (e *Executor) runCallPipelineStep(ctx context.Context, step Step, parent Ru
 		return "", 0, 0, fmt.Errorf("call_pipeline %q: %w: status=%s",
 			step.PipelineSlug, ErrRoutineNotActive, target.Status)
 	}
+	if err := e.checkRunVersion(ctx, RunInput{Mode: parent.Mode}, target, nil); err != nil {
+		return "", 0, 0, fmt.Errorf("call_pipeline %q: %w", step.PipelineSlug, insideRun(err))
+	}
 	dsl, err := Parse([]byte(target.DefinitionJSON))
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("call_pipeline: parse target: %w", err)
@@ -2562,7 +2687,7 @@ func (e *Executor) runCallPipelineStep(ctx context.Context, step Step, parent Ru
 			AuthorCrewID: target.AuthorCrewID,
 			DSL:          dsl,
 		}); perr != nil {
-			return "", 0, 0, fmt.Errorf("call_pipeline %q: %w", step.PipelineSlug, perr)
+			return "", 0, 0, fmt.Errorf("call_pipeline %q: %w", step.PipelineSlug, insideRun(perr))
 		}
 	}
 
@@ -2573,8 +2698,14 @@ func (e *Executor) runCallPipelineStep(ctx context.Context, step Step, parent Ru
 
 	nestedIn := buildNestedRunInput(parent, target, dsl, nestedInputs, parentRunID,
 		childRemainingBudget(parent, priorCostUSD), callStack, chainDepth)
+	nestedIn.running = append(slices.Clone(parent.running), runningRoutine{step.PipelineSlug, definitionHash(target.DefinitionJSON)})
 	if err := e.bindRunOrigin(ctx, &nestedIn, target); err != nil {
 		return "", 0, 0, err
+	}
+	// The checks above took a while, and the called routine writes no row of its
+	// own whose transaction would ask again.
+	if err := e.checkRunVersion(ctx, RunInput{Mode: parent.Mode}, target, dsl); err != nil {
+		return "", 0, 0, fmt.Errorf("call_pipeline %q: %w", step.PipelineSlug, insideRun(err))
 	}
 	// depth+1 so the runtime safety ceiling fires for legitimately
 	// deep chains (A→B→C→...). Save-time cycle detection catches
@@ -2585,7 +2716,7 @@ func (e *Executor) runCallPipelineStep(ctx context.Context, step Step, parent Ru
 	}
 	if nested.Status != "COMPLETED" {
 		return "", nested.CostUSD, time.Since(stepStart).Milliseconds(),
-			fmt.Errorf("nested pipeline %q failed at step %q: %s", step.PipelineSlug, nested.FailedAtStep, nested.ErrorMessage)
+			nestedFailure(step, nested)
 	}
 	recordOutcome(ctx, selectedOutcome(dsl, nested))
 	return nested.Output, nested.CostUSD, time.Since(stepStart).Milliseconds(), nil
@@ -2646,6 +2777,18 @@ func (e *Executor) persistStateWrites(ctx context.Context, step Step, in RunInpu
 	}
 	scheduleID := stateScheduleID(in)
 	for key, tmpl := range step.StateWrite {
+		if in.closedEvent != nil && carriesRunValues(tmpl) {
+			in.closedEvent.warned.Do(func() {
+				e.recordRunWarning(ctx, in.closedEvent.run, "routine state", in.closedEvent.stateNotKept())
+			})
+			continue
+		}
+		if in.chatText != nil && carriesRunValues(tmpl) {
+			in.chatText.warned.Do(func() {
+				e.recordRunWarning(ctx, in.chatText.run, "routine state", errChatStateNotKept)
+			})
+			continue
+		}
 		val := Render(tmpl, renderCtx)
 		if err := e.stateStore.Write(ctx, pipelineID, scheduleID, key, val); err != nil {
 			e.persistWarn("routine state write", in.RunIDOverride, err)
@@ -2705,6 +2848,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		InvokingAgentID:       parent.AuthorAgentID,
 		InvocationAuthority:   parent.InvocationAuthority,
 		ChatOriginID:          parent.ChatOriginID,
+		privateToChat:         parent.privateToChat,
 		InvocationSourceRunID: parent.InvocationSourceRunID,
 		InvokingUserID:        parent.InvokingUserID, // 3.7 — propagate the human trigger
 		TierOverride:          parent.TierOverride,   // 3.7 — propagate the batch/eval tier override
@@ -2712,6 +2856,9 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		TriggeredByID:         parentRunID, // 3.8 — parentage for RunTree (once child rows persist)
 		inScheduleFire:        parent.inScheduleFire || parent.ArtifactScheduleID != "",
 		calledFromWebhook:     parent.startedByWebhook(),
+		closedEvent:           parent.closedEvent.in(dsl),
+		chatText:              parent.chatText,
+		notices:               parent.notices,
 		Inputs:                nestedInputs,
 		Mode:                  parent.Mode,
 		ChainDepth:            chainDepth,
@@ -2889,7 +3036,14 @@ func (e *Executor) persistRunStart(ctx context.Context, in RunInput, runID, pipe
 	rec.PipelineVersion = in.PinnedVersion
 	insert := e.runStore.Insert
 	if in.startPrepared {
-		insert = e.runStore.insertBeforeHooks
+		insert = func(ctx context.Context, rec *RunRecord) error {
+			return e.runStore.insertBeforeHooks(ctx, rec, func(tx *sql.Tx) error {
+				if in.Mode != ModeRun || in.pipeline == nil {
+					return nil
+				}
+				return in.checkVersion(ctx, tx, in.pipeline, in.dsl)
+			})
+		}
 	}
 	if err := insert(ctx, rec); err != nil {
 		e.persistWarn("run start", runID, err)
@@ -2944,6 +3098,9 @@ func (e *Executor) persistRunTerminal(runCtx context.Context, runID string, in R
 	}
 	if pipelineID == "" {
 		// No row to update — see persistRunStart skip rationale.
+		return
+	}
+	if in.notices != nil && in.notices.untold.Load() {
 		return
 	}
 	// Fresh context decoupled from the run's ctx so cancellation

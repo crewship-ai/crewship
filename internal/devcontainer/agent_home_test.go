@@ -48,8 +48,8 @@ func TestEnsureAgentHomeOwnership_Failures(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on non-zero exit")
 	}
-	if !strings.Contains(err.Error(), "cannot access") {
-		t.Errorf("error %v should carry the container output", err)
+	if !strings.Contains(err.Error(), "agent_home, exit code 1") || strings.Contains(err.Error(), "cannot access") {
+		t.Errorf("error %v should name the step and not the container output", err)
 	}
 }
 

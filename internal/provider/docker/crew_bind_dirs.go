@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 
-	"github.com/crewship-ai/crewship/internal/provider/runtimestage"
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
@@ -18,9 +16,11 @@ func crewBindComponents(id string) [][]string {
 // The output directory is a direct child of the configured base. It must
 // never name a shared parent that contains other crews or runtime assets.
 func crewBindLayout(base, id string) (crewDirs, error) {
-	if base == "" || strings.EqualFold(id, "crews") || strings.EqualFold(id, "workspaces") ||
-		strings.EqualFold(id, "secrets") || strings.EqualFold(id, runtimestage.DirName) {
+	if base == "" {
 		return crewDirs{}, fmt.Errorf("%w: invalid crew bind root", safepath.ErrUnsafe)
+	}
+	if _, err := safepath.ValidateCrewID(id); err != nil {
+		return crewDirs{}, err
 	}
 	var paths []string
 	for _, parts := range crewBindComponents(id) {

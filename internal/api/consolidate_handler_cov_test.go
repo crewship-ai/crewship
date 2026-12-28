@@ -125,9 +125,10 @@ func TestConsolidateRunOnce_NonSkippedRunCounted(t *testing.T) {
 	// 10 candidate-type journal entries trip the consolidator's
 	// MinEntries threshold; with no Summarizer wired the run completes
 	// non-skipped with 0 rules (heuristic pin-snapshot path).
+	seedSharedChat(t, db, wsID)
 	for i := 0; i < 10; i++ {
-		if _, err := db.Exec(`INSERT INTO journal_entries (id, workspace_id, crew_id, entry_type, severity, actor_type, summary)
-			VALUES (?, ?, ?, 'mission.status_change', 'info', 'system', 'status flip')`,
+		if _, err := db.Exec(`INSERT INTO journal_entries (id, workspace_id, crew_id, entry_type, severity, actor_type, summary, refs)
+			VALUES (?, ?, ?, 'mission.status_change', 'info', 'system', 'status flip', '{"chat_id":"shared-chat"}')`,
 			fmt.Sprintf("je-cov-%d", i), wsID, crewID); err != nil {
 			t.Fatalf("seed journal entry %d: %v", i, err)
 		}

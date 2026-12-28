@@ -880,6 +880,7 @@ type hostRunAuthority struct {
 	baseURL string
 	token   string
 	client  *http.Client
+	pathFmt string
 }
 
 func newHostRunAuthority(ipc *IPCConfig, logger *slog.Logger) runAuthority {
@@ -896,6 +897,7 @@ func newHostRunAuthority(ipc *IPCConfig, logger *slog.Logger) runAuthority {
 		baseURL: strings.TrimSuffix(ipc.BaseURL, "/"),
 		token:   ipc.Token,
 		client:  ipc.client(&http.Client{Timeout: runAuthorityTimeout}),
+		pathFmt: runAuthorityPathFmt,
 	}
 }
 
@@ -914,7 +916,7 @@ func (a *hostRunAuthority) runIsActive(ctx context.Context, runID string) (bool,
 	// Escaping closes it in the direction the handler already expects:
 	// ServeMux's {runId} wildcard matches one escaped segment and PathValue
 	// hands the handler the decoded value back, so the id round-trips.
-	probeURL := a.baseURL + fmt.Sprintf(runAuthorityPathFmt, url.PathEscape(runID))
+	probeURL := a.baseURL + fmt.Sprintf(a.pathFmt, url.PathEscape(runID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return false, err

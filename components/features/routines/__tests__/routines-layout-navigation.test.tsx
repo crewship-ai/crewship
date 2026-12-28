@@ -3,9 +3,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { RoutineFilterState } from "@/lib/routine-filters"
 import { useAppStore } from "@/lib/store"
+import { toast } from "@/lib/toast"
 import { RoutinesLayout, CREATE_ROUTINE_REASON } from "../routines-layout"
 
-const h = vi.hoisted(() => ({ mobile: false, role: "MANAGER" as string | null, refresh: vi.fn(), pipelines: [
+const h = vi.hoisted(() => ({ mobile: false, role: "MANAGER" as string | null, refresh: vi.fn(), decide: vi.fn(), pipelines: [
   { slug: "nightly", name: "Nightly report", description: "Prepare report", invocation_count: 1, author_crew_id: "crew_ops" },
   { slug: "test-routines-fixture", name: "Fixture", description: "Test fixture", invocation_count: 5 },
 ] }))
@@ -39,13 +40,13 @@ vi.mock("@/hooks/use-routine-budget", () => ({ useBudgetSummary: () => ({ summar
 vi.mock("../routines-workspace", () => ({ withActiveRuns: <T,>(a: T[]) => a }))
 // Harbor 4: the routines are rows of the quiet list on the right; a row's Open routine opens it.
 vi.mock("../routines-quiet-list", () => ({
-  RoutinesQuietList: (p: { routines: { slug: string; name: string }[]; filter: string; onOpenRoutine: (s: string) => void }) => <div data-filter={p.filter}>{p.routines.map(r => <button key={r.slug} onClick={() => p.onOpenRoutine(r.slug)}>Select {r.name}</button>)}</div>,
+  RoutinesQuietList: (p: { routines: { slug: string; name: string }[]; filter: string; onOpenRoutine: (s: string) => void; onApprove?: (runId: string) => void }) => <div data-filter={p.filter}>{p.onApprove && <button onClick={() => p.onApprove?.("run_1")}>Approve in the list</button>}{p.routines.map(r => <button key={r.slug} onClick={() => p.onOpenRoutine(r.slug)}>Select {r.name}</button>)}</div>,
   RoutineRunsQuietList: () => <div>View pane runs</div>,
   RoutineDraftsQuietList: () => <div>View pane drafts</div>,
   shortRunId: (id: string) => id.replace(/^run[_-]/, "").slice(0, 8),
   routineNeed: () => null,
 }))
-vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: [], decide: vi.fn(), refresh: vi.fn() }) }))
+vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: [], decide: h.decide, refresh: vi.fn() }) }))
 vi.mock("../routines-views", () => ({ needsYou: () => [], RoutinesViewPane: ({ view }: { view: string }) => <div>View pane {view}</div> }))
 vi.mock("../routines-detail-panel", () => ({ RoutinesDetailPanel: (p: { slug: string; onClose: () => void; onChanged: () => void; onRunStarted: (s: string) => void }) => <section aria-label={`Detail ${p.slug}`}><button onClick={p.onClose}>Close detail</button><button onClick={p.onChanged}>Refresh detail</button><button onClick={() => p.onRunStarted("run-1")}>Start historical run</button></section> }))
 vi.mock("../routine-run-detail", () => ({ RoutineRunDetail: ({ runId }: { runId: string }) => <div>Run {runId}</div> }))
@@ -231,4 +232,16 @@ it("a folder change is one step Back returns from", () => {
   expect(new URLSearchParams(window.location.search).get("folder")).toBe("f2")
   // Two clicks, two entries: Back from folder two lands on folder one.
   expect(window.history.length).toBe(before + 2)
+})
+
+it.each([
+  [{ queuePaused: true }, "Approved. Waiting for an administrator to resume the queue."], [{ queuePaused: false }, "Approved"], [true, "Approved"],
+])("approving in the list with the answer %o says: %s", async (answer, text) => {
+  const said = vi.spyOn(toast, "success").mockImplementation(() => 1)
+  h.decide.mockResolvedValueOnce(answer)
+  render(<RoutinesLayout workspaceId="workspace" />)
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve in the list" })) })
+  expect(h.decide).toHaveBeenCalledWith("run_1", true)
+  expect(said.mock.calls.map(([t]) => t)).toEqual([text])
+  said.mockRestore()
 })

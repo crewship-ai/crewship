@@ -294,8 +294,8 @@ func TestInstallMiseTools(t *testing.T) {
 // instead. Measured on a crew provisioned before #1787: pinned terraform
 // 1.9, running v1.15.7, nothing logged anywhere.
 //
-// So provisioning must fail, and the message must name what actually went
-// wrong — not "reshim failed", which it did not.
+// So provisioning must fail, and the message must name the check that failed —
+// not "reshim failed", which it did not.
 func TestInstallMiseTools_FailsOnDanglingShims(t *testing.T) {
 	mockExec := func(_ context.Context, _ string, cmd []string, _ string, _ []string) (string, int, error) {
 		joined := strings.Join(cmd, " ")
@@ -313,13 +313,8 @@ func TestInstallMiseTools_FailsOnDanglingShims(t *testing.T) {
 	if !errors.Is(err, ErrMiseInstallFailed) {
 		t.Errorf("error = %v, want it to wrap ErrMiseInstallFailed", err)
 	}
-	// The names, so the operator knows WHICH pins are not in effect.
-	if !strings.Contains(err.Error(), "terraform") {
-		t.Errorf("error must name the broken shims; got %q", err.Error())
-	}
-	// And the consequence, which is the part nobody would guess.
-	if !strings.Contains(err.Error(), "silently replaced") {
-		t.Errorf("error must say what the failure costs; got %q", err.Error())
+	if got := err.Error(); !strings.Contains(got, "mise_tool_check, exit code 1") || strings.Contains(got, "terraform") {
+		t.Errorf("error must name the check and not its output; got %q", got)
 	}
 }
 

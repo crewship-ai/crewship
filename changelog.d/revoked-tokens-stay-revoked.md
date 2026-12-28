@@ -1,0 +1,1 @@
+- **Revoked CLI tokens stay revoked after a restore.** `crewship recover` revokes every CLI token from the source, so issue new tokens for your automations before you resume them. `crewship db restore-snapshot` keeps only tokens that are still active and unchanged, so automations keep working after a normal rollback.

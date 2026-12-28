@@ -299,7 +299,7 @@ Full flags: [`crewship checkpoint`](/cli/checkpoint).
 - **A divergence list that's grown long is a signal to fork, not investigate.** Once `warn_divergence` is more than a handful of entries, the snapshot's state probably no longer reflects the live mission's external reality. The checkpoint is still useful as a starting point for a fork; trying to use it as a baseline for "what should the mission look like now" gets unreliable fast.
 - **Cannot checkpoint a mission with no journal entries.** `Create` returns 409 (`mission has no journal entries to anchor a checkpoint`) if you try. The first journal entry must exist before a checkpoint can pin to anything — run the mission for at least one step first.
 - **Cross-tenant checkpoint IDs return 404, not 403.** A checkpoint ID from another workspace produces the same response as a non-existent ID — by design, to prevent existence enumeration. If you genuinely thought you owned a checkpoint and got 404, double-check the workspace context the CLI / API call is running under (the `CREWSHIP_WORKSPACE` env var or the session cookie's workspace claim).
-- **Forks live in the source workspace + crew.** A fork doesn't escape to a parent workspace or unrelated crew — it's a sibling mission in the same scope. If you need cross-workspace promotion (e.g., "this experiment graduated, copy to prod"), that's a separate workflow involving [Backup & Restore](/guides/backup) `--as-workspace`, not a fork.
+- **Forks live in the source workspace + crew.** A fork doesn't escape to a parent workspace or unrelated crew — it's a sibling mission in the same scope. If you need cross-workspace promotion (e.g., "this experiment graduated, copy to prod"), a fork does not do it, and this version cannot restore a backup into another workspace either.
 
 ## Related
 
@@ -307,5 +307,5 @@ Full flags: [`crewship checkpoint`](/cli/checkpoint).
 - [Orchestration](/guides/orchestration) — the mission lifecycle (start → run → pause → complete) that checkpoints bookmark; fork creates a fresh mission lifecycle, not a thread on the existing one.
 - [Activity](/guides/activity) — the live operator surface that surfaces checkpoint creation and fork events on the canvas as they happen.
 - [Keeper](/guides/keeper) — the credential vault to use for tool inputs so the plaintext `state_snapshot` column never captures raw secrets.
-- [Backup & Restore](/guides/backup) — for the "promote this fork to a different workspace" workflow that checkpoints/forks alone don't cover.
+- [Backup & Restore](/guides/backup) — for bringing back lost data of a workspace, which checkpoints and forks don't cover.
 - [`crewship checkpoint`](/cli/checkpoint) CLI reference and [Checkpoints API](/api-reference/checkpoints) for full HTTP schemas.

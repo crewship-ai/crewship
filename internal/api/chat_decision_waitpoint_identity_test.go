@@ -115,7 +115,7 @@ func TestChatDecisionWaitpointKnownCapabilityCannotEchoInCardOrReceipt(t *testin
 	}
 }
 
-func TestChatDecisionWaitpointBundleRestoreAndForkIdentity(t *testing.T) {
+func TestChatDecisionWaitpointBundleRestoreIdentity(t *testing.T) {
 	d := newWaitpointCardRig(t, waitpointCardForm())
 	answer, op := d.answer(d.read(t).Decision.Source.Version, "restore-once", "ship")
 	if err := d.resolve(t, answer, op); err != nil {
@@ -140,9 +140,16 @@ func TestChatDecisionWaitpointBundleRestoreAndForkIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := setupTestDB(t)
+	var address string
+	if err := d.f.h.db.QueryRow(`SELECT email FROM users WHERE id=?`, d.f.user).Scan(&address); err != nil {
+		t.Fatal(err)
+	}
+	execOrFatal(t, target, `INSERT INTO users(id,email) VALUES(?,?)`, d.f.user, address)
+	execOrFatal(t, target, `INSERT INTO workspaces(id,name,slug) VALUES(?,'Restored','restored-waitpoint')`, d.f.workspace)
+	execOrFatal(t, target, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-restored',?,?,'OWNER')`, d.f.workspace, d.f.user)
 	for attempt := range 2 {
-		_, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-waitpoint-backup", Actor: actor})
-		if attempt == 0 && err != nil || attempt == 1 && !errors.Is(err, backup.ErrNoOpRestore) {
+		_, err := restoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-waitpoint-backup", Actor: actor})
+		if err != nil {
 			t.Fatalf("restore attempt%d: %v", attempt, err)
 		}
 	}
@@ -171,34 +178,8 @@ func TestChatDecisionWaitpointBundleRestoreAndForkIdentity(t *testing.T) {
 	if err := target.QueryRow(`SELECT COUNT(*) FROM pipeline_waitpoints WHERE workspace_id=?`, d.f.workspace).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("restore duplicates=%d %v", count, err)
 	}
-	fork, err := backup.RestoreBackup(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-waitpoint-backup", Actor: actor, AsWorkspace: "waitpoint-fork"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var alias, token, chat, status string
-	if err := d.f.h.db.QueryRow(`SELECT w.chat_source_id,w.token,w.status FROM pipeline_waitpoints w JOIN pipeline_runs p ON p.id=w.pipeline_run_id AND p.workspace_id=w.workspace_id WHERE w.workspace_id=?`, fork.RestoredWorkspaceID).Scan(&alias, &token, &status); err != nil {
-		t.Fatal(err)
-	}
-	if alias == d.id || token == d.token || alias == token || status != "approved" {
-		t.Fatalf("fork identity alias=%q status=%q", alias, status)
-	}
-	if err := d.f.h.db.QueryRow(`SELECT id FROM chats WHERE workspace_id=?`, fork.RestoredWorkspaceID).Scan(&chat); err != nil {
-		t.Fatal(err)
-	}
-	live, err := chataudience.CaptureTrusted(t.Context(), d.f.h.db, chat, d.f.user, nil)
-	if err != nil || live == nil {
-		t.Fatalf("fork audience %v %v", live, err)
-	}
-	var historical, authority string
-	if err := d.f.h.db.QueryRow(`SELECT p.invocation_source_run_id,e.human_authority FROM pipeline_runs p JOIN execution_origins e ON e.id=p.chat_origin_id WHERE p.workspace_id=?`, fork.RestoredWorkspaceID).Scan(&historical, &authority); err != nil || historical != d.f.run || authority != "{}" {
-		t.Fatalf("fork manufactured authority: run=%q authority=%q err=%v", historical, authority, err)
-	}
-	// Historical invocation receipts were not upgraded into fork authority.
-	if _, err := d.r.waitpointDecision(t.Context(), *live, alias); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("fork revived original invocation: %v", err)
-	}
-	if _, err := d.r.waitpointDecision(t.Context(), *live, d.id); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("fork accepted source alias: %v", err)
+	if _, err := restoreConfirmed(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-waitpoint-backup", Actor: actor, AsWorkspace: "waitpoint-fork"}); !errors.Is(err, backup.ErrRestorePostponed) {
+		t.Fatalf("a copy of the workspace: %v", err)
 	}
 }
 

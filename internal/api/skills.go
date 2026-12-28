@@ -568,6 +568,7 @@ func (h *SkillHandler) Import(w http.ResponseWriter, r *http.Request) {
 	}
 
 	imp := skills.NewImporter(h.db, h.logger)
+	imp.MayRewrite = mayRewriteSkill(user.ID, role)
 	if h.SkipURLValidation {
 		// Flips the entry-level validator AND the dial-time guard.
 		// fetchURL still validates the URL string unconditionally
@@ -590,6 +591,10 @@ func (h *SkillHandler) Import(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, skills.ErrSkillOwnedElsewhere) {
 			writeProblem(http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, errSkillInUse) {
+			writeProblem(http.StatusForbidden, err.Error())
 			return
 		}
 		// Full error captured for ops; sanitised reason returned to the

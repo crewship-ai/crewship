@@ -11,6 +11,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/license"
+	"github.com/crewship-ai/crewship/internal/mailer"
 	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 	wshub "github.com/crewship-ai/crewship/internal/ws"
 )
@@ -120,6 +121,7 @@ type WorkspaceHandler struct {
 	// emitter on its own, matching every other SetJournal in this package.
 	journal           journal.Emitter
 	invitationJournal journal.Emitter
+	mail              mailer.Mailer // sends invitations; nil or unconfigured: an instance administrator approves them
 	policyJournal     journal.Emitter
 	// storageRoot keeps uploaded workspace logos (#3005); the router's
 	// storagePath, set by SetStorageRoot.

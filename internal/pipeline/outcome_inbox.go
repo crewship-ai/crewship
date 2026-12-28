@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -66,7 +67,17 @@ func (s *RunStore) createOutcomeInboxItem(ctx context.Context, runID, output str
 	// mirrors issue_outcome_inbox.go's createOutcomeInboxItem rather than
 	// dumping the run's ENTIRE (potentially large, potentially secret-
 	// bearing) output verbatim onto the card.
+	//
+	// The card goes to every manager, so what a run that does not belong to
+	// the workspace said stays out of it; the run shows it to its readers.
 	reason := ""
+	shared, err := chataudience.RoutineRunIsShared(ctx, s.db, workspaceID, runID)
+	if err != nil {
+		slog.Default().Warn("create outcome inbox item: run audience", "error", err, "run_id", runID)
+	}
+	if err != nil || !shared {
+		output = ""
+	}
 	if cp := orchestrator.ParseCheckpoint(output); cp.Parsed {
 		switch {
 		case cp.Blockers != "":

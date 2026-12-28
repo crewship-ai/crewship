@@ -25,6 +25,9 @@ const UNAVAILABLE = "This invitation is unavailable. It may have expired, been w
 // until the invitation expires, as long as they are still a member of the workspace.
 const UNCONFIRMED = "We couldn’t confirm the invitation. Check your connection and try again."
 
+/** An invitation an instance administrator approved for this account. */
+interface Offered { id: string; workspace_name: string; role_meaning: string; guest: boolean }
+
 export default function JoinPage() {
   const router = useRouter()
   const session = useSessionSafe()
@@ -34,18 +37,37 @@ export default function JoinPage() {
   const [failure, setFailure] = useState(UNAVAILABLE)
   const [status, setStatus] = useState<"idle" | "saving" | "signin" | "error" | "retry">("idle")
   const ackId = useId()
+  // Without a link: what was approved for this account. null while unknown.
+  const [offered, setOffered] = useState<Offered[] | null>(null)
+  const [unread, setUnread] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [chosen, setChosen] = useState("")
   useEffect(() => {
-    setToken(captureInvitationProof())
-  }, [])
+    const proof = captureInvitationProof()
+    setToken(proof)
+    if (proof) return
+    const controller = new AbortController()
+    void serverFetch("/api/v1/auth/invitations", { signal: controller.signal })
+      .then(async (response) => {
+        if (response.status === 401) { setStatus("signin"); return }
+        const list = response.ok ? await response.json() : null
+        if (controller.signal.aborted) return
+        if (!Array.isArray(list)) { setUnread(true); return }
+        setOffered(list as Offered[])
+        setChosen(list[0]?.id ?? "")
+      })
+      .catch(() => { if (!controller.signal.aborted) setUnread(true) })
+    return () => controller.abort()
+  }, [attempt])
 
   async function accept() {
-    if (!token || status === "saving") return
+    if (!(token || chosen) || status === "saving") return
     setStatus("saving")
     try {
       const response = await serverFetch("/api/v1/auth/invitation/accept", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, ...(guestConfirmation ? { confirm_account_restriction: true } : {}) }),
+        body: JSON.stringify({ ...(token ? { token } : { invitation_id: chosen }), ...(guestConfirmation ? { confirm_account_restriction: true } : {}) }),
       })
       if (response.status === 401) {
         setStatus("signin")
@@ -80,14 +102,30 @@ export default function JoinPage() {
     }
   }
 
-  if (token === "") {
+  // Not the same as having none: the invitation may well be there.
+  if (unread) {
+    return (
+      <AuthScreen panel="join">
+        <AuthCard
+          icon={UserPlus}
+          title="Accept the invitation"
+          refusal="Your invitations could not be read. Check your connection and try again."
+          actions={
+            <Button type="button" onClick={() => { setUnread(false); setAttempt((n) => n + 1) }} className={AUTH_BUTTON}>Try again</Button>
+          }
+        />
+      </AuthScreen>
+    )
+  }
+
+  if (token === "" && offered?.length === 0) {
     return (
       <AuthScreen panel="join">
         <AuthCard icon={UserPlus} title="Accept the invitation">
           <PageEmpty
             icon={Link2Off}
-            title="This invitation link is incomplete"
-            description="Ask for the original invitation link."
+            title="No invitation to accept"
+            description="Open the link from your invitation email, or ask for a new invitation."
             className="p-0"
           />
         </AuthCard>
@@ -119,7 +157,7 @@ export default function JoinPage() {
   }
 
   const saving = status === "saving"
-  const primaryDisabled = !token || saving || (guestConfirmation && !guestAcknowledged)
+  const primaryDisabled = !(token || chosen) || saving || (guestConfirmation && !guestAcknowledged)
 
   return (
     <AuthScreen panel="join">
@@ -147,6 +185,17 @@ export default function JoinPage() {
           </Button>
         }
       >
+        {!token && offered && offered.length > 0 && !guestConfirmation && (
+          <fieldset className="flex flex-col gap-2 text-body">
+            <legend className="sr-only">Invitation</legend>
+            {offered.map((o) => (
+              <label key={o.id} className="flex items-start gap-2 coarse:min-h-[44px]">
+                <input type="radio" name="invitation" checked={chosen === o.id} onChange={() => setChosen(o.id)} className="mt-1 accent-primary" />
+                <span><b className="font-medium">{o.workspace_name}</b><span className="block text-label text-muted-foreground">{o.role_meaning}</span></span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         {guestConfirmation && (
           <>
             {/* The consequences, in the kit's confirm shape: what is lost,

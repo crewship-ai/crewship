@@ -85,7 +85,10 @@ func writeManifest(m *CrewManifest) error {
 }
 
 // handleGetManifest returns the current crew manifest.
-func (s *Server) handleGetManifest(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGetManifest(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.routeCaller(w, r); !ok {
+		return
+	}
 	m, err := readManifest()
 	if err != nil {
 		writeJSONResponse(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -97,6 +100,10 @@ func (s *Server) handleGetManifest(w http.ResponseWriter, _ *http.Request) {
 // handleUpdateManifest merges additions into the existing manifest.
 // Agents POST partial updates: new packages, credentials, or setup commands are appended.
 func (s *Server) handleUpdateManifest(w http.ResponseWriter, r *http.Request) {
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	var patch struct {
 		Packages      *ManifestPackages   `json:"packages"`
 		Credentials   []ManifestCredEntry `json:"credentials"`

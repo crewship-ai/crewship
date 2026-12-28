@@ -37,6 +37,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/testutil/emptycrew"
 )
 
 // recordingOps is a DockerOps that records which containers were written
@@ -46,6 +47,7 @@ import (
 // live_crew_roundtrip_test.go and what is under test here is the
 // addressing.
 type recordingOps struct {
+	emptycrew.Crew
 	includeMemory bool
 	written       []string // "<containerID>:<dest>"
 	// memoryPermResidual, when set, is what the post-restore permission
@@ -89,7 +91,7 @@ func (o *recordingOps) CopyFrom(_ context.Context, _, srcPath string) (io.ReadCl
 func (o *recordingOps) CopyTo(context.Context, string, string, io.Reader) error { return nil }
 func (o *recordingOps) CopyToPath(_ context.Context, containerID string, spec backup.ExtractSpec, content io.Reader) error {
 	_, _ = io.Copy(io.Discard, content)
-	o.written = append(o.written, containerID+":"+spec.Dest)
+	o.written = append(o.written, containerID+":"+emptycrew.Dest(spec.Dest))
 	return nil
 }
 func (o *recordingOps) ContainerExists(context.Context, string) (bool, error) { return true, nil }
@@ -156,7 +158,7 @@ func TestE2E_DisasterRecovery_FilesOnlyResume(t *testing.T) {
 	// === 2. Fork it into a new workspace, same instance. This is the
 	// step that skips the docker phase.
 	forkOps := &recordingOps{}
-	fork, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	fork, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path:         created.Path,
 		Passphrase:   passphrase,
 		AsWorkspace:  "acme-dr",
@@ -215,7 +217,7 @@ func TestE2E_DisasterRecovery_FilesOnlyResume(t *testing.T) {
 	// resolves), so this is the step that lands the files.
 	resumeOps := &recordingOps{}
 	var logs []string
-	resume, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	resume, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path:              created.Path,
 		Passphrase:        passphrase,
 		FilesOnly:         true,
@@ -300,7 +302,7 @@ func TestE2E_DisasterRecovery_FilesOnlyRefusesUnrelatedWorkspace(t *testing.T) {
 	}
 
 	ops := &recordingOps{}
-	_, err = backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	_, err = backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path:              created.Path,
 		Passphrase:        passphrase,
 		FilesOnly:         true,
@@ -312,7 +314,7 @@ func TestE2E_DisasterRecovery_FilesOnlyRefusesUnrelatedWorkspace(t *testing.T) {
 	if err == nil {
 		t.Fatalf("--files-only into a workspace with no provenance was allowed")
 	}
-	if !strings.Contains(err.Error(), "not created by restoring this bundle") {
+	if !strings.Contains(err.Error(), "is another one") {
 		t.Errorf("refusal should say why; got: %v", err)
 	}
 	if len(ops.written) != 0 {
@@ -350,7 +352,7 @@ func TestE2E_DisasterRecovery_FilesOnlyRefusesWhenNothingLands(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	fork, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	fork, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path:         created.Path,
 		Passphrase:   passphrase,
 		AsWorkspace:  "acme-dr",
@@ -364,7 +366,7 @@ func TestE2E_DisasterRecovery_FilesOnlyRefusesWhenNothingLands(t *testing.T) {
 
 	t.Run("no container resolves for any crew", func(t *testing.T) {
 		ops := &recordingOps{}
-		_, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+		_, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 			Path:              created.Path,
 			Passphrase:        passphrase,
 			FilesOnly:         true,
@@ -392,7 +394,7 @@ func TestE2E_DisasterRecovery_FilesOnlyRefusesWhenNothingLands(t *testing.T) {
 	})
 
 	t.Run("no container runtime configured", func(t *testing.T) {
-		_, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+		_, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 			Path:              created.Path,
 			Passphrase:        passphrase,
 			FilesOnly:         true,
@@ -465,7 +467,7 @@ func TestE2E_OrdinaryRestore_ReportsCrewsActuallyRestored(t *testing.T) {
 	// ordinary committed path and the docker phase runs.
 	target := openMigratedDB(t)
 	ops := &recordingOps{}
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:         created.Path,
 		Passphrase:   passphrase,
 		Actor:        backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
@@ -519,7 +521,7 @@ func TestE2E_DryRun_ReportsNothingRestored(t *testing.T) {
 
 	target := openMigratedDB(t)
 	ops := &recordingOps{}
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:         created.Path,
 		Passphrase:   passphrase,
 		DryRun:       true,
@@ -585,7 +587,7 @@ func TestE2E_ForkedWorkspace_UnflaggedRerunDoesNotOverwriteSource(t *testing.T) 
 		sourceContainers[containerFor(c.ID, c.Slug)] = true
 	}
 
-	fork, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	fork, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path:         created.Path,
 		Passphrase:   passphrase,
 		AsWorkspace:  "acme-dr",
@@ -600,7 +602,7 @@ func TestE2E_ForkedWorkspace_UnflaggedRerunDoesNotOverwriteSource(t *testing.T) 
 	// The dangerous call: same bundle, the forked workspace in context,
 	// no --files-only. This is what the old guidance printed.
 	ops := &recordingOps{}
-	_, err = backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	_, err = backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path:              created.Path,
 		Passphrase:        passphrase,
 		ResumeWorkspaceID: fork.RestoredWorkspaceID,
@@ -671,7 +673,7 @@ func TestE2E_DegradedMemoryPermsDoNotFailARestoreThatLanded(t *testing.T) {
 		memoryPermResidual: "/crew/agents/robin/.memory",
 	}
 	var logs []string
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:         created.Path,
 		Passphrase:   passphrase,
 		Actor:        backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
@@ -720,14 +722,14 @@ func TestFilesOnlyStillReportsStandaloneVolumeGap(t *testing.T) {
 	}
 	rewriteBundleManifest(t, b.Path, func(m *backup.Manifest) { m.Contents.Incomplete = nil })
 	opts := backup.RestoreOptions{Path: b.Path, Passphrase: pass, AsWorkspace: "service-fork", Actor: actor, ContainerFor: container, DockerOps: &recordingOps{}}
-	fork, err := backup.RestoreBackup(t.Context(), db, opts)
+	fork, err := backup.RestoreConfirmed(t.Context(), db, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	opts.AsWorkspace = ""
 	opts.FilesOnly = true
 	opts.ResumeWorkspaceID = fork.RestoredWorkspaceID
-	res, err := backup.RestoreBackup(t.Context(), db, opts)
+	res, err := backup.RestoreConfirmed(t.Context(), db, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

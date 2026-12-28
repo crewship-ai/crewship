@@ -11,11 +11,11 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { PageEmpty, PageError, PageLoading, PageNoResults, PageNotFound } from "@/components/layout/page-state"
 import { SettingsCard, SettingsDangerCard, SettingsRow, SettingsSaveBar, SettingsSegmented } from "@/components/features/settings/shared"
-import { confirmAgentTools } from "@/hooks/use-agent-reach"
+import { useConfirmAgentReach } from "@/hooks/use-agent-reach"
 import { apiFetch } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
 import type { ComposioStatus } from "./composio-integrations"
-import type { ActiveTriggersResp, AgentLite, ToolkitInfo, TriggerInstance } from "./composio/types"
+import type { ActiveTriggersResp, AgentLite, ReconnectApp, ToolkitInfo, TriggerInstance } from "./composio/types"
 import { ToolkitIcon, toolkitLabel } from "./composio/shared"
 import { ToolsTab } from "./composio/tools-tab"
 import { accessChange, accessSummary, agentsByCrew, searchToolsAcrossApps, TOOL_SEARCH_MIN, type AccessLevel, type AccountRow, type ToolHit, type ToolsListView } from "./tools-model"
@@ -66,6 +66,30 @@ export function ComposioKeyBanner({ canManage, onAddKey }: { canManage: boolean;
   return (
     <Banner tone="info" title="Add a Composio API key to connect apps" action={canManage ? <Button size="sm" onClick={onAddKey}><KeyRound className="size-3.5" aria-hidden />Add key</Button> : undefined}>
       {canManage ? "Apps connect through Composio; the key is kept for this workspace." : "Ask an admin to add the workspace's Composio API key."}
+    </Banner>
+  )
+}
+
+/** After an upgrade: which apps are off, and what brings them back. */
+export function ComposioReconnectBanner({ canManage, configured, apps = [], onAddKey }: { canManage: boolean; configured: boolean; apps?: ReconnectApp[]; onAddKey: () => void }) {
+  const byAgent = new Map<string, { name: string; apps: string[] }>()
+  for (const a of apps) {
+    const agent = byAgent.get(a.agent_id) ?? { name: a.agent_name, apps: [] }
+    agent.apps.push(a.toolkit ? `${toolkitLabel(a.toolkit)} (${MODE_LABEL[a.mode] ?? a.mode})` : "all apps")
+    byAgent.set(a.agent_id, agent)
+  }
+  return (
+    <Banner tone="warn" title="Connect your Composio apps again" action={canManage && !configured ? <Button size="sm" onClick={onAddKey}><KeyRound className="size-3.5" aria-hidden />Add key</Button> : undefined}>
+      {!canManage
+        ? "The upgrade switched off every Composio app, because earlier versions could use a key shared with other workspaces. Ask an admin to connect them again."
+        : configured
+          ? "The upgrade switched off every Composio app, because earlier versions could use a key shared with other workspaces. Give each agent its apps again under Access."
+          : "The upgrade switched off every Composio app, because earlier versions could use a key shared with other workspaces. Add this workspace's own key, connect the accounts, then give each agent its apps again."}
+      {byAgent.size > 0 && (
+        <ul aria-label="Apps to connect again" className="mt-1.5 grid gap-0.5">
+          {[...byAgent].map(([id, agent]) => <li key={id}>{agent.name}: {agent.apps.join(", ")}</li>)}
+        </ul>
+      )}
     </Banner>
   )
 }
@@ -192,6 +216,7 @@ export function ToolsList({
   return (
     <div className="grid min-w-0 gap-3.5">
       <SpaceHead title={VIEW_TITLE[view]} />
+      {status.reconnect && <ComposioReconnectBanner canManage={canManage} configured={status.configured} apps={status.reconnectApps} onAddKey={onAddKey} />}
       {/* Only what is wrong; the counts are on the panel's views (rule 1). */}
       {!filtered && status.configured && signedOut > 0 && (
         <HealthStrip
@@ -417,6 +442,7 @@ export function AppAccountPage({
 }) {
   const [busy, setBusy] = React.useState<string | null>(null)
   const [confirm, setConfirm] = React.useState<"revoke" | "remove" | null>(null)
+  const { confirmAgentTools } = useConfirmAgentReach()
   // Access is a draft on the page's Save bar (KIT-04): agent id -> level.
   const [draft, setDraft] = React.useState<Record<string, AccessLevel>>({})
   // Levels just saved, shown until the reloaded bindings arrive.

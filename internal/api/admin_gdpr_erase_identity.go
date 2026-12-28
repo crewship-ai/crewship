@@ -247,6 +247,14 @@ var identitySteps = []identityStep{
 	{key: "chat_memory_saves_removed", deletes: true,
 		sql:  `DELETE FROM chat_memory_saves WHERE workspace_id = ? AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
+	// The record of chats an upgrade made private again: whom it took out of
+	// them, and whose they were.
+	{key: "private_artifact_chat_repair_people_removed", deletes: true,
+		sql:  `DELETE FROM private_artifact_chat_repair_people WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "private_artifact_chat_repairs_removed", deletes: true,
+		sql:  `DELETE FROM private_artifact_chat_repairs WHERE workspace_id = ? AND author_user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
 	{key: "saved_views_removed", deletes: true,
 		sql:  `DELETE FROM saved_views WHERE workspace_id = ? AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
@@ -434,6 +442,32 @@ var identitySteps = []identityStep{
 	{key: "attachments_anonymised",
 		sql:  `UPDATE attachments SET uploaded_by_user_id = NULL WHERE workspace_id = ? AND uploaded_by_user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
+	// Who may not approve a credential. A request that loses the person who
+	// asked, and an agent that loses the one who answers for it, can only have
+	// its requests rejected: an erased person is never read as "nobody".
+	{key: "credential_request_exclusions_removed", deletes: true,
+		sql:  `DELETE FROM credential_request_exclusions WHERE workspace_id = ? AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "credential_request_origins_anonymised",
+		sql: `UPDATE credential_request_origins SET requester_user_id = CASE WHEN requester_user_id = ? THEN NULL ELSE requester_user_id END
+		       WHERE workspace_id = ? AND (requester_user_id = ?)`,
+		args: []identityArg{argSubject, argWorkspace, argSubject}},
+	{key: "trigger_authors_anonymised",
+		sql: `UPDATE trigger_authors SET founder_user_id = CASE WHEN founder_user_id = ? THEN NULL ELSE founder_user_id END, editor_user_id = CASE WHEN editor_user_id = ? THEN NULL ELSE editor_user_id END
+		       WHERE workspace_id = ? AND (founder_user_id = ? OR editor_user_id = ?)`,
+		args: []identityArg{argSubject, argSubject, argWorkspace, argSubject, argSubject}},
+	{key: "run_trigger_authors_anonymised",
+		sql: `UPDATE run_trigger_authors SET founder_user_id = CASE WHEN founder_user_id = ? THEN NULL ELSE founder_user_id END, editor_user_id = CASE WHEN editor_user_id = ? THEN NULL ELSE editor_user_id END
+		       WHERE workspace_id = ? AND (founder_user_id = ? OR editor_user_id = ?)`,
+		args: []identityArg{argSubject, argSubject, argWorkspace, argSubject, argSubject}},
+	{key: "agent_approval_owners_anonymised",
+		sql: `UPDATE agent_approval_owners SET
+		             ended_at         = CASE WHEN user_id = ? THEN COALESCE(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE ended_at END,
+		             user_id          = CASE WHEN user_id = ? THEN NULL ELSE user_id END,
+		             set_by_user_id   = CASE WHEN set_by_user_id = ? THEN NULL ELSE set_by_user_id END,
+		             ended_by_user_id = CASE WHEN ended_by_user_id = ? THEN NULL ELSE ended_by_user_id END
+		       WHERE workspace_id = ? AND (user_id = ? OR set_by_user_id = ? OR ended_by_user_id = ?)`,
+		args: []identityArg{argSubject, argSubject, argSubject, argSubject, argWorkspace, argSubject, argSubject, argSubject}},
 	{key: "escalations_anonymised",
 		sql: `UPDATE escalations SET
             resolved_by = CASE WHEN resolved_by = ? THEN NULL ELSE resolved_by END,

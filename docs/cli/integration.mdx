@@ -201,7 +201,7 @@ raw API response. Mutation commands print the text shown below.
 | `composio triggers types` | Table `SLUG`, `TOOLKIT`, `TYPE`, `DESCRIPTION`, followed by the number shown and total. |
 | `composio triggers active` | Table `ID`, `TRIGGER`, `USER_ID`, `STATE`. |
 | `composio triggers enable <slug>` | `Trigger <slug> enabled for user "<user>" (id: <id>).` Requires `--user`. |
-| `composio key show` | Prints whether the key is configured, its source, and optional label; never prints the key. |
+| `composio key show` | Prints whether the key is configured, its optional label, and which agents' apps an upgrade switched off; never prints the key. |
 | `composio key set` | `Composio key saved & validated (source: <source>).` Requires `--key`. |
 | `composio key remove` | `Composio workspace key removed.` |
 | `composio default show` | Table `FLAG`, `DEFAULT_USER`, `DEFAULT_SERVER`, `CONNECTED_USERS`; when the flag is off, also prints a note. |
@@ -210,14 +210,14 @@ raw API response. Mutation commands print the text shown below.
 | `composio connect <toolkit>` | Prints an OAuth URL to open. Requires `--user`. |
 | `composio bind <agent-slug-or-id>` | Prints the bound user and one indented line per provisioned app (toolkit, mode, endpoint). Requires `--user`. |
 | `composio unbind <agent-slug-or-id>` | Removes one app with `--app`, or all apps when omitted, and prints the result. |
-| `composio bindings <agent-slug-or-id>` | Table `TOOLKIT`, `MODE`, `USER_ID`, `ENDPOINT`; an agent with none gets a no-bindings message. |
+| `composio bindings <agent-slug-or-id>` | Table `TOOLKIT`, `MODE`, `STATE`, `USER_ID`, `ENDPOINT`; `STATE` says which apps an upgrade switched off; an agent with none gets a no-bindings message. |
 | `composio account revoke <account-id>` | `Connected account <id> revoked.` The account row survives. |
 | `composio account refresh <account-id>` | `Connected account <id> refreshed.` |
 | `composio account remove <account-id>` | `Connected account <id> deleted.` |
 
 When Composio is unconfigured, the catalog read commands print a notice and
-return successfully in human mode. Set a workspace key with `key set`, or use
-the server-level `COMPOSIO_API_KEY` fallback.
+return successfully in human mode. Set the workspace's key with `key set`. The
+server's `COMPOSIO_API_KEY` is not used.
 
 ## Flags
 
@@ -313,11 +313,12 @@ changed flags are sent.
 | `crewship integration composio key set` | `--label <string>` | empty; optional |
 | `crewship integration composio bind <agent>` | `--user <id>` | empty; required |
 | `crewship integration composio bind <agent>` | repeatable `--app toolkit[:mode[:tool1,tool2]]` | `[]`; mode defaults to `full` |
-| `crewship integration composio bind <agent>` | `--toolkits a,b` | empty; each listed toolkit gets `full` scope |
+| `crewship integration composio bind <agent>` | `--toolkits a,b` | unset; each listed toolkit gets `full` scope, an empty value is an error |
 | `crewship integration composio unbind <agent>` | `--app <toolkit>` | empty; empty removes all apps |
 
 For `--app`, mode is `full`, `read`, or `custom`; `custom` requires a
-comma-separated tool list. Rebinding replaces the agent's Composio app set.
+comma-separated tool list. Without `--app` and `--toolkits` the agent gets every
+connected app at `full`. Rebinding replaces the agent's Composio app set.
 
 ## Examples
 

@@ -84,6 +84,11 @@ export function SecurityActivity({ entries, stream, onStream, streamCount, strea
         })}
       </div>
 
+      {live === "denied" && (
+        <p role="status" className="text-label text-muted-foreground">
+          Live updates of the Keeper log are for owners and admins of {session?.name ?? "the current workspace"}. Reload the page to see new decisions.
+        </p>
+      )}
       {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{error}</p>}
 
       <section aria-label="Activity" className="overflow-hidden rounded-card border border-border bg-card">

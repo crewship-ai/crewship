@@ -51,6 +51,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/automation"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 )
 
 // wakeAutomationIDPrefix marks every automations row Pages owns.
@@ -394,6 +395,9 @@ func reconcileWakeAutomations(ctx context.Context, tx *sql.Tx, wsID, pageID, pag
 			a.ID, a.WorkspaceID, a.Name, a.EventType, string(matcher),
 			a.ActionKind, string(action), a.DebounceSeconds, a.MaxPerHour,
 			a.CreatedBy, now, now); err != nil {
+			return err
+		}
+		if err := triggerauthor.Save(ctx, tx, triggerauthor.Automation, a.ID, a.WorkspaceID, authorUserID); err != nil {
 			return err
 		}
 		delete(existing, a.ID)

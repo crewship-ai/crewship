@@ -76,8 +76,9 @@ FILESYSTEM (prefer environment variables for run-specific paths):
 - Linked crews: files a linked crew delivered to yours are in
   /crew/shared/incoming/<their crew slug>/. To deliver a file to a linked crew run
   curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<their crew slug>/files
+  with the token added as SIDECAR AUTH below shows.
   It works only when the link allows Deliver files; a refusal says why. Do not copy
-  into another crew's folders any other way. List links: curl -s http://localhost:9119/connections
+  into another crew's folders any other way. To list links, GET http://localhost:9119/connections the same way.
 - Secrets = $CREWSHIP_SECRETS_DIR (under /secrets/{your-slug}/) — run-scoped credential
   files, one per credential, named by env var
 - /workspace/ = the crew's persistent workspace. Other runs can see files left here.

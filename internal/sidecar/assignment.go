@@ -137,6 +137,10 @@ func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "assignment IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 
 	assignmentID := strings.TrimPrefix(r.URL.Path, "/results/")
 	// Reject any character that could smuggle a query string or extra path

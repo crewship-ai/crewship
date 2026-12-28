@@ -27,7 +27,7 @@ func finalAuthIntegrationsCredentialsNotificationsUsersWebhooksSchemaCatalog() (
 		"FinalAuthSignupRequest": object(map[string]any{
 			"full_name": str(), "email": str(), "password": str(), "invitation_token": str(),
 		}, "full_name", "email", "password"),
-		"FinalAuthInvitationAcceptRequest":  object(map[string]any{"token": str(), "confirm_account_restriction": boolean()}, "token"),
+		"FinalAuthInvitationAcceptRequest":  object(map[string]any{"token": str(), "invitation_id": str(), "confirm_account_restriction": boolean()}),
 		"FinalAuthInvitationAcceptResponse": object(map[string]any{"ok": boolean(), "workspace_id": str()}, "ok", "workspace_id"),
 		"FinalAuthForgotRequest":            object(map[string]any{"email": str()}),
 		"FinalAuthResetRequest": object(map[string]any{

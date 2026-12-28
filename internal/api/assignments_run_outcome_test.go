@@ -206,6 +206,10 @@ func TestFinishAssignment_NeedsHumanOutcome_CreatesExactlyOneInboxItemWithAction
 	assignmentID := "asg_needs_human"
 	seedSession(t, f, sessionID, "active")
 	seedSessionAssignment(t, f, assignmentID, sessionID, "RUNNING")
+	// A person asked for the work on the issue, so what the agent says about it
+	// belongs to the workspace.
+	execOrFatal(t, f.db, `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at) VALUES('asked-on-issue',?,'web-admission:asked','','','{"kind":"web_issue"}','2026-01-01T00:00:00Z')`, f.wsID)
+	execOrFatal(t, f.db, `UPDATE assignments SET chat_origin_id='asked-on-issue' WHERE id=?`, assignmentID)
 	execOrFatal(t, f.db, `UPDATE issue_agent_sessions SET active_run_id = ? WHERE id = ?`, assignmentID, sessionID)
 	// The mission's owner (Track A10) — createOutcomeInboxItem should
 	// address the item at them rather than a blanket role.
@@ -309,6 +313,24 @@ func TestFinishAssignment_NeedsHumanOutcome_CreatesExactlyOneInboxItemWithAction
 	state, _ := sessionState(t, f, sessionID)
 	if state != "awaiting_input" {
 		t.Errorf("session state = %q, want awaiting_input", state)
+	}
+}
+
+// Nobody wrote down who asked for the work. The card still asks for a person, but
+// every manager gets it, so it does not repeat what the agent said.
+func TestFinishAssignment_NeedsHumanOutcomeOfUnknownWorkCarriesNoText(t *testing.T) {
+	f := setupMentionFixture(t)
+	seedSession(t, f, "sess_unknown", "active")
+	seedSessionAssignment(t, f, "asg_unknown", "sess_unknown", "RUNNING")
+	execOrFatal(t, f.db, `UPDATE issue_agent_sessions SET active_run_id='asg_unknown' WHERE id='sess_unknown'`)
+	f.assign.finishAssignment(context.Background(), "asg_unknown", "", f.missionID, "target-agent", f.wsID,
+		"---CHECKPOINT---\ndone: tested\nblockers: missing the staging deploy credential\nnext_step: deploy\nconfidence: high\noutcome: NEEDS_HUMAN\n---END CHECKPOINT---\n", "", nil)
+	var card string
+	if err := f.db.QueryRow(`SELECT COALESCE(title,'')||COALESCE(body_md,'')||payload_json||actions_json FROM inbox_items WHERE kind=? AND source_id='asg_unknown'`, inbox.KindRunNeedsHuman).Scan(&card); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(card, "staging deploy credential") || !strings.Contains(card, "needs a decision") {
+		t.Errorf("card = %s", card)
 	}
 }
 

@@ -50,7 +50,7 @@ func TestDocumentCreationEncryptedProvenanceFork(t *testing.T) {
 			if fork {
 				options.AsWorkspace = "creation-fork"
 			}
-			if _, err := backup.RestoreBackup(t.Context(), target, options); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), target, options); err != nil {
 				t.Fatal(err)
 			}
 			assertBackupDocument(t, target, 1)

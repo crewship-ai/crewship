@@ -36,6 +36,7 @@ import "sort"
 // table. Drift detection catches the omission in tests so an oversight
 // surfaces before a bundle ships missing rows.
 var BackupTableIntent = map[string]ScopedTableIntent{
+	"rc5_upgrade_report":            IntentExcludeRuntime, // installation-local upgrade observations
 	"artifact_storage_global":       IntentExcludeRuntime, // instance-wide capacity counters and limits, never portable
 	"instance_page_limits":          IntentExcludeRuntime, // instance-wide admin setting, never portable
 	"craft_application_settings":    IntentExcludeRuntime, // instance-wide Word/Sheet/agents switches (#5315), never portable
@@ -132,6 +133,10 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"gridcraft_sessions":     IntentExcludeRuntime,
 	"gridcraft_writer_fence": IntentExcludeRuntime,
 
+	"private_artifact_chat_repairs":       IntentExcludeOperational, // what one repair of this installation changed
+	"private_artifact_chat_repair_people": IntentExcludeOperational,
+	"private_artifact_chat_repair_runs":   IntentExcludeOperational, // counts of each repair, never names
+
 	"document_iteration_intents": IntentExcludeRuntime, // original live targeted-message grants never survive restore
 	"document_creation_consents": IntentExcludeRuntime, // live creation permission must be freshly admitted after restore
 	"slides_heads":               IntentInclude,
@@ -198,17 +203,26 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"service_runtime_intents":  IntentInclude,        // Durable user-requested service state.
 	"agents":                   IntentInclude,
 	"agent_skills":             IntentInclude,
-	"agent_slug_reservations":  IntentInclude, // restored crew data under a slug stays out of reach of a new agent
-	"crew_members":             IntentInclude,
-	"chats":                    IntentInclude,
-	"chat_issue_proposals":     IntentInclude, // durable inert user intent and immutable source provenance
-	"chat_proposal_operations": IntentInclude, // source-owned idempotency receipts; no execution authority
-	"agent_operations":         IntentInclude, // durable mutation results and provenance; not a bearer authority
-	"issue_mutation_outbox":    IntentInclude, // source-transaction delivery intent; forks never resume effects
-	"chat_entity_refs":         IntentInclude, // durable chat cards, including human deletion receipts
-	"execution_origins":        IntentInclude, // durable provenance; a fork strips its admission receipt
-	"agent_mcp_bindings":       IntentInclude,
-	"journal_entries":          IntentInclude,
+	"agent_approval_owners":    IntentInclude, // who answers for the approvals of an agent without a creator
+	// Who may not approve one credential request, and who set up what started a
+	// run. The requests and runs stay on their instance. After a restore a
+	// schedule, webhook or automation names nobody until it is saved again, so
+	// what it asks for can only be rejected.
+	"credential_request_origins":    IntentExcludeRuntime,
+	"credential_request_exclusions": IntentExcludeRuntime,
+	"run_trigger_authors":           IntentExcludeRuntime,
+	"trigger_authors":               IntentExcludeRuntime,
+	"agent_slug_reservations":       IntentInclude, // restored crew data under a slug stays out of reach of a new agent
+	"crew_members":                  IntentInclude,
+	"chats":                         IntentInclude,
+	"chat_issue_proposals":          IntentInclude, // durable inert user intent and immutable source provenance
+	"chat_proposal_operations":      IntentInclude, // source-owned idempotency receipts; no execution authority
+	"agent_operations":              IntentInclude, // durable mutation results and provenance; not a bearer authority
+	"issue_mutation_outbox":         IntentInclude, // source-transaction delivery intent; forks never resume effects
+	"chat_entity_refs":              IntentInclude, // durable chat cards, including human deletion receipts
+	"execution_origins":             IntentInclude, // durable provenance; a fork strips its admission receipt
+	"agent_mcp_bindings":            IntentInclude,
+	"journal_entries":               IntentInclude,
 	// Replay receipts authenticate execution against this installation's
 	// protected spool and run identities, which workspace bundles do not carry.
 	// Their opaque fingerprints cannot be re-keyed for a forked workspace.
@@ -535,7 +549,9 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"memory_mutations": IntentExcludeRuntime,
 
 	"user_sessions": IntentExcludeRuntime,
-	"cli_pairings":  IntentExcludeRuntime,
+	// Which session each browser opened last; without the sessions it says nothing.
+	"browser_sign_ins": IntentExcludeRuntime,
+	"cli_pairings":     IntentExcludeRuntime,
 	// keeper_requests carries the same caveat as keeper_aux_settings above
 	// (#1973): its only FKs out are a nullable credential_id and a nullable
 	// requesting_agent_id — requesting_crew_id is a bare TEXT column with no
@@ -821,16 +837,19 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// approved to send a credential to their URL (credentials v2). Durable
 	// governance state: dropping it would refuse those steps after restore.
 	"routine_http_credential_approvals": IntentInclude,
-	"run_tags":                          IntentInclude,
-	"skill_invocations":                 IntentExcludeOperational, // telemetry
-	"subscriptions":                     IntentInclude,
-	"user_models":                       IntentInclude, // durable per-operator model
-	"user_model_provenance":             IntentInclude, // where each operator-model fact came from (#1693); rides with the model
-	"user_peer_consent":                 IntentInclude,
-	"workflow_states":                   IntentInclude,
-	"workspace_invitations":             IntentInclude,
-	"workspace_mcp_servers":             IntentInclude,
-	"workspace_members":                 IntentInclude, // who can access — must restore
+	// routine_version_approvals = which version of a routine a person approved.
+	// Without it a restored schedule pinned to an older version stops.
+	"routine_version_approvals": IntentInclude,
+	"run_tags":                  IntentInclude,
+	"skill_invocations":         IntentExcludeOperational, // telemetry
+	"subscriptions":             IntentInclude,
+	"user_models":               IntentInclude, // durable per-operator model
+	"user_model_provenance":     IntentInclude, // where each operator-model fact came from (#1693); rides with the model
+	"user_peer_consent":         IntentInclude,
+	"workflow_states":           IntentInclude,
+	"workspace_invitations":     IntentInclude,
+	"workspace_mcp_servers":     IntentInclude,
+	"workspace_members":         IntentInclude, // who can access — must restore
 }
 
 // NonBackedUpTables is the explicit deny-list: every real table that is NOT
@@ -880,6 +899,7 @@ var NonBackedUpTables = map[string]struct{}{
 	"rate_limit_overrides":             {}, // instance-global limiter tuning (v168); must not clobber the target's own on restore
 	"keeper_runtime_settings":          {}, // instance-global judge wiring; a restored workspace must not repoint the target's gatekeeper at the source's model server
 	"instance_audit_logs":              {}, // instance-level admin actions (Admin › People & workspaces); the target instance keeps its own trail
+	"account_access_reviews":           {}, // accounts this installation's own upgrade suspended or listed
 	"instance_audit_notice_deliveries": {}, // instance-level audit notification bookkeeping; retained by whole-database instance bundles
 	// restore_reports records every restore / dry run / drill THIS instance
 	// ran. Instance bookkeeping, like backup_catalog: a bundle carrying it

@@ -771,3 +771,8 @@ func folderFloorSQL(folderIDExpr string) string {
 func credentialEffectiveLevelSQL(alias string) string {
 	return `MAX(COALESCE(` + alias + `.security_level, 1), COALESCE(` + folderFloorSQL(alias+`.folder_id`) + `, 1))`
 }
+
+// linkedCredentialLevelSQL is that tier for the outer-joined credentials row c, and
+// NULL without one. What a list says about a second approver has to come from the
+// tier the decision is held to, or a folder's floor refuses without a warning.
+var linkedCredentialLevelSQL = `CASE WHEN c.id IS NOT NULL THEN ` + credentialEffectiveLevelSQL("c") + ` END`

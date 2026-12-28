@@ -372,8 +372,8 @@ browser-login sessions). Turns by other members of a group chat are skipped.
 A turn without an author predates group-chat attribution; it is retried only
 when the server reports the chat as your own private chat (`visibility:
 "private"` and `created_by_caller: true` on `GET /api/v1/agents/{id}/chats`).
-Otherwise — a group chat, someone else's private chat you can read as an
-admin, or a server that does not report ownership — retry refuses and asks you
+Otherwise — a group chat, someone else's private chat you can read through
+your role, or a server that does not report ownership — retry refuses and asks you
 to send the message again with `crewship run --chat <chat-id>`.
 
 | Flag | Default | Effect |
@@ -824,6 +824,9 @@ duplicates output. Full frame reference: [Watching agent runs](/guides/watching-
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--role <member\|owner>` | `member` | Role to grant the participant. Any value other than `owner` is stored as `member`. |
+
+The command fails for a chat that was used for a private artifact. Such a chat has
+to stay private. Start a new chat to work together.
 
 ## `crewship chat create <agent-slug-or-id>`
 

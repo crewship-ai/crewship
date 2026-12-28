@@ -863,9 +863,8 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 
 	// Validate session access: user must be authorized for this chat's channel
 	if c.hub.channelAuth != nil {
-		sessionCh := "session:" + payload.ChatID
 		// Grant path — authorizer errors fail closed.
-		if ok, err := c.hub.channelAuth.CanSubscribe(c.ctx, c.userID, sessionCh); err != nil || !ok {
+		if ok, err := c.hub.canAct(c.ctx, c.userID, payload.ChatID); err != nil || !ok {
 			c.hub.logger.Warn("send_message denied: no access to session", "user_id", c.userID, "chat_id", payload.ChatID, "error", err)
 			sendRefusal(errCh, "access denied")
 			return

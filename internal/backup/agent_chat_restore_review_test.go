@@ -51,7 +51,7 @@ func TestTranscriptRestoreDoesNotOverwriteOtherWorkspaceOrExistingChat(t *testin
 		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: created.Path, ConversationRoot: root, Replace: true})
+		_, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: created.Path, ConversationRoot: root, Replace: true})
 		if err == nil || !strings.Contains(err.Error(), "collides with another workspace") {
 			t.Fatalf("foreign collision accepted: %v", err)
 		}
@@ -79,7 +79,7 @@ func TestTranscriptRestoreDoesNotOverwriteOtherWorkspaceOrExistingChat(t *testin
 		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: created.Path, ConversationRoot: root})
+		_, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: created.Path, ConversationRoot: root})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestTranscriptRestoreDoesNotOverwriteOtherWorkspaceOrExistingChat(t *testin
 		root := filepath.Join(t.TempDir(), "not-created")
 		opts := backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: created.Path, ConversationRoot: root, DryRun: true}
 		opts.LockTranscripts = failTranscriptFence(t)
-		if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+		if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(root); !os.IsNotExist(err) {
@@ -130,7 +130,7 @@ func TestTranscriptFreeAndFilesOnlyRestoreNeverFence(t *testing.T) {
 	}
 	target := openMigratedDB(t)
 	opts := backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: created.Path, AsWorkspace: "legacy-transcript-fork", LockTranscripts: failTranscriptFence(t)}
-	result, err := backup.RestoreBackup(t.Context(), target, opts)
+	result, err := backup.RestoreConfirmed(t.Context(), target, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestTranscriptFreeAndFilesOnlyRestoreNeverFence(t *testing.T) {
 	opts.DockerOps = &recordingOps{}
 	opts.ContainerFor = func(id, _ string) string { return "synthetic-" + id }
 	opts.ResumeWorkspaceID = result.RestoredWorkspaceID
-	if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+	if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 		t.Fatal(err)
 	}
 }

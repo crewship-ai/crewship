@@ -577,23 +577,15 @@ describe("Recovery", () => {
   it("a workspace restore confirms, then shows its phases", async () => {
     show("recovery", "?demo=1&scope=workspaces")
     await screen.findByText("Pick a backup")
-    // The full Pages demo backup: the partial Memory archive above it can only
-    // go under a new name, never replace a workspace.
     fireEvent.click(screen.getAllByText("Pages demo").map((e) => e.closest("tbody tr")).find(Boolean) as HTMLElement)
-    fireEvent.click(screen.getByRole("radio", { name: /Replace a workspace/ }))
+    expect(screen.getByRole("radio", { name: "The workspace it was made of" })).toBeChecked()
     fireEvent.click(screen.getByRole("button", { name: "Next" }))
     fireEvent.click(screen.getByRole("button", { name: "Run the checks" }))
     fireEvent.click(await screen.findByRole("button", { name: "Run the dry run" }))
     fireEvent.click(await screen.findByRole("button", { name: "Restore…" }))
     const dialog = await screen.findByTestId("confirm-dialog")
-    expect(within(dialog).getByText("Everything in the workspace now is replaced by the backup.")).toBeInTheDocument()
-    // replace requires typed slug: the most destructive restore asks for the
-    // workspace's slug back before it runs.
+    expect(within(dialog).getByText("Nothing that exists on this server is overwritten.")).toBeInTheDocument()
     const go = within(dialog).getByRole("button", { name: "Restore" })
-    expect(go).toBeDisabled()
-    const slug = dialog.querySelector("label code")?.textContent ?? ""
-    expect(slug).not.toBe("")
-    fireEvent.change(within(dialog).getByLabelText(/Type/), { target: { value: slug } })
     expect(go).toBeEnabled()
     fireEvent.click(go)
     expect(await screen.findByText("Restoring")).toBeInTheDocument()

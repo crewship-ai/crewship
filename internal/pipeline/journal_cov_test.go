@@ -349,9 +349,12 @@ func TestEmitHelpers_BroadcastEveryEvent(t *testing.T) {
 		t.Errorf("skipped payload condition = %v", skipped["condition"])
 	}
 
-	// And the inputs preview must have been truncated for the started event.
-	started := ws.events[0].payload
-	preview, _ := started["inputs_preview"].(string)
+	// The channel reaches every member, so it carries no preview of the inputs.
+	// The journal keeps one, truncated.
+	if preview, ok := ws.events[0].payload["inputs_preview"]; ok {
+		t.Errorf("run.started broadcasts its inputs: %v", preview)
+	}
+	preview, _ := emitted.entries[0].Payload["inputs_preview"].(string)
 	if !strings.HasSuffix(preview, "...(truncated)") {
 		t.Errorf("run.started inputs_preview not truncated: len=%d", len(preview))
 	}
@@ -359,5 +362,23 @@ func TestEmitHelpers_BroadcastEveryEvent(t *testing.T) {
 	// Journal side got the same 10 entries.
 	if n := len(emitted.typesEmitted()); n != 10 {
 		t.Errorf("expected 10 journal entries, got %d", n)
+	}
+}
+
+// The workspace channel reaches people who may not read the run.
+func TestBroadcastOfAPrivateRunHasNoContent(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		ws := &captureWS{}
+		c := &pipelineEmitContext{emitter: nopEmitter{}, ws: ws, workspaceID: "ws1", runID: "run_1", private: private}
+		c.broadcast("pipeline.step.completed", map[string]any{"step_id": "draft", "note": "MARK", "duration_ms": 5})
+		ws.mu.Lock()
+		got := ws.events[0].payload
+		ws.mu.Unlock()
+		if _, kept := got["note"]; kept == private {
+			t.Errorf("private %v: content sent %v", private, kept)
+		}
+		if got["step_id"] != "draft" || got["duration_ms"] != 5 || got["run_id"] != "run_1" {
+			t.Errorf("private %v: progress lost: %v", private, got)
+		}
 	}
 }

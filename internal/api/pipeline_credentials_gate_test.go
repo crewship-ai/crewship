@@ -67,6 +67,7 @@ func TestCredentialGate_AnthropicTokenSatisfiesApiKeyRequirement(t *testing.T) {
 	// the requirement as api_key (the placeholder-mode type).
 	seedVaultCredentialFull(t, h.db, wsID, userID, "cred_oat", "AI_CLI_TOKEN", "ANTHROPIC", "")
 	seedPipelineWithAuthorCrew(t, h.db, wsID, "pipe_oat", "oatp", credGateDef("api_key"), crewID)
+	approveStoredRoutines(t, h.db)
 
 	rr := httptest.NewRecorder()
 	h.Run(rr, covPE2Req(t, "POST", "/x", `{"inputs":{}}`, userID, wsID, "oatp"))
@@ -94,6 +95,7 @@ func TestCredentialGate_AnthropicKeyPinnedToOtherCrewSatisfiesRun(t *testing.T) 
 	// Anthropic API_KEY pinned to a DIFFERENT crew than the routine's author.
 	seedVaultCredentialFull(t, h.db, wsID, userID, "cred_pin", "API_KEY", "ANTHROPIC", otherCrew)
 	seedPipelineWithAuthorCrew(t, h.db, wsID, "pipe_pin", "pinp", credGateDef("api_key"), authorCrew)
+	approveStoredRoutines(t, h.db)
 
 	rr := httptest.NewRecorder()
 	h.Run(rr, covPE2Req(t, "POST", "/x", `{"inputs":{}}`, userID, wsID, "pinp"))
@@ -169,6 +171,7 @@ func TestCredentialGate_PassesWhenCredentialPresent(t *testing.T) {
 	_ = seedAgentRow(t, h.db, "ag_cok", wsID, crewID, "Eva", "eva", "LEAD")
 	seedVaultCredential(t, h.db, wsID, userID, "cred_stripe", "STRIPE") // vault type stored uppercase
 	seedPipelineWithAuthorCrew(t, h.db, wsID, "pipe_cok", "cokp", credGateDef("stripe"), crewID)
+	approveStoredRoutines(t, h.db)
 
 	rr := httptest.NewRecorder()
 	h.Run(rr, covPE2Req(t, "POST", "/x", `{"inputs":{}}`, userID, wsID, "cokp"))

@@ -288,7 +288,8 @@ func TestInstanceKeeperRequestsSpanWorkspaces(t *testing.T) {
 	f := newInstanceFixture(t)
 	mustExec(t, f.db, `INSERT INTO agents (id, workspace_id, name, slug) VALUES ('ag-o', 'ws-old', 'Old agent', 'oa'), ('ag-n', 'ws-new', 'New agent', 'na')`)
 	mustExec(t, f.db, `INSERT INTO keeper_requests (id, requesting_agent_id, intent, decision, request_type) VALUES
-		('k1','ag-o','x','ALLOW','access'), ('k2','ag-n','x','DENY','access'), ('k3','ag-n','x','ALLOW','behavior')`)
+		('k1','ag-o','zebra','ALLOW','access'), ('k2','ag-n','zebra','DENY','access'), ('k3','ag-n','zebra','ALLOW','behavior')`)
+	mustExec(t, f.db, `UPDATE keeper_requests SET reason='zebra', command='zebra', ollama_prompt='zebra', ollama_raw_response='zebra'`)
 
 	type reqList struct {
 		Items []struct {
@@ -309,6 +310,9 @@ func TestInstanceKeeperRequestsSpanWorkspaces(t *testing.T) {
 
 	rr := f.do(f.boss, "GET", "/api/v1/admin/instance/keeper/requests", "")
 	wantCode(t, rr, http.StatusOK, "all")
+	if strings.Contains(rr.Body.String(), "zebra") {
+		t.Errorf("the list carries what an agent or a judge wrote: %s", rr.Body)
+	}
 	all := decodeAs[reqList](t, rr.Body.Bytes())
 	if all.Total != 3 || len(all.Items) != 3 || all.Counts.Allow != 2 || all.Counts.Deny != 1 {
 		t.Fatalf("all = %+v", all)

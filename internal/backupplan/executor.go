@@ -65,6 +65,7 @@ type WorkspaceExecutor struct {
 	ServiceSnapshots  backup.ServiceSnapshotRuntime
 	DB                *sql.DB
 	DockerOps         backup.DockerOps
+	AppleContainers   bool // see backup.CreateOptions.AppleContainers
 	CrewContainerName func(id, slug string) string
 	BlobRoot          string
 	AttachmentRoot    string
@@ -91,7 +92,7 @@ func environmentsPhase(m *backup.Manifest) (status, detail string) {
 		bytes += e.Bytes
 		inline = inline || e.Inline
 	}
-	failed := 0
+	failed, missing := 0, len(m.Contents.MissingContainerCrews)
 	for _, it := range m.Contents.Incomplete {
 		if it.Kind == backup.IncompleteEnvironmentFailed {
 			failed += it.Count
@@ -103,6 +104,8 @@ func environmentsPhase(m *backup.Manifest) (status, detail string) {
 		where = "inside the bundle"
 	}
 	switch {
+	case n == 0 && failed == 0 && missing > 0:
+		return "skipped", fmt.Sprintf("%d crew container(s) could not be read", missing)
 	case n == 0 && failed == 0:
 		return "skipped", "no crew container to capture"
 	case failed > 0:
@@ -158,6 +161,7 @@ func (e *WorkspaceExecutor) Run(ctx context.Context, spec RunSpec, progress func
 		Passphrase:         spec.Passphrase,
 		CrewContainerName:  e.CrewContainerName,
 		DockerOps:          e.DockerOps,
+		AppleContainers:    e.AppleContainers,
 		BlobRoot:           e.BlobRoot,
 		PageProjectsPath:   e.PageProjectsPath,
 		AttachmentRoot:     e.AttachmentRoot,

@@ -69,7 +69,7 @@ func runHeldCrewship(t *testing.T) (*Executor, *RunStore, *SQLWaitpointStore, *h
 	actions := &heldCrewshipActions{db: db}
 	exec := NewExecutor(store, NewResolver(db), newMockRunner(), &captureEmitter{}).
 		WithRunStore(runStore).WithWaitpointStore(wp).WithCrewshipActions(actions)
-	res, err := exec.Run(context.Background(), RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun})
+	res, err := exec.Run(context.Background(), RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestCrewshipStep_ApprovalIsPerForeachItem(t *testing.T) {
 	}
 	finished := make(chan outcome, 1)
 	go func() {
-		res, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun})
+		res, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook})
 		finished <- outcome{res, err}
 	}()
 	approved := map[string]bool{}

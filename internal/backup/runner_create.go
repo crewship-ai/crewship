@@ -52,7 +52,10 @@ type CreateOptions struct {
 	// unique across tenants (audit C1). Nil is valid for tests.
 	CrewContainerName func(id, slug string) string
 	// DockerOps executes pause/unpause/CopyFrom against the daemon.
-	DockerOps                 DockerOps
+	DockerOps DockerOps
+	// AppleContainers: crews run in Apple containers; DockerOps is nil and
+	// the gaps say that no action makes them readable.
+	AppleContainers           bool
 	ServiceSnapshots          ServiceSnapshotRuntime
 	RecoverServiceMaintenance bool
 	// Storage overrides the file-system operations used for bundle
@@ -290,10 +293,11 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 	// crews would want batching, but that's not a v1 concern.
 	//
 	// A crew whose container is gone while its provisioning marker
-	// (cached_image) says one existed gets ContainerMissing set below;
+	// (cached_image) or a completed run says one existed gets ContainerMissing set below;
 	// buildContents turns that into the manifest's per-crew flag and
 	// Contents.MissingContainerCrews, and CreateResult reads it back
 	// from there — one source, three surfaces (#2612).
+	target.AppleContainers = opts.AppleContainers
 	if err := reconcileCrewContainers(ctx, opts.DockerOps, target); err != nil {
 		return nil, err
 	}
@@ -812,7 +816,7 @@ func buildContents(t *WorkspaceTarget, level ScopeLevel, captures map[string]Cre
 // buildIncomplete derives the manifest's Incomplete list from the same
 // observations the per-kind counters were set from, so the two never
 // disagree: one item for missing attachment files, one for missing memory
-// blobs, one per provisioned crew whose container was gone.
+// blobs, one per provisioned crew whose container was not read.
 func buildIncomplete(t *WorkspaceTarget, c Contents, att *AttachmentBlobsResult) []IncompleteItem {
 	var out []IncompleteItem
 	if item := attachmentIncomplete(att, t.ID); item != nil {
@@ -840,7 +844,7 @@ func buildIncomplete(t *WorkspaceTarget, c Contents, att *AttachmentBlobsResult)
 	for _, slug := range c.MissingContainerCrews {
 		out = append(out, IncompleteItem{
 			Kind:      IncompleteContainerMissing,
-			Detail:    fmt.Sprintf("crew %s had a provisioned container that was gone when the backup ran, so none of its files are in the bundle", slug),
+			Detail:    missingContainerDetail(t, slug, false),
 			Count:     1,
 			Workspace: t.ID,
 		})
@@ -853,17 +857,61 @@ func buildIncomplete(t *WorkspaceTarget, c Contents, att *AttachmentBlobsResult)
 // It does NOT change the workspace ID (primary key) — callers that
 // want a new ID regenerate one before insert. We only change the slug
 
+// missingContainerDetail is the sentence of a container_missing gap: what is
+// not in the bundle, why, and what can be done. It never claims that the
+// container itself is lost. An instance bundle copies the crew's /workspace,
+// /output and /crew folders from the server's own storage, so there what lives
+// inside the container is missing, and what that copy does not keep (treeLosses).
+func missingContainerDetail(t *WorkspaceTarget, slug string, instance bool) string {
+	crew := "crew " + slug
+	if instance {
+		crew += " in " + t.Slug
+	}
+	lost := "none of the files in its container are in the bundle"
+	if instance {
+		lost = "its /workspace, /output and /crew folders are in the bundle, copied from the server's storage without their symbolic links and without the executable permission of scripts; files kept only inside the container (home folder, installed tools, system files) are not"
+	}
+	for _, c := range t.CrewTargets {
+		if c.Slug == slug && c.RunUnknown && c.CachedImageDigest == "" {
+			lost += ". The record of the crew's runs could not be read, so it is not known whether it ever had a container"
+		}
+	}
+	switch {
+	case t.AppleContainers && instance:
+		return crew + " runs in Apple containers, which backups cannot read: " + lost
+	case t.AppleContainers:
+		return crew + " runs in Apple containers, which backups cannot read: " + lost + ". An instance backup holds the crew's /workspace, /output and /crew folders"
+	case t.NoContainerRuntime:
+		return crew + ": the backup had no access to Docker or Podman, so " + lost + ". Start Crewship with Docker or Podman running and without --no-docker, then back up again"
+	}
+	return crew + ": its container was not found when the backup ran, so " + lost + ". If it was removed, start the crew (crewship crew start " + slug + ") before the next backup"
+}
+
 // reconcileCrewContainers clears ContainerID on every crew whose container
 // is not on the daemon, and marks provisioned crews whose container vanished
-// (ContainerMissing) — see CreateBackup step 2. A nil ops leaves target as
-// resolved.
+// (ContainerMissing) — see CreateBackup step 2. With a nil ops (the server
+// runs without a container runtime, for example with --no-docker)
+// no container can be read, so every provisioned crew is missing its files.
 func reconcileCrewContainers(ctx context.Context, ops DockerOps, target *WorkspaceTarget) error {
 	if ops == nil {
+		target.NoContainerRuntime = true
+		for i := range target.CrewTargets {
+			c := &target.CrewTargets[i]
+			if !c.provisioned() {
+				continue
+			}
+			c.ContainerMissing = true
+			slog.Warn("backup: no access to the container runtime; the files in this crew's container are not in the bundle",
+				"crew", c.Slug, "workspace_id", target.ID)
+		}
 		return nil
 	}
 	for i := range target.CrewTargets {
 		c := &target.CrewTargets[i]
 		if c.ContainerID == "" {
+			// No name to look for (no CrewContainerName wired): the files of
+			// a provisioned crew are still not in the bundle.
+			c.ContainerMissing = c.provisioned()
 			continue
 		}
 		exists, exErr := ops.ContainerExists(ctx, c.ContainerID)
@@ -879,14 +927,15 @@ func reconcileCrewContainers(ctx context.Context, ops DockerOps, target *Workspa
 		}
 		if !exists {
 			// cached_image is what the provisioning flow sets on a
-			// crew whose container was actually built, so its
-			// presence separates "container vanished" (a provisioned
+			// crew whose container was actually built, and a completed
+			// run is the sign for a crew on a ready-made image. Either
+			// separates "container vanished" (a provisioned
 			// crew whose files are now MISSING from this bundle) from
 			// "never provisioned" (a DB-only crew, nothing missing).
 			// The first is recorded on the result and the manifest —
 			// an incomplete export must not read as a complete one
 			// (#2612); the second is a normal state and is not.
-			if c.CachedImageDigest != "" {
+			if c.provisioned() {
 				c.ContainerMissing = true
 				slog.Warn("backup: crew's container is gone from the daemon; bundle carries DB rows only",
 					"crew", c.Slug, "container", c.ContainerID, "workspace_id", target.ID)

@@ -268,6 +268,7 @@ export function RoutinePublishDialog({ open, onOpenChange, workspaceId, routine,
       />
       <CreateSurfaceBody className="flex flex-col gap-3">
         {loadError && <CreateSurfaceNotice tone="error">{loadError}</CreateSurfaceNotice>}
+        {draft?.warning && <CreateSurfaceNotice tone="warn">{draft.warning}</CreateSurfaceNotice>}
         {!draft && !loadError && <p role="status" className="text-xs text-muted-foreground">Loading the draft…</p>}
         {summary && (
           <DetailCard title={routine.head_version ? `What changes vs v${routine.head_version}` : "What this first version contains"} data-testid="publish-changes">

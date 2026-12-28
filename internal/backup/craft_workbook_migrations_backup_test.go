@@ -65,7 +65,7 @@ func TestCraftWorkbookMigrationBackupRoundTrip(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			target := openDurableArtifactBackupDB(t)
 			opts := backup.RestoreOptions{Path: bundle.Path, Passphrase: pass, Actor: actor, AsWorkspace: asWorkspace}
-			if _, err := backup.RestoreBackup(ctx, target, opts); err != nil {
+			if _, err := backup.RestoreConfirmed(ctx, target, opts); err != nil {
 				t.Fatal(err)
 			}
 			var restored mooring.EditLeaseScope

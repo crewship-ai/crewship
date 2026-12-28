@@ -214,6 +214,7 @@ func TestImporter_DuplicateSlug(t *testing.T) {
 	db := setupSkillTestDB(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	imp := skills.NewImporter(db, logger)
+	imp.MayRewrite = skills.TrustedRewrite
 
 	// First import
 	result1, err := imp.Import(context.Background(), "ws1", "user1", skills.ImportRequest{

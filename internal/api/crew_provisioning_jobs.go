@@ -24,10 +24,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
-	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/toolchain"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -50,6 +50,7 @@ type ProvisionJob struct {
 	implicitConfig    bool                 // origin of the effective config for this build attempt
 	waitingForSlot    bool                 // guarded by h.mu until admission
 	slotWaitErr       error                // retained for a message attached after timeout
+	failure           error                // the failure behind Error, safe to show; guarded by mu
 	forceRebuild      bool                 // immutable after admission
 	requestGeneration uint64               // requests coalesced since the last reload; guarded by mu
 	builtDefinition   *provisionDefinition // successful final attempt; guarded by mu
@@ -101,7 +102,7 @@ const (
 // Each chat holds at most 20 messages, with no fixed memory cap across chats.
 const maxWaitingBuildsPerWorkspace = maxConcurrentProvisionsPerWorkspace
 
-var errBuildWaitExpired = errors.New("No build slot became available in time. Try again.")
+var errBuildWaitExpired = errors.New(setupfail.NoBuildSlot)
 
 // provisionRateLimiter tracks in-flight provisions per workspace and caps the
 // number of starts per sliding 1-minute window. In-memory only; single-instance
@@ -267,25 +268,32 @@ func (h *ProvisioningHandler) ProvisionStatus(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	visible, err := mayReadCrewSetup(r.Context(), h.db, r, crewID)
+	if err != nil {
+		replyInternalError(w, h.logger, "read crew Manage grant", err)
+		return
+	}
+
 	// Determine status -- check in-memory jobs first, then fall back to DB.
 	h.mu.RLock()
 	job, hasJob := h.jobs[crewID]
 	h.mu.RUnlock()
 
 	resp := map[string]any{
-		// The EFFECTIVE config, not the raw column: a crew with no config of
-		// its own is about to be (or already was) provisioned from
-		// database.DefaultCrewDevcontainerConfig, not refused, so reporting
-		// the raw NULL here would tell an operator (and the CLI doctor check
-		// that reads this field) "Claude Code CLI may not be available" for a
-		// crew that provisions and runs it just fine.
-		"devcontainer_config": database.EffectiveCrewDevcontainerConfig(devcontainerConfig.String, devcontainerConfig.Valid),
+		"environment": summarizeCrewEnvironment(nullStringPtr(devcontainerConfig), nullStringPtr(miseConfig), visible),
 		// Surfaced separately so a crew running on a default it never chose
 		// is visible rather than silently indistinguishable from one an
 		// operator explicitly configured (database.CrewDevcontainerIsDefaulted).
 		"devcontainer_config_defaulted": database.CrewDevcontainerIsDefaulted(devcontainerConfig.String, devcontainerConfig.Valid),
 		"cached_image":                  nullStringPtr(cachedImage),
 		"config_hash":                   nullStringPtr(cfgHash),
+	}
+
+	if visible {
+		// The EFFECTIVE config, not the raw column: a crew with no config of
+		// its own is about to be (or already was) provisioned from
+		// database.DefaultCrewDevcontainerConfig, not refused.
+		resp["devcontainer_config"] = database.EffectiveCrewDevcontainerConfig(devcontainerConfig.String, devcontainerConfig.Valid)
 	}
 
 	// Report desired selectors separately from evidence belonging to a built
@@ -302,6 +310,11 @@ func (h *ProvisioningHandler) ProvisionStatus(w http.ResponseWriter, r *http.Req
 	if cfg, err := devcontainer.ParseBytes([]byte(effective)); err == nil {
 		if adapters, err := crewAgentAdapters(r.Context(), h.db, crewID); err == nil {
 			requested, _ = devcontainer.RequestedToolchain(cfg, miseConfig.String, adapters)
+			for i := range requested {
+				if !visible && !plainToolVersion.MatchString(requested[i].Selector) {
+					requested[i].Selector = ""
+				}
+			}
 		}
 	}
 	resp["toolchain"] = map[string]any{"requested": requested, "built": built}
@@ -312,6 +325,11 @@ func (h *ProvisioningHandler) ProvisionStatus(w http.ResponseWriter, r *http.Req
 	if resolvedFeatures.Valid {
 		var recs []devcontainer.FeatureRecord
 		if err := json.Unmarshal([]byte(resolvedFeatures.String), &recs); err == nil {
+			for i := range recs {
+				if !visible {
+					recs[i].Ref = readableFeatureRef(recs[i].Ref)
+				}
+			}
 			resp["resolved_features"] = recs
 		}
 	}
@@ -426,28 +444,6 @@ func (h *ProvisioningHandler) latestBuildFailure(ctx context.Context, workspaceI
 
 	out := durableBuildFailure{at: e.TS.Format(time.RFC3339)}
 	out.errMsg = payloadString(e.Payload, "error")
-	if s := payloadString(e.Payload, "detail"); s != "" { // build_failed carries the tail directly
-		out.logTail = strings.Split(s, "\n")
-	}
-
-	// If the terminal row was the coarse `failed`, recover the tail from the
-	// most recent build_failed that post-dates the last success.
-	if len(out.logTail) == 0 {
-		bf, _, ferr := journal.List(ctx, h.db, journal.Query{
-			WorkspaceID: workspaceID,
-			CrewID:      crewID,
-			Types:       []journal.EntryType{journal.EntryProvisioningBuildFailed, journal.EntryProvisioningComplete},
-			Limit:       1,
-		})
-		if ferr == nil && len(bf) > 0 && bf[0].Type == journal.EntryProvisioningBuildFailed {
-			if s := payloadString(bf[0].Payload, "detail"); s != "" {
-				out.logTail = strings.Split(s, "\n")
-			}
-			if out.errMsg == "" {
-				out.errMsg = payloadString(bf[0].Payload, "error")
-			}
-		}
-	}
 	return out, true
 }
 
@@ -783,7 +779,10 @@ func (h *ProvisioningHandler) AttachPendingMessage(crewID string, msg chatbridge
 	case "failed":
 		buildErr := job.slotWaitErr
 		if buildErr == nil {
-			buildErr = fmt.Errorf("build failed: %s", job.Error)
+			buildErr = job.failure
+		}
+		if buildErr == nil {
+			buildErr = errors.New(setupfail.Text(job.Error))
 		}
 		h.mu.Unlock()
 		h.spawnResumeMessage(msg, buildErr)
@@ -899,25 +898,25 @@ const (
 	notRunStoppedReason = "Your message was saved but did not run: the server was stopped before it could start. Send it again."
 	notRunBusyReason    = "Your message was saved but did not run: this chat was busy for too long."
 	notRunPanicReason   = "Your message was saved but did not run because of an internal error. Send it again."
-	maxBuildDetailRunes = 200
 )
 
-// safeBuildDetail is the build error as shown to people in a chat: first line
-// only, credentials masked, length bounded. Build output and registry URLs can
-// carry secrets, and this text is stored in a shared transcript.
+// safeSetupError is a failed build as it is kept, logged and shown: the step and
+// the kind of failure, with the cause for errors.Is and errors.As only.
+func safeSetupError(err error) error {
+	if err == nil || setupfail.IsFixed(err) {
+		return err
+	}
+	return setupfail.From(err)
+}
+
+// safeBuildDetail is the build error as shown to people in a chat. A setup
+// command, its output and a registry URL can carry secrets, and this text is
+// stored in a shared transcript.
 func safeBuildDetail(err error) string {
 	if err == nil {
 		return ""
 	}
-	text := strings.TrimSpace(err.Error())
-	if i := strings.IndexAny(text, "\r\n"); i >= 0 {
-		text = text[:i]
-	}
-	text = inbox.RedactSecrets(text)
-	if r := []rune(text); len(r) > maxBuildDetailRunes {
-		text = string(r[:maxBuildDetailRunes]) + "…"
-	}
-	return text
+	return safeSetupError(err).Error()
 }
 
 // resumeOne runs one queued message and contains a panic in it, so one bad
@@ -1327,14 +1326,15 @@ func (h *ProvisioningHandler) emitProvisionEvent(ctx context.Context, crewID, wo
 	if ev.Status != "" {
 		payload["status"] = ev.Status
 	}
-	if ev.Detail != "" {
+	// A failed build names no output, whoever sends the event.
+	if ev.Detail != "" && ev.Step != devcontainer.ProvStepBuildFailed {
 		payload["detail"] = ev.Detail
 	}
 	if ev.Reason != "" {
 		payload["reason"] = ev.Reason
 	}
 	if ev.Error != "" {
-		payload["error"] = ev.Error
+		payload["error"] = setupfail.Text(ev.Error)
 	}
 	if ev.Tag != "" {
 		payload["tag"] = ev.Tag
@@ -1375,9 +1375,8 @@ func (h *ProvisioningHandler) emitProvisionEvent(ctx context.Context, crewID, wo
 	if ev.Status != "" {
 		summary += " (" + ev.Status + ")"
 	}
-	// The feature-build failure carries the BuildKit stderr tail — persist it
-	// under a dedicated, durable type so ProvisionStatus can read it back post
-	// hoc (#829). Every other step stays a generic provisioning.step row.
+	// The feature-build failure has a dedicated, durable type so ProvisionStatus
+	// can read it back post hoc (#829). Every other step stays a generic provisioning.step row.
 	entryType := journal.EntryProvisioningStep
 	emitCtx := ctx
 	if ev.Step == devcontainer.ProvStepBuildFailed {
@@ -1452,12 +1451,13 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 	// job state is updated, then the slot is freed.
 	defer func() {
 		if r := recover(); r != nil {
-			panicErr := fmt.Sprintf("internal error: %v", r)
+			failure := error(&setupfail.Error{Kind: setupfail.Internal})
+			panicErr := failure.Error()
 			var pending []chatbridge.PendingChatMessage
 			h.mu.Lock()
 			if j, ok := h.jobs[crewID]; ok {
 				j.Status = "failed"
-				j.Error = panicErr
+				j.Error, j.failure = panicErr, failure
 				now := time.Now()
 				j.CompletedAt = &now
 				pending, j.Pending = j.Pending, nil
@@ -1473,7 +1473,7 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 				"crew_id": crewID,
 				"error":   panicErr,
 			})
-			h.failPending(pending, fmt.Errorf("%s", panicErr))
+			h.failPending(pending, failure)
 		}
 	}()
 
@@ -1520,7 +1520,7 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 		}
 		h.logger.Info("environment changed during build; preparing current definition", "crew_id", crewID)
 	}
-	h.markJobFailed(job, workspaceID, errors.New("environment definition kept changing during build; retry after editing has settled"))
+	h.markJobFailed(job, workspaceID, errors.New(setupfail.KeptChanging))
 }
 
 // runProvisioningAttempt returns true when an edit superseded the attempt.
@@ -1552,7 +1552,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	expectedDefinition := provisionDefinition{Config: cfgJSON, Mise: miseJSON, Runtime: runtimeImg}
 	cfg, err := devcontainer.ParseBytes([]byte(cfgJSON))
 	if err != nil {
-		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("parse devcontainer_config: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, setupfail.AtStep("devcontainer_config", err), &expectedDefinition)
 	}
 
 	// Resolve base image: runtime_image takes precedence (user override) over cfg.Image.
@@ -1561,7 +1561,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		baseImage = runtimeImg
 	}
 	if baseImage == "" {
-		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("no base image in devcontainer config or runtime_image"), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, setupfail.AtStep("base_image", errors.New("no base image in devcontainer config or runtime_image")), &expectedDefinition)
 	}
 	// Ensure the config hash reflects the resolved base image.
 	cfg.Image = baseImage
@@ -1572,7 +1572,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	// before the image is called ready. See devcontainer/adapter_clis.go.
 	adapters, err := crewAgentAdapters(ctx, h.db, crewID)
 	if err != nil {
-		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("read crew agents: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, setupfail.AtStep("crew_agents", err), &expectedDefinition)
 	}
 	expectedDefinition.Adapters = append([]string(nil), adapters...)
 	h.mu.Lock()
@@ -1732,7 +1732,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		if errors.Is(err, errBuildDefinitionChanged) {
 			return true
 		}
-		return h.finishFailedAttempt(ctx, job, workspaceID, fmt.Errorf("save environment revision: %w", err), &expectedDefinition)
+		return h.finishFailedAttempt(ctx, job, workspaceID, setupfail.AtStep("save_environment", err), &expectedDefinition)
 	}
 
 	now := time.Now()
@@ -1804,14 +1804,16 @@ func (h *ProvisioningHandler) finishFailedAttempt(ctx context.Context, job *Prov
 		}
 		break
 	}
+	err = safeSetupError(err)
 	now := time.Now()
 	job.Status = "failed"
 	job.CompletedAt = &now
-	job.Error = err.Error()
+	job.Error, job.failure = err.Error(), err
 	pending := job.Pending
 	job.Pending = nil
+	step, total := job.Step, job.Total
 	h.mu.Unlock()
-	h.logger.Error("provisioning failed", "crew_id", job.CrewID, "error", err)
+	h.logger.Error("provisioning failed", "crew_id", job.CrewID, "step", step, "total", total, "error", err)
 	h.failPending(pending, err)
 
 	h.wsHub.BroadcastWorkspace(workspaceID, "provision.failed", map[string]any{
@@ -1828,7 +1830,7 @@ func (h *ProvisioningHandler) finishFailedAttempt(ctx context.Context, job *Prov
 		Type:        journal.EntryProvisioningFailed,
 		Severity:    journal.SeverityWarn,
 		ActorType:   journal.ActorOrchestrator,
-		Summary:     fmt.Sprintf("provisioning failed for crew %s: %v", job.CrewID, err),
+		Summary:     journal.SetupFailedSummary + job.CrewID,
 		Payload: map[string]any{
 			"crew_id": job.CrewID,
 			"error":   err.Error(),

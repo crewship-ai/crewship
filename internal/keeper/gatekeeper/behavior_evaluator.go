@@ -15,10 +15,11 @@
 //	mode=block
 //	  ALLOW    → no-op
 //	  WARN     → non-blocking inbox item
-//	  DENY     → BlockedError to interrupt the next tool call AND a
-//	             blocking inbox item
-//	  ESCALATE → blocking inbox item; agent paused on this crew until
-//	             operator resolves
+//	  DENY     → ShouldBlock, and a blocking inbox item at strict/guided or
+//	             only a record at trusted
+//	  ESCALATE → blocking inbox item at strict/guided
+//
+// No mode stops the agent: the call has run and nothing holds the next one.
 //
 // The actual mapping from (decision, mode, autonomy) to the policy
 // Decision verb (block_inbox / block_journal / auto_log_inbox /
@@ -69,7 +70,8 @@ func NewBehaviorEvaluator(gk *Gatekeeper, logger *slog.Logger) *BehaviorEvaluato
 type BehaviorReviewRequest struct {
 	WorkspaceID     string
 	CrewID          string
-	AgentName       string
+	AgentID         string // whom the call is billed to; empty when no agent asked
+	AgentName       string // for the prompt only
 	CrewName        string
 	BehaviorMode    policy.BehaviorMode // resolved before calling the evaluator
 	AutonomyLevel   policy.AutonomyLevel
@@ -79,7 +81,7 @@ type BehaviorReviewRequest struct {
 }
 
 // BehaviorReviewResult is the structured outcome. ShouldBlock is the
-// hook handler's signal to throw BlockedError on the next tool call;
+// hook handler's signal to return a BlockedError, which is journaled;
 // it's set when (decision == DENY OR ESCALATE) AND mode == block AND
 // autonomy != full. The pre-computed PolicyDecision lets the handler
 // route the inbox/journal write without re-resolving policy.
@@ -108,10 +110,10 @@ const (
 )
 
 // ErrBehaviorBlocked is the sentinel returned alongside ShouldBlock=true
-// when the hook handler should interrupt the agent. The handler wraps
+// for a verdict that block mode flags. The handler wraps
 // this in hooks.BlockedError so the dispatcher's Block outcome path is
 // reused unchanged (no parallel block protocol).
-var ErrBehaviorBlocked = errors.New("keeper: behavior monitor blocked next tool call")
+var ErrBehaviorBlocked = errors.New("keeper: behavior monitor denied a tool call")
 
 // Evaluate runs the F4.2 prompt against the Behavior aux model and
 // resolves the dual-mode decision matrix.
@@ -135,7 +137,7 @@ func (e *BehaviorEvaluator) Evaluate(ctx context.Context, req BehaviorReviewRequ
 	evalReq := EvalRequest{
 		Request: keeper.Request{
 			ID:                fmt.Sprintf("behavior_%s_%d", req.AgentName, e.now().UnixNano()),
-			RequestingAgentID: req.AgentName,
+			RequestingAgentID: req.AgentID,
 			RequestingCrewID:  req.CrewID,
 			Intent:            fmt.Sprintf("Behavior check on tool %q", req.ToolName),
 			WorkspaceID:       req.WorkspaceID,

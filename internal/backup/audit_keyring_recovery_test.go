@@ -187,7 +187,7 @@ func testAuditVersionedFork(t *testing.T, compact bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored, err := backup.RestoreBackup(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-audit-fork-passphrase", Actor: actor, AsWorkspace: "f6-versioned-fork"})
+	restored, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-audit-fork-passphrase", Actor: actor, AsWorkspace: "f6-versioned-fork"})
 	if err != nil {
 		t.Fatal(err)
 	}

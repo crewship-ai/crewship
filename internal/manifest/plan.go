@@ -679,6 +679,15 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		return specCopy.AllowCodexOuterSandbox.ApplyCreated(ctx, newInternalClient(client), crew.ID)
 	}
 
+	// Every mode that changes an existing crew is checked, --replace too: its
+	// delete would be refused only after earlier items had been applied.
+	var configErr error
+	if existing != nil {
+		if err := checkCrewConfigComparable(existing, crewBody); err != nil {
+			configErr = fmt.Errorf("crew %q: %w", slug, err)
+		}
+	}
+
 	switch {
 	case existing == nil && pb.opts.Mode == ApplyStrict:
 		// Strict mode treats "missing" as fine; the strict gate is
@@ -688,6 +697,8 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		pb.appendItem(ActionCreate, "crew", slug, create)
 	case pb.opts.Mode == ApplyStrict:
 		return fmt.Errorf("crew %q already exists (drop --strict to update in place, or pass --replace to recreate)", slug)
+	case configErr != nil:
+		return configErr
 	case pb.opts.Mode == ApplyReplace:
 		existingID := existing.ID
 		pb.appendItem(ActionDelete, "crew", slug+" (replace)",
@@ -1071,7 +1082,9 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 			// which meant a grant declared beside a brand-new agent was never
 			// planned at all. Grants resolve their agent by slug at exec time,
 			// so they do not need one.
-			pb.planComposioGrants(a.Slug, a.ComposioToolkits)
+			if err := pb.planComposioGrants(ctx, "", a.Slug, a.ComposioToolkits); err != nil {
+				return err
+			}
 			agentCopy := a
 			pb.appendItem(ActionCreate, "agent", desc,
 				func(ctx context.Context, client *Client, opts Options) error {
@@ -1131,7 +1144,9 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 // during apply (createAgent path) or via these helpers when the
 // agent already exists.
 func (pb *planBuilder) planAgentLinks(ctx context.Context, agentID string, a *Agent, wsCreds map[string]Credential, wsSkills map[string]Skill, crewSlug string) error {
-	pb.planComposioGrants(a.Slug, a.ComposioToolkits)
+	if err := pb.planComposioGrants(ctx, agentID, a.Slug, a.ComposioToolkits); err != nil {
+		return err
+	}
 
 	existingSkills, err := pb.client.ListAgentSkills(ctx, agentID)
 	if err != nil {
@@ -1256,6 +1271,20 @@ func applyAgentRefs(ctx context.Context, c *Client, agentID string, a *Agent, ws
 		}
 		if err := c.LinkCredentialToAgent(ctx, agentID, cr.ID, env); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkCrewConfigComparable refuses a body that sets a part of the crew's
+// environment the server left out of its answer. Calling the crew unchanged would
+// report a change that never happened as applied.
+func checkCrewConfigComparable(existing *CrewResponse, body map[string]any) error {
+	for _, field := range []string{"devcontainer_config", "mise_config"} {
+		if _, ok := body[field]; ok {
+			if err := existing.Environment.Comparable(field); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

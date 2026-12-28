@@ -53,7 +53,7 @@ func TestJournalChain_SurvivesCrewForkedRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackup crew: %v", err)
 	}
-	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, Actor: actor, AsCrew: "alpha-copy",
 	})
 	if err != nil {
@@ -164,7 +164,7 @@ func TestJournalChain_ManifestScopeFlipDoesNotLaunderGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: flipped, Passphrase: passphrase, Actor: actor, AsCrew: "alpha-flipped",
 	})
 	if err != nil {
@@ -206,7 +206,7 @@ func TestJournalChain_CustomPlanCrewForkVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackup crew journal-only: %v", err)
 	}
-	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, Actor: actor, AsCrew: "alpha-journal",
 	})
 	if err != nil {

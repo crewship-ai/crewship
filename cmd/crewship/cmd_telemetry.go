@@ -14,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/crashreport"
+	"github.com/crewship-ai/crewship/internal/crewnetworks"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/spf13/cobra"
 )
@@ -186,9 +187,21 @@ func openLocalDBAt(ctx context.Context, dsn string) (*database.DB, error) {
 	// message we print ourselves; the per-migration INFO lines from
 	// Migrate would just be noise on a no-op call.
 	silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+	newInstallation, err := crewnetworks.BeginInstallation(ctx, db.DB, crewnetworks.NewInstallations)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := database.Migrate(ctx, db.DB, silent); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apply migrations: %w", err)
+	}
+	// The first start after this no longer sees a new database.
+	if newInstallation {
+		if err := crewnetworks.CompleteInstallation(ctx, db.DB); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return db, nil
 }

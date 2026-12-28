@@ -163,7 +163,9 @@ type ServerConfig struct {
 	// and turns off the legacy /mcp/tools|call|status gateway.
 	MCPGatewayV1      bool
 	ConfigFingerprint string
-	Logger            *slog.Logger
+	// GitHubBroker keeps GitHub tokens out of the agents; nil leaves it off.
+	GitHubBroker *GitHubBrokerConfig
+	Logger       *slog.Logger
 	// ProxyTransport replaces only the upstream network transport for owned
 	// acceptance fixtures. Production leaves nil and retains the guarded
 	// default transport; this constructor seam is never accepted from JSON.
@@ -190,6 +192,9 @@ type Server struct {
 	unconfirmedMemoryOps sync.Map
 	peerPatterns         peerCredentialPatterns
 	httpServer           *http.Server
+	githubBroker         *GitHubBrokerConfig
+	githubRuns           *githubRuns
+	githubUpstream       http.RoundTripper // tests only
 	// runCapabilities holds the host-minted capability of each run without a
 	// human (#5339), attached to that run's artifact tool calls only.
 	runCapabilities  runCapabilities
@@ -594,6 +599,8 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg.Logger.Info("MCP gateway initialized", "servers", len(cfg.MCPServers))
 	}
 
+	s.githubBroker = cfg.GitHubBroker
+	s.githubRuns = newGitHubRuns(newGitHubRunAuthority(cfg.IPC))
 	s.httpServer = &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           s.buildHandler(proxy),
@@ -833,8 +840,10 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 			// someone to "fix" it by adding the backend half without the gate.
 			case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/chat/proposal/") && strings.HasSuffix(r.URL.Path, "/edit"):
 				s.handleProposalEdit(w, r)
+				return
 			case r.Method == http.MethodPost && r.URL.Path == "/chat/proposal/create":
 				s.handleProposalCreate(w, r)
+				return
 			// A run lists the files of its own chat it may read
 			// (chat_attachments_list.go); the server decides the scope.
 			case r.Method == http.MethodGet && r.URL.Path == "/attachments":
@@ -939,13 +948,9 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 				return
 
 			// PRD-SLASH-CAPABILITIES-2026 §6.5 — slash-action routes.
-			// User-initiated routine / skill / credential mutation
-			// flows through here when the chat-bridge or CLI repl
-			// translates a /routine, /skill, /credential slash command
-			// into a sidecar POST. Authorization happens server-side
-			// (capability check in commit 6's dual-path handlers);
-			// the sidecar just forwards and lets the X-Caller-User-Id
-			// header flow through unchanged via proxyToAPIFiltered.
+			// Agent requests to create a routine schedule, a skill or a
+			// credential. Authorization happens server-side, the sidecar
+			// just forwards.
 			case r.Method == http.MethodPost && r.URL.Path == "/routines/schedules/create":
 				s.handleRoutineScheduleCreate(w, r)
 				return
@@ -1054,6 +1059,7 @@ func (s *Server) proxyIPCJSONHeaders(w http.ResponseWriter, r *http.Request, met
 		}
 	}
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
+	setRunProof(httpReq, r.Context())
 
 	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
@@ -1099,6 +1105,15 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Update Addr to reflect the actual port (useful when Addr was ":0")
 	s.httpServer.Addr = ln.Addr().String()
+
+	if s.githubBroker != nil {
+		brokerCtx, stopBroker := context.WithCancel(ctx)
+		defer stopBroker()
+		if err := s.startGitHubBroker(brokerCtx); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	}
 
 	// Signal that the listener is bound and we're ready to accept connections.
 	close(s.readyCh)

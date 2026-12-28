@@ -101,6 +101,13 @@ func TestResolve_RoundTripsEveryOrchestratorCredentialField(t *testing.T) {
 	got := reflect.ValueOf(info.Credentials[0])
 	wv := reflect.ValueOf(want)
 	for i := 0; i < wv.NumField(); i++ {
+		if name := wv.Type().Field(i).Name; !wv.Type().Field(i).IsExported() {
+			// Set by the orchestrator itself, after the credential was resolved.
+			if !got.Field(i).IsZero() {
+				t.Errorf("chat resolve set orchestrator.Credential.%s, which never travels over JSON", name)
+			}
+			continue
+		}
 		if !reflect.DeepEqual(got.Field(i).Interface(), wv.Field(i).Interface()) {
 			t.Errorf("chat resolve dropped or changed orchestrator.Credential.%s: got %v want %v", wv.Type().Field(i).Name, got.Field(i).Interface(), wv.Field(i).Interface())
 		}

@@ -32,7 +32,7 @@ func seedExistingUsersAcceptance(t *testing.T, wrongPasswords bool) (*sql.DB, st
 	t.Helper()
 	db := testutil.MigratedDB(t).DB
 	for _, q := range []string{
-		`INSERT INTO users(id,email,full_name) VALUES('seed-owner','owner@seed.invalid','Owner')`,
+		`INSERT INTO users(id,email,full_name,instance_role) VALUES('seed-owner','owner@seed.invalid','Owner','ADMIN')`,
 		`INSERT INTO workspaces(id,name,slug) VALUES('seed-target','Seed target','seed-target'),('seed-other','Original workspace','seed-other')`,
 		`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('seed-owner-member','seed-target','seed-owner','OWNER')`,
 	} {

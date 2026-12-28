@@ -11,7 +11,7 @@ tag: Stable
 The Crew Journal is an append-only event stream backed by the `journal_entries` table (migration 52). Every observable action in Crewship lands here as one row: peer conversations, mission transitions, keeper decisions, LLM calls, approvals, checkpoints, hook fires, exec/network/file events.
 
 <Note>
-The `/journal` page is the technical log, and is shown to workspace **OWNER** and **ADMIN** only: the nav row is hidden below ADMIN, and a member, manager or viewer who follows a link is sent to [Activity](/guides/activity), which tells the same work as runs. The journal API is not role-gated — Activity reads it for every role — so this is a presentation boundary, not an access control.
+The `/journal` page is the technical log, and is shown to workspace **OWNER** and **ADMIN** only: the nav row is hidden below ADMIN, and a member, manager or viewer who follows a link is sent to [Activity](/guides/activity), which tells the same work as runs. The journal API is not role-gated — Activity reads it for every role — so this is a presentation boundary, not an access control. The exception is what comes from a person's chat: its text is returned only to people who may read that chat, and never goes out on the workspace WebSocket channel. The sections below list the entry types and what others get instead.
 </Note>
 
 Downstream features -- [Paymaster](/guides/paymaster), [Watch Roster](/guides/watch-roster), [Episodic Memory](/guides/episodic-memory), [Cartographer](/guides/cartographer) -- are read-models or middleware over this one stream. If it happened in the platform and nobody can see it in the journal, it didn't happen.
@@ -81,10 +81,11 @@ below loses its group or its place in either of the two maps that encode it.
 | Pages | `page` | `artifact.client_access_changed` (`internal/api/pages_client_link.go`), `artifact.content_access_changed` (`internal/api/pages_artifact_content.go`), `page.produce_denied`, `page.spec.changed`, `page.panel.updated`, `page.panel.stale`, `page.panel.recovered`, `page.wake.fired`, `page.rule_held` (`internal/api/pages_rule_notice.go`), `page.rule_approved` (`internal/api/pages_rule_approval.go`), `page.agent_call_refused` (`internal/api/pages_call_refusals.go`), `page.action.dispatched`, `page.grant_added/grant_removed`, `page.folder_changed`/`page.folder_membership_changed` (`internal/api/pages_folders.go`), `page.folder_acl_changed` (`internal/api/pages_folder_acl.go`), `page.owner_transferred` (`internal/api/pages_transfer_owner.go`), `page.published`/`page.link_revoked`/`page.public_view` (`internal/api/pages_public_tokens.go`), `page.webhook_issued`/`page.webhook_revoked` (`internal/api/pages_webhooks.go`), `artifact.run_capability_withheld` (a scheduled routine step ran without artifact access, with the reason), `artifact.run_capability_lost` (a run lost its artifact access when its sidecar restarted) |
 | Audit | `audit` | `audit.entity_created/updated/deleted/restored` (mirrors `audit_logs`) |
 | Checkpointing | `system` | `checkpoint.created`, `checkpoint.restored`, `fork.created` |
-| Backup | `system` | `backup.chain_resigned` — a forked restore re-signed this workspace's hash chain at a new genesis. See [Backup & restore](/guides/backup#forked-restores-re-sign-the-journal-chain). |
+| Backup | `system` | `backup.chain_resigned` — an earlier version restored this workspace as a copy and signed its hash chain anew. |
 | Eval | `system` | `eval.run_started`, `eval.metric`, `eval.regression_detected` |
 | Hooks | `system` | `hook.fired`, `hook.blocked`, `hook.dispatch_error` |
 | Agent error | `system` | `agent.error` (panic recoveries + stream-handling failures) |
+| Unproven person | `system` | `agent.caller_unproven` (`internal/api/unproven_caller.go`): a request of a crew named a person without proof and was refused. At most one entry per crew and route in about two hours, without the name. |
 | System | `system` | `system.compaction`, `system.migration`, `system.hook_toggled`, `system.consolidation_triggered/completed`, `policy.changed` (`internal/api/crew_policy.go`), `queue.sweeper_pumped` (`internal/api/assignments_stuck_sweeper.go`), `onboarding.proposal_applied` (`internal/api/onboarding_proposal.go`) |
 
 </Accordion>
@@ -244,10 +245,56 @@ Two neighbours are bounded but not prompt-free, and are a different decision:
 back writes that text through those entries, and the scrubber is what stands
 behind them.
 
+Someone who may not read the chat of a run gets `exec.command` as a new, short
+entry: the time, the agent, whether the command started or ended, its duration and
+its exit code. The command line, the prompt reference, the error and the links to
+the chat, the run and the issue stay out, and a filter by run or issue does not
+return it. Other entries that name the chat, such as `run.started` and
+`chat.user_message`, stay without `chat_id`, `length_chars` and `error`.
+
 A pipeline script step also emits `exec.command`, with a joined `command`
 string instead of a `cmd` array — readers accept either.
 
 Severity is one of `info`, `notice`, `warn`, `error`. Actor types: `agent`, `user`, `system`, `keeper`, `sidecar`, `orchestrator`.
+
+What one agent asks another (`peer.conversation`) or hands over (`assignment.*`,
+except `assignment.hard_stopped`), and what it asks a person
+(`peer.escalation`), during a person's chat is read by the people
+who can read that chat. The same holds for the crew's peer conversations,
+assignments, agent inbox and standup. Work on an issue, and work started by a
+routine, a mission, a schedule or a webhook, stays visible to the workspace. When
+the chat was deleted, or when an older chat names no author, `OWNER` and `ADMIN`
+keep access.
+
+`approval.requested` names the kind of approval. The reason is in the approvals
+list and the Inbox, for the people who decide. Entries stored by an earlier
+version still hold the reason, so only `OWNER` and `ADMIN` can read those entries.
+`approval.timeout` names the kind too. An earlier entry is shown without the reason.
+`approval.granted` and `approval.denied` say who decided, not the note that person
+wrote, and `approval.cancelled` says that the approval was called off, not why. The
+note and the reason stay in the approvals list, and search does not find the entry by
+them. Earlier entries are shown the same way.
+
+`memory.searched` records that a memory search ran, its scope and what it hit,
+not the words searched for: they can repeat what a person asked in their chat.
+
+`keeper.request` records which agent asked for which credential, and
+`keeper.decision` also the decision and the risk score. The agent's reason, the
+command it wanted to run, the Keeper's explanation and the note an operator adds
+stay with the request in the database. No page, API or CLI list returns them, and
+they are deleted with the request when you set a retention period for Keeper
+decisions.
+
+`hook.blocked` does not carry the behavior monitor's reason either. The message of
+your own [hook](/guides/hooks) that runs a script or calls an address is recorded
+and shown as before.
+
+`memory.searched`, `keeper.request`, `keeper.decision` and `hook.blocked` entries
+written before `v0.1.0-rc.6` can hold such words. They stay in the database, and every
+reader, `OWNER` and `ADMIN` too, gets only the facts: the scope and the hits, or
+the decision, the risk, the tool and the credential. Only `OWNER` and `ADMIN` can
+open an earlier entry of `memory.searched` or of the behavior monitor. Search does
+not find an earlier entry by the words that are left out.
 
 ## Priority markers
 
@@ -261,6 +308,12 @@ remember it and how prominently should it surface at recall time?"*.
 | `high` | Recall importance floors at 0.85; subject to normal compaction. |
 | `pin` | Snapshot to `/crew/shared/.memory/<crew-slug>/topics/pins.md` at next consolidate run, and force-injected into every agent's boot prompt as a `[PINS]` block; recall importance floors at 0.80. |
 | `permanent` | Never compacted. Extracted to `<crew-slug>/topics/learned-*.md` on the next consolidator run, skipping the 10-entry threshold (extraction happens on the cadence, not the instant the marker is set). The learned files are for operator review; no agent reads them back ([details](/guides/consolidate#who-reads-learned-rules)). Recall importance floors at 0.95. |
+
+Text from a person's chat (`chat.agent_response`, `exec.output_chunk`,
+`summary.generated`, `peer.escalation`) is never copied to these files, because the whole crew
+reads them. The marker is still saved and keeps its effect on compaction;
+the API answers with a `notice`. Text already copied by an earlier version stays
+until you remove it.
 
 <Note>
 Both files live under the crew-slug-qualified `topics/` directory, not
@@ -365,7 +418,7 @@ Transactional `AppendTx` reports success only after exactly one journal row is i
 
 - `GET /api/v1/journal` -- paginated list, newest first. See the [API reference](/api-reference/journal).
 - `GET /api/v1/journal/stream` -- SSE live tail; seeds with the most recent 50 entries, then wakes on the writer's flush notification (with a 20s fallback ticker, not the 1s poll this line used to claim), emits `event: entry` frames, and heartbeats every 15s. Reconnect with `Last-Event-ID` to skip already-seen rows -- that is how `crewship journal --follow` resumes (`internal/cli/sse.go` sets the header, `followJournal` threads it across reconnects). A **browser** `EventSource` cannot set request headers, so it sends `Last-Event-ID` only on its own built-in retry; a web client that closes and reopens the stream to control its backoff starts clean and must backfill via `?since=`.
-- `GET /api/v1/journal/count` -- total matching count for a filter set; ignores cursor/limit so the badge stays honest.
+- `GET /api/v1/journal/count` -- total matching count for a filter set; ignores cursor/limit so the badge stays honest. Counting stops at 10,000 and the answer then says `capped`.
 - `GET /api/v1/journal/{id}` -- single entry (scoped to workspace; cross-tenant IDs return 404).
 - `POST /api/v1/journal/{id}/priority` -- annotate an entry with `normal`/`high`/`pin`/`permanent`. OWNER or ADMIN only; emits a `memory.priority_changed` audit row.
 
@@ -675,6 +728,8 @@ After a run reaches a terminal state (completed/failed/timeout), one cheap Haiku
 
 Payload shape: `{outcome, verdict, summary, entries_considered}` where `outcome` is one of `goal_met` / `partial` / `failed` / `needs_human`.
 
+**Reading another person's chat through a role is recorded.** OWNER, ADMIN and MANAGER read entries from private chats in the journal. Each such read writes `chat.oversight_read` to the audit log before anything is sent; if it cannot be written, nothing is sent. See [who can read a private chat](/security/rbac#who-can-read-a-private-chat).
+
 **Generation is gated, not automatic on every run:**
 
 - **Feature flag** — `run_verdict_summaries` (the two-tier `feature_flags`/`feature_flag_overrides` system already used elsewhere in the platform). Enabled instance-wide by default; a workspace can opt out via the existing feature-flags UI/API without any new surface.
@@ -702,7 +757,7 @@ Cross-tenant existence is never leaked: unknown IDs return 404 with the same sha
 - `expires_at` is an optional TTL; compaction skips rows past it.
 - The daily **Compactor** (see [Consolidate](/guides/consolidate)) rolls up `info`/`notice` rows older than 30 days into one `system.compaction` entry and deletes the originals. `warn`/`error` rows are kept indefinitely.
 - `exec.output_chunk`, `container.metrics`, and `network.*` are never embedded into [Episodic memory](/guides/episodic-memory) because they would drown the signal.
-- **`pipeline_runs`** (the query-optimized run projection the Runs tab and `/api/v1/runs` read — see [Unified runs surface](#unified-runs-surface)) has its own daily sweep, separate from the journal compaction above: terminal runs (`completed`/`failed`/`cancelled`/`interrupted`) older than a per-workspace window (`workspaces.run_retention_days`, default **90 days**) are purged. `run_tags` cascade-delete with their run automatically. Always kept regardless of age: the most recent 10 runs per pipeline, any run still `queued`/`running`/`waiting`, a run with a pending approval waitpoint, and a run another surviving run's `replay_of` points at. Each sweep that deletes ≥1 row emits a `pipeline.runs_swept` journal entry with the deleted count.
+- **`pipeline_runs`** (the query-optimized run projection the Runs tab and `/api/v1/runs` read — see [Unified runs surface](#unified-runs-surface)) has its own daily sweep, separate from the journal compaction above: terminal runs (`completed`/`failed`/`cancelled`/`interrupted`) older than a per-workspace window (`workspaces.run_retention_days`, default **90 days**) are purged. `run_tags` cascade-delete with their run automatically. Always kept regardless of age: the most recent 10 runs per pipeline, any run still `queued`/`running`/`waiting`, a run with a pending approval waitpoint, a run another surviving run's `replay_of` points at, and a run whose agent called another routine while that called run is kept. Each sweep that deletes ≥1 row emits a `pipeline.runs_swept` journal entry with the deleted count.
 
 ## Gotchas
 

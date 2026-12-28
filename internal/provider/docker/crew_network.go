@@ -136,25 +136,9 @@ func (p *Provider) ensureCrewNetworkNamed(ctx context.Context, id, slug string) 
 			}
 		}
 	}
-	pool, err := p.crewNetworkPool()
+	pool, err := p.usableCrewNetworkPool(used)
 	if err != nil {
 		return "", err
-	}
-	// The route check reads THIS process's routing table, which is the
-	// daemon host's only when crewshipd runs natively next to a local
-	// daemon. Inside a container, or against a remote daemon, it would miss
-	// the host's LAN/VPN routes: require an explicit pool there instead of
-	// trusting a check that cannot see.
-	routes, err := hostIPv4Routes()
-	if err != nil {
-		return "", fmt.Errorf("crew network: read host routes: %w", err)
-	}
-	if p.hostRoutesVisible(routes, used) {
-		if r, bad := foreignRouteInPool(pool, routes, used); bad {
-			return "", fmt.Errorf("%w: %s overlaps host route %s; set container.crew_network_pool", errCrewNetworkPool, pool, r)
-		}
-	} else if p.cfg.CrewNetworkPool == "" {
-		return "", fmt.Errorf("%w: crewship cannot prove it sees the Docker host's routes (a container, a remote daemon, Docker Desktop's VM); set container.crew_network_pool to a range you know is free on that host", errCrewNetworkPool)
 	}
 	enableIPv6 := false
 	for _, subnet := range candidateSubnets(pool, crewNetworkPrefixBits) {
@@ -193,6 +177,32 @@ func (p *Provider) ensureCrewNetworkNamed(ctx context.Context, id, slug string) 
 		return "", fmt.Errorf("crew network: create %s: %w", name, err)
 	}
 	return "", fmt.Errorf("%w: no free /%d left in %s", errCrewNetworkPool, crewNetworkPrefixBits, pool)
+}
+
+// usableCrewNetworkPool is the configured pool once it is known not to collide
+// with a route of the host. used are the subnets of the daemon's networks.
+func (p *Provider) usableCrewNetworkPool(used []netip.Prefix) (netip.Prefix, error) {
+	pool, err := p.crewNetworkPool()
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	// The route check reads THIS process's routing table, which is the
+	// daemon host's only when crewshipd runs natively next to a local
+	// daemon. Inside a container, or against a remote daemon, it would miss
+	// the host's LAN/VPN routes: require an explicit pool there instead of
+	// trusting a check that cannot see.
+	routes, err := hostIPv4Routes()
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("crew network: read host routes: %w", err)
+	}
+	if p.hostRoutesVisible(routes, used) {
+		if r, bad := foreignRouteInPool(pool, routes, used); bad {
+			return netip.Prefix{}, fmt.Errorf("%w: %s overlaps host route %s; set container.crew_network_pool", errCrewNetworkPool, pool, r)
+		}
+	} else if p.cfg.CrewNetworkPool == "" {
+		return netip.Prefix{}, fmt.Errorf("%w: crewship cannot prove it sees the Docker host's routes (a container, a remote daemon, Docker Desktop's VM); set container.crew_network_pool to a range you know is free on that host", errCrewNetworkPool)
+	}
+	return pool, nil
 }
 
 func (p *Provider) crewNetworkPool() (netip.Prefix, error) {

@@ -57,6 +57,8 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 		"environment_rebuilds": []string{"ops", "research"},
 		"migration_replays":    []int{412, 415},
 		"result":               "ok", "report_id": "rr_7",
+		"artifacts_kept": 3, "artifacts_renamed": []string{"plan-restored"},
+		"changes": []map[string]any{{"what": "Hooks", "state": "off", "count": 2, "names": []string{"run.failed"}, "next": "Turn the hook on in the settings."}},
 	}
 
 	t.Run("human", func(t *testing.T) {
@@ -71,8 +73,12 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 			t.Fatalf("RunE: %v\n%s", err, out)
 		}
 		for _, want := range []string{
-			"2 user account(s) from the bundle were created here and can sign in",
+			"2 person(s) from the bundle had no account here. They were added suspended",
 			"1 of them carried an instance role in the bundle",
+			"3 artifact(s) of the backup are here already and stay as they are. Nothing from the backup was added to them.",
+			"came back under a new one: plan-restored",
+			"What did not come back as it was:",
+			"Hooks: 2 off (run.failed, …). Turn the hook on in the settings.",
 			"Kept revoked: 3 bundle row(s) across credentials (2), pipeline_webhooks (1)",
 			"Crews that rebuild their environment on next start",
 			"ops, research",
@@ -92,7 +98,7 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 		out := covCaptureAll(t, func() {
 			_ = backupRestoreCmd.RunE(backupRestoreCmd, []string{"/b.tar"})
 		})
-		for _, want := range []string{"Crews that would rebuild their environment", "they would be re-applied"} {
+		for _, want := range []string{"Crews that would rebuild their environment", "they would be re-applied", "Nothing from the backup would be added", "What would not come back as it was:"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in dry-run output:\n%s", want, out)
 			}
@@ -109,7 +115,7 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 		out := covCaptureAll(t, func() {
 			_ = backupRestoreCmd.RunE(backupRestoreCmd, []string{"/b.tar"})
 		})
-		for _, unwanted := range []string{"user account(s)", "Kept revoked", "rebuild their environment", "re-applied"} {
+		for _, unwanted := range []string{"person(s) from the bundle", "stay as they are", "come back as it was", "Kept revoked", "rebuild their environment", "re-applied"} {
 			if strings.Contains(out, unwanted) {
 				t.Errorf("printed %q with nothing to report:\n%s", unwanted, out)
 			}

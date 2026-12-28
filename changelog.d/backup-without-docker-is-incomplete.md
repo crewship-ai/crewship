@@ -1,0 +1,4 @@
+- **A backup taken without Docker or Podman says what it lacks.** When Crewship ran without access to Docker or Podman, for example started with `--no-docker`, a backup left out the files kept inside the crews' containers and still read as complete. It is now marked incomplete and names each crew. Backups made before this version are not re-checked: after the upgrade, make a new backup with Crewship connected to Docker or Podman.
+- **Apple containers:** backups cannot read them, and now say so. An instance backup still holds the crews' `/workspace`, `/output` and `/crew` folders, without symbolic links and without the executable permission of scripts.
+- **Incomplete backups no longer push out the last complete one.** Clean-up of old backups now always keeps the newest complete backup of a plan, also when only its checksum was checked.
+- **One message for the same gap.** A backup plan that finds the same gaps every night no longer sends the alert again each night.

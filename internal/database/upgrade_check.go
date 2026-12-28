@@ -72,8 +72,11 @@ func upgradeLedger(ctx context.Context, tx *sql.Tx) (map[int]bool, error) {
 				continue
 			}
 		}
-		if !known || expected != name {
+		if !known {
 			return nil, errors.New("migration ledger does not match this build")
+		}
+		if expected != name {
+			return nil, versionCollision(version, name, expected)
 		}
 		applied[version] = true
 	}
@@ -116,6 +119,33 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string) UpgradeCheck {
 		}
 		if n > 0 {
 			r.add(q.code, "warning", n, q.action)
+		}
+	}
+	if !applied[setupLinkAccountsVersion] {
+		accounts, err := SetupLinkAccounts(ctx, tx)
+		var administrator AdministratorSignIn
+		if err == nil {
+			administrator, err = AdministratorLeft(ctx, tx, accounts)
+		}
+		var suspended int64
+		for _, a := range accounts {
+			if a.Suspend {
+				suspended++
+			}
+		}
+		if err != nil {
+			r.incomplete("suspended_accounts")
+		}
+		if suspended > 0 {
+			switch administrator {
+			case NoAdministratorSignsIn:
+				r.add("no_administrator_left", "warning", 1, "After the upgrade no instance administrator can sign in. Have access to the server ready and run there: "+RestoreAccountCommand)
+			case NoAdministratorNamed:
+				r.add("no_administrator_left", "warning", 1, "After the upgrade there is no instance administrator. Have access to the server ready. "+NameAdministratorAdvice)
+			case AdministratorUnconfirmed:
+				r.add("administrator_unconfirmed", "warning", 1, "After the upgrade the instance administrators who are left sign in only through another service, which was not checked. Have access to the server ready. If none of them gets in, run there: "+RestoreAccountCommand)
+			}
+			r.add("suspended_accounts", "warning", suspended, "The upgrade suspends these accounts until an instance administrator checks each person. List them first: crewship doctor setup-links")
 		}
 	}
 	// dbstat reports pages belonging to the journal table, excluding indexes.

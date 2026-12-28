@@ -72,12 +72,12 @@ const BEHAVIOR_MODES: ReadonlyArray<{
   {
     value: "warn",
     label: "Warn",
-    description: "Anti-pattern hits land as non-blocking inbox notes; agent proceeds.",
+    description: "A denied tool call becomes a non-blocking inbox item, at Full only a record. The agent continues.",
   },
   {
     value: "block",
-    label: "Block",
-    description: "Anti-pattern hits interrupt the agent + inbox approval gate.",
+    label: "Flag denials (agent continues)",
+    description: "A denied tool call becomes a blocking inbox item at Strict and Guided, at Trusted only a record. The agent is not stopped.",
   },
 ]
 

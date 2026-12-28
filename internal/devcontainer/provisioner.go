@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/phasetime"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // CommitClient is the subset of the Docker API needed for image provisioning.
@@ -508,8 +509,8 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// (already-wrapped) error unchanged, so no failure path is silent and the
 	// error still propagates to the caller.
 	fail := func(step string, err error) (*ProvisionResult, error) {
-		emitEvt(ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: step, Error: err.Error()})
-		return nil, err
+		emitEvt(ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: step, Error: setupfail.Wrap(step, "", err).Error()})
+		return nil, setupfail.AtStep(step, err)
 	}
 
 	emitEvt(ProvisionEvent{Step: ProvStepStart, Detail: baseImage})

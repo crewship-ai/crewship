@@ -11,7 +11,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/keeper"
-	"github.com/crewship-ai/crewship/internal/keeper/governance"
 )
 
 // HandleResolve is POST /api/v1/admin/keeper/requests/{requestId}/resolve —
@@ -35,8 +34,8 @@ import (
 //   - Settled once. A request that already has a terminal decision is a 409, not
 //     a silent overwrite: this row is what the eval harness reads as ground
 //     truth, and a verdict that can be rewritten is not one.
-//   - Four-eyes. Where the workspace or the tier requires a second approver, the
-//     owner of the requesting agent cannot approve it. Mirrors the escalation
+//   - Four-eyes. Where the workspace or the tier requires a second approver, whoever
+//     asked for it or answers for the agent cannot approve it. Mirrors the escalation
 //     path (escalation_handler.go), including auditing the blocked attempt —
 //     someone approving their own agent's production request is exactly the
 //     event this control exists to catch, so it must leave a trail.
@@ -109,17 +108,14 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		agentID      string
 		crewID       string
 		credentialID string
-		secLevel     int
-		initiator    sql.NullString
 	)
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT kr.decision, kr.requesting_agent_id, kr.requesting_crew_id,
-		       kr.credential_id, `+credentialEffectiveLevelSQL("c")+`, a.created_by_user_id
+		       kr.credential_id
 		  FROM keeper_requests kr
 		  JOIN credentials c ON c.id = kr.credential_id
-		  LEFT JOIN agents a ON a.id = kr.requesting_agent_id
 		 WHERE kr.id = ? AND c.workspace_id = ?`,
-		reqID, wsID).Scan(&current, &agentID, &crewID, &credentialID, &secLevel, &initiator)
+		reqID, wsID).Scan(&current, &agentID, &crewID, &credentialID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeProblem(w, r, http.StatusNotFound, "keeper request not found")
@@ -142,40 +138,6 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusConflict,
 			fmt.Sprintf("this request is already settled as %s", current.String))
 		return
-	}
-
-	gov := governance.Resolve(r.Context(), h.db, h.logger, wsID)
-	tier := keeper.SecurityLevel(secLevel).Tier()
-	if decision == string(keeper.DecisionAllow) && (gov.RequireSecondApprover || tier.SecondApprover) {
-		forcedBy := "workspace policy"
-		if tier.SecondApprover {
-			forcedBy = "critical credential tier"
-		}
-		approverID := ""
-		if user := UserFromContext(r.Context()); user != nil {
-			approverID = user.ID
-		}
-		if approverID != "" && initiator.Valid && approverID == initiator.String {
-			// Audited, not merely refused. A user approving a credential
-			// escalation their own agent raised is the event a four-eyes control
-			// exists to catch; the successful path is journaled downstream, and
-			// without this the blocked attempt would leave no trace at all.
-			_, _ = h.journal.Emit(r.Context(), journal.Entry{
-				WorkspaceID: wsID,
-				CrewID:      crewID,
-				Type:        journal.EntryKeeperDecision,
-				Severity:    journal.SeverityError,
-				ActorType:   journal.ActorUser,
-				ActorID:     approverID,
-				Summary: fmt.Sprintf(
-					"blocked self-approval: user tried to approve a credential escalation raised by agent %s they own (%s)",
-					agentID, forcedBy),
-			})
-			writeProblem(w, r, http.StatusForbidden, fmt.Sprintf(
-				"%s requires a second approver: this escalation was raised by an agent you own, so somebody else must confirm it",
-				forcedBy))
-			return
-		}
 	}
 
 	reason := strings.TrimSpace(body.Reason)
@@ -219,6 +181,32 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if decision == string(keeper.DecisionAllow) {
+		err := requireIndependentApprover(r.Context(), tx, originKeeper, reqID, wsID, credentialID, actorID)
+		var refused *approvalRefusedError
+		if errors.As(err, &refused) {
+			_ = tx.Rollback() // the audit below needs the writer
+			if refused.blockedSelf {
+				// The blocked attempt is what the rule exists to catch, so it
+				// leaves a trail.
+				_, _ = h.journal.Emit(r.Context(), journal.Entry{
+					WorkspaceID: wsID, CrewID: crewID,
+					Type: journal.EntryKeeperDecision, Severity: journal.SeverityError,
+					ActorType: journal.ActorUser, ActorID: actorID,
+					Summary: fmt.Sprintf("blocked self-approval: user tried to approve a credential escalation raised by agent %s (%s)", agentID, refused.forcedBy),
+					Payload: map[string]any{"rule": "segregation_of_duties", "forced_by": refused.forcedBy, "excluded_as": refused.reason},
+				})
+			}
+			// The code tells this apart from a missing role, which is a 403 too.
+			writeProblemCode(w, r, http.StatusForbidden, refused.message, refused.code, "")
+			return
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "keeper resolve: second approver", err)
+			return
+		}
+	}
 
 	// `AND decision = 'ESCALATE'` is the real settled-once guard, and it has to be
 	// here rather than in the read above: that read happens before the transaction
@@ -331,8 +319,8 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		Severity:    journal.SeverityInfo,
 		ActorType:   journal.ActorUser,
 		ActorID:     actorID,
-		Summary: fmt.Sprintf("credential escalation resolved as %s for agent %s: %s",
-			decision, agentID, reason),
+		// The operator's note stays with the request: every member reads the journal.
+		Summary: fmt.Sprintf("credential escalation resolved as %s for agent %s", decision, agentID),
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{

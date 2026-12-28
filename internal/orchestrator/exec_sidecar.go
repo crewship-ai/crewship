@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/githubbroker"
 	"github.com/crewship-ai/crewship/internal/llmroute"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -1279,6 +1280,8 @@ type sidecarStartOptions struct {
 	// servers: the sidecar fetches each agent's servers and upstream
 	// credentials from crewshipd, so none travel in the boot payload.
 	MCPGatewayV1 bool
+	// GitHubBroker starts the broker that holds the payload's GitHub tokens.
+	GitHubBroker bool
 }
 
 func startSidecarWithOptions(
@@ -1323,6 +1326,7 @@ func startSidecarWithOptions(
 		MCPServers        []sidecarMCPServer    `json:"mcp_servers,omitempty"`
 		ConfigFingerprint string                `json:"config_fingerprint,omitempty"`
 		MCPGatewayV1      bool                  `json:"mcp_gateway_v1,omitempty"`
+		GitHubBroker      *struct{}             `json:"github_broker,omitempty"`
 	}
 
 	// Only pass HTTP servers to sidecar — stdio servers are handled
@@ -1354,6 +1358,9 @@ func startSidecarWithOptions(
 		MCPServers:        mcpInput,
 		ConfigFingerprint: configFingerprint,
 		MCPGatewayV1:      opts.MCPGatewayV1,
+	}
+	if opts.GitHubBroker {
+		input.GitHubBroker = &struct{}{}
 	}
 
 	credsJSON, err := json.Marshal(input)
@@ -1628,7 +1635,10 @@ func credentialIsolationFailedOpen(configFingerprint string, creds []Credential)
 func buildSidecarCreds(creds []Credential, logger *slog.Logger) []sidecarCred {
 	sc := []sidecarCred{}
 	for _, c := range creds {
-		prov := credTypeToProvider(c)
+		prov, token := credTypeToProvider(c), c.PlainValue
+		if c.brokeredValue != "" {
+			prov, token = githubbroker.Provider, c.brokeredValue
+		}
 		if prov == "" {
 			// A credential the vault delivered but the CredStore will never
 			// hold. Most are correct drops (OAuth tokens, GitHub PATs, an
@@ -1651,7 +1661,7 @@ func buildSidecarCreds(creds []Credential, logger *slog.Logger) []sidecarCred {
 			SourceRevision:  c.SourceRevision,
 			ID:              c.ID,
 			Provider:        prov,
-			Token:           c.PlainValue,
+			Token:           token,
 			Priority:        c.Priority,
 			LeaseExpiresAt:  lease,
 			BaseURL:         c.BaseURL,

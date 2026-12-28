@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/pages"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -31,6 +32,8 @@ import (
 
 // RestoreOptions collects the parameters for RestoreBackup.
 type RestoreOptions struct {
+	postponed bool // see RestoreTargetSpec
+
 	Path        string
 	Passphrase  string
 	Identities  []age.Identity
@@ -87,6 +90,13 @@ type RestoreOptions struct {
 	// appear in the incoming bundle; Replace refuses a target holding any workbook
 	// (ErrWorkbookTargetReplacement) and names the workbook Pages.
 	DiscardWorkbooks bool
+	// InstanceAdmin says that the actor administers this whole server. Only
+	// they may confirm that people in the bundle are accounts here, by passing
+	// the code from PeopleUnconfirmedError in ConfirmPeople. OnPeopleConfirmed
+	// records it in the restore's own transaction.
+	InstanceAdmin     bool
+	ConfirmPeople     string
+	OnPeopleConfirmed func(context.Context, *sql.Tx, []PersonMatch) error
 	// Logger, if set, receives human-readable progress/warning
 	// messages (e.g. "docker phase skipped …"). The CLI wires this
 	// into stderr; the REST handler can log to slog.
@@ -138,6 +148,28 @@ type RestoreOptions struct {
 
 // RestoreResult summarises what was restored.
 type RestoreResult struct {
+	// ArtifactsKept counts artifacts of the bundle that are here today. Nothing
+	// was added to them.
+	ArtifactsKept int
+	// StayInTrash counts what of the bundle is in the trash here and stays there.
+	StayInTrash int
+	// ArtifactsRenamed are the new names of returning artifacts whose name
+	// another artifact has now.
+	ArtifactsRenamed []string
+	// Changes lists what of the bundle does not come back as it was. A dry run
+	// says what it would be.
+	Changes []RestoreChange
+	// CrewFiles says for each crew which files were added, or would be.
+	CrewFiles []CrewFiles
+	// RowsHere counts, per table, bundle rows that this server has already. They
+	// stay as they are today and are no loss.
+	RowsHere map[string]int
+
+	// PeopleToConfirm is set by a dry run for an instance administrator: whom
+	// the restore takes for an account here once ConfirmPeople is given back.
+	PeopleToConfirm []PersonMatch
+	ConfirmPeople   string
+
 	// Environments reports each crew's complete environment: restored,
 	// rebuilt (architecture or missing layers: data back, environment
 	// rebuilt from the crew image) or skipped, with the reason and what
@@ -282,6 +314,19 @@ type RestoreResult struct {
 	// here too. These rows are not counted again in RowsInsertedShortfalls.
 	// Nil on a dry run.
 	RevokedRowsKept map[string]int
+	// LinksOfDeletedKeys: see RestoreStats. Changes names the credentials.
+	LinksOfDeletedKeys int
+	// RightsNotRestored counts, per table, the bundle's memberships and grants,
+	// which a restore never brings back; InvitationsWaiting is how many people
+	// were invited instead. Neither is a shortfall. Empty on a dry run.
+	RightsNotRestored  map[string]int
+	InvitationsWaiting int
+	// SwitchedOff counts schedules, webhooks and automations that arrived
+	// switched off.
+	SwitchedOff int
+	// WorkEnded counts runs, missions and queued work of the bundle that are not
+	// continued.
+	WorkEnded int
 	// EnvironmentRebuilds names the restored crews whose recorded
 	// environment image this restore did not land and the target does not
 	// have. They were restored and marked to rebuild their environment on
@@ -444,7 +489,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	if err != nil {
 		return nil, err
 	}
-	spec.WorkspaceByID = DBWorkspaceByID(db)
+	spec.WorkspaceByID, spec.postponed = DBWorkspaceByID(db), opts.postponed
 	if _, err := ValidateRestoreTarget(ctx, manifest, spec, DBSlugLookup(db)); err != nil {
 		return nil, err
 	}
@@ -511,6 +556,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		return nil, err
 	}
 	defer func() { _ = extracted.Close() }()
+	var payloadTableRowCounts map[string]int
 	// Refuse unqualified scope transformation or history collision before any
 	// destination admission, replacement, service import or database write.
 	if !opts.FilesOnly {
@@ -534,8 +580,12 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				return nil, err
 			}
 		}
-		if err := rejectMooringCollaborationCollision(ctx, db, extracted.DBDump); err != nil {
-			return nil, err
+		if !opts.postponed {
+			// What the manifest promised is compared with the whole payload.
+			payloadTableRowCounts = tableRowCounts(extracted.DBDump)
+			if extracted.kept, err = keepTodaysArtifacts(ctx, db, extracted.DBDump); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -548,9 +598,6 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if err := validatePrivateArtifactContextDump(extracted.DBDump, manifest.SchemaMigrationVersions); err != nil {
 			return nil, err
 		}
-		if err := validatePrivateArtifactContextTarget(ctx, db, extracted.DBDump); err != nil {
-			return nil, err
-		}
 	}
 	servicePlan, err := extracted.prepareServiceRestorePlan(ctx, manifest.Contents.ServiceSnapshots)
 	if err != nil {
@@ -558,7 +605,11 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	}
 	volumeGaps := extracted.serviceVolumeGaps()
 	serviceDatabaseCommitted := false
+	var filePlans []*crewFilesPlan
 	defer func() {
+		if retErr != nil && !serviceDatabaseCommitted {
+			retErr = filesAddedBefore(filePlans, retErr)
+		}
 		if retErr != nil && !serviceDatabaseCommitted {
 			if cleanupErr := servicePlan.removeUncommittedImports(ctx, opts.ServiceSnapshots); cleanupErr != nil {
 				retErr = errors.Join(retErr, cleanupErr)
@@ -577,9 +628,30 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		return nil, err
 	}
 
+	if !opts.postponed {
+		if opts.FilesOnly {
+			extracted.trash, err = filesOfTrashedAgents(ctx, db, extracted.DBDump)
+		} else if extracted.DBDump != nil {
+			extracted.trash, err = keepTodaysTrash(ctx, db, extracted)
+		}
+		if err != nil {
+			return nil, err
+		}
+		servicePlan.items = slices.DeleteFunc(servicePlan.items, func(item serviceImport) bool { return extracted.trash.stays("crews", item.crewRow) })
+	}
+
 	var relationChecks []credentialRelationBatch
 	if !opts.FilesOnly {
-		relationChecks, err = credentialRelationBatches(extracted.DBDump)
+		// The bundle was checked whole. What is compared with this instance is
+		// only what the restore still brings.
+		if err := rejectMooringCollaborationCollision(ctx, db, extracted.DBDump); err != nil {
+			return nil, err
+		}
+		if err := validatePrivateArtifactContextTarget(ctx, db, extracted.DBDump); err != nil {
+			return nil, err
+		}
+		fieldsStay := !opts.postponed && !opts.Replace && opts.AsWorkspace == "" && opts.AsCrew == ""
+		relationChecks, err = credentialRelationBatches(extracted.DBDump, extracted.trash, fieldsStay)
 		if err != nil {
 			return nil, err
 		}
@@ -619,14 +691,15 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	//
 	// That distinction is not academic: on a forked restore (--as-workspace
 	// / --as-crew), rechainForkedJournal appends a chain re-sign notice to
-	// journal_entries and ensureRestoringUserMembership can append a row to
-	// workspace_members — both AFTER this point, both legitimate, neither
-	// a sign the bundle disagrees with its manifest. Comparing post-mutation
+	// journal_entries AFTER this point, which is legitimate and no sign that
+	// the bundle disagrees with its manifest. Comparing post-mutation
 	// counts against the manifest (as an earlier version of this code did)
 	// made every forked restore of an otherwise-intact bundle print a
 	// false "payload does not match its own manifest" warning on
-	// workspace_members and journal_entries.
-	payloadTableRowCounts := tableRowCounts(extracted.DBDump)
+	// journal_entries.
+	if payloadTableRowCounts == nil {
+		payloadTableRowCounts = tableRowCounts(extracted.DBDump)
+	}
 
 	// Disaster-recovery provenance (#1716). Two directions:
 	//
@@ -684,8 +757,8 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if opts.AsWorkspace != "" || opts.AsCrew != "" || opts.Replace {
 			return nil, fmt.Errorf("backup: --files-only cannot be combined with --as-workspace, --as-crew or --replace; it lands container state into crews that already exist")
 		}
-		if !forkedFromThisBundle {
-			return nil, fmt.Errorf("backup: workspace %s was not created by restoring this bundle, so there is no crew mapping to land files through; run the rewrite restore first (`--as-workspace`/`--as-crew`), provision the crews, then re-run with --files-only", opts.ResumeWorkspaceID)
+		if !forkedFromThisBundle && (manifest.Contents.Workspace == nil || manifest.Contents.Workspace.ID != opts.ResumeWorkspaceID) {
+			return nil, fmt.Errorf("backup: --files-only adds files only to the workspace the bundle was made of, and workspace %s is another one", opts.ResumeWorkspaceID)
 		}
 	}
 
@@ -704,7 +777,6 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// touched, so RestoreResult can report it rather than leaving the
 	// operator to discover a new genesis by reading the journal.
 	var journalChainResigned journalRechainStats
-	var addedMembership map[string]any
 	// capabilityTokensReminted records, per table, how many capability
 	// token rows the fork re-keyed instead of silently losing them to a
 	// UNIQUE collision (#2274). Non-empty only on a forked restore.
@@ -716,6 +788,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// a fork remaps it: a fork honours the removals of its source.
 	var memberRemovals *memberRemovalFence
 	if extracted.DBDump != nil && !opts.FilesOnly {
+		if err := checkPayloadCrewIDs(extracted.DBDump); err != nil {
+			return nil, err
+		}
 		memberRemovals = &memberRemovalFence{workspaceID: firstWorkspaceID(extracted.DBDump)}
 		if memberRemovals.workspaceID == "" && manifest.Contents.Workspace != nil {
 			memberRemovals.workspaceID = manifest.Contents.Workspace.ID
@@ -840,7 +915,6 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 						"which is what it also does on the source. Run `crewship journal verify` on the source workspace.",
 					chainStats.CheckpointsUnverified))
 			}
-			addedMembership = ensureRestoringUserMembership(ctx, db, extracted.DBDump, opts.Actor.UserID, opts.Actor.Role)
 		}
 		// memory_versions.payload_ref is an absolute filesystem path
 		// baked in on the SOURCE instance at RecordVersion time. Unlike
@@ -883,11 +957,8 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// overwritten by a sibling crew's backup. The provenance map
 	// recorded at fork time is the only thing that relates the two.
 	crewTargetFor := func(c CrewSummary) (id, slug string, ok bool) {
-		if !opts.FilesOnly {
+		if !opts.FilesOnly || !forkedFromThisBundle {
 			return c.ID, c.Slug, true
-		}
-		if origin == nil {
-			return "", "", false
 		}
 		target, found := origin.CrewsByBundleSlug[c.Slug]
 		if !found || target.ID == "" {
@@ -899,6 +970,34 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// RestoreResult even when dockerRestore is never called (dry-run)
 	// or short-circuits via skipDocker.
 	var droppedCrewFilesystems []string
+	// A crew that is not here now has no container to add files to. Its rows
+	// come back, and --files-only adds its files once it runs.
+	later := map[string]bool{}
+	if !skipDocker && !opts.postponed {
+		for _, c := range manifest.Contents.Crews {
+			id, _, ok := crewTargetFor(c)
+			if !ok || !c.HasFilesystemSections(manifest.FormatVersion) {
+				continue
+			}
+			var here bool
+			if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crews WHERE id=? AND deleted_at IS NULL)`, id).Scan(&here); err != nil {
+				return nil, fmt.Errorf("backup: look for crew %s: %w", c.Slug, err)
+			}
+			if !here {
+				later[c.ID] = true
+				into := ""
+				if opts.FilesOnly {
+					into = opts.ResumeWorkspaceID
+				}
+				if no, err := extracted.trash.cannotStart(ctx, db, id, c.Slug, into); err != nil {
+					return nil, fmt.Errorf("backup: look for crew %s: %w", c.Slug, err)
+				} else if no {
+					continue // its files are not offered for later
+				}
+				droppedCrewFilesystems = append(droppedCrewFilesystems, c.Slug)
+			}
+		}
+	}
 	if skipDocker {
 		for _, c := range manifest.Contents.Crews {
 			if c.HasFilesystemSections(manifest.FormatVersion) {
@@ -939,6 +1038,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// manifest's crew count and exit 0. An operator would read that as
 	// "my crews' files are back".
 	crewsRestored := 0
+	var crewFiles []CrewFiles
 	var envOutcomes []EnvironmentOutcome
 	defer func() {
 		if result == nil {
@@ -952,6 +1052,30 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		}
 		result.Environments = envOutcomes
 	}()
+	// containersReady refuses while a crew with files has no container.
+	containersReady := func() error {
+		for _, c := range manifest.Contents.Crews {
+			if !c.HasFilesystemSections(manifest.FormatVersion) || later[c.ID] {
+				continue
+			}
+			targetID, targetSlug, ok := crewTargetFor(c)
+			if !ok {
+				return fmt.Errorf("backup: --files-only: bundle crew %q has no crew on this instance recorded against it; the workspace's restore provenance does not cover it", c.Slug)
+			}
+			containerID := opts.ContainerFor(targetID, targetSlug)
+			if containerID == "" {
+				continue
+			}
+			exists, err := opts.DockerOps.ContainerExists(ctx, containerID)
+			if err != nil {
+				return fmt.Errorf("backup: preflight crew %s: %w", targetSlug, err)
+			}
+			if !exists {
+				return fmt.Errorf("%s", restoreMissingContainerRemediation(targetSlug, containerID))
+			}
+		}
+		return nil
+	}
 	dockerRestore := func(_ context.Context) error {
 		if skipDocker {
 			// The Logger callback is best-effort (a nil Logger from an
@@ -992,32 +1116,24 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		// provisioned every crew refuses to restore the ones it CAN
 		// land, even though the DB rows + the one running crew's
 		// filesystem would all apply cleanly.
-		for _, c := range manifest.Contents.Crews {
-			if !c.HasFilesystemSections(manifest.FormatVersion) {
-				continue
-			}
-			targetID, targetSlug, ok := crewTargetFor(c)
-			if !ok {
-				return fmt.Errorf("backup: --files-only: bundle crew %q has no crew on this instance recorded against it; the workspace's restore provenance does not cover it", c.Slug)
-			}
-			containerID := opts.ContainerFor(targetID, targetSlug)
-			if containerID == "" {
-				continue
-			}
-			exists, err := opts.DockerOps.ContainerExists(ctx, containerID)
-			if err != nil {
-				return fmt.Errorf("backup: preflight crew %s: %w", targetSlug, err)
-			}
-			if !exists {
-				return fmt.Errorf("%s", restoreMissingContainerRemediation(targetSlug, containerID))
-			}
+		if err := containersReady(); err != nil {
+			return err
 		}
+		type crewTarget struct {
+			bundle          CrewSummary
+			slug, container string
+			plan            *crewFilesPlan
+		}
+		var targets []crewTarget
 		for _, c := range manifest.Contents.Crews {
 			if !c.HasFilesystemSections(manifest.FormatVersion) {
 				// Bundle has nothing to land for this crew (DB rows
 				// already restored above). Skip silently.
 				continue
 			}
+			if later[c.ID] {
+				continue
+			}
 			targetID, targetSlug, ok := crewTargetFor(c)
 			if !ok {
 				continue
@@ -1026,7 +1142,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			if containerID == "" {
 				continue
 			}
-			if opts.FilesOnly && origin != nil {
+			if opts.FilesOnly && forkedFromThisBundle {
 				// The fork gave this crew's chats and attachments new ids;
 				// its /output section lands under them (see
 				// remap_chat_attachment_paths.go).
@@ -1037,11 +1153,30 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 					extracted.outputPathsBySlug[c.Slug] = paths
 				}
 			}
+			target := crewTarget{bundle: c, slug: targetSlug, container: containerID}
+			// Every crew is checked before the first one gets a file.
+			if !opts.postponed {
+				plan, err := planCrewFiles(ctx, opts.DockerOps, containerID, c.Slug, targetSlug, extracted, false)
+				if err != nil {
+					return err
+				}
+				target.plan = plan
+				filePlans = append(filePlans, plan)
+			}
+			targets = append(targets, target)
+		}
+		for _, target := range targets {
+			c, targetSlug, containerID := target.bundle, target.slug, target.container
 			// c.Slug (the BUNDLE's slug) selects the section inside the
 			// payload; targetSlug names the crew being written to. On a
 			// --as-crew resume the two differ, and swapping them silently
 			// restores nothing.
-			if err := RestoreCrew(ctx, opts.DockerOps, containerID, c.Slug, extracted); err != nil {
+			if target.plan != nil {
+				if err := target.plan.add(ctx); err != nil {
+					return err
+				}
+				crewFiles = append(crewFiles, target.plan.files)
+			} else if err := RestoreCrew(ctx, opts.DockerOps, containerID, c.Slug, extracted); err != nil {
 				// Degraded memory permissions are not a failed restore:
 				// every section landed, and re-running cannot help
 				// because the entry that blocked the chgrp blocks it
@@ -1216,16 +1351,32 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		}
 		defer clean()
 	}
+	rights := &todaysRights{actor: opts.Actor, replace: opts.Replace, fork: opts.AsWorkspace != "" || opts.AsCrew != "", asIs: opts.postponed, artifacts: extracted.kept, trash: extracted.trash}
+	var artifactsRenamed []string
 	if opts.DryRun {
+		var planned RestoreStats
+		var unconfirmed PeopleUnconfirmedError
+		if opts.FilesOnly {
+			planned.Changes = extracted.trash.listed()
+		}
 		if !opts.FilesOnly && extracted.DBDump != nil {
 			// The same target refusals the real restore applies before its
 			// first write (#5593: a fork dry run
 			// passed, the real fork then hit the Mooring delivery guard).
-			if err := dryRunRestorePreflight(ctx, db, extracted.DBDump, manifest.SchemaMigrationVersions); err != nil {
+			if err := dryRunRestorePreflight(ctx, db, extracted.DBDump, manifest.SchemaMigrationVersions, extracted.kept != nil); err != nil {
 				return nil, err
 			}
 			tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 			if err != nil {
+				return nil, err
+			}
+			_, err = confirmPeople(ctx, tx, extracted.DBDump, manifest, opts)
+			var ask *PeopleUnconfirmedError
+			if errors.As(err, &ask) && ask.Code != "" {
+				// What a dry run is for: the list, before anything happens.
+				unconfirmed = *ask
+			} else if err != nil {
+				_ = tx.Rollback()
 				return nil, err
 			}
 			users, err := ReconcileUsersByEmail(ctx, tx, extracted.DBDump)
@@ -1281,7 +1432,50 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if err := attachmentsRestore(ctx, true); err != nil {
 			return nil, err
 		}
+		if !skipDocker && !opts.postponed && opts.DockerOps != nil && opts.ContainerFor != nil {
+			if err := containersReady(); err != nil {
+				return nil, err
+			}
+			for _, c := range manifest.Contents.Crews {
+				id, slug, ok := crewTargetFor(c)
+				if !ok || !c.HasFilesystemSections(manifest.FormatVersion) || later[c.ID] || opts.ContainerFor(id, slug) == "" {
+					continue
+				}
+				plan, err := planCrewFiles(ctx, opts.DockerOps, opts.ContainerFor(id, slug), c.Slug, slug, extracted, true)
+				if err != nil {
+					return nil, err
+				}
+				crewFiles = append(crewFiles, plan.files)
+			}
+		}
+		if !opts.FilesOnly && !opts.postponed && extracted.DBDump != nil {
+			// The same steps the restore takes, on the same rows, without writing.
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				return nil, err
+			}
+			if err = rights.remember(ctx, tx, extracted.DBDump); err == nil {
+				if err = rights.leaveOut(ctx, tx, extracted.DBDump, &planned); err == nil {
+					artifactsRenamed, err = giveFreeNames(ctx, tx, extracted.DBDump)
+				}
+			}
+			_ = tx.Rollback()
+			if err != nil {
+				return nil, err
+			}
+		}
 		return &RestoreResult{
+			ArtifactsKept:             extracted.kept.count(),
+			StayInTrash:               extracted.trash.count(),
+			ArtifactsRenamed:          artifactsRenamed,
+			Changes:                   append(planned.Changes, extracted.trash.unclear()...),
+			RightsNotRestored:         planned.RightsNotRestored,
+			SwitchedOff:               planned.SwitchedOff,
+			WorkEnded:                 planned.WorkEnded,
+			LinksOfDeletedKeys:        planned.LinksOfDeletedKeys,
+			CrewFiles:                 crewFiles,
+			PeopleToConfirm:           unconfirmed.Matches,
+			ConfirmPeople:             unconfirmed.Code,
 			Manifest:                  manifest,
 			RestoredWs:                firstWorkspaceSlug(extracted.DBDump),
 			RestoredWorkspaceID:       firstWorkspaceID(extracted.DBDump),
@@ -1357,11 +1551,15 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			restoredSlug = slug
 		}
 		return &RestoreResult{
-			Manifest:            manifest,
-			RestoredWs:          restoredSlug,
-			RestoredWorkspaceID: opts.ResumeWorkspaceID,
-			CrewsCount:          len(manifest.Contents.Crews),
-			CrewsRestored:       crewsRestored,
+			Manifest:               manifest,
+			RestoredWs:             restoredSlug,
+			RestoredWorkspaceID:    opts.ResumeWorkspaceID,
+			CrewsCount:             len(manifest.Contents.Crews),
+			CrewsRestored:          crewsRestored,
+			CrewFiles:              crewFiles,
+			Changes:                append(extracted.trash.listed(), extracted.trash.unclear()...),
+			StayInTrash:            extracted.trash.count(),
+			DroppedCrewFilesystems: droppedCrewFilesystems,
 			// Resuming crew files cannot supply standalone service volumes.
 			Incomplete: withServiceVolumeGaps(extracted.Incomplete, volumeGaps),
 		}, nil
@@ -1419,7 +1617,36 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		// deleted. Today users are not wiped by --replace (they're
 		// global), so the ordering is defensive against future
 		// schema changes.
-		preInsertSteps := []func(context.Context, *sql.Tx) error{}
+		//
+		// Before all of that, today's rights are read, and nobody is taken for
+		// an account here unless an instance administrator confirmed it.
+		preInsertSteps := []func(context.Context, *sql.Tx) error{func(ctx context.Context, tx *sql.Tx) error {
+			// The workspace may have been deleted since the first look.
+			if err := refusePostponed(ctx, manifest, RestoreTargetSpec{WorkspaceByID: DBWorkspaceByID(tx), postponed: opts.postponed}); err != nil {
+				return err
+			}
+			confirmed, err := confirmPeople(ctx, tx, extracted.DBDump, manifest, opts)
+			if err != nil {
+				return err
+			}
+			if len(confirmed) > 0 && opts.OnPeopleConfirmed != nil {
+				if err := opts.OnPeopleConfirmed(ctx, tx, confirmed); err != nil {
+					return err
+				}
+			}
+			if err := extracted.kept.stillSo(ctx, tx, extracted.DBDump); err != nil {
+				return err
+			}
+			if err := extracted.trash.stillSo(ctx, tx, extracted.DBDump); err != nil {
+				return err
+			}
+			if !opts.postponed {
+				if artifactsRenamed, err = giveFreeNames(ctx, tx, extracted.DBDump); err != nil {
+					return err
+				}
+			}
+			return rights.remember(ctx, tx, extracted.DBDump)
+		}}
 		if opts.Replace {
 			// --replace path: wipe every workspace-scoped row that
 			// belongs to the bundle's workspace by either id
@@ -1478,7 +1705,16 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if len(replayVersions) > 0 {
 			preInsertSteps = append(preInsertSteps, func(ctx context.Context, tx *sql.Tx) error {
 				var err error
-				replayGuard, err = snapshotReplayGuard(ctx, tx, replayVersions, replayScope.WorkspaceIDs)
+				if replayGuard, err = snapshotReplayGuard(ctx, tx, replayVersions, replayScope.WorkspaceIDs); err != nil || opts.postponed {
+					return err
+				}
+				return replayGuard.addReturning(ctx, tx, replayVersions, extracted.DBDump)
+			})
+		}
+		var returningSkills []string
+		if !opts.postponed {
+			preInsertSteps = append(preInsertSteps, func(ctx context.Context, tx *sql.Tx) (err error) {
+				returningSkills, err = skillsComingBack(ctx, tx, extracted.DBDump)
 				return err
 			})
 		}
@@ -1488,9 +1724,12 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		hooks := &RestoreDumpHooks{
 			legacySourceVersions: manifest.SchemaMigrationVersions,
 			credentialRelations:  relationChecks,
+			relationsReady:       true,
 			replayRows:           replayScope.Inserted,
 			memberRemovals:       memberRemovals,
-			RejectNoOp:           true,
+			rights:               rights,
+			RejectNoOp:           opts.postponed,
+			keepsArtifacts:       extracted.kept != nil,
 			// Provenance for the DR resume (#1716), written only for a
 			// rewritten restore — that is the only case that creates a
 			// workspace whose identity the tenant guard cannot recognise
@@ -1498,6 +1737,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			// claim behind.
 			PostInsert: func(ctx context.Context, tx *sql.Tx) error {
 				var err error
+				if err = extracted.kept.fenceReturning(ctx, tx, extracted.DBDump); err != nil {
+					return err
+				}
 				// Before anything else reads the restored rows: a replay
 				// can retire a grant or add an approval they depend on.
 				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, replayScope, opts.Logger); err != nil {
@@ -1515,6 +1757,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 						"so a fork cannot hold its own copy). Import the skill under a new name in the restored workspace.", detached))
 				}
 				if err := replayGuard.restore(ctx, tx); err != nil {
+					return errors.Join(ErrRestoreBackfillFailed, err)
+				}
+				if err := ownReturningSkills(ctx, tx, returningSkills, firstWorkspaceID(extracted.DBDump)); err != nil {
 					return errors.Join(ErrRestoreBackfillFailed, err)
 				}
 				if _, err := checkedTranscriptChats(ctx, tx, extracted.DBDump, true); err != nil {
@@ -1677,21 +1922,26 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// excluded/discounted because their shortfall is the designed outcome
 	// of an INSERT OR IGNORE or a legitimate pre-#1797 counter merge, not
 	// a sign anything went wrong — see its doc comment.
-	expectedInserts := expectedInsertCountsKeeping(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed, stats.RevokedRowsKept)
-	// The fork appends an admin membership before email reconciliation.
-	// If a source member now has the same unique key, only one row can
-	// land. Otherwise include the extra row before discounting removals,
-	// since the removal fence can suppress the generated row too.
-	if n, recorded := manifest.Contents.TableRowCounts[memberRemovalMembers]; recorded && addedMembership != nil {
-		extra := 1
-		for _, row := range extracted.DBDump.Tables[memberRemovalMembers] {
-			if row["id"] != addedMembership["id"] && row["workspace_id"] == addedMembership["workspace_id"] && row["user_id"] == addedMembership["user_id"] {
-				extra = 0
-				break
-			}
-		}
-		expectedInserts[memberRemovalMembers] = max(0, n+extra-stats.RevokedRowsKept[memberRemovalMembers])
+	notLanded := maps.Clone(stats.RightsNotRestored)
+	if notLanded == nil {
+		notLanded = map[string]int{}
 	}
+	for table, n := range stats.RevokedRowsKept {
+		notLanded[table] += n
+	}
+	if !opts.postponed {
+		for table, n := range stats.RowsHere {
+			notLanded[table] += n
+		}
+		for table, n := range extracted.kept.leftOut() {
+			notLanded[table] += n
+		}
+		for table, n := range extracted.trash.leftOut() {
+			notLanded[table] += n
+		}
+	}
+	expectedInserts := expectedInsertCountsKeeping(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed, notLanded)
+	// The fork appends an admin membership before email reconciliation.
 	// A successful re-chain appends one notice per touched workspace.
 	// Require those inserts in addition to every recorded journal entry.
 	if _, recorded := expectedInserts[journalEntriesTable]; recorded {
@@ -1699,6 +1949,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	}
 	if n, recorded := expectedInserts[artifactAddressesTable]; recorded {
 		expectedInserts[artifactAddressesTable] = max(0, n-len(addressesKeptOut))
+	}
+	if _, recorded := expectedInserts["mission_comments"]; recorded {
+		expectedInserts["mission_comments"] += stats.notesAdded
 	}
 	rowsInsertedShortfalls := compareRowCounts(expectedInserts, stats.RowsInsertedByTable)
 	warnRowCountMismatches(opts.Logger, "rows inserted", rowsInsertedShortfalls)
@@ -1709,7 +1962,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// the same instance that produced the bundle" — the admin thinks
 	// they rolled state back but nothing changed. Surface a loud
 	// warning via a dedicated error so CLI + API both show it.
-	if stats.RowsSeen > 0 && stats.RowsInserted == 0 {
+	if opts.postponed && stats.RowsSeen > 0 && stats.RowsInserted == 0 {
 		// Carry the same metadata as the success path so callers
 		// inspecting RestoreResult alongside ErrNoOpRestore (audit
 		// log writers, the API handler's webhook emit) see the same
@@ -1754,6 +2007,8 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		// here while crews_count says 4 would be a fresh way of lying
 		// about what landed, in a field added to stop exactly that.
 		CrewsRestored:             crewsRestored,
+		CrewFiles:                 crewFiles,
+		RowsHere:                  stats.RowsHere,
 		RowsInserted:              stats.RowsInserted,
 		DockerPhaseSkipped:        skipDocker,
 		DroppedCrewFilesystems:    droppedCrewFilesystems,
@@ -1776,6 +2031,15 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		UsersCreated:               stats.UsersCreated,
 		InstanceRolesDropped:       stats.InstanceRolesDropped,
 		RevokedRowsKept:            stats.RevokedRowsKept,
+		LinksOfDeletedKeys:         stats.LinksOfDeletedKeys,
+		RightsNotRestored:          stats.RightsNotRestored,
+		ArtifactsKept:              extracted.kept.count(),
+		StayInTrash:                extracted.trash.count(),
+		ArtifactsRenamed:           artifactsRenamed,
+		Changes:                    append(stats.Changes, extracted.trash.unclear()...),
+		InvitationsWaiting:         stats.InvitationsWaiting,
+		SwitchedOff:                stats.SwitchedOff,
+		WorkEnded:                  stats.WorkEnded,
 		EnvironmentRebuilds:        stats.EnvironmentRebuilds,
 		MigrationReplays:           migrationReplays,
 		AddressesKeptOut:           addressesKeptOut,
@@ -1810,75 +2074,6 @@ func rewriteWorkspaceSlug(dump *DBDump, newSlug string) {
 	}
 	rows[0]["slug"] = newSlug
 	rows[0]["name"] = newSlug
-}
-
-// ensureRestoringUserMembership returns the membership it adds for the
-// restoring admin, or nil if it adds none. --as-workspace / --as-crew
-// fork a BRAND NEW workspace (rewriteWorkspaceSlug + RemapIDs above)
-// that the restoring admin otherwise has no way to reach afterward:
-// crew-scope bundles (DumpCrew) never carry workspace_members rows at
-// all, and even workspace-scope bundles only carry the SOURCE
-// workspace's membership list, which may not include this admin.
-// Without this, `crewship workspace list` doesn't show the fork and
-// addressing it directly by ID/slug 403s (#1215).
-//
-// Uses opts.Actor.Role — RestoreBackup already required it to be
-// OWNER or ADMIN via RequireAdmin, matching what `workspace create`
-// grants its own caller.
-//
-// Only inserts when a `users` row for userID is actually reachable
-// (carried in the bundle itself, or already present on the target
-// instance — the normal case, since the restoring admin authenticated
-// against this instance to run the restore in the first place). Skips
-// silently otherwise rather than adding a row FK-checks would reject.
-func ensureRestoringUserMembership(ctx context.Context, db *sql.DB, dump *DBDump, userID, role string) map[string]any {
-	if dump == nil || userID == "" {
-		return nil
-	}
-	wsID := firstWorkspaceID(dump)
-	if wsID == "" {
-		return nil
-	}
-	for _, r := range dump.Tables["workspace_members"] {
-		if r["workspace_id"] == wsID && r["user_id"] == userID {
-			return nil // already a member (e.g. carried over + reconciled by email)
-		}
-	}
-	if !userRowReachable(ctx, db, dump, userID) {
-		return nil
-	}
-	if role == "" {
-		role = "OWNER"
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	row := map[string]any{
-		"id":           newRemapCUID(),
-		"workspace_id": wsID,
-		"user_id":      userID,
-		"role":         role,
-		"created_at":   now,
-		"updated_at":   now,
-	}
-	dump.Tables[memberRemovalMembers] = append(dump.Tables[memberRemovalMembers], row)
-	return row
-}
-
-// userRowReachable reports whether userID will resolve against
-// `users` once the restore's INSERTs land — either because the
-// bundle carries that row itself, or because the target DB already
-// has it (the restoring admin is, by definition, an authenticated
-// user on this instance).
-func userRowReachable(ctx context.Context, db *sql.DB, dump *DBDump, userID string) bool {
-	for _, r := range dump.Tables["users"] {
-		if r["id"] == userID {
-			return true
-		}
-	}
-	var exists bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)`, userID).Scan(&exists); err != nil {
-		return false
-	}
-	return exists
 }
 
 // rewriteCrewSlug does the equivalent for crew-scope restores.
@@ -2233,6 +2428,25 @@ func (g restoreReplayGuard) restore(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM routine_http_credential_approvals WHERE pipeline_id IN (SELECT value FROM json_each(?))`, string(ids)); err != nil {
 			return fmt.Errorf("backup: keep the target's unapproved routines unapproved after the restore replay: %w", err)
+		}
+	}
+	return nil
+}
+
+// addReturning: a replay approves what the history of an upgraded server would
+// have approved. A routine that comes back waits for somebody here instead.
+func (g *restoreReplayGuard) addReturning(ctx context.Context, tx *sql.Tx, versions []int, dump *DBDump) error {
+	if !slices.Contains(versions, replayRoutineHTTPApprovals) {
+		return nil
+	}
+	keys := primaryKeys{}
+	for _, row := range dump.Tables["pipelines"] {
+		here, err := hereToday(ctx, tx, keys, "pipelines", row)
+		if err != nil {
+			return err
+		}
+		if !here {
+			g.pipelines = append(g.pipelines, rowString(row, "id"))
 		}
 	}
 	return nil

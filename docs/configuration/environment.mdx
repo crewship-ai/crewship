@@ -143,7 +143,7 @@ current HTTP boundary and acceptance limitations.
 | `CREWSHIP_RUNTIME_IMAGE` | `debian:bookworm-slim` | Default agent runtime image for crews without an explicit `runtime_image`. Any glibc-based Linux image works — Crewship bind-mounts the sidecar and entrypoint at runtime. |
 | `CREWSHIP_SIDECAR_ENABLED` | `false` | Enable sidecar proxy (`true` or `1`) |
 | `CREWSHIP_ALLOW_PRIVILEGED_CREWS` | `false` | Allow privileged crews on this server. A privileged crew can reach the host's devices, so on a rootful runtime it can gain root on the host. Without it, a crew with `"privileged": true` is refused when it is saved and when it starts, whatever its workspace allows. See [Container isolation](/security/container-isolation). |
-| `CREWSHIP_CREW_NETWORK_ALL` | `false` | Give every crew its own Docker bridge. Needs a native server with a local Docker daemon; not with the production Compose file. Turning it off restores `CREWSHIP_CREW_NETWORK_CREWS`. YAML: `container.crew_network_all`. See [Roll out per-crew networks](/security/container-isolation#roll-out-per-crew-networks). |
+| `CREWSHIP_CREW_NETWORK_ALL` | (not set) | Give every crew its own Docker bridge. Not set means one shared network; `false` says so explicitly. Needs a native server with a local Docker or Podman daemon; not with the production Compose file. Turning it off restores `CREWSHIP_CREW_NETWORK_CREWS`. YAML: `container.crew_network_all`. See [Roll out per-crew networks](/security/container-isolation#roll-out-per-crew-networks). |
 | `CREWSHIP_CREW_NETWORK_CREWS` | (empty) | Comma-separated crew IDs or slugs that get their own bridge. YAML: `container.crew_network_crews`. |
 | `CREWSHIP_CREW_NETWORK_POOL` | `10.231.0.0/16` | IPv4 range crew bridges take a `/27` each from. It must not overlap a host route. YAML: `container.crew_network_pool`. |
 | `CREWSHIP_DEVCONTAINER_FEATURE_BUILDER` | (unset — automatic) | `container` keeps devcontainer feature installs in the temporary provisioning container even on a local Docker socket, for a filtering proxy exposed as a Unix socket. Read by `internal/devcontainer/imagebuilder.go`. |
@@ -460,8 +460,8 @@ These names are used by CLI commands, test harnesses, or the agent runtime rathe
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `COMPOSIO_API_KEY` | (unset — provider off) | Server-wide Composio project API key (`ak_…`). When set, auto-enables the Composio provider unless `COMPOSIO_ENABLED` is explicitly set. Fallback when a workspace has no per-workspace key. Single-tenant: one key = one Composio project shared by all workspaces. |
-| `COMPOSIO_ENABLED` | (derived from `COMPOSIO_API_KEY`) | Gates only the **server-env** path (`true`/`1` … `false`/`0`): it forces the env-key auto-enable on without a key, or off so a present `COMPOSIO_API_KEY` is ignored. It is **not** a global kill switch — a workspace that has saved its own key (`composio_settings`) keeps Composio regardless, since the per-workspace key takes precedence over the env fallback. |
+| `COMPOSIO_API_KEY` | (unset) | **Not used.** Every workspace saves its own Composio key. When the variable is still set, the start log and `crewship doctor` say so. Revoke the key in Composio: removing the variable does not invalidate it. |
+| `COMPOSIO_ENABLED` | `false` | Has no effect since `COMPOSIO_API_KEY` is not used. Composio works in each workspace that saved its own key. |
 | `COMPOSIO_BASE_URL` | (Composio production host) | Override the Composio API host (self-host / proxy / testing). |
 | `COMPOSIO_DEFAULT_CONNECTOR` | `false` | When `true`/`1`, every agent without an explicit per-agent Composio binding inherits a workspace-wide default connector (full access to all connected apps), and legacy non-Composio MCP servers are excluded at resolve time. Behaviour switch only — never auto-enables the provider. |
 | `NEXT_PUBLIC_LEGACY_MCP_INTEGRATIONS` | (unset) | Build-time dashboard flag. `=true` restores the legacy self-hosted MCP integrations UI at `/integrations` (default is the managed Composio UI). |
@@ -482,13 +482,15 @@ These names are used by CLI commands, test harnesses, or the agent runtime rathe
 
 ## Credential delivery
 
-Both switches default to off; turning them on is a staged rollout. They map to
-`credentials.delivery_v2` and `credentials.mcp_gateway_v1` in the config file.
+The switches default to off; turning them on is a staged rollout. They map to
+`credentials.delivery_v2`, `credentials.mcp_gateway_v1` and
+`credentials.github_broker` in the config file.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREWSHIP_CRED_DELIVERY_V2` | `false` | Enforce credential delivery v2 (`true` or `1`). With it on, a credential that has no protected path (no sidecar proxy, no MCP gateway) and no admin-approved exception fails the run with an error naming the credential. With it off, SEALED and handle-only refusals are still enforced; every other would-be refusal is delivered as before and logged and written to the credential's audit timeline as a warning, so you can see what will stop working first. Check a crew with [`crewship crew credential-modes`](/cli/crew#crewship-crew-credential-modes) and approve exceptions with [`crewship credential exception approve`](/cli/credential#crewship-credential-exception). |
 | `CREWSHIP_MCP_GATEWAY_V1` | `false` | Route HTTP MCP servers through the sidecar MCP gateway (`true` or `1`). The agent's MCP config then holds only the sidecar URL and the per-run agent token; the sidecar adds the upstream credential, so the credential is delivered as `PROTECTED`. See [MCP gateway tool calls](/security/audit#mcp-gateway-tool-calls-what-the-audit-guarantees). |
+| `CREWSHIP_GITHUB_BROKER` | `false` | Keep GitHub tokens out of agents, for the whole server (`true` or `1`; `false` or `0`; any other value stops the server from starting). Agents get a placeholder and use `gh` and `git` through the crew sidecar, which adds the token. MCP servers and routines that would need the token itself are refused. See [GitHub tokens outside the agent](/guides/credentials#github-tokens-outside-the-agent). |
 
 ## Local models (coding agents)
 

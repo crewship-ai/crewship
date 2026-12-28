@@ -93,7 +93,7 @@ func TestJournalForkWithoutLiveEntries(t *testing.T) {
 			if n, ok := bundle.Manifest.Contents.TableRowCounts["journal_entries"]; !ok || n != 0 {
 				t.Fatalf("manifest entries=%d present=%v", n, ok)
 			}
-			res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+			res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 				Path: bundle.Path, Actor: actor, Passphrase: pass, AsWorkspace: "journal-copy",
 			})
 			if err != nil {

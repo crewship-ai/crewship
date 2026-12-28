@@ -41,6 +41,7 @@ func TestPrepareCrewDirs_RejectsUnsafeCrewID(t *testing.T) {
 		"../" + filepath.Base(outside),
 		"nested/child",
 		"crews", "Workspaces", "secrets", ".runtime",
+		"conversations", "Attachments", "avatars", "workspace-logos", "feature-cache", "catalog-cache", ".memory-locks",
 		"with\x00nul",
 		"",
 	} {

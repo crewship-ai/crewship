@@ -157,7 +157,7 @@ there is one, otherwise the target routine's current head — and `null` when
 the target routine no longer exists. Both are always present, so a client can
 say "Uses latest (now v3)" or "Pinned to v2" without a second request.
 
-`last_status` can be `COMPLETED`, `FAILED`, `SKIPPED`, `QUEUED`, `WAITING`, or
+`last_status` can be `COMPLETED`, `FAILED`, `SKIPPED`, `QUEUED`, `WAITING`, `NEEDS_APPROVAL`, `CHECK_FAILED`, or
 `DEDUPED`. `last_skip_reason` is read-only history for the last `SKIPPED` fire:
 
 | Value | Why that occurrence was skipped |
@@ -197,13 +197,17 @@ It returns `404` for a missing/foreign schedule or target, `409` when a pinned
 version no longer exists, and `429` with `Retry-After: 5` when the pipeline's
 concurrency key is already running.
 
-`POST .../pipeline-schedules/{scheduleId}/activate` takes an empty JSON body
-and turns on a trigger atomic routine authoring created with
+`POST .../pipeline-schedules/{scheduleId}/activate` takes
+`{"revision": "..."}` and turns on a trigger atomic routine authoring created with
 `"activation": "draft"` (see [Pipelines § Atomic trigger authoring](/api-reference/pipelines#atomic-trigger-authoring)):
 `enabled` becomes `true`, `next_run_at` is recomputed from the current time,
 and the trigger's approval item in the workspace inbox is resolved as
 approved. Request auth is `create`, the same threshold as an ordinary
-schedule create. Activation re-validates the draft's stored inputs against
+schedule create. `revision` is the `activation_revision` that the schedule list
+shows for a draft, also in the `payload.revision` of its inbox item. When the
+schedule or the routine it runs changed since, or `revision` is missing, the
+answer is `409` with the code `draft_changed`, nothing is switched on and the
+inbox item shows the present state. Activation re-validates the draft's stored inputs against
 the recipe it would run at that moment (the routine may have been published
 since the draft was created); a preset the recipe now rejects, or a recipe or
 pinned version that no longer exists, is `400` and the draft stays off. A

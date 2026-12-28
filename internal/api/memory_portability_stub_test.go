@@ -5,11 +5,12 @@ import (
 	"io"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/testutil/emptycrew"
 )
 
 // stubDockerOps satisfies backup.DockerOps for placer-selection tests,
 // which never reach the daemon.
-type stubDockerOps struct{}
+type stubDockerOps struct{ emptycrew.Crew }
 
 func (stubDockerOps) Pause(context.Context, string) error   { return nil }
 func (stubDockerOps) Unpause(context.Context, string) error { return nil }

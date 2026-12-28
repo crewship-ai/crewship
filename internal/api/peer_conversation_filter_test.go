@@ -11,12 +11,13 @@ import (
 
 func TestPeerConversationAgentFilterBeforePagination(t *testing.T) {
 	db := setupTestDB(t)
-	ws := seedTestWorkspace(t, db, seedTestUser(t, db))
+	owner := seedTestUser(t, db)
+	ws := seedTestWorkspace(t, db, owner)
 	execOrFatal(t, db, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew', ?, 'Crew', 'crew')`, ws)
 	for _, id := range []string{"a", "b", "c"} {
 		execOrFatal(t, db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES (?, 'crew', ?, ?, ?)`, id, ws, id, id)
 	}
-	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id) VALUES ('chat', 'a', ?)`, ws)
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, origin) VALUES ('chat', 'a', ?, 'ROUTINE')`, ws)
 	for i, pair := range [][2]string{{"a", "b"}, {"b", "a"}, {"b", "c"}} {
 		execOrFatal(t, db, `INSERT INTO peer_conversations (id, workspace_id, crew_id, chat_id, from_agent_id, to_agent_id, question, status, created_at) VALUES (?, ?, 'crew', 'chat', ?, ?, 'question', 'COMPLETED', ?)`, fmt.Sprint(i), ws, pair[0], pair[1], fmt.Sprintf("2026-09-06T12:00:0%dZ", i))
 	}
@@ -31,7 +32,7 @@ func TestPeerConversationAgentFilterBeforePagination(t *testing.T) {
 		t.Run(tc.query+tc.workspace, func(t *testing.T) {
 			req := httptest.NewRequest("GET", "/?"+tc.query, nil)
 			req.SetPathValue("crewId", "crew")
-			req = req.WithContext(context.WithValue(req.Context(), ctxWorkspaceID, tc.workspace))
+			req = req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxWorkspaceID, tc.workspace), ctxUser, &AuthUser{ID: owner}))
 			rr := httptest.NewRecorder()
 			h.ListPeerConversations(rr, req)
 			if rr.Code != 200 {

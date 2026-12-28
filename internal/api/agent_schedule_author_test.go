@@ -182,6 +182,21 @@ func TestUpdateAgent_RecordsWhoSavedTheSchedule(t *testing.T) {
 			t.Fatalf("%s by an agent left %q %q %q", body, u, m, at)
 		}
 	}
+	// The person who saves it is also who may not approve what its runs ask for.
+	saved := func() (user string) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT COALESCE(editor_user_id,'') FROM trigger_authors WHERE kind='agent_schedule' AND trigger_id='sched-agent'`).Scan(&user); err != nil {
+			t.Fatal(err)
+		}
+		return user
+	}
+	if got := saved(); got != "" {
+		t.Fatalf("a schedule an agent saved names %q", got)
+	}
+	if patch(`{"schedule_prompt":"Report"}`, person); saved() != owner {
+		t.Fatal("saving the schedule without a change recorded nobody")
+	}
+	patch(`{"schedule_prompt":"Report"}`, internal)
 	// Only turning it on or off changes nobody, whoever does it.
 	patch(`{"schedule_enabled":true}`, person)
 	if u, m, at := author(); u+m+at != "" {

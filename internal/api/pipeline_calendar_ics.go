@@ -18,7 +18,7 @@ func (h *PipelineHandler) RoutineCalendarICS(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	resp, status, msg := h.routineCalendarEvents(r.Context(), WorkspaceIDFromContext(r.Context()), start, end)
+	resp, status, msg := h.routineCalendarEvents(r.Context(), WorkspaceIDFromContext(r.Context()), runViewer(r), start, end)
 	if status != http.StatusOK {
 		replyError(w, status, msg)
 		return

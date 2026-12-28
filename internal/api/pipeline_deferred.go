@@ -462,7 +462,10 @@ type pendingRunReceipt struct {
 	DispatchAttempts int            `json:"dispatch_attempts"`
 	ReasonCode       string         `json:"reason_code"`
 	LastError        string         `json:"last_error"`
-	CanCancel        bool           `json:"can_cancel"`
+	// InputsWithheld says that the inputs repeat a conversation the reader has
+	// no access to. Inputs and LastError are empty then.
+	InputsWithheld bool `json:"inputs_withheld,omitempty"`
+	CanCancel      bool `json:"can_cancel"`
 }
 
 func deferredReceipt(pr pipeline.PendingRun, canUpdate bool) (pendingRunReceipt, error) {
@@ -515,14 +518,32 @@ func (h *PipelineHandler) ListPendingRuns(w http.ResponseWriter, r *http.Request
 		replyError(w, http.StatusInternalServerError, "list pending runs")
 		return
 	}
+	ids := make([]string, len(rows))
+	for i, pr := range rows {
+		ids[i] = pr.ID
+	}
+	withheld, err := h.pendingInputsWithheld(r.Context(), workspaceID, runViewer(r), ids)
+	if err != nil {
+		replyError(w, http.StatusInternalServerError, "list pending runs")
+		return
+	}
 	out := make([]pendingRunReceipt, 0, len(rows))
+	var read []string
 	for _, pr := range rows {
 		dto, err := deferredReceipt(pr, canRole(RoleFromContext(r.Context()), "update"))
 		if err != nil {
 			replyError(w, 500, "read pending inputs")
 			return
 		}
+		if withheld[pr.ID] {
+			dto.withholdInputs()
+		} else {
+			read = append(read, pr.ID)
+		}
 		out = append(out, dto)
+	}
+	if !h.recordPendingRunReads(w, r, workspaceID, read) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -546,6 +567,16 @@ func (h *PipelineHandler) GetPendingRun(w http.ResponseWriter, r *http.Request) 
 	dto, err := deferredReceipt(*pr, canRole(RoleFromContext(r.Context()), "update"))
 	if err != nil {
 		replyError(w, 500, "read pending inputs")
+		return
+	}
+	withheld, err := h.pendingInputsWithheld(r.Context(), pr.WorkspaceID, runViewer(r), []string{pr.ID})
+	if err != nil {
+		replyError(w, http.StatusInternalServerError, "read deferred start")
+		return
+	}
+	if withheld[pr.ID] {
+		dto.withholdInputs()
+	} else if !h.recordPendingRunReads(w, r, pr.WorkspaceID, []string{pr.ID}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)

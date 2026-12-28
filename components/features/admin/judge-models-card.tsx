@@ -327,10 +327,10 @@ export function JudgeModelsCard({ workspaceId }: { workspaceId: string | null })
         return
       }
       const decision = String(body?.decision ?? "")
-      const reason = String(body?.reason ?? "")
+      const risk = typeof body?.risk_score === "number" ? `, risk ${body.risk_score}` : ""
       setRunResults((p) => ({
         ...p,
-        [slot]: { ok: decision === "ALLOW", detail: reason ? `${decision} — ${reason}` : decision || "no verdict" },
+        [slot]: { ok: decision === "ALLOW", detail: decision ? `${decision}${risk}. The reason is not shown.` : "no verdict" },
       }))
     } catch (e) {
       setRunResults((p) => ({
@@ -764,7 +764,7 @@ function SlotEditor({
         </span>
       )}
 
-      {/* The verdict, verbatim. An ESCALATE is not an error — it is the check
+      {/* The verdict without what the judge wrote. An ESCALATE is not an error — it is the check
           working — so a non-ALLOW result is flagged as attention, not failure. */}
       {runResult && (
         <span

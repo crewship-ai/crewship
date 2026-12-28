@@ -387,9 +387,10 @@ body supplies `crew_id`, `agent_id`, and slot-specific fields:
 `trigger`, `failure_snippet`, `prior_lesson`. `workspace_id`, if supplied, must
 equal the session workspace.
 
-The response is the shared phase-2 decision payload:
-`request_id`, `decision` (`ALLOW`, `DENY`, or `ESCALATE`), `reason`, and
-`risk_score`; an escalation also creates an inbox item. Invalid slot/body or a
+The response is `{request_id, decision, risk_score}` with a `decision` of
+`ALLOW`, `DENY`, or `ESCALATE`; an escalation also creates an inbox item. What
+the judge wrote is not returned: it can repeat a chat of the agent, and running a
+review gives no right to that chat. Invalid slot/body or a
 cross-workspace crew/agent is `400`; unavailable reviews are `503`.
 
 ### `POST /api/v1/admin/keeper/ask`
@@ -404,7 +405,11 @@ same path and audit behavior as an agent request. The body fields are
 `credential_name`, optional `task_id`, and required `intent`. `workspace_id` is
 overwritten from the session, never trusted from the body.
 
-The `200` response is `{request_id, decision, reason, risk_score}`. Invalid or
+No run asks, so the judge gets no conversation to read, and `requesting_run_id` is
+ignored. An `ALLOW` for a credential of level 3 or 4 becomes an `ESCALATE`. The `200` response is
+`{request_id, decision, risk_score, security_level}`, where `security_level` is
+the level of the credential. The judge's reason is not returned. When the
+decision cannot be read, the answer is `500` without it. Invalid or
 missing fields are `400`; an unknown agent is `401`, a workspace/crew boundary
 failure is `403`, and an unavailable active credential is `404`.
 
@@ -432,8 +437,12 @@ authenticated user as the ledger adjudicator. The response is:
 ```
 
 The request must belong to the session workspace. A missing request is `404`, an
-already terminal request is `409`, and a required four-eyes approval that the
-requesting agent's owner attempts to self-approve is `403`. The update of the
+already terminal request is `409`, and an `ALLOW` is `403` where a
+second approver is required and the caller [had a part in the
+request](/guides/credentials#segregation-of-duties-second-approver) or somebody who
+had is not recorded. That refusal carries a `code`: `self_approval`,
+`requester_unknown`, `owner_unknown` or `approver_unknown`. A `403` for a missing
+role has none. `DENY` is never refused for that. The update of the
 Keeper request, inbox item, and journal entry is atomic.
 
 A **human** ALLOW here is not just a recorded verdict: it mints a

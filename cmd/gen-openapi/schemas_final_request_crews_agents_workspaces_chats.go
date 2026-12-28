@@ -38,6 +38,7 @@ func finalRequestCrewsAgentsWorkspacesChatsSchemaCatalog() (map[string]DomainSch
 		"FinalCoreAgentRehireRequest":            object(map[string]any{"ttl_minutes": integer(), "reason": str()}, "reason"),
 		"FinalCoreBootstrapRequest": object(map[string]any{
 			"full_name": str(), "email": str(), "password": str(), "setup_token": map[string]any{"type": "string", "writeOnly": true, "pattern": "^[a-f0-9]{64}$"},
+			"sign_in": object(map[string]any{"slot": map[string]any{"type": "string", "writeOnly": true}, "n": integer(), "attempt": map[string]any{"type": "string", "writeOnly": true}}, "slot", "n", "attempt"),
 		}, "full_name", "email", "password", "setup_token"),
 		"FinalCoreChatSteerRequest":       object(map[string]any{"message": str()}, "message"),
 		"FinalCoreCrewAvatarStyleRequest": object(map[string]any{"avatar_style": str(), "reset_overrides": boolean()}),
@@ -54,9 +55,9 @@ func finalRequestCrewsAgentsWorkspacesChatsSchemaCatalog() (map[string]DomainSch
 		"FinalCoreInboxBulkRequest": object(map[string]any{
 			"ids": array(str()), "state": enum("unread", "read", "resolved"), "resolved_action": str(),
 		}, "ids", "state"),
-		"FinalCoreInvitationRequest": object(map[string]any{"email": str(), "role": str(), "access_mode": enum("trusted", "restricted"), "rights": memberAccessPolicySchema()["properties"].(map[string]any)["rights"]}, "email"),
+		"FinalCoreInvitationRequest": object(map[string]any{"email": str(), "role": str(), "access_mode": enum("trusted", "restricted"), "rights": memberAccessPolicySchema()["properties"].(map[string]any)["rights"], "confirm_admin": boolean()}, "email"),
 		"FinalCoreProvisionMemberRequest": object(map[string]any{
-			"email": str(), "role": str(), "full_name": str(), "access_mode": enum("trusted", "restricted"), "rights": memberAccessPolicySchema()["properties"].(map[string]any)["rights"], "create_only": map[string]any{"type": "boolean", "description": "Reject existing accounts without changing membership or setup tokens."},
+			"email": str(), "role": str(), "full_name": str(), "access_mode": enum("trusted", "restricted"), "rights": memberAccessPolicySchema()["properties"].(map[string]any)["rights"], "confirm_admin": boolean(), "create_only": map[string]any{"type": "boolean", "description": "Reject existing accounts without changing membership or setup tokens."},
 		}, "email"),
 		"FinalCoreAgentAvatarRequest": object(map[string]any{"svg": str()}, "svg"),
 	}

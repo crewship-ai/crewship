@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"log/slog"
 	"sync"
 	"time"
@@ -295,7 +296,7 @@ func (d *PendingRunDispatcher) fireOne(ctx context.Context, pr PendingRun) {
 		InvocationAuthority: pr.InvocationAuthority,
 		ChatOriginID:        pr.ChatOriginID,
 		Tags:                tags,
-		MetadataJSON:        pr.MetadataJSON,
+		MetadataJSON:        firedRunMetadata(pr, triggeredVia),
 	})
 	// Run has returned; release busy admission before waiting on a writer gate.
 	adm.Done()
@@ -364,7 +365,13 @@ func (d *PendingRunDispatcher) recordDispatchError(ctx context.Context, pr Pendi
 	// A dispatch cut short by cancellation (server shutdown or deploy) never
 	// produced a run, so it is retried like a capacity refusal instead of
 	// being finalized as failed. fireOne only gets here without a run ID.
-	interrupted := errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() != nil
+	// So is one whose routine moved to another crew while it was starting.
+	moved := errors.Is(runErr, ErrRoutineChanged)
+	// Or one for which the database was too busy to tell whether it may start.
+	var unchecked *StartCheckFailed
+	uncheckable := errors.As(runErr, &unchecked)
+	busy := uncheckable && unchecked.Temporary
+	interrupted := moved || busy || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() != nil
 	capacity := errors.Is(runErr, ErrConcurrencyLimitReached)
 	if capacity || interrupted {
 		pr.ReasonCode = "routine_capacity"
@@ -381,9 +388,16 @@ func (d *PendingRunDispatcher) recordDispatchError(ctx context.Context, pr Pendi
 				pr.ReasonCode = "capacity_expired"
 				reason = "Deferred start expired before execution capacity became available."
 			}
-		case pr.ExpiresAt == nil && pr.RunID == "" && pr.DispatchAttempts >= maxPendingAttemptsWithoutTTL:
+		case pr.ExpiresAt == nil && (pr.RunID == "" || moved || busy) && pr.DispatchAttempts >= maxPendingAttemptsWithoutTTL:
 			pr.ReasonCode = "dispatch_failed"
 			reason = "Dispatch remained interrupted after 10 attempts; no TTL was supplied."
+			if moved {
+				reason = "The routine kept moving between crews during 10 attempts to start it."
+			}
+			if busy {
+				pr.ReasonCode = "start_check_failed"
+				reason = "The database stayed too busy to check whether the routine may start, 10 times."
+			}
 			if capacity {
 				pr.ReasonCode = "routine_capacity"
 				reason = "Execution capacity remained unavailable after 10 dispatch attempts; no TTL was supplied."
@@ -396,12 +410,23 @@ func (d *PendingRunDispatcher) recordDispatchError(ctx context.Context, pr Pendi
 			}
 			next = &at
 		}
+	} else if uncheckable {
+		pr.ReasonCode = "start_check_failed"
+		reason = "Crewship could not check whether the routine may start, so it did not start. The server log has the reason."
 	} else if errors.Is(runErr, ErrPinnedVersionNotFound) {
 		pr.ReasonCode = "version_missing"
 		reason = "The accepted recipe version is no longer available."
+	} else if errors.Is(runErr, ErrVersionNotApproved) {
+		pr.ReasonCode = "version_not_approved"
+		reason = "This version of the routine needs approval before it can run. A MANAGER, an ADMIN or an OWNER can approve it. This start is not repeated after the approval: somebody has to start the routine again."
+	} else if errors.Is(runErr, ErrVersionUnreadable) {
+		pr.ReasonCode = "version_unreadable"
+		reason = "The stored definition of this routine version cannot be read. Save the routine again."
 	} else if errors.Is(runErr, ErrRoutineNotActive) {
 		pr.ReasonCode = "routine_inactive"
 		reason = "The routine is no longer active."
+	} else if errors.Is(runErr, ErrAuthorCrewUnknown) {
+		reason = "The routine's crew is not in this workspace. Save the routine with one of this workspace's crews."
 	}
 	// Finalize even when the execution context was canceled at shutdown. This
 	// bounded write can wait out a full default backup window and never sleeps
@@ -433,4 +458,25 @@ func (d *PendingRunDispatcher) recordWebhookOutcome(ctx context.Context, pr Pend
 	if _, err := NewWebhookStore(db).RecordFire(bookCtx, pr.TriggeredByID, runID, status); err != nil {
 		d.logger.Warn("pending dispatcher: webhook outcome", "pending_id", pr.ID, "error", err)
 	}
+}
+
+// firedRunMetadata points the run of an automation to its pending row, which
+// keeps who may read the event the inputs came from.
+func firedRunMetadata(pr PendingRun, via TriggeredVia) string {
+	if via != TriggeredViaAutomation {
+		return pr.MetadataJSON
+	}
+	metadata := map[string]any{}
+	if pr.MetadataJSON != "" && json.Unmarshal([]byte(pr.MetadataJSON), &metadata) != nil {
+		return pr.MetadataJSON
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	metadata[chataudience.PendingIDKey] = pr.ID
+	out, err := json.Marshal(metadata)
+	if err != nil {
+		return pr.MetadataJSON
+	}
+	return string(out)
 }

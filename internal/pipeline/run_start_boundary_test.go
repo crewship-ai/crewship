@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -108,7 +109,7 @@ func TestRunStartBoundaryBodyResumeSkipsSetup(t *testing.T) {
 	definition := fmt.Sprintf(`{"dsl_version":"1.0","name":"body-resume","hooks":{"before_all":{"id":"before","type":"http","http":{"method":"POST","url":%q}}},"steps":[{"id":"apply","type":"http","http":{"method":"POST","url":%q}}]}`, server.URL+"/prepare", server.URL+"/apply")
 	rig := newEffectRig(t, "body-resume", definition)
 	record := &RunRecord{ID: "body-crash", WorkspaceID: "ws_test", PipelineID: rig.pipeline.ID, PipelineSlug: rig.pipeline.Slug, Status: RunStatusRunning, Mode: ModeRun, StartedAt: time.Now().Add(-time.Hour), DefinitionHash: rig.pipeline.DefinitionHash}
-	if err := rig.runStore.insertBeforeHooks(t.Context(), record); err != nil {
+	if err := rig.runStore.insertBeforeHooks(t.Context(), record, func(*sql.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := rig.runStore.enterBody(t.Context(), record.ID); err != nil {

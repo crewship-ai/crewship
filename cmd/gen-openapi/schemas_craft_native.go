@@ -123,13 +123,13 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	schemas["NativeCraftPresenceRequest"].(map[string]any)["additionalProperties"] = false
 	schemas["NativeCraftPresencePeer"] = obj(map[string]any{
 		"client":  str(),
-		"user_id": map[string]any{"type": "string", "description": "The person's user id, or agent: and the agent's id."},
+		"user_id": map[string]any{"type": "string", "description": "Opaque participant identifier scoped to this document."},
 		"name":    map[string]any{"type": "string", "description": "The member's display name, or Workspace member; never an email. An agent's name, or Agent."},
 		"color":   map[string]any{"type": "integer", "minimum": 0, "maximum": 7},
 		"tabs":    map[string]any{"type": "integer", "minimum": 1},
 		"kind":    map[string]any{"type": "string", "enum": []string{"human", "agent"}},
 		"editing": map[string]any{"type": "boolean", "description": "Holds the edit lease now."},
-	}, "client", "user_id", "name", "color", "tabs", "kind", "editing")
+	}, "client", "user_id", "name", "color", "tabs", "kind")
 	schemas["NativeCraftPresence"] = obj(map[string]any{
 		"peers":          map[string]any{"type": "array", "items": ref("NativeCraftPresencePeer")},
 		"color":          map[string]any{"type": "integer", "minimum": 0, "maximum": 7},
@@ -138,7 +138,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"shared_version": map[string]any{"type": "string", "description": "The version the owner shared, when there is one."},
 		"ttl_ms":         map[string]any{"type": "integer"},
 		"interval_ms":    map[string]any{"type": "integer"},
-	}, "peers", "color", "editing", "ttl_ms", "interval_ms")
+	}, "peers", "color", "ttl_ms", "interval_ms")
 	prefix := "/api/v1/pages/{slug}/craft"
 	routes := map[string]DomainSchema{}
 	schemas["CraftDocumentView"] = obj(map[string]any{

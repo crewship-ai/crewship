@@ -2,7 +2,6 @@ package consolidate
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -24,7 +23,6 @@ func TestProposalMode_LandsInProposedDir(t *testing.T) {
 
 	// Apply v89 schema bits (memory_proposals + widened inbox CHECK)
 	// directly so this test does not depend on the full migrate chain.
-	applyV89Schema(t, db)
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"x","action":"y","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.7}]`
@@ -107,7 +105,6 @@ func TestProposalMode_PopulatesScoreJSON(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"first","action":"a","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.85}]`
@@ -163,7 +160,6 @@ func TestProposalMode_DefaultOff(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"x","action":"y","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.7}]`
@@ -181,70 +177,5 @@ func TestProposalMode_DefaultOff(t *testing.T) {
 	}
 	if !strings.Contains(res.OutputPath, "learned-") {
 		t.Errorf("expected canonical learned-*.md output, got %q", res.OutputPath)
-	}
-}
-
-// applyV89Schema adds the memory_proposals table + widens the
-// inbox_items.kind CHECK constraint in the test database. The full
-// Migrate runs all 89 migrations against a real SQLite handle; this
-// helper duplicates only the v89 surface the proposal tests need so
-// they stay focused on the consolidate package contract.
-func applyV89Schema(t *testing.T, db *sql.DB) {
-	t.Helper()
-	if _, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS memory_proposals (
-    id                  TEXT PRIMARY KEY,
-    workspace_id        TEXT NOT NULL,
-    crew_id             TEXT NOT NULL,
-    proposal_path       TEXT NOT NULL,
-    status              TEXT NOT NULL DEFAULT 'pending',
-    inbox_item_id       TEXT,
-    evidence_json       TEXT NOT NULL DEFAULT '{}',
-    rules_count         INTEGER NOT NULL DEFAULT 0,
-    entries_scanned     INTEGER NOT NULL DEFAULT 0,
-    created_at          TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    decided_at          TEXT,
-    decided_by_user_id  TEXT,
-    score_json          TEXT NOT NULL DEFAULT '{}'
-);`); err != nil {
-		t.Fatalf("create memory_proposals: %v", err)
-	}
-	if _, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS inbox_items (
-    id                  TEXT PRIMARY KEY,
-    workspace_id        TEXT NOT NULL,
-    kind                TEXT NOT NULL,
-    source_id           TEXT NOT NULL,
-    target_user_id      TEXT,
-    target_role         TEXT,
-    title               TEXT NOT NULL,
-    body_md             TEXT,
-    sender_type         TEXT,
-    sender_id           TEXT,
-    sender_name         TEXT,
-    state               TEXT NOT NULL DEFAULT 'unread',
-    priority            TEXT NOT NULL DEFAULT 'medium',
-    blocking            INTEGER NOT NULL DEFAULT 1,
-    payload_json        TEXT NOT NULL DEFAULT '{}',
-    thread_key          TEXT,
-    attention_class     TEXT,
-    actions_json        TEXT NOT NULL DEFAULT '[]',
-    read_at             TEXT,
-    read_by_user_id     TEXT,
-    resolved_at         TEXT,
-    resolved_by_user_id TEXT,
-    resolved_action     TEXT,
-    created_at          TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    updated_at          TEXT NOT NULL DEFAULT (datetime('now','subsec'))
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_items_workspace_kind_source
-    ON inbox_items (workspace_id, kind, source_id);
-CREATE TABLE IF NOT EXISTS inbox_item_reads (
-    inbox_item_id TEXT NOT NULL,
-    user_id       TEXT NOT NULL,
-    read_at       TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    PRIMARY KEY (inbox_item_id, user_id)
-);`); err != nil {
-		t.Fatalf("create inbox_items: %v", err)
 	}
 }

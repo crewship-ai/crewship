@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -155,8 +157,8 @@ func TestMarkJobFailed_RecordsStatusAndCompletedAt(t *testing.T) {
 	if job.Status != "failed" {
 		t.Errorf("status = %q, want failed", job.Status)
 	}
-	if job.Error != failErr.Error() {
-		t.Errorf("error = %q, want %q", job.Error, failErr.Error())
+	if job.Error != setupfail.Text("x") || !errors.Is(job.failure, failErr) {
+		t.Errorf("error = %q, cause %v", job.Error, job.failure)
 	}
 	if job.CompletedAt == nil {
 		t.Fatal("CompletedAt = nil, want set")
@@ -199,9 +201,9 @@ func TestMarkJobFailed_OverwritesPriorError(t *testing.T) {
 		CompletedAt: &completed,
 	}
 	h.jobs[job.CrewID] = job
-	h.markJobFailed(job, "ws-z", errors.New("second failure"))
-	if job.Error != "second failure" {
-		t.Errorf("error = %q, want \"second failure\"", job.Error)
+	h.markJobFailed(job, "ws-z", context.DeadlineExceeded)
+	if !strings.Contains(job.Error, "it did not finish in time") {
+		t.Errorf("error = %q, want the second failure", job.Error)
 	}
 	if job.CompletedAt.Equal(completed) {
 		t.Error("CompletedAt was not refreshed on second failure")

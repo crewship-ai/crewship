@@ -29,6 +29,10 @@ func (s *Server) handleSkillAuthor(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	q := url.Values{}
 	q.Set("workspace_id", s.ipc.WorkspaceID)
 	q.Set("crew_id", s.ipc.CrewID)

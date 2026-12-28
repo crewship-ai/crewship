@@ -219,6 +219,9 @@ func (h *ProposedHandler) Explain(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "memory proposal not found")
 		return
 	}
+	if refuseMemoryText(w, r, exp.ProposalPath) {
+		return
+	}
 	writeJSON(w, http.StatusOK, exp)
 }
 

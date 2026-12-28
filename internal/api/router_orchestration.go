@@ -719,7 +719,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	// ProposalMode (CREWSHIP_CONSOLIDATE_HITL=1), each extracted rule
 	// set lands in .proposed/proposal-*.md + a memory_proposals row +
 	// an inbox_items entry — these three endpoints are the human-
-	// decision side of that flow. Explain is read-only (MEMBER+);
+	// decision side of that flow. Explain is read-only (MANAGER+);
 	// approve/reject are gated to OWNER/ADMIN by the handler itself.
 	propH := NewProposedHandler(r.db, r.logger)
 	propH.diffs = r.diffs
@@ -730,7 +730,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.authedMut("POST", "/api/v1/consolidate/proposed/{id}/reject", roleManage, propH.Reject)
 	r.mux.Handle("GET /api/v1/consolidate/proposed/{id}/explain", authed(wsCtx(http.HandlerFunc(propH.Explain))))
 	// Diff: preview the byte-level change an approve would land in
-	// the canonical learned-*.md file. Read-only, MEMBER+ — same
+	// the canonical learned-*.md file. Read-only, MANAGER+ — same
 	// auth surface as Explain. Pairs with the existing approve/
 	// reject flow so the HITL UI can show a diff before the
 	// operator commits.
@@ -762,8 +762,8 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.authedMut("POST", "/api/v1/skills/proposed/reject", roleManage, skillPropH.Reject)
 
 	// Memory versions audit surface — the HTTP mirror of `crewship
-	// memory log/show/restore`. List + show are MEMBER+ (read-only
-	// audit visibility); restore is OWNER/ADMIN-gated inside the
+	// memory log/show/restore`. List + show are MANAGER+ (read-only
+	// audit visibility; a persona file is open to MEMBER+); restore is OWNER/ADMIN-gated inside the
 	// handler. Workspace anchoring lives in the handler too — query
 	// strings never carry workspace_id, so a cross-workspace probe
 	// can't smuggle a foreign id through.
@@ -800,6 +800,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	hsH.SetEmbedder(r.hybridSearchEmbedder)
 	hsH.SetWorkspaceProvider(r.hybridSearchProvider)
 	hsH.SetJournal(r.Journal())
+	hsH.SetQueryKeySeed(r.internalToken)
 	// Stash for registerInternalRoutes (runs after this): the sidecar's
 	// hybrid forward hits an internal-token route (#1348) that must share
 	// this instance (same embedder/provider/journal wiring).

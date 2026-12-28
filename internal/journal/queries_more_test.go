@@ -436,8 +436,13 @@ func TestJournal_MemorySearchedEvent_RoundTripsPayload(t *testing.T) {
 	if e.Type != EntryMemorySearched {
 		t.Errorf("type: got %q want %q", e.Type, EntryMemorySearched)
 	}
-	if e.Payload["query"] != "deploy procedure" {
-		t.Errorf("payload.query lost: %v", e.Payload["query"])
+	// The words are stored and no reader gets them, see ReadableEntry.
+	if words, shown := e.Payload["query"]; shown {
+		t.Errorf("payload.query is shown: %v", words)
+	}
+	var stored string
+	if err := db.QueryRow(`SELECT json_extract(payload,'$.query') FROM journal_entries WHERE id=?`, id).Scan(&stored); err != nil || stored != "deploy procedure" {
+		t.Errorf("stored query = %q %v", stored, err)
 	}
 	if e.Payload["scope"] != "crew_shared" {
 		t.Errorf("payload.scope lost: %v", e.Payload["scope"])

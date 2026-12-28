@@ -329,6 +329,17 @@ func (m *MobyDockerOps) copyToWithUser(ctx context.Context, containerID string, 
 	// So an entry the exec identity cannot replace is not made
 	// replaceable here; it is caught by RestoreCrew's preflight, before
 	// anything is written, and named to the operator.
+	code, output, err := m.execWithInput(ctx, containerID, user, extractCommand(spec), content, dstPath)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("backup: exec-tar to %s:%s exited %d: %s", containerID, dstPath, code, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func extractCommand(spec ExtractSpec) []string {
 	replace := "--overwrite"
 	if spec.UnlinkFirst {
 		replace = "--unlink-first"
@@ -342,15 +353,7 @@ func (m *MobyDockerOps) copyToWithUser(ctx context.Context, containerID string, 
 	if !spec.PreserveTimes {
 		cmd = append(cmd, "--touch")
 	}
-	cmd = append(cmd, "-f", "-", "-C", dstPath)
-	code, output, err := m.execWithInput(ctx, containerID, user, cmd, content, dstPath)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return fmt.Errorf("backup: exec-tar to %s:%s exited %d: %s", containerID, dstPath, code, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return append(cmd, "-f", "-", "-C", spec.Dest)
 }
 
 // ExecWithInput runs a command as user, feeds its stdin and collects its combined output.

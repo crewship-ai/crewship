@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // Who may put a credential on an MCP binding, and when it is served.
@@ -197,7 +199,7 @@ func mcpBindingCallerApproves(r *http.Request) bool {
 // agentID's MCP binding. It returns the approver to store (nil when the caller
 // is not OWNER/ADMIN), or a refusal. Every decision on an existing credential
 // is audited.
-func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Logger, workspaceID, agentID, serverID, serverScope, credID, action string) (*string, *mcpBindingAuthzError, error) {
+func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Logger, gateway bool, workspaceID, agentID, serverID, serverScope, credID, action string) (*string, *mcpBindingAuthzError, error) {
 	ctx := r.Context()
 	role := RoleFromContext(ctx)
 	user := UserFromContext(ctx)
@@ -213,6 +215,11 @@ func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Log
 	}
 	if credWS != workspaceID {
 		return nil, &mcpBindingAuthzError{http.StatusBadRequest, "Credential belongs to a different workspace"}, nil
+	}
+	if suspended, err := credentialSuspended(ctx, db, credID); err != nil {
+		return nil, nil, err
+	} else if suspended {
+		return nil, &mcpBindingAuthzError{http.StatusConflict, database.ComposioKeyOriginUnknown}, nil
 	}
 
 	audit := func(outcome, reason string) {
@@ -230,6 +237,14 @@ func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Log
 		recordCredentialEventBestEffort(ctx, db, logger, credID, AuditEventMCPBinding, agentID, "", meta)
 	}
 
+	refusedByBroker, err := githubBrokerRefusesBinding(ctx, db, gateway, typ, provider, credID, serverID, serverScope)
+	if err != nil {
+		return nil, nil, err
+	}
+	if refusedByBroker && mcpBindingCallerApproves(r) {
+		audit(mcpBindingAuditOutcomeRefused, "github_broker")
+		return nil, &mcpBindingAuthzError{http.StatusUnprocessableEntity, errGitHubBrokerMCP}, nil
+	}
 	if mcpBindingCallerApproves(r) {
 		approver := user.ID
 		audit(mcpBindingAuditOutcomeAllowed, "admin_approved")
@@ -248,6 +263,10 @@ func authorizeMCPBindingCredential(r *http.Request, db *sql.DB, logger *slog.Log
 	if visible == 0 {
 		audit(mcpBindingAuditOutcomeRefused, "not_visible")
 		return nil, &mcpBindingAuthzError{http.StatusBadRequest, mcpBindingCredentialNotFoundText}, nil
+	}
+	if refusedByBroker { // After the visibility check, whose answer must not change.
+		audit(mcpBindingAuditOutcomeRefused, "github_broker")
+		return nil, &mcpBindingAuthzError{http.StatusUnprocessableEntity, errGitHubBrokerMCP}, nil
 	}
 	if mcpBindingCredentialSensitive(typ, provider, sensitivity) {
 		audit(mcpBindingAuditOutcomeRefused, mcpRefusalCredentialNeedsAdmin)

@@ -184,6 +184,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.ensureRunID(&req); err != nil {
 		return fmt.Errorf("run agent: %w", err)
 	}
+	if err := o.brokerGitHubTokens(&req); err != nil {
+		return err
+	}
 
 	if err := o.configureHostOutput(&req); err != nil {
 		return err
@@ -638,6 +641,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 	env = appendGeminiAgentTokenAlias(env, req)
+	env = githubBrokerEnv(env, req.Credentials)
 	spans.Mark("sidecar")
 
 	// Log auth mode for debugging
@@ -1160,14 +1164,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if len(responseSummary) > 240 {
 			responseSummary = responseSummary[:240] + "…"
 		}
-		// Emit fires regardless of cancellation — context.Background
-		// guarantees the entry lands even on a stop. The truncation
+		// Emit fires regardless of cancellation, so the entry lands even on a
+		// stop. WithoutCancel keeps what the context says about the run (its
+		// ids and the chat it belongs to). The truncation
 		// happens at the buffer level upstream, so length_chars is the
 		// true reply size while `content` is the captured prefix.
-		emitCtx := ctx
-		if emitCtx.Err() != nil {
-			emitCtx = context.Background()
-		}
+		emitCtx, cancelEmit := context.WithTimeout(context.WithoutCancel(ctx), endOfStreamEmitTimeout)
+		defer cancelEmit()
 		_, _ = o.journalForRun(req).Emit(emitCtx, JournalEntry{
 			WorkspaceID: req.WorkspaceID,
 			CrewID:      req.CrewID,
@@ -1918,8 +1921,9 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		runToken := agentRunAuthToken(runKey, req.WorkspaceID, req.AgentID, req.RunID, o.loggerForRun(*req))
 		routeKey := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		llmRouteToken := internaltoken.DeriveLLMRunRouteToken(routeKey, req.AgentID, req.RunID)
+		sidecarCredentials := o.crewGitHubCredentials(req.ContainerID, req.AgentID, req.Credentials)
 		configFingerprint := o.mcpGatewaySidecarFingerprint(ipcToken,
-			gridcraftSidecarFingerprint(ipcToken, req.Credentials, o.gridCraftEnabled), *req, true)
+			gridcraftSidecarFingerprint(ipcToken, sidecarCredentials, o.gridCraftEnabled), *req, true)
 		if credentialIsolationFailedOpen(configFingerprint, req.Credentials) {
 			o.warnCredentialIsolationFailOpenOnce(req.AgentID)
 		}
@@ -2107,7 +2111,8 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			configFingerprint:  configFingerprint,
 			restartFingerprint: configFingerprint,
 			runID:              req.RunID,
-			creds:              req.Credentials,
+			creds:              sidecarCredentials,
+			githubBroker:       brokersAnyGitHub(sidecarCredentials),
 			memoryCfg:          memoryCfg,
 			ipcCfg:             ipcCfg,
 			routeAuth:          routeAuth,
@@ -2687,6 +2692,7 @@ func collectSecretValues(req AgentRunRequest) []string {
 	}
 	for _, c := range req.Credentials {
 		addSecret(c.PlainValue)
+		addSecret(c.brokeredValue)
 		addSecret(credpolicy.FileValue(c.Type, c.PlainValue))
 		for _, field := range c.Fields {
 			if field.IsSecret {

@@ -92,7 +92,7 @@ complete request fields, response fields, merge semantics, and status branches.
 | PATCH | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}` | `manage` (OWNER/ADMIN) | Schedule update; omitted fields are retained | Updated schedule object | `200`, `400`, `401`, `403`, `404`, `500`, `503` |
 | DELETE | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}` | `manage` (OWNER/ADMIN) | No body | Empty response | `204`, `400`, `403`, `404`, `500`, `503` |
 | POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/run` | `create` (MANAGER+) | No body | Run result object | `200`, `400`, `403`, `404`, `409`, `429`, `500`, `503` |
-| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/activate` | `create` (MANAGER+) | No body | Activated schedule object | `200`, `400`, `403`, `404`, `409`, `500`, `503` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/activate` | `create` (MANAGER+) | `{"revision": "..."}`, see [activation](/api-reference/schedules#force-fire-activate-and-delete) | Activated schedule object | `200`, `400`, `403`, `404`, `409`, `500`, `503` |
 
 The create request accepts `target_pipeline_slug` or `target_pipeline_id` and
 requires `cron_expr`:
@@ -173,6 +173,33 @@ instead. `?download=` on artifacts is the exception: it streams the stored
 bytes with the artifact's own content type, `nosniff`, an `attachment`
 disposition and `Cache-Control: private, no-store`, so it is not a JSON body
 at all.
+
+A run an agent started while working from a chat carries what was said there, so
+its detail, tree, executions and artifacts are readable by the people who can
+read that chat, by the person who asked for it and by owners, admins and managers.
+Everyone else gets `403`. Replaying such a run, changing its
+metadata or sending it a signal needs more than reading: a manager who is not in
+the chat gets `403` there too.
+The same goes for the runs it calls and for
+its replays. Run lists of a routine and error groups leave such a run out for
+everyone else, the journal leaves out its text, and the workspace channel reports its progress without content.
+The active runs list and the calendar still show its routine, status and times,
+without its concurrency key, so that a manager can stop it. Runs started by hand, a schedule or a webhook stay visible to the
+workspace, even when the routine was written in a chat, and so do the runs their
+steps call. A run started by an automation follows the event that fired it, and
+one started from an issue follows the issue. When the start of a run was not
+recorded, only owners, admins and managers read it.
+
+Work a step hands to another agent, its questions to agents and people, and the
+journal of the agent that takes it over follow the same audience. A manager still
+sees a question to a person, because they may answer it, and an open approval.
+When a run needs a decision, the card names the routine and leaves out what the
+run said. After retention deletes such a run, owners, admins and managers read the
+work its steps handed on. Work of any other run stays with the workspace.
+
+The chat a step works in is a separate transcript. Owners and admins open it;
+the author of the original chat reads the run, not the transcript of its steps.
+This also holds when the original chat works on a private artifact.
 
 The calendar merges three kinds of event into one list: `planned` occurrences
 computed from schedules, `pending` runs already queued, and `run` rows that

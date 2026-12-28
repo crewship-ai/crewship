@@ -120,6 +120,16 @@ func (h *CrewHandler) List(w http.ResponseWriter, r *http.Request) {
 	if result == nil {
 		result = []crewResponse{}
 	}
+	// Closed first: the check below reads grants on the same pool.
+	_ = rows.Close()
+	for i := range result {
+		visible, err := mayReadCrewSetup(r.Context(), h.db, r, result[i].ID)
+		if err != nil {
+			replyInternalError(w, h.logger, "read crew Manage grant", err)
+			return
+		}
+		result[i].showEnvironment(visible)
+	}
 
 	writeListMeta(w, total, limit, offset)
 	writeJSON(w, http.StatusOK, result)
@@ -162,6 +172,12 @@ func (h *CrewHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	visible, err := mayReadCrewSetup(r.Context(), h.db, r, crewID)
+	if err != nil {
+		replyInternalError(w, h.logger, "read crew Manage grant", err)
+		return
+	}
+	c.showEnvironment(visible)
 	h.annotateEgressEnforcement(&c)
 	// mcp_config_json carries the env, headers and args of the crew's
 	// legacy MCP servers verbatim: values only for OWNER / ADMIN.

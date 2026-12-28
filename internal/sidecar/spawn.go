@@ -45,6 +45,10 @@ func (s *Server) handleSpawn(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	// URL-encode workspace_id so reserved characters (&, ?, =, #) in
 	// an operator-set workspace identifier can't poison query parsing
 	// downstream. url.Values is more defensive than naked string

@@ -259,7 +259,7 @@ func DeleteUserModelEverywhere(basePath, userSlug string) (removed int, err erro
 // sweeps reconciling disk against the user_models DB index. Returns a
 // nil slice when users/ does not exist.
 func ListUserModelSlugs(p UserModelPaths) ([]string, error) {
-	entries, err := os.ReadDir(p.UsersDir())
+	entries, err := readPlainDir(p.UsersDir())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -279,7 +279,7 @@ func ListUserModelSlugs(p UserModelPaths) ([]string, error) {
 
 // loadUserModelFile is the shared "ENOENT → empty string" wrapper.
 func loadUserModelFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadPlainFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

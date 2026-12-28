@@ -68,7 +68,20 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 		// credential first, and sends them only after --credential-ids
 		// (the credentials the caller looked at), --yes or an interactive
 		// confirmation (security review 5, finding 4; review 6, finding 3).
-		review, err := routineReview(cmd, client, ws, slug, action)
+		version := 0
+		if action == "approve" {
+			version, _ = cmd.Flags().GetInt("version")
+			if version < 0 || (version == 0 && cmd.Flags().Changed("version")) {
+				return errors.New("--version must be 1 or more")
+			}
+		}
+		var review routineReviewed
+		var err error
+		if version > 0 {
+			review.hash, err = routineVersionHash(cmd, client, ws, slug, version)
+		} else {
+			review, err = routineReview(cmd, client, ws, slug, action)
+		}
 		if err != nil {
 			return err
 		}
@@ -76,6 +89,9 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 		b := map[string]any{"expected_definition_hash": review.hash}
 		if review.credentialIDs != nil {
 			b["expected_credential_ids"] = review.credentialIDs
+		}
+		if version > 0 {
+			b["version"] = version
 		}
 		body = b
 	}
@@ -96,7 +112,11 @@ func postRoutineGovernance(cmd *cobra.Command, slug, action string) error {
 		if status == "" {
 			status = action
 		}
-		fmt.Printf("Routine %s → %s\n", slug, status)
+		if version, ok := out["approved_version"].(float64); ok {
+			fmt.Printf("Routine %s: version %d approved\n", slug, int(version))
+		} else {
+			fmt.Printf("Routine %s → %s\n", slug, status)
+		}
 		if cancelled, ok := out["cancelled_runs"].(float64); ok && cancelled > 0 {
 			fmt.Printf("  cancelled %d in-flight run(s)\n", int(cancelled))
 		}
@@ -216,6 +236,29 @@ func routineReview(cmd *cobra.Command, client *cli.Client, ws, slug, action stri
 	return out, nil
 }
 
+// routineVersionHash returns the hash of one stored version, or
+// --definition-hash when the caller reviewed it before.
+func routineVersionHash(cmd *cobra.Command, client *cli.Client, ws, slug string, version int) (string, error) {
+	if pinned, _ := cmd.Flags().GetString("definition-hash"); strings.TrimSpace(pinned) != "" {
+		return strings.ToLower(strings.TrimSpace(pinned)), nil
+	}
+	resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/versions/%d", url.PathEscape(ws), url.PathEscape(slug), version))
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if err := cli.CheckError(resp); err != nil {
+		return "", fmt.Errorf("load version %d of routine %s: %w", version, slug, err)
+	}
+	var v struct {
+		DefinitionHash string `json:"definition_hash" yaml:"definition_hash"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return "", fmt.Errorf("decode version %d of routine %s: %w", version, slug, err)
+	}
+	return v.DefinitionHash, nil
+}
+
 // routineCredentialIDsFlag reads --credential-ids: the credential of each
 // http credential step in the order listed, "-" for a step without one.
 func routineCredentialIDsFlag(cmd *cobra.Command) ([]string, bool) {
@@ -267,8 +310,12 @@ asks for confirmation. Without a terminal, pass --credential-ids with the ids
 it printed (the credentials you reviewed; a different list is refused before
 anything is sent) or --yes to accept the list as printed. --definition-hash
 pins the version you reviewed; it does not approve credentials by itself. A
-routine or a credential changed since then is refused with exit code 5.`,
+routine or a credential changed since then is refused with exit code 5.
+
+--version approves one stored version instead, so that a schedule or a webhook
+pinned to it may run it. The routine and its status stay as they are.`,
 	Example: `  crewship routine approve email-fetch
+  crewship routine approve email-fetch --version 3
   crewship routine approve email-fetch --definition-hash 6f1e… --credential-ids cred-vendor
   crewship routine approve email-fetch -f json   # {"slug":"email-fetch","status":"active"}`,
 	Args: cobra.ExactArgs(1),
@@ -330,6 +377,7 @@ since then is refused with exit code 5.`,
 }
 
 func init() {
+	routineApproveCmd.Flags().Int("version", 0, "approve this stored version instead of the proposal")
 	for _, c := range []*cobra.Command{routineApproveCmd, routineEnableCmd} {
 		c.Flags().String("definition-hash", "", "definition hash of the routine version you reviewed (default: the current one, after confirmation)")
 		c.Flags().String("credential-ids", "", "comma-separated credential ids of the http credential steps you reviewed, as printed (\"-\" for a step without one); approves only if they still match")

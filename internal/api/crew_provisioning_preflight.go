@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Storage check before a crew image build (#5391).
@@ -145,7 +146,7 @@ func (c buildStorageCheck) imageStorageDiagnostic(err error) error {
 // (the kernel's ENOSPC text, as the daemon and BuildKit relay it). The error
 // may have been rebuilt from a job's stored text, so texts are matched too.
 func buildFailureAdvice(err error) string {
-	if err != nil && (errors.Is(err, ErrBuildStorage) ||
+	if err != nil && (setupfail.From(err).Kind == setupfail.Disk || errors.Is(err, ErrBuildStorage) ||
 		strings.Contains(err.Error(), ErrBuildStorage.Error()) ||
 		strings.Contains(strings.ToLower(err.Error()), "no space left on device")) {
 		return "Free up disk space on the server and send your message again."

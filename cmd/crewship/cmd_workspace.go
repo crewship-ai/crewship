@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -638,7 +637,8 @@ var workspaceMemberListCmd = &cobra.Command{
 
 var workspaceMemberAddCmd = &cobra.Command{
 	Use:   "add <user-id>",
-	Short: "Add a member to the workspace",
+	Short: "Add an existing account to the workspace",
+	Long:  "Only for an instance administrator. Everybody else uses `crewship workspace member invite <email>`,\nand the person joins after they accept.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -796,6 +796,7 @@ func sendWorkspaceInvitation(cmd *cobra.Command, email, role string) error {
 	if err := addGuestPolicy(cmd, body); err != nil {
 		return err
 	}
+	confirmAdmin(cmd, body)
 	resp, err := client.Post("/api/v1/workspaces/"+wsID+"/invitations", body)
 	if err != nil {
 		return err
@@ -804,27 +805,11 @@ func sendWorkspaceInvitation(cmd *cobra.Command, email, role string) error {
 	if err := cli.CheckError(resp); err != nil {
 		return err
 	}
-
-	var inv struct {
-		Token string `json:"token,omitempty" yaml:"token,omitempty"`
-		ID    string `json:"id" yaml:"id"`
-		Email string `json:"email" yaml:"email"`
-		Role  string `json:"role" yaml:"role"`
-	}
+	var inv PendingInvite
 	if err := cli.ReadJSON(resp, &inv); err != nil {
 		return err
 	}
-
-	return resolvedFormatter(cmd).AutoHuman(inv, func() {
-		// Deliberately not "Invitation sent": no mail is sent. CreateInvitation
-		// holds no mailer, so this writes a row and nothing reaches the invitee.
-		// `workspace member invite` is the command that actually gets someone in.
-		cli.PrintSuccess(fmt.Sprintf("Invitation recorded for %s (%s role).", inv.Email, inv.Role))
-		cli.PrintWarning("No email was sent. Share the invitation link only with the intended recipient.")
-		if inv.Token != "" {
-			cmd.Println("Invitation link: " + strings.TrimRight(client.BaseURL, "/") + "/join#invitation_token=" + url.QueryEscape(inv.Token))
-		}
-	})
+	return resolvedFormatter(cmd).AutoHuman(inv, inv.print)
 }
 
 var workspaceInviteListCmd = &cobra.Command{
@@ -856,6 +841,9 @@ var workspaceInviteListCmd = &cobra.Command{
 			Status    string `json:"status" yaml:"status"`
 			ExpiresAt string `json:"expires_at" yaml:"expires_at"`
 			CreatedAt string `json:"created_at" yaml:"created_at"`
+			Approved  bool   `json:"approved" yaml:"approved"`
+			// The upgrade ended it; invite the person again.
+			CancelledByUpgrade bool `json:"cancelled_by_upgrade,omitempty" yaml:"cancelled_by_upgrade,omitempty"`
 		}
 		if err := cli.ReadJSON(resp, &invitations); err != nil {
 			return err
@@ -865,7 +853,11 @@ var workspaceInviteListCmd = &cobra.Command{
 		headers := []string{"ID", "EMAIL", "ROLE", "STATUS", "EXPIRES", "CREATED"}
 		var rows [][]string
 		for _, inv := range invitations {
-			rows = append(rows, []string{f.ShortID(inv.ID, truncateID(inv.ID, 12)), inv.Email, inv.Role, inv.Status, inv.ExpiresAt, inv.CreatedAt})
+			status := inv.Status
+			if inv.CancelledByUpgrade {
+				status = "cancelled by the upgrade, invite again"
+			}
+			rows = append(rows, []string{f.ShortID(inv.ID, truncateID(inv.ID, 12)), inv.Email, inv.Role, status, inv.ExpiresAt, inv.CreatedAt})
 		}
 		return f.Auto(invitations, headers, rows)
 	},
@@ -1006,8 +998,10 @@ func init() {
 
 	addGuestPolicyFlags(workspaceInviteCreateCmd)
 	addGuestPolicyFlags(workspaceInviteCmd)
+	addConfirmAdminFlag(workspaceInviteCreateCmd)
 	workspaceInviteCreateCmd.Flags().String("role", "MEMBER", "Role: ADMIN|MANAGER|MEMBER|VIEWER")
 	// Mirror the role flag on the parent so `workspace invite <email> --role ADMIN` works.
+	addConfirmAdminFlag(workspaceInviteCmd)
 	workspaceInviteCmd.Flags().String("role", "MEMBER", "Role: ADMIN|MANAGER|MEMBER|VIEWER")
 
 	workspaceMemberCmd.AddCommand(workspaceMemberListCmd)

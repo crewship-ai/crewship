@@ -41,3 +41,15 @@ func pipelineInvocationSource(ctx context.Context, q runauthority.Queryer, run, 
 	}
 	return run, nil
 }
+
+// routineRunOfAgentRun is the routine run whose step an agent run works on, or
+// "" when it works on none. A routine called from a step has the audience of
+// that run, not of the chat the calling routine was once written in.
+func routineRunOfAgentRun(ctx context.Context, q runauthority.Queryer, run, agent, workspace string) (string, error) {
+	var routineRun string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(c.pipeline_run_id),'') FROM journal_entries started
+		JOIN chats c ON c.id=json_extract(started.payload,'$.chat_id') AND c.workspace_id=started.workspace_id
+		WHERE started.trace_id=? AND started.agent_id=? AND started.workspace_id=? AND started.entry_type='run.started' AND json_valid(started.payload)`,
+		run, agent, workspace).Scan(&routineRun)
+	return routineRun, err
+}

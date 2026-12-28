@@ -25,7 +25,7 @@ import {
   DecisionBlock, DetailExpand, DetailFrame, Dock, HistoryReceipt, OriginChips, RailPart, RoleNote, outcomeLabel, type DecisionTone,
 } from "@/components/features/inbox-v2/inbox-detail-frame"
 import { MarkdownContent } from "@/components/features/issues/markdown-content"
-import { FourEyesNotice } from "@/components/features/escalations/four-eyes-notice"
+import { FourEyesNotice, fourEyesNoticeId } from "@/components/features/escalations/four-eyes-notice"
 import type { InboxItem } from "@/hooks/use-inbox"
 
 import { RoutineProposalDiff } from "./routine-proposal-diff"
@@ -349,11 +349,16 @@ export function DecisionCard({
           decides whether pressing one is worth anything. Every value is the
           server's read-time answer; the row never re-derives it. */}
       <FourEyesNotice
+        id={fourEyesNoticeId(item.id)}
         required={item.second_approver_required === true}
         byWorkspace={item.second_approver_by_workspace === true}
         byTier={item.second_approver_by_tier === true}
+        ownerUnknown={item.second_approver_owner_unknown === true}
+        requesterUnknown={item.second_approver_requester_unknown === true}
+        agentHref={item.requesting_agent_slug ? entityHref({ kind: "agent", slug: item.requesting_agent_slug, tab: "settings" }) : null}
         securityLevelLabel={item.security_level_label ?? null}
         agentSlug={fourEyesAgentOf(item)}
+        keeperRequest={["access", "execute"].includes(payloadString(item, "request_type"))}
       />
       <EvidenceFacts item={item} />
       {meta.missingEndpoint && (

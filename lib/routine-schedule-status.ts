@@ -16,6 +16,8 @@ export function scheduleLastStatusLabel(
   const status = s.last_status
   if (!status) return undefined
   if (status === "QUEUED") return "queued for capacity"
+  if (status === "CHECK_FAILED") return "start could not be checked"
+  if (status === "NEEDS_APPROVAL") return "version needs approval"
   if (status === "SKIPPED") {
     return s.last_skip_reason && Object.hasOwn(SKIP_LABELS, s.last_skip_reason)
       ? SKIP_LABELS[s.last_skip_reason]

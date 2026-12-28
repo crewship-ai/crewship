@@ -101,7 +101,7 @@ Preview, approve, reject, or explain the rule-merge proposals a consolidation ru
 GET /api/v1/consolidate/proposed/{id}/diff
 ```
 
-**Auth:** `MEMBER` or higher (matches Explain -- no write authority needed to preview).
+**Auth:** `MANAGER` or higher (matches Explain). A rule can repeat a private conversation.
 
 **Request:** `id` is the required proposal path parameter. Workspace context is
 supplied by the optional `X-Workspace-ID` header (or the authenticated session).
@@ -277,7 +277,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 GET /api/v1/consolidate/proposed/{id}/explain
 ```
 
-**Auth:** `MEMBER` or higher inside the workspace -- read-only, no write authority needed to review what was proposed.
+**Auth:** `MANAGER` or higher inside the workspace. A rule can repeat a private conversation.
 
 **Request:** `id` is the required proposal path parameter. Workspace context is
 supplied by the optional `X-Workspace-ID` header (or the authenticated session).
@@ -346,7 +346,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 A successful run:
 
-1. Loads recent journal entries per crew (filtered to candidate types: `peer.escalation`, `summary.generated`, `keeper.decision`, `mission.status_change`, `eval.regression_detected`).
+1. Loads recent journal entries per crew (filtered to candidate types: `peer.escalation`, `summary.generated`, `keeper.decision`, `mission.status_change`, `eval.regression_detected`). Verdicts (`summary.generated`) on runs from a person's chat, and questions an agent asked in one (`peer.escalation`), are left out.
 2. Calls the summarizer LLM (Ollama in production).
 3. Appends extracted rules to `{memoryRoot}/{crewSlug}/topics/learned-YYYY-MM-DD.md`.
 4. Emits `memory.consolidated` per crew with `rules_count` and output path in the payload.

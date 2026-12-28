@@ -1804,9 +1804,10 @@ When a routine is saved (by an agent via the sidecar, or by a user via the UI/CL
 - it declares an `integrations_required` the author crew can't currently satisfy (the same resolver the [run gate](#required-integrations) uses);
 - it has any `http`/egress step (or routine-level `egress_targets`);
 - it has any `code`-runtime step;
-- it declares `credentials_required`.
+- it declares `credentials_required`;
+- any step, hook or `foreach` body names a credential with [`{{ secrets.… }}`](#secrets-secrets-type). The reason names the credential, so putting another one into an approved routine is a new risk.
 
-Otherwise it's **safe** — only `agent_run` / `transform` / `call_pipeline` / `wait` steps over satisfiable integrations, no egress, no credentials.
+Otherwise it's **safe** — only `agent_run` / `transform` / `call_pipeline` / `wait` steps over satisfiable integrations, or `script` steps that are handed no credential. No egress, no credentials.
 
 - **Safe → `active`.** Goes live immediately, exactly as before.
 - **Risky → `proposed`.** The routine is persisted but **not runnable**, and a **blocking inbox item** is raised for `MANAGER+` (the same Inbox surface as proposed skills). Approve it to go live, or reject it.
@@ -1824,8 +1825,12 @@ crewship routine approve <slug>   # status → active, resolves the inbox item
 crewship routine reject  <slug>   # removes the routine, resolves the inbox item
 ```
 
-- `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve` — `MANAGER+`. Flips to `active`.
+- `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve` — `MANAGER+`. Flips to `active`. A routine that hands a stored secret to a step needs an `OWNER`, an `ADMIN`, or a `MANAGER` who is a member of the routine's crew; the same goes for importing one, publishing its draft, and editing it while it is live. Anyone else's edit of a live one is refused with `403`, and the live version keeps running.
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/reject` — `MANAGER+`. Soft-deletes the proposed routine.
+
+A schedule, a webhook or a run that names an older version needs an approval of that version: `crewship routine approve <slug> --version <n>`.
+
+The approval covers the routine's definition, not the files it runs. A script in `/crew/shared` can be changed by the crew's agents afterwards, so approve a secret only for a crew you trust with it.
 
 ### Disable / enable (OWNER/ADMIN airbag)
 
@@ -2794,6 +2799,8 @@ crewship routine bulk-replay --fingerprint <fp>      # replay every run in a fin
 ```
 
 A replay is stamped `is_replay=true` + `replay_of=<run_id>`; gate a step on `{{ env.is_replay }}` to skip a side effect (e.g. a notification) on replay. Full reference: [Run observability: tags, metadata, replay, errors](/manifest/routine).
+
+A replay belongs to the person who starts it. When the source run was started by a webhook, every replay of it, also a bulk replay or a replay of a replay, keeps the webhook protections: the restricted outbound access and the untrusted fence. Crewship does not record which value came from the sender, so in a replay every input value is fenced, including inputs the person changed. The same applies when the origin of the values is not known. A run started by a webhook fences `event`, `raw` and `headers`; once it has waited and continues, all its inputs are fenced.
 
 Three terminal-side observability surfaces, ordered by when you'd reach for each:
 

@@ -86,9 +86,11 @@ func TestProvisionBuildKitUsesCommitDaemonEngine(t *testing.T) {
 				t.Fatalf("commit daemon got %d version requests, want %d", daemon.versionCalls, tc.wantVersionCalls)
 			}
 			if tc.wantBuildKit {
+				// The shim prints only for the right daemon; without output
+				// the error would say so.
 				// A real build failure is returned, not swallowed by a
 				// fallback to the container installer.
-				if err == nil || !strings.Contains(err.Error(), shimMessage) {
+				if err == nil || !strings.Contains(err.Error(), "image_build, exit code 1: the cause is not shown") {
 					t.Fatalf("same-daemon BuildKit CLI was not invoked: %v", err)
 				}
 				if hasStep(*events, ProvStepFeatureInstall, ProvStatusCompleted) || len(daemon.committedIDs) != 0 {

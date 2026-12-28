@@ -1,5 +1,6 @@
 "use client"
 
+import { RunsWithheldNote } from "@/components/features/activity/runs-withheld-note"
 import { useEffect, useMemo, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import {
@@ -59,7 +60,7 @@ export function RunsView({ workspaceId }: RunsViewProps) {
     if (focusRunId) setFilter("all")
   }, [focusRunId])
 
-  const { runs, loading, error } = usePipelineRuns(workspaceId, filter)
+  const { runs, withheld, loading, error } = usePipelineRuns(workspaceId, filter)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
   // Auto-expand the focused run on mount + scroll it into view.
@@ -105,6 +106,7 @@ export function RunsView({ workspaceId }: RunsViewProps) {
 
       {/* Run list */}
       <div className="flex-1 overflow-y-auto">
+        {withheld && runs.length > 0 && <RunsWithheldNote />}
         {loading && runs.length === 0 ? (
           <div className="space-y-2 p-4">
             {[0, 1, 2].map((i) => (
@@ -114,7 +116,7 @@ export function RunsView({ workspaceId }: RunsViewProps) {
         ) : error ? (
           <div className="p-6 text-center text-xs text-destructive">Runs unavailable: {error}</div>
         ) : runs.length === 0 ? (
-          <EmptyState filter={filter} />
+          withheld ? <RunsWithheldNote /> : <EmptyState filter={filter} />
         ) : (
           <ul className="divide-y divide-foreground/[0.04]">
             {runs.map((run) => (

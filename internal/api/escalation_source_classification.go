@@ -8,6 +8,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
+// credentialOriginInput is the verified run a credential request comes from.
+type credentialOriginInput struct{ agentID, runID string }
+
 type sourceClassificationContext struct{ context.Context }
 
 func (sourceClassificationContext) Value(any) any { return nil }
@@ -18,9 +21,9 @@ func (sourceClassificationContext) Value(any) any { return nil }
 //
 // A routine step's escalation records its step effect in the same transaction
 // as the row (#5332); response is what the handler will answer.
-func (h *QueryHandler) insertEscalationSource(ctx context.Context, workspace, id string, classified bool, response any, query string, args []any) error {
+func (h *QueryHandler) insertEscalationSource(ctx context.Context, workspace, id string, classified bool, credential *credentialOriginInput, response any, query string, args []any) error {
 	stepEffect := routineStepEffectFrom(ctx) != nil
-	if !classified && !stepEffect {
+	if !classified && !stepEffect && credential == nil {
 		_, err := h.db.ExecContext(ctx, query, args...)
 		return err
 	}
@@ -31,6 +34,11 @@ func (h *QueryHandler) insertEscalationSource(ctx context.Context, workspace, id
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, query, args...); err != nil {
 		return err
+	}
+	if credential != nil {
+		if err = recordCredentialRequestOrigin(ctx, tx, originEscalation, id, workspace, credential.agentID, credential.runID); err != nil {
+			return err
+		}
 	}
 	if err = recordRoutineStepEffectTx(ctx, tx, http.StatusCreated, response); err != nil {
 		return err

@@ -42,6 +42,7 @@ import { AgentInstructionsExtras } from "./agent-instructions-extras"
 import { AgentPageBar } from "./crews-bar"
 import { AgentHumanInbox } from "./agent-human-inbox"
 import { AgentCommandLine } from "./agent-command-line"
+import { AgentApprovalOwner } from "./agent-approval-owner"
 import { RoutinesMovedNote } from "./agent-settings-parts"
 import { CrCard, CrLine, HeadChip, LeadMark } from "./cr-card"
 import { useCrewSpend } from "./crew-spend"
@@ -498,6 +499,7 @@ export function AgentCanvas({
           {tab === "settings" && (
             <>
               <AgentPageForm key={`identity:${agent.id}`} {...editorProps} inlineSections={["identity"]} inlineLabel="Identity" />
+              {isAdmin && <AgentApprovalOwner agentId={agent.id} agentName={agent.name} workspaceId={workspaceId} />}
               <AgentCommandLine agent={agent} />
               {canDelete && (
                 <CrCard title="Danger zone" concept="settings">

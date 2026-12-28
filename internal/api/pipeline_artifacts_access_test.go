@@ -30,6 +30,7 @@ func newRunArtifactAccessRig(t *testing.T) *runArtifactAccessRig {
 	crew := seedTestCrew(t, db, ws)
 	seedRunsPipeline(t, db, ws, "access_pipeline", "files")
 	seedRunRow(t, db, ws, "access_pipeline", "files", "access_run", "completed")
+	execOrFatal(t, db, `UPDATE pipeline_runs SET invoking_user_id=? WHERE id='access_run'`, owner)
 	execOrFatal(t, db, `INSERT INTO pipeline_step_executions(id,run_id,step_id,execution_path,attempt,kind,status,started_at)
 		VALUES('access_execution','access_run','write','/write',1,'script','completed','2026-12-20T00:00:00Z')`)
 	for _, id := range []string{"inside", "outside"} {

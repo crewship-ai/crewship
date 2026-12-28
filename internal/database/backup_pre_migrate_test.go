@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func newTestLogger() *slog.Logger {
@@ -174,34 +173,5 @@ func TestSnapshotBeforeMigrate_EnvOptOut(t *testing.T) {
 	}
 	if got := listSnapshots(t, dbPath); len(got) != 0 {
 		t.Errorf("opt-out failed, got snapshots: %v", got)
-	}
-}
-
-// TestPruneOldSnapshots feeds 12 fake snapshot files with monotonically
-// older mtimes and confirms the helper keeps the 10 newest.
-func TestPruneOldSnapshots(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "rotate.db")
-	base := filepath.Base(dbPath)
-
-	now := time.Now()
-	for i := 0; i < 12; i++ {
-		name := filepath.Join(dir, base+".pre-migrate-v1-to-v2-"+
-			now.Add(-time.Duration(i)*time.Hour).UTC().Format("20060102T150405Z")+".bak")
-		if err := os.WriteFile(name, []byte("dummy"), 0o600); err != nil {
-			t.Fatalf("write fake snapshot: %v", err)
-		}
-		// Force mtime to match the index so prune has deterministic ordering.
-		mtime := now.Add(-time.Duration(i) * time.Hour)
-		if err := os.Chtimes(name, mtime, mtime); err != nil {
-			t.Fatalf("chtimes: %v", err)
-		}
-	}
-
-	if err := pruneOldSnapshots(dbPath, 10, newTestLogger()); err != nil {
-		t.Fatalf("pruneOldSnapshots: %v", err)
-	}
-	if got := listSnapshots(t, dbPath); len(got) != 10 {
-		t.Errorf("expected 10 snapshots after prune, got %d", len(got))
 	}
 }

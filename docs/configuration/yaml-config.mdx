@@ -72,7 +72,8 @@ container:
                                 # runc only; a listed crew that cannot be fenced
                                 # does not start. Empty = off.
                                 # Env override: CREWSHIP_EGRESS_FENCE_CREWS (comma list)
-  crew_network_all: false       # Give each crew its own Docker bridge. Turning this
+  # crew_network_all: true      # Give each crew its own Docker bridge. Not set: crews
+                                # share one network. Turning this
                                 # off restores crew_network_crews. Requires native
                                 # crewshipd and a local daemon. Running crews move
                                 # on runtime replacement in either direction.

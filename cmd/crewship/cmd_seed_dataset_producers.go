@@ -29,6 +29,7 @@ type producerCard struct {
 	Payload         struct {
 		Pipeline string `json:"pipeline_id" yaml:"pipeline_id"`
 		Schedule string `json:"schedule_id" yaml:"schedule_id"`
+		Revision string `json:"revision" yaml:"revision"`
 		Policy   string `json:"catchup_policy" yaml:"catchup_policy"`
 		Missed   int    `json:"missed_count" yaml:"missed_count"`
 		Slug     string
@@ -427,7 +428,7 @@ func (p inboxProducer) exercise(ctx context.Context, kind, copy string) (dataset
 			}
 			if copy == "history" && card.State != "resolved" {
 				if kind == "escalation" {
-					err = opsRequest(p.c, "POST", p.root+"/pipeline-schedules/"+url.PathEscape(card.Payload.Schedule)+"/activate", map[string]any{}, nil)
+					err = opsRequest(p.c, "POST", p.root+"/pipeline-schedules/"+url.PathEscape(card.Payload.Schedule)+"/activate", map[string]any{"revision": card.Payload.Revision}, nil)
 				} else {
 					err = opsRequest(p.c, "PATCH", "/api/v1/inbox/"+url.PathEscape(card.ID), map[string]string{"state": "resolved"}, nil)
 				}

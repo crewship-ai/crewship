@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"context"
 	"database/sql"
 	"io"
 	"log/slog"
@@ -79,13 +80,20 @@ func BeforeWaitpointIdentities(t *testing.T) *sql.DB {
 // for testing portable restore from or into a schema without privacy markers.
 func BeforePrivateArtifactContext(t *testing.T) *sql.DB {
 	t.Helper()
-	return memoryWithoutMigration(t, "private_artifact_conversation_context")
+	const migration = "private_artifact_conversation_context"
+	// Later migrations read what this one adds, so the image stops at it.
+	return legacyMemory(t, "before-"+migration, migration, database.MigrateBefore)
 }
 
 func memoryWithoutMigration(t *testing.T, skip string) *sql.DB {
 	t.Helper()
+	return legacyMemory(t, "without-"+skip, skip, database.MigrateSkipping)
+}
+
+func legacyMemory(t *testing.T, variant, migration string, run func(context.Context, *sql.DB, *slog.Logger, string) error) *sql.DB {
+	t.Helper()
 	migrate := func(db *sql.DB) error {
-		return database.MigrateSkipping(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), skip)
+		return run(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), migration)
 	}
 	if os.Getenv("CREWSHIP_TEST_SHARED_TEMPLATE") == "0" {
 		db := NewMemDB(t)
@@ -94,7 +102,7 @@ func memoryWithoutMigration(t *testing.T, skip string) *sql.DB {
 		}
 		return db
 	}
-	path := legacyTemplate(t, "without-"+skip, func(path string) error {
+	path := legacyTemplate(t, variant, func(path string) error {
 		db := NewMemDB(t)
 		defer db.Close()
 		if err := migrate(db); err != nil {

@@ -222,6 +222,7 @@ func TestCovQListPeerConversationsPagination(t *testing.T) {
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('pf', 'crewP', ?, 'Viktor', 'viktor')`, wsID)
 	execOrFatal(t, db,
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('pt', 'crewP', ?, 'Nela', 'nela')`, wsID)
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, origin) VALUES ('chatP', 'pf', ?, 'ROUTINE')`, wsID)
 	execOrFatal(t, db,
 		`INSERT INTO peer_conversations (id, workspace_id, crew_id, chat_id, from_agent_id, to_agent_id, question, response, status, duration_ms, escalated, created_at, finished_at)
 		 VALUES ('pcP', ?, 'crewP', 'chatP', 'pf', 'pt', 'Q?', 'A!', 'COMPLETED', 1234, 1, '2025-01-01T12:00:00Z', '2025-01-01T12:00:05Z')`, wsID)
@@ -230,7 +231,7 @@ func TestCovQListPeerConversationsPagination(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crewP/peer-conversations?limit=10&offset=0", nil)
 	req.SetPathValue("crewId", "crewP")
-	req = req.WithContext(context.WithValue(req.Context(), ctxWorkspaceID, wsID))
+	req = req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxWorkspaceID, wsID), ctxUser, &AuthUser{ID: userID}))
 	w := httptest.NewRecorder()
 
 	h.ListPeerConversations(w, req)

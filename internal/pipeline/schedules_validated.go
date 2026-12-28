@@ -42,12 +42,25 @@ func (s *ScheduleStore) SaveValidated(ctx context.Context, in SaveScheduleInput)
 
 // ActivateValidated rolls back the activation as well as the enabled flag when
 // the draft's preset no longer satisfies the recipe selected at commit time.
-func (s *ScheduleStore) ActivateValidated(ctx context.Context, id string) (*Schedule, error) {
+//
+// revision is what the person saw (ReviewDraft); anything else, or none, is
+// ErrDraftChanged.
+func (s *ScheduleStore) ActivateValidated(ctx context.Context, id, revision string) (*Schedule, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("ActivateValidated: begin: %w", err)
 	}
 	defer tx.Rollback()
+	draft, err := getScheduleByID(ctx, tx, id)
+	if err == nil && draft.Activation == TriggerActivationDraft {
+		var now string
+		if now, _, err = draftRevision(ctx, tx, id); err == nil && now != revision {
+			err = ErrDraftChanged
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ActivateValidated: %w", err)
+	}
 	saved, err := activateSchedule(ctx, tx, id)
 	if err != nil {
 		return nil, fmt.Errorf("ActivateValidated: write: %w", err)

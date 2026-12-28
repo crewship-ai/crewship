@@ -4,7 +4,7 @@ import * as React from "react"
 import { Plug, Plus, Search, X } from "lucide-react"
 
 import { useWorkspace } from "@/hooks/use-workspace"
-import { confirmAgentTools, useAgentReach } from "@/hooks/use-agent-reach"
+import { useConfirmAgentReach, useAgentReach } from "@/hooks/use-agent-reach"
 import { Button } from "@/components/ui/button"
 import {
   CreateSurface,
@@ -59,9 +59,12 @@ type Scope = BindingMode | "off"
 type EditorApp = {
   toolkit: Toolkit
   mode: Scope
-  // Selected tool slugs (only meaningful for custom mode).
-  tools: Set<string>
+  // Selected tool slugs (only meaningful for custom mode). Null = the custom
+  // list the agent has, which the server does not tell; it stays until changed.
+  tools: Set<string> | null
 }
+
+const NO_TOOLS: Set<string> = new Set()
 
 const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
   { value: "full", label: "Full access" },
@@ -98,6 +101,7 @@ export function AccessEditor({
   const [busy, setBusy] = React.useState(false)
   const [err, setErr] = React.useState<string | null>(null)
   const scopeGeneration = React.useRef(0)
+  const { confirmAgentTools } = useConfirmAgentReach()
 
   // Load current bindings + inventory once on open.
   React.useEffect(() => {
@@ -134,8 +138,9 @@ export function AccessEditor({
         setApps(
           bindings.map((b) => ({
             toolkit: { slug: b.toolkit, logo: logos.get(b.toolkit) },
-            mode: b.mode,
-            tools: new Set(b.tools ?? []),
+            // A switched-off app stays off until somebody picks its access again.
+            mode: b.suspended ? "off" : b.mode,
+            tools: b.mode === "custom" && !b.tools && !b.suspended ? null : new Set(b.tools ?? []),
           })),
         )
       } catch (e) {
@@ -212,27 +217,28 @@ export function AccessEditor({
           .map((a) => ({
             toolkit: a.toolkit.slug,
             mode: a.mode as BindingMode,
-            ...(a.mode === "custom" ? { tools: Array.from(a.tools) } : {}),
+            ...(a.mode === "custom" && a.tools ? { tools: Array.from(a.tools) } : {}),
           })),
       }
+      // No app left is a removal of all of them, not a grant with an empty list.
+      const none = payload.apps.length === 0
       const r = await apiFetch(
         agentBindingURL(workspaceId, agentId),
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
+        none
+          ? { method: "DELETE" }
+          : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
       )
       if (!r.ok) {
         const body = await r.json().catch(() => null)
         throw new Error(body?.detail || `Failed (${r.status})`)
       }
-      // Before the guard below: the change holds even when this editor has moved on.
+      // Before the guard below: the change holds even when this editor has moved on,
+      // and is kept only for the person who made it.
       const saved = (await r.json().catch(() => null)) as { apps?: Pick<AgentBinding, "toolkit" | "mode" | "endpoint">[] } | null
       confirmAgentTools(
         workspaceId,
         agentId,
-        Array.isArray(saved?.apps) ? saved.apps.map((a) => ({ ...a, user_id: uid })) : null,
+        none ? [] : Array.isArray(saved?.apps) ? saved.apps.map((a) => ({ ...a, user_id: uid })) : null,
       )
       if (generation === scopeGeneration.current) onSaved()
     } catch (e) {
@@ -342,7 +348,7 @@ export function AccessEditor({
                         <ToolPicker
                           workspaceId={workspaceId}
                           toolkit={app.toolkit.slug}
-                          selected={app.tools}
+                          selected={app.tools ?? NO_TOOLS}
                           onChange={(next) => setTools(app.toolkit.slug, next)}
                         />
                       )}
@@ -677,7 +683,9 @@ export function AgentConnectorsCard({
                 acts as <span className="font-mono text-foreground/80">{actsAs}</span> ·
               </span>
             )}
-            {bindings.map((b) => (
+            {bindings.map((b) => b.suspended ? (
+              <span key={b.toolkit} className="text-[12px] text-muted-foreground">{b.toolkit}: off, connect it again</span>
+            ) : (
               <ScopeChip
                 key={b.toolkit}
                 toolkit={{ slug: b.toolkit }}

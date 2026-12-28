@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/crewship-ai/crewship/internal/passwordstate"
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
@@ -63,6 +64,11 @@ var ErrAccountLocked = errors.New("account locked")
 // ErrInvalidCredentials wraps wrong password / unknown email so the
 // signin handler can react without leaking which one it was.
 var ErrInvalidCredentials = errors.New("invalid credentials")
+
+// errSigninUnavailable marks a store failure that may be told to the caller:
+// one that is the same for every address, or that follows a correct password.
+// Any other failure would tell that the address has an account.
+var errSigninUnavailable = errors.New("sign-in unavailable")
 
 // dummyBcryptHash equalises the cost of "email doesn't exist" with
 // "email exists, wrong password". Without this, an attacker can walk a
@@ -191,11 +197,25 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 		// what is ordinary traffic.
 		hashedPwNS, lockedUntilNS sql.NullString
 	)
+	// A failure only some addresses can meet: answered, and timed, like an
+	// unknown address.
+	unread := func(err error) (string, string, error) {
+		_ = bcryptCompareHashAndPassword(dummyBcryptHash(), password)
+		return "", "", err
+	}
 	found, err := lookupUserByEmail(ctx, db,
 		`SELECT id, hashed_password, locked_until FROM users`,
 		email, &userID, &hashedPwNS, &lockedUntilNS)
 	if err != nil {
-		return "", "", fmt.Errorf("lockout: query user: %w", err)
+		// Reads no row, so it fails only when the lookup fails for every
+		// address. Any other failure depends on what is stored, and saying so
+		// would tell which addresses have accounts.
+		rows, outage := db.QueryContext(ctx, `SELECT id, hashed_password, locked_until FROM users LIMIT 0`)
+		if outage == nil {
+			_ = rows.Close()
+			return unread(fmt.Errorf("lockout: query user: %w", err))
+		}
+		return "", "", fmt.Errorf("lockout: query user: %w: %w", errSigninUnavailable, err)
 	}
 	if !found {
 		// Unknown email path. We deliberately do NOT advance
@@ -214,7 +234,7 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 	// No password set: indistinguishable, to a caller, from an unknown
 	// email — same dummy compare, same error, same absence of counter
 	// movement, so the two cannot be told apart by timing.
-	if !hashedPwNS.Valid || hashedPwNS.String == "" {
+	if !passwordstate.Usable(hashedPwNS.String) {
 		_ = bcryptCompareHashAndPassword(dummyBcryptHash(), password)
 		return "", "", ErrInvalidCredentials
 	}
@@ -263,7 +283,7 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 			// prevents an attacker who can write garbage into that
 			// column (or a buggy migration that produces it) from
 			// turning the lockout into a bypass.
-			return "", "", fmt.Errorf("lockout: parse locked_until %q: %w", lockedUntilNS.String, perr)
+			return unread(fmt.Errorf("lockout: parse locked_until %q: %w", lockedUntilNS.String, perr))
 		}
 		if now.Before(lockedUntil) {
 			return refuse()
@@ -272,6 +292,7 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 
 	nowStr := now.UTC().Format(time.RFC3339)
 	var level int
+	var place accountPlace
 	if device == "" {
 		// Take one slot in the bucket: drain it to now and add one, only
 		// while the drained level is below the threshold. No row back
@@ -279,7 +300,16 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 		// is that failure's count); a success clears the bucket.
 		// locked_until records when a full bucket next admits a check
 		// (admin views read it); it only ever moves forward.
-		err := db.QueryRowContext(ctx, `
+		// The epoch is read by the same writer: a reset is either before this
+		// slot or seen by the one who hands it back.
+		reserving, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return unread(fmt.Errorf("lockout: reserve: %w", err))
+		}
+		defer reserving.Rollback() //nolint:errcheck // no-op after the commit
+		lockUntil := now.Add(step).UTC().Format(time.RFC3339)
+		started := time.Now()
+		err = reserving.QueryRowContext(ctx, `
 			UPDATE users
 			   SET failed_login_count = d.level + 1,
 			       last_failed_login_at = ?,
@@ -290,14 +320,24 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 			  FROM (`+drainedLevelSQL+`) AS d
 			 WHERE users.id = d.id AND users.hashed_password = ? AND d.level < ?
 			RETURNING users.failed_login_count`,
-			nowStr, threshold, now.Add(step).UTC().Format(time.RFC3339),
+			nowStr, threshold, lockUntil,
 			nowStr, int64(step/time.Second), userID, hashedPw, threshold,
 		).Scan(&level)
 		if errors.Is(err, sql.ErrNoRows) {
+			_ = reserving.Rollback()
 			return refuse()
 		}
+		if err == nil {
+			place = accountPlace{userID: userID, hash: hashedPw, epoch: sources.accountEpoch(userID), started: started, drain: step}
+			if level >= threshold {
+				place.lock = lockUntil
+			}
+			err = reserving.Commit()
+		} else {
+			_ = reserving.Rollback()
+		}
 		if err != nil {
-			return "", "", fmt.Errorf("lockout: reserve: %w", err)
+			return unread(fmt.Errorf("lockout: reserve: %w", err))
 		}
 	}
 
@@ -315,7 +355,8 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 					`UPDATE users SET failed_login_count = MAX(0, failed_login_count - 1)
 					  WHERE id = ? AND hashed_password = ?`, userID, hashedPw)
 			}
-			return "", "", fmt.Errorf("lockout: bcrypt compare: %w", compareErr)
+			// Such a hash is refused before any work is done on the password.
+			return unread(fmt.Errorf("lockout: bcrypt compare: %w", compareErr))
 		}
 
 		if device != "" {
@@ -323,18 +364,11 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 			// but never past a full bucket: it must not push the
 			// level, and with it the wait of browsers without a
 			// cookie, beyond one drain of LockoutDuration.
-			res, err := db.ExecContext(ctx, `
-				UPDATE users
-				   SET failed_login_count = MIN(d.level + 1, ?),
-				       last_failed_login_at = ?
-				  FROM (`+drainedLevelSQL+`) AS d
-				 WHERE users.id = d.id AND users.hashed_password = ?`,
-				threshold, nowStr, nowStr, int64(step/time.Second), userID, hashedPw,
-			)
+			counted, err := sources.countDeviceFailure(ctx, db, userID, hashedPw, nowStr, step, threshold)
 			if err != nil {
 				return "", "", fmt.Errorf("lockout: bump: %w", err)
 			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
+			if !counted {
 				return "", "", ErrInvalidCredentials
 			}
 		}
@@ -350,9 +384,12 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 	// for the reset and keep the writer until the session is committed.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", "", fmt.Errorf("lockout: begin reset: %w", err)
+		return "", "", fmt.Errorf("lockout: begin reset: %w: %w", errSigninUnavailable, err)
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT signin`); err != nil {
+		return "", "", fmt.Errorf("lockout: begin reset: %w: %w", errSigninUnavailable, err)
+	}
 	var storedEmail string
 	var suspendedAt sql.NullString
 	err = tx.QueryRowContext(ctx, `UPDATE users SET failed_login_count = 0, locked_until = NULL
@@ -362,13 +399,29 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 		return "", "", ErrInvalidCredentials
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("lockout: reset: %w", err)
+		return "", "", fmt.Errorf("lockout: reset: %w: %w", errSigninUnavailable, err)
 	}
 	if finish != nil {
 		if suspendedAt.Valid {
 			return "", "", ErrAccountSuspended
 		}
 		if err := finish(tx, signinIdentity{userID, fullName, storedEmail, cred}); err != nil {
+			// The password was right, so this is no failed guess. Everything
+			// since the savepoint is undone and the slot handed back by the same
+			// writer. The source's slot goes back with every exit that reached
+			// no verdict.
+			if superseded := (*signInSuperseded)(nil); errors.As(err, &superseded) {
+				_, backErr := tx.ExecContext(ctx, `ROLLBACK TO signin`)
+				if backErr == nil && device == "" {
+					backErr = sources.handBack(ctx, tx, place)
+				}
+				if backErr == nil {
+					backErr = tx.Commit()
+				}
+				if backErr != nil {
+					return "", "", fmt.Errorf("lockout: hand back: %w: %w", errSigninUnavailable, backErr)
+				}
+			}
 			return "", "", err
 		}
 		// RETURNING precedes any AFTER triggers. Confirm the account still
@@ -377,14 +430,15 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users
 			WHERE id = ? AND hashed_password = ? AND email = ? AND suspended_at IS NULL)`,
 			userID, hashedPw, storedEmail).Scan(&current); err != nil {
-			return "", "", fmt.Errorf("lockout: confirm sign-in: %w", err)
+			return "", "", fmt.Errorf("lockout: confirm sign-in: %w: %w", errSigninUnavailable, err)
 		}
 		if !current {
 			return "", "", ErrInvalidCredentials
 		}
 	}
+	sources.resetAccount(userID) // Before the commit, while this is the only writer.
 	if err := tx.Commit(); err != nil {
-		return "", "", fmt.Errorf("lockout: commit reset: %w", err)
+		return "", "", fmt.Errorf("lockout: commit reset: %w: %w", errSigninUnavailable, err)
 	}
 	sources.forget(entry)
 	entry = nil
@@ -510,6 +564,7 @@ type sourceLockoutEntry struct {
 type sourceLockouts struct {
 	mu        sync.Mutex
 	entries   map[string]*sourceLockoutEntry
+	epochs    map[string]uint64 // By account, see accountEpoch.
 	lastPrune time.Time
 }
 
@@ -519,8 +574,80 @@ func sourceLockoutsFor(db *sql.DB) *sourceLockouts {
 	if v, ok := sourceLockoutsByDB.Load(db); ok {
 		return v.(*sourceLockouts)
 	}
-	v, _ := sourceLockoutsByDB.LoadOrStore(db, &sourceLockouts{entries: map[string]*sourceLockoutEntry{}})
+	v, _ := sourceLockoutsByDB.LoadOrStore(db, &sourceLockouts{entries: map[string]*sourceLockoutEntry{}, epochs: map[string]uint64{}})
 	return v.(*sourceLockouts)
+}
+
+// accountPlace is one slot a check took in the account's bucket.
+type accountPlace struct {
+	userID, hash string
+	epoch        uint64
+	started      time.Time
+	drain        time.Duration
+	lock         string // The locked_until this slot set by filling the bucket, or "".
+}
+
+// accountEpoch changes when the slots taken so far stop being part of
+// users.failed_login_count: a sign-in or an administrator emptied the bucket, or
+// a failure was not added because it was full. Without it, handing back a slot
+// from before a reset would take away a failure counted after it. Read and
+// change it only in a transaction that holds the database's writer. A password
+// change needs no epoch: every slot is tied to the hash it was checked against,
+// also when another process changes it. In memory, because the checks that hold
+// a slot do not outlive the process either.
+func (s *sourceLockouts) accountEpoch(userID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epochs[userID]
+}
+
+func (s *sourceLockouts) resetAccount(userID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.epochs[userID]++
+}
+
+// handBack takes one checked slot out of the bucket again. It leaves the count
+// alone when the slot is no longer in it: after a reset, or once the bucket has
+// drained by one since. Other failures, and a lock they set, stay.
+func (s *sourceLockouts) handBack(ctx context.Context, tx *sql.Tx, p accountPlace) error {
+	if s.accountEpoch(p.userID) != p.epoch || time.Since(p.started) >= p.drain {
+		return nil
+	}
+	// lock is set only when this slot filled the bucket. Nobody else was
+	// admitted after it, so nobody else set the same time.
+	_, err := tx.ExecContext(ctx, `UPDATE users
+		   SET failed_login_count = MAX(0, failed_login_count - 1),
+		       locked_until = CASE WHEN ? <> '' AND locked_until = ? THEN NULL ELSE locked_until END
+		 WHERE id = ? AND hashed_password = ?`, p.lock, p.lock, p.userID, p.hash)
+	return err
+}
+
+// countDeviceFailure adds a known device's failure to the account's bucket. It
+// reports false when the password changed meanwhile.
+func (s *sourceLockouts) countDeviceFailure(ctx context.Context, db *sql.DB, userID, hash, nowStr string, drain time.Duration, threshold int) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after the commit
+	var level int
+	err = tx.QueryRowContext(ctx, `SELECT d.level FROM (`+drainedLevelSQL+`) AS d JOIN users u ON u.id = d.id WHERE u.hashed_password = ?`,
+		nowStr, int64(drain/time.Second), userID, hash).Scan(&level)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET failed_login_count = ?, last_failed_login_at = ? WHERE id = ?`,
+		min(level+1, threshold), nowStr, userID); err != nil {
+		return false, err
+	}
+	if level >= threshold {
+		s.resetAccount(userID) // This failure has no slot of its own, so it keeps one that would go back.
+	}
+	return true, tx.Commit()
 }
 
 // clearSourceLockouts drops every per-source lock on userID. Called after

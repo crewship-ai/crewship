@@ -122,7 +122,7 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 	if h.channelAuth == nil {
 		return nil, ErrRerunForbidden
 	}
-	if ok, err := h.channelAuth.CanSubscribe(ctx, userID, "session:"+chatID); err != nil || !ok {
+	if ok, err := h.canAct(ctx, userID, chatID); err != nil || !ok {
 		return nil, ErrRerunForbidden
 	}
 

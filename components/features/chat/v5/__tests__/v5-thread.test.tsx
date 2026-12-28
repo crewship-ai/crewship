@@ -328,7 +328,7 @@ describe("V2 header and V3 agent card", () => {
     render(<QueryClientProvider client={new QueryClient()}><V5ThreadHeader agent={{ ...agent, id: "", llm_model: "claude-sonnet-4-5", _count: { skills: 2 } } as never} sessionTitle="Q3 review" isPrivate onNewSession={() => {}} /></QueryClientProvider>)
     expect(screen.getByTestId("v5-session-title")).toHaveTextContent("Q3 review")
     expect(screen.getByTestId("v5-private-chip")).toHaveTextContent("Private")
-    expect(screen.getByTestId("v5-private-chip")).toHaveAccessibleName("Private session: only you and workspace admins can see it")
+    expect(screen.getByTestId("v5-private-chip")).toHaveAccessibleName("Private chat. Who can see this chat")
     // One title: the session is the heading, the agent a quiet line under it, no slash between them.
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/^Q3 review/)
     expect(screen.getByTestId("v5-header-status")).toHaveTextContent(/^with Ledger/)

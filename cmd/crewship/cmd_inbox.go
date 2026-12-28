@@ -120,6 +120,7 @@ var inboxListCmd = &cobra.Command{
 				SourceID       string                 `json:"source_id" yaml:"source_id"`
 				Title          string                 `json:"title" yaml:"title"`
 				BodyMD         string                 `json:"body_md" yaml:"body_md"`
+				Warning        string                 `json:"warning,omitempty" yaml:"warning,omitempty"`
 				SenderType     string                 `json:"sender_type" yaml:"sender_type"`
 				SenderName     string                 `json:"sender_name" yaml:"sender_name"`
 				AvatarSeed     string                 `json:"avatar_seed,omitempty" yaml:"avatar_seed,omitempty"`
@@ -403,6 +404,7 @@ Examples:
 			SourceID       string                 `json:"source_id" yaml:"source_id"`
 			Title          string                 `json:"title" yaml:"title"`
 			BodyMD         string                 `json:"body_md" yaml:"body_md"`
+			Warning        string                 `json:"warning,omitempty" yaml:"warning,omitempty"`
 			SenderType     string                 `json:"sender_type" yaml:"sender_type"`
 			SenderName     string                 `json:"sender_name" yaml:"sender_name"`
 			AvatarSeed     string                 `json:"avatar_seed,omitempty" yaml:"avatar_seed,omitempty"`
@@ -441,10 +443,13 @@ Examples:
 			// computes it at read time. The CLI is the third surface offering a
 			// resolve on this row, and it was the third one saying nothing about
 			// the refusal that resolve would answer with.
-			SecondApproverRequired    bool   `json:"second_approver_required,omitempty" yaml:"second_approver_required,omitempty"`
-			SecondApproverByWorkspace bool   `json:"second_approver_by_workspace,omitempty" yaml:"second_approver_by_workspace,omitempty"`
-			SecondApproverByTier      bool   `json:"second_approver_by_tier,omitempty" yaml:"second_approver_by_tier,omitempty"`
-			SecurityLevelLabel        string `json:"security_level_label,omitempty" yaml:"security_level_label,omitempty"`
+			SecondApproverRequired     bool   `json:"second_approver_required,omitempty" yaml:"second_approver_required,omitempty"`
+			SecondApproverByWorkspace  bool   `json:"second_approver_by_workspace,omitempty" yaml:"second_approver_by_workspace,omitempty"`
+			SecondApproverByTier       bool   `json:"second_approver_by_tier,omitempty" yaml:"second_approver_by_tier,omitempty"`
+			SecondApproverOwnerUnknown bool   `json:"second_approver_owner_unknown,omitempty" yaml:"second_approver_owner_unknown,omitempty"`
+			SecondApproverNoRequester  bool   `json:"second_approver_requester_unknown,omitempty" yaml:"second_approver_requester_unknown,omitempty"`
+			RequestingAgentSlug        string `json:"requesting_agent_slug,omitempty" yaml:"requesting_agent_slug,omitempty"`
+			SecurityLevelLabel         string `json:"security_level_label,omitempty" yaml:"security_level_label,omitempty"`
 			// Evidence is the facts block: the consequences of granting this
 			// credential, as query results rather than advice. Pointers all the way
 			// down because absent ("the query failed, nobody knows") and
@@ -522,17 +527,12 @@ Examples:
 				case item.SecondApproverByTier:
 					why = tierReason(item.SecurityLevelLabel)
 				}
-				// The agent whose OWNER is refused — not the sender. On a keeper
-				// credential escalation the keeper raises the item, so SenderName
-				// is "Keeper" while the server compares the approver against the
-				// owner of the agent that ASKED. "whoever owns Keeper cannot
-				// resolve it" names nobody: the Keeper has no owner, and Riley
-				// does. A security notice pointing at the wrong party is as bad as
-				// one that never renders.
+				// The agent that ASKED, not the sender: on a keeper credential
+				// escalation the keeper raises the item, and nobody answers for it.
 				who := fourEyesAgent(item.Payload, from)
 				fmt.Printf("%s2nd approver required · %s%s\n", cli.Yellow, why, cli.Reset)
-				fmt.Printf("%swhoever owns %s cannot resolve it — someone else has to%s\n",
-					cli.Dim, who, cli.Reset)
+				note := fourEyesNote(who, item.SecondApproverNoRequester, item.SecondApproverOwnerUnknown)
+				fmt.Printf("%s%s%s\n", cli.Dim, note, cli.Reset)
 			}
 			// Before the body for the same reason the four-eyes notice is: these
 			// decide whether to press the button, and the body is the model's case
@@ -556,6 +556,9 @@ Examples:
 						fmt.Printf("  narrower credential  none for this provider\n")
 					}
 				}
+			}
+			if item.Warning != "" {
+				fmt.Printf("\n%s\n", item.Warning)
 			}
 			if item.BodyMD != "" {
 				fmt.Printf("\n%s\n", item.BodyMD)
@@ -657,10 +660,11 @@ Examples:
 			return err
 		}
 		var out struct {
-			ID      string `json:"id" yaml:"id"`
-			State   string `json:"state" yaml:"state"`
-			Action  string `json:"action" yaml:"action"`
-			Receipt struct {
+			ID          string `json:"id" yaml:"id"`
+			State       string `json:"state" yaml:"state"`
+			Action      string `json:"action" yaml:"action"`
+			QueuePaused bool   `json:"queue_paused,omitempty" yaml:"queue_paused,omitempty"`
+			Receipt     struct {
 				DeliveryID    string `json:"delivery_id" yaml:"delivery_id"`
 				RunID         string `json:"run_id" yaml:"run_id"`
 				DispatchState string `json:"dispatch_state" yaml:"dispatch_state"`
@@ -678,12 +682,23 @@ Examples:
 		}
 		switch out.Action {
 		case "answer":
+			if out.Receipt.DispatchState == "queued" {
+				behind := "the run in progress"
+				if out.Receipt.RunID != "" {
+					behind = "run " + out.Receipt.RunID
+				}
+				cli.PrintSuccess(fmt.Sprintf("Answered %s → waits until %s ends; receipt seq %d", out.ID, behind, out.Receipt.Seq))
+				break
+			}
 			run := out.Receipt.RunID
 			if run == "" {
-				run = "(queued behind the live run)"
+				run = "(not known)"
 			}
 			cli.PrintSuccess(fmt.Sprintf("Answered %s → delivered to the agent's session (%s), run %s; receipt seq %d",
 				out.ID, out.Receipt.DispatchState, run, out.Receipt.Seq))
+			if out.QueuePaused {
+				fmt.Fprintln(os.Stderr, "The run waits for an administrator to resume the queue.")
+			}
 		default:
 			cli.PrintSuccess(fmt.Sprintf("%s on %s → card resolved, session idle; receipt seq %d", out.Action, out.ID, out.Receipt.Seq))
 		}
@@ -1240,4 +1255,18 @@ func printPendingNetworkRequests(client *cli.Client) {
 		fmt.Printf("  %s:%d  %s asked for it in %s · approve: crewship crew network approve %s %s\n",
 			r.Host, r.Port, truncateString(who, 24), truncateString(r.CrewName, 24), r.CrewID, r.ID)
 	}
+}
+
+// fourEyesNote says who may not approve the request and what is left to do.
+func fourEyesNote(who string, noRequester, nobodyAnswers bool) string {
+	switch {
+	case noRequester:
+		return "nobody can approve it: it is not recorded who asked. Reject it and let the agent ask again. " +
+			"If a schedule, a webhook or an automation started the run, save it again first"
+	case nobodyAnswers:
+		return "nobody can approve it: nobody answered for " + who + " when it asked. An Owner or Admin can run " +
+			"'crewship agent approval-owner set'. Then reject this request and let the agent ask again"
+	}
+	return "whoever started the run, set up what started it or answers for " + who +
+		" cannot approve it, only reject it: someone else has to approve"
 }

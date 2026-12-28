@@ -45,7 +45,7 @@ func TestRestore_PilotLedgerBundleIntoAdoptingTarget(t *testing.T) {
 	if !checks.Schema.OK {
 		t.Fatalf("restore check refuses the pilot bundle: %+v", checks.Schema)
 	}
-	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
+	if _, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
 		t.Fatalf("RestoreBackup of a pilot bundle into an adopting target: %v", err)
 	}
 
@@ -53,7 +53,7 @@ func TestRestore_PilotLedgerBundleIntoAdoptingTarget(t *testing.T) {
 	if _, err := broken.ExecContext(ctx, `ALTER TABLE _migrations RENAME COLUMN version TO version_unreadable`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = backup.RestoreBackup(ctx, broken, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, DryRun: true})
+	_, err = backup.RestoreConfirmed(ctx, broken, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, DryRun: true})
 	if err == nil || !strings.Contains(err.Error(), "migration ledger") {
 		t.Fatalf("restore with an unreadable ledger: err = %v, want a refusal naming the ledger", err)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/mailer"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 )
@@ -33,6 +34,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	}
 	ws.SetJournal(r.Journal())
 	ws.invitationJournal = r.journal
+	ws.mail = mailer.NewFromEnv()
 	ws.policyJournal = r.journal
 	ws.SetStorageRoot(r.storagePath)
 	ws.presence = r.documentPresenceHub
@@ -303,6 +305,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 
 	// Integrations (MCP Gateway)
 	integrations := NewIntegrationHandler(r.db, r.logger)
+	integrations.mcpGatewayV1 = r.credentialsConfig != nil && r.credentialsConfig.MCPGatewayV1
 	if r.hub != nil {
 		integrations.SetHub(r.hub)
 	}
@@ -405,9 +408,9 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	r.authedMut("POST", "/api/v1/crews/{crewId}/integrations/{integrationId}/tools/refresh", roleManage, integrations.RefreshCrewIntegrationTools)
 	// Agent MCP bindings
 	r.mux.Handle("GET /api/v1/agents/{agentId}/integrations", authed(wsCtx(http.HandlerFunc(integrations.ListAgentBindings))))
-	r.authedMut("POST", "/api/v1/agents/{agentId}/integrations", roleCreate, integrations.CreateAgentBinding)
-	r.authedMut("PATCH", "/api/v1/agents/{agentId}/integrations/{integrationId}", roleCreate, integrations.UpdateAgentBinding)
-	r.authedMut("DELETE", "/api/v1/agents/{agentId}/integrations/{integrationId}", roleCreate, integrations.DeleteAgentBinding)
+	r.authedMut("POST", "/api/v1/agents/{agentId}/integrations", roleAgentEditor, integrations.CreateAgentBinding)
+	r.authedMut("PATCH", "/api/v1/agents/{agentId}/integrations/{integrationId}", roleAgentEditor, integrations.UpdateAgentBinding)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/integrations/{integrationId}", roleAgentEditor, integrations.DeleteAgentBinding)
 	// Resolve effective integrations for an agent (cascade: workspace → crew → agent bindings)
 	r.mux.Handle("GET /api/v1/agents/{agentId}/integrations/resolved", authed(wsCtx(http.HandlerFunc(integrations.ResolveAgentIntegrations))))
 
@@ -472,29 +475,29 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	r.authedMut("POST", "/api/v1/agents/{agentId}/release", roleCreate, agents.Release)
 	r.authedMut("POST", "/api/v1/agents/{agentId}/approve-hire", roleCreate, agents.ApproveHire)
 	r.mux.Handle("GET /api/v1/agents/{agentId}", authed(wsCtx(http.HandlerFunc(agents.Get))))
-	r.authedMut("PATCH", "/api/v1/agents/{agentId}", roleInline, agents.Update)
+	r.authedMut("PATCH", "/api/v1/agents/{agentId}", roleAgentEditor, agents.Update)
 	r.mux.Handle("GET /api/v1/agents/{agentId}/restricted-execution", authed(wsCtx(http.HandlerFunc(agents.GetRestrictedProfile))))
-	r.authedMut("PUT", "/api/v1/agents/{agentId}/restricted-execution", roleInline, agents.UpdateRestrictedProfile)
-	r.authedMut("DELETE", "/api/v1/agents/{agentId}", roleInline, agents.Delete)
+	r.authedMut("PUT", "/api/v1/agents/{agentId}/restricted-execution", roleAgentEditor, agents.UpdateRestrictedProfile)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}", roleAgentEditor, agents.Delete)
 	// Webhook signing secret is show-once (#999): no read endpoint exists,
-	// rotate mints + returns the new value exactly once. Gate is inline
-	// (canEditAgent) — same as Update.
-	r.authedMut("POST", "/api/v1/agents/{agentId}/webhook-secret/rotate", roleInline, agents.RotateWebhookSecret)
-	r.authedMut("POST", "/api/v1/agents/{agentId}/webhook-secret/confirm", roleInline, agents.ConfirmWebhookSecret)
-	r.authedMut("DELETE", "/api/v1/agents/{agentId}/webhook-secret/previous", roleInline, agents.RevokePreviousWebhookSecret)
+	// rotate mints + returns the new value exactly once. Same gate
+	// as Update.
+	r.authedMut("POST", "/api/v1/agents/{agentId}/webhook-secret/rotate", roleAgentEditor, agents.RotateWebhookSecret)
+	r.authedMut("POST", "/api/v1/agents/{agentId}/webhook-secret/confirm", roleAgentEditor, agents.ConfirmWebhookSecret)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/webhook-secret/previous", roleAgentEditor, agents.RevokePreviousWebhookSecret)
 
 	// Persisted avatar (#1297). GET is readable by any workspace member —
-	// rosters render each other — while PUT/DELETE take the same inline
+	// rosters render each other — while PUT/DELETE take the same
 	// per-agent edit gate as Update. PUT is write-once by design; see
 	// agents_avatar.go.
 	r.mux.Handle("GET /api/v1/agents/{agentId}/avatar", authed(wsCtx(http.HandlerFunc(agents.ServeAvatar))))
-	r.authedMut("PUT", "/api/v1/agents/{agentId}/avatar", roleInline, agents.PutAvatar)
-	r.authedMut("DELETE", "/api/v1/agents/{agentId}/avatar", roleInline, agents.DeleteAvatar)
+	r.authedMut("PUT", "/api/v1/agents/{agentId}/avatar", roleAgentEditor, agents.PutAvatar)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/avatar", roleAgentEditor, agents.DeleteAvatar)
 
 	// Agent skills
 	r.mux.Handle("GET /api/v1/agents/{agentId}/skills", authed(wsCtx(http.HandlerFunc(agents.ListSkills))))
-	r.authedMut("POST", "/api/v1/agents/{agentId}/skills", roleCreate, agents.AddSkill)
-	r.authedMut("DELETE", "/api/v1/agents/{agentId}/skills/{skillId}", roleCreate, agents.RemoveSkill)
+	r.authedMut("POST", "/api/v1/agents/{agentId}/skills", roleAgentEditor, agents.AddSkill)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/skills/{skillId}", roleAgentEditor, agents.RemoveSkill)
 
 	// Agent credentials
 	r.mux.Handle("GET /api/v1/agents/{agentId}/credentials", authed(wsCtx(http.HandlerFunc(agents.ListCredentials))))
@@ -539,14 +542,14 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/card", authed(wsCtx(http.HandlerFunc(agentCard.Card))))
 	r.mux.Handle("GET /api/v1/crews/{crewId}/memory", authed(wsCtx(http.HandlerFunc(persona.CrewMemoryInventory))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/persona", authed(wsCtx(http.HandlerFunc(persona.GetAgentPersona))))
-	r.authedMut("PUT", "/api/v1/agents/{agentId}/persona", roleCreate, persona.PutAgentPersona)
-	r.authedMut("DELETE", "/api/v1/agents/{agentId}/persona", roleCreate, persona.DeleteAgentPersona)
+	r.authedMut("PUT", "/api/v1/agents/{agentId}/persona", roleAgentEditor, persona.PutAgentPersona)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/persona", roleAgentEditor, persona.DeleteAgentPersona)
 	// openapi: query limit:integer
 	r.mux.Handle("GET /api/v1/agents/{agentId}/persona/history", authed(wsCtx(http.HandlerFunc(persona.GetAgentPersonaHistory))))
-	r.authedMut("POST", "/api/v1/agents/{agentId}/persona/suggest", roleCreate, persona.SuggestAgentPersona)
+	r.authedMut("POST", "/api/v1/agents/{agentId}/persona/suggest", roleAgentEditor, persona.SuggestAgentPersona)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/persona", authed(wsCtx(http.HandlerFunc(persona.GetCrewPersona))))
-	r.authedMut("PUT", "/api/v1/crews/{crewId}/persona", roleCreate, persona.PutCrewPersona)
-	r.authedMut("DELETE", "/api/v1/crews/{crewId}/persona", roleCreate, persona.DeleteCrewPersona)
+	r.authedMut("PUT", "/api/v1/crews/{crewId}/persona", roleCreate, r.onlyCrewReach(persona.PutCrewPersona))
+	r.authedMut("DELETE", "/api/v1/crews/{crewId}/persona", roleCreate, r.onlyCrewReach(persona.DeleteCrewPersona))
 
 	// PR-G F4.1 UX — per-agent self-learning posture (v106). Flag
 	// governs whether keeper evaluator ALLOW decisions auto-apply
@@ -556,6 +559,12 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	learning := NewLearningHandler(r.db, r.logger)
 	r.mux.Handle("GET /api/v1/agents/{agentId}/learning", authed(wsCtx(http.HandlerFunc(learning.Get))))
 	r.authedMut("PATCH", "/api/v1/agents/{agentId}/learning", roleManage, learning.Patch)
+
+	// Who answers for the approvals of an agent without a recorded creator.
+	approvalOwner := NewApprovalOwnerHandler(r.db, r.journal, r.logger)
+	r.mux.Handle("GET /api/v1/agents/{agentId}/approval-owner", authed(wsCtx(http.HandlerFunc(approvalOwner.Get))))
+	r.authedMut("PUT", "/api/v1/agents/{agentId}/approval-owner", roleManage, approvalOwner.Put)
+	r.authedMut("DELETE", "/api/v1/agents/{agentId}/approval-owner", roleManage, approvalOwner.Delete)
 
 	// PR-E F6 — Peer card endpoints (per-agent operator view).
 	peers := NewPeerCardHandler(r.db, r.logger, r.outputBasePath)

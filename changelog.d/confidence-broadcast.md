@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Live `confidence.low` and `escalation.created` events carry the task's id, not the agent's reason or question.** People who decide read them in the escalation, and integrations in the escalations API.

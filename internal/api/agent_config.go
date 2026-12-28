@@ -1672,7 +1672,8 @@ func (h *InternalHandler) defaultComposioConnector(ctx context.Context, workspac
 	}
 	var u, s sql.NullString
 	if err := h.db.QueryRowContext(ctx,
-		`SELECT default_user_id, default_mcp_server_id FROM composio_settings WHERE workspace_id = ?`, workspaceID).Scan(&u, &s); err != nil {
+		`SELECT default_user_id, default_mcp_server_id FROM composio_settings
+		  WHERE workspace_id = ? AND label IS NOT NULL AND encrypted_api_key <> ''`, workspaceID).Scan(&u, &s); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			h.logger.Warn("resolve default composio settings", "workspace_id", workspaceID, "error", err)
 		}
@@ -1918,6 +1919,12 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 		if defaultActive && (srv.icon == nil || *srv.icon != "composio") {
 			continue
 		}
+		// A Composio app without the workspace's key is suspended.
+		if srv.icon != nil && *srv.icon == "composio" {
+			if b := agentBindings[srv.id]; b == nil || b.credID == nil || *b.credID == "" || h.isComposioServerKey(credTokens[*b.credID]) {
+				continue
+			}
+		}
 		entry := mcpServerEntry{
 			ID: srv.id, Name: srv.name, DisplayName: srv.displayName,
 			Transport: srv.transport, Endpoint: srv.endpoint, Command: srv.command,
@@ -2126,8 +2133,8 @@ func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentI
 		return mcpServerEntry{}, false
 	}
 	token, derr := decryptCredential(encVal)
-	if derr != nil || token == "" || isPendingSentinel(token) {
-		h.logger.Warn("default composio: decrypt managed key", "workspace_id", wsID, "error", derr)
+	if derr != nil || token == "" || isPendingSentinel(token) || h.isComposioServerKey(token) {
+		h.logger.Warn("default composio: managed key not usable", "workspace_id", wsID, "error", derr)
 		return mcpServerEntry{}, false
 	}
 	entry.CredToken = token

@@ -17,6 +17,7 @@ func TestEnvironmentsPhase(t *testing.T) {
 	}{
 		{"no manifest", nil, "skipped", "no manifest"},
 		{"no crews", &backup.Manifest{}, "skipped", "no crew container"},
+		{"container not readable", &backup.Manifest{Contents: backup.Contents{MissingContainerCrews: []string{"a"}}}, "skipped", "1 crew container(s) could not be read"},
 		{"captured in the store", &backup.Manifest{Contents: backup.Contents{Environments: []backup.EnvironmentSummary{{Crew: "a", Bytes: 3 << 20}, {Crew: "b", Bytes: 1 << 20}}}},
 			"done", "2 environment(s) captured, 4.0 MiB of image layers in the shared environment store"},
 		{"captured inline", &backup.Manifest{Contents: backup.Contents{Environments: []backup.EnvironmentSummary{{Crew: "a", Bytes: 10, Inline: true}}}},

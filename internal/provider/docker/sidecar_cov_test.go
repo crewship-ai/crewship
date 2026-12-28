@@ -6,6 +6,7 @@ package docker
 // code under test touches (same approach as fakeapi_test.go).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1469,5 +1470,27 @@ func TestStopCrewService_OnlyStopsExactOwnedService(t *testing.T) {
 	}
 	if len(stopped) != 1 || !strings.Contains(stopped[0], "/owned/") {
 		t.Fatalf("foreign service stopped: %v", stopped)
+	}
+}
+
+// A failed pull with a local copy ends well, so only the log says anything: it
+// names the service's image and the kind of failure, not the registry's answer.
+func TestServiceLogsDoNotRepeatTheRuntimesAnswer(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	p := newCovProvider(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/images/create") {
+			http.Error(w, `{"message":"unauthorized: token MARK-VALUE"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:local"})
+	})
+	p.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if err := p.pullSidecarImage(context.Background(), "redis:7"); err != nil {
+		t.Fatalf("the local copy was not used: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "using local copy") || !strings.Contains(got, "image=redis:7") || !strings.Contains(got, "kind=denied") || strings.Contains(got, "MARK-") {
+		t.Fatalf("log: %s", got)
 	}
 }

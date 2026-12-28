@@ -92,10 +92,11 @@ func (h *AgentInboxHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		resp.Unavailable = append(resp.Unavailable, "approvals")
 	}
 
-	// Writers use PENDING/RUNNING; retain legacy lowercase queued rows too.
+	// Writers use PENDING/RUNNING; retain legacy lowercase queued rows too. The
+	// counts hold what the person finds in the lists.
 	if err := h.db.QueryRowContext(r.Context(),
-		`SELECT COUNT(*) FROM assignments WHERE workspace_id = ? AND assigned_to_id = ? AND UPPER(status) IN ('PENDING', 'QUEUED', 'RUNNING')`,
-		workspaceID, agentID).Scan(&resp.AssignmentsOpen); err != nil {
+		`SELECT COUNT(*) FROM assignments a WHERE a.workspace_id = ? AND a.assigned_to_id = ? AND UPPER(a.status) IN ('PENDING', 'QUEUED', 'RUNNING') AND `+chataudience.AssignmentReadSQL("a"),
+		append([]any{workspaceID, agentID}, chataudience.HandedWorkReadArgs(approvalViewer)...)...).Scan(&resp.AssignmentsOpen); err != nil {
 		h.logger.Warn("inbox: assignments count", "err", err, "agent_id", agentID)
 		resp.Unavailable = append(resp.Unavailable, "assignments")
 	}
@@ -122,8 +123,8 @@ func (h *AgentInboxHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		viewerID = user.ID
 	}
 	escalationArgs := []any{workspaceID, agentID, escalationStatusResolved, escalationStatusExpired, escalationStatusCancelled}
-	escalationArgs = append(escalationArgs, chataudience.VerifiedTextReadArgs(viewerID)...)
-	if err := h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM escalations e WHERE e.workspace_id=? AND e.from_agent_id=? AND e.status NOT IN (?,?,?) AND (NOT (`+chataudience.VerifiedTextSourceSQL+`) OR (`+chataudience.VerifiedTextReadSQL+`))`, escalationArgs...).Scan(&resp.EscalationsOpen); err != nil {
+	escalationArgs = append(escalationArgs, chataudience.EscalationReadArgs(viewerID)...)
+	if err := h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM escalations e WHERE e.workspace_id=? AND e.from_agent_id=? AND e.status NOT IN (?,?,?) AND `+chataudience.EscalationReadSQL+``, escalationArgs...).Scan(&resp.EscalationsOpen); err != nil {
 		h.logger.Warn("inbox: escalations count", "err", err, "agent_id", agentID)
 		resp.Unavailable = append(resp.Unavailable, "escalations")
 	}
@@ -141,9 +142,10 @@ func (h *AgentInboxHandler) Handle(w http.ResponseWriter, r *http.Request) {
 			LEFT JOIN agents to_a ON to_a.id = pc.to_agent_id
 			WHERE pc.workspace_id = ? AND pc.crew_id = ?
 			  AND (pc.from_agent_id = ? OR pc.to_agent_id = ?)
+			  AND `+chataudience.PeerConversationReadSQL("pc")+`
 			ORDER BY pc.created_at DESC
 			LIMIT 20
-		`, workspaceID, crewID.String, agentID, agentID)
+		`, append([]any{workspaceID, crewID.String, agentID, agentID}, chataudience.HandedWorkReadArgs(viewerID)...)...)
 		if err != nil {
 			h.logger.Warn("inbox: peer messages", "err", err, "agent_id", agentID)
 			resp.Unavailable = append(resp.Unavailable, "peers")

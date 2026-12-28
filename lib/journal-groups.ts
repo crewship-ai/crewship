@@ -162,6 +162,7 @@ export const ENTRY_TYPES_BY_GROUP: Record<EntryGroup, string[]> = {
     "eval.metric",
     "eval.regression_detected",
     "agent.error",
+    "agent.caller_unproven",
     "onboarding.proposal_applied",
     "queue.sweeper_pumped",
     "policy.changed",

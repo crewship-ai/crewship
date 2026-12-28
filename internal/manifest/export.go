@@ -60,6 +60,10 @@ func ExportCrew(ctx context.Context, c *Client, slug string, opts ExportOptions)
 	if deref(crew.ServicesJSON) == serviceconfig.Redacted {
 		return "", fmt.Errorf("crew %q: private service configuration cannot be exported; use the original manifest", slug)
 	}
+	if crew.Environment.Hidden() {
+		// Without it the manifest would describe a different crew.
+		return "", fmt.Errorf("crew %q: only an owner, an admin or a manager of this crew can export it, because the manifest holds its full configuration", slug)
+	}
 	agents, err := c.ListAgentsByCrew(ctx, crew.ID)
 	if err != nil {
 		return "", fmt.Errorf("list agents: %w", err)

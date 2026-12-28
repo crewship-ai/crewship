@@ -38,6 +38,10 @@ func (s *Server) handleListCrews(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	s.proxyToAPI(w, r, http.MethodGet, "/api/v1/internal/crews?workspace_id="+s.ipc.WorkspaceID)
 }
 
@@ -48,6 +52,14 @@ func (s *Server) handleCrewTelemetry(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	// A routine script has no agent and no token; it reads its own crew. Any
+	// token that is sent has to be a valid one.
+	if bearerToken(r) != "" {
+		var ok bool
+		if r, ok = s.routeCaller(w, r); !ok {
+			return
+		}
+	}
 	s.proxyToAPI(w, r, http.MethodGet, "/api/v1/internal/crews/telemetry?workspace_id="+url.QueryEscape(s.ipc.WorkspaceID))
 }
 
@@ -56,6 +68,10 @@ func (s *Server) handleCrewTelemetry(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListCrewConnections(w http.ResponseWriter, r *http.Request) {
 	if s.ipc == nil {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
+		return
+	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
 		return
 	}
 	s.proxyToAPI(w, r, http.MethodGet, "/api/v1/internal/crew-connections?workspace_id="+s.ipc.WorkspaceID)
@@ -82,6 +98,10 @@ func (s *Server) handleListCrewConnections(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	if s.ipc == nil {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
+		return
+	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
 		return
 	}
 	// #1031: scope the metadata listing to this crew so the agent can't
@@ -177,6 +197,10 @@ func (s *Server) handleCreateCrew(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	s.proxyToAPI(w, r, http.MethodPost, "/api/v1/internal/crews?workspace_id="+s.ipc.WorkspaceID)
 }
 
@@ -185,6 +209,10 @@ func (s *Server) handleCreateCrew(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if s.ipc == nil {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
+		return
+	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
 		return
 	}
 	s.proxyToAPI(w, r, http.MethodPost, "/api/v1/internal/agents?workspace_id="+s.ipc.WorkspaceID)
@@ -241,21 +269,16 @@ func (s *Server) proxyToAPIFiltered(
 		return
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
-	if token := routineSourceToken(ctx); token != "" {
-		req.Header.Set("X-Crewship-Run-Token", token)
-	}
+	setRunProof(req, ctx)
 	if bodyReader != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	// Propagate end-user attribution through the sidecar so the backend
-	// handler can dual-path: user-attributed (capability check) vs.
-	// autonomous-agent (autonomy_level check). Headers are pass-through
-	// — the chat-bridge / CLI repl sets them on the inbound request when
-	// the action was end-user-initiated (slash command); autonomous-agent
-	// tool calls leave them empty and the backend falls back to the
-	// autonomy gate. Source is informational for audit (chat-ui vs cli-
-	// repl vs anything-else) and never gates behaviour by itself.
+	// Pass X-Caller-User-Id and X-Caller-Source on when the inbound request
+	// has them. Nothing in Crewship sets them: chat and the CLI do not send
+	// them, so only a process in the container can. The server refuses a named
+	// person without proof and handles a request without one as the agent's own.
+	// Source is informational and never gates behaviour.
 	//
 	// See PRD-SLASH-CAPABILITIES-2026.md §6.3 — these headers are the
 	// dual-path discriminator the backend handler reads via
@@ -268,9 +291,9 @@ func (s *Server) proxyToAPIFiltered(
 	// inside the same container — i.e. the agent process and any tooling
 	// it launched. By design that includes potentially-malicious agent
 	// output (e.g. a tool call that constructs an arbitrary HTTP request
-	// against localhost). A compromised agent could set its OWN
-	// X-Caller-User-Id header to a different user's id and the backend
-	// would log + audit the operation as that other user.
+	// against localhost), including one that names any person here. The server
+	// takes the header for a person only with a signature, which nothing on
+	// this side of the port can make.
 	//
 	// The mitigations are operational, not protocol-level:
 	//
@@ -279,27 +302,15 @@ func (s *Server) proxyToAPIFiltered(
 	//     address is also loopback (remoteIsLoopback) so a peer crew on
 	//     the same Docker bridge can't reach this port via Host-header
 	//     spoofing.
-	//   - Capability-gated endpoints (commit 6) only TRUST the header in
-	//     the slash-command path; autonomous tool calls go through a
-	//     SEPARATE backend route family that ignores the header and gates
-	//     on the crew's autonomy_level instead.
-	//   - The chat-bridge / CLI repl are the only legit setters; both run
-	//     OUTSIDE the agent container, attach the header before sending
-	//     to the sidecar, and the agent process can't intercept that
-	//     in-flight (different namespace).
 	//
 	// ID1 (PRD §11): X-Caller-User-Id is attacker-influenceable — the agent
 	// process can hit this loopback port and set any user id. We deliberately
 	// do NOT sign it here: signing an agent-supplied value would turn the
 	// sidecar into a signing oracle and defeat the backend's signature check
 	// entirely (a compromised agent could mint a "trusted" id for any user).
-	// The header is still forwarded for the NON-privileged dual-path
-	// attribution (audit / capability for slash actions, which gate on the
-	// crew's autonomy_level — never on this forgeable header). Privileged
-	// credential mutation requires a valid X-Caller-Signature that nothing on
-	// this agent-reachable hop can produce, so the backend
-	// (internal/api/internal_credentials_mutate.go) rejects it outright —
-	// autonomous-agent credential mutation is intentionally unsupported. A
+	// The header is still forwarded, so the server sees the claim and refuses
+	// it: a named person needs a valid X-Caller-Signature that nothing on this
+	// agent-reachable hop can produce (internal/api/unproven_caller.go). A
 	// future trusted, out-of-container signer can attach a real signature
 	// (internaltoken.SignCaller) without reopening the oracle here.
 	if callerID := r.Header.Get("X-Caller-User-Id"); callerID != "" {

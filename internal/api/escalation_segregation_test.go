@@ -38,6 +38,7 @@ func seedSoDEscalation(t *testing.T, db *sql.DB, escID, wsID, crewID, agentID st
 		(id, workspace_id, crew_id, chat_id, from_agent_id, reason, type, status, created_at)
 		VALUES (?, ?, ?, 'sod-chat', ?, 'store cred', 'CREDENTIAL', 'PENDING', datetime('now'))`,
 		escID, wsID, crewID, agentID)
+	proveOwnerAsked(t, db, originEscalation, escID, wsID, agentID)
 }
 
 func TestResolveEscalation_SegregationOfDuties(t *testing.T) {
@@ -63,11 +64,11 @@ func TestResolveEscalation_SegregationOfDuties(t *testing.T) {
 			wantStatus: http.StatusForbidden,
 		},
 		{
-			name:       "toggle ON: initiator/owner rejected on reject too (approver != initiator, any action)",
+			name:       "toggle ON: initiator/owner may still reject, which gives nobody access",
 			toggleOn:   true,
 			useOwner:   true,
 			action:     "reject",
-			wantStatus: http.StatusForbidden,
+			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "toggle ON: a different eligible approver is allowed",

@@ -5,7 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/conversation"
+	"github.com/crewship-ai/crewship/internal/documents"
 )
 
 // chat_participants.go — group-chat membership. Same non-standard tenancy gate
@@ -169,5 +174,132 @@ func TestParticipants_Remove(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("colleague still present after remove (%d rows)", n)
+	}
+}
+
+func addParticipant(h *ChatParticipantsHandler, chatID, userID, by string) *httptest.ResponseRecorder {
+	req := partReq("POST", "/api/v1/chats/"+chatID+"/participants", `{"user_id":"`+userID+`"}`, by)
+	req.SetPathValue("chatId", chatID)
+	rr := httptest.NewRecorder()
+	h.Add(rr, req)
+	return rr
+}
+
+// chatPeople is the visibility of a chat and how many people are on its roster.
+func chatPeople(t *testing.T, h *ChatParticipantsHandler, chatID string) (visibility string, people int) {
+	t.Helper()
+	if err := h.db.QueryRow(`SELECT visibility,(SELECT count(*) FROM chat_participants WHERE chat_id=chats.id) FROM chats WHERE id=?`, chatID).Scan(&visibility, &people); err != nil {
+		t.Fatal(err)
+	}
+	return visibility, people
+}
+
+func canReadChat(t *testing.T, h *ChatParticipantsHandler, chatID, userID string) bool {
+	t.Helper()
+	ok, err := chataudience.CanRead(t.Context(), h.db, chatID, userID)
+	if err != nil {
+		t.Fatalf("read audience: %v", err)
+	}
+	return ok
+}
+
+// A chat with a private artifact closes for everybody when it becomes a group,
+// and nothing opens it again. So nobody can be added, and nothing changes.
+func TestParticipants_Add_PrivateArtifactChatStaysReadableByAuthor(t *testing.T) {
+	h, ownerID, colleagueID, outsiderID, chatID := setupParticipantsTestBed(t)
+	// The outsider joins as the author of the chat, so that the author and the
+	// Owner of the workspace are two people.
+	authorID := outsiderID
+	execOrFatal(t, h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) SELECT 'm-author',workspace_id,?,'MEMBER' FROM chats WHERE id=?`, authorID, chatID)
+	execOrFatal(t, h.db, `UPDATE chats SET created_by=?,private_artifact_author_user_id=? WHERE id=?`, authorID, authorID, chatID)
+	for _, reader := range []string{authorID, ownerID} {
+		if !canReadChat(t, h, chatID, reader) {
+			t.Fatalf("%s cannot read the chat before the change, so this proves nothing", reader)
+		}
+	}
+	for _, by := range []string{authorID, ownerID} {
+		for _, who := range []string{colleagueID, authorID} {
+			rr := addParticipant(h, chatID, who, by)
+			if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), privateArtifactChatStaysPrivate) {
+				t.Errorf("%s adds %s: %d %s, want 409 with the reason", by, who, rr.Code, rr.Body)
+			}
+			if visibility, people := chatPeople(t, h, chatID); visibility != "private" || people != 0 {
+				t.Fatalf("a refused request changed the chat: visibility %q, %d people", visibility, people)
+			}
+		}
+	}
+	for _, reader := range []string{authorID, ownerID} {
+		if !canReadChat(t, h, chatID, reader) {
+			t.Errorf("%s cannot read the chat any more", reader)
+		}
+	}
+	if canReadChat(t, h, chatID, colleagueID) {
+		t.Error("the colleague can read the private chat")
+	}
+}
+
+// Somebody is added while the author asks for a private document. Whichever
+// comes first wins and the other one is refused. The author can read the chat
+// after both.
+func TestParticipants_Add_AtTheSameTimeAsAPrivateArtifact(t *testing.T) {
+	h, authorID, colleagueID, _, _ := setupParticipantsTestBed(t)
+	store := conversation.NewStore(t.TempDir(), newTestLogger(), conversation.WithDB(h.db))
+	t.Cleanup(store.Close)
+	intent := documents.CreationIntent{SubmissionID: "same-time"}
+
+	// round runs both and returns whether each of them succeeded.
+	round := func(chatID string, run func(add, ask func())) (added, asked bool) {
+		execOrFatal(t, h.db, `INSERT INTO chats(id,agent_id,workspace_id,created_by,title) SELECT ?,agent_id,workspace_id,created_by,'t' FROM chats WHERE id='chat-part'`, chatID)
+		receipt, err := chataudience.CaptureTrusted(t.Context(), h.db, chatID, authorID, nil)
+		if err != nil || receipt == nil {
+			t.Fatalf("receipt: %v %v", receipt, err)
+		}
+		message := conversation.Message{ID: "message-" + chatID, AgentID: receipt.AgentID, Role: conversation.RoleUser, Content: "Write a document", AuthorUserID: authorID,
+			Metadata: map[string]any{documents.CreationMetadataKey: intent}}
+		var response *httptest.ResponseRecorder
+		var refused error
+		run(func() { response = addParticipant(h, chatID, colleagueID, authorID) },
+			func() { refused = store.AppendDocumentCreation(t.Context(), chatID, message, intent, receipt) })
+		added, asked = response.Code == http.StatusNoContent, refused == nil
+		if !added && response.Code != http.StatusConflict {
+			t.Errorf("%s: adding answered %d %s", chatID, response.Code, response.Body)
+		}
+		if added == asked {
+			t.Errorf("%s: added %v, private document %v (%v), want exactly one", chatID, added, asked, refused)
+		}
+		if !canReadChat(t, h, chatID, authorID) {
+			t.Errorf("%s: the author cannot read the chat (added %v, private document %v)", chatID, added, asked)
+		}
+		visibility, people := chatPeople(t, h, chatID)
+		if want := map[bool]string{true: "group", false: "private"}[added]; visibility != want || people != map[bool]int{true: 2, false: 0}[added] {
+			t.Errorf("%s: visibility %q with %d people, added %v", chatID, visibility, people, added)
+		}
+		if canReadChat(t, h, chatID, colleagueID) != added {
+			t.Errorf("%s: the colleague's access does not match, added %v", chatID, added)
+		}
+		var sealed bool
+		if err := h.db.QueryRow(`SELECT private_artifact_author_user_id IS NOT NULL FROM chats WHERE id=?`, chatID).Scan(&sealed); err != nil || sealed != asked {
+			t.Errorf("%s: marked %v, private document %v (%v)", chatID, sealed, asked, err)
+		}
+		return added, asked
+	}
+
+	if added, _ := round("add-first", func(add, ask func()) { add(); ask() }); !added {
+		t.Error("nobody could be added to an ordinary chat")
+	}
+	if _, asked := round("artifact-first", func(add, ask func()) { ask(); add() }); !asked {
+		t.Error("the author could not ask for a document in a private chat")
+	}
+	for n := range 20 {
+		round("together-"+string(rune('a'+n)), func(add, ask func()) {
+			start := make(chan struct{})
+			var both sync.WaitGroup
+			for _, do := range []func(){add, ask} {
+				both.Add(1)
+				go func() { defer both.Done(); <-start; do() }()
+			}
+			close(start)
+			both.Wait()
+		})
 	}
 }

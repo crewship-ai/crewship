@@ -389,7 +389,10 @@ type Credential struct {
 	ID             string `json:"id,omitempty"`
 	EnvVarName     string `json:"env_var"`
 	PlainValue     string `json:"value"`
-	Priority       int    `json:"priority"`
+	// brokeredValue is the real GitHub token when PlainValue is a placeholder
+	// (github_broker.go). Only the sidecar payload and the scrubber read it.
+	brokeredValue string
+	Priority      int `json:"priority"`
 	// Type is one of: AI_CLI_TOKEN, API_KEY, CLI_TOKEN, SECRET, OAUTH2,
 	// USERPASS, SSH_KEY, CERTIFICATE, GENERIC_SECRET, ENDPOINT_URL. See
 	// internal/api/credentials_types.go for the closed enum.
@@ -711,6 +714,10 @@ type Orchestrator struct {
 	// SetCredentialDeliveryFlags.
 	credDeliveryV2 bool
 	mcpGatewayV1   bool
+	// githubBroker mirrors config.CredentialsConfig.GitHubBroker; crewGitHub
+	// is the per-container union of the tokens it holds (github_broker.go).
+	githubBroker bool
+	crewGitHub   sync.Map // containerID -> *crewGitHubState
 	// crewMCPGateway is the per-container union of gateway-routed MCP server
 	// identities, keyed by agent, folded into the sidecar config fingerprint.
 	crewMCPGateway sync.Map // containerID -> *crewMCPGatewayState

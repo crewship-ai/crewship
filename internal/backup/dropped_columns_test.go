@@ -372,7 +372,7 @@ func TestRestoreBackup_PreRekeyBundleForkedRestoreLandsInNewWorkspace(t *testing
 	}, buildPayloadTarZst(t, []payloadEntry{{name: "db/dump.json", body: []byte(dumpJSON)}}),
 		WriteBundleOptions{NoEncrypt: true}, "")
 
-	result, err := RestoreBackup(ctx, db, RestoreOptions{
+	result, err := RestoreConfirmed(ctx, db, RestoreOptions{
 		Path:        bundle,
 		Actor:       covAdminActor(),
 		AsWorkspace: "cov-fork_dst",
@@ -637,7 +637,7 @@ func TestRestoreBackup_PreRekeyBundleMigrates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged []string
-			result, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+			result, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 				Path:   bundle,
 				Actor:  covAdminActor(),
 				DryRun: tc.dryRun,
@@ -694,7 +694,7 @@ func TestRestoreBackup_PreRekeyBundleUnresolvedCrewSurfacesTheSkew(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged []string
-			result, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+			result, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 				Path:   bundle,
 				Actor:  covAdminActor(),
 				DryRun: tc.dryRun,
@@ -752,7 +752,7 @@ func TestRestoreBackup_SameSchemaRoundTripDropsNothing(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	result, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+	result, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 		Path:  created.Path,
 		Actor: covAdminActor(),
 	})

@@ -200,7 +200,7 @@ func observabilityPaymentsSchemaCatalog() map[string]DomainSchema {
 
 		"GET /api/v1/journal":                                {Response: journalList},
 		"GET /api/v1/journal/stream":                         {Response: journalEntry, ResponseMedia: []string{"text/event-stream"}},
-		"GET /api/v1/journal/count":                          {Response: object(map[string]any{"total": integer()})},
+		"GET /api/v1/journal/count":                          {Response: object(map[string]any{"total": integer(), "capped": map[string]any{"type": "boolean"}})},
 		"GET /api/v1/journal/{id}":                           {Response: journalEntry},
 		"GET /api/v1/journal/lookup":                         {Response: journalLookup},
 		"GET /api/v1/journal/spend":                          {Response: journalSpend},

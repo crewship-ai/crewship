@@ -720,7 +720,7 @@ func TestPresetValidation_ActivateDraftChecksPreset(t *testing.T) {
 	}
 	seedRoutineForPreset(t, h, ws, "planned", presetV2Def)
 	activate := func() *httptest.ResponseRecorder {
-		req := withAuthCtx(withWorkspaceCtx(httptest.NewRequest("POST", "/activate", nil), ws), user, "OWNER")
+		req := withAuthCtx(withWorkspaceCtx(httptest.NewRequest("POST", "/activate", activationBody(t, h, plan.ID)), ws), user, "OWNER")
 		req.SetPathValue("scheduleId", plan.ID)
 		rr := httptest.NewRecorder()
 		h.ActivateSchedule(rr, req)

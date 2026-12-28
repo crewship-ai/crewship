@@ -9,6 +9,11 @@ import { parseDevcontainerFull } from "./runtime-config-data"
 // identical to a hardened one on the surface an operator actually opens.
 // This badge is the always-visible counterweight to that.
 
+/** The server says it for everyone; an older server sends only the configuration. */
+export function isPrivilegedCrew(crew: { devcontainer_config?: string | null; environment?: { privileged: boolean } }): boolean {
+  return crew.environment?.privileged ?? isCrewPrivileged(crew.devcontainer_config)
+}
+
 /**
  * True when the crew's stored devcontainer_config declares privileged mode.
  * Tolerates null / malformed JSON by reporting false — the same "unset means

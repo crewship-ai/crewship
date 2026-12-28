@@ -11,6 +11,7 @@ import { checkChatMessageSize } from "@/components/features/chat/hooks/use-messa
 import { encodeApiPathSegment, requireApiPathSegment } from "@/lib/api-path-segment"
 import { loadChatHistory } from "@/hooks/use-chat-history"
 import { apiFetch, AUTH_EVENT, tryRefresh } from "@/lib/api-fetch"
+import { SessionChangedError } from "@/lib/workspace-availability"
 import { projectInputVersionIds } from "@/components/features/chat/files/project-input-metadata"
 import { currentOpenDocument, hasSendMetadata, OPEN_DOCUMENT_METADATA_KEY } from "@/components/features/chat/artifact-context/open-document"
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
@@ -2727,6 +2728,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         void (async () => {
           let done = false
           let busy = false
+          let otherSession = false
           let responding = false
           let answered = false
           try {
@@ -2762,9 +2764,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
             }
             if (!done) throw new Error("Restricted response incomplete or revoked")
           } catch (error) {
-            if (!controller.signal.aborted && isCurrentAuthority() && sessionIdRef.current === sessionId) applyChatEvent("error",!answered ? NO_ANSWER : error instanceof Error ? error.message : "Restricted text run failed",{[ERROR_OF]:turnId})
+            // Refused before anything ran, so the text is certainly unsent.
+            otherSession = error instanceof SessionChangedError
+            if (!controller.signal.aborted && isCurrentAuthority() && sessionIdRef.current === sessionId) applyChatEvent("error",otherSession ? NOT_SENT_OTHER_SESSION : !answered ? NO_ANSWER : error instanceof Error ? error.message : "Restricted text run failed",{[ERROR_OF]:turnId})
           } finally {
-            if (busy) refused()
+            if (busy || otherSession) refused()
             else if (!responding) answerLost()
             controller.abort()
             if (restrictedAbortRef.current === controller) restrictedAbortRef.current = null
@@ -3515,6 +3519,7 @@ export interface ChatQueueSurface {
 }
 
 /** A second send during a reply where no queue is available (restricted chat: server 409, no socket). */
+const NOT_SENT_OTHER_SESSION = "Your message was not sent, because another sign-in began in this browser. It is back in the message box."
 export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your previous message. Try again when it finishes."
 
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })

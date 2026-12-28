@@ -462,6 +462,12 @@ absent `services:` key leaves them alone — and is the only form accepted
 once the remote crew's services are [private](#private-service-settings),
 since a redacted snapshot cannot be diffed.
 
+The full `devcontainer_config` and `mise_config` are readable only by an owner,
+an admin or a manager of the crew. Anyone else cannot export the crew. When the
+manifest of an existing crew sets one of these fields, their `apply`, also with
+`--dry-run` or `--replace`, stops with an error before anything is written,
+because the values cannot be compared. Without these fields the plan goes on.
+
 ## Round-trip via export
 
 `crewship export workspace` calls `ExportCrews`, which renders one

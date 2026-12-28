@@ -195,6 +195,9 @@ func testCraftWordProfilesAcrossDefaultChange(t *testing.T, old, next CraftNativ
 	bearer = mintIngressScopedToken(t, target.DB, f.userID, "dual-word-restore", "pages:*")
 	router = openRouter(target.DB, next, old)
 	call = craftNativeInitializeTCP(t, router, f.wsID)
+	// A restored person stays out until an instance administrator lets them in.
+	preview(401)
+	mustExec(t, target.DB, "UPDATE users SET suspended_at=NULL, suspended_reason=NULL WHERE id=?", f.userID)
 	preview(200)
 	status, raw = call(http.MethodPost, oldPage, "sessions", bearer, "", struct{}{})
 	if status != 201 || json.Unmarshal(raw, &reopened) != nil || reopened.Token == "" {

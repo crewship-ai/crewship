@@ -75,7 +75,7 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 		return SubmitResult{}, errors.New("user, chat and content are required")
 	}
 	if h.channelAuth != nil {
-		ok, err := h.channelAuth.CanSubscribe(ctx, userID, "session:"+chatID)
+		ok, err := h.canAct(ctx, userID, chatID)
 		if err != nil || !ok {
 			return SubmitResult{}, ErrChatAccessDenied
 		}

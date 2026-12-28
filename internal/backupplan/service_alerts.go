@@ -30,6 +30,9 @@ import (
 // settings' events switch on; Resolved when it closes.
 type Alerter interface {
 	Raised(ctx context.Context, inc *Incident, opened bool, detail string)
+	// Unchanged: the open incident happened again exactly as before. Only a
+	// receiver whose last message was not delivered hears about it.
+	Unchanged(ctx context.Context, inc *Incident)
 	Resolved(ctx context.Context, inc *Incident)
 }
 
@@ -186,6 +189,25 @@ func (s *Service) raise(ctx context.Context, set Settings, planID, kind, message
 	}
 }
 
+// raiseIncomplete counts every incomplete run on the plan's incident. A run
+// with the same gaps as the one before is not news: only a receiver that did
+// not get the last message is told.
+func (s *Service) raiseIncomplete(ctx context.Context, set Settings, r *Run, message string) {
+	inc, opened, err := RaiseIncident(ctx, s.DB, r.PlanID, IncidentIncomplete, message, r.ID, s.now(), true)
+	if err != nil {
+		s.Logger.Warn("backup incident: raise", "plan", r.PlanID, "kind", IncidentIncomplete, "error", err)
+		return
+	}
+	if s.Alerts == nil || !set.Events.Wants(IncidentIncomplete) {
+		return
+	}
+	if !opened && sameGapsAsBefore(ctx, s.DB, r) {
+		s.Alerts.Unchanged(ctx, inc)
+		return
+	}
+	s.Alerts.Raised(ctx, inc, opened, "")
+}
+
 func (s *Service) resolve(ctx context.Context, planID string, kinds ...string) {
 	closed, err := ResolveIncidents(ctx, s.DB, planID, kinds, s.now())
 	if err != nil {
@@ -236,7 +258,7 @@ func (s *Service) afterRun(ctx context.Context, r *Run, plan *Plan) {
 			s.resolve(ctx, r.PlanID, IncidentFailed, IncidentStale)
 		}
 		msg := fmt.Sprintf("%s backup is incomplete: %s.", label, describeIncomplete(r.Incomplete))
-		s.raise(ctx, set, r.PlanID, IncidentIncomplete, msg, r.ID, "", true)
+		s.raiseIncomplete(ctx, set, r, msg)
 	case StatusDone:
 		g := runGroupOutcome(ctx, s.DB, r)
 		if g.pending || g.bad {

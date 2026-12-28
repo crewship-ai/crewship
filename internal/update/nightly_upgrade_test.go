@@ -420,6 +420,11 @@ func TestAdaptCachedResult(t *testing.T) {
 			current: "v0.1.0", wantNil: true,
 		},
 		{
+			name:    "stable current + pre-release cached is unusable",
+			cached:  Result{Latest: "v0.2.0-rc.1", CheckedAt: now},
+			current: "v0.1.0", wantNil: true,
+		},
+		{
 			name:    "stable current + newer stable cached",
 			cached:  Result{Latest: "v0.2.0", CheckedAt: now},
 			current: "v0.1.0", wantNewer: true,

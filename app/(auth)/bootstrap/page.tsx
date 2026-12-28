@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAuth } from "@/hooks/use-auth"
 import { serverFetch } from "@/lib/server-base"
+import { beginSignIn, signInField, SignInStorageError } from "@/lib/browser-sign-in"
 
 // The server issues the setup code in its data directory on first start.
 // Only submit it in the request body to the configured server.
@@ -21,7 +22,7 @@ const SETUP_STEPS = ["Account", "Workspace", "Model", "Crew"] as const
 
 export default function BootstrapPage() {
   const router = useRouter()
-  const { refresh } = useAuth()
+  const { refresh, acceptSignIn } = useAuth()
   const [fullName, setFullName] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
@@ -65,11 +66,12 @@ export default function BootstrapPage() {
     }
     setLoading(true)
     try {
+      const attempt = await beginSignIn()
       const res = await serverFetch("/api/v1/bootstrap", {
         method: "POST",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ full_name: fullName, email, password, setup_token: setupCode.trim() }),
+        body: JSON.stringify({ full_name: fullName, email, password, setup_token: setupCode.trim(), sign_in: signInField(attempt) }),
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
@@ -77,13 +79,15 @@ export default function BootstrapPage() {
         return
       }
       const data = await res.json().catch(() => ({}))
-      if (data?.session_pending) {
+      // The account exists either way; without a session the person signs in to it.
+      if (data?.session_pending || !await acceptSignIn(attempt)) {
         router.replace("/login?registered=true")
         return
       }
       await refresh()
       router.replace("/onboarding")
     } catch (e) {
+      if (e instanceof SignInStorageError) { setError(e.message); return }
       setError(
         e instanceof Error && e.message
           ? `Couldn't reach the server: ${e.message}. Check your connection and try again.`

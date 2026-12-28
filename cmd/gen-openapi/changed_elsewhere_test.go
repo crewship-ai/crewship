@@ -11,6 +11,7 @@ func TestChangedElsewhereIsDocumented(t *testing.T) {
 		{"/api/v1/workspaces/{workspaceId}/pipelines/save", "post", "definition_hash"},
 		{"/api/v1/credentials/{credentialId}", "patch", "crew_ids"},
 		{"/api/v1/credentials/{credentialId}", "put", "crew_ids"},
+		{"/api/v1/integrations/composio/agents/{agentId}/bind", "post", "tools_hash"},
 	} {
 		responses := spec[c.path][c.method].Responses
 		conflict := string(responses["409"])

@@ -117,7 +117,46 @@ type composioSettingsResponse struct {
 	Configured bool   `json:"configured" yaml:"configured"`
 	Source     string `json:"source" yaml:"source"`
 	Label      string `json:"label" yaml:"label"`
+	Reconnect  bool   `json:"reconnect,omitempty" yaml:"reconnect,omitempty"`
+
+	ReconnectApps []struct {
+		AgentID   string `json:"agent_id" yaml:"agent_id"`
+		AgentName string `json:"agent_name" yaml:"agent_name"`
+		AgentSlug string `json:"agent_slug" yaml:"agent_slug"`
+		Toolkit   string `json:"toolkit" yaml:"toolkit"`
+		Mode      string `json:"mode" yaml:"mode"`
+	} `json:"reconnect_apps,omitempty" yaml:"reconnect_apps,omitempty"`
+	SuspendedKey bool `json:"suspended_key,omitempty" yaml:"suspended_key,omitempty"`
 }
+
+// printReconnect says what an upgrade switched off and how to get it back.
+func (s composioSettingsResponse) printReconnect(f *cli.Formatter) {
+	if s.SuspendedKey {
+		fmt.Println("A key from before the upgrade is stored but not used: it may be a copy of a key shared with other workspaces.")
+		fmt.Println("Revoke it in Composio, then save your own key or run `crewship integration composio key remove`.")
+	}
+	if !s.Reconnect {
+		return
+	}
+	fmt.Println(composioReconnect)
+	if len(s.ReconnectApps) == 0 {
+		return
+	}
+	rows := make([][]string, 0, len(s.ReconnectApps))
+	for _, a := range s.ReconnectApps {
+		app := a.Toolkit
+		if app == "" {
+			app = "(all apps)"
+		}
+		rows = append(rows, []string{a.AgentSlug, app, a.Mode})
+	}
+	f.Table([]string{"AGENT", "APP", "MODE"}, rows)
+}
+
+const composioNotConfigured = "Composio is not configured. Save a key from this workspace's own Composio project with `crewship integration composio key set` or from the dashboard (Integrations -> Composio)."
+
+const composioReconnect = "The upgrade switched off every Composio app: earlier versions could use a key shared with other workspaces.\n" +
+	"Save the workspace's own key, connect the accounts and bind each agent again with `crewship integration composio bind`."
 
 var composioCmd = &cobra.Command{
 	Use:   "composio",
@@ -145,7 +184,7 @@ var composioInventoryCmd = &cobra.Command{
 		// Structured output (json/yaml/ndjson): dump the whole response once.
 		return f.AutoHuman(inv, func() {
 			if !inv.Enabled {
-				fmt.Println("Composio is not configured. Set a workspace key with `crewship integration composio key set` or from the dashboard (Integrations -> Composio); the COMPOSIO_API_KEY server env is also honoured.")
+				fmt.Println(composioNotConfigured)
 				return
 			}
 
@@ -216,7 +255,7 @@ var composioToolkitsCmd = &cobra.Command{
 		f := newFormatter()
 		return f.AutoHuman(res, func() {
 			if !res.Enabled {
-				fmt.Println("Composio is not configured. Set a workspace key with `crewship integration composio key set` or from the dashboard (Integrations -> Composio); the COMPOSIO_API_KEY server env is also honoured.")
+				fmt.Println(composioNotConfigured)
 				return
 			}
 			rows := make([][]string, 0, len(res.Toolkits))
@@ -264,7 +303,7 @@ var composioToolsCmd = &cobra.Command{
 		f := newFormatter()
 		return f.AutoHuman(res, func() {
 			if !res.Enabled {
-				fmt.Println("Composio is not configured. Set a workspace key with `crewship integration composio key set` or from the dashboard (Integrations -> Composio); the COMPOSIO_API_KEY server env is also honoured.")
+				fmt.Println(composioNotConfigured)
 				return
 			}
 			rows := make([][]string, 0, len(res.Tools))
@@ -317,7 +356,7 @@ var composioTriggersTypesCmd = &cobra.Command{
 		f := newFormatter()
 		return f.AutoHuman(res, func() {
 			if !res.Enabled {
-				fmt.Println("Composio is not configured. Set a workspace key with `crewship integration composio key set` or from the dashboard (Integrations -> Composio); the COMPOSIO_API_KEY server env is also honoured.")
+				fmt.Println(composioNotConfigured)
 				return
 			}
 			rows := make([][]string, 0, len(res.Triggers))
@@ -345,7 +384,7 @@ var composioTriggersActiveCmd = &cobra.Command{
 		f := newFormatter()
 		return f.AutoHuman(res, func() {
 			if !res.Enabled {
-				fmt.Println("Composio is not configured. Set a workspace key with `crewship integration composio key set` or from the dashboard (Integrations -> Composio); the COMPOSIO_API_KEY server env is also honoured.")
+				fmt.Println(composioNotConfigured)
 				return
 			}
 			rows := make([][]string, 0, len(res.Triggers))
@@ -502,16 +541,17 @@ var composioKeyShowCmd = &cobra.Command{
 		f := newFormatter()
 		return f.AutoHuman(s, func() {
 			if !s.Configured {
-				fmt.Println("Composio: not configured. Set a workspace key with:")
+				fmt.Println("Composio: not configured. Save a key from this workspace's own Composio project:")
 				fmt.Println("  crewship integration composio key set --key <ak_...>")
-				fmt.Println("(or from the dashboard: Integrations -> Composio). The server")
-				fmt.Println("COMPOSIO_API_KEY env var is also honoured as a fallback.")
+				fmt.Println("(or from the dashboard: Integrations -> Composio).")
+				s.printReconnect(f)
 				return
 			}
 			fmt.Printf("Composio: configured (source: %s)\n", s.Source)
 			if s.Label != "" {
 				fmt.Printf("  Label:    %s\n", s.Label)
 			}
+			s.printReconnect(f)
 		})
 	},
 }
@@ -542,7 +582,7 @@ var composioKeySetCmd = &cobra.Command{
 
 var composioKeyRemoveCmd = &cobra.Command{
 	Use:   "remove",
-	Short: "Remove the workspace Composio API key (reverts to the server env, if any)",
+	Short: "Remove the workspace Composio API key",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := requireAuthAndWorkspace()
 		if err != nil {
@@ -602,6 +642,8 @@ type composioAgentBinding struct {
 	Mode     string `json:"mode" yaml:"mode"`
 	UserID   string `json:"user_id" yaml:"user_id"`
 	Endpoint string `json:"endpoint" yaml:"endpoint"`
+	// Suspended: the agent does not get the app until it is bound again.
+	Suspended bool `json:"suspended,omitempty" yaml:"suspended,omitempty"`
 }
 
 type composioListBindingsResponse struct {
@@ -646,7 +688,8 @@ var composioBindCmd = &cobra.Command{
 		"of the form toolkit[:mode[:tool1,tool2]] where mode is full|read|custom, " +
 		"e.g. --app gmail:full --app calendar:read " +
 		"--app gmail:custom:GMAIL_FETCH_EMAILS,GMAIL_LIST_THREADS. " +
-		"--toolkits a,b is a shorthand for binding each at full scope.",
+		"--toolkits a,b is a shorthand for binding each at full scope. " +
+		"Without --app and --toolkits the agent gets EVERY connected app at full scope.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := requireAuthAndWorkspace()
@@ -659,6 +702,10 @@ var composioBindCmd = &cobra.Command{
 		}
 		appFlags, _ := cmd.Flags().GetStringArray("app")
 		toolkitsCSV, _ := cmd.Flags().GetString("toolkits")
+		// Given but naming nothing (an unset shell variable) is not "every app".
+		if cmd.Flags().Changed("toolkits") && len(splitCSV(toolkitsCSV)) == 0 {
+			return fmt.Errorf("--toolkits names no app; leave the flag out to bind every connected app at full scope")
+		}
 		agentID, err := resolveAgentID(client, args[0])
 		if err != nil {
 			return err
@@ -749,9 +796,13 @@ var composioBindingsCmd = &cobra.Command{
 			}
 			rows := make([][]string, 0, len(res.Bindings))
 			for _, b := range res.Bindings {
-				rows = append(rows, []string{b.Toolkit, b.Mode, b.UserID, b.Endpoint})
+				state := "on"
+				if b.Suspended {
+					state = "off, bind again"
+				}
+				rows = append(rows, []string{b.Toolkit, b.Mode, state, b.UserID, b.Endpoint})
 			}
-			f.Table([]string{"TOOLKIT", "MODE", "USER_ID", "ENDPOINT"}, rows)
+			f.Table([]string{"TOOLKIT", "MODE", "STATE", "USER_ID", "ENDPOINT"}, rows)
 		})
 	},
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // agentHome is the home directory every agent-side step runs against
@@ -70,10 +72,10 @@ func EnsureAgentHomeOwnership(ctx context.Context, containerID string, exec Exec
 	}
 	stdout, exitCode, err := exec(ctx, containerID, []string{"sh", "-c", b.String()}, "0:0", nil)
 	if err != nil {
-		return fmt.Errorf("agent home and tools ownership: %v", err)
+		return setupfail.Wrap("agent_home", "", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("agent home and tools ownership exited %d: %s", exitCode, stdout)
+		return setupfail.Exit("agent_home", "", exitCode, stdout, nil)
 	}
 	return nil
 }

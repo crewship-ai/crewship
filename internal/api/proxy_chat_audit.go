@@ -24,7 +24,7 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
-	allowed, err := chataudience.CanReadInWorkspace(ctx, h.db, chatID, user.ID, workspace)
+	allowed, err := chataudience.CanOversee(ctx, h.db, chatID, user.ID, workspace)
 	if err != nil {
 		replyInternalError(w, h.logger, "check chat audit audience", err)
 		return
@@ -43,15 +43,6 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 	archiveMissing := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !archiveMissing {
 		replyInternalError(w, h.logger, "read chat run audit", err)
-		return
-	}
-	allowed, err = chataudience.CanReadArtifactConversation(ctx, h.db, chatID, user.ID, workspace, true)
-	if err != nil {
-		replyInternalError(w, h.logger, "authorize chat run audit", err)
-		return
-	}
-	if !allowed {
-		replyError(w, http.StatusNotFound, "Chat not found")
 		return
 	}
 	if len(wire) > 0 && !canReadCosts(ctx) {
@@ -75,6 +66,16 @@ func (h *ProxyHandler) ChatRunAudit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status = "incomplete"
+	}
+	// Decide again now that the answer is complete, and record it.
+	allowed, err = chataudience.ReadConversation(ctx, h.db, chatID, user.ID, workspace, chataudience.SurfaceRunAudit, true)
+	if err != nil {
+		replyInternalError(w, h.logger, "authorize chat run audit", err)
+		return
+	}
+	if !allowed {
+		replyError(w, http.StatusNotFound, "Chat not found")
+		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, struct {

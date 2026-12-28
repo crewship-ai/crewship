@@ -65,7 +65,7 @@ async function signInAsMember(browser: Browser): Promise<{ context: BrowserConte
       const res = await fetch("/api/auth/callback/credentials", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, csrfToken: csrf, redirect: "false" }),
+        body: JSON.stringify({ email, password, csrfToken: csrf, redirect: "false", sign_in: { slot: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace("=", ""), n: 0, attempt: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace("=", "") } }),
       })
       return res.json()
     }, { email, password: PASSWORD })

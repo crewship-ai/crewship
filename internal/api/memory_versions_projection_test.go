@@ -29,7 +29,7 @@ type projectionEnvelope struct {
 func listProjection(t *testing.T, h *MemoryVersionsHandler, userID, wsID, path string) projectionEnvelope {
 	t.Helper()
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions?path="+path, nil)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 	if rr.Code != http.StatusOK {

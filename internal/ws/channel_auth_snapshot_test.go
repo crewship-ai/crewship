@@ -12,6 +12,7 @@ func TestDeliveryAuthorizationSingleSnapshot(t *testing.T) {
 		`INSERT INTO crews(id,workspace_id,name,slug) VALUES('snapshot-crew','bench-workspace-0','Snapshot','snapshot')`,
 		`INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,trace_id,title,status) VALUES('snapshot-mission','bench-workspace-0','snapshot-crew','bench-agent-0','snapshot-trace','Snapshot','TODO')`,
 		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('snapshot-page','bench-workspace-0','snapshot','Snapshot','bench-user-0','{}')`,
+		`UPDATE workspace_members SET role='ADMIN' WHERE workspace_id='bench-workspace-0' AND user_id='bench-user-0'`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/automation"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
@@ -72,11 +73,22 @@ func (h *AutomationHandler) PreviewMatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// The rule is judged only on what its author may read. Even a bare count
+	// would answer a question about the rest: a matcher that names a value
+	// says whether some entry has it.
+	viewerID := ""
+	if user := UserFromContext(r.Context()); user != nil {
+		viewerID = user.ID
+	}
 	entries, _, err := journal.List(r.Context(), h.db, journal.Query{
-		WorkspaceID: workspaceID,
-		Types:       []journal.EntryType{journal.EntryType(eventType)},
-		Since:       time.Now().UTC().Add(-previewWindow),
-		Limit:       previewLimit,
+		WorkspaceID:        workspaceID,
+		SourceAudienceSQL:  chataudience.DecisionJournalReadSQL,
+		SourceAudienceArgs: chataudience.DecisionJournalReadArgs(viewerID),
+		WithheldTextSQL:    chataudience.JournalTextWithheldSQL,
+		WithheldTextArgs:   chataudience.JournalTextWithheldArgs(viewerID),
+		Types:              []journal.EntryType{journal.EntryType(eventType)},
+		Since:              time.Now().UTC().Add(-previewWindow),
+		Limit:              previewLimit,
 	})
 	if err != nil {
 		h.logger.Error("automation preview: journal", "err", err, "workspace_id", workspaceID)
@@ -84,6 +96,13 @@ func (h *AutomationHandler) PreviewMatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	release := chataudience.NewJournalRelease(h.db)
+	defer release.Close()
+	if entries, err = releaseJournal(r, release, workspaceID, chataudience.SurfaceAutomationPreview, entries); err != nil {
+		h.logger.Error("automation preview: release", "err", err, "workspace_id", workspaceID)
+		replyError(w, http.StatusInternalServerError, "journal read failed")
+		return
+	}
 	for i := range entries {
 		entries[i] = journal.PublicFolderMembership(entries[i])
 	}
@@ -95,5 +114,6 @@ func (h *AutomationHandler) PreviewMatch(w http.ResponseWriter, r *http.Request)
 		"matched":       res.Matched,
 		"samples":       res.Samples,
 		"top_rejection": res.TopRejection,
+		"notice":        automation.ChatTextNotice(eventType),
 	})
 }

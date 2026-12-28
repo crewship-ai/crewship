@@ -78,6 +78,16 @@ func namespacedTag(prefix, instanceID, hash string) string {
 	return prefix + short
 }
 
+// CacheImageTag is the tag an installation publishes a crew's build under, from
+// the configuration hash stored with the crew. It is "" without a whole hash,
+// and without an identity: the name of that build does not say whose it is.
+func CacheImageTag(instanceID, configHash string) string {
+	if raw, err := hex.DecodeString(configHash); err != nil || len(raw) != 32 || ImageNamespace(instanceID) == "" {
+		return ""
+	}
+	return namespacedTag(cacheImageRepoPrefix, instanceID, configHash)
+}
+
 // featureImageTag is the tag of an intermediate feature image.
 func featureImageTag(instanceID, contentHash string) string {
 	return namespacedTag(FeatureImageTagPrefix, instanceID, contentHash)

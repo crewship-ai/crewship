@@ -21,6 +21,8 @@ describe("scheduleLastStatusLabel", () => {
 
   it.each([
     ["QUEUED", "queued for capacity"],
+    ["CHECK_FAILED", "start could not be checked"],
+    ["NEEDS_APPROVAL", "version needs approval"],
     ["COMPLETED", "COMPLETED"],
     ["FAILED", "FAILED"],
     ["WAITING", "WAITING"],

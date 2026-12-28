@@ -373,22 +373,42 @@ func TestManifestFields_PrivateServices(t *testing.T) {
 }
 
 // The server refuses a MANAGER who changes an MCP server; the plan has to know
-// that from the role the API reports, before anything is written.
+// that from the role the API reports, before anything is written. The MANAGER here
+// manages the crew. One who does not is not shown its configuration, and the plan
+// stops at that.
 func TestManifestApply_ManagerCannotChangeMCPServer(t *testing.T) {
-	s := newManifestServer(t)
-	doc := s.parse(bundledCrewYAML)
-	setPath(doc, "spec.skills[].inline", fieldSkill("First body."))
-	s.apply(t, s.bundle(t, doc))
-	mustExec(t, s.db, `UPDATE workspace_members SET role = 'MANAGER'`)
-	setPath(doc, "spec.mcp_servers[].command", "other")
-	setPath(doc, "metadata.description", "Must not be stored.")
-	res, err := manifest.Apply(context.Background(), manifest.NewClientFromCLI(s.client), s.bundle(t, doc), s.options())
-	if err == nil || !strings.Contains(err.Error(), "OWNER or ADMIN role; yours is MANAGER") {
-		t.Fatalf("apply = %+v, %v", res, err)
-	}
-	var description string
-	if err := s.db.QueryRow(`SELECT description FROM crews`).Scan(&description); err != nil || description == "Must not be stored." {
-		t.Errorf("the refused apply wrote the crew: %q, %v", description, err)
+	for name, tc := range map[string]struct {
+		managesCrew bool
+		want        string
+	}{
+		"manages the crew":         {true, "OWNER or ADMIN role; yours is MANAGER"},
+		"does not manage the crew": {false, "the crew's current value is shown only to an owner, an admin or a manager of this crew"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newManifestServer(t)
+			doc := s.parse(bundledCrewYAML)
+			setPath(doc, "spec.skills[].inline", fieldSkill("First body."))
+			s.apply(t, s.bundle(t, doc))
+			mustExec(t, s.db, `INSERT INTO users (id, email) VALUES ('field-owner', 'field-owner@example.com')`)
+			mustExec(t, s.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m2', ?, 'field-owner', 'OWNER')`, manifestFieldsWorkspace)
+			mustExec(t, s.db, `UPDATE workspace_members SET role = 'MANAGER' WHERE id = 'm1'`)
+			if tc.managesCrew {
+				mustExec(t, s.db, `INSERT INTO access_grants (id, member_id, resource_kind, crew_id, operation, created_by, created_at) SELECT 'field-grant', 'm1', 'crew', id, 'manage', 'field-owner', '2026-12-01T00:00:00Z' FROM crews`)
+			}
+			setPath(doc, "spec.mcp_servers[].command", "other")
+			setPath(doc, "metadata.description", "Must not be stored.")
+			res, err := manifest.Apply(context.Background(), manifest.NewClientFromCLI(s.client), s.bundle(t, doc), s.options())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("apply = %+v, %v", res, err)
+			}
+			var description, command string
+			if err := s.db.QueryRow(`SELECT description FROM crews`).Scan(&description); err != nil || description == "Must not be stored." {
+				t.Errorf("the refused apply wrote the crew: %q, %v", description, err)
+			}
+			if err := s.db.QueryRow(`SELECT command FROM crew_mcp_servers`).Scan(&command); err != nil || command == "other" {
+				t.Errorf("the refused apply wrote the server: %q, %v", command, err)
+			}
+		})
 	}
 }
 

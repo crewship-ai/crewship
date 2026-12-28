@@ -82,6 +82,8 @@ func (o *Orchestrator) agentStopRequested(runID string) bool {
 type agentRunControl struct {
 	mu                sync.Mutex
 	agentID           string
+	workspaceID       string
+	crewID            string
 	location          RunLocation
 	cancel            context.CancelFunc
 	stopped, creating bool
@@ -90,7 +92,7 @@ type agentRunControl struct {
 
 func (o *Orchestrator) trackAgentRun(ctx context.Context, req *AgentRunRequest) (context.Context, func(), error) {
 	ctx, cancel := context.WithCancel(ctx)
-	c := &agentRunControl{agentID: req.AgentID, location: RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: o.managedLaunchCrews[req.CrewID]}, cancel: cancel, done: make(chan struct{})}
+	c := &agentRunControl{agentID: req.AgentID, workspaceID: req.WorkspaceID, crewID: req.CrewID, location: RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: o.managedLaunchCrews[req.CrewID]}, cancel: cancel, done: make(chan struct{})}
 	o.runRecoveryMu.Lock()
 	if req.DurableOutputDir != "" || req.HostOutputDir != "" {
 		raw, err := o.state.Get(ctx, "agent_runs", req.RunID)

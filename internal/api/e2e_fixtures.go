@@ -267,13 +267,19 @@ func (h *E2EFixtureHandler) RunNeedsHuman(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return fmt.Errorf("session: %w", err)
 		}
+		// Work a person asked for on an issue records who that was. Without it the
+		// card does not repeat what the agent said.
+		origin, err := captureHumanIssueOrigin(ctx, tx, r, missionID)
+		if err != nil {
+			return fmt.Errorf("origin: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO assignments (id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status, group_id, depth,
-			                         created_at, started_at, finished_at, mission_id, session_id, result_summary, outcome)
-			VALUES (?, ?, ?, ?, ?, ?, 'COMPLETED', ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+			                         created_at, started_at, finished_at, mission_id, session_id, result_summary, outcome, chat_origin_id)
+			VALUES (?, ?, ?, ?, ?, ?, 'COMPLETED', ?, 1, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`,
 			assignmentID, workspaceID, missionID, agentID, agentID,
 			"e2e fixture: a run on "+req.IssueIdentifier+" that stopped for a human",
-			missionID, now, now, now, missionID, sessionID, result, orchestrator.OutcomeNeedsHuman); err != nil {
+			missionID, now, now, now, missionID, sessionID, result, orchestrator.OutcomeNeedsHuman, origin); err != nil {
 			return fmt.Errorf("assignment: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `

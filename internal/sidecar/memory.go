@@ -256,7 +256,6 @@ func (s *Server) searchSingleScope(w http.ResponseWriter, r *http.Request, engin
 		s.emitJournal(r.Context(), "memory.searched",
 			"sidecar memory search returned "+itoa(len(results))+" hit(s)",
 			map[string]any{
-				"query":         query,
 				"scope":         scope,
 				"hit_count":     len(results),
 				"hit_chunk_ids": []string{}, // FTS file paths != journal ids
@@ -348,7 +347,6 @@ func (s *Server) searchBothScopes(w http.ResponseWriter, r *http.Request, query 
 		s.emitJournal(r.Context(), "memory.searched",
 			"sidecar memory search (both scopes) returned "+itoa(len(all))+" hit(s)",
 			map[string]any{
-				"query":         query,
 				"scope":         "both",
 				"hit_count":     len(all),
 				"hit_chunk_ids": []string{},

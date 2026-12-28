@@ -1214,6 +1214,17 @@ type ChannelAuthorizer interface {
 	CanSubscribe(ctx context.Context, userID, channel string) (bool, error)
 }
 
+// canAct is the gate for writing in a chat. An authorizer that does not tell
+// writing from watching answers both the same.
+func (h *Hub) canAct(ctx context.Context, userID, chatID string) (bool, error) {
+	if gate, ok := h.channelAuth.(interface {
+		CanAct(ctx context.Context, userID, chatID string) (bool, error)
+	}); ok {
+		return gate.CanAct(ctx, userID, chatID)
+	}
+	return h.channelAuth.CanSubscribe(ctx, userID, "session:"+chatID)
+}
+
 // SetChannelAuthorizer sets the authorizer used to check channel subscription permissions.
 func (h *Hub) SetChannelAuthorizer(auth ChannelAuthorizer) {
 	h.channelAuth = auth

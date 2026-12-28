@@ -25,6 +25,7 @@ import { formatRelativeTime, formatDurationClock } from "@/lib/time"
 import { z } from "zod"
 import { RUN_STATUS_CONFIG } from "@/lib/status-config"
 import { useApiResource } from "@/hooks/use-api-resource"
+import { WorkReadersNote } from "@/components/features/crews/work-readers-note"
 
 interface CrewPeerConversationsProps {
   crewId: string
@@ -177,6 +178,7 @@ export function CrewPeerConversations({ crewId, workspaceId }: CrewPeerConversat
           </CardContent>
         </Card>
       )}
+      <WorkReadersNote />
     </div>
   )
 }

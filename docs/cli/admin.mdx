@@ -139,6 +139,12 @@ Rotate a user's password.
   A running server is not notified, so stop it first.
 </Warning>
 
+A suspended account stays suspended. `--restore-access` lifts the suspension by
+the upgrade. If an administrator suspended the account for a reason of their
+own, only `--reactivate` lifts it. Both flags also end the linked sign-ins and
+work on the database of an older release when the server is stopped. Check the
+person first.
+
 The audit entries are signed with the keyring of the instance whose database
 the command writes: `CREWSHIP_AUDIT_KEYRING_PATH` when set, otherwise
 `audit-keyring.json` beside the database file, or in the data directory named
@@ -155,6 +161,9 @@ the values in the data directory's `secrets.env`, as `crewship start` does.
 ```bash
 # Interactive: stdin prompt with hidden input (no shell-history leak)
 crewship admin reset-password --email admin@example.com --local
+
+# The account is suspended and no instance administrator can sign in
+crewship admin reset-password --email admin@example.com --restore-access --local
 
 # Scripted: pipe the new password on stdin (CI-friendly)
 echo 's3cret!' | crewship admin reset-password --email admin@example.com --password-stdin --local
@@ -709,6 +718,71 @@ kept for `reactivate`. You cannot suspend yourself or the instance owner.
 `POST /api/v1/admin/instance/people/{userId}/reactivate`. Lifts a suspension.
 Ended sessions stay ended; the person signs in again.
 
+The server refuses it (409) for an account that the upgrade suspended. Use
+`renew-access`, which also replaces the sign-in.
+
+### account-reviews
+
+`crewship admin instance account-reviews`
+
+`GET /api/v1/admin/instance/account-reviews`. Lists the accounts to check after
+the upgrade to `v0.1.0-rc.6`. Earlier versions gave the link that sets a first password to
+whoever added the person to a workspace. See
+[Accounts suspended by the upgrade](/guides/upgrades#accounts-suspended-by-the-upgrade).
+
+| State | Meaning |
+|---|---|
+| `SUSPENDED` | Cannot sign in until you check the person and renew their access. |
+| `LISTED` | Keeps access. Check the person when you can. |
+
+### renew-access \<email\>
+
+`crewship admin instance renew-access <email> --yes`
+
+`POST /api/v1/admin/instance/account-reviews/{userId}`. Ends the password,
+linked sign-ins, sessions and CLI tokens of the account, lifts the suspension by
+the upgrade and prints a new setup link. An account that an administrator
+suspended, before the upgrade or since, stays suspended and gets no link: run
+`reactivate` and `setup-link` for it afterwards. Workspaces and roles stay. Check first, outside
+Crewship, that you hand the link to the right person. There is no command for
+all accounts at once, and you cannot renew your own.
+
+| Flag | Required | Description |
+|---|---|---|
+| `--yes` | yes | You have checked the person. |
+
+### keep-access \<email\>
+
+`crewship admin instance keep-access <email> --yes`
+
+Takes a listed account off the list and changes nothing else. It refuses a
+suspended one.
+
+| Flag | Required | Description |
+|---|---|---|
+| `--yes` | yes | You know that this person set the password. |
+
+### invitations
+
+`crewship admin instance invitations`
+
+`GET /api/v1/admin/instance/invitations`. Lists the open invitations of every
+workspace: who invites whom, the role, and whether the address has an account.
+
+### approve-invitation \<invitation-id\>
+
+`crewship admin instance approve-invitation <invitation-id> --yes`
+
+`POST /api/v1/admin/instance/invitations/{invitationId}/approve`. For servers
+that send no email. Approves the invitation with the workspace, address and
+role you were shown, and prints a setup link when the person has no account yet.
+They join by signing in, opening `/join` and accepting. A changed invitation
+needs a new approval, and approving never lifts a suspension.
+
+| Flag | Required | Description |
+|---|---|---|
+| `--yes` | yes | You have checked that the address belongs to the right person. |
+
 ### setup-link \<email\>
 
 `crewship admin instance setup-link <email>`
@@ -1111,7 +1185,7 @@ crewship admin instance retention set --all --audit-days 730 --dry-run
 | `--all` | one of the two | Every existing workspace. What new workspaces start with is `retention defaults set`. |
 | `--dry-run` | no | Show what would change and what the next sweep would delete; write nothing. |
 | `--yes` | no | Skip the confirmation. |
-| `--routine-runs-days` | no | Finished routine runs, in days. The last 10 runs of every routine are always kept. |
+| `--routine-runs-days` | no | Finished routine runs, in days. The last 10 runs of every routine are always kept. A run whose agent called another routine stays as long as the called run. |
 | `--approvals-days` | no | Decided approvals: days or `forever`. |
 | `--audit-days` | no | Workspace audit log: days or `forever`. |
 | `--credential-audit-days` | no | Credential reads: days or `forever`. |
@@ -1147,7 +1221,7 @@ crewship admin instance retention defaults set --keeper-decisions-days 730 --dry
 |---|---|---|
 | `--dry-run` | no | Show what would change; write nothing. |
 | `--yes` | no | Skip the confirmation. |
-| `--routine-runs-days` | no | Finished routine runs, in days. The last 10 runs of every routine are always kept. |
+| `--routine-runs-days` | no | Finished routine runs, in days. The last 10 runs of every routine are always kept. A run whose agent called another routine stays as long as the called run. |
 | `--approvals-days` | no | Decided approvals: days or `forever`. |
 | `--audit-days` | no | Workspace audit log: days or `forever`. |
 | `--credential-audit-days` | no | Credential reads: days or `forever`. |
@@ -1521,9 +1595,8 @@ locally, only the key lines sent, after the same transport check.
 
 | Flag | Required | Description |
 |---|---|---|
-| `--target` | no | `empty_server` (default), `isolated`, `replace`, `new_workspace`, `crew` or `in_place` (the backup under its own names, e.g. a crew archive as the crew it was). |
-| `--as-workspace` | no | The new workspace name a `new_workspace` target lands under; judged like the restore judges it (a free slug, deleted workspaces included). |
-| `--as-crew` | no | The new crew name a `crew` target lands under, judged the same way. |
+| `--target` | no | `empty_server` (default), `isolated` or `in_place` (the workspace the backup was made of). `replace`, `new_workspace` and `crew` report that this version refuses them. |
+| `--as-workspace`, `--as-crew` | no | Used only with the targets this version refuses. |
 | `--identity` | no | age identity file; also reads the crews' configuration for unsafe settings. |
 | `--passphrase-file` | no | The bundle's passphrase, for the same. |
 | `--timeout` | no | How long to wait for the server, 30m by default. |
@@ -1848,10 +1921,16 @@ webhooks and queued work **held**. Check the restored server, then resume each.
 
 While `queue` is held, queued assignments are not dispatched, missions in
 progress are not re-attached and dispatch nothing, and in-flight pipeline runs
-are not resumed. After the resume, missions and pipeline runs continue within
+are not resumed. A mention of an agent stays pending. An approval keeps its
+deadline: a decision or a timeout is recorded at once and an event is accepted,
+but the run continues only after the resume. After the resume, missions and pipeline runs continue within
 about 5 seconds and queued assignments on the next stuck-queue sweep (every
-minute, for assignments queued at least 10 minutes earlier). Nothing is
-dropped.
+minute, for assignments queued at least 10 minutes earlier).
+
+The hold itself drops nothing. After a restart, runs continue only when the
+server resumes runs, which is the default. When that is turned off, or a run
+cannot be continued safely, the run is marked as interrupted and has to be
+started again.
 
 ```bash
 crewship admin instance holds list
@@ -2253,6 +2332,18 @@ Use it to remove "is it seeded?" preconditions from a test, and to prove a butto
 
 Stop the server before seeding: `seed-inbox` writes the database file, and a running server owns the only writer. Seeded approval gates do not survive the next start — the start-up sweep settles gates whose pipeline run is missing or terminal (`CancelOrphanedWaitpoints`) — so after seeding, the other rows are usable but the gates are already settled.
 </Warning>
+
+## `crewship admin routine-approvals`
+
+List the routine versions in use that no person is known to have approved. First, live routines that need a review and were live before Crewship kept approvals (`live`). They keep running, so look at each one, then approve it or disable it. Second, enabled schedules and webhooks that name a version which will not run, with the reason: it needs an approval, it is gone, or it cannot be read. A version that needs an approval is refused until someone runs `crewship routine approve <slug> --version <n>`, or the schedule or webhook follows the current version. The command only reads the database file on this host.
+
+```bash
+crewship admin routine-approvals --local
+```
+
+| Flag | Purpose |
+|---|---|
+| `--local` | Confirms you mean the database file on this host. Required when the CLI is pointed at a server. |
 
 ## crewship admin cleanup
 

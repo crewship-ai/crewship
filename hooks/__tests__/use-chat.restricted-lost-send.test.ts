@@ -1,3 +1,4 @@
+import { SessionChangedError } from "@/lib/workspace-availability"
 import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -173,6 +174,16 @@ describe("a restricted send that got no answer", () => {
     await wait(0)
     expect(box()).toBe("one more thing")
     expect(says(result, "one more thing")).toBe(0)
+  })
+
+  it("goes back in the box when another sign-in began in this browser", async () => {
+    server(async () => { throw new SessionChangedError() }, async () => saved())
+    const { result } = open()
+    act(() => { result.current.sendMessage("one more thing") })
+    await wait(0)
+    expect(box()).toBe("one more thing")
+    expect(says(result, "one more thing")).toBe(0)
+    expect(unconfirmed(result)).toHaveLength(0)
   })
 
   it("is an ordinary message when only the reply was cut off", async () => {

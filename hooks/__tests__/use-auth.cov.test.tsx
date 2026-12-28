@@ -49,6 +49,7 @@ describe("AuthProvider session-expired redirect", () => {
   let replaceSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
+    vi.stubGlobal("confirm", () => false)
     mockFetch = vi.fn()
     vi.stubGlobal("fetch", mockFetch)
     FakeBroadcastChannel.instances = []
@@ -100,6 +101,8 @@ describe("AuthProvider session-expired redirect", () => {
 
     const channel = FakeBroadcastChannel.instances.find((c) => c.name === AUTH_CHANNEL)
     expect(channel).toBeDefined()
+    // This tab asks about its own session first, and the server confirms that it is over.
+    mockFetch.mockImplementation(async (url: unknown) => String(url).includes("/token/refresh") ? new Response("{}", { status: 401 }) : new Response("{}"))
     act(() => {
       channel!.onmessage?.({ data: { type: "session-expired" } })
     })
@@ -169,6 +172,7 @@ describe("signOut server-acknowledgement guard", () => {
   let mockFetch: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
+    vi.stubGlobal("confirm", () => false)
     mockFetch = vi.fn()
     vi.stubGlobal("fetch", mockFetch)
     FakeBroadcastChannel.instances = []

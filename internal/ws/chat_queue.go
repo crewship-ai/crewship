@@ -180,12 +180,12 @@ func (c *Client) handleQueueMessage(msg ClientMessage) {
 		c.sendError(channel, "chat queue not available")
 		return
 	}
-	// Same gate as subscribe and resume; authorizer errors fail closed.
+	// Same gate as sending; authorizer errors fail closed.
 	if c.hub.channelAuth == nil {
 		c.sendError(channel, "access denied")
 		return
 	}
-	if allowed, err := c.hub.channelAuth.CanSubscribe(c.ctx, c.userID, channel); err != nil || !allowed {
+	if allowed, err := c.hub.canAct(c.ctx, c.userID, payload.ChatID); err != nil || !allowed {
 		c.hub.logger.Warn("queue request denied", "user_id", c.userID, "channel", channel, "error", err)
 		c.sendError(channel, "access denied")
 		return

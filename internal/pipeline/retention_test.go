@@ -47,12 +47,24 @@ chat_origin_id TEXT,
     metadata_json       TEXT NOT NULL DEFAULT '{}',
     is_replay           INTEGER NOT NULL DEFAULT 0,
     replay_of           TEXT,
+    triggered_via       TEXT,
+    triggered_by_id     TEXT,
+    invoking_user_id    TEXT,
+    invoking_agent_id   TEXT,
     warnings_json       TEXT NOT NULL DEFAULT '[]',
     chain_depth         INTEGER NOT NULL DEFAULT 0,
     chain_origin        TEXT,
     created_at          TEXT NOT NULL DEFAULT (datetime('now','subsec')),
     updated_at          TEXT NOT NULL DEFAULT (datetime('now','subsec'))
 );
+CREATE TABLE chats (id TEXT PRIMARY KEY, workspace_id TEXT, created_by TEXT, mode TEXT, origin TEXT, pipeline_run_id TEXT, pipeline_step_id TEXT);
+CREATE TABLE execution_origins (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, human_authority TEXT);
+CREATE TABLE _migrations (version INTEGER PRIMARY KEY, applied_at TEXT);
+CREATE TABLE pipeline_schedules (id TEXT PRIMARY KEY, workspace_id TEXT);
+CREATE TABLE pending_runs (id TEXT PRIMARY KEY, workspace_id TEXT, metadata_json TEXT, triggered_via TEXT, fired_run_id TEXT);
+CREATE TABLE missions (id TEXT PRIMARY KEY, workspace_id TEXT, identifier TEXT, chat_origin_id TEXT, authored_via TEXT, created_by_user_id TEXT, author_chat_id TEXT, created_at TEXT);
+CREATE TABLE assignments (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, chat_origin_id TEXT);
+CREATE TABLE page_panel_alerts (id TEXT PRIMARY KEY, issue_id TEXT);
 CREATE TABLE run_tags (
     run_id       TEXT NOT NULL,
     workspace_id TEXT NOT NULL,

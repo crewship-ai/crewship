@@ -239,8 +239,10 @@ func TestClientMessageID_QueuedMessageRunsOnce(t *testing.T) {
 			// As after Stop: nothing starts by itself.
 			b.pauseQueue("chat-m1")
 			b.AgentRunLock().End("agent-1")
-			if started, err := b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1"); err != nil || !started {
-				t.Fatalf("send now: %v %v", started, err)
+			// The free agent's own wake may take the message first; then this
+			// starts nothing itself.
+			if _, err := b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1"); err != nil {
+				t.Fatalf("send now: %v", err)
 			}
 			_, _ = b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1")
 		} else {
@@ -255,6 +257,56 @@ func TestClientMessageID_QueuedMessageRunsOnce(t *testing.T) {
 		if runs, turns := ctr.starts.Load(), chatUserTurns(conv, "chat-m1", "run me"); runs != 1 || turns != 1 {
 			t.Fatalf("%s: %d runs and %d saved messages, want 1 and 1", how, runs, turns)
 		}
+	}
+}
+
+// overtakenHost lets something else happen while a queue change is announced,
+// once, when it is set.
+type overtakenHost struct {
+	echoHost
+	during atomic.Pointer[func()]
+}
+
+func (h *overtakenHost) BroadcastChannel(prefix, id, eventType string, payload any) {
+	if eventType == ws.QueueUpdatedEventType {
+		if during := h.during.Swap(nil); during != nil {
+			(*during)()
+		}
+	}
+	h.echoHost.BroadcastChannel(prefix, id, eventType, payload)
+}
+
+// "Send now" announces the queue before it claims the message. The mailbox of
+// the agent that has just become free may claim it in between. "Send now" then
+// starts nothing and is no error, and the message still runs once.
+func TestClientMessageID_SendNowOvertakenByTheMailboxRunsOnce(t *testing.T) {
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+	host := &overtakenHost{}
+	b.SetChatQueue(store, host)
+	ctx := context.Background()
+	b.AgentRunLock().TryStart("agent-1")
+	queued := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "run me", func(ws.ChatEvent) {}, optInWithID("cm-run")))
+	b.pauseQueue("chat-m1")
+	b.AgentRunLock().End("agent-1")
+	mailboxFirst := func() {
+		b.WakeAgentMailbox("agent-1")
+		waitFor(t, "the mailbox to take the message", func() bool {
+			item, err := store.Get(ctx, "chat-m1", queued.ItemID)
+			return errors.Is(err, chatqueue.ErrNotFound) || item.State == chatqueue.StateStarting
+		})
+	}
+	host.during.Store(&mailboxFirst)
+	if started, err := b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1"); err != nil || started {
+		t.Fatalf("send now after the mailbox: started %v, %v", started, err)
+	}
+	_, _ = b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1")
+	waitFor(t, "the message to run", func() bool {
+		items, _ := store.List(ctx, "chat-m1")
+		return len(items) == 0 && ctr.starts.Load() > 0 && !b.AgentRunLock().InFlight("agent-1")
+	})
+	mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "run me", func(ws.ChatEvent) {}, optInWithID("cm-run")), ws.AcceptedStatusSaved)
+	if runs, turns := ctr.starts.Load(), chatUserTurns(conv, "chat-m1", "run me"); runs != 1 || turns != 1 {
+		t.Fatalf("%d runs and %d saved messages, want 1 and 1", runs, turns)
 	}
 }
 

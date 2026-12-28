@@ -24,6 +24,7 @@ func TestTerminalWorkspaceAuthorityAfterMutation(t *testing.T) {
 			mustExec(t, db, `INSERT INTO users(id,email) VALUES('terminal-owner','owner@example.test')`)
 			mustExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('terminal-owner-member','w1','terminal-owner','OWNER')`)
 			mustExec(t, db, `UPDATE workspace_members SET role='MEMBER' WHERE id='wm1'`)
+			mustExec(t, db, `INSERT INTO crew_members(id,crew_id,user_id) SELECT 'terminal-crew-member',id,'u1' FROM crews WHERE workspace_id='w1' LIMIT 1`)
 			v := newTestValidator(t)
 			serverSide, peer := net.Pipe()
 			t.Cleanup(func() { _ = serverSide.Close(); _ = peer.Close() })

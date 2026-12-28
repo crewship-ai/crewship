@@ -22,7 +22,7 @@ func TestArtifactCreationPolicyEncryptedFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored, err := backup.RestoreBackup(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, AsWorkspace: "policy-fork", Actor: actor})
+	restored, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, AsWorkspace: "policy-fork", Actor: actor})
 	if err != nil {
 		t.Fatal(err)
 	}

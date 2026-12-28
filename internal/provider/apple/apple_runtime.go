@@ -23,7 +23,7 @@ func (p *Provider) EnsureCrewRuntime(ctx context.Context, team provider.CrewConf
 	// before any filepath.Join so a malformed ID can't reach the bind
 	// mount layer (which would let an attacker who controls the DB pin
 	// container output at /etc, /root, etc.).
-	if _, err := safepath.ValidateComponent(team.ID); err != nil {
+	if _, err := safepath.ValidateCrewID(team.ID); err != nil {
 		return "", fmt.Errorf("crew id not safe for path: %w", err)
 	}
 	if _, err := safepath.ValidateComponent(team.Slug); err != nil {

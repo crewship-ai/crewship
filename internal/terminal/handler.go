@@ -250,6 +250,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.writeError(ws, message)
 		}
 	}
+	writeAccessDenied := func() {
+		if current(r.Context()) {
+			h.writeErrorCode(ws, accessDeniedCode, accessDeniedMessage)
+		}
+	}
 	writeInfo := func(message string) {
 		if current(r.Context()) {
 			h.writeInfo(ws, message)
@@ -373,8 +378,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Verify user has access to this crew's workspace.
 	if err := h.verifyAccess(r.Context(), userID, init.CrewID); err != nil {
+		if !errors.Is(err, errAccessDenied) {
+			h.logger.Error("terminal access check failed", "user_id", userID, "crew_id", init.CrewID, "error", err)
+			writeError("access could not be checked, try again")
+			return
+		}
 		h.logger.Warn("terminal access denied", "user_id", userID, "crew_id", init.CrewID, "error", err)
-		writeError("access denied")
+		writeAccessDenied()
 		return
 	}
 
@@ -716,8 +726,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("terminal session ended", "session_id", sessionID, "user_id", userID)
 }
 
-// verifyAccess checks that the user belongs to the workspace that owns the crew
-// and has at least MEMBER role (VIEWER cannot use terminal).
+// accessDeniedCode marks that answer for a client, which must not read the text:
+// connecting again does not help until somebody changes the membership.
+const accessDeniedCode = "access_denied"
+
+// accessDeniedMessage is the one answer to every access refusal, a crew that
+// does not exist included, so it says nothing about the crew that was asked for.
+const accessDeniedMessage = "access denied: a terminal opens only for workspace owners and admins and for members of its crew who are not viewers. Ask an owner or admin for access."
+
+// errAccessDenied is a decision about the person. Any other error of
+// verifyAccess means that nothing could be decided.
+var errAccessDenied = errors.New("terminal access denied")
+
+// verifyAccess checks that the user belongs to the workspace that owns the crew,
+// has at least MEMBER role (VIEWER cannot use terminal) and reaches the crew's
+// files: workspace OWNER/ADMIN, or a member of the crew. A shell reads the whole
+// container, so it must not be wider than the file routes (requireCrewReach).
 //
 // Fail-closed: a nil h.db is a configuration bug, not a "dev mode" shortcut.
 // The pre-Patch-F branch returned nil on nil db so any valid JWT could open
@@ -730,20 +754,28 @@ func (h *Handler) verifyAccess(ctx context.Context, userID, crewID string) error
 		return fmt.Errorf("terminal: access verification not configured (db is nil)")
 	}
 	var role string
+	var inCrew bool
 	err := h.db.QueryRowContext(ctx, `
-		SELECT wm.role FROM workspace_members wm
+		SELECT wm.role, EXISTS (SELECT 1 FROM crew_members cm WHERE cm.crew_id = c.id AND cm.user_id = wm.user_id)
+		FROM workspace_members wm
 		JOIN crews c ON c.workspace_id = wm.workspace_id AND c.deleted_at IS NULL
 		JOIN workspaces w ON w.id = wm.workspace_id AND w.deleted_at IS NULL
 		JOIN users u ON u.id = wm.user_id AND u.suspended_at IS NULL
 		WHERE wm.user_id = ? AND c.id = ? AND wm.access_mode = 'trusted'
 		AND NOT EXISTS (SELECT 1 FROM workspace_members restricted
 		  WHERE restricted.user_id=wm.user_id AND restricted.access_mode='restricted')
-	`, userID, crewID).Scan(&role)
+	`, userID, crewID).Scan(&role, &inCrew)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: user %s has no live access to the crew's workspace", errAccessDenied, userID)
+	}
 	if err != nil {
 		return fmt.Errorf("access check query: %w", err)
 	}
 	if role == "VIEWER" {
-		return fmt.Errorf("user %s has insufficient role for terminal access", userID)
+		return fmt.Errorf("%w: user %s has insufficient role", errAccessDenied, userID)
+	}
+	if role != "OWNER" && role != "ADMIN" && !inCrew {
+		return fmt.Errorf("%w: user %s is not a member of the crew", errAccessDenied, userID)
 	}
 	return nil
 }
@@ -865,6 +897,12 @@ func (h *Handler) watchSessionRevocation(ctx context.Context, cancel context.Can
 // writeError sends a JSON error message to the WebSocket client.
 func (h *Handler) writeError(ws *websocket.Conn, msg string) {
 	data, _ := json.Marshal(map[string]string{"type": "error", "message": msg})
+	_ = ws.WriteMessage(websocket.TextMessage, data)
+}
+
+// writeErrorCode is writeError with a code a client can act on.
+func (h *Handler) writeErrorCode(ws *websocket.Conn, code, msg string) {
+	data, _ := json.Marshal(map[string]string{"type": "error", "code": code, "message": msg})
 	_ = ws.WriteMessage(websocket.TextMessage, data)
 }
 

@@ -57,6 +57,7 @@ import { DetailCard, FieldLabel, Pill } from "@/components/ui/detail"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
+import { useKeptEdit } from "@/hooks/use-kept-edit"
 import { apiFetch } from "@/lib/api-fetch"
 import { apiErrorMessage } from "@/lib/api-error"
 import { useQuery } from "@tanstack/react-query"
@@ -347,6 +348,7 @@ function sameMetadata(a: Metadata, b: Metadata): boolean {
 }
 
 const METADATA_FIELDS = ["name", "description", "icon", "color"] as const
+const FIELD_LABEL: Record<keyof Metadata, string> = { name: "Name", description: "Description", icon: "Icon", color: "Colour" }
 
 /** One Save: the fields it sends, what was typed in them, and the accepted
  *  values that was typed over. */
@@ -432,6 +434,26 @@ function PageIdentityCard({
     // The four values, not the object: `metadataOf` builds a fresh one each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server.name, server.description, server.icon, server.color])
+
+  // A change of session draws the page anew. What this person typed waits for
+  // them: it goes straight back into the form when the Page is as it was, and is
+  // offered when somebody saved a newer one meanwhile.
+  const { edit: waiting, settle } = useKeptEdit<{ typed: Metadata; from: Metadata }>(
+    workspaceId && page?.id ? [workspaceId, page.id] : null,
+    dirty ? { typed: form, from: baseline } : null,
+  )
+  const takeBack = () => {
+    if (!waiting) return
+    setSaved(false)
+    setForm((cur) => takeFields(cur, waiting.typed, (f) => waiting.typed[f] === waiting.from[f]))
+    settle()
+  }
+  const newer = waiting !== null && !sameMetadata(waiting.from, server)
+  React.useLayoutEffect(() => {
+    if (waiting && !newer) takeBack()
+    // Once per kept edit; `takeBack` only reads it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, newer])
 
   // The shell guards Page switches, section switches and Back on this. It is
   // reported from an effect rather than from the change handler so the flag
@@ -551,6 +573,20 @@ function PageIdentityCard({
         // pointer (app/globals.css) — the pointer decides, not the width.
         className="touch-form flex flex-col gap-4"
       >
+      {waiting && newer && (
+        <div role="status" data-slot="kept-edit" className="type-page-value flex flex-col gap-2 rounded-md border border-hairline p-3">
+          <p>You have an unsaved edit from before you were signed out. This Page was changed since then.</p>
+          <ul className="text-muted-foreground">
+            {METADATA_FIELDS.filter((f) => waiting.typed[f] !== waiting.from[f]).map((f) => (
+              <li key={f} className="break-words">{FIELD_LABEL[f]}: {waiting.typed[f] || "none"}</li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" className="coarse:min-h-[44px]" onClick={takeBack}>Use my edit</Button>
+            <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={settle}>Discard it</Button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-col gap-1.5">
         <FieldLabel htmlFor="page-name">Name</FieldLabel>
         <Input

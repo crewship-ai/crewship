@@ -305,7 +305,28 @@ func (w *walker) lookupAssignmentByID(ctx context.Context, anchor string) (Node,
 	if err != nil {
 		return Node{}, false, err
 	}
-	return assignmentNode(id, task, status, startedAt, finishedAt), true, nil
+	n, err := w.readableAssignment(ctx, assignmentNode(id, task, status, startedAt, finishedAt))
+	if err != nil || n.Partial {
+		return Node{}, false, err
+	}
+	return n, true, nil
+}
+
+// readableAssignment returns n, without its text when the viewer may not read
+// the chat the work came from.
+func (w *walker) readableAssignment(ctx context.Context, n Node) (Node, error) {
+	if w.opt.CanReadAssignment == nil {
+		return n, nil
+	}
+	allowed, err := w.opt.CanReadAssignment(ctx, n.Ref)
+	if err != nil {
+		return Node{}, err
+	}
+	if !allowed {
+		n.Label = "Work from a private chat"
+		n.Partial, n.PartialReason = true, "this work came from a chat you cannot read, so what it asks for is not shown."
+	}
+	return n, nil
 }
 
 // lookupAutomationByID resolves an automations.id inside this workspace,
@@ -373,6 +394,11 @@ func (w *walker) lookupInboxByID(ctx context.Context, anchor string) (Node, bool
 	// caller gets the same not-found as for an id that was never there.
 	if !w.canSeeInbox(targetUser, targetRole) {
 		return Node{}, false, nil
+	}
+	if w.opt.InboxTitle != nil {
+		if title, err = w.opt.InboxTitle(ctx, id); err != nil {
+			return Node{}, false, err
+		}
 	}
 	return inboxNode(id, kind, title, state, createdAt), true, nil
 }
@@ -1187,9 +1213,19 @@ func (w *walker) collect(ctx context.Context, out *[]neighbour, query string, ar
 				continue
 			}
 		}
+		if nb.node.Kind == KindAssignment {
+			if nb.node, err = w.readableAssignment(ctx, nb.node); err != nil {
+				return err
+			}
+		}
 		if nb.hidden {
 			w.hiddenInbox++
 			continue
+		}
+		if nb.node.Kind == KindInbox && w.opt.InboxTitle != nil {
+			if nb.node.Label, err = w.opt.InboxTitle(ctx, nb.node.Ref); err != nil {
+				return err
+			}
 		}
 		*out = append(*out, nb)
 	}

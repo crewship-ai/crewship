@@ -75,7 +75,8 @@ function successCopy(result: InboxActResult): string {
     if (r.dispatch_state === "queued") {
       return `Answer queued behind the current run${r.run_id ? ` — run ${r.run_id}` : ""}${at}`
     }
-    return `Answer delivered — run ${r.run_id ?? r.source_run_id} resumes${at}`
+    if (result.queue_paused === true) return `Answer saved. Waiting for an administrator to resume the queue.${at}`
+    return `Answer delivered — run ${r.run_id ?? r.source_run_id}${at}`
   }
   if (result.action === "take_over") return `Taken over — the agent's session is idle${at}`
   return `Dismissed — the agent's session is idle${at}`

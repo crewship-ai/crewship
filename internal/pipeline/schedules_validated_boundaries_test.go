@@ -65,7 +65,7 @@ func TestValidatedScheduleActivationRechecksDraftAndPreservesFailedDraft(t *test
 	if _, err := db.Exec(`UPDATE pipelines SET definition_json=? WHERE id='recipe'`, presetGateV2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ActivateValidated(t.Context(), draft.ID); !errors.Is(err, ErrInvalidTrigger) {
+	if _, err := s.ActivateValidated(t.Context(), draft.ID, revisionOf(t, s, draft.ID)); !errors.Is(err, ErrInvalidTrigger) {
 		t.Fatalf("activation error = %v", err)
 	}
 	var enabled bool
@@ -79,14 +79,14 @@ func TestValidatedScheduleActivationRechecksDraftAndPreservesFailedDraft(t *test
 	if _, err := db.Exec(`UPDATE pipelines SET definition_json=? WHERE id='recipe'`, presetGateV1); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.ActivateValidated(t.Context(), draft.ID)
+	got, err := s.ActivateValidated(t.Context(), draft.ID, revisionOf(t, s, draft.ID))
 	if err != nil || !got.Enabled || got.Activation != "" {
 		t.Fatalf("activate = %+v, %v", got, err)
 	}
-	if _, err := s.ActivateValidated(t.Context(), draft.ID); !errors.Is(err, ErrScheduleNotDraft) {
+	if _, err := s.ActivateValidated(t.Context(), draft.ID, revisionOf(t, s, draft.ID)); !errors.Is(err, ErrScheduleNotDraft) {
 		t.Fatalf("repeat activation = %v", err)
 	}
-	if _, err := s.ActivateValidated(t.Context(), "missing"); err == nil {
+	if _, err := s.ActivateValidated(t.Context(), "missing", ""); err == nil {
 		t.Fatal("missing draft activated")
 	}
 }
@@ -165,7 +165,7 @@ func TestValidatedScheduleStorageAndWriteFailuresReachCaller(t *testing.T) {
 	if _, err := s.SaveValidated(context.Background(), SaveScheduleInput{}); err == nil {
 		t.Error("closed store accepted save")
 	}
-	if _, err := s.ActivateValidated(context.Background(), "missing"); err == nil {
+	if _, err := s.ActivateValidated(context.Background(), "missing", ""); err == nil {
 		t.Error("closed store accepted activation")
 	}
 }
@@ -212,4 +212,17 @@ func TestEnabledScheduleRechecksChangedWakeInputsAndTargetIdentity(t *testing.T)
 	if err := validateEnabledSchedule(t.Context(), db, &before, &after); !errors.Is(err, ErrInvalidTrigger) {
 		t.Fatalf("enable skipped wake validation: %v", err)
 	}
+}
+
+// revisionOf is what a person sees of the draft now, "" when it is none.
+func revisionOf(t *testing.T, s *ScheduleStore, id string) string {
+	t.Helper()
+	review, err := s.ReviewDraft(t.Context(), id)
+	if errors.Is(err, ErrScheduleNotDraft) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return review.Revision
 }

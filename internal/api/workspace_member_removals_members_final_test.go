@@ -71,7 +71,7 @@ func TestRemoveMemberWritesLedger_RestoreKeepsMemberOut(t *testing.T) {
 		t.Fatalf("removed_at %s is not after the backup %s", at, created.Manifest.CreatedAt)
 	}
 
-	result, err := backup.RestoreBackup(t.Context(), h.db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor})
+	result, err := restoreConfirmed(t.Context(), h.db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor})
 	if err != nil && !errors.Is(err, backup.ErrNoOpRestore) {
 		t.Fatal(err)
 	}

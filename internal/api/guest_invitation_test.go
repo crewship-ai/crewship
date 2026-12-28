@@ -71,7 +71,8 @@ func TestGuestInvitationAtomicallyInstallsInitialGrants(t *testing.T) {
 			if err = json.Unmarshal(created.Body.Bytes(), &inv); err != nil {
 				t.Fatal(err)
 			}
-			confirmation := request("guest-user", "/api/v1/auth/invitation/accept", map[string]string{"token": inv.Token}, 400)
+			code := mailedInvitationCode(t, db, inv.ID)
+			confirmation := request("guest-user", "/api/v1/auth/invitation/accept", map[string]string{"token": code}, 400)
 			if !strings.Contains(confirmation.Body.String(), "guest_confirmation_required") {
 				t.Fatal("Guest account restriction was not disclosed")
 			}
@@ -86,7 +87,7 @@ func TestGuestInvitationAtomicallyInstallsInitialGrants(t *testing.T) {
 			if scenario == "resource-removed" {
 				want = 409
 			}
-			request("guest-user", "/api/v1/auth/invitation/accept", map[string]any{"token": inv.Token, "confirm_account_restriction": true}, want)
+			request("guest-user", "/api/v1/auth/invitation/accept", map[string]any{"token": code, "confirm_account_restriction": true}, want)
 			if scenario == "resource-removed" {
 				var n int
 				if err = db.QueryRow(`SELECT COUNT(*) FROM workspace_members WHERE user_id='guest-user'`).Scan(&n); err != nil || n != 0 {
@@ -100,7 +101,7 @@ func TestGuestInvitationAtomicallyInstallsInitialGrants(t *testing.T) {
 			}
 			// The same authenticated identity may replay acceptance after becoming
 			// restricted, without restoring removed grants or creating membership.
-			request("guest-user", "/api/v1/auth/invitation/accept", map[string]any{"token": inv.Token, "confirm_account_restriction": true}, 200)
+			request("guest-user", "/api/v1/auth/invitation/accept", map[string]any{"token": code, "confirm_account_restriction": true}, 200)
 		})
 	}
 }

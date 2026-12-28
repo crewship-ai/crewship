@@ -20,6 +20,8 @@ export interface RoutineDraft {
   updated_at?: string
   /** The latest Test run of exactly this document's definition (ODCH-RT-13). */
   test_result?: import("@/hooks/use-pipelines").RoutineTestResult
+  /** Why publishing this draft would be refused. The draft itself is saved. */
+  warning?: string
 }
 
 /** The rows GET …/pipelines/drafts returns: one per saved draft. */

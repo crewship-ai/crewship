@@ -54,6 +54,7 @@ func TestFolderProposeKinds_ProjectWritesRefusedAsUnderRead(t *testing.T) {
 				g := newRunScopeRig(t)
 				id := g.createAs(t, "folder-kinds", tc.body)
 				mustExec(t, g.f.rig.db, `UPDATE pages SET private_audience=0 WHERE id=?`, id)
+				mustExec(t, g.f.rig.db, `UPDATE artifact_version_heads SET shared_version=latest_version WHERE page_id=?`, id)
 				g.folder(t, "kinds", g.f.a.CrewID, level, id)
 				g.start(t)
 				if w := g.tool("artifact_versions", "folder-kinds", `{}`); w.Code != 200 {
@@ -87,6 +88,7 @@ func TestFolderProposeKinds_DesignWritesRefusedAsUnderRead(t *testing.T) {
 				g := newDesignRunRig(t)
 				id := g.design(t, g.f.a.HumanUserID, "MEMBER", "folder-kinds-design")
 				mustExec(t, g.f.rig.db, `UPDATE pages SET private_audience=0 WHERE id=?`, id)
+				mustExec(t, g.f.rig.db, `UPDATE artifact_version_heads SET shared_version=latest_version WHERE page_id=?`, id)
 				g.folder(t, "kinds-design", g.f.a.CrewID, level, id)
 				g.start(t)
 				if w := g.designTool("design_get", "folder-kinds-design", `{}`); w.Code != 200 {

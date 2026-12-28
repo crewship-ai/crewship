@@ -353,6 +353,11 @@ func (rt *WebhookRuntime) Classify(a dispatch.Assignment, err error) dispatch.Ou
 	}
 }
 
+// NotCreated reports a start the creation gate refused: nothing was created.
+func (rt *WebhookRuntime) NotCreated(err error) bool {
+	return errors.Is(err, orchestrator.ErrExecRefused)
+}
+
 // errWebhookInputUnreadable is a permanent fault in immutable data.
 var errWebhookInputUnreadable = errors.New("webhook run input is unreadable")
 

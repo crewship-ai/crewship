@@ -86,6 +86,22 @@ func TestScrubber_AWSKeyEmbeddedMidParagraph_Redacted(t *testing.T) {
 	}
 }
 
+// A fine-grained token is github_pat_<22 characters>_<59 characters>: the part
+// after the inner underscore is the secret one. ghu_ is a GitHub App's user
+// token.
+func TestScrubber_GitHubTokenShapesRedactedWhole(t *testing.T) {
+	tail := strings.Repeat("Zq7", 19) + "Zq"
+	for _, token := range []string{
+		"github_pat_" + strings.Repeat("A", 22) + "_" + tail,
+		"ghu_" + tail[:36],
+	} {
+		got := New().Scrub("token " + token + " end")
+		if got != "token [REDACTED:github_token] end" {
+			t.Errorf("Scrub kept part of the token: %q", got)
+		}
+	}
+}
+
 // TestScrubber_GitHubFineGrainedPAT_Redacted pins the github_pat_ shape
 // (GitHub fine-grained personal access tokens, introduced 2022). The
 // existing github tests cover ghp_/gho_/ghs_; this one closes the

@@ -92,8 +92,8 @@ func TestPrivateArtifactConversationAudienceThroughBinary(t *testing.T) {
 				expectedDenial := ""
 				if user == admin {
 					expectedDenial = "404"
-				} else if user == author && args[1] == "debug" {
-					expectedDenial = "403" // MEMBER author retains the existing manage-role gate.
+				} else if user == author && args[0] == "agent" {
+					expectedDenial = "403" // MEMBER author: logs and debug take a higher role.
 				}
 				if expectedDenial != "" {
 					if err == nil || !strings.Contains(string(output), expectedDenial) || strings.Contains(string(output), result.Title) || strings.Contains(string(output), result.Slug) {

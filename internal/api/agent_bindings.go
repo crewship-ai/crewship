@@ -253,6 +253,9 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 	if rejectRedactedIntegrationWrite(w, req.ConfigOverride) {
 		return
 	}
+	if h.rejectGitHubTokenIntegration(w, r, workspaceID, req.ConfigOverride) {
+		return
+	}
 	if req.MCPServerID == "" {
 		replyError(w, http.StatusBadRequest, "mcp_server_id is required")
 		return
@@ -296,7 +299,7 @@ func (h *IntegrationHandler) CreateAgentBinding(w http.ResponseWriter, r *http.R
 	var approvedBy *string
 	if req.CredentialID != nil && *req.CredentialID != "" {
 		var refusal *mcpBindingAuthzError
-		approvedBy, refusal, err = authorizeMCPBindingCredential(r, h.db, h.logger, workspaceID, agentID, req.MCPServerID, req.MCPServerScope, *req.CredentialID, "create")
+		approvedBy, refusal, err = authorizeMCPBindingCredential(r, h.db, h.logger, h.mcpGatewayV1, workspaceID, agentID, req.MCPServerID, req.MCPServerScope, *req.CredentialID, "create")
 		if err != nil {
 			replyInternalError(w, h.logger, "authorize binding credential", err)
 			return
@@ -380,6 +383,9 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 	if rejectRedactedIntegrationWrite(w, req.ConfigOverride) {
 		return
 	}
+	if h.rejectGitHubTokenIntegration(w, r, workspaceID, req.ConfigOverride) {
+		return
+	}
 
 	// Verify binding exists and agent belongs to workspace
 	var serverID, serverScope, curCredType, curCredHeader, curEnvVar string
@@ -401,7 +407,7 @@ func (h *IntegrationHandler) UpdateAgentBinding(w http.ResponseWriter, r *http.R
 				refusal *mcpBindingAuthzError
 				err     error
 			)
-			approvedBy, refusal, err = authorizeMCPBindingCredential(r, h.db, h.logger, workspaceID, agentID, serverID, serverScope, *req.CredentialID, "update")
+			approvedBy, refusal, err = authorizeMCPBindingCredential(r, h.db, h.logger, h.mcpGatewayV1, workspaceID, agentID, serverID, serverScope, *req.CredentialID, "update")
 			if err != nil {
 				replyInternalError(w, h.logger, "authorize binding credential", err)
 				return

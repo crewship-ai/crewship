@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/tokenutil"
 	"github.com/crewship-ai/crewship/internal/untrusted"
 )
@@ -325,7 +326,7 @@ func renderUnreadDelta(ctx context.Context, db *sql.DB, missionID string, lastCo
 		         WHEN a.actor_type = 'agent' THEN COALESCE((SELECT name      FROM agents WHERE id = a.actor_id), a.actor_id)
 		         ELSE a.actor_id
 		       END,
-		       a.action, COALESCE(a.details, '')
+		       a.actor_type, a.action, COALESCE(a.details, '')
 		  FROM mission_activity a
 		 WHERE a.mission_id = ? AND a.seq IS NOT NULL AND a.seq > ?
 		 ORDER BY a.seq ASC
@@ -338,7 +339,8 @@ func renderUnreadDelta(ctx context.Context, db *sql.DB, missionID string, lastCo
 	var events []contextPackEvent
 	for rows.Next() {
 		var e contextPackEvent
-		if err := rows.Scan(&e.Seq, &e.Actor, &e.Action, &e.Detail); err != nil {
+		var actorType string
+		if err := rows.Scan(&e.Seq, &e.Actor, &actorType, &e.Action, &e.Detail); err != nil {
 			return "", "", 0, 0, lastConsumedSeq, err
 		}
 		// §16.1 "scrub before persist" is about the WRITE side
@@ -350,7 +352,7 @@ func renderUnreadDelta(ctx context.Context, db *sql.DB, missionID string, lastCo
 		// than just displayed to a human on the board. Reusing
 		// checkpointScrubber (issue_checkpoints.go) rather than a second
 		// instance — the pattern set is identical.
-		e.Detail = checkpointScrubber.Scrub(e.Detail)
+		e.Detail = checkpointScrubber.Scrub(setupfail.AgentWorkText(actorType, e.Detail))
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {

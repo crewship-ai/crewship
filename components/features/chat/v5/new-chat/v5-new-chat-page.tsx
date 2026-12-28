@@ -30,6 +30,7 @@ import { ChatStartError } from "@/lib/chat-v5-api"
 import { greetingFor, helpLine } from "./greeting"
 import { RoomSend, mentionedChannelAgents, roomTargetValid, type RoomTarget } from "./room-send"
 import { SailsMark } from "./sails-mark"
+import { PrivateChatInfo, PrivateChatNote } from "../private-chat-note"
 import { useNewChatTools } from "./v5-new-chat-tools"
 import { COMPOSER_MODES } from "../composer/v5-modes"
 import { V5DropOverlay } from "../composer/v5-drop-overlay"
@@ -453,6 +454,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         </fieldset>}
       </div>
 
+      {recipient === "agent" && roster.length > 0 && <PrivateChatNote userId={me} />}
       <form className="flex flex-col gap-1" onSubmit={(e) => { e.preventDefault(); void send() }}>
        {recipient === "agent" && composerTools.status}
        <div className="relative flex flex-col gap-2 rounded-xl border border-control-border bg-card p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring">
@@ -490,7 +492,7 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
         </div>
       </form>
       {error && <p role="alert" className="-mt-2 px-1 text-label text-destructive">{error}</p>}
-      {recipient === "agent" && <p className="-mt-2 flex items-center justify-center gap-1.5 px-1 text-micro text-muted-foreground" data-testid="private-note"><Lock aria-hidden className="size-3" />New private session · you and workspace admins can see it</p>}
+      {recipient === "agent" && <p className="-mt-2 flex items-center justify-center gap-1.5 px-1 text-micro text-muted-foreground" data-testid="private-note"><Lock aria-hidden className="size-3" /><PrivateChatInfo label="New private session · workspace owners, admins and managers can read it. Who can see this chat" className="rounded-sm text-left underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px]">New private session · workspace owners, admins and managers can read it</PrivateChatInfo></p>}
 
       {(chips.length > 0 || modeChips.length > 0) && <div className="flex flex-wrap justify-center gap-2" aria-label="Suggestions" data-testid="suggestions">
         {chips.map((c) => <button key={c} type="button" onClick={() => { setText(c); composer.current?.focus() }} className={SUGGESTION}>{c}</button>)}

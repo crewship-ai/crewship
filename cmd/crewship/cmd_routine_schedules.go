@@ -61,7 +61,8 @@ type scheduleRow struct {
 	DisabledReason         string `json:"disabled_reason,omitempty" yaml:"disabled_reason,omitempty"`
 	// Activation is "draft" for a trigger still awaiting MANAGER activation
 	// (B8, #2359) — distinct from an operator/circuit-breaker disable.
-	Activation string `json:"activation,omitempty" yaml:"activation,omitempty"`
+	Activation         string `json:"activation,omitempty" yaml:"activation,omitempty"`
+	ActivationRevision string `json:"activation_revision,omitempty" yaml:"activation_revision,omitempty"`
 	// CreatorKind is "human" or "agent": who created or last saved the
 	// schedule (#5339). Empty for a schedule saved before it was recorded.
 	CreatorKind   string `json:"creator_kind,omitempty" yaml:"creator_kind,omitempty"`
@@ -107,6 +108,12 @@ func artifactsCell(s scheduleRow) string {
 func scheduleLastStatusCell(s scheduleRow) string {
 	if s.LastStatus == nil || *s.LastStatus == "" {
 		return "—"
+	}
+	if *s.LastStatus == "CHECK_FAILED" {
+		return "CHECK_FAILED (start could not be checked)"
+	}
+	if *s.LastStatus == "NEEDS_APPROVAL" {
+		return "NEEDS_APPROVAL (version not approved)"
 	}
 	if *s.LastStatus != "SKIPPED" {
 		return *s.LastStatus
@@ -810,6 +817,37 @@ var routineSchedulesNowCmd = &cobra.Command{
 	},
 }
 
+// findSchedule reads the activation revision of one schedule, "" when it waits
+// for nobody or is not listed; the server then says why it cannot be activated.
+func findSchedule(client *cli.Client, ws, id string, revision *string) error {
+	for offset := 0; ; {
+		resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipeline-schedules?limit=100&offset=%d", ws, offset))
+		if err != nil {
+			return err
+		}
+		var rows []scheduleRow
+		if err = cli.CheckError(resp); err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&rows)
+		}
+		next := resp.Header.Get("X-Next-Offset")
+		_ = resp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("read the schedule: %w", err)
+		}
+		for _, row := range rows {
+			if row.ID == id {
+				*revision = row.ActivationRevision
+				return nil
+			}
+		}
+		n, err := strconv.Atoi(next)
+		if err != nil || n <= offset {
+			return nil
+		}
+		offset = n
+	}
+}
+
 var routineSchedulesActivateCmd = &cobra.Command{
 	Use:   "activate <schedule_id>",
 	Short: "Activate a draft trigger created by atomic routine authoring (B8)",
@@ -818,7 +856,11 @@ var routineSchedulesActivateCmd = &cobra.Command{
 with activation=draft (routine save --draft, or an agent's save_routine
 call with "activation": "draft") — it is the one decision the trigger's
 approval item in the workspace inbox asks for. Resolves that item as
-approved. Fails with a conflict if the schedule isn't awaiting activation.`,
+approved. Fails with a conflict if the schedule isn't awaiting activation, or
+if it or its routine changed since it was read. Without --revision the
+command reads the schedule first and activates it as it is now; pass the
+activation_revision of ` + "`crewship routine schedules list --json`" + ` to activate only
+what you reviewed.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -829,9 +871,15 @@ approved. Fails with a conflict if the schedule isn't awaiting activation.`,
 		}
 		client := newAPIClient()
 		ws := client.GetWorkspaceID()
+		revision, _ := cmd.Flags().GetString("revision")
+		if revision == "" {
+			if err := findSchedule(client, ws, args[0], &revision); err != nil {
+				return err
+			}
+		}
 		resp, err := client.Post(
 			fmt.Sprintf("/api/v1/workspaces/%s/pipeline-schedules/%s/activate", ws, args[0]),
-			map[string]interface{}{},
+			map[string]interface{}{"revision": revision},
 		)
 		if err != nil {
 			return err
@@ -1015,6 +1063,7 @@ func init() {
 	routineSchedulesCmd.AddCommand(routineSchedulesEnableCmd)
 	routineSchedulesCmd.AddCommand(routineSchedulesDisableCmd)
 	routineSchedulesCmd.AddCommand(routineSchedulesNowCmd)
+	routineSchedulesActivateCmd.Flags().String("revision", "", "Activate only this reviewed revision (activation_revision)")
 	routineSchedulesCmd.AddCommand(routineSchedulesActivateCmd)
 	routineSchedulesCmd.AddCommand(routineSchedulesDeleteCmd)
 

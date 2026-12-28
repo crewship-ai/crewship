@@ -19,13 +19,15 @@ import (
 // have an account, and from `workspace invite`, which writes an invitation
 // row nobody delivers because no mailer is wired. This one creates the
 // account if the email is new, adds the membership, and prints a setup link
-// to hand over.
+// to hand over. The link is only for an instance administrator; from anybody
+// else the request becomes an invitation.
 var workspaceMemberInviteCmd = &cobra.Command{
 	Use:   "invite <email>",
 	Short: "Add someone by email, creating their account if needed",
-	Long: "Creates the account when the email is new, adds it to the current\n" +
-		"workspace, and prints a one-time setup link. Send the link however you\n" +
-		"like — the person sets their own password with it. No mail is sent.\n" +
+	Long: "For an instance administrator: creates the account when the email is new,\n" +
+		"adds it to the current workspace, and prints a one-time setup link to hand\n" +
+		"over. For any other workspace OWNER or ADMIN: sends an invitation that the\n" +
+		"person has to accept. It prints no link.\n" +
 		"If the reply is lost, the CLI checks membership and role without issuing another link.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -50,6 +52,7 @@ var workspaceMemberInviteCmd = &cobra.Command{
 		if err := addGuestPolicy(cmd, body); err != nil {
 			return err
 		}
+		confirmAdmin(cmd, body)
 		if createOnly, _ := cmd.Flags().GetBool("create-only"); createOnly {
 			if err := requireCreateOnlyProvision(client); err != nil {
 				return err
@@ -62,6 +65,12 @@ var workspaceMemberInviteCmd = &cobra.Command{
 			return verify()
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusAccepted {
+			return invitedInstead(cmd, resp)
+		}
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
+			return cli.CheckError(resp)
+		}
 		if resp.StatusCode != http.StatusCreated {
 			resp.Body.Close()
 			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusConflict {
@@ -128,6 +137,7 @@ var workspaceMemberInviteCmd = &cobra.Command{
 
 func init() {
 	addGuestPolicyFlags(workspaceMemberInviteCmd)
+	addConfirmAdminFlag(workspaceMemberInviteCmd)
 	workspaceMemberInviteCmd.Flags().String("full-name", "", "Display name for a new account (existing names stay unchanged)")
 	workspaceMemberInviteCmd.Flags().String("role", "MEMBER", "Role to grant: ADMIN, MANAGER, MEMBER, VIEWER")
 	workspaceMemberInviteCmd.Flags().Bool("create-only", false, "Reject existing accounts without changing their membership or setup tokens")

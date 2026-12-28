@@ -1,5 +1,10 @@
 package pipeline
 
+import (
+	"maps"
+	"slices"
+)
+
 // Governance risk-factor identifiers. A routine save is "risky" (and so
 // lands as status='proposed' for human review) when it declares any of
 // these. They double as the audit / inbox-payload reason strings so an
@@ -15,11 +20,49 @@ const (
 	RiskEgressTargets = "egress_targets"
 	// RiskCredentialsRequired — the routine declares credentials_required.
 	RiskCredentialsRequired = "credentials_required"
+	// RiskSecretReference — a step hands a vault credential to a script,
+	// request or notice through a {{ secrets.… }} template. Emitted as
+	// "secret_reference:<type>" or "secret_reference:name.<NAME>", so naming
+	// another credential in a reviewed routine is a new reason, not the old one.
+	RiskSecretReference = "secret_reference"
 	// RiskUnmetIntegration — the routine declares an integrations_required
 	// the author crew can't currently satisfy. Emitted by the API layer
 	// (needs the crew's connected set) as "unmet_integration:<slug>".
 	RiskUnmetIntegration = "unmet_integration"
+	// RiskUnknownStep — a step of a type stepReview does not list. Validation
+	// refuses such a routine; this keeps it from going live if one gets past.
+	// Emitted as "unknown_step:<type>".
+	RiskUnknownStep = "unknown_step"
 )
+
+// stepReview says for every step type which risk reason it carries by itself;
+// "" means a person need not approve a routine for having it. A new step type
+// has to be placed here (risk_step_types_test.go fails until it is), and one that is not
+// needs a review.
+var stepReview = map[StepType]string{
+	StepHTTP: RiskHTTPStep,
+	StepCode: RiskCodeStep,
+
+	// Works through an agent, under that agent's own rules.
+	StepAgentRun: "",
+	// The called routine keeps its own status and is refused unless it is
+	// live, exactly as when it is run by itself.
+	StepCallPipeline: "",
+	// Its body is walked step by step.
+	StepForeach: "",
+	// Runs a file of the crew in the crew's container. Handing it a secret is
+	// a reason of its own (RiskSecretReference).
+	StepScript: "",
+	// Writes issues and Pages and can wake an agent, under the crew's
+	// autonomy policy.
+	StepCrewship: "",
+	// Tells people through channels an administrator set up.
+	StepNotify: "",
+	// Read, compute or wait; nothing leaves the server.
+	StepQuery:     "",
+	StepTransform: "",
+	StepWait:      "",
+}
 
 // walkAllSteps calls visit once for every Step reachable from the DSL: the
 // top-level list, the routine-level lifecycle hooks (before_all / after_all /
@@ -96,21 +139,18 @@ func walkAllSteps(d *DSL, visit func(*Step)) {
 
 // StaticRiskReasons returns the governance risk factors derivable from the
 // DSL *alone* (no DB, no crew context): any http step, any routine-level
-// egress_targets, any code-runtime step, or any credentials_required entry.
+// egress_targets, any code-runtime step, any credentials_required entry, or any
+// step that names a credential in a {{ secrets.… }} template.
 //
 // It walks every reachable step — top level, lifecycle hooks, and foreach
 // bodies (see walkAllSteps). A routine whose visible steps are all agent_run
 // but whose on_failure hook fires an http call is still egress-capable and must
 // be reviewed; so is one whose only http call is inside a fan-out.
 //
-// An empty result means the routine is statically safe (only agent_run /
-// transform / call_pipeline / wait, no egress, no credentials). The
-// integration-satisfiability factor is layered on top in the API layer via
-// RiskUnmetIntegration; see internal/api/pipeline_governance.go.
-//
-// Not reasons today, stated so the absence reads as a decision rather than an
-// oversight: crewship steps (which write rows and can wake an agent) and script
-// steps carry no factor of their own.
+// An empty result means the routine is statically safe. Which step types count
+// is stepReview's to say. The integration-satisfiability factor is layered on
+// top in the API layer via RiskUnmetIntegration; see
+// internal/api/pipeline_governance.go.
 func (d *DSL) StaticRiskReasons() []string {
 	if d == nil {
 		return nil
@@ -120,24 +160,27 @@ func (d *DSL) StaticRiskReasons() []string {
 		reasons = append(reasons, RiskEgressTargets)
 	}
 
-	hasHTTP, hasCode := false, false
+	kinds := map[string]struct{}{}
+	secrets := map[string]struct{}{}
 	walkAllSteps(d, func(st *Step) {
-		switch st.Type {
-		case StepHTTP:
-			hasHTTP = true
-		case StepCode:
-			hasCode = true
+		for key := range secretTypesInStep(*st) {
+			secrets[NormalizeCredentialRef(key)] = struct{}{}
+		}
+		reason, known := stepReview[st.Type]
+		if !known {
+			reason = RiskUnknownStep + ":" + string(st.Type)
+		}
+		if reason != "" {
+			kinds[reason] = struct{}{}
 		}
 	})
 
-	if hasHTTP {
-		reasons = append(reasons, RiskHTTPStep)
-	}
-	if hasCode {
-		reasons = append(reasons, RiskCodeStep)
-	}
+	reasons = append(reasons, slices.Sorted(maps.Keys(kinds))...)
 	if len(d.CredsRequired) > 0 {
 		reasons = append(reasons, RiskCredentialsRequired)
+	}
+	for _, key := range slices.Sorted(maps.Keys(secrets)) {
+		reasons = append(reasons, RiskSecretReference+":"+key)
 	}
 	return reasons
 }

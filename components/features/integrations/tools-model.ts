@@ -81,6 +81,9 @@ export interface BindPayload {
 
 export type AccessChange = { kind: "unbind"; toolkit: string } | { kind: "bind"; payload: BindPayload }
 
+// The server keeps a custom list that is left out, and refuses an empty one.
+const knownTools = (b?: AgentBinding) => (b?.tools?.length ? { tools: b.tools } : {})
+
 /**
  * What to send for one agent × one app. Off removes just that app
  * (DELETE …/bind?toolkit=) — a bind with an empty app list would grant every
@@ -94,8 +97,8 @@ export function accessChange(current: AgentBinding[], toolkit: string, level: Ac
   const user = current[0]?.user_id ?? accountUser
   if (user !== accountUser) return null
   const existing = current.find((b) => b.toolkit === toolkit)
-  const apps = others.map((b) => ({ toolkit: b.toolkit, mode: b.mode, ...(b.mode === "custom" ? { tools: b.tools ?? [] } : {}) }))
-  apps.push({ toolkit, mode: level, ...(level === "custom" ? { tools: existing?.tools ?? [] } : {}) })
+  const apps = others.map((b) => ({ toolkit: b.toolkit, mode: b.mode, ...(b.mode === "custom" ? knownTools(b) : {}) }))
+  apps.push({ toolkit, mode: level, ...(level === "custom" ? knownTools(existing) : {}) })
   return { kind: "bind", payload: { user_id: user, apps } }
 }
 

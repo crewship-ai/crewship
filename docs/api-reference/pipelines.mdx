@@ -197,6 +197,10 @@ first). `present` is the boolean shorthand of `status: "present"`. Only
 `missing` means the file has to be put on the share; `unverified` rows carry
 no size, time or description, and a file can never fail the detail request.
 
+What the crew's share says follows the crew's files: people outside the author
+crew, unless they are `OWNER` or `ADMIN`, get the paths from the definition with
+`present: false` and `status: "unverified"`, and the share is not read.
+
 ## Run payload
 
 `run` and `dry_run` accept:
@@ -340,7 +344,8 @@ running a schedule now, the agent `run_routine` call and each item of
 with `status: "WAITING"`, `waitpoint_token` and `current_step`, and the other
 items still run. The token is a handle only; an agent cannot decide the step it
 holds with it. A client that disconnects before anything waits still cancels
-the run.
+the run. A routine an agent starts with `run_routine` is the exception: it goes
+on, and the agent gets its result by the run ID.
 
 Send `Prefer: respond-async` to get the run ID before the run finishes: the
 response is `202 Accepted` with `Preference-Applied: respond-async` and
@@ -378,6 +383,9 @@ run reaches a terminal status. Persisted run records additionally use
 ## Run provenance
 
 Rows from `GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/run-records`
+leave out the runs you may not read and then set the `X-Runs-Withheld: true`
+header; the workspace run list has `withheld: true` for the same reason. Opening
+such a run answers `403`. The rows
 carry the composition fields below, so "why did this run" is answerable without
 a second request.
 
@@ -627,7 +635,7 @@ failure is `500`.
 
 **Auth:** `member` plus the `read` role capability (normally any workspace
 member). The run must belong to the workspace; a missing or foreign run is
-`404` (`Run not found`). The handler resolves the run's
+`404` (`Run not found`), and a run you may not read is `403`. The handler resolves the run's
 `invoking_crew_id`, falling back to the pipeline's `author_crew_id`, and
 re-checks that crew's workspace before contacting the crew container.
 
@@ -642,7 +650,8 @@ malformed proxy response degrades to `{ "is_repo": false }` with `200`.
 #### `GET /api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/logs?limit=N`
 
 **Auth:** `member` plus `read`. `runId` is required (`400`). The run is
-workspace-scoped and a missing/foreign run returns `404`. `limit` defaults to
+workspace-scoped and a missing/foreign run returns `404`, and a run you may not
+read returns `403`. `limit` defaults to
 `200`; a positive value from `1` through `1000` is honored, while an absent,
 non-numeric, zero, negative, or larger value leaves the default in place.
 
@@ -669,7 +678,8 @@ map:
 
 `set` replaces a key; `increment` adds numerically (missing keys start at
 zero); `append` pushes onto an array (missing arrays start empty). Invalid JSON
-or no operation maps is `400`. A missing/foreign run is `404`; an unavailable
+or no operation maps is `400`. A missing/foreign run is `404`; a run you may not
+act on is `403`; an unavailable
 run store is `503`; an update failure is `500`.
 
 **Response:** `200 OK` — `{ "metadata": { ...merged metadata... } }`.
@@ -679,7 +689,8 @@ run store is `503`; an update failure is `500`.
 **Auth:** `member` plus `update` (MANAGER+). The body is
 `{ "event_type": "approval", "payload": "..." }`; `event_type` is required.
 Invalid JSON, a missing `event_type`, or a missing `runId` is `400`. A missing
-run store or signal registry is `503`; a missing/foreign run is `404`. If the
+run store or signal registry is `503`; a missing/foreign run is `404`; a run you
+may not act on is `403`. If the
 run is not waiting for that event, the response is `404`. Durable delivery
 records the signal before best-effort in-memory delivery and resumes a parked
 run.
@@ -834,6 +845,8 @@ RFC3339Nano `fire_at`, nullable `pinned_version`, `status`, `run_id`,
 `can_cancel`, and the read-only `inputs` preview (`{}` when empty). The preview
 retains safe primitives; credentials, files and known secrets become type-only
 markers, and other containers are empty. It must not be replayed as run inputs.
+When the inputs repeat a conversation you have no access to, `inputs` and
+`last_error` are empty and `inputs_withheld` is `true`.
 An unavailable database is `503`; listing failure is `500`.
 
 `reason_code` is always present. Codes include `unknown`, `scheduled`,
@@ -896,7 +909,7 @@ The CLI accepts `crewship routine replay <runId> --inputs '{"account_id":"correc
 Inputs and metadata also accept `@file.json`. Omit a flag to inherit that field.
 
 **Response:** `200 OK` with the newly-created run result. A missing/foreign
-source run is `404`; a deleted source pipeline is `404`; an unavailable run
+source run is `404`; a run you may not act on is `403`; a deleted source pipeline is `404`; an unavailable run
 store is `503`; an execution concurrency limit is `429`; a pinned version that
 does not exist is `409`; other lookup/execution failures are `500`.
 The response is the ordinary `RunResult` object: `run_id`, `pipeline_id`,
@@ -1070,6 +1083,8 @@ failure is `500`. The endpoint is idempotent for an absent override.
 with it, only that bucket is returned. An empty value selects the shared
 manual/webhook bucket. `200 OK` returns
 `{ "slug": "...", "buckets": [{ "schedule_id", "entries": [{ "key", "value", "updated_at" }] }] }`.
+Only owners, admins and managers get the values, because a run of a private
+conversation can write one. For others `value` is empty and `withheld` is `true`.
 A missing pipeline is `404`; an unavailable state store is `503`; lookup
 failure is `500`.
 

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,15 +29,22 @@ import (
 
 const (
 	// LatestReleaseURL is the GitHub API endpoint for the most recent
-	// non-prerelease release. Pre-release/beta channels get their own check
-	// via LatestPreReleaseURL.
+	// non-prerelease release. A pre-release build looks at every version tag
+	// instead, see fetchNewestVersion.
 	LatestReleaseURL = "https://api.github.com/repos/crewship-ai/crewship/releases/latest"
 
-	// LatestReleasesURL returns the 5 most recent releases including
-	// pre-releases. We use this when the local build's version itself has a
-	// pre-release suffix (e.g. v0.1.0-beta.1) so beta users see beta.2, not
-	// the older "latest stable" v0.0.x.
-	LatestReleasesURL = "https://api.github.com/repos/crewship-ai/crewship/releases?per_page=5"
+	// versionTagsURL lists the tags that start with "v". Nightly tags do not,
+	// so however many of them were published since the last release candidate,
+	// they are not in the answer. The releases list has them all, at about
+	// 230 KB each.
+	versionTagsURL = "https://api.github.com/repos/crewship-ai/crewship/git/matching-refs/tags/v"
+
+	// releaseByTagURL answers 404 for a tag without a published release.
+	releaseByTagURL = "https://api.github.com/repos/crewship-ai/crewship/releases/tags/"
+
+	// maxReleaseLookups bounds the requests for tags that turn out to have no
+	// published release: an aborted release leaves such a tag behind.
+	maxReleaseLookups = 5
 
 	// CacheTTL is how long a successful check is reused before we hit the
 	// network again. 24h matches Homebrew's auto-update cadence and keeps
@@ -260,15 +268,7 @@ func Check(ctx context.Context, currentVersion string) (*Result, error) {
 		return result, nil
 	}
 
-	// Pick the appropriate endpoint based on whether the local build is a
-	// pre-release. Beta users care about newer betas, not the previous
-	// stable release.
-	url := LatestReleaseURL
-	if semver.Prerelease(current) != "" {
-		url = LatestReleasesURL
-	}
-
-	latest, notes, htmlURL, err := fetchLatest(ctx, url)
+	latest, notes, htmlURL, err := fetchNewest(ctx, current)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func Check(ctx context.Context, currentVersion string) (*Result, error) {
 	result := &Result{
 		Current:   currentVersion,
 		Latest:    latest,
-		Newer:     semver.Compare(normalizeVersion(latest), current) > 0,
+		Newer:     offers(current, normalizeVersion(latest)),
 		URL:       htmlURL,
 		Notes:     notes,
 		CheckedAt: time.Now().UTC(),
@@ -302,18 +302,13 @@ func CheckExplicit(ctx context.Context, currentVersion string) (*Result, error) 
 	if !semver.IsValid(current) {
 		return nil, &IncomparableVersionError{Version: currentVersion}
 	}
-	url := LatestReleaseURL
-	if semver.Prerelease(current) != "" {
-		url = LatestReleasesURL
-	}
-	latest, notes, htmlURL, err := fetchLatest(ctx, url)
+	latest, notes, htmlURL, err := fetchNewest(ctx, current)
 	if err != nil {
 		return nil, err
 	}
 	// Guard the fetched tag: semver.Compare treats an invalid version as
-	// less than any valid one, so a non-semver tag (e.g. a `nightly-*`
-	// release surfacing on the list endpoint) must NOT be reported as a
-	// newer release to upgrade to. Refuse rather than offer a bogus target.
+	// less than any valid one, so a non-semver tag must NOT be reported as
+	// a newer release to upgrade to. Refuse rather than offer a bogus target.
 	normLatest := normalizeVersion(latest)
 	if !semver.IsValid(normLatest) {
 		return nil, fmt.Errorf("latest release tag %q is not valid semver", latest)
@@ -321,7 +316,7 @@ func CheckExplicit(ctx context.Context, currentVersion string) (*Result, error) 
 	return &Result{
 		Current:   currentVersion,
 		Latest:    latest,
-		Newer:     semver.Compare(normLatest, current) > 0,
+		Newer:     offers(current, normLatest),
 		URL:       htmlURL,
 		Notes:     notes,
 		CheckedAt: time.Now().UTC(),
@@ -360,7 +355,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 func decodeReleaseResponse(resp *http.Response, v any, what string) error {
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusNotFound {
-			return errors.New("no published release")
+			return errNoPublishedRelease
 		}
 		return fmt.Errorf("github API status %d", resp.StatusCode)
 	}
@@ -420,16 +415,66 @@ func decodeReleaseResponse(resp *http.Response, v any, what string) error {
 	return nil
 }
 
-// fetchLatest hits the GitHub Releases API. When `url` is the single-release
-// endpoint we get a JSON object; when it's the list endpoint we get an
-// array and pick the first entry (GitHub returns them newest-first).
-func fetchLatest(ctx context.Context, url string) (tag, notes, htmlURL string, err error) {
+// errNoPublishedRelease is a 404 from the releases API.
+var errNoPublishedRelease = errors.New("no published release")
+
+// offers reports whether latest is an update for current. Both are normalized
+// versions. A stable installation is never offered a pre-release.
+func offers(current, latest string) bool {
+	if semver.Prerelease(latest) != "" && semver.Prerelease(current) == "" {
+		return false
+	}
+	return semver.Compare(latest, current) > 0
+}
+
+// fetchNewest returns the release that a build of the normalized version
+// current compares itself with: the latest stable one, or for a pre-release
+// build the highest version published, stable or not.
+func fetchNewest(ctx context.Context, current string) (tag, notes, htmlURL string, err error) {
+	if semver.Prerelease(current) == "" {
+		return fetchLatest(ctx, LatestReleaseURL)
+	}
+	return fetchNewestVersion(ctx)
+}
+
+// fetchNewestVersion returns the published release with the highest version.
+// The order of the releases list says nothing about versions, so the tags are
+// compared as versions. A tag alone does not prove a release: it may still be a
+// draft, or its release may never have been finished.
+func fetchNewestVersion(ctx context.Context) (tag, notes, htmlURL string, err error) {
+	var refs []struct {
+		Ref string `json:"ref"`
+	}
+	if err := getReleaseJSON(ctx, versionTagsURL, &refs, "version tag JSON"); err != nil && !errors.Is(err, errNoPublishedRelease) {
+		return "", "", "", err
+	}
+	var tags []string
+	for _, r := range refs {
+		// Canonical leaves out short forms such as v1 and build metadata,
+		// which no release has.
+		if t := strings.TrimPrefix(r.Ref, "refs/tags/"); semver.IsValid(t) && semver.Canonical(t) == t {
+			tags = append(tags, t)
+		}
+	}
+	slices.SortFunc(tags, func(a, b string) int { return semver.Compare(b, a) })
+	for _, t := range tags[:min(len(tags), maxReleaseLookups)] {
+		tag, notes, htmlURL, err = fetchLatest(ctx, releaseByTagURL+t)
+		if errors.Is(err, errNoPublishedRelease) {
+			continue
+		}
+		return tag, notes, htmlURL, err
+	}
+	return "", "", "", errors.New("no published Crewship release was found on GitHub; look at https://github.com/crewship-ai/crewship/releases")
+}
+
+// getReleaseJSON reads one GitHub API answer into v.
+func getReleaseJSON(ctx context.Context, url string, v any, what string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", "", "", err
+		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "crewship-update-check")
@@ -444,48 +489,31 @@ func fetchLatest(ctx context.Context, url string) (tag, notes, htmlURL string, e
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", "", "", err
+		return err
 	}
 	defer resp.Body.Close()
+	return decodeReleaseResponse(resp, v, what)
+}
 
-	type release struct {
+// fetchLatest reads one release from the GitHub Releases API. A draft, which
+// only a token with write access gets to see, counts as not published.
+func fetchLatest(ctx context.Context, url string) (tag, notes, htmlURL string, err error) {
+	var r struct {
 		TagName string `json:"tag_name"`
 		HTMLURL string `json:"html_url"`
 		Body    string `json:"body"`
 		Draft   bool   `json:"draft"`
 	}
-
-	// Which shape we get (object or array) depends on which endpoint the
-	// caller picked, so pull the whole document off the stream as raw JSON
-	// once and try both shapes against it. json.RawMessage keeps the
-	// decoder's grow-to-fit behavior — unlike the old fixed-size read, an
-	// oversized response is now either decoded or reported as oversized,
-	// never truncated.
-	var raw json.RawMessage
-	if err := decodeReleaseResponse(resp, &raw, "release JSON"); err != nil {
+	if err := getReleaseJSON(ctx, url, &r, "release JSON"); err != nil {
 		return "", "", "", err
 	}
-
-	// Try array first (list endpoint), fall back to single object.
-	var list []release
-	if err := json.Unmarshal(raw, &list); err == nil && len(list) > 0 {
-		for _, r := range list {
-			if r.Draft {
-				continue
-			}
-			return r.TagName, truncateNotes(r.Body), r.HTMLURL, nil
-		}
-		return "", "", "", errors.New("no non-draft release in list")
+	if r.Draft {
+		return "", "", "", errNoPublishedRelease
 	}
-
-	var single release
-	if err := json.Unmarshal(raw, &single); err != nil {
-		return "", "", "", fmt.Errorf("parse release JSON: %w", err)
-	}
-	if single.TagName == "" {
+	if r.TagName == "" {
 		return "", "", "", errors.New("release has empty tag_name")
 	}
-	return single.TagName, truncateNotes(single.Body), single.HTMLURL, nil
+	return r.TagName, truncateNotes(r.Body), r.HTMLURL, nil
 }
 
 // fetchLatestNightly hits a GitHub releases-list endpoint and returns the
@@ -583,8 +611,12 @@ func adaptCachedResult(cached *Result, currentVersion string) *Result {
 	if !semver.IsValid(latest) {
 		return nil // cached latest is not a release tag (e.g. a nightly)
 	}
+	current := normalizeVersion(currentVersion)
+	if semver.Prerelease(latest) != "" && semver.Prerelease(current) == "" {
+		return nil // cached by a pre-release build; a stable one asks again
+	}
 	cached.Current = currentVersion
-	cached.Newer = semver.Compare(latest, normalizeVersion(currentVersion)) > 0
+	cached.Newer = offers(current, latest)
 	return cached
 }
 

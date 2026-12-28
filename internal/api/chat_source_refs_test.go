@@ -149,7 +149,10 @@ func TestChatSourceSnapshotFailsClosedWithoutPartialRows(t *testing.T) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(payload))
 	}))
-	h, _, workspace, _, _ := covProxyRig(t, sock)
+	h, owner, workspace, _, agent := covProxyRig(t, sock)
+	mustExec(t, h.db, `INSERT INTO chats(id,workspace_id,agent_id,created_by) VALUES('chat-source',?,?,?)`, workspace, agent, owner)
+	mustExec(t, h.db, `INSERT INTO users(id,email) VALUES('stranger','stranger@example.com')`)
+	mustExec(t, h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('stranger-member',?,'stranger','MEMBER')`, workspace)
 	rows := make([]conversation.Message, 1001)
 	oversizedRows, _ := json.Marshal(map[string]any{"messages": rows})
 	for _, tc := range []struct {
@@ -157,6 +160,7 @@ func TestChatSourceSnapshotFailsClosedWithoutPartialRows(t *testing.T) {
 		status, want      int
 	}{
 		{"empty", "?projection=source_v1", `{"messages":[]}`, 200, 200},
+		{"stale role of a member who may not read", "?projection=source_v1", `{"messages":[]}`, 200, 404},
 		{"future", "?projection=source_v2", `{"messages":[]}`, 200, 400},
 		{"duplicate selector", "?projection=source_v1&projection=source_v1", `{"messages":[]}`, 200, 400},
 		{"fake paging", "?projection=source_v1&offset=1", `{"messages":[]}`, 200, 400},
@@ -172,7 +176,11 @@ func TestChatSourceSnapshotFailsClosedWithoutPartialRows(t *testing.T) {
 			status, payload = tc.status, tc.body
 			r := httptest.NewRequest("GET", "/messages"+tc.query, nil)
 			r.SetPathValue("chatId", "chat-source")
-			r = withWorkspaceUser(r, "unused-human", workspace, "OWNER")
+			reader := owner
+			if tc.name == "stale role of a member who may not read" {
+				reader = "stranger"
+			}
+			r = withWorkspaceUser(r, reader, workspace, "OWNER")
 			before := calls
 			w := httptest.NewRecorder()
 			h.chatSourceMessages(w, r)

@@ -128,6 +128,7 @@ func (h *AssignmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if !assertBoundChatWorkspaceDB(w, r, h.db, h.logger, body.ChatID) {
 		return
 	}
+	r = r.WithContext(withStepChatOrigin(r.Context(), h.db, h.logger, body.WorkspaceID, body.ChatID))
 
 	// Look up the assigning agent from the parent chat
 	var assignedByID string
@@ -714,6 +715,7 @@ func (h *AssignmentHandler) runAssignment(
 			return
 		}
 	}
+	ctx = withStepChatOrigin(ctx, h.db, h.logger, body.WorkspaceID, body.ChatID)
 	var originID string
 	originErr := h.db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,''),COALESCE(created_by_user_id,'') FROM assignments WHERE id=? AND workspace_id=?`, assignmentID, body.WorkspaceID).Scan(&originID, &body.CreatedByUserID)
 	if originErr != nil && !errors.Is(originErr, sql.ErrNoRows) {
@@ -1550,6 +1552,7 @@ func (h *AssignmentHandler) finishAssignment(
 	assignmentID, runID, chatID, targetSlug, workspaceID, result, errMsg string,
 	acc *orchestrator.Accumulator,
 ) bool {
+	ctx = withStepChatOrigin(ctx, h.db, h.logger, workspaceID, chatID)
 	if h.stageAssignmentResult(ctx, assignmentID, runID, result, errMsg, acc) {
 		return true
 	}

@@ -29,6 +29,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // RunStatus mirrors the legacy agent_runs.status enum so the API
@@ -697,7 +699,7 @@ func scanRunAggregated(rows *sql.Rows, workspaceID string) (RunAggregated, error
 		var p map[string]any
 		if err := json.Unmarshal([]byte(terminalPayload.String), &p); err == nil {
 			if v, ok := p["error_message"].(string); ok {
-				r.ErrorMessage = v
+				r.ErrorMessage = setupfail.RunText(v)
 			}
 			// JSON numbers come back as float64 from encoding/json.
 			if v, ok := p["exit_code"].(float64); ok {

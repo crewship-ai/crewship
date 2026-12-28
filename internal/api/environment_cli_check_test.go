@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 func TestRequiredCLICheckGuardsRevisionPublication(t *testing.T) {
@@ -77,7 +78,7 @@ func TestRequiredCLICheckFailsJobWithoutDiscardingWorkingImage(t *testing.T) {
 	h.jobs[crew] = job
 	h.rateLimiter.running[ws] = 1
 	h.runProvisioning(crew, ws, config, mise, "", job)
-	if job.Status != "failed" || !strings.Contains(job.Error, "AI CLI startup check required") || job.CompletedAt == nil {
+	if job.Status != "failed" || !strings.HasSuffix(job.Error, ": "+setupfail.KindText(setupfail.CLICheck)) || job.CompletedAt == nil {
 		t.Fatalf("job=%+v", job)
 	}
 	if h.rateLimiter.running[ws] != 0 {

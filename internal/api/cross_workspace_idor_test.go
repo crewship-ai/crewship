@@ -18,7 +18,7 @@ package api
 // Coverage: agents, crews, credentials are seeded and exercised thoroughly
 // across GET/PATCH/DELETE (with a positive control proving the row is real
 // and fetchable when correctly scoped). missions/issues/backups/runs are
-// documented in a skipped placeholder — see TestCrossWorkspaceIDOR_TODO_OtherKinds.
+// covered by TestCrossWorkspaceEveryRoute, which walks every route.
 
 import (
 	"database/sql"
@@ -239,16 +239,4 @@ func idorRowSoftDeleted(t *testing.T, db *sql.DB, kind, id string) bool {
 		t.Fatalf("read %s.deleted_at for %q: %v", table, id, err)
 	}
 	return deletedAt.Valid
-}
-
-// TestCrossWorkspaceIDOR_TODO_OtherKinds documents the resource kinds the T0.1
-// sweep does not yet seed (missions/issues, backups, runs). They share the
-// same `WHERE ... workspace_id = ?` scoping pattern as the three covered above,
-// but seeding a valid missions/issues/backups/runs fixture (NOT-NULL columns,
-// journal-backed runs, bundle manifests for backups) is materially heavier than
-// the agents/crews/credentials rows. Tracked as a TODO so the matrix can grow.
-func TestCrossWorkspaceIDOR_TODO_OtherKinds(t *testing.T) {
-	t.Skip("TODO T0.1: extend the IDOR matrix to missions/issues, backups, and runs " +
-		"(heavier fixtures: journal-backed runs, bundle manifests). " +
-		"agents/crews/credentials are covered in TestCrossWorkspaceIDOR_GetPatchDelete.")
 }

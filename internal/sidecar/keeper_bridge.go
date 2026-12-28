@@ -469,17 +469,22 @@ func (s *Server) handleKeeperRequestStatus(w http.ResponseWriter, r *http.Reques
 	// Identity is the ACTING agent derived from the per-agent bearer token
 	// (#812) — the poll must not fall back to the boot agent's identity and
 	// hand a sibling another agent's escalation state.
-	agentID, ok := s.actingAgentID(r)
+	agentID, runID, ok := s.keeperCallingIdentity(r)
 	if !ok {
 		writeJSONResponse(w, http.StatusForbidden, map[string]string{"error": "unrecognized agent token"})
 		return
+	}
+	query := url.Values{"agent_id": {agentID}}
+	if runID != "" {
+		// The reason is for the run that made the request.
+		query.Set("run_id", runID)
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		s.ipc.BaseURL+"/api/v1/internal/keeper/request/"+url.PathEscape(reqID)+"?agent_id="+url.QueryEscape(agentID), nil)
+		s.ipc.BaseURL+"/api/v1/internal/keeper/request/"+url.PathEscape(reqID)+"?"+query.Encode(), nil)
 	if err != nil {
 		writeJSONResponse(w, http.StatusInternalServerError, map[string]string{"error": "failed to create IPC request"})
 		return

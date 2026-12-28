@@ -4,6 +4,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"strings"
@@ -165,7 +166,7 @@ const minSecretValueLen = 5
 
 // AddSecretValues registers exact-match redaction patterns for a set of known
 // secret values AND their common encodings — base64 (std + URL, padded and raw),
-// base32, URL-escape, hex (lower and upper), and reversed. This catches
+// base32, URL-escape, hex (lower and upper), reversed, and JSON string escapes. This catches
 // exfiltration attempts like `echo $TOKEN | base64` / unpadded (JWT-style)
 // / `… | base32` / `printf %s "$TOKEN" | xxd -p` / `… | rev` that the
 // literal-only credential patterns would miss.
@@ -214,8 +215,23 @@ func (s *Scrubber) AddSecretValues(values ...string) int {
 		add(hex.EncodeToString([]byte(v)))                  // lower-case hex (xxd -p)
 		add(strings.ToUpper(hex.EncodeToString([]byte(v)))) // upper-case hex (od -A n -t x1 | tr)
 		add(reverseString(v))
+		for _, escapeHTML := range []bool{false, true} {
+			add(jsonEscaped(v, escapeHTML))
+		}
 	}
 	return maxLen
+}
+
+// jsonEscaped returns v as it appears inside a JSON string, without the quotes.
+func jsonEscaped(v string, escapeHTML bool) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(escapeHTML)
+	if err := enc.Encode(v); err != nil {
+		return ""
+	}
+	quoted := strings.TrimSuffix(b.String(), "\n")
+	return quoted[1 : len(quoted)-1]
 }
 
 // reverseString returns s with its runes in reverse order.

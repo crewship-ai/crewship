@@ -628,7 +628,7 @@ data — move it aside, never delete it.
 
 ```bash
 crewship doctor                                  # confirm the issue
-crewship db restore-snapshot --list              # prefer this over wiping
+crewship db restore-snapshot --list              # prefer this over wiping; it stops if old access would return
 mv ~/.crewship/crewship.db ~/.crewship/crewship.db.bak
 crewship start                                   # fresh DB, replays migrations
 ```

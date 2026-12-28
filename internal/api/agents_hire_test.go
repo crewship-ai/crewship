@@ -106,6 +106,7 @@ func TestHire_HappyPath_TrustedAutoLogInbox(t *testing.T) {
 	}
 
 	assertDefaultCraftAssignment(t, db, resp.ID, 1)
+	wantNoCreator(t, db, resp.ID) // the hiring agent's starter did not create it
 
 	// Verify ephemeral=1 + expires_at populated in the row itself.
 	var eph int

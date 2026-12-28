@@ -199,6 +199,23 @@ Applying a changed server updates it in place. The plan line names the fields th
 | `suggested_prompts` | string | — | The agent's own chat suggestions — the chips under an empty composer — **one per line**, written as a YAML block scalar. At most 8 lines, at most 120 characters each; blank lines are ignored. Omit it to leave the server's value alone and fall back to the role packs. |
 | `skills` | `[]string` | — | Slug references; must resolve in the merged workspace + crew scope. Skills the list does not name are taken away from an existing agent, except the default ones every new agent gets. |
 | `env_refs` | `[]string` | — | Credential names bound as env vars. A name declared in the manifest is created by the same apply; any other name must already exist on the server (for example one created with `crewship credential create`, which keeps the value out of Git). The plan, including `--dry-run`, fails on a name that exists in neither. |
+| `composio_toolkits` | `[]object` | — | Composio apps the agent may use: `toolkit`, `mode` (`read` by default, `full`, `custom`), `tools` for `custom`, `user_id`. See [Composio apps](#composio-apps). |
+
+### Composio apps
+
+Apply adds and changes the listed apps and never takes one away. All of an
+agent's apps are saved together, and only if the agent still holds what the plan
+was made from. If somebody changed them meanwhile, the apply stops with an error
+and leaves the agent's apps as they are; run it again to plan from the new state.
+
+A `custom` list counts as unchanged only when the server can show that it is the
+granted one. Otherwise it is sent, and reported as a change, on every apply. That
+happens once for an app granted before the server kept this record, and every time
+for a list naming a tool the app does not have; remove that tool from the list.
+`custom` with `tools` left out keeps whatever list the agent has. An empty list
+(`tools: []` or `tools: null`) is an error, and nothing is applied: name at least
+one tool. To take an app away, remove it from the manifest and set it to Off in
+Integrations → Tools.
 
 ## `Service`
 

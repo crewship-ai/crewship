@@ -181,6 +181,18 @@ CREATE TABLE IF NOT EXISTS inbox_item_reads (
 );
 
 CREATE UNIQUE INDEX idx_inbox_items_workspace_kind_source ON inbox_items (workspace_id, kind, source_id);
+CREATE TABLE IF NOT EXISTS execution_origins (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, human_authority TEXT);
+CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, workspace_id TEXT, created_by TEXT, mode TEXT, origin TEXT, pipeline_run_id TEXT, pipeline_step_id TEXT);
+CREATE TABLE _migrations (version INTEGER PRIMARY KEY, applied_at TEXT);
+INSERT INTO _migrations VALUES (20261013174958, '2026-01-01T00:00:00Z');
+CREATE TABLE pipeline_schedules (id TEXT PRIMARY KEY, workspace_id TEXT);
+CREATE TABLE pending_runs (id TEXT PRIMARY KEY, workspace_id TEXT, metadata_json TEXT, triggered_via TEXT, fired_run_id TEXT);
+CREATE TABLE missions (id TEXT PRIMARY KEY, workspace_id TEXT, identifier TEXT, chat_origin_id TEXT, authored_via TEXT, created_by_user_id TEXT, author_chat_id TEXT, created_at TEXT);
+INSERT INTO missions VALUES
+ ('issue-app', 'ws_runs', 'ENG-42', NULL, 'user_api', 'person', NULL, '2026-06-01T00:00:00Z'),
+ ('issue-chat', 'ws_runs', 'ENG-43', NULL, 'agent_tool_call', NULL, 'private-chat', '2026-06-01T00:00:00Z');
+CREATE TABLE assignments (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, chat_origin_id TEXT);
+CREATE TABLE page_panel_alerts (id TEXT PRIMARY KEY, issue_id TEXT);
 `); err != nil {
 		t.Fatalf("inbox schema: %v", err)
 	}
@@ -214,7 +226,7 @@ func TestMarkTerminal_NeedsHumanOutcome_CreatesExactlyOneInboxItemWithActionCont
 	ctx := context.Background()
 	if err := store.Insert(ctx, &RunRecord{
 		ID: "run_ibx_needs_human", WorkspaceID: "ws_runs", PipelineID: "pln_a", PipelineSlug: "nightly-sync",
-		TriggeredVia: TriggeredViaIssue, TriggeredByID: "ENG-42",
+		TriggeredVia: TriggeredViaIssue, TriggeredByID: "ENG-42", InvokingUserID: "person",
 	}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -278,6 +290,24 @@ func TestMarkTerminal_NeedsHumanOutcome_CreatesExactlyOneInboxItemWithActionCont
 	}
 	if !strings.Contains(bodyMD, "rate limited by the upstream API") {
 		t.Errorf("body_md = %q, want it to carry the checkpoint's blockers", bodyMD)
+	}
+
+	// The card goes to every manager, so a run of an issue from somebody's chat
+	// asks for a person without repeating what the run said.
+	if err := store.Insert(ctx, &RunRecord{
+		ID: "run_ibx_from_chat", WorkspaceID: "ws_runs", PipelineID: "pln_b", PipelineSlug: "from-chat",
+		TriggeredVia: TriggeredViaIssue, TriggeredByID: "ENG-43", InvokingUserID: "person",
+	}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if err := store.MarkTerminal(ctx, MarkTerminalInput{RunID: "run_ibx_from_chat", Status: RunStatusCompleted, Output: output}); err != nil {
+		t.Fatalf("MarkTerminal: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COALESCE(body_md,'') FROM inbox_items WHERE kind = ? AND source_id = 'run_ibx_from_chat'`, inbox.KindRunNeedsHuman).Scan(&bodyMD); err != nil {
+		t.Fatalf("query body_md: %v", err)
+	}
+	if bodyMD == "" || strings.Contains(bodyMD, "rate limited") {
+		t.Errorf("body_md = %q, want a sentence without the text of the run", bodyMD)
 	}
 }
 

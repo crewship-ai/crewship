@@ -18,28 +18,6 @@ func TestConsolidate_AppendRules_RecordsVersion(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db) // already in approve_test.go's neighbour
-	// Add v90 schema directly (sql.DB shim because the helper above
-	// is intentionally minimal to keep test friction low).
-	if _, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS memory_versions (
-    id           TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    path         TEXT NOT NULL,
-    tier         TEXT NOT NULL CHECK (tier IN ('agent','crew','workspace','pins','learned')),
-    sha256       TEXT NOT NULL,
-    bytes        INTEGER NOT NULL,
-    written_at   TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    written_by   TEXT,
-    parent_sha   TEXT,
-    payload_ref  TEXT NOT NULL
-);`); err != nil {
-		t.Fatalf("v90 schema: %v", err)
-	}
-	// With a blob root the run's append is a contract write through
-	// memory.Mutate, which needs the mutation ledger.
-	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
-		"20260910205604_memory_mutation_ledger.sql")
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"version me","action":"act","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.8}]`
@@ -102,10 +80,6 @@ func TestConsolidate_NoBlobRoot_SkipsVersioning(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS memory_versions (id TEXT PRIMARY KEY, workspace_id TEXT, path TEXT, tier TEXT, sha256 TEXT, bytes INTEGER, written_at TEXT, written_by TEXT, parent_sha TEXT, payload_ref TEXT NOT NULL)`); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"x","action":"y","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.5}]`

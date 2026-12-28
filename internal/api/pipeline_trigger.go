@@ -109,6 +109,10 @@ type triggerResponse struct {
 	// trigger disabled and raised the review item below.
 	ApprovalRequired bool   `json:"approval_required,omitempty"`
 	InboxItemID      string `json:"inbox_item_id,omitempty"`
+	// NotChanged is why an agent's save left the schedule as it was, and
+	// Message says it in words. The fields above are the schedule as it stays.
+	NotChanged string `json:"not_changed,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 // toTriggerResponse builds the response fragment for what createTriggerTx
@@ -119,9 +123,15 @@ func toTriggerResponse(trigger *pipeline.TriggerInput, sched *pipeline.Schedule)
 	if trigger == nil {
 		return nil
 	}
+	if trigger.Kind == pipeline.TriggerKindOnce && trigger.Kept != nil {
+		return &triggerResponse{Kind: "once", NotChanged: trigger.Kept.Reason, Message: trigger.Kept.Error()}
+	}
 	if trigger.Kind == pipeline.TriggerKindOnce {
 		at := trigger.FireAt.UTC().Format(time.RFC3339)
 		return &triggerResponse{Kind: "once", FirstFireAt: &at, Enabled: true}
+	}
+	if trigger.Kept != nil && sched == nil {
+		return &triggerResponse{Kind: string(trigger.Kind), NotChanged: trigger.Kept.Reason, Message: trigger.Kept.Error()}
 	}
 	if trigger.Kind == pipeline.TriggerKindManual || sched == nil {
 		return &triggerResponse{Kind: string(pipeline.TriggerKindManual)}
@@ -138,6 +148,9 @@ func toTriggerResponse(trigger *pipeline.TriggerInput, sched *pipeline.Schedule)
 		t := eff.Format("2006-01-02T15:04:05.999999999Z07:00")
 		out.FirstFireAt = &t
 	}
+	if trigger.Kept != nil {
+		out.NotChanged, out.Message = trigger.Kept.Reason, trigger.Kept.Error()
+	}
 	return out
 }
 
@@ -149,6 +162,34 @@ func toTriggerResponse(trigger *pipeline.TriggerInput, sched *pipeline.Schedule)
 type pipelineSaveResponse struct {
 	pipelineResponse
 	Trigger *triggerResponse `json:"trigger,omitempty"`
+	// PinnedSchedules is set when an agent's save in a strict crew left the
+	// routine's schedules with the version they ran before.
+	PinnedSchedules *pinnedSchedulesResponse `json:"pinned_schedules,omitempty"`
+}
+
+type pinnedSchedulesResponse struct {
+	Count   int    `json:"count"`
+	Version int    `json:"version"`
+	Message string `json:"message"`
+}
+
+// noticePinnedSchedules tells the people who may change the schedules that a
+// newer version waits for them. One routine has one such notice.
+func (h *PipelineHandler) noticePinnedSchedules(ctx context.Context, workspaceID string, saved *pipeline.Pipeline, pinned *pipeline.PinnedSchedules) {
+	_ = inbox.Upsert(ctx, h.db, h.logger, inbox.Item{
+		WorkspaceID: workspaceID,
+		Kind:        inbox.KindEscalation,
+		SourceID:    "routinepinned:" + saved.ID,
+		TargetRole:  "MANAGER",
+		Title:       "New version not scheduled yet: " + routineDisplayName(saved),
+		BodyMD: fmt.Sprintf("An agent saved a new version of **%s**. Its schedules still run version %d. To use the new version, edit the schedule and choose the latest version.",
+			routineDisplayName(saved), pinned.Version),
+		SenderType: "pipeline",
+		SenderName: "Agent routine author",
+		Priority:   "medium",
+		Payload:    map[string]interface{}{"kind": "routine_schedules_pinned", "slug": saved.Slug, "pipeline_id": saved.ID, "pinned_version": pinned.Version},
+	})
+	h.broadcastInboxUpdated(workspaceID, "routine_schedules_pinned")
 }
 
 // isTriggerValidationError reports whether err came from createTriggerTx's
@@ -205,19 +246,21 @@ func scheduleRoutineThreadKey(ctx context.Context, h *PipelineHandler, workspace
 // every other inbox raise in this file — a save that already committed
 // must not be undone by a failure to also announce it.
 func (h *PipelineHandler) proposeTriggerActivationInbox(ctx context.Context, workspaceID string, saved *pipeline.Pipeline, sched *pipeline.Schedule, senderName string) {
-	if sched == nil {
+	if sched == nil || h.db == nil {
 		return
 	}
+	// The card shows and names one moment, whatever was saved since.
+	review, err := pipeline.NewScheduleStore(h.db).ReviewDraft(ctx, sched.ID)
+	if err != nil {
+		h.logger.Warn("raise a schedule for approval", "schedule_id", sched.ID, "error", err)
+		return
+	}
+	sched = review.Schedule
 	firstFire := ""
 	if eff := sched.EffectiveNextRunAt(); eff != nil {
 		firstFire = eff.Format("2006-01-02T15:04:05.999999999Z07:00")
 	}
-	headVersion := 0
-	if h.store != nil {
-		if v, err := h.store.HeadVersion(ctx, saved.ID); err == nil {
-			headVersion = v
-		}
-	}
+	headVersion := review.Version
 	payload := map[string]interface{}{
 		"kind":            "routine_trigger_activation",
 		"slug":            saved.Slug,
@@ -227,6 +270,7 @@ func (h *PipelineHandler) proposeTriggerActivationInbox(ctx context.Context, wor
 		"cron_expr":       sched.CronExpr,
 		"timezone":        sched.Timezone,
 		"first_fire_at":   firstFire,
+		"revision":        review.Revision,
 	}
 	// WriteThreaded, not Upsert: routineThreadKey(workspaceID, saved.Slug) is
 	// the SAME thread proposeRoutineInbox (pipeline_governance.go) uses, so

@@ -705,6 +705,51 @@ type RuntimePinger interface {
 	PingRuntime(ctx context.Context) error
 }
 
+// CrewNetworkReporter is implemented by a provider that can say which network
+// each running crew is really on, next to what was asked for. Read-only; used
+// by the doctor endpoint.
+type CrewNetworkReporter interface {
+	CrewNetworkReport(ctx context.Context, crews []CrewRef) (CrewNetworkReport, error)
+}
+
+// CrewNetworkReport compares the requested crew networks with the real ones.
+type CrewNetworkReport struct {
+	// All: every crew must have its own network. Source says who chose it.
+	All    bool
+	Source string
+	// Unavailable is why this deployment cannot run separate networks, ""
+	// when it can. With All, crews that need a network do not start.
+	Unavailable string
+	// Crews lists every crew asked about, running or not.
+	Crews []CrewNetworkState
+}
+
+// CrewNetworkState is one crew: what was asked for and what is there.
+type CrewNetworkState struct {
+	Crew CrewRef
+	// Wanted: this crew must have its own network.
+	Wanted  bool
+	Running bool
+	// Network is where the crew's running containers really are, read from the
+	// runtime and never from the setting. Empty when none is running.
+	Network CrewNetworkPlace
+}
+
+// CrewNetworkPlace says which network a running crew is on.
+type CrewNetworkPlace string
+
+const (
+	CrewNetworkOwn    CrewNetworkPlace = "own"
+	CrewNetworkShared CrewNetworkPlace = "shared"
+	// CrewNetworkMixed: found on its own network and on the shared one.
+	CrewNetworkMixed CrewNetworkPlace = "mixed"
+	// CrewNetworkOwnAndUnknown: on its own network and on one this server does
+	// not know. Nothing shows that it is on the shared one.
+	CrewNetworkOwnAndUnknown CrewNetworkPlace = "own and unknown"
+	// CrewNetworkUnknown: the runtime names no network this server knows.
+	CrewNetworkUnknown CrewNetworkPlace = "unknown"
+)
+
 type CrewContainerLister interface {
 	// ListCrewContainers enumerates only the containers owned by crewID.
 	// The slug is a display/name-fallback input only; selecting by slug

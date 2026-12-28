@@ -99,6 +99,11 @@ type Config struct {
 	EgressFenceCrews []string
 	// CrewNetworkAll extends per-crew networking to every crew (#2240).
 	CrewNetworkAll bool
+	// CrewNetworkAuto asks for CrewNetworkAll where this deployment can do it.
+	// New settles it once (settleAutoCrewNetworks).
+	CrewNetworkAuto bool
+	// CrewNetworkSource says in words where the choice comes from.
+	CrewNetworkSource string
 	// CrewNetworkCrews lists crews (slug or id) that get their own network
 	// even when CrewNetworkAll is off.
 	CrewNetworkCrews []string
@@ -123,6 +128,12 @@ type DetectResult struct {
 // It auto-detects the container runtime (Docker, Podman, Colima, OrbStack, etc.)
 // and manages crew containers with security isolation (non-root, cap-drop ALL).
 type Provider struct {
+	// crewNetworkShared says why an automatic choice stayed on the shared
+	// network; crewNetworkSettled that it was confirmed for separate ones.
+	// Both are written in New only.
+	crewNetworkShared  string
+	crewNetworkSettled bool
+
 	// Tests can supply the host status of a simulated Podman process.
 	sandboxProcessStatus func(context.Context, string, int) ([]byte, error)
 
@@ -828,6 +839,7 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 			logger.Warn("failed to create docker network", "network", cfg.Network, "error", err)
 		}
 	}
+	p.settleAutoCrewNetworks(ctx)
 
 	// One-time scrub of legacy host-side secrets dirs left behind by the
 	// pre-tmpfs bind-mount era — deleted/dormant crews never reach the

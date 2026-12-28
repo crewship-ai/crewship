@@ -344,7 +344,7 @@ func TestRefresh_NoRefreshCookie(t *testing.T) {
 	}
 }
 
-func TestRefresh_GarbageRefreshTokenClearsCookies(t *testing.T) {
+func TestRefresh_GarbageRefreshTokenClearsOnlyItself(t *testing.T) {
 	rig := newRefreshRig(t)
 	req := httptest.NewRequest("POST", "http://"+rig.hostName+"/api/auth/token/refresh", nil)
 	req.Host = rig.hostName
@@ -370,8 +370,9 @@ func TestRefresh_GarbageRefreshTokenClearsCookies(t *testing.T) {
 			}
 		}
 	}
-	if !clearedAccess {
-		t.Error("access cookie should have been cleared")
+	// It names no session, so the access cookie may be of a live one.
+	if clearedAccess {
+		t.Error("access cookie should have been kept")
 	}
 	if !clearedRefresh {
 		t.Error("refresh cookie should have been cleared")

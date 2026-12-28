@@ -76,6 +76,8 @@ func startReliabilityAcceptanceServerDB(t *testing.T) (cfgPath, serverURL string
 	mustExec(`INSERT INTO pipelines (id, workspace_id, slug, name, definition_json, definition_hash, created_at, updated_at, last_test_run_at)
 		VALUES ('rel-pipe-2', ?, 'rel-routine-2', 'rel-routine-2', '{"name":"rel-routine-2","steps":[]}', 'hash', ?, ?, ?)`,
 		reliabilityAcceptanceWorkspaceID, now, now, now)
+	mustExec(`INSERT INTO pipeline_versions (id, pipeline_id, version, definition_json, definition_hash, author_type, author_id)
+		VALUES ('rel-pipe-2-v3', 'rel-pipe-2', 3, '{"name":"rel-routine-2","steps":[]}', 'hash3', 'user', 'rel-owner')`)
 
 	// Two finished runs of the first routine, for `routine health`.
 	for i, status := range []string{"completed", "failed"} {

@@ -339,7 +339,6 @@ func TestConsolidate_PromoteEligibleRules_MissingScoreEntry_Skipped(t *testing.T
 func TestConsolidate_ExplainProposal_NotFound_ReturnsSentinel(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	applyV89Schema(t, db)
 
 	_, err := ExplainProposal(context.Background(), db, "mp_no_such_proposal")
 	if !errors.Is(err, ErrProposalNotFound) {
@@ -357,7 +356,6 @@ func TestConsolidate_RejectProposal_NotFound_ReturnsSentinel(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	err := RejectProposal(context.Background(), db, w, quietLogger(), "mp_no_such_proposal", "u1", "reason")
 	if !errors.Is(err, ErrProposalNotFound) {
@@ -378,7 +376,6 @@ func TestConsolidate_ApproveProposal_CanonicalContainsExactRuleBody(t *testing.T
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"merge me verbatim","action":"copy across the divider","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.77}]`

@@ -63,7 +63,52 @@ Any other reuse on an active session revokes the entire session and returns `401
 | `401` | `{"error":"no_credentials"}` when there is no refresh cookie at all (a visitor who never signed in; the web app then sends them to sign in without saying the session expired). `{"error":"session_expired"}` / `session_revoked` / `session_invalid` for an expired or invalid refresh cookie, a session that is not found, revoked or inactive (cookies cleared). |
 | `403` | Cross-origin request (`Origin`/`Referer` check failed). |
 | `405` | Non-POST method. |
-| `500` | Sessions store unreachable or token-mint failure (cookies preserved so the client can retry). |
+| `409` | `{"error":"session_changed","code":"session_changed"}`: the refresh cookie belongs to a session other than the one named in `X-Crewship-Session`. Nothing is rotated and the cookies stay as they are. |
+| `500`, `503` | Sessions store unreachable or token-mint failure (cookies preserved so the client can retry). |
+
+### One sign-in at a time
+
+All tabs of a browser share its cookies. If two of them sign in at the same time, the answer that arrives last must not decide who the browser is. The web app therefore names a slot with every `POST /api/auth/callback/credentials` and `POST /api/v1/bootstrap`:
+
+```json
+{ "sign_in": { "slot": "<32 random bytes, base64url>", "n": 0, "attempt": "<32 random bytes, base64url>" } }
+```
+
+The browser makes `slot` once for each server address and keeps it in IndexedDB. It is a secret of that browser; the server stores only its SHA-256. `n` counts the browser's sign-ins. `attempt` is a new secret for each sign-in; the server stores its SHA-256 as well. A sign-in that is accepted moves the number by one and ends the session the slot named before, in one transaction with the new session.
+
+| Status | Condition |
+|---|---|
+| `409` | `{"code":"sign_in_superseded","n":3}`: another sign-in of this browser came first. No session was opened and no cookie was set. The next sign-in starts from `n`. The password was right, so this does not count as a failed attempt; the request limit still applies. |
+| `409` | `{"code":"sign_in_page_outdated"}`: a browser signed in without a slot, which a page opened before an upgrade does. Reload the page. The password was not checked. |
+| `400` | The slot or the attempt is not 32 bytes, or `n` is not a number from 0. |
+| `503` | The sign-in could not be decided. It opened no session and set no cookie. Try again. |
+
+`POST /api/auth/signin/withdraw` with `{"slot":"…","n":4,"attempt":"…"}` ends the session of exactly the attempt that moved the slot to `n`. The page uses it when the browser's data was removed before the answer came. It reads and clears no cookie, and it answers `200` also when there is nothing left to end, so it can be repeated. `503` means that it is not confirmed: the page stays covered and offers to send the same request again. If that tab is closed before, the session stays until the next sign-in or sign-out in that browser.
+
+What this does not cover:
+
+- A request without a slot and without the headers browsers send (`Origin`, `Referer`, `Sec-Fetch-Site`, `Sec-Fetch-Mode`) is accepted as before, and nothing orders it against other sign-ins. Scripts and the CLI sign in this way. The missing headers do not prove that a script sent it.
+- The order is kept in the server's database. After a restore, or on a new server at the same address, the first sign-in of a browser may be asked for again, and the order of sign-ins from before is not known.
+- A copied browser profile has the same slot. Signing in to one copy signs the other out.
+
+For `POST /api/v1/bootstrap`, a slot that moved meanwhile does not undo the new account. The answer carries `"session_pending": true`, and the owner signs in.
+
+### Which session a page is for
+
+All tabs of a browser share its cookies. When another tab signs in, a page that is still open would send its requests under the new session. To prevent that, `GET /api/auth/session` returns a `session_tag`, and the page sends it back in the `X-Crewship-Session` header.
+
+If the tag does not match the session in the cookie, the server answers `409` with `{"error":"session_changed","code":"session_changed"}` before it reads or changes anything. The answer carries `X-Crewship-Session: changed`, which tells it from any other conflict. Do not refresh or repeat the request. Read `GET /api/auth/session` again and continue as the person it names.
+
+The web app sends the header with requests to its own address. It does not send it to a server at another address, and it does not send it over WebSocket connections, which use a short-lived ticket of the page's session instead. Without the header the server checks only the cookie. A request with a bearer token names its account itself and is not affected.
+
+- The tag stays the same for the whole session, also after a token refresh and a server restart. It differs for every sign-in, also of the same account, and changes when `NEXTAUTH_SECRET` changes.
+- It is not a credential. It cannot be used to sign in and does not contain the session ID.
+- Requests without the header are not checked. API requests with an `Authorization` header are not checked either; `POST /api/auth/token/refresh` and `POST /api/auth/signout` use only the cookies and always check the header.
+- Refresh and sign-out check the access and the refresh cookie. If either names another session, the answer is `409` and nothing changes. When the cookies name no session, signing out succeeds.
+- Sign-out answers `503` and keeps the cookies when the session could not be ended. Send the request again.
+- A refresh without the header ends both sessions when the two cookies name different sessions that are still valid. The answer is `401`, and the person signs in again.
+
+Signing in ends the session the same browser had before, also when it is the same account. Sessions in other browsers and devices continue.
 
 ### `GET /api/auth/error`
 
@@ -165,8 +210,8 @@ address hashed.
   transaction that creates the account, so the new user lands in the
   inviting workspace at the invited role — and gets no workspace of their
   own. Only a signup with no usable presented invitation gets a default workspace, as its OWNER. `POST
-  /api/v1/workspaces/{workspaceId}/members` still takes a `user_id` and
-  nothing else.
+  /api/v1/workspaces/{workspaceId}/members` takes a `user_id` and an
+  optional `role`, never an address, and only from an instance administrator.
 </Note>
 
 <Note>
@@ -402,7 +447,7 @@ Mints a new token for the calling user. A bearer token with limited scopes canno
 | `name` | string | Optional. Defaults to `"CLI token"`. Free-form label rendered in the Settings list. |
 | `tier` | string | Optional. `STANDARD` (default) or `ADMIN`. `STANDARD` tokens never expire unless `expires_in_seconds` is given; `ADMIN` tokens are OWNER-only, HMAC-signed, and default to a bounded lifetime (capped server-side). |
 | `expires_in_seconds` | integer | Optional. TTL in seconds from issue time. `0`/omitted means "tier default" (STANDARD: no expiry; ADMIN: the server's default ADMIN lifetime, clamped to the 7-day ADMIN max). An explicit ADMIN TTL below 60s is **rejected with `400`**, not floored. |
-| `scopes` | string[] | Optional. Narrows the token below the caller's full workspace role. Empty list = full role (historical behaviour). Each entry must be a known `resource:action` scope (e.g. `agents:write`, `crews:write`, `workspace:admin`, or wildcards `*` / `agents:*`); an unknown scope is `400`, a scope exceeding the caller's role is `403`. |
+| `scopes` | string[] | Optional. Narrows the token below the caller's full workspace role. Empty list = full role (historical behaviour). Each entry must be a known `resource:action` scope (e.g. `agents:write`, `crews:write`, `workspace:admin`, or wildcards `*` / `agents:*`); an unknown scope is `400`, a scope exceeding the caller's role is `403`. A narrowed token changes pages, page folders and their documents only with `pages:write`, also those its owner owns. |
 
 **Response:** `200 OK`
 
@@ -717,7 +762,7 @@ Consumes the reset token and sets a new password. The token row is burned inside
 
 `POST /api/v1/auth/signup` accepts optional `invitation_token` alongside `full_name`, `email` and `password`. A new account redeems only that matching unexpired invitation; no token means ordinary standalone signup. Existing-account signup remains a no-op with the same generic `202` response.
 
-`POST /api/v1/auth/invitation/accept` requires authentication and an unrestricted credential. Body: `{"token":"<invitation-token>"}`. It checks the inviter's live trusted issuance authority, the live account email, the invitation's email, current workspace, expiry and pending state transactionally. Returns `200 {"ok":true}` on acceptance or same-account no-op retry; `401` unauthenticated, `403` narrowed credential, `400` malformed request, `404` unavailable invitation, `409` existing membership with a different role or a lost claim. Membership and token consumption commit together. This endpoint never changes an existing member's role. A pending Guest invitation first returns `400` with `code: guest_confirmation_required`; accepting its account-wide restriction requires an explicit retry body `{"token":"<invitation-token>","confirm_account_restriction":true}`. No membership or grants are installed before that confirmation. Confirmation does not override administrator protection: an account with OWNER or ADMIN membership anywhere returns `409` with `code: guest_administrator_conflict`; use a separate account. A matching Guest proof whose resources or issuer authority changed returns `409` with `code: invitation_changed`. Signup rolls back the new account in that case and displays the server's request-for-a-new-invitation message. Invitation creation, reissue, withdrawal and first acceptance append workspace-scoped journal entries in the same transaction as the state change. Entries identify the acting user and invitation, and acceptance identifies its subject user; they never contain the proof, stored digest or email. A same-account no-op retry does not append another acceptance entry. An audit write failure rolls back the invitation and membership changes. After acceptance, same-account retries are no-op success even if the invitation later expires; removed membership, suspended account, changed email or deleted workspace cannot be restored by retrying.
+`POST /api/v1/auth/invitation/accept` requires authentication and an unrestricted credential. Body: `{"token":"<invitation-token>"}`. It checks the inviter's live trusted issuance authority, the live account email, the invitation's email, current workspace, expiry and pending state transactionally. Returns `200 {"ok":true}` on acceptance or same-account no-op retry; `401` unauthenticated, `403` narrowed credential, `400` malformed request, `404` unavailable invitation, `409` existing membership with a different role or a lost claim. Without a token, `{"invitation_id":"<id>"}` accepts an invitation that an instance administrator approved, or one for a verified address. `GET /api/v1/auth/invitations` lists those. Every other invitation answers `404`, so the reply never tells whether one exists. Membership and token consumption commit together. This endpoint never changes an existing member's role. A pending Guest invitation first returns `400` with `code: guest_confirmation_required`; accepting its account-wide restriction requires an explicit retry body `{"token":"<invitation-token>","confirm_account_restriction":true}`. No membership or grants are installed before that confirmation. Confirmation does not override administrator protection: an account with OWNER or ADMIN membership anywhere returns `409` with `code: guest_administrator_conflict`; use a separate account. A matching Guest proof whose resources or issuer authority changed returns `409` with `code: invitation_changed`. Signup rolls back the new account in that case and displays the server's request-for-a-new-invitation message. Invitation creation, reissue, withdrawal and first acceptance append workspace-scoped journal entries in the same transaction as the state change. Entries identify the acting user and invitation, and acceptance identifies its subject user; they never contain the proof, stored digest or email. A same-account no-op retry does not append another acceptance entry. An audit write failure rolls back the invitation and membership changes. After acceptance, same-account retries are no-op success even if the invitation later expires; removed membership, suspended account, changed email or deleted workspace cannot be restored by retrying.
 
 
 Guest accounts can create their own normal CLI token from a verified browser or

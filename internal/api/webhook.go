@@ -928,7 +928,7 @@ func (h *WebhookHandler) runWebhookAgent(
 		// it — this failure is reported upward rather than swallowed, so the
 		// attempt lands in retry_wait instead of vanishing.
 		h.logger.Error("webhook dispatch: crew runtime did not start",
-			"agent_id", agentID, "run_id", runID, "error", err)
+			"agent_id", agentID, "crew_id", info.CrewID, "run_id", runID)
 		// Safe to repeat, and the proof is CONTROL FLOW rather than the error:
 		// RunAgent is below this line and was never reached, so no agent turn
 		// happened in this attempt and none of its external effects can have.
@@ -969,7 +969,7 @@ func (h *WebhookHandler) runWebhookAgent(
 			releaseSlot()
 		}
 		h.logger.Error("webhook dispatch: run record not created; not starting the agent",
-			"agent_id", agentID, "run_id", runID, "error", err)
+			"agent_id", agentID, "run_id", runID)
 		// An error from CreateRun does NOT prove the row is absent: the write
 		// may have landed and the response been lost. So look, by the stable
 		// run id we already hold. Present, or unreadable, means unclear —

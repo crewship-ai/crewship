@@ -15,6 +15,7 @@ import "time"
 func SerializeEntry(e Entry) map[string]any {
 	e = PublicFolderMembership(e)
 	e = PublicAuthorizationAudit(e)
+	e = ReadableEntry(e)
 	row := map[string]any{
 		"id":           e.ID,
 		"workspace_id": e.WorkspaceID,

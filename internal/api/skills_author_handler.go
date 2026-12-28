@@ -115,6 +115,7 @@ func (h *SkillProposedHandler) Author(w http.ResponseWriter, r *http.Request) {
 		CrewID:      crewID,
 		Type:        journal.EntryMemorySkillProposed,
 		ActorType:   journal.ActorAgent,
+		ActorID:     provenCallerFromContext(r.Context()).AgentID,
 		Severity:    journal.SeverityNotice,
 		Summary:     "skill authored by agent: " + staged.Slug,
 		Payload: map[string]any{
@@ -198,6 +199,7 @@ func (h *SkillProposedHandler) stageProposedSkill(ctx context.Context, wsID, cre
 		CrewID:      crewID,
 		Type:        journal.EntryMemorySkillProposed,
 		ActorType:   journal.ActorAgent,
+		ActorID:     provenCallerFromContext(ctx).AgentID,
 		Severity:    journal.SeverityNotice,
 		Summary:     "skill " + origin + " by agent: " + staged.Slug,
 		Payload: map[string]any{

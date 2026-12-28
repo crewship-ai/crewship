@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Pipeline } from "@/hooks/use-pipelines"
+import { toast } from "@/lib/toast"
 import { RoutinesWorkspace, routineLastState } from "../routines-workspace"
 
 const h = vi.hoisted(() => ({
+  decide: vi.fn<(runId: string, approved: boolean) => Promise<unknown>>(async () => true),
+  waitpoints: [] as unknown[],
   runs: [] as {
     id: string
     pipeline_slug: string
@@ -41,7 +44,7 @@ vi.mock("@/hooks/use-automations", () => ({
 }))
 vi.mock("../routine-calendar", () => ({ RoutineCalendar: () => <div>Calendar</div> }))
 vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "MANAGER" }) }))
-vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: [], decide: vi.fn(async () => true), refresh: vi.fn() }) }))
+vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: h.waitpoints, decide: h.decide, refresh: vi.fn() }) }))
 vi.mock("@/hooks/use-routine-health", () => ({ useRoutineHealth: () => null }))
 vi.mock("@/hooks/use-routine-budget", () => ({ useBudgetSummary: () => ({ summary: null, loading: false, error: null, refresh: vi.fn() }) }))
 vi.mock("@/components/features/dashboard/run-volume-chart", () => ({ RunVolumeChart: () => <div data-testid="run-volume" /> }))
@@ -214,5 +217,24 @@ describe("routineLastState", () => {
       status: "CANCELLED",
       label: "Stopped",
     })
+  })
+})
+
+describe("<RoutinesWorkspace> what it says after a decision", () => {
+  it.each([
+    ["Approve", { queuePaused: true }, "Approved. Waiting for an administrator to resume the queue."], ["Approve", { queuePaused: false }, "Approved"],
+    ["Approve", true, "Approved"],
+  ])("%s with the answer %o: %s", async (name, answer, text) => {
+    const said = vi.spyOn(toast, "success").mockImplementation(() => 1)
+    h.decide.mockResolvedValueOnce(answer)
+    h.runs = [{ id: "r1", pipeline_slug: "report", pipeline_name: "Weekly report", status: "waiting", started_at: new Date().toISOString() }]
+    h.waitpoints = [{ token: "tok-1", pipeline_run_id: "r1", step_id: "gate", kind: "approval", prompt: "Ship?", timeout_at: new Date(Date.now() + 3600_000).toISOString() }]
+    renderPane()
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }))
+    await waitFor(() => expect(said.mock.calls.map(([t]) => t)).toEqual([text]))
+    expect(h.decide).toHaveBeenCalledWith("r1", true)
+    said.mockRestore()
+    h.runs = []
+    h.waitpoints = []
   })
 })

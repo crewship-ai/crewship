@@ -35,3 +35,10 @@ it("crew context opens a shell without agent_slug, in /crew/shared", () => {
   expect(screen.getByText("· /crew/shared")).toBeInTheDocument()
   expect(terminal).toHaveBeenLastCalledWith(expect.objectContaining({ crewId: "crew-id", crewSlug: "research", agentSlug: undefined, mode: "shell" }))
 })
+
+it("says who can help after a refusal and does not offer to reconnect", () => {
+  terminal.mockReturnValue({ status: "denied", disconnect })
+  render(<BottomPanelTerminal {...props} />)
+  expect(screen.getByRole("alert")).toHaveTextContent("members of the crew who are not viewers. Ask a workspace owner or admin for access")
+  expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull()
+})

@@ -37,7 +37,6 @@ func TestApproveProposal_RefusesSymlinkedProposalFile(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	var proposalPath string
@@ -78,7 +77,6 @@ func TestApproveProposal_RegularProposalFileStillMerges(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 	appr, err := ApproveProposal(context.Background(), db, w, quietLogger(), proposalID, "u1", ApprovalOptions{})
@@ -111,7 +109,6 @@ func TestApproveProposal_StorageRoot(t *testing.T) {
 			defer db.Close()
 			w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 			defer w.Close()
-			applyV89Schema(t, db)
 
 			proposalID, outputDir := seedPendingProposal(t, db, w)
 			var proposalPath string

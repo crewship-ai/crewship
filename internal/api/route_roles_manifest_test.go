@@ -74,6 +74,8 @@ func routeRoleName(role string) string {
 		return "roleSelf"
 	case roleInline:
 		return "roleInline"
+	case roleAgentEditor:
+		return "roleAgentEditor"
 	case roleInstance:
 		return "roleInstance"
 	default:

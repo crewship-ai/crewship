@@ -23,6 +23,7 @@ import {
 import { useUserPreference } from "@/hooks/use-user-preference"
 import type { Pipeline } from "@/hooks/use-pipelines"
 import { saveRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
+import { warnAboutDraft } from "./draft-warning"
 import { resolveRoutineColor, resolveRoutineIcon } from "@/lib/routine-identity"
 import {
   SLUG_RE,
@@ -426,13 +427,14 @@ export function RoutineNewWizard({ open, onOpenChange, workspaceId, routines, on
     setBusy("draft")
     setRefusal(null)
     try {
-      await saveRoutineDraft(
+      const saved = await saveRoutineDraft(
         workspaceId,
         { id: "", slug: state.slug, revision: 0, base_pipeline_id: "", base_revision: 0, document: {} },
         buildDraftDocument(state, definition, appearance ?? undefined),
       )
       if (state.crewId) setLastCrew(state.crewId)
       toast.success(`${state.name.trim()} is saved as a draft · not live`)
+      warnAboutDraft(saved)
       onCreated?.()
       onOpenChange(false)
       onOpenRoutine(state.slug)

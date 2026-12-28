@@ -42,11 +42,12 @@ func TestConsolidateRun_WritesIntoTheCrewBindSource(t *testing.T) {
 	)
 	seedCrewRow(t, db, crewID, wsID, "Pins Host Crew", crewSlug)
 
+	seedSharedChat(t, db, wsID)
 	ts := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	if _, err := db.Exec(
 		`INSERT INTO journal_entries
 		 (id, workspace_id, crew_id, ts, entry_type, severity, priority, actor_type, actor_id, summary, payload, refs)
-		 VALUES ('j_pin_api', ?, ?, ?, 'peer.escalation', 'info', 'pin', 'agent', 'a', ?, '{}', '{}')`,
+		 VALUES ('j_pin_api', ?, ?, ?, 'peer.escalation', 'info', 'pin', 'agent', 'a', ?, '{}', '{"chat_id":"shared-chat"}')`,
 		wsID, crewID, ts, needle); err != nil {
 		t.Fatalf("seed pinned entry: %v", err)
 	}
@@ -247,11 +248,12 @@ func TestConsolidateRun_SkipsCrewsWithUnresolvablePaths(t *testing.T) {
 // (it snapshots pins regardless of the MinEntries threshold).
 func seedPinnedJournalEntry(t *testing.T, db *sql.DB, entryID, wsID, crewID, summary string) {
 	t.Helper()
+	seedSharedChat(t, db, wsID)
 	ts := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	if _, err := db.Exec(
 		`INSERT INTO journal_entries
 		 (id, workspace_id, crew_id, ts, entry_type, severity, priority, actor_type, actor_id, summary, payload, refs)
-		 VALUES (?, ?, ?, ?, 'peer.escalation', 'info', 'pin', 'agent', 'a', ?, '{}', '{}')`,
+		 VALUES (?, ?, ?, ?, 'peer.escalation', 'info', 'pin', 'agent', 'a', ?, '{}', '{"chat_id":"shared-chat"}')`,
 		entryID, wsID, crewID, ts, summary); err != nil {
 		t.Fatalf("seed pinned entry: %v", err)
 	}

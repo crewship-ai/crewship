@@ -106,6 +106,9 @@ func (h *ProposedHandler) Diff(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "memory proposal not found")
 		return
 	}
+	if refuseMemoryText(w, r, exp.ProposalPath) {
+		return
+	}
 	// Check the source artifact's existence before admission, preserving 410.
 	// Reading and formatting wait until after the nonblocking shared gate.
 	// Both files live in a memory tree the crew can write; neither may be

@@ -156,6 +156,7 @@ import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
 import { ChatEmptyState } from "./chat-empty-state"
 import type { ChatKind } from "./chat-kind"
+import type { MayWrite } from "./use-may-write"
 import { useChatAgent } from "./chat-agent-context"
 import { ThinkingAvatar } from "./messages/thinking-avatar"
 import { StreamingIndicator } from "./streaming-indicator"
@@ -237,6 +238,9 @@ interface ChatPanelProps {
   /** direct · routine · issue · agent — decides whether an empty transcript
    *  is something to start or a run that has not written yet. */
   sessionKind?: ChatKind
+  /** Whether the viewer may write here: `no` for a chat they only read through their role. Nothing to write with is shown until it is `yes`. */
+  mayWrite?: MayWrite
+  onRetryMayWrite?: () => void
   /** Pre-populate the chat input with this text on first render. */
   initialInput?: string
   /** When true, `initialInput` is auto-sent once the socket is connected
@@ -339,7 +343,7 @@ export function ChatPanel(props: ChatPanelProps) {
 const PAGE_CONTEXT_FAILED = "The Page did not load. Retry, or remove it to send your message without it."
 const PAGE_CONTEXT_GONE = "You can no longer open this Page. Remove it to send your message without it."
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, pageContextVersion, onPageContextSettled, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", mayWrite = "yes", onRetryMayWrite, initialInput, autoSendInitial, pageContextSlug, pageContextVersion, onPageContextSettled, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -565,7 +569,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [agentId, workspaceId, artifactScope, mobilePanel, onMobilePanelChange, design])
   // A restricted account has no WebSocket in any workspace (#2861).
   const sessionRealtime = useAccessMode() === "trusted"
-  const canChat = sessionRealtime || agentMeta?.current_user_can_chat === true
+  const canChat = mayWrite === "yes" && (sessionRealtime || agentMeta?.current_user_can_chat === true)
+  const cannotWrite = mayWrite === "checking"
+    ? "Checking whether you can write in this chat…"
+    : mayWrite === "failed"
+    ? <>We couldn’t check whether you can write in this chat. <button type="button" onClick={onRetryMayWrite} className="rounded-md border px-2 py-1 text-xs text-foreground hover:bg-accent coarse:min-h-[44px]">Retry</button></>
+    : mayWrite === "no"
+    ? "You can read this chat because you manage this workspace, and your reading is recorded. Only the people in the chat and workspace owners and admins can write here."
+    : "You can discover this agent. Ask your administrator for chat access to send messages."
 
   // Bumped to force a history refetch when the server can't replay an in-flight
   // run (resume_reset — the replay buffer overflowed). Rare; a safety net.
@@ -2790,7 +2801,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           askForm={activeAskForm}
           onCloseAskForm={closeAskForm}
           renderAskTemplate={renderAskTemplate}
-        /> : <><HeldSends sends={heldSends} /><p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
+        /> : <><HeldSends sends={heldSends} /><p role="status" className="px-4 py-4 text-body text-muted-foreground">{cannotWrite}</p></>}
         overlays={<>
           <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={paletteDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen}
             shortcutOverrides={v5PaletteShortcuts()} />
@@ -2836,7 +2847,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         <div className="flex min-h-0 flex-1 flex-col [@media(max-height:640px)]:min-h-min">
         {mobileIssuePanel}{mobileProposalPanel}{mobileDecisionPanel}
           <ReconnectBanner status={connectionStatus} reason={connectionReason} onRetry={retryConnection} />
-          {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p>}
+          {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p>}
           <div className="flex items-center gap-2 px-4 py-1.5 shrink-0">
             {isGroupChat && (
               <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-micro font-medium text-primary">
@@ -2923,7 +2934,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             askForm={activeAskForm}
             onCloseAskForm={closeAskForm}
             renderAskTemplate={renderAskTemplate}
-          /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
+          /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">{cannotWrite}</p></>}
         </div>
 
         <SlashPalette
@@ -2959,7 +2970,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     <div className="relative flex h-full">
       <div id="chat-conversation-column" className={chatColumnClass({ narrow: sheetBeside, hidden: viewerOpen ? documentExpanded && (!sheetBeside || chatFolded) : executionProfile === "trusted" && artifactFocus && artifactOpen })}>
         <ReconnectBanner status={connectionStatus} reason={connectionReason} onRetry={retryConnection} />
-        {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p>}
+        {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p>}
         {/* Who you are talking to, not the session id. The strip carries the
             agent (face, status, role, crew, model, skills, credentials), and
             the origin chip says where a machine-started chat came from. A
@@ -3071,7 +3082,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           askForm={activeAskForm}
           onCloseAskForm={closeAskForm}
           renderAskTemplate={renderAskTemplate}
-        /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
+        /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">{cannotWrite}</p></>}
       </div>
 
       {/* The divider between the chat and the panel: dragged, or ←/→; the width is kept per person. */}

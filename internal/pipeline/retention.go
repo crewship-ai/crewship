@@ -22,7 +22,9 @@ package pipeline
 //     still awaiting a decision must stay resolvable);
 //   - any run that is the replay_of target of another run still present
 //     in the table — deleting it would leave that other run's
-//     provenance pointer dangling.
+//     provenance pointer dangling;
+//   - any run that called another run still present in the table, because the
+//     called run is read by the audience of its caller.
 import (
 	"context"
 	"database/sql"
@@ -33,6 +35,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -63,6 +66,18 @@ WITH ranked AS (
     WHERE workspace_id = ?
 )`
 
+// runRetentionNotCaller keeps a run while the row of a run it called exists: a
+// called run is read by the audience of its caller. The caller goes with the
+// sweep after the one that deletes the last run it called, so each kept run
+// holds back at most the runs above it. triggered_by_id is indexed.
+const runRetentionNotCaller = `
+  AND NOT EXISTS (
+      SELECT 1 FROM pipeline_runs called
+      WHERE called.workspace_id = pipeline_runs.workspace_id
+        AND called.triggered_by_id = pipeline_runs.id
+        AND +called.triggered_via = 'call_pipeline'
+  )`
+
 const runRetentionEligible = `workspace_id = ?
   AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
   AND started_at < ?
@@ -73,7 +88,7 @@ const runRetentionEligible = `workspace_id = ?
   )
   AND id NOT IN (
       SELECT replay_of FROM pipeline_runs WHERE replay_of IS NOT NULL
-  )`
+  )` + runRetentionNotCaller
 
 // runRetentionBatch is how many runs one DELETE removes. Each batch is its own
 // commit, so other writers get their turn between batches.
@@ -104,7 +119,7 @@ const runRetentionStillEligible = `id IN (SELECT value FROM json_each(?))
   AND id NOT IN (
       SELECT replay_of FROM pipeline_runs
       WHERE workspace_id = ? AND started_at >= ? AND replay_of IS NOT NULL
-  )`
+  )` + runRetentionNotCaller
 
 // RowQuerier is what CountRunRetention reads through: a *sql.DB or a *sql.Tx.
 type RowQuerier interface {
@@ -218,6 +233,15 @@ func deleteExpiredRuns(ctx context.Context, db *sql.DB, workspaceID, cutoff stri
 	if err != nil {
 		return 0, err
 	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	// Asked before anything is deleted: the audience of a run can depend on the
+	// other runs of the list.
+	openChats, err := chataudience.OpenStepChats(ctx, db, workspaceID, ids)
+	if err != nil {
+		return 0, err
+	}
 	deleted := 0
 	for batch := range slices.Chunk(ids, runRetentionBatch) {
 		// An instance backup waiting for writers to drain goes first.
@@ -228,18 +252,46 @@ func deleteExpiredRuns(ctx context.Context, db *sql.DB, workspaceID, cutoff stri
 		if err != nil {
 			return deleted, err
 		}
-		res, err := db.ExecContext(ctx, `DELETE FROM pipeline_runs WHERE `+runRetentionStillEligible,
-			string(idsJSON), workspaceID, workspaceID, replaysSince)
+		batchChats := []string{}
+		for _, id := range batch {
+			batchChats = append(batchChats, openChats[id]...)
+		}
+		chatsJSON, err := json.Marshal(batchChats)
 		if err != nil {
 			return deleted, err
 		}
-		n, err := res.RowsAffected()
+		n, err := deleteRunBatch(ctx, db, workspaceID, string(idsJSON), replaysSince, string(chatsJSON))
 		if err != nil {
 			return deleted, err
 		}
-		deleted += int(n)
+		deleted += n
 	}
 	return deleted, nil
+}
+
+// deleteRunBatch deletes one batch. The chats of its steps lose their run by
+// the foreign key; those that belonged to the workspace lose the step's name too, so the
+// work handed on from them stays readable (chataudience.OpenStepChats).
+func deleteRunBatch(ctx context.Context, db *sql.DB, workspaceID, idsJSON, replaysSince, openChatsJSON string) (int, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM pipeline_runs WHERE `+runRetentionStillEligible,
+		idsJSON, workspaceID, workspaceID, replaysSince)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chats SET pipeline_step_id=''
+WHERE id IN (SELECT value FROM json_each(?)) AND pipeline_run_id IS NULL AND pipeline_step_id IS NOT NULL`, openChatsJSON); err != nil {
+		return 0, err
+	}
+	return int(n), tx.Commit()
 }
 
 // listExpiredRuns returns the ids CountRunRetention counts.

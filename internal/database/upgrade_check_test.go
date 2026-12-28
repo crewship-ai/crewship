@@ -3,23 +3,58 @@ package database
 import (
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func upgradeFixture(t *testing.T) (*DB, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "source.db")
+	if err := copyTemplateFile(rc5TemplatePath(t), path); err != nil {
+		t.Fatal(err)
+	}
 	db, err := Open("file:" + path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	return db, path
+}
+
+// The empty database of the released version is built once. Every test has a
+// copy of its own and runs the upgrade itself on it.
+var rc5Template struct {
+	sync.Mutex
+	path string
+}
+
+func rc5TemplatePath(t *testing.T) string {
+	t.Helper()
+	rc5Template.Lock()
+	defer rc5Template.Unlock()
+	if rc5Template.path != "" {
+		return rc5Template.path
+	}
+	db, err := Open("file:"+filepath.Join(t.TempDir(), "work.db"), WithSynchronous(SynchronousNormal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	if err := applyMigrationsUpTo(t.Context(), db.DB, rc5Version, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
-	return db, path
+	out := filepath.Join(templateDir, "rc5.db")
+	if _, err := db.ExecContext(t.Context(), "VACUUM INTO ?", out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	rc5Template.path = out
+	return out
 }
 
 func TestUpgradeCheckSource(t *testing.T) {

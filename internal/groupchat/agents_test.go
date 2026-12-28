@@ -3,6 +3,7 @@ package groupchat
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -122,6 +123,13 @@ func TestRemovedAgentCannotCompleteJob(t *testing.T) {
 	jobs, err := s.Jobs(ctx, "w", "u1", c.ID)
 	if err != nil || len(jobs) != 1 || jobs[0].State != "failed" {
 		t.Fatalf("jobs %+v %v", jobs, err)
+	}
+	const refused = "Agent work FAILED: container error: start crew sidecar services for crew ops: "
+	if _, err := db.Exec(`UPDATE workspace_conversation_agent_jobs SET error=?`, refused+"PASSWORD=MARK"); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err = s.Jobs(ctx, "w", "u1", c.ID); err != nil || len(jobs) != 1 || strings.Contains(jobs[0].Error, "MARK") || !strings.HasPrefix(jobs[0].Error, refused) {
+		t.Errorf("a job quotes the setup of a crew: %+v %v", jobs, err)
 	}
 	if _, err := s.SendAgentReply(ctx, job, "No longer allowed"); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)

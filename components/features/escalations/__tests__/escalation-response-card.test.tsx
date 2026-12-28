@@ -38,6 +38,8 @@ const BASE: Escalation = {
   second_approver_required: false,
   second_approver_by_workspace: false,
   second_approver_by_tier: false,
+  second_approver_owner_unknown: false,
+  second_approver_requester_unknown: false,
   security_level_label: null,
 }
 

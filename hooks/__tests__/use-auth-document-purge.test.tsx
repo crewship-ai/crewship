@@ -4,6 +4,12 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 const purge = vi.hoisted(() => vi.fn())
 const drafts = vi.hoisted(() => ({ capture: vi.fn(), remove: vi.fn(), record: vi.fn(), sweep: vi.fn(), clear: vi.fn() }))
+
+// jsdom has no IndexedDB; the slot has its own tests in a browser.
+vi.mock("@/lib/browser-sign-in", async original => ({
+  ...await original<typeof import("@/lib/browser-sign-in")>(),
+  beginSignIn: async () => ({ address: "", slot: "s".repeat(43), n: 4, revision: "r", attempt: "t".repeat(43) }), keepSignIn: async () => "kept", settleSignIn: async () => true,
+}))
 vi.mock("@/lib/document-queue", () => ({ suspendOtherDocumentDrafts: purge, captureDocumentDrafts: drafts.capture, removeCapturedDocumentDrafts: drafts.remove }))
 vi.mock("@/lib/document-draft-sign-out", () => ({ recordSignOut: drafts.record, sweepSignOuts: drafts.sweep, clearSignOut: drafts.clear }))
 import { AuthProvider, useAuth, sessionRetryPolicy } from "@/hooks/use-auth"
@@ -40,7 +46,7 @@ it("records the confirmed chains after the server acknowledged and before any cl
   const key = ["owner", JSON.stringify([1, "native-v1", "native:row"])]
   drafts.capture.mockResolvedValue([{ key, revision: "r2", root: "r1" }, { key: ["owner", "other"], revision: "r9" }])
   purge.mockClear(); mockFetch.mockClear(); mockFetch.mockResolvedValueOnce(okJSON({}))
-  vi.stubGlobal("confirm", () => true)
+  vi.stubGlobal("confirm", (question: string) => !question.includes("Try again?"))
   await act(() => result.current.signOut())
   expect(drafts.record).toHaveBeenCalledWith("u1", ["r1", "r9"])
   const signOut = mockFetch.mock.calls.findIndex(([url]) => String(url).includes("/api/auth/signout"))
@@ -55,7 +61,7 @@ it("a sign-out the server did not acknowledge records nothing", async () => {
   await waitFor(() => expect(result.current.status).toBe("authenticated"))
   drafts.capture.mockResolvedValue([{ key: ["owner", "row"], revision: "r1" }])
   mockFetch.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
-  vi.stubGlobal("confirm", () => true)
+  vi.stubGlobal("confirm", (question: string) => !question.includes("Try again?"))
   await act(() => result.current.signOut())
   expect(drafts.record).not.toHaveBeenCalled(); expect(drafts.remove).not.toHaveBeenCalled()
 })
@@ -87,7 +93,7 @@ it.each([["fails", () => drafts.record.mockRejectedValue(new Error("draft sign-o
   await waitFor(() => expect(result.current.status).toBe("authenticated"))
   drafts.capture.mockResolvedValue([{ key: ["owner", "row"], revision: "r1" }])
   breakIt(); mockFetch.mockResolvedValueOnce(okJSON({}))
-  vi.stubGlobal("confirm", () => true)
+  vi.stubGlobal("confirm", (question: string) => !question.includes("Try again?"))
   await act(() => result.current.signOut())
   expect(result.current.status).toBe("unauthenticated")
   expect(drafts.remove).toHaveBeenCalledOnce()
@@ -100,7 +106,7 @@ it("a session-expired message caused by the sign-out itself does not cancel the 
   await waitFor(() => expect(result.current.status).toBe("authenticated"))
   const row = { key: ["owner", "row"], revision: "typed" }
   drafts.capture.mockResolvedValue([row])
-  vi.stubGlobal("confirm", () => true)
+  vi.stubGlobal("confirm", (question: string) => !question.includes("Try again?"))
   // Another tab sees its session end as soon as the server has revoked it.
   mockFetch.mockImplementationOnce(async () => { window.dispatchEvent(new CustomEvent(AUTH_EVENT, { detail: { reason: "expired" } })); return okJSON({}) })
   await act(() => result.current.signOut())

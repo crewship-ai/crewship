@@ -45,7 +45,18 @@ const providerName = "apple-container"
 func (p *Provider) UnsupportedCrewConfig(cfg provider.CrewConfig) provider.CrewConfigSupport {
 	var s provider.CrewConfigSupport
 
-	// Nothing here is Refused. The product runs on every platform it can, so a
+	// The operator required this crew to have its own network. Starting it on
+	// the shared one would put it beside the crews it was to be kept from, so
+	// this is the one setting that refuses, on the reuse path too (#2240).
+	if p.crewNetworkWanted(cfg.ID, cfg.Slug) {
+		s.Refused = append(s.Refused, provider.DroppedField{
+			Field: "CrewNetwork", Value: "its own",
+			Detail: noCrewNetworks + ", and this crew must have its own. Use the docker provider, or set " +
+				"CREWSHIP_CREW_NETWORK_ALL=false and take the crew out of CREWSHIP_CREW_NETWORK_CREWS.",
+		})
+	}
+
+	// Nothing else is Refused. The product runs on every platform it can, so a
 	// setting this provider cannot apply is reported rather than used to block
 	// the crew — see the class note in internal/provider/capability.go. The
 	// egress entry below is the one that made refusal look right, and what

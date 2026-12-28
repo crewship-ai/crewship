@@ -255,6 +255,13 @@ func TestRestoreKeepsPageGrantRetirement(t *testing.T) {
 			t.Fatal(err)
 		}
 		target := openMigratedDBCov(t)
+		// Whoever shared it has an account here. Somebody new arrives suspended,
+		// and what a suspended person shared is not live.
+		for _, row := range dump.Tables["users"] {
+			if _, err := target.Exec(`INSERT INTO users(id,email) VALUES(?,?)`, row["id"], row["email"]); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := RestoreDump(ctx, target, dump); err != nil {
 			t.Fatal(err)
 		}

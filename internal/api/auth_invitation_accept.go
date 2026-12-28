@@ -22,13 +22,14 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Token                     string `json:"token"`
+		Token                     string `json:"token,omitempty"`
+		InvitationID              string `json:"invitation_id,omitempty"`
 		ConfirmAccountRestriction bool   `json:"confirm_account_restriction,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || !validInvitationProof(request.Token) {
-		replyError(w, 400, "Invitation token required")
+	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || (request.Token == "") == (request.InvitationID == "") || request.Token != "" && !validInvitationProof(request.Token) {
+		replyError(w, 400, "Invitation token or invitation_id required")
 		return
 	}
 	ctx, publishAudit := withInvitationAudit(r.Context(), h.invitationJournal)
@@ -45,9 +46,20 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 404, "Invitation unavailable")
 		return
 	}
+	proof, legacy := invitationTokenHash(request.Token), request.Token
+	if request.InvitationID != "" {
+		if proof, err = openInvitationProof(ctx, tx, user.ID, request.InvitationID); errors.Is(err, sql.ErrNoRows) {
+			replyError(w, 404, "Invitation unavailable")
+			return
+		} else if err != nil {
+			replyInternalError(w, h.logger, "read own invitation", err)
+			return
+		}
+		legacy = proof
+	}
 	if !request.ConfirmAccountRestriction {
 		var guest bool
-		err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND LOWER(i.email)=LOWER(?) AND i.access_mode='restricted' AND i.accepted_at IS NULL AND julianday(i.expires_at)>julianday('now'))`, invitationTokenHash(request.Token), request.Token, email).Scan(&guest)
+		err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id AND w.deleted_at IS NULL WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND LOWER(i.email)=LOWER(?) AND i.access_mode='restricted' AND i.accepted_at IS NULL AND julianday(i.expires_at)>julianday('now'))`, proof, legacy, email).Scan(&guest)
 		if err != nil {
 			replyInternalError(w, h.logger, "check Guest invitation", err)
 			return
@@ -57,7 +69,7 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, err = redeemPendingInvitations(r.Context(), tx, user.ID, email, request.Token, time.Now().UTC().Format(time.RFC3339), h.checkInvitationAdmission)
+	_, err = redeemInvitations(r.Context(), tx, user.ID, email, proof, legacy, time.Now().UTC().Format(time.RFC3339), h.checkInvitationAdmission)
 	if errors.Is(err, errInvitationConflict) || errors.Is(err, errGuestAdministrator) {
 		writeJSON(w, http.StatusConflict, invitationConflict(err))
 		return
@@ -76,7 +88,7 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		WHERE (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?))
 		AND LOWER(i.email)=LOWER(?) AND i.accepted_at IS NOT NULL
 		AND julianday(i.expires_at)>julianday('now')`,
-		user.ID, invitationTokenHash(request.Token), request.Token, email).Scan(&workspaceID)
+		user.ID, proof, legacy, email).Scan(&workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, 404, "Invitation unavailable")
 		return
@@ -91,4 +103,21 @@ func (h *AuthHandler) AcceptInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	publishAudit()
 	writeJSON(w, 200, map[string]any{"ok": true, "workspace_id": workspaceID})
+}
+
+// OpenInvitations lists the invitations the signed-in person may accept
+// without a mailed code.
+// GET /api/v1/auth/invitations
+func (h *AuthHandler) OpenInvitations(w http.ResponseWriter, r *http.Request) {
+	user := UserFromContext(r.Context())
+	if user == nil {
+		replyError(w, 401, "Authentication required")
+		return
+	}
+	out, err := openInvitations(r.Context(), h.db, user.ID)
+	if err != nil {
+		replyInternalError(w, h.logger, "list own invitations", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }

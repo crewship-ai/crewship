@@ -47,6 +47,9 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		if err := guardUpgrade(ctx, db, logger); err != nil {
 			return err
 		}
+		if err := captureUpgradeChoices(ctx, db); err != nil {
+			return fmt.Errorf("capture pre-upgrade choices: %w", err)
+		}
 		if err := setAnalyzeOwed(ctx, db, true); err != nil {
 			return err
 		}
@@ -242,6 +245,21 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 	return err
 }
 
+// versionCollision has two audiences. A developer seeing this in a PR needs to
+// renumber; an operator whose server will not boot needs a way out, and the
+// pre-migration snapshot is not one (it carries the same ledger). Name both.
+func versionCollision(version int, applied, expected string) error {
+	return fmt.Errorf(
+		"migration version %d collision: database has %q applied, code expects %q. "+
+			"If you are adding a migration, give it a timestamp version "+
+			"(date -u +%%Y%%m%%d%%H%%M%%S) instead of reusing this number. "+
+			"If this database is refusing to start after running a branch whose "+
+			"migration was renumbered, run `crewship db repair-ledger --dry-run` "+
+			"to see the fix — it moves the ledger row without touching the schema",
+		version, applied, expected,
+	)
+}
+
 // applyRegistryCount is applyRegistry that also reports how many foreground
 // migrations it applied, so Migrate can skip ANALYZE when none ran.
 func applyRegistryCount(ctx context.Context, db *sql.DB, regs []migration, logger *slog.Logger) (int, error) {
@@ -260,19 +278,7 @@ func applyRegistryCount(ctx context.Context, db *sql.DB, regs []migration, logge
 			// expects another, and silently continuing would leave prod and dev
 			// on diverged schemas.
 			if appliedName != m.name {
-				// Two audiences for one error. A developer seeing this in a PR
-				// needs to renumber; an operator whose server will not boot
-				// needs a way out, and the pre-migration snapshot is not one
-				// (it carries the same ledger). Name both.
-				return applied, fmt.Errorf(
-					"migration version %d collision: database has %q applied, code expects %q. "+
-						"If you are adding a migration, give it a timestamp version "+
-						"(date -u +%%Y%%m%%d%%H%%M%%S) instead of reusing this number. "+
-						"If this database is refusing to start after running a branch whose "+
-						"migration was renumbered, run `crewship db repair-ledger --dry-run` "+
-						"to see the fix — it moves the ledger row without touching the schema",
-					m.version, appliedName, m.name,
-				)
+				return applied, versionCollision(m.version, appliedName, m.name)
 			}
 			continue
 		}
@@ -346,6 +352,13 @@ func applyRegistryCount(ctx context.Context, db *sql.DB, regs []migration, logge
 			}
 		} else {
 			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+				rollback()
+				return applied, fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
+			}
+		}
+
+		if m.version == privateArtifactGroupChatsVersion {
+			if err := bindChatRepair(ctx, tx); err != nil {
 				rollback()
 				return applied, fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
 			}
@@ -2240,6 +2253,18 @@ END;
 	// migrate_users_email_nocase.go.
 	{version: 20261217182900, name: "users_email_nocase", fn: migrationUsersEmailNocase},
 	{version: 20261219091006, name: "craft_workbook_proposals", fn: migrationCraftWorkbookProposals},
+	// Chats used for a private artifact that adding a person closed for
+	// everybody. See migrate_private_artifact_group_chats.go.
+	{version: 20261227124119, name: "private_artifact_group_chats", fn: migrationPrivateArtifactGroupChats},
+	// Each workspace keeps only the Composio key its managers saved. See
+	// migrate_composio_own_keys.go.
+	{version: composioOwnKeysVersion, name: "composio_own_keys", fn: migrationComposioOwnKeys},
+	// Who asked for a credential and who may not approve it. See
+	// migrate_credential_approval_origins.go.
+	{version: credentialApprovalOriginsVersion, name: "credential_approval_origins", sql: migrationCredentialApprovalOrigins},
+	// Accounts whose first sign-in link a workspace may have received. See
+	// migrate_setup_link_accounts.go.
+	{version: setupLinkAccountsVersion, name: "setup_link_accounts", fn: migrationSetupLinkAccounts},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

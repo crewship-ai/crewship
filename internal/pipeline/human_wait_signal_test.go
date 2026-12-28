@@ -38,7 +38,7 @@ func TestOnHumanWait_NestedHeldActionAndApproval(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			go func() {
-				res, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun,
+				res, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook,
 					OnHumanWait: func(runID, stepID, token string) { signals <- signal{runID, stepID, token} }})
 				if err != nil {
 					t.Errorf("run: %v", err)
@@ -98,7 +98,7 @@ func TestOnHumanWait_NestedRoutineReportsTheParentRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	go func() {
-		res, err := exec.Run(ctx, RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", Mode: ModeRun,
+		res, err := exec.Run(ctx, RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook,
 			OnStarted:   func(id string) { started <- id },
 			OnHumanWait: func(runID, stepID, token string) { signals <- signal{runID, stepID, token} }})
 		if err != nil {
@@ -158,7 +158,7 @@ func TestOnHumanWait_NestedDenialEndsTheParentRunOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	go func() {
-		res, _ := exec.Run(ctx, RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", Mode: ModeRun,
+		res, _ := exec.Run(ctx, RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook,
 			OnHumanWait: func(_, _, token string) { signals <- token }})
 		finished <- res
 	}()
@@ -210,7 +210,7 @@ func TestOnHumanWait_NestedExpiryEndsTheParentRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	go func() {
-		res, _ := exec.Run(ctx, RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", Mode: ModeRun,
+		res, _ := exec.Run(ctx, RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook,
 			OnHumanWait: func(_, _, token string) { signals <- token }})
 		finished <- res
 	}()

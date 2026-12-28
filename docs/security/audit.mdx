@@ -97,7 +97,10 @@ Keeper security decisions are stored in the `keeper_requests` table with detaile
 | `reason` | LLM-generated explanation |
 | `risk_score` | Numeric risk assessment (1-10) |
 | `ollama_prompt` | Full prompt sent to the Keeper LLM |
-| `ollama_raw_response` | Raw LLM response for review |
+| `ollama_raw_response` | Raw LLM response |
+
+`intent`, `command`, `reason` and the two `ollama_` fields stay in the database. The
+Keeper pages, the API, the CLI and this audit trail show the outcome without them.
 
 #### The decision history is append-only
 
@@ -130,7 +133,7 @@ if the operational `keeper_requests` row is ever pruned.
   immutability.
 
   `DELETE` is deliberately *not* blocked: `workspace_id` carries `ON DELETE
-  CASCADE` so workspace teardown and `backup --replace` still work. Deletion is
+  CASCADE` so workspace teardown still works. Deletion is
   covered by the other half of the model — every keeper decision is also mirrored
   into the hash-chained journal, where a removal shows up as a sequence gap that
   only a signed checkpoint can legitimately bridge.
@@ -668,23 +671,22 @@ claim and are unaffected.
   active key protects v2 MACs but cannot strengthen a known retained key.
 </Note>
 
-#### A forked restore starts a new chain
+#### A copy of a workspace has its own chain
 
-`crewship backup restore --as-workspace` / `--as-crew` regenerates the identity
-columns the hash commits to, so the bundle's signatures no longer describe the
-rows they cover. The restore re-signs the forked chain under this
-installation's key and the fork begins at a **new genesis**: it verifies clean,
-but it attests to *this* instance from the restore onward and carries no
-cryptographic link back to the source workspace's history. Verify the source on
-the source; a plain or `--replace` restore remaps nothing and keeps the original
-signatures.
+This version restores a workspace or crew backup only into the workspace it was
+made of. That restore changes no identifiers and keeps the original signatures.
+`--as-workspace`, `--as-crew` and `--replace` are refused before anything is
+written.
 
-The fork records this in its own journal — a `backup.chain_resigned` entry at
-the tail of the new chain, naming the source workspace, the bundle digest, and
-how many entries and compaction checkpoints were re-signed. It is inside the
-chain it describes, so it cannot be removed without breaking verification. A
-restore that cannot re-sign the chain fails before writing anything, rather than
-landing a fork whose journal would read as tampered.
+A copy that an earlier release made with `--as-workspace` or `--as-crew` has a
+journal that was re-signed under the key of the installation that made it. Its
+chain begins at a **new genesis**: it verifies clean, but it attests only to that
+installation from the restore onward and carries no cryptographic link back to
+the source workspace's history. Verify the source on the source. The
+`backup.chain_resigned` entry in the copy's journal names the source workspace,
+the bundle digest, and how many entries and compaction checkpoints were
+re-signed. It is inside the chain it describes, so it cannot be removed without
+breaking verification.
 
 ### The audit log outlives what it refers to
 
@@ -710,7 +712,7 @@ All three are now plain `TEXT` columns. An entry keeps the ids it was written
 with even after the crew, agent or mission is gone — which is the point of an
 audit log. `workspace_id` deliberately **keeps** `ON DELETE CASCADE`: the chain
 is per-workspace, so a workspace's journal going away with the workspace is
-coherent (and is what makes workspace teardown and `backup --replace` work).
+coherent (and is what makes workspace teardown work).
 
 <Note>
 Upgrading repairs the damage rather than papering over it. Values the old
