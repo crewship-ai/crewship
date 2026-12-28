@@ -183,6 +183,14 @@ try {
   const fill = (page) => page.evaluate(() => { for (let size = 1 << 20; size >= 1; size = Math.floor(size / 2)) for (let i = 0; ; i++) try { localStorage.setItem(`fill-${size}-${i}`, "x".repeat(size)) } catch { break } })
 
   const scenarios = {
+    "unknown fixture chat opens a new chat without reading history": async ({ server, open }) => {
+      const page = await open("?chat=unlisted")
+      assert.equal(await page.getByTestId("connection").count(), 0)
+      await write(page, TEXT); await send(page)
+      await until("new chat opens", async () => JSON.stringify(await own(page)) === JSON.stringify([TEXT]) || await own(page))
+      assert.deepEqual([...server.chats.keys()], ["new-1"])
+      assert.deepEqual(server.saved("new-1"), [TEXT])
+    },
     "lost answer, tab stays open": async ({ server, open }) => {
       const page = await open("?chat=c1"); await online(page)
       server.next = ["save-then-cut"]

@@ -10,6 +10,9 @@ import { CHAT_V5_SEND_OPT_INS } from "@/lib/chat-v5-api"
 import { Toaster } from "@/components/ui/sonner"
 
 const params = new URLSearchParams(location.search)
+// Only the two existing scenario chats can be selected by the URL.
+// New chat IDs come from the fixture server after the first message.
+const fixtureChat = ["c1", "c2"].find(chat => chat === params.get("chat"))
 void sonner
 
 /** The product's composer and chat hook, joined the way ChatPanel joins them. */
@@ -43,7 +46,7 @@ function Chat({ id, restricted }: { id: string; restricted: boolean }) {
 function App() {
   const [opened, setOpened] = useState<string | null>(null)
   const [room, setRoom] = useState<string | null>(null)
-  const id = opened ?? params.get("chat")
+  const id = opened ?? fixtureChat
   if (location.pathname === "/login") return <h1>Sign in</h1>
   if (id) return <Chat id={id} restricted={params.has("restricted")} />
   if (room) return <p data-testid="room">{room}</p>
