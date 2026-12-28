@@ -2759,15 +2759,13 @@ jobs:
         # 5359 s median (2026-12-03, #4761) covered 10124-10237 tests. Tests
         # common to main and the release batch cost the same in both; the
         # growth is new tests, and one merge group ran on 14% slower runners.
-        # Alarm 12000 s = 1.85 x 6477 s and 1.54 x 7779 s, the median of the
-        # newest green runs. Temporary: re-measure from green main runs once
-        # rc.6 is merged and set both numbers again. It is
+        # Alarm 10363 s = 1.6 x baseline, the script's own erosion ratio. It is
         # not a timeout: partition timeouts, the bootstrap deadline and job
         # caps are unchanged. The same alarm fails PRs, merge groups and main
         # pushes.
         env:
           API_BINARY_DIGEST: ${{ needs.go-race-api-template.outputs.binary_digest }}
-          RACE_COMBINED_ALARM_SECONDS: "12000"
+          RACE_COMBINED_ALARM_SECONDS: "10363"
         run: python3 scripts/ci/api-race-shard.py report .ci-api-shards 8 6477 .ci-api-template
 
 
