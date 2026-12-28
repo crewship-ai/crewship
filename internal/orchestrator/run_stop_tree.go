@@ -63,6 +63,7 @@ carry == "" && $0 == "CUT" { cut_off = 1; next }
  carry = ""
  if (f[1] != "Z" && f[1] != "X") { live[pid] = 1; name[pid] = substr(s, length(pid) + 3, length(s) - length(pid) - length(r) - 4); parent[pid] = f[2]; pgrp[pid] = f[3]; sess[pid] = f[4]; start[pid] = f[20] } }
 END { if (broken || carry != "" || !(self in live) || !(1 in live)) { print "UNREADABLE"; exit }
+ if (managed && (root in live) && !same(root, stamp)) { print "UNREADABLE"; exit }
  if (cut_off) print "CUT"
  if (!(root in live) || start[root] == stamp) for (p in live) if (pgrp[p] == root) mine[p] = 1
  n = split(root ":" stamp " s" root ":" stamp " " want, w, " ")
@@ -109,8 +110,8 @@ const noStopSignal = ""
 // that is gone before it could be judged may have left a child: unless its
 // parent is known to be somebody else, the table is read again, and without a
 // certain answer in the end the stop is not confirmed.
-func runTreeStopProbe(pidFile, home, sig string, known []string) string {
-	return runTreeProbe(pidFile, home, sig, known, "echo DIRECT; echo \"$crewship_state\"")
+func runTreeStopProbe(pidFile, home, sig string, known []string, managed bool) string {
+	return runTreeProbe(pidFile, home, sig, known, managed, "echo DIRECT; echo \"$crewship_state\"")
 }
 
 // runPaneStopProbe is runTreeStopProbe for a terminal pane. The pane's end does
@@ -120,10 +121,16 @@ func runTreeStopProbe(pidFile, home, sig string, known []string) string {
 // answer, or for a living group. It is all there is without a valid record, or
 // in an image without awk: there a command that left the session goes unseen.
 func runPaneStopProbe(pidFile, home, sig string, known []string) string {
-	return runTreeProbe(pidFile, home, sig, known, `if [ "$crewship_state" = PRESENT ]; then echo PRESENT; elif [ "$crewship_state" = UNKNOWN ] && [ -n "$crewship_looks" ]; then echo UNKNOWN; else echo next >&3; fi`)
+	return runTreeProbe(pidFile, home, sig, known, false, `if [ "$crewship_state" = PRESENT ]; then echo PRESENT; elif [ "$crewship_state" = UNKNOWN ] && [ -n "$crewship_looks" ]; then echo UNKNOWN; else echo next >&3; fi`)
 }
 
-func runTreeProbe(pidFile, home, sig string, known []string, answer string) string {
+func runTreeProbe(pidFile, home, sig string, known []string, managed bool, answer string) string {
+	// A mismatched managed record may be stale or damaged. Reject it before
+	// considering remembered processes or HOME, and again on the group recheck.
+	strict := "0"
+	if managed {
+		strict = "1"
+	}
 	if !stopSignals[sig] && sig != noStopSignal {
 		sig = "TERM"
 	}
@@ -190,7 +197,7 @@ crewship_judge() {
  esac; done
 }
 crewship_look() {
- crewship_all=$(crewship_table 2>/dev/null | awk -v kin=1 -v self="$$" -v root="$crewship_root" -v stamp="$crewship_stamp" -v want="$crewship_known" -v since="$crewship_since" '` + runTreeAwk + `') || return 1
+ crewship_all=$(crewship_table 2>/dev/null | awk -v managed=` + strict + ` -v kin=1 -v self="$$" -v root="$crewship_root" -v stamp="$crewship_stamp" -v want="$crewship_known" -v since="$crewship_since" '` + runTreeAwk + `') || return 1
  crewship_living=''; crewship_more=''; crewship_unsure=''; crewship_ask=''; crewship_kin=''; crewship_empty=''; crewship_gone=''
  case "$crewship_all" in UNREADABLE*) return 1;; esac
  for crewship_p in $crewship_all; do case "$crewship_p" in
@@ -245,6 +252,7 @@ for crewship_p in $crewship_living; do [ "${crewship_p%:*}" != "$crewship_root:$
 if [ -n "$crewship_living" ]; then crewship_state=PRESENT; return; fi
 [ -z "$crewship_unsure" ] || return
 if crewship_error=$(LC_ALL=C; export LC_ALL; kill -0 "-$crewship_root" 2>&1); then
+ [ ` + strict + ` = 0 ] || return
  # A leader started at another time has the number for a group of its own.
  crewship_q=''; IFS= read -r crewship_q 2>/dev/null < "/proc/$crewship_root/stat" || return
  set -- ${crewship_q##*) }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -110,7 +111,7 @@ func TestStopAnswerNeedsTheTableAndTheKernel(t *testing.T) {
 				pidFile = broken
 			}
 			for kind, want := range map[string]string{"direct": tc.direct, "pane": tc.pane} {
-				probe := runTreeStopProbe(pidFile, "/home/run", noStopSignal, nil)
+				probe := runTreeStopProbe(pidFile, "/home/run", noStopSignal, nil, false)
 				if kind == "pane" {
 					probe = runPaneStopProbe(pidFile, "/home/run", noStopSignal, nil)
 				}
@@ -157,5 +158,49 @@ func TestStopRemembersTheTreeBetweenAttempts(t *testing.T) {
 	}
 	if _, kept := o.stopEscalations.Load("run-tree"); kept {
 		t.Fatal("the stop of a gone run is still remembered")
+	}
+}
+
+// Recovery has only the durable managed marker. A conflicting start time
+// invalidates the record even when an earlier attempt learned the real PID.
+func TestManagedStopRejectsConflictingLeader(t *testing.T) {
+	loc := RunLocation{ContainerID: "test", AgentSlug: "eva", RunID: NewRunID()}
+	state := RunState{ID: loc.RunID, ContainerID: loc.ContainerID, AgentSlug: loc.AgentSlug, ManagedLaunch: &managedlaunch.Descriptor{}}
+	for _, tc := range []struct {
+		name        string
+		known       []string
+		recheckOnly bool
+	}{
+		{"wrong stamp", nil, false},
+		{"previously seen leader", []string{"35:81812"}, false},
+		{"leader appears on group recheck", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeLookProc(t, root, 1, lookProc{start: 1})
+			writeLookProc(t, root, 35, lookProc{start: 81812})
+			if err := os.WriteFile(root+"/pid", []byte("35 81813\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			o := New(nil, newMemState(), covQuietLogger())
+			probe, err := o.managedRunProbeFromStateSignal(loc, state, nil, "TERM", tc.known)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe = strings.NewReplacer(directRunPIDFile(loc.RunID), root+"/pid", "/proc/", root+"/").Replace(probe)
+			// Record every signal, including STOP and CONT, outside the probe pipes.
+			script := `kill() { if [ "$1" = -0 ]; then return 0; fi; echo "$@" >> "` + root + `/signals"; return 1; }
+`
+			if tc.recheckOnly {
+				script += "cat() { command cat \"$@\" | grep -v '^35 '; }\n"
+			}
+			answer, _ := lookAsShell(t, root, script+probe+"echo NEXT")
+			if got := strings.Join(answer, " "); !strings.HasSuffix(" "+got, " DIRECT UNKNOWN") {
+				t.Errorf("conflicting leader: %q, want UNKNOWN", got)
+			}
+			if signals, err := os.ReadFile(root + "/signals"); !os.IsNotExist(err) {
+				t.Errorf("unexpected signals %q (read error %v)", signals, err)
+			}
+		})
 	}
 }

@@ -61,7 +61,7 @@ func (o *Orchestrator) managedRunProbeFromStateSignal(location RunLocation, stat
 	}
 	probe := managedDirectRunProbe(location.RunID, false)
 	if sig != "" {
-		probe = runTreeStopProbe(directRunPIDFile(location.RunID), agentHomeDir(location.AgentSlug, location.RunID), sig, known)
+		probe = runTreeStopProbe(directRunPIDFile(location.RunID), agentHomeDir(location.AgentSlug, location.RunID), sig, known, state.ManagedLaunch != nil)
 	}
 	if state.ManagedLaunch == nil {
 		if o.knownManagedRunLocation(location) {

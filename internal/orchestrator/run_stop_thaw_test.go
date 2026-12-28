@@ -53,7 +53,7 @@ func TestCutOffStopLeavesNothingFrozen(t *testing.T) {
 				t.Fatal(err)
 			}
 			var answer bytes.Buffer
-			probe := exec.Command("sh", "-c", runTreeStopProbe(directRunPIDFile(runID), agentHomeDir(loc.AgentSlug, runID), "KILL", nil)+"echo NEXT")
+			probe := exec.Command("sh", "-c", runTreeStopProbe(directRunPIDFile(runID), agentHomeDir(loc.AgentSlug, runID), "KILL", nil, false)+"echo NEXT")
 			probe.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 			probe.Stdout = &answer
 			if err := probe.Start(); err != nil {

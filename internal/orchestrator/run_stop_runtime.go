@@ -66,7 +66,7 @@ func (o *Orchestrator) endRefusedRun(req AgentRunRequest, location RunLocation, 
 func (o *Orchestrator) runLeftover(ctx context.Context, location RunLocation) (bool, error) {
 	for deadline := time.Now().Add(runtimeEndProof); ; {
 		out, err := o.probeExec(ctx, location.ContainerID,
-			runTreeStopProbe(directRunPIDFile(location.RunID), agentHomeDir(location.AgentSlug, location.RunID), noStopSignal, o.knownRunTree(location.RunID))+"echo UNKNOWN")
+			runTreeStopProbe(directRunPIDFile(location.RunID), agentHomeDir(location.AgentSlug, location.RunID), noStopSignal, o.knownRunTree(location.RunID), o.knownManagedRunLocation(location))+"echo UNKNOWN")
 		if err != nil {
 			return false, fmt.Errorf("look for the agent's process: %w", err)
 		}

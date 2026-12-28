@@ -67,7 +67,7 @@ func TestStopRecognisesTheRunsOwnEnvironment(t *testing.T) {
 			}
 			writeLookProc(t, root, 800, lookProc{env: tc.env, ppid: 1})
 			writeLookProc(t, root, 801, lookProc{env: "PATH=/bin\x00", ppid: 1})
-			script := strings.ReplaceAll(runTreeStopProbe(pidFile, agentHomeDir("eva", run), noStopSignal, []string{sinceRunStart}), "/proc/", root+"/")
+			script := strings.ReplaceAll(runTreeStopProbe(pidFile, agentHomeDir("eva", run), noStopSignal, []string{sinceRunStart}, false), "/proc/", root+"/")
 			answer, programs := lookAsShell(t, root, script)
 			if got := slices.Contains(answer, "800:500"); got != tc.own {
 				t.Fatalf("taken for its own: %v; %q", got, answer)
@@ -241,13 +241,18 @@ exec "$cat" "$@"
 				}
 				return answer[len(answer)-1]
 			}
-			for kind, probe := range map[string]func(string, string, string, []string) string{"direct": runTreeStopProbe, "pane": runPaneStopProbe} {
+			home, known := agentHomeDir("eva", run), []string{sinceRunStart}
+			for kind, probe := range map[string]string{
+				"direct":  runTreeStopProbe(pidFile, home, noStopSignal, known, false),
+				"managed": runTreeStopProbe(pidFile, home, noStopSignal, known, true),
+				"pane":    runPaneStopProbe(pidFile, home, noStopSignal, known),
+			} {
 				want := tc.want
 				if kind == "pane" && want == "ABSENT" {
 					want = "NEXT" // the terminal server is asked too
 				}
 				got := look(func(root string) string {
-					return strings.ReplaceAll(probe(pidFile, agentHomeDir("eva", run), noStopSignal, []string{sinceRunStart}), "/proc/", root+"/") + "echo NEXT"
+					return strings.ReplaceAll(probe, "/proc/", root+"/") + "echo NEXT"
 				})
 				if got != want {
 					t.Errorf("%s: the answer is %q, want %s", kind, got, want)
