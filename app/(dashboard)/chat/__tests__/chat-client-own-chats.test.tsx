@@ -38,7 +38,7 @@ vi.mock("@/components/features/chat/chat-panel", async () => {
 
 import { ChatClient } from "../chat-client"
 import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
-import { keepAskDraft, takeAskDraft } from "@/components/features/chat/ask-draft"
+import { forgetAskDraft, keepAskDraft, readAskDraft } from "@/components/features/chat/ask-draft"
 
 const riley = { id: "a-riley", name: "Riley", slug: "riley", status: "IDLE", crew_id: "c1" }
 const morgan = { id: "a-morgan", name: "Morgan", slug: "morgan", status: "IDLE", crew_id: "c1" }
@@ -65,6 +65,10 @@ beforeEach(() => {
   warning.mockReset()
   mounted.length = 0
   useComposerStore.setState({ drafts: {}, pageContexts: {} })
+  const storage = new Map<string, string>()
+  vi.mocked(localStorage.getItem).mockImplementation((key) => storage.get(key) ?? null)
+  vi.mocked(localStorage.setItem).mockImplementation((key, text) => { storage.set(key, text) })
+  vi.mocked(localStorage.removeItem).mockImplementation((key) => { storage.delete(key) })
   keepAskDraft("k-1", "What is this?", "me")
   threads = { "a-riley": [chat("colleague", 25, COLLEAGUE), chat("mine", 20)], "a-morgan": [] }
   window.history.replaceState = vi.fn()
@@ -173,11 +177,11 @@ it("takes the question from this tab once, for the person who typed it, with the
   expect(p.dataset).toMatchObject({ agent: "morgan", initial: "What is this?", page: "header-app", version: "3" })
   expect(mounted.every((m) => !m.auto)).toBe(true)
   expect(warning).not.toHaveBeenCalled()
-  expect(takeAskDraft("k-1", "me")).toEqual({ lost: "missing" })
+  expect(readAskDraft("k-1", "me")).toEqual({ lost: "missing" })
 })
 
 it("says so when the question is gone, and still attaches the artifact", async () => {
-  takeAskDraft("k-1", "me")
+  forgetAskDraft("k-1")
   open("/chat/morgan", `new=1&${ASK}`)
   const p = await panel()
   expect(p.dataset).toMatchObject({ page: "header-app", version: "3" })
@@ -193,7 +197,7 @@ it("does not show or delete a question somebody else typed in this tab", async (
   expect(p.dataset.page).toBe("header-app")
   expect(p.dataset.initial ?? "").toBe("")
   expect(warning).toHaveBeenCalledWith(expect.stringContaining("typed by someone else"))
-  expect(takeAskDraft("k-1", "someone-else")).toEqual({ text: "What is this?" })
+  expect(readAskDraft("k-1", "someone-else")).toEqual({ text: "What is this?" })
 })
 
 it("keeps the question until the person has signed in again", async () => {
@@ -201,7 +205,7 @@ it("keeps the question until the person has signed in again", async () => {
   open("/chat/morgan", `new=1&${ASK}`)
   await settle()
   expect(warning).not.toHaveBeenCalled()
-  expect(takeAskDraft("k-1", "me")).toEqual({ text: "What is this?" })
+  expect(readAskDraft("k-1", "me")).toEqual({ text: "What is this?" })
 })
 
 // An unsent question and its artifact are one draft: losing the artifact would

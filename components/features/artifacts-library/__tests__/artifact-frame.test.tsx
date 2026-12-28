@@ -81,8 +81,12 @@ describe("ArtifactFrame", () => {
     expect(screen.queryByRole("radiogroup", { name: "Agent mode" })).toBeNull()
     fireEvent.change(screen.getByRole("textbox", { name: "What should the agent do?" }), { target: { value: "What changed?" } })
     expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toMatch(/^\/chat\?page=brief&ask=[0-9a-f-]{36}$/)
-    // The question is kept in this tab when the link is followed; the address never carries it.
+    // The question is kept when the link is followed, in this tab or a new one; the address never carries it.
     expect(keepDraft).not.toHaveBeenCalled()
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Ask in chat" }))
+    fireEvent(screen.getByRole("link", { name: "Ask in chat" }), new MouseEvent("auxclick", { bubbles: true, button: 1 }))
+    expect(keepDraft).toHaveBeenCalledTimes(2)
+    keepDraft.mockClear()
     fireEvent.click(screen.getByRole("link", { name: "Ask in chat" }))
     expect(keepDraft).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^[0-9a-f-]{36}$/), "What changed?")
     unmount()

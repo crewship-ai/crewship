@@ -268,6 +268,14 @@ export function draftSendId(userId: string | undefined, chatId: string, text: st
   if (!window.confirm("This browser could not verify whether this draft was already sent. Send it anyway?")) return false
 }
 
+/** A question asked beside an artifact becomes the unsent message of its chat, in one write: neither is stored without the other. */
+export function setAskedDraft(key: string, context: DraftPageContext, text?: string): void {
+  useComposerStore.setState((s) => ({
+    pageContexts: { ...s.pageContexts, [key]: context },
+    ...(text && !s.drafts[key]?.trim() ? { drafts: { ...s.drafts, [key]: text } } : {}),
+  }))
+}
+
 /** Keeps the stored copy of a sent message, which leaves its box on screen, until `releaseDraft`. */
 export function holdDraft(id: string, key: string, text: string): void {
   persistence.hold(id, key, text)

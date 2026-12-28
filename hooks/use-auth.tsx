@@ -19,6 +19,7 @@ import { getAuthMode, serverFetch } from "@/lib/server-base"
 import { beginSignIn, keepSignIn, settleSignIn, signInField, siteDataBlocked, withdrawSignIn, SIGN_IN_CHANGED, SIGN_IN_NOT_KEPT, SITE_DATA_BLOCKED, type SignInAttempt } from "@/lib/browser-sign-in"
 import { setPublicOrigin } from "@/lib/public-address"
 import { purgeOtherE2Recovery } from "@/lib/chat-e2-recovery"
+import { sweepAskDrafts } from "@/components/features/chat/ask-draft"
 import { clearStaleCache } from "@/lib/stale-cache"
 import { isKnownAppPath } from "@/lib/app-routes"
 import { SIGNED_OUT_URL, rememberSignedOut, signedOutKind } from "@/lib/signed-out"
@@ -306,7 +307,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const unreachableTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => { sessionRef.current = session }, [session])
   // Runs without a server: a tab that died mid sign-out is answered here.
-  useEffect(() => { void sweepSignOuts().catch(() => {}) }, [])
+  useEffect(() => { void sweepSignOuts().catch(() => {}); sweepAskDrafts() }, [])
   useEffect(() => { statusRef.current = status }, [status])
 
   // Monotonic generation guard: a newer refresh() (e.g. one fired by signIn)
@@ -802,7 +803,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (!(await askSignOutAgain())) return false
       if (sessionRef.current?.user.id !== signingOutHuman || refreshGen.current !== startingGeneration) return false
     }
-    if (signingOutHuman) forgetRoutineAttempts(signingOutHuman)
+    if (signingOutHuman) { forgetRoutineAttempts(signingOutHuman); sweepAskDrafts(signingOutHuman) }
     const gen = ++refreshGen.current // An older session read must not revive a signed-out writer.
     purgeOtherE2Recovery(null)
     const finalize = async (): Promise<boolean> => {

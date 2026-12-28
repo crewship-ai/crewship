@@ -1,0 +1,1 @@
+- **A question typed in Ask in chat arrives in the chat.** It was lost when the chat page finished loading, and whenever the link was opened in a new tab. It is kept in this browser for at most ten minutes, only for the person who typed it, and erased once it is in the chat or that person signs out.

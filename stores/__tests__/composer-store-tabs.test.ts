@@ -66,6 +66,30 @@ describe("unsent messages with two tabs open", () => {
   })
 })
 
+describe("a tab that only reads what another one wrote", () => {
+  const chat = JSON.stringify(["user", "me", "chat-a"])
+  const record = (drafts: Record<string, string>) => JSON.stringify({
+    state: { modelId: null, drafts, pageContexts: { [chat]: { slug: "report", version: 3 } } }, version: 0,
+    ids: Object.keys(drafts).length ? { [chat]: ["send-1", Date.now()] } : undefined,
+  })
+
+  // Browsers hand another tab's writes over with a delay: this tab still reads the first one when the second is stored.
+  it.each([["the artifact, then its question", {}, "What is this?"], ["one word, then the next", { [chat]: "What" }, "What is"]])("does not write it back over a newer one: %s", async (_name, first, text) => {
+    const store = await openTab()
+    const older = record(first), newer = record({ [chat]: text })
+    disk.set(KEY, newer)
+    vi.mocked(localStorage.getItem).mockImplementation((k) => k === KEY ? older : null)
+    announce()
+    expect(store.getState().pageContexts[chat]).toEqual({ slug: "report", version: 3 })
+    expect(disk.get(KEY)).toBe(newer)
+
+    realStorage()
+    announce()
+    expect(store.getState().drafts[chat]).toBe(text)
+    expect(disk.get(KEY)).toBe(newer)
+  })
+})
+
 describe("a browser with no room left", () => {
   const full = () => vi.mocked(localStorage.setItem).mockImplementation(() => { throw new DOMException("full", "QuotaExceededError") })
 
