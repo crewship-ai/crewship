@@ -743,6 +743,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     setProjectInputSelection({ scope: projectInputScope, ids })
   }, [projectInputScope])
   useEffect(() => { setProjectInputSelection({ scope: projectInputScope, ids: [] }) }, [projectInputScope])
+  const submitDraftRef = useRef<(() => void) | null>(null)
   const documentDraftRef = useRef<(() => () => boolean) | null>(null)
   const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>, explicit: boolean | (() => void) = false) => {
     if (!canChat || waitingForSignIn) return false
@@ -1066,7 +1067,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         if (unopened && selected && selected === sheetSelection.current) toast.error("The Sheet did not open, so the message was not sent.", {
           id: SHEET_CHOICE_TOAST, duration: Infinity,
           description: `Your message is still here.${stagedAttachments?.length ? " Reloading the page removes its attached files." : ""}`,
-          action: { label: "Send without the Sheet", onClick: () => setSendWithoutSheet({ scope: artifactScope, pageId: selected }) },
+          action: { label: "Send without the Sheet", onClick: () => {
+            if (!unopened || selected !== sheetSelection.current || !sheetOpeningRef.current) return
+            unopened = false
+            setSendWithoutSheet({ scope: artifactScope, pageId: selected })
+          } },
           cancel: { label: "Reload page", onClick: () => window.location.reload() },
         })
         return false
@@ -1789,7 +1794,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       return
     }
     setSendWithoutSheet(null)
-    document.querySelector<HTMLTextAreaElement>("textarea[data-chat-composer-input]")?.form?.requestSubmit()
+    submitDraftRef.current?.()
   }, [sendWithoutSheet, artifactScope, sheetForMessage, attachmentKey])
   const seenSavedRefusal = useRef<string | null>(null)
   const [approvedSavedRetry, setApprovedSavedRetry] = useState<string | null>(null)
@@ -2818,7 +2823,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           <FollowUps prompts={[]} onPick={handleSuggestionClick} forms={askFormList} onPickForm={handleFormClick} disabled={creatingSession}
             show={canChat && !isStreaming && !hasStagedAttachment && turns.length > 0 && turns[turns.length - 1].role === "assistant"} />
         </>}
-        composer={canChat ? <ChatComposer documentDraftRef={documentDraftRef}
+        composer={canChat ? <ChatComposer submitDraftRef={submitDraftRef} documentDraftRef={documentDraftRef}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}
@@ -2952,7 +2957,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             {sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
           </div>
-          {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
+          {canChat ? <ChatComposer submitDraftRef={submitDraftRef} documentDraftRef={documentDraftRef}
             agentId={agentId}
             sessionId={sessionId}
             agentName={agentName}
@@ -3100,7 +3105,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         {sheetFileRows}
         {sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
         {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
-        {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
+        {canChat ? <ChatComposer submitDraftRef={submitDraftRef} documentDraftRef={documentDraftRef}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}

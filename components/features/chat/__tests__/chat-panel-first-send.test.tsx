@@ -260,7 +260,17 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
         expect(input).toHaveValue("Sum the third column")
         expect(choice()!.cancel.label).toBe("Reload page")
         expect(choice()!.action.label).toBe("Send without the Sheet")
-        act(() => choice()!.action.onClick())
+        const other = document.createElement("form")
+        other.innerHTML = '<textarea data-chat-composer-input></textarea>'
+        const submit = vi.fn((event: Event) => event.preventDefault())
+        other.addEventListener("submit", submit)
+        document.body.prepend(other)
+        try {
+          const send = choice()!.action.onClick
+          act(() => send())
+          expect(submit).not.toHaveBeenCalled()
+          act(() => send())
+        } finally { other.remove() }
         await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
         const sent = JSON.stringify(sendMessage.mock.calls[0])
         expect(sent).toContain("Sum the third column")
