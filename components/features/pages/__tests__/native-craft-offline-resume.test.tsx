@@ -300,6 +300,24 @@ describe('after a reload, in View only',()=>{
     expect(outcome).toEqual({state:'left'});expect({saved:saves(),focused:focused(),unlocks:unlocks()}).toEqual(before);expect(taken-given,'no edit access is kept').toBe(when==='is under way'?0:held)
     expect(journal.discardRecovered).not.toHaveBeenCalled()
    })
+   // The edit access was granted, and the very next question about it fails: an open document would go on renewing it.
+   describe.each(['Restore','Restore, and leaves','Edit'] as const)('the answer after the grant is lost for a person who presses %s',what=>{
+    it.each([true,false])('gives the edit access back (confirmed: %s)',async confirmed=>{
+     const answer=m.server;let lost=0,refused=0
+     m.server=async(input,init)=>{const url=String(input)
+      if(taken===1&&route(url)==='lease'&&!lost){lost++;await new Promise(answered=>setTimeout(answered,500));throw TypeError('Failed to fetch')}
+      if(!confirmed&&url.includes('/lease/release')){refused++;return json({error:'busy'},503)}
+      return answer(input,init)}
+     const before={focused:focused(),opened:editors()}
+     fireEvent.click(what==='Edit'?screen.getByRole('button',{name:'Edit'}):restoreButton()!)
+     await settle(()=>lost>0,100);if(what==='Restore, and leaves')leave()
+     await settle(()=>(confirmed?given:refused)>0,100);await settle(()=>false,20)
+     expect({taken,lost,given,refused}).toEqual({taken:1,lost:1,given:confirmed?1:0,refused:confirmed?0:1})
+     expect({saved:saves(),unlocks:unlocks(),focused:focused(),opened:editors()}).toEqual({saved:0,unlocks:0,...before})
+     if(confirmed&&what==='Restore, and leaves')expect(screen.queryByRole('alert')).toBeNull()
+     else expect(screen.getByRole('alert')).toHaveTextContent('Taking over editing did not finish.')
+    })
+   })
    it('finishes one whose editor is open already without the keyboard, and stops editing at once',async()=>{
     const opened=editors(),before=focused()
     fireEvent.click(restoreButton()!);await settle(()=>editors()>opened);leave()

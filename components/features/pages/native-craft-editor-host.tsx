@@ -2742,9 +2742,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const restore=restoreRequest.current
    try{
    const response=realtimeOpen?viewNow:reacquired??leaseView(await client.leaseAction('acquire',{},lifetime.signal))
+   // Known before the proof: an open document renews its lease, so one nobody edits with would never lapse.
+   if(!realtimeOpen&&owns(response))taken=response.generation!
    const proof=await currentLease(client,lifetime.signal)
    if(!owns(response)||!owns(proof,response.generation!))throw Error('lease_not_current')
-   taken=realtimeOpen?undefined:proof.generation!
    // Never import an old local draft. A new generation begins from a fresh server whole read.
    acquireStage='read'
    const snapshot=realtimeOpen?.snapshot??await client.read(lifetime.signal)
@@ -2888,7 +2889,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    }catch(cause){
     let released:boolean|undefined
-    if(acquireStage==='read'||acquireStage==='mount'||acquireStage==='journal'||acquireStage==='recovery'){
+    if(acquireStage==='lease'||acquireStage==='read'||acquireStage==='mount'||acquireStage==='journal'||acquireStage==='recovery'){
      // A journal this take-over opened but never wrote through gives up its
      // exclusive custody now. privacyJournal keeps the closed handle, whose
      // retirement erases only its own row (#4348).
