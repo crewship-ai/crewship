@@ -125,7 +125,7 @@ describe("fetchWithRetry — gateway flap retries", () => {
 
   it("does NOT retry when input is a Request carrying a body", async () => {
     fetchMock.mockResolvedValue(res(503))
-    const req = new Request("http://localhost:3000/api/v1/x", { method: "POST", body: "p" })
+    const req = new Request(new URL("/api/v1/x", location.origin), { method: "POST", body: "p" })
     const r = await fetchWithRetry(req, { retries: 3, baseDelayMs: 1 })
     expect(r.status).toBe(503)
     expect(fetchMock).toHaveBeenCalledTimes(1)

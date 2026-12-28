@@ -77,3 +77,29 @@ describe("workspace availability transport",()=>{
   expect(()=>assertWorkspaceRequest(recovered)).toThrow(WorkspaceUnavailableError)
  })
 })
+
+it("checks destinations before both independent and workspace requests", async () => {
+  for (const input of [
+    "//elsewhere.test/api/auth/session",
+    "/\\elsewhere.test/api/v1/pages",
+    new URL("https://elsewhere.test/api/v1/workspaces"),
+    new Request("https://elsewhere.test/api/v1/pages", { method: "POST", body: "draft" }),
+    "data:text/plain,other",
+  ]) {
+    await expect(workspaceFetch(input)).rejects.toThrow(/cross-origin/)
+  }
+  expect(network).not.toHaveBeenCalled()
+})
+
+it("accepts only the configured remote server in addition to the page", async () => {
+  window.__CREWSHIP_SERVER_BASE__ = "https://chosen.test"
+  try {
+    network.mockResolvedValue(new Response("{}"))
+    await workspaceFetch(new URL("/api/v1/pages", location.origin))
+    await workspaceFetch("https://chosen.test/api/auth/session")
+    await expect(workspaceFetch("https://chosen.test:8443/api/v1/pages")).rejects.toThrow(/cross-origin/)
+    expect(network).toHaveBeenCalledTimes(2)
+  } finally {
+    delete window.__CREWSHIP_SERVER_BASE__
+  }
+})

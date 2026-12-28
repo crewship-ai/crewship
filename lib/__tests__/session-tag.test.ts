@@ -31,7 +31,12 @@ afterEach(() => {
 
 it("names the page's session to its own API and to nobody else", async () => {
   await apiFetch("/api/v1/chats", { method: "POST", headers: { "Content-Type": "application/json" } })
-  await workspaceFetch("https://elsewhere.test/api/v1/chats")
+  window.__CREWSHIP_SERVER_BASE__ = "https://elsewhere.test"
+  try {
+    await workspaceFetch("https://elsewhere.test/api/v1/chats")
+  } finally {
+    delete window.__CREWSHIP_SERVER_BASE__
+  }
   await workspaceFetch("/logo.svg")
   await workspaceFetch("/api/v1/chats", { headers: { Authorization: "Bearer x" } })
   expect(sent.map(request => request.tag)).toEqual(["tag-a", null, null, null])

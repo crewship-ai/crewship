@@ -1,3 +1,4 @@
+import { serverRequestTarget } from "./server-origin"
 import { observeServer } from "./server-back"
 
 /** Client availability fence, never a substitute for server authorization. */
@@ -196,15 +197,16 @@ function fencedResponse(response: Response, captured: number, abort: AbortContro
 /** Fence dispatch, clones, active streams and late body parsing. A request
  * already admitted by the server cannot be undone by this client boundary. */
 export async function workspaceFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const captured = captureWorkspaceRequest(input, init)
-  init = withSessionTag(input, init)
+  const target = serverRequestTarget(input)
+  const captured = captureWorkspaceRequest(target, init)
+  init = withSessionTag(target, init)
   const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-  if (captured === null) return acceptedSession(await observeServer(() => fetch(input, init), callerSignal), init)
+  if (captured === null) return acceptedSession(await observeServer(() => fetch(target, init), callerSignal), init)
   const controller = new AbortController()
   const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal
   const finish = track(controller)
   try {
-    const response = acceptedSession(await observeServer(() => fetch(input, {...init, signal}), signal), init)
+    const response = acceptedSession(await observeServer(() => fetch(target, {...init, signal}), signal), init)
     assertWorkspaceRequest(captured)
     return fencedResponse(response, captured, controller)
   } catch (error) { assertWorkspaceRequest(captured); throw error }

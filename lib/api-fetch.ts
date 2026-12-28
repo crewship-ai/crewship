@@ -23,10 +23,11 @@
  * fetch-with-retry.ts.
  */
 
+import { serverRequestTarget } from "./server-origin"
 import { observeUploadLimit } from "./upload-limit"
 import { assertWorkspaceRequest, captureWorkspaceRequest, isSessionChanged, noticeWorkspaceRefusal, reportSessionChanged, requestSessionEpoch, requestSessionTag, SESSION_TAG_HEADER, SessionChangedError, withSessionTag, workspaceFetch } from "./workspace-availability"
 import { bodyIsReplayable, inputIsReplayable } from "./fetch-with-retry"
-import { getAuthMode, getBearerToken, getServerOrigin, withServerBase } from "./server-base"
+import { getAuthMode, getBearerToken, withServerBase } from "./server-base"
 
 const REFRESH_PATH = "/api/auth/token/refresh"
 const EVENT_SESSION_EXPIRED = "auth:session-expired"
@@ -46,55 +47,6 @@ export interface ApiFetchInit extends Omit<RequestInit, "credentials"> {
    *  signed in. A 401 that arrives after that says nothing about the new
    *  session, so it neither refreshes nor ends it. */
   sessionIsCurrent?: () => boolean
-}
-
-/** assertSameOrigin refuses cross-origin or non-/api/ URLs before the
- *  fetch leaves the page. The auth cookies the apiFetch wrapper attaches
- *  (`credentials: "include"`) would otherwise be sent to whatever host
- *  the caller passed — exactly the surface CodeQL js/client-side-request-
- *  forgery flags. The runtime guard means a caller that accidentally
- *  pipes a server URL through `apiFetch(externalRecord.callback_url)`
- *  fails loud at the call site instead of leaking the session cookie
- *  to the attacker-supplied origin.
- *
- *  Allowed inputs:
- *    - string starting with `/` (same-origin relative path)
- *    - URL whose origin matches window.location.origin
- *    - URL whose origin matches the configured server base (desktop shell /
- *      remote-server mode, lib/server-base.ts) — the ONE additional origin
- *      the credentials may travel to, chosen by the operator, not by data.
- *    - Request object whose URL matches the above
- *
- *  Server-side renders (window === undefined) skip the origin check
- *  because there's no cookie context to protect. */
-function assertSameOrigin(input: RequestInfo | URL): string {
-  const reject = (): never => {
-    throw new Error("apiFetch: refusing cross-origin request — only same-origin /api/* URLs are allowed")
-  }
-  let urlStr: string
-  if (typeof input === "string") {
-    urlStr = input
-  } else if (input instanceof URL) {
-    urlStr = input.toString()
-  } else {
-    urlStr = input.url
-  }
-  if (typeof window === "undefined") return urlStr
-  // Same-origin relative paths are the common case — accept without
-  // parsing.
-  if (urlStr.startsWith("/") && !urlStr.startsWith("//") && !urlStr.startsWith("/\\")) {
-    return urlStr
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(urlStr, window.location.origin)
-  } catch {
-    return reject()
-  }
-  if (parsed.origin !== window.location.origin && parsed.origin !== getServerOrigin()) {
-    return reject()
-  }
-  return parsed.toString()
 }
 
 /** Centralised fetch with refresh-on-401-once + session-expired event. */
@@ -130,13 +82,10 @@ function reportBadStatus(target: RequestInfo | URL, res: Response): void {
 }
 
 export async function apiFetch(input: RequestInfo | URL, init?: ApiFetchInit): Promise<Response> {
-  assertSameOrigin(input)
-  // The session this request belongs to, taken before anything is awaited.
+  // Resolve the desktop shell's server before checking the HTTP destination.
+  const target = serverRequestTarget(typeof input === "string" ? withServerBase(input) : input)
   const startedFor = requestSessionEpoch()
-  const workspaceRequest = captureWorkspaceRequest(input, init)
-  // Remote-server mode (desktop shell): prefix relative /api/* string paths
-  // with the configured base. Same-origin default leaves input untouched.
-  const target: RequestInfo | URL = typeof input === "string" ? withServerBase(input) : input
+  const workspaceRequest = captureWorkspaceRequest(target, init)
   const bearer = getAuthMode() === "bearer"
   // credentials goes AFTER the spread so callers can't override —
   // {credentials: "include", ...init} would let init.credentials win
