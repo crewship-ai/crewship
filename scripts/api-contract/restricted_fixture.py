@@ -27,6 +27,8 @@ product's own surfaces, never a global auth bypass:
   4. proves, with real HTTP: restricted token -> 200 JSON list on both list
      routes and 404 for an absent runId; OWNER token -> 404 on both list routes
      (the designed negative — it is what the gate graded before this fixture).
+  5. repeats the membership request, requires 409 and the same restricted
+     manager, then repeats the probes with the original identities.
 
 Only after every proof passes is the restricted token written (0600) to
 --token-file, where run.sh uses it for the three restricted operations. A run
@@ -57,54 +59,71 @@ FULL_NAME = "Restricted Fixture"
 PASSWORD = "restricted-fixture-pass1"
 
 
-def provision(api, workspace, email=EMAIL):
+def provision(api, workspace, email=EMAIL, *, repeat=False):
     """Place `email` in the workspace; return the member's access-policy path."""
     q = urllib.parse.quote(workspace)
     status, body = api.send("POST", f"/api/v1/workspaces/{q}/members/provision?workspace_id={q}",
                             {"email": email, "full_name": FULL_NAME, "role": "MANAGER"})
+    if repeat and status != 409:
+        raise SystemExit(f"repeat provision: expected HTTP 409, got HTTP {status}")
     if status == 202:
-        raise SystemExit(f"add {email}: the server sent an invitation instead; "
+        raise SystemExit("add fixture member: the server sent an invitation instead; "
                          "the token must belong to an administrator of the instance")
     if status not in (201, 409):
-        raise SystemExit(f"add {email}: HTTP {status}: {body}")
+        raise SystemExit(f"add fixture member: HTTP {status}")
+    print(f"restricted fixture provision: HTTP {status}")
     # 409: a second run, the person is a member already. No link: the account
     # was set up before. Signing in as the member proves the password in both.
     link = body.get("setup_url") if status == 201 and isinstance(body, dict) else None
     if status == 201 and not link and (not isinstance(body, dict) or body.get("created_user") is not False):
-        raise SystemExit(f"add {email}: the new account came without a setup link")
+        raise SystemExit("add fixture member: the new account came without a setup link")
     if link:
         # Only the proof is taken from the link; it is redeemed on this server.
         proof = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get("token", [""])[0]
         if not proof:
-            raise SystemExit(f"add {email}: the setup link carries no proof")
+            raise SystemExit("add fixture member: the setup link carries no proof")
         status, body = api.send("POST", "/api/v1/auth/reset", {"token": proof, "new_password": PASSWORD})
         if status != 200:
-            raise SystemExit(f"set up {email}: HTTP {status}: {body}")
+            raise SystemExit(f"set up fixture member: HTTP {status}")
     status, users = api.get(f"/api/v1/admin/users?workspace_id={q}")
     user_id = next((u.get("id") for u in users or [] if str(u.get("email", "")).lower() == email), None) \
         if status == 200 and isinstance(users, list) else None
     if not user_id:
-        raise SystemExit(f"{email} is not in the workspace roster after it was added (HTTP {status})")
+        raise SystemExit(f"fixture member is not in the workspace roster after it was added (HTTP {status})")
     status, members = api.get(f"/api/v1/workspaces/{q}/members")
     member = next((m for m in members or [] if m.get("user_id") == user_id), None) \
         if status == 200 and isinstance(members, list) else None
     if not member:
-        raise SystemExit(f"no membership row for {email} (HTTP {status})")
+        raise SystemExit(f"missing fixture membership (HTTP {status})")
     if member.get("role") != "MANAGER":
         raise SystemExit("restricted fixture requires a MANAGER membership")
-    return f"/api/v1/workspaces/{q}/members/{urllib.parse.quote(member['id'])}/access"
+    member_id = member.get("id")
+    if not isinstance(member_id, str) or not member_id:
+        raise SystemExit("missing fixture membership ID")
+    return f"/api/v1/workspaces/{q}/members/{urllib.parse.quote(member_id, safe='')}/access"
+
+
+def verify_repeat(owner, workspace, policy_path):
+    if provision(owner, workspace, repeat=True) != policy_path:
+        raise SystemExit("repeat provision changed the membership")
+    status, policy = owner.get(policy_path)
+    if (status != 200 or not isinstance(policy, dict)
+            or policy.get("membership_id") != urllib.parse.unquote(policy_path.split("/")[-2])
+            or policy.get("mode") != "restricted"):
+        raise SystemExit(f"repeat provision: expected the same restricted policy (HTTP {status})")
+    print("restricted fixture: same MANAGER membership, still restricted")
 
 
 def set_mode(api, path, mode):
     """Replace the member's policy at the revision just read (stale = 409)."""
     status, policy = api.get(path)
     if status != 200 or not isinstance(policy, dict):
-        raise SystemExit(f"GET {path}: HTTP {status}: {policy}")
+        raise SystemExit(f"GET member policy: HTTP {status}")
     if policy.get("mode") == mode:
         return
     status, body = api.send("PUT", path, dict(policy, mode=mode, rights=[]))
     if status != 200 or not isinstance(body, dict) or body.get("mode") != mode:
-        raise SystemExit(f"PUT {path}: expected 200 with mode {mode}, got HTTP {status}: {body}")
+        raise SystemExit(f"PUT member policy: expected 200 with mode {mode}, got HTTP {status}")
 
 
 def mint_member_token(crewship, base, workspace, email=EMAIL, password=PASSWORD):
@@ -116,13 +135,13 @@ def mint_member_token(crewship, base, workspace, email=EMAIL, password=PASSWORD)
         login = subprocess.run([crewship, "login", "--server", base, "--email", email],
                                env=env, capture_output=True, text=True, timeout=60)
         if login.returncode != 0:
-            raise SystemExit(f"member login failed: {login.stderr.strip() or login.stdout.strip()}")
+            raise SystemExit("member login failed")
         mint = subprocess.run([crewship, "token", "create", "api-contract-restricted-fixture",
                                "--quiet", "--server", base, "--workspace", workspace],
                               env=env, capture_output=True, text=True, timeout=60)
         token = mint.stdout.strip()
         if mint.returncode != 0 or not token:
-            raise SystemExit(f"member token mint failed: {mint.stderr.strip()}")
+            raise SystemExit("member token mint failed")
         return token
 
 
@@ -136,18 +155,18 @@ def prove(owner, member, workspace, failures):
         if status == 200 and isinstance(body, list):
             print(f"  ok   restricted member GET {path.rsplit('/', 1)[1]} -> 200 list of {len(body)}")
         else:
-            failures.append(f"restricted member GET {path}: expected 200 with a JSON list, got HTTP {status}: {body}")
+            failures.append(f"restricted member GET {path.rsplit('/', 1)[1]}: expected 200 with a JSON list, got HTTP {status}")
         status, body = owner.get(path)
         if status == 404:
             print(f"  ok   owner GET {path.rsplit('/', 1)[1]} -> 404 (designed negative)")
         else:
-            failures.append(f"owner GET {path}: expected the designed 404, got HTTP {status}: {body}")
+            failures.append(f"owner GET {path.rsplit('/', 1)[1]}: expected the designed 404, got HTTP {status}")
     absent = f"{lists[1]}/no-such-run"
     status, body = member.get(absent)
     if status == 404:
         print("  ok   restricted member GET restricted-routine-runs/{absent} -> 404 (no receipt; positive receipt NOT covered)")
     else:
-        failures.append(f"restricted member GET {absent}: expected 404 for an absent run, got HTTP {status}: {body}")
+        failures.append(f"restricted member GET absent run: expected 404 for an absent run, got HTTP {status}")
 
 
 def main(argv):
@@ -166,6 +185,9 @@ def main(argv):
     member = fixture_probes.Api(base, member_token, workspace)
     failures = []
     prove(owner, member, workspace, failures)
+    if not failures:
+        verify_repeat(owner, workspace, policy_path)
+        prove(owner, member, workspace, failures)
     if failures:
         for f in failures:
             print(f"RESTRICTED FIXTURE FAIL: {f}")

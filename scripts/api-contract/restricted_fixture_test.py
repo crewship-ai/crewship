@@ -47,8 +47,8 @@ def provisioning_answers(mode="trusted", add=201, added=ADDED, setup=200, role="
         ("POST", "/api/v1/auth/reset"): (setup, {}),
         ("GET", f"/api/v1/admin/users?workspace_id={WS}"): (200, [{"id": "u1", "email": restricted_fixture.EMAIL}]),
         ("GET", f"/api/v1/workspaces/{WS}/members"): (200, [{"id": "m1", "user_id": "u1", "role": role}]),
-        ("GET", access): (200, {"id": "m1", "revision": 3, "mode": mode, "rights": []}),
-        ("PUT", access): (200, {"id": "m1", "revision": 4, "mode": "restricted", "rights": []}),
+        ("GET", access): (200, {"membership_id": "m1", "revision": 3, "mode": mode, "rights": []}),
+        ("PUT", access): (200, {"membership_id": "m1", "revision": 4, "mode": "restricted", "rights": []}),
     }
 
 
@@ -105,12 +105,45 @@ class Provision(unittest.TestCase):
             restricted_fixture.provision(Stub(answers), WS)
 
 
+class Repeat(unittest.TestCase):
+    path = f"/api/v1/workspaces/{WS}/members/m1/access"
+
+    def test_existing_manager_is_checked_without_changes(self):
+        stub = Stub(provisioning_answers(add=409, mode="restricted"))
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            restricted_fixture.verify_repeat(stub, WS, self.path)
+        self.assertIn("HTTP 409", log.getvalue())
+        self.assertNotIn("synthetic-setup-proof", log.getvalue())
+        self.assertEqual([method for method, _, _ in stub.calls], ["POST", "GET", "GET", "GET"])
+
+    def test_refuses_a_second_creation_or_changed_membership_or_policy(self):
+        for fault in ("created", "role", "membership", "policy-id", "mode", "refused"):
+            with self.subTest(fault=fault):
+                answers = provisioning_answers(add=201 if fault == "created" else 409, mode="restricted")
+                member = answers[("GET", f"/api/v1/workspaces/{WS}/members")][1][0]
+                policy = answers[("GET", self.path)][1]
+                if fault == "role":
+                    member["role"] = "ADMIN"
+                elif fault == "membership":
+                    member["id"] = "other"
+                elif fault == "policy-id":
+                    policy["membership_id"] = "other"
+                elif fault == "mode":
+                    policy["mode"] = "trusted"
+                elif fault == "refused":
+                    answers[("GET", self.path)] = (403, {})
+                stub = Stub(answers)
+                with self.assertRaises(SystemExit):
+                    restricted_fixture.verify_repeat(stub, WS, self.path)
+                self.assertEqual([method for method, _, _ in stub.calls if method != "GET"], ["POST"])
+
+
 class SetMode(unittest.TestCase):
     def test_replaces_policy_at_the_revision_just_read_with_explicit_empty_rights(self):
         stub = Stub(provisioning_answers(mode="trusted"))
         restricted_fixture.set_mode(stub, f"/api/v1/workspaces/{WS}/members/m1/access", "restricted")
         put = next(c for c in stub.calls if c[0] == "PUT")
-        self.assertEqual(put[2], {"id": "m1", "revision": 3, "mode": "restricted", "rights": []})
+        self.assertEqual(put[2], {"membership_id": "m1", "revision": 3, "mode": "restricted", "rights": []})
 
     def test_already_in_mode_does_not_write(self):
         stub = Stub(provisioning_answers(mode="restricted"))
@@ -172,15 +205,23 @@ class Prove(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
-    def run_main(self, failures):
+    def run_main(self, failures, second=()):
         with tempfile.TemporaryDirectory() as tmp:
             token_file = os.path.join(tmp, "restricted.token")
             order = []
+            identities = []
+            def probe(owner, member, workspace, errors):
+                order.append("prove")
+                errors.extend(second if identities else failures)
+                if identities:
+                    self.assertIs(identities[0], member)
+                identities.append(member)
             with mock.patch.object(restricted_fixture.fixture_probes, "Api", side_effect=lambda *a: Stub({})), \
                     mock.patch.object(restricted_fixture, "provision", return_value="/p"), \
                     mock.patch.object(restricted_fixture, "set_mode", side_effect=lambda a, p, m: order.append(m)), \
                     mock.patch.object(restricted_fixture, "mint_member_token", side_effect=lambda *a: order.append("mint") or "tok-123"), \
-                    mock.patch.object(restricted_fixture, "prove", side_effect=lambda o, m, w, f: f.extend(failures)), \
+                    mock.patch.object(restricted_fixture, "verify_repeat", side_effect=lambda *a: order.append("repeat")), \
+                    mock.patch.object(restricted_fixture, "prove", side_effect=probe), \
                     contextlib.redirect_stdout(io.StringIO()):
                 rc = restricted_fixture.main(["x", "http://127.0.0.1:1", "owner", WS, "crewship", token_file])
             written = Path(token_file).read_text() if os.path.exists(token_file) else None
@@ -195,9 +236,13 @@ class Main(unittest.TestCase):
         rc, written, _, _ = self.run_main(["boom"])
         self.assertEqual((rc, written), (1, None))
 
+    def test_second_proof_failure_writes_nothing(self):
+        rc, written, _, _ = self.run_main([], ["failed repeat"])
+        self.assertEqual((rc, written), (1, None))
+
     def test_token_is_minted_while_trusted_then_restricted(self):
         _, _, _, order = self.run_main([])
-        self.assertEqual(order, ["trusted", "mint", "restricted"])
+        self.assertEqual(order, ["trusted", "mint", "restricted", "prove", "repeat", "prove"])
 
 
 if __name__ == "__main__":
