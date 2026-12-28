@@ -469,11 +469,11 @@ function ChatClientBody() {
   const keptPage = useComposerStore((s) => pageDraftKey ? s.pageContexts[pageDraftKey] : undefined)
   const askedPage = pageHandoffForThisSession ? pageHandoff : keptPage ?? null
   useEffect(() => {
-    if (!pageHandoffForThisSession || !pageHandoff || !pageDraftKey) return
-    setAskedDraft(pageDraftKey, pageHandoff, handoffForThisSession && handoff?.draft ? handoff.prompt : undefined)
+    if (!pageHandoffForThisSession || !pageHandoff || !readerId || !sessionId) return
+    setAskedDraft(readerId, sessionId, pageHandoff, handoffForThisSession && handoff?.draft ? handoff.prompt : undefined)
     forgetQuestion()
     setPageHandoff(null)
-  }, [pageHandoffForThisSession, pageHandoff, pageDraftKey, handoffForThisSession, handoff, forgetQuestion])
+  }, [pageHandoffForThisSession, pageHandoff, readerId, sessionId, handoffForThisSession, handoff, forgetQuestion])
   const handlePageContextSettled = useCallback((sid: string) => {
     if (readerId) useComposerStore.getState().clearPageContext(composerDraftKey(readerId, sid))
     if (pageHandoffSessionRef.current === sid) setPageHandoff(null)

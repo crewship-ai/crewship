@@ -103,3 +103,31 @@ it("accepts only the configured remote server in addition to the page", async ()
     delete window.__CREWSHIP_SERVER_BASE__
   }
 })
+
+it("keeps parsed paths and query strings on the selected origin", async () => {
+  network.mockResolvedValue(new Response("{}"))
+  await workspaceFetch("/api/v1/pages?name=a%2Fb#section")
+  expect(network.mock.calls[0][0]).toBe("/api/v1/pages?name=a%2Fb#section")
+  await workspaceFetch("/folder/..//notes?q=1")
+  expect(network.mock.calls[1][0]).toBe(location.origin + "//notes?q=1")
+  window.__CREWSHIP_SERVER_BASE__ = "https://chosen.test:8443"
+  try {
+    await workspaceFetch(new URL("https://chosen.test:8443/api/v1/pages?name=a%2Fb"))
+    expect(network.mock.calls[2][0]).toBe("https://chosen.test:8443/api/v1/pages?name=a%2Fb")
+    await expect(workspaceFetch("https://chosen.test/api/v1/pages")).rejects.toThrow(/cross-origin/)
+    expect(network).toHaveBeenCalledTimes(3)
+  } finally {
+    delete window.__CREWSHIP_SERVER_BASE__
+  }
+})
+
+it("preserves the body and headers of an approved Request", async () => {
+  network.mockResolvedValue(new Response("{}"))
+  const request = new Request(location.origin + "/api/v1/pages", {
+    method: "POST", headers: { "Content-Type": "text/plain" }, body: "draft",
+  })
+  await workspaceFetch(request)
+  expect(network.mock.calls[0][0]).toBe(request)
+  expect(request.headers.get("Content-Type")).toBe("text/plain")
+  expect(await request.text()).toBe("draft")
+})

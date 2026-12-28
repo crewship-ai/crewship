@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import {
   composerDraftKey,
+  setAskedDraft,
   useComposerStore,
   attachmentsForOwner,
   messageOwnAttachments,
@@ -223,6 +224,20 @@ describe("the artifact of an unsent question", () => {
   const stored = () => JSON.parse(vi.mocked(localStorage.setItem).mock.lastCall![1]).state
 
   beforeEach(() => { useComposerStore.setState({ drafts: {}, pageContexts: {} }) })
+
+  it("keeps the existing key format and saves the question and artifact together", () => {
+    const chat = 'notes/"a"'
+    const legacy = JSON.stringify(["user", "u1", chat])
+    const context = { slug: "notes", version: 3 }
+    const writes = vi.mocked(localStorage.setItem).mock.calls.length
+    setAskedDraft("u1", chat, context, "Question")
+    expect(vi.mocked(localStorage.setItem).mock.calls.length).toBe(writes + 1)
+    expect(stored()).toMatchObject({ drafts: { [legacy]: "Question" }, pageContexts: { [legacy]: context } })
+    setAskedDraft("u2", chat, context, "Another user")
+    setAskedDraft("u1", chat, { slug: "revision" }, "Do not replace")
+    expect(stored().drafts).toEqual({ [legacy]: "Question", [composerDraftKey("u2", chat)]: "Another user" })
+    expect(stored().pageContexts[legacy]).toEqual({ slug: "revision" })
+  })
 
   it("is stored beside the draft until it is settled", () => {
     useComposerStore.getState().setDraft(key, "What is this?")

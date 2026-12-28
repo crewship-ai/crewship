@@ -46,12 +46,19 @@ export function serverRequestTarget(input: RequestInfo | URL): RequestInfo | URL
   } catch {
     throw new Error("Invalid or cross-origin server request")
   }
-  if ((url.protocol !== "https:" && url.protocol !== "http:") ||
-      (url.origin !== window.location.origin && url.origin !== getServerOrigin())) {
+  const page = window.location.origin
+  const allowed = url.origin === page ? page : getServerOrigin()
+  if (!allowed || url.origin !== allowed || (url.protocol !== "https:" && url.protocol !== "http:") ||
+      url.username || url.password) {
     throw new Error("Refusing cross-origin request outside the page and configured server")
   }
+  // Request URLs are immutable. Retain the original body, headers and signal.
   if (input instanceof Request) return input
-  // Keep the normal web app's root-relative paths. Snapshot mutable URL objects.
-  if (typeof input === "string" && url.origin === window.location.origin && input.startsWith("/") && !input.startsWith("//")) return input
-  return url.href
+  // Build the destination from the selected origin and parsed path. A path
+  // starting with two slashes is only safe behind an explicit origin.
+  const path = url.pathname + url.search + url.hash
+  if (allowed === page && typeof input === "string" && input.startsWith("/") && !path.startsWith("//")) {
+    return path
+  }
+  return allowed + path
 }
