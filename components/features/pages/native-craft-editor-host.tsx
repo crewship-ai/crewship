@@ -27,7 +27,8 @@ import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
 import {useLeaveGuard} from "@/lib/editor-lifecycle/use-leave-guard"
-import {ACCESS_REMOVED,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type FocusEditor} from "./ask-editor-to-leave"
+import {ACCESS_REMOVED,LEFT_STAYS_MS,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type FocusEditor} from "./ask-editor-to-leave"
+export { LEFT_STAYS_MS } from "./ask-editor-to-leave"
 import {transferProof} from "@/lib/mooring/transfer-proof"
 import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentClient,type NativeDocumentSnapshot,type NativeExport,type NativeProposal,type SheetReadOnlyReason} from "@/lib/mooring/native-document-client"
 import {createNativeEditorPort,type NativeEditorPort} from "@/lib/mooring/native-editor-port"
@@ -384,9 +385,6 @@ export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='le
 const LEAVE_SETTLE_MS=70_000
 /** How long leaving waits for Word to say whether the last key changed the document. Then the work counts as unsaved. */
 export const INPUT_SETTLE_MS=5_000
-/** A realtime Sheet that finished leaving and is still here after this opens again: what was to take its place did not
- * come (another document stayed open, Back was refused), and it has no button to start editing. */
-export const LEFT_STAYS_MS=2_000
 /** Keys held by the Sheet go in one after another once it is unlocked, without a word when the last one is in: the
  * longer the person had been typing, the more there are. */
 /** What was typed and thrown away this shortly before leaving: the person can't have read about it yet. */

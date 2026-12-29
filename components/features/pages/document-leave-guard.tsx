@@ -4,10 +4,10 @@ import { useCallback, useContext, useRef, useState, type MutableRefObject, type 
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { DocumentCloser } from "@/hooks/use-navigation-guard"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
-import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving } from "./ask-editor-to-leave"
+import { askEditorToLeave, keepTyping, LEFT_STAYS_MS, mayHoldWork, saveUnknown, useLeaving } from "./ask-editor-to-leave"
 import { useInHandover } from "./document-handover"
 import { useTypingWhileLeaving } from "./lost-typing"
-import { LEFT_STAYS_MS, nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
+import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
 
 export type LeaveRoutine = NativeLeave
 /** The surface of a document that fills a page. */
