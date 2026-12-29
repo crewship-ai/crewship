@@ -88,7 +88,13 @@ INSERT INTO automations (
 // Get returns one automation inside workspaceID. A row that belongs to
 // another workspace, or that was soft-deleted, is ErrNotFound.
 func (s *Store) Get(ctx context.Context, workspaceID, id string) (Automation, error) {
-	row := s.db.QueryRowContext(ctx,
+	return getAutomation(ctx, s.db, workspaceID, id)
+}
+
+func getAutomation(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, workspaceID, id string) (Automation, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT `+automationColumns+` FROM automations
 		 WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, id, workspaceID)
 	a, err := scanAutomation(row)
@@ -176,7 +182,15 @@ func (p Patch) setsWhatRuns() bool {
 
 // Update applies a sparse patch and returns the stored row.
 func (s *Store) Update(ctx context.Context, workspaceID, id string, p Patch) (Automation, error) {
-	cur, err := s.Get(ctx, workspaceID, id)
+	// Update writes the entire merged rule. Take the immediate transaction
+	// before reading so a rename cannot restore an older action while leaving
+	// the newer action's editor in trigger_authors.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Automation{}, fmt.Errorf("automation: begin update: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	cur, err := getAutomation(ctx, tx, workspaceID, id)
 	if err != nil {
 		return Automation{}, err
 	}
@@ -213,11 +227,6 @@ func (s *Store) Update(ctx context.Context, workspaceID, id string, p Patch) (Au
 		return Automation{}, fmt.Errorf("automation: marshal action: %w", err)
 	}
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Automation{}, fmt.Errorf("automation: begin update: %w", err)
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	res, err := tx.ExecContext(ctx, `
 UPDATE automations
 SET name = ?, enabled = ?, event_type = ?, matcher_json = ?,
