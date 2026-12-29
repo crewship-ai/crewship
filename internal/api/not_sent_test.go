@@ -233,10 +233,23 @@ func TestStoppedStepNamesTheRoutineToItsReaders(t *testing.T) {
 	r.do(`UPDATE pipelines SET name='Weekly *report*' WHERE id='p-named'`)
 	r.approve(run, token, "admin")
 	h := NewInboxHandler(r.db, newTestLogger(), nil)
+	// Put a newer, unrelated message before the match.
+	r.do(`INSERT INTO inbox_items(id,workspace_id,kind,source_id,target_user_id,title,state,created_at)
+ VALUES('later',?,'message','other','admin','Another message','unread','2099-01-01T00:00:00Z')`, r.ws)
 	check := func(when string, named bool) {
 		t.Helper()
+		const query = "kind=message&limit=1&q=wEeKlY"
+		var page inboxListResponse
+		var counts inboxCountsResponse
+		readInboxAs(t, h.List, "admin", r.ws, "ADMIN", query, &page)
+		readInboxAs(t, h.Counts, "admin", r.ws, "ADMIN", query, &counts)
+		if (len(page.Rows) == 1) != named || counts.Total != len(page.Rows) {
+			t.Errorf("%s: searched page=%d count=%d want match=%v", when, len(page.Rows), counts.Total, named)
+		}
+
+		t.Helper()
 		list := httptest.NewRecorder()
-		h.List(list, withWorkspaceUser(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x?kind=message", nil), "admin", r.ws, "ADMIN"))
+		h.List(list, withWorkspaceUser(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x?kind=message&offset=1", nil), "admin", r.ws, "ADMIN"))
 		var got struct{ Rows []inboxItemResponse }
 		if err := json.Unmarshal(list.Body.Bytes(), &got); err != nil || len(got.Rows) != 1 {
 			t.Fatal(when, list.Code, list.Body.String(), err)
@@ -288,5 +301,45 @@ func TestStoppedStepWithoutApprovalIsReportedOnce(t *testing.T) {
 		if got := r.told(); len(got) != 3 || got[r.user] != title || got["admin"] != title || got["manager"] != title {
 			t.Errorf("told %v", got)
 		}
+	}
+}
+
+func TestInboxRoutinePageQueryCount(t *testing.T) {
+	r := newNotSentRig(t)
+	_, token := r.waiting("bulk", heldCreate)
+	var seq int
+	var name, file string
+	if err := r.db.QueryRow("PRAGMA database_list").Scan(&seq, &name, &file); err != nil || file == "" {
+		t.Fatalf("no database file: %v", err)
+	}
+	db, counter := newCountingSQLDB(t, file)
+	h := NewInboxHandler(db, newTestLogger(), nil)
+	// Give every card a distinct source so caching repeated tokens cannot pass.
+	r.do(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<249)
+ INSERT INTO pipeline_waitpoints(token,workspace_id,pipeline_run_id,step_id,kind,status,timeout_at)
+ SELECT 'bulk-'||i,workspace_id,pipeline_run_id,step_id,kind,status,timeout_at FROM n,pipeline_waitpoints WHERE token=?`, token)
+	r.do(`INSERT INTO inbox_items(id,workspace_id,kind,source_id,target_user_id,title,state,created_at)
+ SELECT token,workspace_id,'waitpoint',token,'admin','Approve','unread','2099-01-01' FROM pipeline_waitpoints WHERE token LIKE 'bulk-%'`)
+	r.do(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<250)
+ INSERT INTO inbox_items(id,workspace_id,kind,source_id,target_user_id,title,state,payload_json,created_at)
+ SELECT 'note-'||i,?,'message','note-'||i,'admin','Update','unread','{"subkind":"approved_not_sent","routine_id":"p-bulk"}','2099-01-01' FROM n`, r.ws)
+	count := func(limit string, want int) int {
+		counter.reset()
+		var page inboxListResponse
+		readInboxAs(t, h.List, "admin", r.ws, "ADMIN", "limit="+limit, &page)
+		if len(page.Rows) != want {
+			t.Fatalf("got %d rows, want %d", len(page.Rows), want)
+		}
+		for _, row := range page.Rows {
+			if row.Kind == "waitpoint" && row.Warning == "" || row.Kind == "message" && row.RoutineName == "" {
+				t.Fatalf("missing routine information on %s", row.ID)
+			}
+		}
+		return counter.count()
+	}
+	small, full := count("2", 2), count("500", 500)
+	t.Logf("SQL statements for 2/500 rows: %d/%d", small, full)
+	if full > small+1 {
+		t.Errorf("statement count grew with page size: %d to %d", small, full)
 	}
 }
