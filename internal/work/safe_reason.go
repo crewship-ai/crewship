@@ -72,6 +72,7 @@ var (
 
 	// What an authorizer answers. Shown only behind the words that say so.
 	fixedRefusals = map[string]bool{
+		"agent reserved for an earlier run":                     true,
 		"the work names no agent":                               true,
 		"private workflow authority unavailable":                true,
 		"unsupported assignment work kind":                      true,

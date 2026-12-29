@@ -110,6 +110,24 @@ func endedStatus(status string) bool {
 	return false
 }
 
+// AgentStartHeld lets dispatch defer a planned attempt without spending a
+// retry. Only the recovery loop and detached watcher need to probe the runtime.
+// A negative answer is advisory: RunAgent still checks admission at launch.
+func (o *Orchestrator) AgentStartHeld(ctx context.Context, agentID string) (bool, error) {
+	if _, held := o.detachedHoldRunID(agentID); held {
+		return true, nil
+	}
+	if err := o.loadRecoveredStarts(ctx); err != nil {
+		return false, err
+	}
+	for _, run := range o.heldRecoveredStarts() {
+		if run.AgentID == agentID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // admitAfterRecoveredStarts refuses a run of an agent whose earlier process may
 // still appear. The refusal proves that this run started nothing, so its work
 // may wait and try again.
