@@ -410,6 +410,10 @@ func keepTodaysTrash(ctx context.Context, db *sql.DB, payload *ExtractedPayload)
 	return k, nil
 }
 
+// A renamed, moved or deleted agent keeps its old folders. Both restore
+// modes must respect that reservation even when no active agent uses the slug.
+const otherAgentReservation = `SELECT agent_id FROM agent_slug_reservations WHERE crew_id=?1 AND slug=?2 AND agent_id<>?3`
+
 // filesOfTrashedAgents is for --files-only, which restores no rows: the files of
 // an agent that is in the trash here are not added, and neither are those of an
 // agent whose name another one has now.
@@ -428,8 +432,9 @@ func filesOfTrashedAgents(ctx context.Context, db *sql.DB, dump *DBDump) (*keptT
 		t := &trashed{table: "agents", id: rowString(row, "id"), bundle: row}
 		var there bool
 		var other string
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id=? AND COALESCE(deleted_at,'')<>''),
-			COALESCE((SELECT id FROM agents WHERE id<>? AND crew_id=? AND slug=? AND COALESCE(deleted_at,'')=''),'')`, t.id, t.id, row["crew_id"], row["slug"]).Scan(&there, &other); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id=?3 AND COALESCE(deleted_at,'')<>''),
+			COALESCE((SELECT id FROM agents WHERE id<>?3 AND crew_id=?1 AND slug=?2 AND COALESCE(deleted_at,'')=''),
+				(`+otherAgentReservation+`),'')`, row["crew_id"], row["slug"], t.id).Scan(&there, &other); err != nil {
 			return nil, fmt.Errorf("backup: look for an agent in the trash: %w", err)
 		}
 		switch {
@@ -820,11 +825,15 @@ func (k *keptTrash) placeTaken(ctx context.Context, tx *sql.Tx, t *trashed) (str
 	if t.table != "agents" || rowString(t.bundle, "crew_id") == "" {
 		return "", nil
 	}
-	rows, err := readRowsTx(ctx, tx, agentSlugReservations, `crew_id=? AND slug=? AND agent_id<>?`, t.bundle["crew_id"], t.bundle["slug"], t.id)
-	if err != nil || len(rows) == 0 {
+	var other string
+	err = tx.QueryRowContext(ctx, otherAgentReservation, t.bundle["crew_id"], t.bundle["slug"], t.id).Scan(&other)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
 		return "", err
 	}
-	return "its name belongs to another agent in the crew: " + rowString(rows[0], "agent_id"), nil
+	return "its name belongs to another agent in the crew: " + other, nil
 }
 
 type bundleRow struct {
