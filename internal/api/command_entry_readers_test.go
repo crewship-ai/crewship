@@ -10,6 +10,31 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
+// Exercise the exact millisecond values that also occur in private lengths.
+const (
+	commandEntryTime = "2026-12-29T09:58:15.732Z"
+	otherEntryTime   = "2026-12-29T09:58:15.731Z"
+)
+
+// Check the public timestamp separately. Search every other field, including
+// nested timestamps, for values that belong only to the chat.
+func entryWithoutTimestamp(t *testing.T, body []byte, want string) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(fields["ts"]); got != `"`+want+`"` {
+		t.Fatalf("journal timestamp = %s, want %q", got, want)
+	}
+	delete(fields, "ts")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(rest)
+}
+
 // commandPayload is what the host writes about a command of an agent. Every
 // value that must stay with the chat carries the mark.
 func commandPayload(phase string, extra map[string]any) map[string]any {
@@ -42,7 +67,7 @@ func TestCommandEntryOutsideItsChatIsANewSummary(t *testing.T) {
 	}
 	for id, payload := range payloads {
 		m.entry(id, "exec.command", "run-private", "jr-agent runs "+journalMark, payload, map[string]any{"chat_id": "private", "exec_id": journalMark, "container_id": journalMark})
-		m.exec(`UPDATE journal_entries SET agent_id='jr-agent',crew_id='jr-crew',actor_id='jr-agent',mission_id='jr-run-issue',span_id=?,severity=? WHERE id=?`, journalMark, want[id]["severity"], id)
+		m.exec(`UPDATE journal_entries SET ts=?,agent_id='jr-agent',crew_id='jr-crew',actor_id='jr-agent',mission_id='jr-run-issue',span_id=?,severity=? WHERE id=?`, commandEntryTime, journalMark, want[id]["severity"], id)
 	}
 	ids := []string{"end", "failed", "start"}
 	for _, user := range []string{"member", "viewer", "participant"} {
@@ -71,8 +96,9 @@ func TestCommandEntryOutsideItsChatIsANewSummary(t *testing.T) {
 					t.Errorf("%s %s: unexpected %s: %s", user, id, field, raw)
 				}
 			}
+			body := entryWithoutTimestamp(t, rr.Body.Bytes(), commandEntryTime)
 			for _, secret := range []string{journalMark, "private", "jr-run-issue", "731", "732"} {
-				if strings.Contains(rr.Body.String(), secret) {
+				if strings.Contains(body, secret) {
 					t.Errorf("%s %s contains %s: %s", user, id, secret, rr.Body)
 				}
 			}
@@ -118,18 +144,31 @@ func TestOtherEntriesDoNotNameAClosedChat(t *testing.T) {
 			summary = "could not start: " + journalMark
 		}
 		m.entry(kind, kind, "", summary, e[0], e[1])
+		m.exec(`UPDATE journal_entries SET ts=? WHERE id=?`, otherEntryTime, kind)
 		for user, reads := range map[string]bool{"member": false, "viewer": false, "participant": false, "author": true, "manager": true} {
 			rr := reader.get(user, kind)
 			if rr.Code != http.StatusOK {
 				t.Errorf("%s lost %s: %d", user, kind, rr.Code)
 				continue
 			}
-			body := rr.Body.String()
+			body := entryWithoutTimestamp(t, rr.Body.Bytes(), otherEntryTime)
 			told := strings.Contains(body, `"private"`) || strings.Contains(body, journalMark) || strings.Contains(body, "731")
 			// The chat of a presence change is not a source, so only those who
 			// read everything get it.
 			if len(e[1]) == 0 && e[0]["chat_id"] == nil && e[0]["routine_chat_id"] == nil && user == "author" {
 				reads = false
+			}
+			if kind == "chat.user_message" {
+				var entry struct {
+					Payload map[string]json.RawMessage `json:"payload"`
+				}
+				if err := json.Unmarshal(rr.Body.Bytes(), &entry); err != nil {
+					t.Fatal(err)
+				}
+				length, present := entry.Payload["length_chars"]
+				if present != reads || (reads && string(length) != "731") {
+					t.Errorf("%s %s: length_chars=%s, want visible=%t", user, kind, length, reads)
+				}
 			}
 			if told != reads {
 				t.Errorf("%s %s: names the chat %t, want %t: %s", user, kind, told, reads, body)
