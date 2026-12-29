@@ -67,6 +67,7 @@ type accessColumn struct {
 // restrict access in a way nobody would compare, so it stops the restore.
 type accessKind struct {
 	name, table string
+	current     string // select current rows before checking keys in a table with history
 	where       string // which rows give access now; @now is the current time
 	key         string // identity of a row across both databases
 	who         string // what to print, never a secret
@@ -235,8 +236,11 @@ func accessKinds() []accessKind {
 		},
 		{
 			name: "person responsible for approvals", table: "agent_approval_owners", key: `{agent_id}`,
-			who:     in(accessUser, `{user_id}`) + `||' for agent '||COALESCE((SELECT slug FROM agents WHERE id={agent_id}),'unknown agent')`,
-			where:   `{ended_at} IS NULL AND {user_id} IS NOT NULL`,
+			who: in(accessUser, `{user_id}`) + `||' for agent '||COALESCE((SELECT slug FROM agents WHERE id={agent_id}),'unknown agent')`,
+			// Only current appointments are unique by agent. An ended
+			// appointment neither grants nor restricts current access.
+			current: `{ended_at} IS NULL`,
+			where:   `{user_id} IS NOT NULL`,
 			columns: []accessColumn{{label: "person", expr: in(accessUser, `{user_id}`), show: true}},
 			narrows: "1", losing: "goes away, and this person could approve what the agent asks for",
 			ignored: "id workspace_id set_by_user_id set_at ended_by_user_id",
@@ -488,6 +492,9 @@ func readAccess(db *sql.DB, kind accessKind, now time.Time) (map[string]accessRo
 		query += `,CAST(` + expand(column.expr) + ` AS TEXT)`
 	}
 	query += ` FROM "` + kind.table + `" t`
+	if kind.current != "" {
+		query += " WHERE " + expand(kind.current)
+	}
 	if unknown != nil {
 		return nil, nil, unknown
 	}

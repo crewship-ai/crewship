@@ -401,3 +401,58 @@ func TestSnapshotAccessCoversTheCurrentSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, access.Returns)
 }
+
+func TestSnapshotApprovalOwnerHistory(t *testing.T) {
+	const first = `INSERT INTO agent_approval_owners(id,workspace_id,agent_id,user_id,set_at)
+ VALUES('first','w1','a1','u1','2026-12-01T00:00:00Z');`
+	const change = `UPDATE agent_approval_owners SET ended_at='2026-12-02T00:00:00Z' WHERE ended_at IS NULL;
+ INSERT INTO agent_approval_owners(id,workspace_id,agent_id,user_id,set_at)
+ VALUES('second','w1','a1','u2','2026-12-02T00:00:00Z');`
+	const remove = `UPDATE agent_approval_owners SET ended_at='2026-12-03T00:00:00Z' WHERE ended_at IS NULL;`
+	const back = change + remove + `INSERT INTO agent_approval_owners(id,workspace_id,agent_id,user_id,set_at)
+ VALUES('third','w1','a1','u1','2026-12-03T00:00:00Z');`
+	pair := seededAccessCopies(t, first)
+	t.Run("two current owners remain ambiguous", func(t *testing.T) {
+		dbPath, snapshot := pair(t)
+		execAt(t, dbPath, `DROP INDEX idx_agent_approval_owners_current;
+   INSERT INTO agent_approval_owners(id,workspace_id,agent_id,user_id,set_at)
+   VALUES('other','w1','a1','u2','2026-12-02T00:00:00Z')`)
+		_, err := CompareSnapshotAccess(dbPath, snapshot)
+		require.ErrorContains(t, err, "agent_approval_owners has rows that cannot be told apart")
+	})
+	for _, tc := range []struct{ name, live, snapshot, want string }{
+		{"same history", back, back, ""},
+		{"original person again", back, "", ""},
+		{"older history only", "", back, ""},
+		{"only ended appointments", change + remove, remove, ""},
+		{"different current person", change, back, `changes back: person (now "member@example.test", snapshot "owner@example.test")`},
+		{"removed since snapshot", change + remove, change, `"member@example.test for agent agent" comes back`},
+		{"only current restriction", change, remove, `"member@example.test for agent agent" goes away`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath, snapshot := pair(t)
+			if tc.live != "" {
+				execAt(t, dbPath, tc.live)
+			}
+			if tc.snapshot != "" {
+				execAt(t, snapshot, tc.snapshot)
+			}
+			access, err := CompareSnapshotAccess(dbPath, snapshot)
+			require.NoError(t, err)
+			require.Empty(t, access.Lost)
+			if tc.want == "" {
+				require.Empty(t, access.Returns)
+				_, err = RestoreSnapshotTokens(dbPath, snapshot)
+				require.NoError(t, err)
+				return
+			}
+			require.Len(t, access.Returns, 1)
+			require.Contains(t, access.Returns[0], tc.want)
+			_, err = RestoreSnapshotTokens(dbPath, snapshot)
+			var stop *SnapshotAccessError
+			require.ErrorAs(t, err, &stop)
+			require.NoError(t, stop.Err)
+			require.Equal(t, access.Returns, stop.Returns)
+		})
+	}
+}
