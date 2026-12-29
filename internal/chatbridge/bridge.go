@@ -1522,6 +1522,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			msgOpt.UserMessagePersisted = true
 		}
 
+		// Stop may have arrived while queuing the build or saving the turn.
+		// Avoid promising an automatic send in that case.
+		if enqErr == nil && ws.StopRequested(ctx) {
+			return stopBeforeStart()
+		}
+
 		var evtContent string
 		var enqRefusal error
 		if enqErr != nil {
@@ -1596,6 +1602,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// is happening, and it's only reachable if the job vanished between
 		// the enqueue call above and here.
 		if b.provisioning != nil {
+			// Streaming the event can itself race with Stop. After handoff
+			// the job may already be running the message, so never confirm
+			// cancellation on the far side of this call.
+			if ws.StopRequested(ctx) {
+				return stopBeforeStart()
+			}
 			if !b.provisioning.AttachPendingMessage(info.CrewID, PendingChatMessage{
 				UserID:  userID,
 				ChatID:  chatID,

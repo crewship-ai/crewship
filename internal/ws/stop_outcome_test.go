@@ -16,6 +16,7 @@ func TestStopOutcomeNamesWhatHappened(t *testing.T) {
 		{ErrRunCancelled, true, ""},
 		{errors.Join(ErrRunCancelled, ErrCommandMayFinish), true, "command_may_finish"},
 		{ErrCommandMayFinish, false, "run_ended_without_cancellation"},
+		{fmt.Errorf("build: %w", ErrCrewProvisioning), false, "run_ended_without_cancellation"},
 		{fmt.Errorf("run: %w", ErrStopRefused), false, "stop_refused"},
 		{ErrStopUnsupported, false, "stop_unsupported"},
 		{ErrStopUnconfirmed, false, "stop_unconfirmed"},
