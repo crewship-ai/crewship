@@ -961,7 +961,11 @@ func (h *PipelineHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request)
 	} else {
 		in.KeepCreator = true
 	}
-	saved, err := h.schedules.SaveValidated(r.Context(), in)
+	saved, err := h.schedules.PatchValidated(r.Context(), in, existing)
+	if errors.Is(err, pipeline.ErrScheduleChanged) {
+		replyError(w, http.StatusConflict, "Schedule changed. Reload it and retry your edit.")
+		return
+	}
 	if err != nil {
 		if writeRoutineOriginError(w, err) {
 			return

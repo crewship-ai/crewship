@@ -14,6 +14,35 @@ import (
 // a recipe that was replaced before this transaction acquired its write lock.
 // Raw Save remains available for fixture creation and internally composed writes.
 func (s *ScheduleStore) SaveValidated(ctx context.Context, in SaveScheduleInput) (*Schedule, error) {
+	return s.saveValidated(ctx, in, nil)
+}
+
+var ErrScheduleChanged = errors.New("schedule changed during update")
+
+// PatchValidated checks the snapshot used to merge omitted fields and decide
+// whether to keep the creator under the same write lock as the update.
+func (s *ScheduleStore) PatchValidated(ctx context.Context, in SaveScheduleInput, expected *Schedule) (*Schedule, error) {
+	if expected == nil || in.ID == "" || expected.ID != in.ID {
+		return nil, ErrScheduleChanged
+	}
+	return s.saveValidated(ctx, in, expected)
+}
+
+// A scheduler tick can advance updated_at, counters and the next occurrence
+// without changing the configuration the PATCH was based on.
+func sameScheduleConfig(a, b *Schedule) bool {
+	return a.WorkspaceID == b.WorkspaceID && a.Name == b.Name && a.TargetPipelineID == b.TargetPipelineID &&
+		reflect.DeepEqual(a.TargetPipelineVersion, b.TargetPipelineVersion) && a.ChatOriginID == b.ChatOriginID &&
+		a.CronExpr == b.CronExpr && a.Timezone == b.Timezone && a.InputsJSON == b.InputsJSON &&
+		a.Enabled == b.Enabled && a.Activation == b.Activation && a.WakePipelineID == b.WakePipelineID &&
+		a.WakeInputsJSON == b.WakeInputsJSON && a.WakeFailClosed == b.WakeFailClosed &&
+		a.CatchupPolicy == b.CatchupPolicy && a.SpreadSeconds == b.SpreadSeconds &&
+		a.MaxConsecutiveFailures == b.MaxConsecutiveFailures && a.CreatorKind == b.CreatorKind &&
+		a.CreatorUserID == b.CreatorUserID && a.CreatorMemberID == b.CreatorMemberID &&
+		a.CreatorSetAt == b.CreatorSetAt && a.CreatorSetup == b.CreatorSetup
+}
+
+func (s *ScheduleStore) saveValidated(ctx context.Context, in SaveScheduleInput, expected *Schedule) (*Schedule, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("SaveValidated: begin: %w", err)
@@ -25,6 +54,9 @@ func (s *ScheduleStore) SaveValidated(ctx context.Context, in SaveScheduleInput)
 	} else {
 		before, err = getScheduleByID(ctx, tx, in.ID)
 		if err == nil {
+			if expected != nil && !sameScheduleConfig(before, expected) {
+				return nil, ErrScheduleChanged
+			}
 			saved, err = updateSchedule(ctx, tx, in)
 		}
 	}

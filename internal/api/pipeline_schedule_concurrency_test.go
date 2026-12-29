@@ -65,8 +65,20 @@ func TestScheduleConcurrentRenameAndCron(t *testing.T) {
 			if got := get(); !reflect.DeepEqual(got, committed) {
 				t.Errorf("stale PATCH changed committed schedule from %q %q %q editor=%q to %q %q %q editor=%q", committed.Name, committed.CronExpr, committed.Timezone, committed.CreatorUserID, got.Name, got.CronExpr, got.Timezone, got.CreatorUserID)
 			}
+			checkEditor := func(want string) {
+				t.Helper()
+				var editor string
+				if err := db.QueryRow("SELECT COALESCE(editor_user_id,'') FROM trigger_authors WHERE kind='routine_schedule' AND trigger_id=?", s.ID).Scan(&editor); err != nil {
+					t.Fatal(err)
+				}
+				if editor != want {
+					t.Errorf("trigger editor = %q, want %q", editor, want)
+				}
+			}
+			checkEditor(committed.CreatorUserID)
 			// A fresh retry merges both edits and preserves unrelated fields.
 			patch(strings.NewReader(tc.first), http.StatusOK)
+			checkEditor(user)
 			got := get()
 			if got.Name != "renamed" || got.CronExpr != "0 12 * * *" || got.Timezone != "Europe/Prague" || got.CreatorUserID != user || got.CreatorKind != pipeline.ScheduleCreatorHuman || got.CatchupPolicy != "skip" || !got.Enabled {
 				t.Errorf("retry: name=%q cron=%q timezone=%q editor=%q kind=%q catchup=%q enabled=%v", got.Name, got.CronExpr, got.Timezone, got.CreatorUserID, got.CreatorKind, got.CatchupPolicy, got.Enabled)
