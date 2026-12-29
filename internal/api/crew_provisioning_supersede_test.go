@@ -273,7 +273,7 @@ func TestProvisioningStoppedBuildLeavesNoFailureAndNoContainer(t *testing.T) {
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	if len(log.errors) != 1 || !strings.Contains(log.errors[0], "no container runtime") {
+	if len(log.errors) != 1 || !strings.Contains(log.errors[0], "at step container_start") || strings.Contains(log.errors[0], "no container runtime") {
 		t.Fatalf("reported failures: %q", log.errors)
 	}
 	fake.mu.Lock()
