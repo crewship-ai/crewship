@@ -73,7 +73,7 @@ func TestAcceptance_DiffBudgetRefusals(t *testing.T) {
 	}
 }
 
-func TestAcceptance_RoutineRollbackKeepsSuccessWhenDiffRefused(t *testing.T) {
+func TestAcceptance_RoutineRollbackStopsWhenDiffRefused(t *testing.T) {
 	for _, status := range []int{413, 429} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var versions, posts, diffs atomic.Int32
@@ -96,7 +96,7 @@ func TestAcceptance_RoutineRollbackKeepsSuccessWhenDiffRefused(t *testing.T) {
 					_, _ = io.WriteString(w, `{"version":1}`)
 				case r.Method == "GET" && r.URL.Path == prefix+"/diff":
 					diffs.Add(1)
-					if r.URL.Query().Get("from") != "1" || r.URL.Query().Get("to") != "2" {
+					if r.URL.Query().Get("from") != "2" || r.URL.Query().Get("to") != "1" {
 						t.Error("rollback diff direction changed")
 					}
 					if status == 429 {
@@ -114,9 +114,9 @@ func TestAcceptance_RoutineRollbackKeepsSuccessWhenDiffRefused(t *testing.T) {
 			if e := os.WriteFile(cfg, []byte("server: "+srv.URL+"\ntoken: owned-cli-token\nworkspace: cownednightdiffworkspace1\nformat: json\n"), 0600); e != nil {
 				t.Fatal(e)
 			}
-			out, e := runFeedbackCLI(t, cfg, "routine", "rollback", "owned-routine", "--to", "1")
-			if e != nil || !strings.Contains(out, "Rolled back owned-routine to v1.") || versions.Load() != 1 || posts.Load() != 1 || diffs.Load() != 1 {
-				t.Fatalf("rollback success changed: versions%d posts%d diffs%d error%v output%s", versions.Load(), posts.Load(), diffs.Load(), e, out)
+			out, e := runFeedbackCLI(t, cfg, "routine", "rollback", "owned-routine", "--to", "1", "--yes")
+			if e == nil || !strings.Contains(out, "diff preview refused") || versions.Load() != 1 || posts.Load() != 0 || diffs.Load() != 1 {
+				t.Fatalf("expected rollback refusal: versions%d posts%d diffs%d error%v output%s", versions.Load(), posts.Load(), diffs.Load(), e, out)
 			}
 		})
 	}

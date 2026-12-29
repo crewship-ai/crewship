@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -345,40 +347,110 @@ func TestRoutineRollbackCmd(t *testing.T) {
 		}
 	})
 
-	t.Run("happy", func(t *testing.T) {
-		stub := covStub(t)
-		covResetFlags(t, routineRollbackCmd)
-		stub.OnPost(rollbackPath, clitest.JSONResponse(200, map[string]any{"version": 4}))
-		covSetFlags(t, routineRollbackCmd, map[string]string{"to": "2"})
-		out := covCaptureStdoutCli3(t, func() {
-			if err := routineRollbackCmd.RunE(routineRollbackCmd, []string{"my-routine"}); err != nil {
-				t.Errorf("RunE: %v", err)
+	const base = "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine"
+	const definition = `{"steps":[{"id":"call","type":"http","http":{"url":"https://partner.example/v2","credential_ref":{"type":"API_KEY"}}}],"hooks":{"on_failure":{"id":"notify","type":"http","http":{"url":"https://{{ inputs.host }}/alert","credential_ref":{"type":"SECRET"}}}}}`
+	for _, tc := range []struct {
+		name                                                            string
+		yes, accept, noTTY, noCredentials, noHead, badTarget, postError bool
+		diffError                                                       int
+		wantErr                                                         string
+	}{
+		{name: "confirm", accept: true},
+		{name: "decline", wantErr: "aborted"},
+		{name: "noninteractive", noTTY: true, wantErr: "--yes"},
+		{name: "confirm even without credentials", noCredentials: true, wantErr: "aborted"},
+		{name: "yes skips only prompt", yes: true},
+		{name: "missing head", yes: true, noHead: true, wantErr: "no current version"},
+		{name: "changed target", yes: true, badTarget: true, wantErr: "inconsistent"},
+		{name: "oversized", yes: true, diffError: 413, wantErr: "preview refused"},
+		{name: "busy", yes: true, diffError: 429, wantErr: "preview refused"},
+		{name: "api error", yes: true, postError: true, wantErr: "target version missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := covStub(t)
+			covResetFlags(t, routineRollbackCmd)
+			covSetFlags(t, routineRollbackCmd, map[string]string{"to": "2"})
+			if tc.yes {
+				covSetFlags(t, routineRollbackCmd, map[string]string{"yes": "true"})
+			}
+			stub.OnGet(base+"/versions", clitest.JSONResponse(200, []pipelineVersionRow{{Version: 4}, {Version: 3, IsHead: !tc.noHead, DefinitionHash: "old"}, {Version: 2}}))
+			if tc.diffError != 0 {
+				stub.OnGet(base+"/diff", clitest.ErrorResponse(tc.diffError, "preview refused"))
+			} else {
+				stub.OnGet(base+"/diff", clitest.JSONResponse(200, versionDiffRow{Slug: "my-routine", FromVersion: 3, ToVersion: 2, FromHash: "old", ToHash: "new", UnifiedDiff: "-old\n+new\n"}))
+			}
+			hash, def := "new", definition
+			if tc.badTarget {
+				hash = "changed"
+			}
+			if tc.noCredentials {
+				def = `{"steps":[{"id":"plain","type":"wait"}]}`
+			}
+			stub.OnGet(base+"/versions/2", clitest.JSONResponse(200, map[string]any{"version": 2, "definition_hash": hash, "definition": json.RawMessage(def)}))
+			if tc.postError {
+				stub.OnPost(rollbackPath, clitest.ErrorResponse(404, "target version missing"))
+			} else {
+				stub.OnPost(rollbackPath, clitest.JSONResponse(200, map[string]any{"version": 2}))
+			}
+			var preview strings.Builder
+			routineRollbackCmd.SetErr(&preview)
+			oldConfirm := routineApprovalConfirm
+			t.Cleanup(func() { routineApprovalConfirm = oldConfirm; routineRollbackCmd.SetErr(nil) })
+			checkPreview := func() {
+				t.Helper()
+				want := []string{"(v3)", "(v2)", "-old", "+new"}
+				if tc.noCredentials {
+					want = append(want, "No HTTP credential destinations")
+				} else {
+					want = append(want, "https://partner.example/v2", "API_KEY", "notify", "a destination a template chooses", "https://{{ inputs.host }}/alert")
+				}
+				for _, part := range want {
+					if !strings.Contains(preview.String(), part) {
+						t.Errorf("missing %q in preview %q", part, preview.String())
+					}
+				}
+			}
+			prompts := 0
+			routineApprovalConfirm = func(prompt string) (bool, error) {
+				prompts++
+				checkPreview()
+				if len(stub.CallsFor("POST", rollbackPath)) != 0 {
+					t.Fatal("rollback before confirmation")
+				}
+				if tc.noTTY {
+					return false, errors.New("stdin is not a terminal")
+				}
+				return tc.accept, nil
+			}
+			var err error
+			out := covCaptureStdoutCli3(t, func() { err = routineRollbackCmd.RunE(routineRollbackCmd, []string{"my-routine"}) })
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("want %q, got %v", tc.wantErr, err)
+			}
+			if tc.yes && prompts != 0 || !tc.yes && prompts != 1 {
+				t.Errorf("unexpected prompt count %d", prompts)
+			}
+			calls := stub.CallsFor("POST", rollbackPath)
+			if tc.wantErr != "" && !tc.postError {
+				if len(calls) != 0 {
+					t.Fatal("unexpected rollback")
+				}
+				return
+			}
+			checkPreview()
+			if !tc.postError && !strings.Contains(out, "Rolled back my-routine to v2.") {
+				t.Errorf("rollback message wrong: %q", out)
+			}
+			if len(calls) != 1 {
+				t.Fatalf("expected 1 POST, got %d", len(calls))
+			}
+			var body map[string]any
+			clitest.MustDecodeJSONBody(calls[0].Body, &body)
+			if len(body) != 1 || body["target_version"] != float64(2) {
+				t.Errorf("unexpected request %v", body)
 			}
 		})
-		if !strings.Contains(out, "Rolled back my-routine to v2.") {
-			t.Errorf("rollback message wrong: %q", out)
-		}
-		calls := stub.CallsFor("POST", rollbackPath)
-		if len(calls) != 1 {
-			t.Fatalf("expected 1 POST, got %d", len(calls))
-		}
-		var body map[string]any
-		clitest.MustDecodeJSONBody(calls[0].Body, &body)
-		if tv, ok := body["target_version"].(float64); !ok || tv != 2 {
-			t.Errorf("target_version wrong: %v", body)
-		}
-	})
-
-	t.Run("api error", func(t *testing.T) {
-		stub := covStub(t)
-		covResetFlags(t, routineRollbackCmd)
-		stub.OnPost(rollbackPath, clitest.ErrorResponse(404, "target version missing"))
-		covSetFlags(t, routineRollbackCmd, map[string]string{"to": "99"})
-		err := routineRollbackCmd.RunE(routineRollbackCmd, []string{"my-routine"})
-		if err == nil || !strings.Contains(err.Error(), "target version missing") {
-			t.Fatalf("expected 404, got %v", err)
-		}
-	})
+	}
 }
 
 // ─── diff (#1422 item 5) ────────────────────────────────────────────────
@@ -449,40 +521,6 @@ func TestRoutineDiffCmd(t *testing.T) {
 			t.Fatalf("expected 404, got %v", err)
 		}
 	})
-}
-
-// Post-rollback "what changed" view: rollback captures the pre-rollback
-// HEAD version, then prints an inline diff against the version it rolled
-// back to. Best-effort — a diff-fetch failure must never fail the rollback
-// itself (existing TestRoutineRollbackCmd cases don't stub /versions or
-// /diff at all and must keep passing unchanged).
-func TestRoutineRollbackCmd_PrintsWhatChanged(t *testing.T) {
-	rollbackPath := "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine/rollback"
-	versionsPath := "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine/versions"
-	diffPath := "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine/diff"
-
-	stub := covStub(t)
-	covResetFlags(t, routineRollbackCmd)
-	stub.OnGet(versionsPath, clitest.JSONResponse(200, []pipelineVersionRow{
-		{Version: 3, IsHead: true}, {Version: 2}, {Version: 1},
-	}))
-	stub.OnPost(rollbackPath, clitest.JSONResponse(200, map[string]any{"version": 2}))
-	stub.OnGet(diffPath, clitest.JSONResponse(200, versionDiffRow{
-		Slug: "my-routine", FromVersion: 2, ToVersion: 3,
-		UnifiedDiff: "--- v2\n+++ v3\n@@ -1 +1 @@\n-a\n+b\n",
-	}))
-	covSetFlags(t, routineRollbackCmd, map[string]string{"to": "2"})
-	out := covCaptureStdoutCli3(t, func() {
-		if err := routineRollbackCmd.RunE(routineRollbackCmd, []string{"my-routine"}); err != nil {
-			t.Errorf("RunE: %v", err)
-		}
-	})
-	if !strings.Contains(out, "Rolled back my-routine to v2.") {
-		t.Errorf("missing rollback confirmation:\n%s", out)
-	}
-	if !strings.Contains(out, "What changed") || !strings.Contains(out, "-a") || !strings.Contains(out, "+b") {
-		t.Errorf("missing post-rollback diff:\n%s", out)
-	}
 }
 
 // ─── export ─────────────────────────────────────────────────────────────

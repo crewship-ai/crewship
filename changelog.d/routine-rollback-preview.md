@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** `crewship routine rollback` now shows the diff and the HTTP destinations it can approve for credentials before asking for confirmation. Scripts must pass `--yes` without a terminal. If the preview fails, the CLI leaves the routine unchanged.

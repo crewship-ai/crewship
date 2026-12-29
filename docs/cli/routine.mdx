@@ -67,7 +67,7 @@ See [Routines guide](/guides/routines) for the conceptual overview.
 | Versions | `versions <slug>` | List version history |
 | Versions | `versions show <slug> --version N` | Show one version's full DSL definition |
 | Versions | `diff <slug> --from N --to M` | Unified diff between two versions' definitions |
-| Versions | `rollback <slug> --to N` | Roll back to version N (prints a post-rollback "what changed" diff) |
+| Versions | `rollback <slug> --to N` | Review the diff and HTTP credential destinations before rolling back |
 | Authoring | `validate [file.json]` | Validate DSL offline (no server call) |
 | Authoring | `init` | Scaffold a routine DSL |
 | Authoring | `schema` | Print the routine DSL JSON Schema |
@@ -1448,10 +1448,9 @@ Identical versions (same `definition_hash`) print a one-line confirmation
 instead of an empty diff. `--format json` returns `{slug, from_version,
 to_version, from_hash, to_hash, identical, unified_diff}`.
 
-`crewship routine rollback <slug> --to N` calls this same endpoint after a
-successful rollback to print a **"What changed"** view against the
-version it just rolled back from — best-effort, so a diff-fetch failure
-never fails the rollback itself, including `413` or `429` preview refusals.
+`crewship routine rollback <slug> --to N` requests this diff from HEAD to
+the target before changing anything. If the preview fails, including
+`413` or `429`, the CLI stops without sending the rollback request.
 
 An explicit `routine diff` refusal is an error: `413` exits 1 and says the
 comparison is too large; `429` exits 6 and asks the caller to try again shortly.
@@ -1518,8 +1517,16 @@ crewship routine rollback summarize-text --to 3
 | Flag | Required | Description |
 |------|:---:|-------------|
 | `--to` | ✓ | Target version number to roll back to |
+| `--yes`, `-y` | | Skip the prompt. Required when stdin is not a terminal. |
 
-Repoints the routine's HEAD at the target version and makes its definition live — no new version row is created (versions are deduped by content hash). History is preserved, so you can re-roll forward by another rollback.
+A workspace OWNER or ADMIN can make a stored version live again without
+creating a new version. The CLI prints the diff and the target's HTTP
+credential destinations to stderr, then asks for confirmation even if
+there are no credentials. With `--yes` it still shows the preview.
+
+Review each URL and credential type. A template can choose the destination
+at run time. The server resolves the actual credentials during rollback.
+The preview does not pin credential IDs.
 
 ## `crewship routine export <slug>`
 
