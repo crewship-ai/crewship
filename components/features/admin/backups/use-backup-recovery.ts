@@ -174,6 +174,9 @@ export function legacyReport(r: LegacyRestoreReport): RestoreReport {
   const rowsHere = Object.values(r.rows_here ?? {}).reduce((sum, n) => sum + n, 0)
   const members = r.rights_not_restored?.workspace_members ?? 0
   const waiting = r.invitations_waiting ?? 0
+  const membership = r.dry_run
+    ? `The archive lists ${members} members. The number of invitations awaiting approval is determined during restore`
+    : `${waiting} of the archive's ${members} members wait for an instance administrator to approve them`
   const revoked = Object.values(r.revoked_rows_kept ?? {}).reduce((sum, n) => sum + n, 0)
   const notes = [
     ...(r.crew_files ?? []).map((f) => `Crew ${f.crew}: ${f.added} missing files ${r.dry_run ? "would be added" : "added"}, also those deleted since the backup; ${f.kept} that are here stay as they are`),
@@ -183,15 +186,15 @@ export function legacyReport(r: LegacyRestoreReport): RestoreReport {
     ...(r.artifacts_renamed?.length ? [`Another artifact has the name now, so these ${r.dry_run ? "would come" : "came"} back under a new name: ${r.artifacts_renamed.join(", ")}`] : []),
     ...(r.users_created ? [`People with no account here: ${r.users_created}. They ${r.dry_run ? "would be" : "were"} added suspended and without a password, so that their work keeps its author; an instance administrator checks each of them before letting them in`] : []),
     ...(revoked ? [`Revoked here after the backup, so not restored: ${revoked} row${revoked === 1 ? "" : "s"}`] : []),
-    ...(members || waiting ? [`Memberships, roles and grants are not taken from a backup: who is a member here keeps today's role. ${waiting} of the archive's ${members} members ${r.dry_run ? "would wait" : "wait"} for an instance administrator to approve them`] : []),
-    ...(r.switched_off ? [`Schedules, webhooks and automations that ${r.dry_run ? "would come" : "came"} back switched off: ${r.switched_off}. Turn on those that should run`] : []),
-    ...(r.work_ended ? [`Runs, missions and queued tasks that were under way when the backup was made: ${r.work_ended}. They ${r.dry_run ? "would not be" : "were not"} continued; start again those that are still needed`] : []),
-    ...(r.changes ?? []).map(changeLine),
+    ...(members || waiting ? [`Memberships, roles and grants are not taken from a backup: who is a member here keeps today's role. ${membership}`] : []),
+    ...(r.switched_off ? [`Schedules, webhooks and automations that ${r.dry_run ? "would come" : "came"} back switched off: ${r.switched_off}.${r.dry_run ? "" : " Turn on those that should run"}`] : []),
+    ...(r.work_ended ? [`Runs, missions and queued tasks that were under way when the backup was made: ${r.work_ended}. They ${r.dry_run ? "would not be continued" : "were not continued; start again those that are still needed"}`] : []),
+    ...(r.changes ?? []).map((change) => changeLine(r.dry_run && change.next ? { ...change, next: `After restore: ${change.next}` } : change)),
     ...(addresses.length ? [`Short addresses not restored: ${addresses.join(", ")}`] : []),
     ...(r.dropped_columns ?? []).map((c) => `column dropped: ${c.table}.${c.column} (${c.rows} row${c.rows === 1 ? "" : "s"})`),
     ...(r.docker_phase_skipped ? ["Crew files are not in the containers yet: start each crew, then bring back its files"] : []),
     ...(envs.length ? ["Processes start fresh; what was only in memory is not restored"] : []),
-    ...(r.dry_run ? ["A dry run writes nothing. The restore checks once more that nothing here is lost, and stops if something would be"] : []),
+    ...(r.dry_run ? ["A dry run records an audit event without restoring workspace data. The restore checks once more that nothing here is lost, and stops if something would be"] : []),
     ...(unsafe.length ? [`Not carried over for safety: ${unsafe.join(" · ")}`] : []),
   ]
   // The server's verdict wins; a reason found here can only make it worse.
