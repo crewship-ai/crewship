@@ -290,13 +290,13 @@ type activeRunRow struct {
 
 // versionDiffRow mirrors internal/api.versionDiffResponse.
 type versionDiffRow struct {
-	Slug        string `json:"slug" yaml:"slug"`
-	FromVersion int    `json:"from_version" yaml:"from_version"`
-	ToVersion   int    `json:"to_version" yaml:"to_version"`
-	FromHash    string `json:"from_hash" yaml:"from_hash"`
-	ToHash      string `json:"to_hash" yaml:"to_hash"`
-	Identical   bool   `json:"identical" yaml:"identical"`
-	UnifiedDiff string `json:"unified_diff" yaml:"unified_diff"`
+	Slug        string  `json:"slug" yaml:"slug"`
+	FromVersion int     `json:"from_version" yaml:"from_version"`
+	ToVersion   int     `json:"to_version" yaml:"to_version"`
+	FromHash    string  `json:"from_hash" yaml:"from_hash"`
+	ToHash      string  `json:"to_hash" yaml:"to_hash"`
+	Identical   bool    `json:"identical" yaml:"identical"`
+	UnifiedDiff *string `json:"unified_diff" yaml:"unified_diff"`
 }
 
 func routineVersionBase(ws, slug string) string {
@@ -305,8 +305,8 @@ func routineVersionBase(ws, slug string) string {
 
 // fetchVersionDiff calls GET .../pipelines/{slug}/diff?from=N&to=M. Shared
 // by `routine diff` and the rollback preview.
-func fetchVersionDiff(client *cli.Client, path string, from, to int) (*versionDiffRow, error) {
-	resp, err := client.Get(fmt.Sprintf("%s/diff?from=%d&to=%d", path, from, to))
+func fetchVersionDiff(client *cli.Client, ws, slug string, from, to int) (*versionDiffRow, error) {
+	resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipelines/%s/diff?from=%d&to=%d", url.PathEscape(ws), url.PathEscape(slug), from, to))
 	if err != nil {
 		return nil, err
 	}
@@ -316,18 +316,14 @@ func fetchVersionDiff(client *cli.Client, path string, from, to int) (*versionDi
 	}
 	// An explicit empty string can be a formatting-only change. An
 	// omitted or null diff is an incomplete preview.
-	var out struct {
-		versionDiffRow
-		Diff *string `json:"unified_diff"`
-	}
+	var out versionDiffRow
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode diff response: %w", err)
 	}
-	if out.Diff == nil {
+	if out.UnifiedDiff == nil {
 		return nil, fmt.Errorf("incomplete diff response: missing unified_diff")
 	}
-	out.UnifiedDiff = *out.Diff
-	return &out.versionDiffRow, nil
+	return &out, nil
 }
 
 func printVersionDiff(w io.Writer, d *versionDiffRow, slug string) {
@@ -335,11 +331,11 @@ func printVersionDiff(w io.Writer, d *versionDiffRow, slug string) {
 		fmt.Fprintf(w, "v%d and v%d are identical (hash %s).\n", d.FromVersion, d.ToVersion, truncIDForCLI(d.FromHash, 12))
 		return
 	}
-	if d.UnifiedDiff == "" && d.FromHash != d.ToHash {
+	if *d.UnifiedDiff == "" && d.FromHash != d.ToHash {
 		fmt.Fprintf(w, "v%d and v%d differ only in formatting.\n", d.FromVersion, d.ToVersion)
 		return
 	}
-	fmt.Fprintf(w, "--- %s (v%d)\n+++ %s (v%d)\n%s", slug, d.FromVersion, slug, d.ToVersion, d.UnifiedDiff)
+	fmt.Fprintf(w, "--- %s (v%d)\n+++ %s (v%d)\n%s", slug, d.FromVersion, slug, d.ToVersion, *d.UnifiedDiff)
 }
 
 var routineDiffCmd = &cobra.Command{
@@ -373,7 +369,7 @@ Examples:
 		}
 		client := newAPIClient()
 		ws := client.GetWorkspaceID()
-		d, err := fetchVersionDiff(client, routineVersionBase(ws, args[0]), from, to)
+		d, err := fetchVersionDiff(client, ws, args[0], from, to)
 		if err != nil {
 			return err
 		}
@@ -414,14 +410,13 @@ A busy server (429) or any other preview failure stops the rollback.`,
 		ws := client.GetWorkspaceID()
 
 		slug := args[0]
-		path := routineVersionBase(ws, slug)
-		if err := reviewRoutineRollback(cmd, client, slug, path, target); err != nil {
+		if err := reviewRoutineRollback(cmd, client, ws, slug, target); err != nil {
 			return err
 		}
 
 		body := mustJSON(map[string]any{"target_version": target})
 		resp, err := client.Post(
-			path+"/rollback",
+			routineVersionBase(ws, slug)+"/rollback",
 			bytes.NewReader(body),
 		)
 		if err != nil {
@@ -439,7 +434,8 @@ A busy server (429) or any other preview failure stops the rollback.`,
 
 // A stored version exposes the DSL, but only the live routine exposes
 // resolved credential IDs. Use the same step traversal as the server.
-func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, slug, path string, target int) error {
+func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, ws, slug string, target int) error {
+	path := routineVersionBase(ws, slug)
 	var versions []pipelineVersionRow
 	if err := getJSON(client, path+"/versions?limit=500", &versions); err != nil {
 		return fmt.Errorf("load routine versions: %w", err)
@@ -455,16 +451,16 @@ func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, slug, path st
 		return fmt.Errorf("cannot preview rollback: no current version for %s", slug)
 	}
 	yes, _ := cmd.Flags().GetBool("yes")
-	diff, err := fetchVersionDiff(client, path, head.Version, target)
+	diff, err := fetchVersionDiff(client, ws, slug, head.Version, target)
 	var apiErr *cli.APIError
 	oversized := yes && errors.As(err, &apiErr) && apiErr.Status == http.StatusRequestEntityTooLarge
 	if err != nil && !oversized {
 		return fmt.Errorf("preview rollback: %w", err)
 	}
 	var stored struct {
-		Version        int             `json:"version"`
-		DefinitionHash string          `json:"definition_hash"`
-		Definition     json.RawMessage `json:"definition"`
+		Version        int             `json:"version" yaml:"version"`
+		DefinitionHash string          `json:"definition_hash" yaml:"definition_hash"`
+		Definition     json.RawMessage `json:"definition" yaml:"definition"`
 	}
 	if err := getJSON(client, fmt.Sprintf("%s/versions/%d", path, target), &stored); err != nil {
 		return fmt.Errorf("load rollback target: %w", err)

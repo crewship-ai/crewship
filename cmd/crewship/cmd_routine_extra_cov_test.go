@@ -350,10 +350,10 @@ func TestRoutineRollbackCmd(t *testing.T) {
 	const base = "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine"
 	const definition = `{"steps":[{"id":"call","type":"http","http":{"url":"https://partner.example/v2","credential_ref":{"type":"API_KEY"}}}],"hooks":{"on_failure":{"id":"notify","type":"http","http":{"url":"https://{{ inputs.host }}/alert","credential_ref":{"type":"SECRET"}}}}}`
 	for _, tc := range []struct {
-		name                                                                                     string
-		yes, accept, noTTY, noCredentials, noHead, badTarget, postError, formatting, missingDiff bool
-		diffError                                                                                int
-		wantErr                                                                                  string
+		name                                                                                               string
+		yes, accept, noTTY, noCredentials, noHead, badTarget, postError, formatting, missingDiff, nullDiff bool
+		diffError                                                                                          int
+		wantErr                                                                                            string
 	}{
 		{name: "confirm", accept: true},
 		{name: "decline", wantErr: "aborted"},
@@ -364,6 +364,7 @@ func TestRoutineRollbackCmd(t *testing.T) {
 		{name: "changed target", yes: true, badTarget: true, wantErr: "inconsistent"},
 		{name: "formatting", yes: true, formatting: true},
 		{name: "missing diff", yes: true, missingDiff: true, wantErr: "missing unified_diff"},
+		{name: "null diff", yes: true, nullDiff: true, wantErr: "missing unified_diff"},
 		{name: "formatting confirmed", accept: true, formatting: true},
 		{name: "oversized", yes: true, diffError: 413},
 		{name: "oversized without yes", diffError: 413, wantErr: "preview refused"},
@@ -380,6 +381,8 @@ func TestRoutineRollbackCmd(t *testing.T) {
 			stub.OnGet(base+"/versions", clitest.JSONResponse(200, []pipelineVersionRow{{Version: 4}, {Version: 3, IsHead: !tc.noHead, DefinitionHash: "old"}, {Version: 2}}))
 			if tc.missingDiff {
 				stub.OnGet(base+"/diff", clitest.JSONResponse(200, map[string]any{"from_version": 3, "to_version": 2, "from_hash": "old", "to_hash": "new", "identical": false}))
+			} else if tc.nullDiff {
+				stub.OnGet(base+"/diff", clitest.JSONResponse(200, versionDiffRow{FromVersion: 3, ToVersion: 2, FromHash: "old", ToHash: "new", UnifiedDiff: nil}))
 			} else if tc.diffError != 0 {
 				stub.OnGet(base+"/diff", clitest.ErrorResponse(tc.diffError, "preview refused"))
 			} else {
@@ -387,7 +390,7 @@ func TestRoutineRollbackCmd(t *testing.T) {
 				if tc.formatting {
 					unified = ""
 				}
-				stub.OnGet(base+"/diff", clitest.JSONResponse(200, versionDiffRow{Slug: "my-routine", FromVersion: 3, ToVersion: 2, FromHash: "old", ToHash: "new", UnifiedDiff: unified}))
+				stub.OnGet(base+"/diff", clitest.JSONResponse(200, versionDiffRow{Slug: "my-routine", FromVersion: 3, ToVersion: 2, FromHash: "old", ToHash: "new", UnifiedDiff: &unified}))
 			}
 			hash, def := "new", definition
 			if tc.badTarget {
@@ -493,7 +496,7 @@ func TestRoutineDiffCmd(t *testing.T) {
 		stub.OnGet(diffPath, clitest.JSONResponse(200, versionDiffRow{
 			Slug: "my-routine", FromVersion: 1, ToVersion: 3,
 			FromHash: "h1", ToHash: "h3",
-			UnifiedDiff: "--- v1\n+++ v3\n@@ -1 +1 @@\n-old\n+new\n",
+			UnifiedDiff: new("--- v1\n+++ v3\n@@ -1 +1 @@\n-old\n+new\n"),
 		}))
 		covSetFlags(t, routineDiffCmd, map[string]string{"from": "1", "to": "3"})
 		out := covCaptureStdoutCli3(t, func() {
@@ -518,7 +521,7 @@ func TestRoutineDiffCmd(t *testing.T) {
 		covResetFlags(t, routineDiffCmd)
 		stub.OnGet(diffPath, clitest.JSONResponse(200, versionDiffRow{
 			Slug: "my-routine", FromVersion: 2, ToVersion: 2,
-			FromHash: "h2", ToHash: "h2", Identical: true,
+			FromHash: "h2", ToHash: "h2", Identical: true, UnifiedDiff: new(string),
 		}))
 		covSetFlags(t, routineDiffCmd, map[string]string{"from": "2", "to": "2"})
 		out := covCaptureStdoutCli3(t, func() {
