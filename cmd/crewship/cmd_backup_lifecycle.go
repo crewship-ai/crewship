@@ -712,7 +712,11 @@ func printWhatStays(files []backup.CrewFiles, rows map[string]int, later []strin
 		fmt.Printf("%d rows of the backup are here already and stay as they are today.\n", n)
 	}
 	if dryRun {
-		fmt.Println("A dry run writes nothing. The restore checks once more that nothing here is lost, and stops if something would be.")
+		fmt.Println("A dry run leaves workspace data and crew files unchanged. The restore checks again before applying changes.")
+		if len(later) > 0 && !dockerSkipped {
+			cli.PrintWarning("These crews are missing, so their files would need a separate restore after the crews start: " + strings.Join(later, ", "))
+		}
+		return
 	}
 	if len(later) > 0 && !dockerSkipped {
 		cli.PrintWarning("These crews are not here now, so their files are not added yet: " + strings.Join(later, ", ") +
@@ -743,6 +747,9 @@ func printRestoreChanges(kept int, renamed []string, changes []backup.RestoreCha
 			}
 			line += ")"
 		}
+		if dryRun && change.Next != "" {
+			change.Next = "After a restore: " + change.Next
+		}
 		fmt.Println(line + ". " + change.Next)
 	}
 }
@@ -762,7 +769,9 @@ func printRestoreGaps(restored, present, missing, conflicts int, incomplete []ba
 	if missing > 0 {
 		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) are not in this bundle: their chat attachments will not download.", missing))
 	}
-	if conflicts > 0 {
+	if dryRun && conflicts > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) would be left alone because a different file already sits at the same path.", conflicts))
+	} else if conflicts > 0 {
 		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) were left alone because a different file already sits at the same path.", conflicts))
 	}
 	if len(incomplete) > 0 {
@@ -774,7 +783,11 @@ func printRestoreGaps(restored, present, missing, conflicts int, incomplete []ba
 			}
 			lines = append(lines, l)
 		}
-		cli.PrintWarning(fmt.Sprintf("Not restored (%d gap(s)):\n%s", backup.IncompleteCount(incomplete), strings.Join(lines, "\n")))
+		label := "Not restored"
+		if dryRun {
+			label = "Would not be restored"
+		}
+		cli.PrintWarning(fmt.Sprintf("%s (%d gap(s)):\n%s", label, backup.IncompleteCount(incomplete), strings.Join(lines, "\n")))
 	}
 	for _, e := range envs {
 		line := fmt.Sprintf("Environment %s: %s", e.Crew, e.Result)
@@ -812,20 +825,29 @@ type restoreRepairs struct {
 // Created users are a warning: somebody has to check each of them before they
 // can sign in.
 func printRestoreIdentityAndRepairs(r restoreRepairs, dryRun bool) {
-	if r.UsersCreated > 0 {
+	if dryRun && r.UsersCreated > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d person(s) would be added suspended and without a password. No instance roles would be granted.", r.UsersCreated))
+	} else if r.UsersCreated > 0 {
 		msg := fmt.Sprintf("%d person(s) from the bundle had no account here. They were added suspended and without a password, so that their work keeps its author. An instance administrator checks each of them before letting them in.", r.UsersCreated)
 		if r.InstanceRolesDropped > 0 {
 			msg += fmt.Sprintf("\n  %d of them carried an instance role in the bundle; a workspace or crew bundle never grants instance authority, so they were created without it.", r.InstanceRolesDropped)
 		}
 		cli.PrintWarning(msg)
 	}
-	if n := r.RightsNotRestored["workspace_members"]; n > 0 || r.InvitationsWaiting > 0 {
+	// The preview counts memberships but does not calculate pending invitations.
+	if n := r.RightsNotRestored["workspace_members"]; dryRun && n > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d workspace membership(s) would be left out. Existing members would keep their current roles.", n))
+	} else if !dryRun && (n > 0 || r.InvitationsWaiting > 0) {
 		cli.PrintWarning(fmt.Sprintf("Memberships, roles and grants are not taken from a backup: who is a member here keeps today's role. %d of the bundle's %d member(s) wait for an instance administrator to approve their invitation (crewship admin instance invitations).", r.InvitationsWaiting, n))
 	}
-	if r.SwitchedOff > 0 {
+	if dryRun && r.SwitchedOff > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d schedule(s), webhook(s) and automation(s) would be switched off.", r.SwitchedOff))
+	} else if r.SwitchedOff > 0 {
 		cli.PrintWarning(fmt.Sprintf("%d schedule(s), webhook(s) and automation(s) came back switched off. Turn on those that should run.", r.SwitchedOff))
 	}
-	if r.WorkEnded > 0 {
+	if dryRun && r.WorkEnded > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d run(s), mission(s) and queued task(s) would not resume after a restore.", r.WorkEnded))
+	} else if r.WorkEnded > 0 {
 		cli.PrintWarning(fmt.Sprintf("%d run(s), mission(s) and queued task(s) were under way when the backup was made. They were not continued. Start again those that are still needed.", r.WorkEnded))
 	}
 	if len(r.RevokedRowsKept) > 0 {
@@ -836,8 +858,12 @@ func printRestoreIdentityAndRepairs(r restoreRepairs, dryRun bool) {
 			n += count
 		}
 		sort.Strings(tables)
-		cli.PrintSuccess(fmt.Sprintf("Kept revoked: %d bundle row(s) across %s were not restored because they were revoked on this instance after the bundle was taken.",
-			n, strings.Join(tables, ", ")))
+		if dryRun {
+			cli.PrintSuccess(fmt.Sprintf("%d bundle row(s) would remain revoked across %s.", n, strings.Join(tables, ", ")))
+		} else {
+			cli.PrintSuccess(fmt.Sprintf("Kept revoked: %d bundle row(s) across %s were not restored because they were revoked on this instance after the bundle was taken.",
+				n, strings.Join(tables, ", ")))
+		}
 	}
 	if len(r.EnvironmentRebuilds) > 0 {
 		verb := "rebuild"

@@ -53,10 +53,14 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 	resp := map[string]any{
 		"restored_ws": "acme", "crews_count": 1, "rows_inserted": 10,
 		"users_created": 2, "instance_roles_dropped": 1,
-		"revoked_rows_kept":    map[string]any{"pipeline_webhooks": 1, "credentials": 2},
-		"environment_rebuilds": []string{"ops", "research"},
-		"migration_replays":    []int{412, 415},
-		"result":               "ok", "report_id": "rr_7",
+		"rights_not_restored": map[string]int{"workspace_members": 4},
+		"switched_off":        3, "work_ended": 5,
+		"dropped_crew_filesystems": []string{"design"},
+		"attachments_conflicts":    1,
+		"revoked_rows_kept":        map[string]any{"pipeline_webhooks": 1, "credentials": 2},
+		"environment_rebuilds":     []string{"ops", "research"},
+		"migration_replays":        []int{412, 415},
+		"result":                   "ok", "report_id": "rr_7",
 		"artifacts_kept": 3, "artifacts_renamed": []string{"plan-restored"},
 		"changes": []map[string]any{{"what": "Hooks", "state": "off", "count": 2, "names": []string{"run.failed"}, "next": "Turn the hook on in the settings."}},
 	}
@@ -75,6 +79,9 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 		for _, want := range []string{
 			"2 person(s) from the bundle had no account here. They were added suspended",
 			"1 of them carried an instance role in the bundle",
+			"3 schedule(s), webhook(s) and automation(s) came back switched off",
+			"Start again those that are still needed",
+			"Start each with",
 			"3 artifact(s) of the backup are here already and stay as they are. Nothing from the backup was added to them.",
 			"came back under a new one: plan-restored",
 			"What did not come back as it was:",
@@ -95,10 +102,28 @@ func TestBackupRestoreRunE_PrintsIdentityAndRepairs(t *testing.T) {
 		covResetBackupRestoreFlags(t)
 		covSetFlagCli5(t, backupRestoreCmd, "dry-run", "true")
 		stub.OnPost("/api/v1/admin/backups/restore", clitest.JSONResponse(200, resp))
+		var err error
 		out := covCaptureAll(t, func() {
-			_ = backupRestoreCmd.RunE(backupRestoreCmd, []string{"/b.tar"})
+			err = backupRestoreCmd.RunE(backupRestoreCmd, []string{"/b.tar"})
 		})
-		for _, want := range []string{"Crews that would rebuild their environment", "they would be re-applied", "Nothing from the backup would be added", "What would not come back as it was:"} {
+		if err != nil {
+			t.Fatalf("RunE: %v\n%s", err, out)
+		}
+		for _, unwanted := range []string{
+			"0 of the bundle", "came back switched off", "Start again", "Turn on those",
+			"Start each with", "were added suspended", "were not restored", "A dry run writes nothing",
+		} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("unexpected %q in dry-run output:\n%s", unwanted, out)
+			}
+		}
+		for _, want := range []string{
+			"Crews that would rebuild their environment", "they would be re-applied",
+			"Nothing from the backup would be added", "What would not come back as it was:",
+			"4 workspace membership(s)", "3 schedule(s), webhook(s) and automation(s) would be switched off",
+			"5 run(s), mission(s) and queued task(s) would not resume", "would be added suspended",
+			"would remain revoked", "After a restore", "design", "1 attachment file(s) would be left alone",
+		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in dry-run output:\n%s", want, out)
 			}
