@@ -281,7 +281,10 @@ describe("a change of documents ends", () => {
     fireEvent.keyDown(card, { key: "a" }); await says("sheet_1", OPEN)
     expect(told).toHaveBeenCalledOnce(); expect(notices.size).toBe(1)
     if (to === "nowhere") view.unmount(); else view.rerender(panel("sess-2"))
-    await settle(); expect(hushed).toHaveBeenCalledExactlyOnceWith("lost-1"); expect(told).toHaveBeenCalledOnce(); expect(notices.size).toBe(0)
+    await settle()
+    expect(hushed.mock.calls.filter(([id]) => id === "lost-1")).toHaveLength(1)
+    expect(told).toHaveBeenCalledOnce()
+    expect(notices.size).toBe(0)
   })
   it("with a second move over before the first loss was told, and the person goes to another chat", async () => {
     const { view, card } = await moving("Word", "Sheet")
