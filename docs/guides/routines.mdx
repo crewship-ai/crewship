@@ -2446,6 +2446,13 @@ The estimate is intentionally labelled "estimated" everywhere it surfaces — it
 
 Publishing a changed definition creates a new immutable row in `pipeline_versions` (v79 migration); saving a draft does not. The `pipelines.head_version` column points at the current. Rollback repoints HEAD at the target version and makes its definition live — no new row is created (versions are deduped by content hash), and `routine versions` marks the new HEAD:
 
+**Check the diff and HTTP destinations before confirming.** Rollback can
+approve sending credentials to those URLs. The preview shows the credential
+types in the target version. The server selects the credentials at rollback
+time. Without a terminal, use `--yes` to skip the prompt. If the diff is too
+large (HTTP 413), `--yes` shows a warning and the destinations and continues.
+A busy server (HTTP 429) always stops rollback.
+
 ```bash
 crewship routine versions email-fetch
 crewship routine rollback email-fetch --to 3
@@ -2461,7 +2468,7 @@ History is preserved — you can roll forward to a later version by another roll
 crewship routine diff email-fetch --from 2 --to 3
 ```
 
-`rollback` calls the same endpoint automatically and prints a **"What changed"** view against the version it just rolled back from, so you see exactly what the rollback undid without a separate command. Identical versions (same `definition_hash`) print a one-line confirmation instead of an empty diff. See the [CLI reference](/cli/routine#crewship-routine-diff-%3Cslug%3E-from-n-to-m) for the JSON shape and `--format json` output.
+`rollback` requests the same diff from the live version to the target before asking for confirmation. Identical versions (same `definition_hash`) print a one-line confirmation instead of an empty diff. See the [CLI reference](/cli/routine#crewship-routine-diff-%3Cslug%3E-from-n-to-m) for the JSON shape and `--format json` output.
 
 ## The improvement loop: `routine iterate`
 
@@ -2974,7 +2981,7 @@ Fixes, in order of preference:
 | `routine pending list/cancel <id>` | Inspect / cancel deferred (`--delay` / `--debounce-key`) triggers |
 | `routine versions <slug>` | Version history |
 | `routine diff <slug> --from N --to M` | Unified diff between two versions' definitions |
-| `routine rollback <slug> --to N` | Roll back to v N (prints a post-rollback "what changed" diff) |
+| `routine rollback <slug> --to N` | Review and confirm a rollback to version N |
 | `routine export <slug>` | JSON bundle to stdout |
 | `routine import [bundle.json]` | Load from file or stdin |
 | `routine validate [file.json]` | Offline DSL check |
