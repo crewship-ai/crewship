@@ -522,6 +522,10 @@ func TestRestoreOfFilesNamesAnAgentInTheTrash(t *testing.T) {
 			{"id": "a_alice", "crew_id": "c_alpha", "slug": "alice", "name": "Alice"}, {"id": "a_dan", "crew_id": "c_beta", "slug": "dan", "name": "Dan"},
 			{"id": "a_gone", "crew_id": "c_beta", "slug": "carol", "name": "Gone"}, {"id": "a_missing", "crew_id": "c_beta", "slug": "missing", "name": "Missing"}}}}
 	rightsExec(t, db, `UPDATE agents SET deleted_at='2026-03-02T00:00:00Z' WHERE id='a_dan'`)
+	// Alice keeps her own old address. A reservation in another crew does
+	// not affect the missing agent in beta.
+	rightsExec(t, db, `UPDATE agents SET slug='alice-now' WHERE id='a_alice'`,
+		`INSERT INTO agent_slug_reservations(crew_id,slug,workspace_id,agent_id,reason) VALUES('c_alpha','missing','ws_e2e_1','a_alice','renamed')`)
 	changes, skips, err := backup.FilesOfTrashedAgents(t.Context(), db, dump)
 	if err != nil || len(changes) != 1 || !slices.Equal(changes[0].Names, []string{"Dan (a_dan): it is in the trash here", "Gone (a_gone): another one has its name now: a_carol"}) {
 		t.Errorf("listed %+v, %v", changes, err)
@@ -658,6 +662,11 @@ func TestRestoreAddsNoFilesOfWhatStaysInTheTrash(t *testing.T) {
 	}{
 		"an agent that is used today":             {nil, []string{chat, trashDan}, true, true},
 		"an agent in the trash before the backup": {[]string{trashDan}, nil, false, true},
+		"an absent agent whose name another agent reserved": {nil, []string{
+			`DELETE FROM agents WHERE id='a_dan'`,
+			`INSERT INTO agents(id,crew_id,workspace_id,name,slug,status) VALUES('a_new','c_beta','ws_e2e_1','Other','dan','IDLE')`,
+			`UPDATE agents SET slug='other' WHERE id='a_new'`,
+		}, true, true},
 		"a crew": {nil, []string{chat, `UPDATE agents SET deleted_at='2026-03-02T00:00:00Z' WHERE crew_id='c_beta'`, trashCrew}, true, false},
 		"a crew whose name another one has": {nil, []string{`DELETE FROM agents WHERE crew_id='c_beta'`, `DELETE FROM crews WHERE id='c_beta'`,
 			`INSERT INTO crews(id,workspace_id,name,slug) VALUES('c_new','ws_e2e_1','New Beta','beta')`}, false, false},
@@ -705,6 +714,16 @@ func TestRestoreAddsNoFilesOfWhatStaysInTheTrash(t *testing.T) {
 					if slices.Contains(result.DroppedCrewFilesystems, "beta") && (!files || !c.crew) {
 						t.Errorf("files only %t, dry run %t: the crew is offered to be started: %q", files, dry, result.DroppedCrewFilesystems)
 					}
+					if c.crew {
+						i := slices.IndexFunc(result.CrewFiles, func(f backup.CrewFiles) bool { return f.Crew == "beta" })
+						if i < 0 {
+							t.Fatalf("files only %t, dry run %t: missing plan for beta", files, dry)
+						}
+						plan := result.CrewFiles[i]
+						if plan.Memory != 1 || len(plan.MemoryFiles) != 1 || !strings.HasSuffix(plan.MemoryFiles[0], "carol/.memory/today.md") {
+							t.Errorf("files only %t, dry run %t: unexpected memory plan %+v", files, dry, plan)
+						}
+					}
 					var beta []string
 					for _, landed := range ops.landed {
 						if strings.HasPrefix(landed, "c_beta ") {
@@ -714,6 +733,9 @@ func TestRestoreAddsNoFilesOfWhatStaysInTheTrash(t *testing.T) {
 					all := strings.Join(beta, "\n")
 					if strings.Contains(all, "dan/") || strings.Contains(all, "nobody/") || (dry || !c.crew) && all != "" {
 						t.Errorf("files only %t, dry run %t: came back\n%s", files, dry, all)
+					}
+					if !dry && c.crew && !slices.Contains(beta, "c_beta report.txt") {
+						t.Errorf("files only %t: missing shared report in %v", files, beta)
 					}
 					if !dry && c.crew && (!strings.Contains(all, "carol/.memory/today.md") || !strings.Contains(all, "carol/report.txt")) {
 						t.Errorf("files only %t: Carol's files are missing\n%s", files, all)
