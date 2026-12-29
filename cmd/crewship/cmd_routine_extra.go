@@ -436,19 +436,25 @@ A busy server (429) or any other preview failure stops the rollback.`,
 // resolved credential IDs. Use the same step traversal as the server.
 func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, ws, slug string, target int) error {
 	path := routineVersionBase(ws, slug)
-	var versions []pipelineVersionRow
-	if err := getJSON(client, path+"/versions?limit=500", &versions); err != nil {
-		return fmt.Errorf("load routine versions: %w", err)
+	// HEAD can be older than every row on the latest versions page.
+	// Verify the live pointer against its stored version even when --yes
+	// permits an oversized diff to be skipped.
+	var live struct {
+		HeadVersion    int    `json:"head_version" yaml:"head_version"`
+		DefinitionHash string `json:"definition_hash" yaml:"definition_hash"`
+	}
+	if err := getJSON(client, path, &live); err != nil {
+		return fmt.Errorf("load current routine: %w", err)
+	}
+	if live.HeadVersion <= 0 || strings.TrimSpace(live.DefinitionHash) == "" {
+		return fmt.Errorf("cannot preview rollback: no current version for %s", slug)
 	}
 	var head pipelineVersionRow
-	for _, v := range versions {
-		if v.IsHead {
-			head = v
-			break
-		}
+	if err := getJSON(client, fmt.Sprintf("%s/versions/%d", path, live.HeadVersion), &head); err != nil {
+		return fmt.Errorf("load current routine version: %w", err)
 	}
-	if head.Version <= 0 {
-		return fmt.Errorf("cannot preview rollback: no current version for %s", slug)
+	if head.Version != live.HeadVersion || head.DefinitionHash != live.DefinitionHash {
+		return fmt.Errorf("cannot preview rollback: inconsistent current version for %s", slug)
 	}
 	yes, _ := cmd.Flags().GetBool("yes")
 	diff, err := fetchVersionDiff(client, ws, slug, head.Version, target)
@@ -465,7 +471,7 @@ func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, ws, slug stri
 	if err := getJSON(client, fmt.Sprintf("%s/versions/%d", path, target), &stored); err != nil {
 		return fmt.Errorf("load rollback target: %w", err)
 	}
-	if stored.Version != target || stored.DefinitionHash == "" || head.DefinitionHash == "" {
+	if stored.Version != target || stored.DefinitionHash == "" {
 		return fmt.Errorf("incomplete or inconsistent rollback preview for %s v%d", slug, target)
 	}
 	if !oversized && (diff.FromVersion != head.Version || diff.FromHash != head.DefinitionHash ||

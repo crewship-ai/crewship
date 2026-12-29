@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -349,11 +350,57 @@ func TestRoutineRollbackCmd(t *testing.T) {
 
 	const base = "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine"
 	const definition = `{"steps":[{"id":"call","type":"http","http":{"url":"https://partner.example/v2","credential_ref":{"type":"API_KEY"}}}],"hooks":{"on_failure":{"id":"notify","type":"http","http":{"url":"https://{{ inputs.host }}/alert","credential_ref":{"type":"SECRET"}}}}}`
+	t.Run("head outside latest 500 versions", func(t *testing.T) {
+		stub := covStub(t)
+		covResetFlags(t, routineRollbackCmd)
+		covSetFlags(t, routineRollbackCmd, map[string]string{"to": "501", "yes": "true"})
+		// After rolling back to v1, the newest 500 versions contain no HEAD.
+		page := make([]pipelineVersionRow, 500)
+		for i := range page {
+			page[i].Version = 501 - i
+		}
+		stub.OnGet(base+"/versions", clitest.JSONResponse(200, page))
+		stub.OnGet(base, clitest.JSONResponse(200, map[string]any{"head_version": 1, "definition_hash": "first"}))
+		stub.OnGet(base+"/versions/1", clitest.JSONResponse(200, pipelineVersionRow{Version: 1, DefinitionHash: "first"}))
+		stub.OnGet(base+"/versions/501", clitest.JSONResponse(200, map[string]any{"version": 501, "definition_hash": "last", "definition": json.RawMessage(definition)}))
+		unified := "-first\n+last\n"
+		stub.OnGet(base+"/diff", func(r *http.Request, body []byte) (int, []byte, string) {
+			if q := r.URL.Query(); q.Get("from") != "1" || q.Get("to") != "501" {
+				t.Errorf("wrong diff direction: %v", q)
+			}
+			return clitest.JSONResponse(200, versionDiffRow{FromVersion: 1, ToVersion: 501, FromHash: "first", ToHash: "last", UnifiedDiff: &unified})(r, body)
+		})
+		preview, err := os.CreateTemp(t.TempDir(), "preview")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer preview.Close()
+		routineRollbackCmd.SetErr(preview)
+		defer routineRollbackCmd.SetErr(nil)
+		stub.OnPost(rollbackPath, func(r *http.Request, body []byte) (int, []byte, string) {
+			shown, err := os.ReadFile(preview.Name())
+			if err != nil || !strings.Contains(string(shown), "--- my-routine (v1)\n+++ my-routine (v501)\n"+unified) ||
+				!strings.Contains(string(shown), "https://partner.example/v2") {
+				t.Errorf("missing preview before POST: %q, %v", shown, err)
+			}
+			if string(body) != `{"target_version":501}` {
+				t.Errorf("wrong rollback body: %s", body)
+			}
+			return clitest.JSONResponse(200, map[string]int{"version": 501})(r, body)
+		})
+		if err := routineRollbackCmd.RunE(routineRollbackCmd, []string{"my-routine"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(stub.CallsFor("POST", rollbackPath)) != 1 || len(stub.CallsFor("GET", base+"/versions")) != 0 {
+			t.Fatal("expected one rollback without listing versions")
+		}
+	})
+
 	for _, tc := range []struct {
-		name                                                                                               string
-		yes, accept, noTTY, noCredentials, noHead, badTarget, postError, formatting, missingDiff, nullDiff bool
-		diffError                                                                                          int
-		wantErr                                                                                            string
+		name                                                                                                                     string
+		yes, accept, noTTY, noCredentials, noHead, missingHash, badHead, badTarget, postError, formatting, missingDiff, nullDiff bool
+		diffError                                                                                                                int
+		wantErr                                                                                                                  string
 	}{
 		{name: "confirm", accept: true},
 		{name: "decline", wantErr: "aborted"},
@@ -361,6 +408,8 @@ func TestRoutineRollbackCmd(t *testing.T) {
 		{name: "confirm even without credentials", noCredentials: true, wantErr: "aborted"},
 		{name: "yes skips only prompt", yes: true},
 		{name: "missing head", yes: true, noHead: true, wantErr: "no current version"},
+		{name: "missing live hash", yes: true, missingHash: true, wantErr: "no current version"},
+		{name: "inconsistent head even for oversized diff", yes: true, badHead: true, diffError: 413, wantErr: "inconsistent current version"},
 		{name: "changed target", yes: true, badTarget: true, wantErr: "inconsistent"},
 		{name: "formatting", yes: true, formatting: true},
 		{name: "missing diff", yes: true, missingDiff: true, wantErr: "missing unified_diff"},
@@ -378,7 +427,18 @@ func TestRoutineRollbackCmd(t *testing.T) {
 			if tc.yes {
 				covSetFlags(t, routineRollbackCmd, map[string]string{"yes": "true"})
 			}
-			stub.OnGet(base+"/versions", clitest.JSONResponse(200, []pipelineVersionRow{{Version: 4}, {Version: 3, IsHead: !tc.noHead, DefinitionHash: "old"}, {Version: 2}}))
+			live := map[string]any{"head_version": 3, "definition_hash": "old"}
+			if tc.noHead {
+				delete(live, "head_version")
+			}
+			if tc.missingHash {
+				delete(live, "definition_hash")
+			}
+			if tc.badHead {
+				live["definition_hash"] = "changed"
+			}
+			stub.OnGet(base, clitest.JSONResponse(200, live))
+			stub.OnGet(base+"/versions/3", clitest.JSONResponse(200, pipelineVersionRow{Version: 3, DefinitionHash: "old"}))
 			if tc.missingDiff {
 				stub.OnGet(base+"/diff", clitest.JSONResponse(200, map[string]any{"from_version": 3, "to_version": 2, "from_hash": "old", "to_hash": "new", "identical": false}))
 			} else if tc.nullDiff {

@@ -84,9 +84,11 @@ func TestAcceptance_RoutineRollbackDiffRefusals(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case r.Method == "GET" && r.URL.Path == prefix+"/versions":
+				case r.Method == "GET" && r.URL.Path == prefix:
+					_, _ = io.WriteString(w, `{"head_version":2,"definition_hash":"old"}`)
+				case r.Method == "GET" && r.URL.Path == prefix+"/versions/2":
 					versions.Add(1)
-					_, _ = io.WriteString(w, `[{"version":2,"is_head":true,"definition_hash":"old"},{"version":1,"definition_hash":"new"}]`)
+					_, _ = io.WriteString(w, `{"version":2,"definition_hash":"old"}`)
 				case r.Method == "GET" && r.URL.Path == prefix+"/versions/1":
 					_, _ = io.WriteString(w, `{"version":1,"definition_hash":"new","definition":{"steps":[{"id":"plain","type":"wait"}]}}`)
 				case r.Method == "POST" && r.URL.Path == prefix+"/rollback":
