@@ -23,7 +23,9 @@ func (h *ProvisioningHandler) stopWhenSuperseded(ctx context.Context, crewID, wo
 	h.mu.Lock()
 	job.recheck = recheck
 	h.mu.Unlock()
+	finish := beginBackgroundWork()
 	go func() {
+		defer finish()
 		for {
 			select {
 			case <-buildCtx.Done():
