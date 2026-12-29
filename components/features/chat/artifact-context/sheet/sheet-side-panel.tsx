@@ -1,7 +1,7 @@
 "use client"
 import { keyboardAwaited } from "@/components/ui/confirm-host"
 import { SheetIcon } from "./sheet-icon"
-import { useCallback, useContext, useEffect, useRef, useState, type MutableRefObject } from "react"
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react"
 import { Maximize2, Minimize2, Share2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { HintTooltip } from "@/components/ui/hint-tooltip"
@@ -139,6 +139,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   }, [askEditor, stayHere]))
   // It agreed to close: what waited opens in the same moment, before this panel and its guard are gone.
   const closed = useRef(false)
+  const [closeCount, setCloseCount] = useState(0)
+  useLayoutEffect(() => { closed.current = false }, [closeCount])
   useUnsavedNavigationGuard(leaving || Boolean(status?.holderIsMe) || mayHoldWork(status), "", saveOrAsk, { done: closed, closer: prepareLeaveRef })
   useEffect(() => { if (dirtyRef) dirtyRef.current = mayHoldWork(status) }, [dirtyRef, status])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
@@ -185,8 +187,10 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
       } finally { if (!closes) onClosing?.(false) }
       if (!closes) { stayHere(); return }
     }
+    // Until this panel is taken away: a press may come after `onClose` and before that, and would be refused for a Sheet
+    // that is gone. A panel that stays after all, once that is drawn, guards itself again.
     closed.current = true
-    try { onClose() } finally { closed.current = false }
+    try { onClose() } finally { setCloseCount(count => count + 1) }
   }, [closing, status, onClose, onClosing, onCancelNext, askEditor, stayHere, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
