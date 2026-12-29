@@ -2,6 +2,7 @@ package chataudience
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 )
 
@@ -24,9 +25,7 @@ func ChatTextOfRun(ctx context.Context, db Queryer, workspaceID, runID string) (
 	var shared bool
 	var r ChatTextRun
 	var starter, authority string
-	err := db.QueryRowContext(ctx, `SELECT `+RoutineRunSharedSQL("asked.id", "asked.workspace_id")+`,COALESCE(`+routineRunChatSQL("asked.id", "asked.workspace_id")+`,''),
- CASE WHEN COALESCE(asked.invoking_agent_id,'')='' THEN COALESCE(asked.invoking_user_id,'') ELSE '' END,
- COALESCE((SELECT o.human_authority FROM execution_origins o WHERE o.id=asked.chat_origin_id AND +o.workspace_id=asked.workspace_id),'')
+	err := db.QueryRowContext(ctx, `SELECT `+chatTextColumns()+`
  FROM pipeline_runs asked WHERE asked.id=? AND asked.workspace_id=?`, runID, workspaceID).Scan(&shared, &r.ChatID, &starter, &authority)
 	if err != nil {
 		return nil, err
@@ -34,13 +33,7 @@ func ChatTextOfRun(ctx context.Context, db Queryer, workspaceID, runID string) (
 	if shared {
 		return nil, nil
 	}
-	var receipt Receipt
-	if r.PersonID = starter; starter == "" {
-		if json.Unmarshal([]byte(authority), &receipt) != nil || receipt.ChatID != r.ChatID || receipt.WorkspaceID != workspaceID || receipt.MemberID == "" || receipt.ChatGeneration == "" {
-			return &r, nil
-		}
-		r.PersonID = receipt.UserID
-	}
+	r.PersonID = chatStarter(workspaceID, r.ChatID, starter, authority)
 	if r.ChatID == "" || r.PersonID == "" {
 		return &r, nil
 	}
@@ -71,3 +64,81 @@ func SendDecideSQL(run, workspace string) string {
 }
 
 func SendDecideArgs(userID string) []any { return append([]any{userID}, Args(userID)...) }
+
+func chatTextColumns() string {
+	return ` ` + RoutineRunSharedSQL("asked.id", "asked.workspace_id") + `,COALESCE(` + routineRunChatSQL("asked.id", "asked.workspace_id") + `,''),
+ CASE WHEN COALESCE(asked.invoking_agent_id,'')='' THEN COALESCE(asked.invoking_user_id,'') ELSE '' END,
+ COALESCE((SELECT o.human_authority FROM execution_origins o WHERE o.id=asked.chat_origin_id AND +o.workspace_id=asked.workspace_id),'')`
+}
+
+func chatStarter(workspaceID, chatID, starter, authority string) string {
+	if starter != "" {
+		return starter
+	}
+	var receipt Receipt
+	if json.Unmarshal([]byte(authority), &receipt) != nil || receipt.ChatID != chatID || receipt.WorkspaceID != workspaceID || receipt.MemberID == "" || receipt.ChatGeneration == "" {
+		return ""
+	}
+	return receipt.UserID
+}
+
+// ApprovalSource describes why an approval might have no effect.
+type ApprovalSource struct{ Closed, Known, BlockedChat bool }
+
+// ApprovalSources evaluates the same start and sharing rules for a page of
+// cards. Each run's starter, not the person reading the page, decides sharing.
+func ApprovalSources(ctx context.Context, db *sql.DB, workspaceID string, runs []string) (map[string]ApprovalSource, error) {
+	ids, err := json.Marshal(runs)
+	if err != nil {
+		return nil, err
+	}
+	closed := startOfRunSQL(closedEventStartSQL, "asked.id", "asked.workspace_id")
+	known := startOfRunSQL(`COALESCE(`+firedEventSQL("root", "id")+`,'')<>''`, "asked.id", "asked.workspace_id")
+	rows, err := db.QueryContext(ctx, `SELECT asked.id,COALESCE(`+closed+`,1),COALESCE(`+known+`,0),`+chatTextColumns()+`
+ FROM pipeline_runs asked WHERE asked.workspace_id=? AND asked.id IN (SELECT value FROM json_each(?))`, workspaceID, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sources := map[string]ApprovalSource{}
+	people := map[string]string{}
+	for rows.Next() {
+		var id, chat, starter, authority string
+		var shared bool
+		var source ApprovalSource
+		if err := rows.Scan(&id, &source.Closed, &source.Known, &shared, &chat, &starter, &authority); err != nil {
+			return nil, err
+		}
+		source.BlockedChat = !source.Closed && !shared
+		if source.BlockedChat && chat != "" {
+			if person := chatStarter(workspaceID, chat, starter, authority); person != "" {
+				people[id] = person
+			}
+		}
+		sources[id] = source
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(people) == 0 {
+		return sources, nil
+	}
+	viewers, err := json.Marshal(people)
+	if err != nil {
+		return nil, err
+	}
+	permitted, err := db.QueryContext(ctx, `SELECT viewer.run FROM (SELECT key AS run,value AS id FROM json_each(?)) viewer
+ CROSS JOIN (SELECT ? AS ws) scope WHERE `+ofViewer(SendDecideSQL("viewer.run", "scope.ws")), string(viewers), workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer permitted.Close()
+	for permitted.Next() {
+		var id string
+		if err := permitted.Scan(&id); err != nil {
+			return nil, err
+		}
+		sources[id] = ApprovalSource{}
+	}
+	return sources, permitted.Err()
+}

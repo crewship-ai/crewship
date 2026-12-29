@@ -319,7 +319,7 @@ func TestInboxRoutinePageQueryCount(t *testing.T) {
  INSERT INTO pipeline_waitpoints(token,workspace_id,pipeline_run_id,step_id,kind,status,timeout_at)
  SELECT 'bulk-'||i,workspace_id,pipeline_run_id,step_id,kind,status,timeout_at FROM n,pipeline_waitpoints WHERE token=?`, token)
 	r.do(`INSERT INTO inbox_items(id,workspace_id,kind,source_id,target_user_id,title,state,created_at)
- SELECT token,workspace_id,'waitpoint',token,'admin','Approve','unread','2099-01-01' FROM pipeline_waitpoints WHERE token LIKE 'bulk-%'`)
+ SELECT CASE WHEN token='bulk-1' THEN 'top' ELSE token END,workspace_id,'waitpoint',token,'admin','Approve','unread','2099-01-01' FROM pipeline_waitpoints WHERE token LIKE 'bulk-%'`)
 	r.do(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<250)
  INSERT INTO inbox_items(id,workspace_id,kind,source_id,target_user_id,title,state,payload_json,created_at)
  SELECT 'note-'||i,?,'message','note-'||i,'admin','Update','unread','{"subkind":"approved_not_sent","routine_id":"p-bulk"}','2099-01-01' FROM n`, r.ws)
@@ -339,7 +339,7 @@ func TestInboxRoutinePageQueryCount(t *testing.T) {
 	}
 	small, full := count("2", 2), count("500", 500)
 	t.Logf("SQL statements for 2/500 rows: %d/%d", small, full)
-	if full > small+1 {
+	if full != small {
 		t.Errorf("statement count grew with page size: %d to %d", small, full)
 	}
 }

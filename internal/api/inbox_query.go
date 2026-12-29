@@ -186,7 +186,7 @@ func parseInboxFilters(params url.Values, nowFn func() time.Time) (inboxFilters,
 		// instr, not LIKE: the text is searched for, never interpreted, so a
 		// % or _ typed into the box means itself.
 		hay := []string{
-			`lower(title)`, `lower(CASE WHEN kind='failed_run' THEN ` + setupfail.BeforeQuotedSQL("body_md") + ` ELSE COALESCE(body_md, '') END)`, `lower(COALESCE(sender_name, ''))`, `lower(kind)`,
+			`lower(title)`, `lower(routine_name)`, `lower(CASE WHEN kind='failed_run' THEN ` + setupfail.BeforeQuotedSQL("body_md") + ` ELSE COALESCE(body_md, '') END)`, `lower(COALESCE(sender_name, ''))`, `lower(kind)`,
 			`lower(COALESCE(` + inboxPayloadText("agent_name") + `, ''))`,
 			`lower(COALESCE(` + inboxPayloadText("agent_slug") + `, ''))`,
 		}

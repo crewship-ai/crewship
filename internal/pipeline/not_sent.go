@@ -281,38 +281,67 @@ const (
 // ApprovalWarning says what an open approval would not do, and is empty when
 // nothing stands in its way.
 func ApprovalWarning(ctx context.Context, db *sql.DB, workspaceID, token string) (string, error) {
-	var runID, stepID, definition string
-	err := db.QueryRowContext(ctx, `SELECT w.pipeline_run_id,w.step_id,COALESCE((SELECT v.definition_json FROM pipeline_versions v WHERE v.pipeline_id=r.pipeline_id AND v.version=r.pipeline_version),(SELECT p.definition_json FROM pipelines p WHERE p.id=r.pipeline_id),'')
+	warnings, err := ApprovalWarnings(ctx, db, workspaceID, []string{token})
+	return warnings[token], err
+}
+
+// ApprovalWarnings looks up all pending cards on a page in a bounded number of queries.
+func ApprovalWarnings(ctx context.Context, db *sql.DB, workspaceID string, tokens []string) (map[string]string, error) {
+	raw, err := json.Marshal(tokens)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT w.token,w.pipeline_run_id,w.step_id,COALESCE((SELECT v.definition_json FROM pipeline_versions v WHERE v.pipeline_id=r.pipeline_id AND v.version=r.pipeline_version),(SELECT p.definition_json FROM pipelines p WHERE p.id=r.pipeline_id),'')
  FROM pipeline_waitpoints w JOIN pipeline_runs r ON r.id=w.pipeline_run_id AND r.workspace_id=w.workspace_id
- WHERE w.token=? AND w.workspace_id=? AND w.status='pending' AND w.kind='approval'`, token, workspaceID).Scan(&runID, &stepID, &definition)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
+ WHERE w.token IN (SELECT value FROM json_each(?)) AND w.workspace_id=? AND w.status='pending' AND w.kind='approval'`, string(raw), workspaceID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	closed, err := chataudience.RunStartedByClosedEvent(ctx, db, workspaceID, runID)
+	defer rows.Close()
+	type card struct{ token, run, step, definition string }
+	var cards []card
+	var runs []string
+	for rows.Next() {
+		var c card
+		if err := rows.Scan(&c.token, &c.run, &c.step, &c.definition); err != nil {
+			return nil, err
+		}
+		cards = append(cards, c)
+		runs = append(runs, c.run)
+	}
+	if err := rows.Err(); err != nil || len(cards) == 0 {
+		return nil, err
+	}
+	sources, err := chataudience.ApprovalSources(ctx, db, workspaceID, runs)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	warnings := map[string]string{}
+	for _, c := range cards {
+		source, ok := sources[c.run]
+		if !ok {
+			return nil, sql.ErrNoRows
+		}
+		warnings[c.token] = approvalWarning(c.step, c.definition, source)
+	}
+	return warnings, nil
+}
+
+func approvalWarning(stepID, definition string, source chataudience.ApprovalSource) string {
+	closed := source.Closed
 	why := warnUnknownStart
 	if closed {
-		known, err := chataudience.RunStartKnown(ctx, db, workspaceID, runID)
-		if err != nil {
-			return "", err
-		}
-		if known {
+		if source.Known {
 			why = warnClosedEvent
 		}
 	} else {
-		source, err := chataudience.ChatTextOfRun(ctx, db, workspaceID, runID)
-		if err != nil || source == nil || source.MaySend || IsSendApprovalStepKey(stepID) {
-			return "", err
+		if !source.BlockedChat || IsSendApprovalStepKey(stepID) {
+			return ""
 		}
 		why = warnChatText
 	}
 	if !IsCrewshipApprovalStepKey(stepID) {
-		return warnStepMayNotRun + why, nil
+		return warnStepMayNotRun + why
 	}
 	var dsl DSL
 	if json.Unmarshal([]byte(definition), &dsl) == nil {
@@ -322,10 +351,10 @@ func ApprovalWarning(ctx context.Context, db *sql.DB, workspaceID, token string)
 				event = event.in(&dsl)
 			}
 			if event.refuseAction(*step) == nil {
-				return "", nil
+				return ""
 			}
-			return warnStepWillNotRun + why, nil
+			return warnStepWillNotRun + why
 		}
 	}
-	return warnStepMayNotRun + why, nil
+	return warnStepMayNotRun + why
 }

@@ -359,7 +359,7 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 		COALESCE(thread_key, ''), COALESCE(attention_class, ''), actions_json,
 		COALESCE(inbox_items.read_at, ''), COALESCE(resolved_at, ''),
 		COALESCE(resolved_by_user_id, ''), COALESCE(resolved_action, ''),
-		created_at, updated_at, text_access
+		created_at, updated_at, text_access, routine_name
 	FROM `)
 	// The items are chosen from the table, and only then is their text decided.
 	items := strings.Builder{}
@@ -409,8 +409,8 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 		args = append(args, pageArgs...)
 		page, pageArgs = newest, nil
 	}
-	q.WriteString(chataudience.InboxForReader(items.String()) + inboxReadsJoinClause + " WHERE 1" + filters.clause + page)
-	args = append(args, user.ID, user.ID)
+	q.WriteString(inboxForReader(items.String()) + inboxReadsJoinClause + " WHERE 1" + filters.clause + page)
+	args = append(args, user.ID, user.ID, user.ID)
 	args = append(append(args, filters.args...), pageArgs...)
 
 	rows, err := h.db.QueryContext(r.Context(), q.String(), args...)
@@ -442,7 +442,7 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 			&item.ThreadKey, &item.AttentionClass, &actionsJSON,
 			&item.ReadAt, &item.ResolvedAt,
 			&item.ResolvedByUserID, &item.ResolvedAction,
-			&item.CreatedAt, &item.UpdatedAt, &text,
+			&item.CreatedAt, &item.UpdatedAt, &text, &item.RoutineName,
 		); err != nil {
 			h.logger.Error("inbox scan", "error", err)
 			continue
@@ -455,6 +455,7 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal([]byte(actionsJSON), &item.Actions)
 		}
 		item.withholdSource(text)
+		item.addRoutineName()
 		out = append(out, item)
 	}
 	hasMore := scanned > limit
@@ -472,7 +473,6 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 	h.enrichAgentAvatars(r.Context(), out)
 	h.enrichEscalationFourEyes(r.Context(), workspaceID, out)
 	h.warnAboutApprovals(r.Context(), workspaceID, out)
-	h.nameStoppedRoutines(r.Context(), workspaceID, user.ID, out)
 
 	// Bell badge fetched in the same response so the UI doesn't need
 	// a second round-trip on every poll. Cheap because it's a partial-
@@ -595,7 +595,7 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	visClause, visArgs := inboxVisibilityClause(user.ID, role)
-	args := append(append([]interface{}{id, workspaceID}, visArgs...), user.ID, user.ID)
+	args := append(append([]interface{}{id, workspaceID}, visArgs...), user.ID, user.ID, user.ID)
 	var item inboxItemResponse
 	var blocking int
 	var payloadJSON, actionsJSON string
@@ -608,8 +608,8 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 		COALESCE(thread_key, ''), COALESCE(attention_class, ''), actions_json,
 		COALESCE(inbox_items.read_at, ''), COALESCE(resolved_at, ''),
 		COALESCE(resolved_by_user_id, ''), COALESCE(resolved_action, ''),
-		created_at, updated_at, text_access
-	FROM `+chataudience.InboxForReader(`SELECT * FROM inbox_items WHERE id = ? AND workspace_id = ?`+visClause)+inboxReadsJoinClause,
+		created_at, updated_at, text_access, routine_name
+	FROM `+inboxForReader(`SELECT * FROM inbox_items WHERE id = ? AND workspace_id = ?`+visClause)+inboxReadsJoinClause,
 		args...).Scan(
 		&item.ID, &item.WorkspaceID, &item.Kind, &item.SourceID,
 		&item.TargetUserID, &item.TargetRole,
@@ -619,7 +619,7 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 		&item.ThreadKey, &item.AttentionClass, &actionsJSON,
 		&item.ReadAt, &item.ResolvedAt,
 		&item.ResolvedByUserID, &item.ResolvedAction,
-		&item.CreatedAt, &item.UpdatedAt, &text,
+		&item.CreatedAt, &item.UpdatedAt, &text, &item.RoutineName,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "not found")
@@ -638,11 +638,11 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(actionsJSON), &item.Actions)
 	}
 	item.withholdSource(text)
+	item.addRoutineName()
 	batch := []inboxItemResponse{item}
 	h.enrichAgentAvatars(r.Context(), batch)
 	h.enrichEscalationFourEyes(r.Context(), workspaceID, batch)
 	h.warnAboutApprovals(r.Context(), workspaceID, batch)
-	h.nameStoppedRoutines(r.Context(), workspaceID, user.ID, batch)
 	// Detail only. Two indexed queries for one item; the list deliberately does
 	// not pay this per row.
 	h.enrichKeeperEvidence(r.Context(), workspaceID, &batch[0])

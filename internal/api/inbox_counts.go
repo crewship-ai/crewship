@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // inboxSpace names the three Inbox spaces the Harbor 2 UI sorts items into.
@@ -112,8 +110,8 @@ func (h *InboxHandler) Counts(w http.ResponseWriter, r *http.Request) {
 		     ELSE '` + inboxSpaceUpdates + `' END AS space,
 		COUNT(*),
 		SUM(CASE WHEN ` + inboxEffectiveStateExpr + ` = 'unread' THEN 1 ELSE 0 END)` + facets + `
-	FROM ` + chataudience.InboxForReader(items) + inboxReadsJoinClause + ` WHERE 1` + filters.clause + ` GROUP BY kind, space`
-	args = append(append(args, itemArgs...), user.ID, user.ID)
+	FROM ` + inboxForReader(items) + inboxReadsJoinClause + ` WHERE 1` + filters.clause + ` GROUP BY kind, space`
+	args = append(append(args, itemArgs...), user.ID, user.ID, user.ID)
 	args = append(args, filters.args...)
 
 	rows, err := h.db.QueryContext(r.Context(), query, args...)
