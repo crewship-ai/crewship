@@ -2829,7 +2829,7 @@ jobs:
       - name: Upload and reconcile exact macOS coverage
         if: matrix.platform == 'macos-arm64'
         timeout-minutes: 5
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v8, Node 24
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9, Node 24
         with:
           script: |
             await exec.exec('python3', ['scripts/ci/native_coverage_upload.py', process.execPath])
