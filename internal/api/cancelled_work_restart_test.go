@@ -16,8 +16,9 @@ import (
 // unwinding. The scheduled and webhook handlers release their runtime use
 // after closing the output buffer, including its last write to the log.
 type restartTestContainer struct {
-	verticalContainer
-	gate provider.RuntimeUseGate
+	*stoppableContainer
+	gate    provider.RuntimeUseGate
+	stopped bool // guarded by cliMu
 }
 
 var _ provider.CrewRuntimeUseProvider = (*restartTestContainer)(nil)
@@ -38,6 +39,31 @@ func (c *restartTestContainer) RetainCrewRuntimeUse(ctx context.Context, crew, i
 	return provider.NewRuntimeUse(crew, id, release), nil
 }
 
+// A closed run store prevents the stop signal from reaching the fake CLI.
+// Shut down the fixture itself after the assertions. The detached watcher
+// needs evidence of container termination when it cannot read the run.
+func (c *restartTestContainer) shutdown() error {
+	c.cliMu.Lock()
+	defer c.cliMu.Unlock()
+	if c.working != nil {
+		if err := c.working.Close(); err != nil {
+			return err
+		}
+		c.working = nil
+	}
+	c.stopped = true
+	return nil
+}
+
+func (c *restartTestContainer) ContainerStatus(ctx context.Context, id string) (*provider.ContainerStatus, error) {
+	c.cliMu.Lock()
+	defer c.cliMu.Unlock()
+	if c.stopped {
+		return &provider.ContainerStatus{State: "stopped"}, nil
+	}
+	return c.stoppableContainer.ContainerStatus(ctx, id)
+}
+
 // The server goes down right after a cancel. While the run records are open, the
 // dispatcher itself settles the work. Once they are closed it can only put the
 // work aside; the next server proves the end, and everything has to follow:
@@ -51,33 +77,32 @@ func TestCancelledWorkSurvivesTheEndOfTheServer(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				rig := newVerticalRig(t)
-				p := &stoppableContainer{started: make(chan struct{})}
+				p := &restartTestContainer{stoppableContainer: &stoppableContainer{started: make(chan struct{})}}
 				p.db, p.ws, p.agent = rig.db, rig.wsID, rig.agentID
 				records, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))
 				if err != nil {
 					t.Fatal(err)
 				}
 				closed := false
-				container := &restartTestContainer{}
-				rig.router.webhookHandler.container = container
+				rig.router.webhookHandler.container = p
 				// Join only at teardown: neither restart may depend on the old
 				// server finishing its writes. Keep TempDir cleanup strict.
 				t.Cleanup(func() {
-					rig.close()
-					release, idle := container.gate.TryExclusive()
-					if !idle {
-						t.Log("dispatcher stopped with the runtime still holding the fixture")
-						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-						defer cancel()
-						var err error
-						release, err = container.gate.Exclusive(ctx)
-						if err != nil {
-							t.Errorf("runtime still using the fixture at teardown: %v", err)
-						}
+					if rig.stopDispatcher != nil {
+						rig.stopDispatcher()
 					}
-					if release != nil {
+					if err := p.shutdown(); err != nil {
+						t.Errorf("stop fixture: %v", err)
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					release, err := p.gate.Exclusive(ctx)
+					if err != nil {
+						t.Errorf("runtime still using the fixture at teardown: %v", err)
+					} else {
 						defer release()
 					}
+					rig.close()
 					rig.router.logWriter.Close()
 					if !closed {
 						if err := records.Close(); err != nil {
