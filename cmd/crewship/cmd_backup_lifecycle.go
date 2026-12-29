@@ -584,8 +584,10 @@ var backupRestoreCmd = &cobra.Command{
 		// so. `rows=` counts what landed, not what was meant to (#2034).
 		if out.ColumnsDropped > 0 {
 			verb := "were dropped"
+			consequence := "Rows that needed one of those columns to satisfy a NOT NULL or a primary key did NOT land, and the restore could not report them individually."
 			if dryRun {
 				verb = "would be dropped"
+				consequence = "Rows that need one of those columns to satisfy a NOT NULL or a primary key would not be restored. The preview cannot identify individual rows."
 			}
 			details := make([]string, 0, len(out.DroppedColumns))
 			counted := 0
@@ -599,9 +601,9 @@ var backupRestoreCmd = &cobra.Command{
 			}
 			cli.PrintWarning(fmt.Sprintf(
 				"%d value(s) in this bundle %s because this instance's schema has no such column: %s%s.\n"+
-					"  The bundle was written against a different schema. Rows that needed one of those columns to satisfy a NOT NULL or a primary key did NOT land, and the restore could not report them individually.\n"+
+					"  The bundle was written against a different schema. %s\n"+
 					"  Check the tables named above before treating this restore as complete.",
-				out.ColumnsDropped, verb, strings.Join(details, ", "), more))
+				out.ColumnsDropped, verb, strings.Join(details, ", "), more, consequence))
 		}
 		// Informational, not a warning: a migrated counter is the restore
 		// doing exactly what it should with a pre-#1797 bundle (#2034).
@@ -908,6 +910,9 @@ func restoreOutcomeError(result, reportID string, gaps int, dryRun bool) error {
 	}
 	switch result {
 	case backup.RestoreResultPartial:
+		if dryRun {
+			return newPartialResultError("the restore would be partial (%d listed gap(s); see the warnings or the response fields%s)", gaps, ref)
+		}
 		return newPartialResultError("%s finished as partial: not everything in the bundle came back (%d listed gap(s); see the warnings or the response fields%s)", what, gaps, ref)
 	case backup.RestoreResultFailed:
 		return fmt.Errorf("%s failed%s", what, ref)
