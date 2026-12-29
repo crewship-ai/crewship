@@ -80,8 +80,8 @@ type WorkspaceExecutor struct {
 }
 
 // environmentsPhase reads the environments phase's outcome from the written
-// bundle's manifest: captured environments, and the crews whose environment
-// failed (recorded as incomplete, their files still in the bundle).
+// bundle's manifest. A failed environment capture still leaves the crew's
+// files in the bundle. An unreadable container contributes no files.
 func environmentsPhase(m *backup.Manifest) (status, detail string) {
 	if m == nil {
 		return "skipped", "the bundle has no manifest to read"
@@ -108,6 +108,10 @@ func environmentsPhase(m *backup.Manifest) (status, detail string) {
 		return "skipped", fmt.Sprintf("%d crew container(s) could not be read", missing)
 	case n == 0 && failed == 0:
 		return "skipped", "no crew container to capture"
+	case missing > 0 && failed > 0:
+		return "failed", fmt.Sprintf("%d environment(s) captured, %d capture(s) failed, %d crew container(s) could not be read", n, failed, missing)
+	case missing > 0:
+		return "failed", fmt.Sprintf("%d environment(s) captured, %d crew container(s) could not be read", n, missing)
 	case failed > 0:
 		return "failed", fmt.Sprintf("%d environment(s) captured, %d not captured (their files are in the bundle)", n, failed)
 	}
