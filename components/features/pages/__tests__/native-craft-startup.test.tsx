@@ -1,6 +1,7 @@
 import {webcrypto} from 'node:crypto'
 import {act,cleanup,render,screen,fireEvent} from '@testing-library/react'
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
+import * as readLoss from '@/lib/mooring/native-read-loss'
 import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
 import type {NativeEditorPort,NativeEditorPortOptions,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost} from '../native-craft-editor-host'
@@ -301,12 +302,21 @@ describe('startup limits and fail-closed admission',()=>{
   expect(client.save).not.toHaveBeenCalled();expect(mock.journal).not.toHaveBeenCalled()
  })
  it('retires a generic admission during import without reviving it on late completion',async()=>{
+  // Reopening waits for the draft read check. Keep its reply under this test's
+  // control instead of racing a real draft-key request against the fake clock.
+  let answer!:(lost:boolean)=>void
+  const pending=new Promise<boolean>(resolve=>{answer=resolve})
+  const check=vi.spyOn(readLoss,'verifyNativeReadLoss').mockReturnValueOnce(pending)
   await mount('wordcraft');await tick(8000)
   const ended=document.querySelector('iframe'),admissions=mock.client.mock.calls.length
   act(()=>stream?.('session_retired',{draft:'retain',reason:'authority_changed'}));await tick(900)
   expect(document.querySelector('iframe')).toBeNull();expect(client.close).toHaveBeenCalled()
+  expect(check).toHaveBeenCalledOnce()
+  await tick(1200) // Past the first retry window, still waiting for the answer.
+  expect(mock.client.mock.calls.length).toBe(admissions)
+  answer(false)
   // Only a new admission may show the document again; the ended import never does.
-  await tick(15100)
+  await tick(13900)
   expect(mock.client.mock.calls.length).toBe(admissions+1)
   expect(ended).not.toBeNull();expect(ended!.isConnected).toBe(false)
   expect(screen.queryByText(/draft kept/i)).not.toBeInTheDocument();expect(client.save).not.toHaveBeenCalled()
