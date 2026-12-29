@@ -558,7 +558,9 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
           const page = await context.newPage()
           await page.goto(N.editorURL(ref))
           const host = page.getByTestId("file-craft-editor")
-          const status = host.getByRole("status")
+          // A restore also announces the new version in a separate live region.
+          const bar = host.getByTestId("craft-status-bar")
+          const status = bar.getByRole("status")
           await expect(status).toHaveText(/^Editing/, { timeout: CONNECT_MS })
           await expect(host).toHaveAttribute("data-shown-version", version, { timeout: CONNECT_MS })
           await draw(page, app, second)
@@ -582,7 +584,7 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
             previous = markers(app, original.raw)
             firstSave = undefined
           }
-          await host.getByRole("button", { name: "Stop editing" }).click()
+          await bar.getByRole("button", { name: "Stop editing", exact: true }).click()
           await expect(status).toHaveText("View only")
         } finally {
           await context.close()

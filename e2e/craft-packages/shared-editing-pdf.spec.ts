@@ -192,9 +192,9 @@ const catalog = process.env.CRAFT_GATE_CATALOG
 const hasPDF = catalog && readFileSync(catalog, "utf8").split(",").some(pin => pin.trim().startsWith("pdfcraft="))
 
 if (hasPDF) test("PDF preserves edits across browser sessions, extraction and history restore", async ({ browser }) => {
-  const storageState = await loginStorageState(ORIGIN, ACCOUNT)
-  const session = () => browser.newContext({
-    baseURL: ORIGIN, storageState, viewport: N.VIEWPORT, acceptDownloads: true,
+  // Refreshing one browser session rotates its cookies. Give each context its own login.
+  const session = async () => browser.newContext({
+    baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT, acceptDownloads: true,
   })
   const owner = await session()
   try {
