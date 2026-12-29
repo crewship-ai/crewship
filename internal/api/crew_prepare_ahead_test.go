@@ -16,10 +16,13 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 
+	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/diskusage"
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/services"
+	"github.com/crewship-ai/crewship/internal/ws"
 )
 
 // aheadWarnings receives log lines.
@@ -465,6 +468,96 @@ func TestRefreshRecentCrews(t *testing.T) {
 		close(release)
 		aheadEventually(t, "refresh", func() bool { return aheadJobStatus(h, recent) == "completed" })
 	})
+
+	for _, tc := range []struct {
+		name, limit string
+		refresh     bool
+	}{
+		{"one start per minute", ratelimitcfg.KeyProvMaxStartsPerMin, true},
+		{"one concurrent build", ratelimitcfg.KeyProvMaxConcurrentWS, true},
+		{"refresh off", ratelimitcfg.KeyProvMaxStartsPerMin, false},
+	} {
+		t.Run("chat with stale image/"+tc.name, func(t *testing.T) {
+			h, builds, _, wsID := aheadRig(t)
+			h.refreshQuiet = 20 * time.Millisecond
+			h.SetPrepareAhead(tc.refresh)
+			limits := ratelimitcfg.New(h.db)
+			if err := limits.Set(t.Context(), tc.limit, 1, ""); err != nil {
+				t.Fatal(err)
+			}
+			ratelimitcfg.SetGlobal(limits)
+			defer ratelimitcfg.SetGlobal(nil)
+			aheadCrew(t, h, wsID, "recent", "CLAUDE_CODE")
+			chat(t, h, wsID, "recent", ago(time.Hour))
+			other := aheadCrew(t, h, wsID, "other", "CODEX_CLI")
+			const ref = "local-previous"
+			mustExec(t, h.db, `UPDATE crews SET cached_image=? WHERE id=?`, ref, other)
+			if _, err := resourcelifecycle.Images(h.db).Preserve(t.Context(), []resourcelifecycle.ImageReference{{Ref: ref, Required: true}}); err != nil {
+				t.Fatal(err)
+			}
+			needs, ready, reason, err := crewImageReady(t.Context(), h.db, other, wsID, func(image string) bool { return image == ref })
+			if err != nil || !needs || ready || !strings.Contains(reason, "adapter CLIs") {
+				t.Fatalf("want a local image missing Codex: %v, %v", reason, err)
+			}
+			resumer := newFakeChatResumer()
+			h.chatResumer = resumer
+			h.wsHub = ws.NewHub(newTestLogger(), nil, ws.NopValidatorForTests, ws.NopSessionsForTests)
+			cleanup := make(chan struct{})
+			release := sync.OnceFunc(func() { close(cleanup) })
+			defer release()
+			builds.run = func(ctx context.Context, n int) error {
+				if tc.refresh && n == 1 {
+					<-ctx.Done()
+					if tc.limit == ratelimitcfg.KeyProvMaxConcurrentWS {
+						<-cleanup // retain the slot until the chat has queued
+					}
+					return ctx.Err()
+				}
+				return nil
+			}
+			h.RefreshRecentCrews()
+			if tc.refresh {
+				aheadEventually(t, "refresh started", func() bool { return len(builds.seen()) == 1 })
+			}
+			result, err := h.EnqueueForCrew(t.Context(), other, wsID)
+			if err != nil || !result.Started || (tc.refresh && result.Status != "pending") {
+				t.Fatalf("chat build: %+v, %v", result, err)
+			}
+			msg := chatbridge.PendingChatMessage{UserID: "user-1", ChatID: "chat-other", Content: "first message"}
+			msg.Opts.UserMessagePersisted = true
+			if !h.AttachPendingMessage(other, msg) {
+				t.Fatal("chat had no build to join")
+			}
+			release()
+			if tc.refresh && tc.limit == ratelimitcfg.KeyProvMaxStartsPerMin {
+				h.rateLimiter.mu.Lock()
+				h.rateLimiter.recentStarts[wsID][0] = time.Now().Add(-time.Minute)
+				h.rateLimiter.mu.Unlock()
+			}
+			select {
+			case call := <-resumer.called:
+				if call.content != msg.Content || !call.opts.UserMessagePersisted || resumer.callCount() != 1 {
+					t.Fatalf("expected one resume of the saved message, got %+v", call)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("chat did not resume")
+			}
+			h.Stop()
+			if !waitForBackgroundWork(5 * time.Second) {
+				t.Fatal("builds did not stop")
+			}
+			// The refresh can retry after the chat finishes.
+			var chatBuilds int
+			for _, key := range builds.seen() {
+				if strings.Contains(key, `"codex"`) {
+					chatBuilds++
+				}
+			}
+			if chatBuilds != 1 || resumer.callCount() != 1 {
+				t.Fatalf("got %d Codex builds and %d resumes", chatBuilds, resumer.callCount())
+			}
+		})
+	}
 
 	t.Run("gives way to whoever starts another crew, and comes back", func(t *testing.T) {
 		for _, tc := range []struct {

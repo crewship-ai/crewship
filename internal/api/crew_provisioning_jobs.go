@@ -619,6 +619,19 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 		}
 	}
 
+	// A selected image can be present but lack the current agent's CLI.
+	// Preserve already rejected missing images. Check coverage outside mu
+	// so a chat that needs a replacement can use the bounded build queue.
+	canWait := request.previous != nil
+	if !canWait && request.automatic {
+		if selectedImage.String == "" {
+			canWait = request.ahead == nil || !request.ahead.yields
+		} else if request.ahead == nil {
+			needsBuild, ready, _, err := crewImageReady(ctx, h.db, crewID, workspaceID, nil)
+			canWait = err == nil && needsBuild && !ready
+		}
+	}
+
 	// Reserve and publish under the same lock so a concurrent retry sees
 	// the winner without consuming a second start. Never sleep under mu.
 	h.mu.Lock()
@@ -636,7 +649,6 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 		return EnqueueResult{}, nil
 	}
 	admissionErr := h.rateLimiter.tryAcquire(workspaceID)
-	canWait := request.previous != nil || (request.automatic && (request.ahead == nil || !request.ahead.yields) && selectedImage.String == "")
 	if admissionErr != nil && (!canWait || !errors.Is(admissionErr, ErrRateLimited)) {
 		h.mu.Unlock()
 		return EnqueueResult{}, admissionErr
