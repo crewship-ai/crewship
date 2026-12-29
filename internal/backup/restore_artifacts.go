@@ -199,10 +199,13 @@ func giveFreeNames(ctx context.Context, tx *sql.Tx, dump *DBDump) (renamed []str
 			continue
 		}
 		for n := 1; ; n++ {
-			name := slug + "-restored"
+			suffix := "-restored"
 			if n > 1 {
-				name = fmt.Sprintf("%s-restored-%d", slug, n)
+				suffix = fmt.Sprintf("-restored-%d", n)
 			}
+			// Page slugs are ASCII and at most 64 bytes (pages.Document.Validate).
+			// Check the final address because truncation can create another collision.
+			name := slug[:min(len(slug), 64-len(suffix))] + suffix
 			if coming[name] {
 				continue
 			}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -139,6 +140,45 @@ func TestReturningArtifactGetsAFreeName(t *testing.T) {
 	}
 	if got, want := rightsList(t, db, `SELECT id||' '||slug FROM pages ORDER BY 1`), []string{"lost lost-restored-2", "new lost", "new2 lost-restored", "page page"}; !slices.Equal(got, want) {
 		t.Errorf("artifacts are %q, want %q", got, want)
+	}
+}
+
+func TestReturningArtifactKeepsAValidSlug(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	rightsExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-owner','`+ws+`','u_admin','OWNER')`)
+	add := func(id, slug string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES(?,?,?,'Report','u_admin','{}')`, id, ws, slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := strings.Repeat("a", 64)
+	add("lost", original)
+	// The bundle itself reserves the ninth candidate. The first eight
+	// belong to pages created since the backup.
+	incoming := strings.Repeat("a", 53) + "-restored-9"
+	add("incoming", incoming)
+	created := memberBackup(t, db, ws)
+	rightsExec(t, db, `DELETE FROM pages WHERE id IN ('lost','incoming')`)
+	add("replacement", original)
+	add("first", strings.Repeat("a", 55)+"-restored")
+	for n := 2; n <= 8; n++ {
+		add(fmt.Sprintf("new%d", n), fmt.Sprintf("%s-restored-%d", strings.Repeat("a", 53), n))
+	}
+	want := strings.Repeat("a", 52) + "-restored-10"
+	for _, dry := range []bool{true, false} {
+		result := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, DryRun: dry})
+		if !slices.Equal(result.ArtifactsRenamed, []string{want}) {
+			t.Errorf("dry run %t: renamed %q, want %q", dry, result.ArtifactsRenamed, want)
+		}
+	}
+	var got string
+	if err := db.QueryRow(`SELECT slug FROM pages WHERE id='lost'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("restored slug %q, want %q", got, want)
 	}
 }
 
