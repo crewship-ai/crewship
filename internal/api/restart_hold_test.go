@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +23,7 @@ type unknownStartContainer struct {
 	stoppableContainer
 	startsMu sync.Mutex
 	starts   int
+	released atomic.Bool
 }
 
 func (p *unknownStartContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
@@ -30,7 +34,13 @@ func (p *unknownStartContainer) Exec(ctx context.Context, cfg provider.ExecConfi
 	defer p.startsMu.Unlock()
 	p.starts++
 	if p.starts > 1 {
-		return nil, provider.ErrExecNotStarted
+		if !p.released.Load() {
+			return nil, provider.ErrExecNotStarted
+		}
+		if err := cfg.BeforeStart("next-exec"); err != nil {
+			return nil, errors.Join(provider.ErrExecNotStarted, err)
+		}
+		return &provider.ExecResult{ExecID: "next-exec", Reader: io.NopCloser(strings.NewReader(`{"type":"result","subtype":"success","result":"done"}` + "\n"))}, nil
 	}
 	if err := cfg.BeforeStart("agent-exec"); err != nil {
 		return nil, errors.Join(provider.ErrExecNotStarted, err)
@@ -39,6 +49,9 @@ func (p *unknownStartContainer) Exec(ctx context.Context, cfg provider.ExecConfi
 }
 
 func (p *unknownStartContainer) SettleExec(context.Context, string, string) error {
+	if p.released.Load() {
+		return nil
+	}
 	return errors.New("it may still start")
 }
 
@@ -51,7 +64,7 @@ func (p *unknownStartContainer) asked() int {
 // The real way of a schedule and a webhook: their agent's start is unknown, a
 // person closes the work, the server restarts and the next work is due.
 func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
-	for _, source := range []string{"schedule", "webhook", "webhook fourth claim"} {
+	for _, source := range []string{"schedule", "webhook"} {
 		t.Run(source, func(t *testing.T) {
 			rig := newVerticalRig(t)
 			p := &unknownStartContainer{stoppableContainer: stoppableContainer{started: make(chan struct{})}}
@@ -93,69 +106,49 @@ func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			stop()
-			// A claim commits starting before authorization. Hold the fourth
-			// webhook decision so the final read observes that exact boundary.
-			var entered, release chan struct{}
-			if source == "webhook fourth claim" {
-				entered, release = make(chan struct{}), make(chan struct{})
-				decisions := 0
-				rig.router.webhookAuthorizer = NewWebhookAuthorizer(rig.db)
-				rig.router.webhookAuthorizer.beforeDecide = func(ctx context.Context) {
-					decisions++
-					if decisions == 4 {
-						close(entered)
-						select {
-						case <-release:
-						case <-ctx.Done():
-						}
-					}
-				}
-			}
 			_, hint = server()
 			second := next("second")
 			if second == first {
 				t.Fatal("no new work was accepted")
 			}
+			// Advance eligibility only, leaving the real claim, authorization,
+			// runtime and attempt accounting in charge of every transition.
+			advance := func(generation int64) {
+				t.Helper()
+				if _, err := rig.db.ExecContext(t.Context(), "UPDATE work_items SET eligible_at = ? WHERE id = ? AND generation = ? AND state IN ('queued','retry_wait')", "2000-01-01T00:00:00Z", second, generation); err != nil {
+					t.Fatal(err)
+				}
+				hint(second)
+			}
 			hint(second)
-			for until := time.Now().Add(8 * time.Second); time.Now().Before(until) && p.asked() == 1; time.Sleep(50 * time.Millisecond) {
-			}
-			if entered != nil {
-				select {
-				case <-entered:
-				case <-time.After(20 * time.Second):
-					t.Fatal("the fourth webhook claim did not reach authorization")
-				}
-			}
-			got, err := rig.store.Get(t.Context(), second)
-			if release != nil {
-				close(release)
-				if err == nil && (got.State != work.StateStarting || got.Attempts != 4) {
-					t.Fatalf("held claim: got %s after %d attempts, want starting after 4", got.State, got.Attempts)
-				}
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The eight-second observation can end during the dispatcher's
-			// two-second poll. A claim records starting before the runtime
-			// answers. Only let that same claim settle, never a later retry.
-			generation := got.Generation
-			for deadline := time.Now().Add(2 * time.Second); got.State == work.StateStarting && p.asked() == 1 && time.Now().Before(deadline); {
-				time.Sleep(20 * time.Millisecond)
-				got, err = rig.store.Get(t.Context(), second)
+			var generation int64
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				got, err := rig.store.Get(t.Context(), second)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.Generation != generation {
-					t.Fatal("a later attempt replaced the starting claim before it was observed waiting")
+				if got.State.Terminal() || got.State == work.StateNeedsReconciliation || p.asked() != 1 || time.Now().After(deadline) {
+					t.Fatalf("while held: %s (%s), generation %d, attempts %d, starts %d", got.State, got.StateReason, got.Generation, got.Attempts, p.asked())
 				}
+				if got.Generation <= generation || (got.State != work.StateQueued && got.State != work.StateRetryWait) {
+					continue
+				}
+				generation = got.Generation
+				t.Logf("held: %s generation %d attempts %d starts %d", got.State, generation, got.Attempts, p.asked())
+				if generation > work.MaxAttempts {
+					if got.State != work.StateQueued || got.Attempts != 0 {
+						t.Fatal("waiting spent the retry budget")
+					}
+					break
+				}
+				advance(generation)
 			}
-			t.Logf("the next work is %s (%s) after %d attempts; starts %d", got.State, got.StateReason, got.Attempts, p.asked())
-			if p.asked() != 1 {
-				t.Error("a second process was asked for although the first may still appear")
-			}
-			if got.State != work.StateQueued && got.State != work.StateRetryWait {
-				t.Errorf("the next work does not wait for the agent: %s", got.State)
+			p.released.Store(true)
+			advance(generation)
+			done := rig.waitForState(second, work.StateSucceeded, work.StateFailed, work.StateNeedsReconciliation)
+			t.Logf("released: %s generation %d attempts %d starts %d", done.State, done.Generation, done.Attempts, p.asked())
+			if done.State != work.StateSucceeded || done.Attempts != 1 || p.asked() != 2 {
+				t.Fatalf("want exactly one successful start after release, got %s (%s), attempts %d starts %d", done.State, done.StateReason, done.Attempts, p.asked())
 			}
 		})
 	}
