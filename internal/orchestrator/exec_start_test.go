@@ -114,9 +114,12 @@ func TestRunWhoseProcessNeverStarted(t *testing.T) {
 // Finding no process does not free the agent while a start may be on its way.
 func TestUnknownStartHoldsTheAgentUntilItIsRuledOut(t *testing.T) {
 	for _, tc := range []struct {
-		name, status string
-		stopped      bool
-	}{{"nobody stopped it", "error", false}, {"its chat was stopped", "cancelled", true}} {
+		name, status, origin string
+		stopped              bool
+	}{
+		{"nobody stopped it", "error", DetachedConfirmedGoneOrigin, false},
+		{"its chat was stopped", "cancelled", ChatStopOrigin, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := openRunState(t, t.TempDir()+"/state.db")
 			chat, stop := ws.NewRunStop(t.Context())
@@ -180,7 +183,7 @@ func TestUnknownStartHoldsTheAgentUntilItIsRuledOut(t *testing.T) {
 					t.Fatal("the proof did not free the agent")
 				}
 			}
-			if run := storedRun(t, state, covRunID); run.Status != tc.status || !run.StopJournalPending {
+			if run := storedRun(t, state, covRunID); run.Status != tc.status || run.StopOrigin != tc.origin || !run.StopJournalPending {
 				t.Fatalf("settled as %+v", run)
 			}
 			if err := o.RunAgent(t.Context(), next, func(AgentEvent) {}); err != nil {
@@ -435,8 +438,8 @@ func TestStopDuringTheLastWriteIsNotAnsweredCleanWithoutALook(t *testing.T) {
 			}
 			a := <-answers
 			run := storedRun(t, state.Provider, covRunID)
-			if a.err != nil || a.outcome != tc.want || run.Status != "cancelled" || run.CommandMayFinish != (tc.want == AgentStopCommandMayFinish) {
-				t.Fatalf("answered %q, %v, want %q; recorded %s, a command may finish: %v", a.outcome, a.err, tc.want, run.Status, run.CommandMayFinish)
+			if a.err != nil || a.outcome != tc.want || run.StopOrigin != "agent_stop" || run.Status != "cancelled" || run.CommandMayFinish != (tc.want == AgentStopCommandMayFinish) {
+				t.Fatalf("answered %q, %v, want %q; recorded %s (%s), a command may finish: %v", a.outcome, a.err, tc.want, run.Status, run.StopOrigin, run.CommandMayFinish)
 			}
 		})
 	}
@@ -468,6 +471,39 @@ func TestStopOfARunThatHasJustEndedLooksForWhatIsLeft(t *testing.T) {
 			}
 			if run := storedRun(t, state, covRunID); run.Status != "error" {
 				t.Fatalf("an end of its own is recorded as %s", run.Status)
+			}
+		})
+	}
+}
+
+// The first read saw no stop. Only the atomic update sees who asked.
+func TestDetachedStopOriginAtLastWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, want string
+	}{
+		{"chat", ChatStopOrigin, ChatStopOrigin},
+		{"agent", "agent_stop", "agent_stop"},
+		{"unspecified", "", "agent_stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &stopAtWrite{Provider: openRunState(t, t.TempDir()+"/state.db"), inWrite: true}
+			o := New(covNewRunContainer(covRunOpts{}), state, covQuietLogger())
+			raw, err := json.Marshal(RunState{ID: covRunID, Status: "running", StartingExecID: "pending"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := state.Set(t.Context(), "agent_runs", covRunID, raw); err != nil {
+				t.Fatal(err)
+			}
+			o.unknownStarts.Store(covRunID, struct{}{})
+			state.press = func() { o.recordStopRequest(covRunID, tc.requested) }
+			status, changed, err := o.persistDetachedTerminal(state, covRunID, "error", DetachedConfirmedGoneOrigin)
+			if err != nil || !changed || status != "cancelled" {
+				t.Fatalf("status=%s changed=%v err=%v", status, changed, err)
+			}
+			run := storedRun(t, state.Provider, covRunID)
+			if run.StopOrigin != tc.want || run.Status != status || !run.StopJournalPending || !run.CommandMayFinish {
+				t.Fatalf("want cancellation from %q with an unchecked command, got %+v", tc.want, run)
 			}
 		})
 	}

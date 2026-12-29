@@ -144,9 +144,9 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 	case "recovered_absence":
 		origin, reason, summary, idleStatus = "recovered_absence", "recovered_runtime_absent", "recovered run ended without a verified outcome", "IDLE"
 	case orchestrator.ChatStopOrigin:
-		// The user stopped a chat turn a restart had left behind. The agent
+		// The user stopped a chat turn, possibly before a restart. The agent
 		// was never stopped, only that turn.
-		origin, reason, summary, idleStatus = orchestrator.ChatStopOrigin, "chat_stop_after_restart", "chat reply stopped after a server restart", "IDLE"
+		origin, reason, summary, idleStatus = orchestrator.ChatStopOrigin, "chat_stop_after_restart", "chat reply stopped by request", "IDLE"
 	case orchestrator.RoutineStopOrigin:
 		origin, reason, summary, idleStatus = orchestrator.RoutineStopOrigin, "routine_cancelled", "agent of a routine step stopped with its cancelled routine", "IDLE"
 	case orchestrator.WorkCancelOrigin:

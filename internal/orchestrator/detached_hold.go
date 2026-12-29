@@ -356,8 +356,8 @@ const detachedPersistAttempts = 3
 // matching agent.run.* audit row is written, and the journal terminal goes
 // through the durable stop outbox. Nobody else writes it: callers that saw
 // ErrDetachedStillRunning deliberately left the run open for this owner.
-// A stopped run (cancelled) projects as run.cancelled with origin
-// agent_stop; any other as run.failed with DetachedConfirmedGoneOrigin.
+// A stopped run projects as run.cancelled with the recorded stop origin,
+// falling back to agent_stop. Other runs fail with DetachedConfirmedGoneOrigin.
 //
 // Only a still-running record changes. A concurrent terminal writer (a
 // confirmed agent stop, a caller that recorded its own outcome) keeps its
@@ -431,8 +431,13 @@ func (o *Orchestrator) persistDetachedTerminal(atomic provider.AtomicStateProvid
 		// A stop stored after the last look was not looked for. That is not the
 		// same as nothing left, and only this write knows of every stop.
 		settledOrigin := origin
-		if startUnknown && current.StopRequest != nil && settled != "cancelled" {
+		if startUnknown && current.StopRequest != nil {
 			settled, settledOrigin = "cancelled", "agent_stop"
+		}
+		// A chat stop ends only the reply. Read its origin here as the
+		// request can arrive between the last check and this write.
+		if settled == "cancelled" && current.StopRequest != nil && current.StopRequest.Origin != "" {
+			settledOrigin = current.StopRequest.Origin
 		}
 		mayFinish = settled == "cancelled" &&
 			(o.StopLeftCommands(runID) || current.StopRequest != nil && !o.leftoversLookedFor(runID))

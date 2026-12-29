@@ -14,6 +14,7 @@ func TestDetachedHoldConfirmedGoneRecordsTerminal(t *testing.T) {
 		name        string
 		stored      string
 		stopHold    bool
+		request     *RunStopRequest
 		wantStatus  string
 		wantOrigin  string
 		wantPending bool
@@ -22,6 +23,9 @@ func TestDetachedHoldConfirmedGoneRecordsTerminal(t *testing.T) {
 		{name: "running record becomes failed and projected", stored: "running", wantStatus: "error", wantOrigin: DetachedConfirmedGoneOrigin, wantPending: true, wantAudit: "agent.run.failed"},
 		// Review S3: the cancellation branch's hold is a stop, not a failure.
 		{name: "stopped run becomes cancelled", stored: "running", stopHold: true, wantStatus: "cancelled", wantOrigin: "agent_stop", wantPending: true, wantAudit: "agent.run.cancelled"},
+		{name: "chat stop ends only the reply", stored: "running", stopHold: true, request: &RunStopRequest{Origin: ChatStopOrigin}, wantStatus: "cancelled", wantOrigin: ChatStopOrigin, wantPending: true, wantAudit: "agent.run.cancelled"},
+		{name: "agent stop ends the agent", stored: "running", stopHold: true, request: &RunStopRequest{Origin: "agent_stop"}, wantStatus: "cancelled", wantOrigin: "agent_stop", wantPending: true, wantAudit: "agent.run.cancelled"},
+		{name: "refused stop does not turn failure into cancellation", stored: "running", request: &RunStopRequest{Origin: ChatStopOrigin, State: StopStateRefused}, wantStatus: "error", wantOrigin: DetachedConfirmedGoneOrigin, wantPending: true, wantAudit: "agent.run.failed"},
 		// A concurrent writer that already settled the run keeps its outcome.
 		{name: "settled record keeps its outcome", stored: "completed", wantStatus: "completed", wantPending: false},
 		{name: "confirmed agent stop keeps its outcome", stored: "cancelled", wantStatus: "cancelled", wantPending: false},
@@ -33,7 +37,7 @@ func TestDetachedHoldConfirmedGoneRecordsTerminal(t *testing.T) {
 			o.SetAuditLog(rec)
 			req := covRunReq()
 			req.RunID = "run_detachedterminal"
-			raw, _ := json.Marshal(RunState{ID: req.RunID, AgentID: req.AgentID, AgentSlug: req.AgentSlug, WorkspaceID: req.WorkspaceID, ContainerID: req.ContainerID, Status: tc.stored})
+			raw, _ := json.Marshal(RunState{ID: req.RunID, AgentID: req.AgentID, AgentSlug: req.AgentSlug, WorkspaceID: req.WorkspaceID, ContainerID: req.ContainerID, Status: tc.stored, StopRequest: tc.request})
 			if err := o.state.Set(t.Context(), "agent_runs", req.RunID, raw); err != nil {
 				t.Fatal(err)
 			}
