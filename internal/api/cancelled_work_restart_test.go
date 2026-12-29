@@ -7,9 +7,36 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/bbolt"
 	"github.com/crewship-ai/crewship/internal/work"
 )
+
+// A dispatcher can park an unconfirmed stop and return while Run is still
+// unwinding. The scheduled and webhook handlers release their runtime use
+// after closing the output buffer, including its last write to the log.
+type restartTestContainer struct {
+	verticalContainer
+	gate provider.RuntimeUseGate
+}
+
+var _ provider.CrewRuntimeUseProvider = (*restartTestContainer)(nil)
+
+func (c *restartTestContainer) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewConfig) (*provider.RuntimeUse, error) {
+	id, err := c.EnsureCrewRuntime(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return c.RetainCrewRuntimeUse(ctx, cfg.ID, id)
+}
+
+func (c *restartTestContainer) RetainCrewRuntimeUse(ctx context.Context, crew, id string) (*provider.RuntimeUse, error) {
+	release, err := c.gate.Use(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return provider.NewRuntimeUse(crew, id, release), nil
+}
 
 // The server goes down right after a cancel. While the run records are open, the
 // dispatcher itself settles the work. Once they are closed it can only put the
@@ -30,7 +57,34 @@ func TestCancelledWorkSurvivesTheEndOfTheServer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer records.Close()
+				closed := false
+				container := &restartTestContainer{}
+				rig.router.webhookHandler.container = container
+				// Join only at teardown: neither restart may depend on the old
+				// server finishing its writes. Keep TempDir cleanup strict.
+				t.Cleanup(func() {
+					rig.close()
+					release, idle := container.gate.TryExclusive()
+					if !idle {
+						t.Log("dispatcher stopped with the runtime still holding the fixture")
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						var err error
+						release, err = container.gate.Exclusive(ctx)
+						if err != nil {
+							t.Errorf("runtime still using the fixture at teardown: %v", err)
+						}
+					}
+					if release != nil {
+						defer release()
+					}
+					rig.router.logWriter.Close()
+					if !closed {
+						if err := records.Close(); err != nil {
+							t.Error(err)
+						}
+					}
+				})
 				o := orchestrator.New(p, records, quietLogger())
 				o.SetIPCConfig(rig.baseURL, "vertical-internal-token")
 				rig.router.webhookHandler.orch = o
@@ -67,6 +121,7 @@ func TestCancelledWorkSurvivesTheEndOfTheServer(t *testing.T) {
 					if err := records.Close(); err != nil {
 						t.Fatal(err)
 					}
+					closed = true
 				}
 				if _, err := rig.store.RequestCancel(t.Context(), workID, source, "issue stopped"); err != nil {
 					t.Fatal(err)
