@@ -350,10 +350,10 @@ func TestRoutineRollbackCmd(t *testing.T) {
 	const base = "/api/v1/workspaces/" + covWSCli3 + "/pipelines/my-routine"
 	const definition = `{"steps":[{"id":"call","type":"http","http":{"url":"https://partner.example/v2","credential_ref":{"type":"API_KEY"}}}],"hooks":{"on_failure":{"id":"notify","type":"http","http":{"url":"https://{{ inputs.host }}/alert","credential_ref":{"type":"SECRET"}}}}}`
 	for _, tc := range []struct {
-		name                                                            string
-		yes, accept, noTTY, noCredentials, noHead, badTarget, postError bool
-		diffError                                                       int
-		wantErr                                                         string
+		name                                                                                     string
+		yes, accept, noTTY, noCredentials, noHead, badTarget, postError, formatting, missingDiff bool
+		diffError                                                                                int
+		wantErr                                                                                  string
 	}{
 		{name: "confirm", accept: true},
 		{name: "decline", wantErr: "aborted"},
@@ -362,7 +362,11 @@ func TestRoutineRollbackCmd(t *testing.T) {
 		{name: "yes skips only prompt", yes: true},
 		{name: "missing head", yes: true, noHead: true, wantErr: "no current version"},
 		{name: "changed target", yes: true, badTarget: true, wantErr: "inconsistent"},
-		{name: "oversized", yes: true, diffError: 413, wantErr: "preview refused"},
+		{name: "formatting", yes: true, formatting: true},
+		{name: "missing diff", yes: true, missingDiff: true, wantErr: "missing unified_diff"},
+		{name: "formatting confirmed", accept: true, formatting: true},
+		{name: "oversized", yes: true, diffError: 413},
+		{name: "oversized without yes", diffError: 413, wantErr: "preview refused"},
 		{name: "busy", yes: true, diffError: 429, wantErr: "preview refused"},
 		{name: "api error", yes: true, postError: true, wantErr: "target version missing"},
 	} {
@@ -374,10 +378,16 @@ func TestRoutineRollbackCmd(t *testing.T) {
 				covSetFlags(t, routineRollbackCmd, map[string]string{"yes": "true"})
 			}
 			stub.OnGet(base+"/versions", clitest.JSONResponse(200, []pipelineVersionRow{{Version: 4}, {Version: 3, IsHead: !tc.noHead, DefinitionHash: "old"}, {Version: 2}}))
-			if tc.diffError != 0 {
+			if tc.missingDiff {
+				stub.OnGet(base+"/diff", clitest.JSONResponse(200, map[string]any{"from_version": 3, "to_version": 2, "from_hash": "old", "to_hash": "new", "identical": false}))
+			} else if tc.diffError != 0 {
 				stub.OnGet(base+"/diff", clitest.ErrorResponse(tc.diffError, "preview refused"))
 			} else {
-				stub.OnGet(base+"/diff", clitest.JSONResponse(200, versionDiffRow{Slug: "my-routine", FromVersion: 3, ToVersion: 2, FromHash: "old", ToHash: "new", UnifiedDiff: "-old\n+new\n"}))
+				unified := "-old\n+new\n"
+				if tc.formatting {
+					unified = ""
+				}
+				stub.OnGet(base+"/diff", clitest.JSONResponse(200, versionDiffRow{Slug: "my-routine", FromVersion: 3, ToVersion: 2, FromHash: "old", ToHash: "new", UnifiedDiff: unified}))
 			}
 			hash, def := "new", definition
 			if tc.badTarget {
@@ -399,6 +409,12 @@ func TestRoutineRollbackCmd(t *testing.T) {
 			checkPreview := func() {
 				t.Helper()
 				want := []string{"(v3)", "(v2)", "-old", "+new"}
+				if tc.formatting {
+					want = []string{"differ only in formatting"}
+				}
+				if tc.diffError == 413 {
+					want = []string{"Warning", "413", "--yes"}
+				}
 				if tc.noCredentials {
 					want = append(want, "No HTTP credential destinations")
 				} else {
@@ -427,7 +443,11 @@ func TestRoutineRollbackCmd(t *testing.T) {
 			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("want %q, got %v", tc.wantErr, err)
 			}
-			if tc.yes && prompts != 0 || !tc.yes && prompts != 1 {
+			wantPrompts := 0
+			if !tc.yes && tc.diffError == 0 {
+				wantPrompts = 1
+			}
+			if prompts != wantPrompts {
 				t.Errorf("unexpected prompt count %d", prompts)
 			}
 			calls := stub.CallsFor("POST", rollbackPath)

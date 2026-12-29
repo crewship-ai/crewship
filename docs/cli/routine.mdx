@@ -1449,8 +1449,10 @@ instead of an empty diff. `--format json` returns `{slug, from_version,
 to_version, from_hash, to_hash, identical, unified_diff}`.
 
 `crewship routine rollback <slug> --to N` requests this diff from HEAD to
-the target before changing anything. If the preview fails, including
-`413` or `429`, the CLI stops without sending the rollback request.
+the target before changing anything. An empty diff with different hashes
+means the versions differ only in formatting. For an oversized diff (HTTP
+413), `--yes` prints a warning and the credential destinations and proceeds.
+Without `--yes`, a 413 stops rollback. HTTP 429 always stops rollback.
 
 An explicit `routine diff` refusal is an error: `413` exits 1 and says the
 comparison is too large; `429` exits 6 and asks the caller to try again shortly.
@@ -1522,7 +1524,7 @@ crewship routine rollback summarize-text --to 3
 A workspace OWNER or ADMIN can make a stored version live again without
 creating a new version. The CLI prints the diff and the target's HTTP
 credential destinations to stderr, then asks for confirmation even if
-there are no credentials. With `--yes` it still shows the preview.
+there are no credentials. With `--yes` it still shows the destinations and warns if the diff exceeds the server limit.
 
 Review each URL and credential type. A template can choose the destination
 at run time. The server resolves the actual credentials during rollback.

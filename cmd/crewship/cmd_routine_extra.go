@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -313,16 +314,29 @@ func fetchVersionDiff(client *cli.Client, path string, from, to int) (*versionDi
 	if err := cli.CheckError(resp); err != nil {
 		return nil, err
 	}
-	var out versionDiffRow
+	// An explicit empty string can be a formatting-only change. An
+	// omitted or null diff is an incomplete preview.
+	var out struct {
+		versionDiffRow
+		Diff *string `json:"unified_diff"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode diff response: %w", err)
 	}
-	return &out, nil
+	if out.Diff == nil {
+		return nil, fmt.Errorf("incomplete diff response: missing unified_diff")
+	}
+	out.UnifiedDiff = *out.Diff
+	return &out.versionDiffRow, nil
 }
 
 func printVersionDiff(w io.Writer, d *versionDiffRow, slug string) {
 	if d.Identical {
 		fmt.Fprintf(w, "v%d and v%d are identical (hash %s).\n", d.FromVersion, d.ToVersion, truncIDForCLI(d.FromHash, 12))
+		return
+	}
+	if d.UnifiedDiff == "" && d.FromHash != d.ToHash {
+		fmt.Fprintf(w, "v%d and v%d differ only in formatting.\n", d.FromVersion, d.ToVersion)
 		return
 	}
 	fmt.Fprintf(w, "--- %s (v%d)\n+++ %s (v%d)\n%s", slug, d.FromVersion, slug, d.ToVersion, d.UnifiedDiff)
@@ -381,8 +395,9 @@ another rollback. 'crewship routine versions' marks the new HEAD.
 
 Reviews the diff from HEAD to the target and lists the target's HTTP
 credential destinations before asking for confirmation. The server resolves
-credentials at rollback time. Without a terminal, pass --yes. This skips
-only the question. If the preview fails, nothing changes.`,
+credentials at rollback time. Without a terminal, pass --yes. If the diff is
+too large (413), --yes prints a warning and the destinations before continuing.
+A busy server (429) or any other preview failure stops the rollback.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		target, _ := cmd.Flags().GetInt("to")
@@ -439,8 +454,11 @@ func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, slug, path st
 	if head.Version <= 0 {
 		return fmt.Errorf("cannot preview rollback: no current version for %s", slug)
 	}
+	yes, _ := cmd.Flags().GetBool("yes")
 	diff, err := fetchVersionDiff(client, path, head.Version, target)
-	if err != nil {
+	var apiErr *cli.APIError
+	oversized := yes && errors.As(err, &apiErr) && apiErr.Status == http.StatusRequestEntityTooLarge
+	if err != nil && !oversized {
 		return fmt.Errorf("preview rollback: %w", err)
 	}
 	var stored struct {
@@ -451,9 +469,12 @@ func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, slug, path st
 	if err := getJSON(client, fmt.Sprintf("%s/versions/%d", path, target), &stored); err != nil {
 		return fmt.Errorf("load rollback target: %w", err)
 	}
-	if diff.FromVersion != head.Version || diff.FromHash != head.DefinitionHash ||
-		diff.ToVersion != target || stored.Version != target || diff.ToHash == "" || stored.DefinitionHash != diff.ToHash ||
-		diff.Identical != (diff.FromHash == diff.ToHash) || (!diff.Identical && diff.UnifiedDiff == "") {
+	if stored.Version != target || stored.DefinitionHash == "" || head.DefinitionHash == "" {
+		return fmt.Errorf("incomplete or inconsistent rollback preview for %s v%d", slug, target)
+	}
+	if !oversized && (diff.FromVersion != head.Version || diff.FromHash != head.DefinitionHash ||
+		diff.ToVersion != target || stored.DefinitionHash != diff.ToHash ||
+		diff.Identical != (diff.FromHash == diff.ToHash)) {
 		return fmt.Errorf("incomplete or inconsistent rollback preview for %s v%d", slug, target)
 	}
 	dsl, err := pipeline.Parse(stored.Definition)
@@ -464,7 +485,11 @@ func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, slug, path st
 		return fmt.Errorf("rollback definition has no steps")
 	}
 	w := bufio.NewWriter(cmd.ErrOrStderr())
-	printVersionDiff(w, diff, slug)
+	if oversized {
+		fmt.Fprintf(w, "Warning: diff from v%d to v%d is too large (HTTP 413). Continuing with --yes without a diff.\n", head.Version, target)
+	} else {
+		printVersionDiff(w, diff, slug)
+	}
 	steps := pipeline.HTTPCredentialSteps(dsl)
 	if len(steps) == 0 {
 		fmt.Fprintln(w, "\nNo HTTP credential destinations.")
@@ -481,7 +506,7 @@ func reviewRoutineRollback(cmd *cobra.Command, client *cli.Client, slug, path st
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("show rollback preview: %w", err)
 	}
-	if yes, _ := cmd.Flags().GetBool("yes"); yes {
+	if yes {
 		return nil
 	}
 	ok, err := routineApprovalConfirm(fmt.Sprintf("Roll back %s from v%d to v%d and approve the listed destinations?", slug, head.Version, target))

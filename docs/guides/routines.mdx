@@ -2449,8 +2449,9 @@ Publishing a changed definition creates a new immutable row in `pipeline_version
 **Check the diff and HTTP destinations before confirming.** Rollback can
 approve sending credentials to those URLs. The preview shows the credential
 types in the target version. The server selects the credentials at rollback
-time. Without a terminal, use `--yes` to skip the prompt. If the preview
-fails, the CLI stops even with `--yes`.
+time. Without a terminal, use `--yes` to skip the prompt. If the diff is too
+large (HTTP 413), `--yes` shows a warning and the destinations and continues.
+A busy server (HTTP 429) always stops rollback.
 
 ```bash
 crewship routine versions email-fetch

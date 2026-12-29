@@ -1,1 +1,1 @@
-- ⚠️ **Behaviour change:** `crewship routine rollback` now shows the diff and the HTTP destinations it can approve for credentials before asking for confirmation. Scripts must pass `--yes` without a terminal. If the preview fails, the CLI leaves the routine unchanged.
+- **Scripts running `crewship routine rollback` without a terminal now require `--yes`.** The CLI previews HTTP credential destinations and explains formatting-only changes. With `--yes`, an oversized diff (HTTP 413) produces a warning and rollback continues. A busy server (HTTP 429) still stops rollback.

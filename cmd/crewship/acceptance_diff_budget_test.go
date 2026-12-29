@@ -73,7 +73,7 @@ func TestAcceptance_DiffBudgetRefusals(t *testing.T) {
 	}
 }
 
-func TestAcceptance_RoutineRollbackStopsWhenDiffRefused(t *testing.T) {
+func TestAcceptance_RoutineRollbackDiffRefusals(t *testing.T) {
 	for _, status := range []int{413, 429} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var versions, posts, diffs atomic.Int32
@@ -86,7 +86,9 @@ func TestAcceptance_RoutineRollbackStopsWhenDiffRefused(t *testing.T) {
 				switch {
 				case r.Method == "GET" && r.URL.Path == prefix+"/versions":
 					versions.Add(1)
-					_, _ = io.WriteString(w, `[{"version":2,"is_head":true},{"version":1}]`)
+					_, _ = io.WriteString(w, `[{"version":2,"is_head":true,"definition_hash":"old"},{"version":1,"definition_hash":"new"}]`)
+				case r.Method == "GET" && r.URL.Path == prefix+"/versions/1":
+					_, _ = io.WriteString(w, `{"version":1,"definition_hash":"new","definition":{"steps":[{"id":"plain","type":"wait"}]}}`)
 				case r.Method == "POST" && r.URL.Path == prefix+"/rollback":
 					posts.Add(1)
 					raw, _ := io.ReadAll(io.LimitReader(r.Body, 1024))
@@ -115,6 +117,12 @@ func TestAcceptance_RoutineRollbackStopsWhenDiffRefused(t *testing.T) {
 				t.Fatal(e)
 			}
 			out, e := runFeedbackCLI(t, cfg, "routine", "rollback", "owned-routine", "--to", "1", "--yes")
+			if status == 413 {
+				if e != nil || !strings.Contains(out, "413") || !strings.Contains(out, "No HTTP credential destinations") || versions.Load() != 1 || posts.Load() != 1 || diffs.Load() != 1 {
+					t.Fatalf("expected rollback with warning: error %v output %s", e, out)
+				}
+				return
+			}
 			if e == nil || !strings.Contains(out, "diff preview refused") || versions.Load() != 1 || posts.Load() != 0 || diffs.Load() != 1 {
 				t.Fatalf("expected rollback refusal: versions%d posts%d diffs%d error%v output%s", versions.Load(), posts.Load(), diffs.Load(), e, out)
 			}
