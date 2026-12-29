@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/spf13/cobra"
@@ -28,7 +30,10 @@ type projectItem struct {
 	DoneCount   int     `json:"done_count" yaml:"done_count"`
 	Progress    int     `json:"progress" yaml:"progress"`
 	CreatedAt   string  `json:"created_at" yaml:"created_at"`
+	UpdatedAt   string  `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 }
+
+var projectListStatuses = []string{"backlog", "planned", "in_progress", "paused", "completed", "cancelled"}
 
 var projectListCmd = &cobra.Command{
 	Use:   "list",
@@ -44,7 +49,21 @@ var projectListCmd = &cobra.Command{
 		}
 
 		client := newAPIClient()
-		resp, err := client.Get("/api/v1/projects")
+		status, _ := cmd.Flags().GetString("status")
+		if status != "" {
+			for _, value := range strings.Split(status, ",") {
+				if !slices.Contains(projectListStatuses, strings.TrimSpace(value)) {
+					return fmt.Errorf("--status must contain only values from %s", strings.Join(projectListStatuses, ", "))
+				}
+			}
+		}
+		sort, _ := cmd.Flags().GetString("sort")
+		switch sort {
+		case "", "name", "created_at", "updated_at":
+		default:
+			return fmt.Errorf("--sort must be name, created_at or updated_at")
+		}
+		resp, err := client.Get("/api/v1/projects" + queryString("status", status, "sort", sort))
 		if err != nil {
 			return err
 		}
@@ -158,6 +177,7 @@ maps to an existing slug is rejected with 409.`,
 var projectGetCmd = &cobra.Command{
 	Use:   "get <id-or-slug>",
 	Short: "Show project details",
+	Long:  "Show project details. JSON includes updated_at when available.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -402,6 +422,9 @@ func init() {
 	projectCmd.AddCommand(projectUpdateCmd)
 	projectCmd.AddCommand(projectDeleteCmd)
 	projectCmd.AddCommand(projectStatsCmd)
+
+	projectListCmd.Flags().String("status", "", "Filter by comma-separated project statuses: "+strings.Join(projectListStatuses, ", "))
+	projectListCmd.Flags().String("sort", "", "Ascending by name (default), created_at or updated_at. JSON includes updated_at when available")
 
 	projectCreateCmd.Flags().String("name", "", "Project name (required)")
 	projectCreateCmd.Flags().String("description", "", "Project description")

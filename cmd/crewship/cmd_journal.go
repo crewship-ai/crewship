@@ -51,102 +51,24 @@ Examples:
 		client := newAPIClient()
 
 		lines, _ := cmd.Flags().GetInt("lines")
-		crewFlag, _ := cmd.Flags().GetString("crew")
-		agentID, _ := cmd.Flags().GetString("agent")
-		missionID, _ := cmd.Flags().GetString("mission")
-		traceID, _ := cmd.Flags().GetString("trace-id")
-		runID, _ := cmd.Flags().GetString("run-id")
-		typeFilter, _ := cmd.Flags().GetString("type")
-		excludeType, _ := cmd.Flags().GetString("exclude-type")
-		severityFilter, _ := cmd.Flags().GetString("severity")
-		actorFilter, _ := cmd.Flags().GetString("actor-type")
-		priorityFilter, _ := cmd.Flags().GetString("priority")
-		queryStr, _ := cmd.Flags().GetString("query")
-		since, _ := cmd.Flags().GetString("since")
 		follow, _ := cmd.Flags().GetBool("follow")
-
-		// Client-side validation for the small enum sets. The server
-		// will also reject these but the local message is more useful
-		// than "400 invalid parameter".
-		if err := validateCSV("severity", severityFilter, validSeverities); err != nil {
-			return err
+		cursor, _ := cmd.Flags().GetString("cursor")
+		if follow && cursor != "" {
+			return fmt.Errorf("--cursor cannot be combined with --follow")
 		}
-		if err := validateCSV("actor-type", actorFilter, validActorTypes); err != nil {
-			return err
+		if until, _ := cmd.Flags().GetString("until"); follow && until != "" {
+			return fmt.Errorf("--until cannot be combined with --follow")
 		}
-		if err := validateCSV("priority", priorityFilter, validPriorities); err != nil {
-			return err
-		}
-		// --type / --exclude-type are deliberately NOT validated against an
-		// allowlist: there are 116 entry types and new ones ship with the
-		// features that emit them, so an allowlist here would reject a valid
-		// filter every time the server got ahead of the CLI.
-		//
-		// A wildcard is the one thing worth refusing. entry_type compiles to
-		// `entry_type IN (...)` (internal/journal/queries.go) — there is no
-		// LIKE, prefix or glob path — so `--type approval.*` matches nothing
-		// and exits 0. The operator asking "who disarmed this gate" then reads
-		// an empty page as "nobody ever did", which is the worst possible
-		// wrong answer from an audit surface. `-q` is no escape either: the
-		// FTS5 index covers summary + payload, never entry_type, so no
-		// amount of prefix matching there reaches this filter.
-		if err := rejectTypeWildcard("type", typeFilter); err != nil {
-			return err
-		}
-		if err := rejectTypeWildcard("exclude-type", excludeType); err != nil {
+		q, err := journalFilters(cmd)
+		if err != nil {
 			return err
 		}
 		if lines < 1 || lines > 500 {
 			return fmt.Errorf("--lines must be between 1 and 500 (got %d)", lines)
 		}
-
-		q := url.Values{}
-		q.Set("limit", fmt.Sprintf("%d", lines))
-		// Both references go to the server as typed. Since #2206 the
-		// journal handler resolves an id, a slug or a display name itself
-		// (resolveJournalRefs), which is the contract the help text
-		// promises. --crew used to be resolved here first, by slug only,
-		// so `--crew Backend` answered "crew not found" for a name the
-		// server would have matched.
-		if crewFlag != "" {
-			q.Set("crew_id", crewFlag)
-		}
-		if agentID != "" {
-			q.Set("agent_id", agentID)
-		}
-		if missionID != "" {
-			q.Set("mission_id", missionID)
-		}
-		if traceID != "" {
-			q.Set("trace_id", traceID)
-		}
-		if runID != "" {
-			q.Set("run_id", runID)
-		}
-		if typeFilter != "" {
-			q.Set("entry_type", typeFilter)
-		}
-		if excludeType != "" {
-			q.Set("exclude_entry_type", excludeType)
-		}
-		if severityFilter != "" {
-			q.Set("severity", severityFilter)
-		}
-		if actorFilter != "" {
-			q.Set("actor_type", actorFilter)
-		}
-		if priorityFilter != "" {
-			q.Set("priority", priorityFilter)
-		}
-		if queryStr != "" {
-			q.Set("q", queryStr)
-		}
-		if since != "" {
-			sinceTime, err := parseSince(since)
-			if err != nil {
-				return fmt.Errorf("bad --since: %w", err)
-			}
-			q.Set("since", sinceTime.Format(time.RFC3339))
+		q.Set("limit", fmt.Sprint(lines))
+		if cursor != "" {
+			q.Set("cursor", cursor)
 		}
 
 		if follow {
@@ -163,14 +85,17 @@ Examples:
 		}
 
 		var body struct {
-			Entries []map[string]any `json:"entries" yaml:"entries"`
-			Count   int              `json:"count" yaml:"count"`
+			Entries    []map[string]any `json:"entries" yaml:"entries"`
+			NextCursor string           `json:"next_cursor"`
 		}
 		if err := cli.ReadJSON(resp, &body); err != nil {
 			return err
 		}
 
 		f := newFormatter()
+		if body.NextCursor != "" {
+			fmt.Fprintf(os.Stderr, "more results: --cursor %q\n", body.NextCursor)
+		}
 		return f.AutoHuman(body.Entries, func() {
 			// Text formatter: ts | severity-chip | scope | summary
 			for _, e := range body.Entries {
@@ -291,6 +216,8 @@ func init() {
 	journalCmd.Flags().String("priority", "", "Comma-separated priorities (normal,high,pin,permanent)")
 	journalCmd.Flags().StringP("query", "q", "", "Free-text search across summary + payload; terms AND, last one prefix-matches")
 	journalCmd.Flags().String("since", "", "Time window (1h, 24h, 7d, or RFC3339)")
+	journalCmd.Flags().String("until", "", "Inclusive upper time bound (1h, 24h, 7d or RFC3339, without --follow)")
+	journalCmd.Flags().String("cursor", "", "Read older entries using the cursor printed on stderr (without --follow)")
 	journalCmd.Flags().Bool("follow", false, "Live tail via SSE — Ctrl-C to exit")
 
 	// Count reuses every list filter except --lines/--follow/--cursor.
@@ -617,7 +544,7 @@ Examples:
 }
 
 // journalCountCmd prints the total count of entries matching filters.
-// Same flag set as the list view (minus --lines / --follow), shared
+// Same flag set as the list view (minus --lines / --follow / --cursor), shared
 // query-builder helpers below. Useful for shell scripting where you
 // need a number, not a wall of rows.
 var journalCountCmd = &cobra.Command{
@@ -641,7 +568,7 @@ Examples:
 		}
 		client := newAPIClient()
 
-		q, err := buildCountQuery(cmd)
+		q, err := journalFilters(cmd)
 		if err != nil {
 			return err
 		}
@@ -669,10 +596,10 @@ Examples:
 	},
 }
 
-// buildCountQuery shares filter parsing between the list view and the
+// journalFilters shares filter parsing between the list view and the
 // count subcommand. Mirrors the parseJournalQuery surface on the server,
 // kept narrow because the count endpoint has no use for cursor/limit.
-func buildCountQuery(cmd *cobra.Command) (url.Values, error) {
+func journalFilters(cmd *cobra.Command) (url.Values, error) {
 	crewFlag, _ := cmd.Flags().GetString("crew")
 	agentID, _ := cmd.Flags().GetString("agent")
 	missionID, _ := cmd.Flags().GetString("mission")
@@ -708,8 +635,7 @@ func buildCountQuery(cmd *cobra.Command) (url.Values, error) {
 	}
 
 	q := url.Values{}
-	// As typed — the server resolves id, slug or display name (see the
-	// list command).
+	// The server resolves IDs, slugs and display names.
 	if crewFlag != "" {
 		q.Set("crew_id", crewFlag)
 	}

@@ -43,6 +43,8 @@ includes them. The journal UI explains the missing start explicitly.
 | `--priority` | `string` | | Comma-separated priorities (`normal`, `high`, `pin`, `permanent`). |
 | `--query` / `-q` | `string` | | Server-side FTS5 search across `summary` + `payload`. Terms AND together in any order and the last term prefix-matches. Bounded to 200 chars. |
 | `--since` | `string` | | Time window (`1h`, `24h`, `7d`, or RFC3339). |
+| `--until` | `string` | | Inclusive upper time bound in the same formats as `--since`. Incompatible with `--follow`. |
+| `--cursor` | `string` | | Fetch older entries using the previous page’s cursor. Incompatible with `--follow`. |
 | `--follow` | `bool` | `false` | Live tail via SSE — Ctrl-C to exit, reconnects on transient failure. |
 
 Global output flags apply: `--format text|json|yaml|ndjson` (default text). Enum values for `--severity`, `--actor-type`, and `--priority` are validated client-side before the request goes out, so a typo fails fast with a list of allowed values.
@@ -150,7 +152,7 @@ The endpoint is workspace-scoped — IDs from another workspace come back as `40
 
 ## `crewship journal count`
 
-Print the total number of entries that match a filter set. Identical filter flags to the list view (minus `--lines` / `--follow`); `--cursor` and `--limit` are silently ignored — count is always over the full result set.
+Print the total number of entries that match the filters. Count accepts the list filters except for `--lines`, `--cursor` and `--follow`.
 
 ```bash
 crewship journal count
@@ -338,12 +340,18 @@ Accepted formats:
 - Duration suffixes: `30m`, `1h`, `24h`, `7d` (the `d` suffix is handled locally; Go's `time.ParseDuration` doesn't support it).
 - RFC3339: `2026-04-17T00:00:00Z`.
 
-`--until` is supported on `journal count` (lower bound is `--since`, upper bound is `--until`); the list view doesn't currently expose `--until` because the default ordering is "newest first" and pagination uses a cursor.
+Both `journal` and `journal count` accept `--since` and `--until`. Use fixed
+RFC3339 timestamps for a consistent interval across pages.
+
+```bash
+crewship journal --until 2026-04-17T00:00:00Z --lines 20 --format json
+crewship journal --until 2026-04-17T00:00:00Z --lines 20 --format json --cursor "$cursor"
+```
 
 ## Notes
 
 - Output is scoped to the caller's workspace automatically -- there is no way to query another workspace from the CLI.
-- Pagination is keyset-based on the server; the list view doesn't expose the cursor (it fetches `--lines` rows and stops). For paged programmatic access, prefer the JSON output of the [`/api/v1/journal`](/api-reference/journal#list-entries) endpoint.
+- When the server returns `next_cursor`, the CLI prints a quoted `--cursor` value on stderr. Copy it into the next command with the same filters, even if the current page is empty. JSON on stdout remains an array of entries.
 - For structured programmatic access prefer `--format json`.
 
 ## Related

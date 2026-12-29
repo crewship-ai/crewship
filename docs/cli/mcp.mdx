@@ -100,7 +100,8 @@ Output is the raw JSON shape — pipe through `jq` for filtering (`jq '.[] | sel
 | --- | --- | --- |
 | `--limit <n>` | `50` | Max entries to return (server caps at 200). |
 | `--trust-tier <enum>` | (unset) | `anthropic`, `crewship`, or `community`. |
-| `--featured` | `false` | Only show featured entries. |
+| `--offset <n>` | `0` | Skip this many matches before applying the limit. |
+| `--featured` | (unset) | Only featured entries. Use `--featured=false` for non-featured entries. Omit for both. |
 
 ### `mcp registry search <query>`
 
@@ -108,6 +109,8 @@ Output is the raw JSON shape — pipe through `jq` for filtering (`jq '.[] | sel
 | --- | --- | --- |
 | `--limit <n>` | `50` | Max results. |
 | `--trust-tier <enum>` | (unset) | `anthropic`, `crewship`, or `community`. |
+| `--offset <n>` | `0` | Skip this many matches before applying the limit. |
+| `--featured` | (unset) | Only featured entries. Use `--featured=false` for non-featured entries. Omit for both. |
 
 ### `crew mcp <crew-slug>`
 
@@ -184,7 +187,7 @@ above for the GitHub stdio launcher used in a managed crew.
 
 ```bash
 crewship mcp registry search slack --trust-tier crewship
-crewship mcp registry search "calendar"
+crewship mcp registry search "calendar" --limit 20 --offset 20 --featured=false
 ```
 
 ### Trigger a manual sync (admin)

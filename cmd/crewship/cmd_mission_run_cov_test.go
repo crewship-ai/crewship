@@ -482,3 +482,53 @@ func TestMissionTaskUpdateRunE_AssigneeResolveError(t *testing.T) {
 		t.Errorf("expected wrapped resolve error, got %v", err)
 	}
 }
+
+func TestMissionTaskIterations(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        any
+		invalid     bool
+	}{
+		{"omitted", "", nil, false},
+		{"zero", "0", float64(0), false},
+		{"maximum", "50", float64(50), false},
+		{"negative", "-1", nil, true},
+		{"too high", "51", nil, true},
+	} {
+		for _, method := range []string{"POST", "PATCH"} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				stub := covSetupCli4(t)
+				covStubMissionList(stub)
+				cmd, args, path := missionAddTaskCmd, []string{covMissionIDCli6}, covMissionPath("/tasks")
+				if method == "POST" {
+					covSetFlagCli6(t, cmd, "title", "Review")
+					stub.OnPost(path, clitest.JSONResponse(201, map[string]string{"id": "task1", "title": "Review"}))
+				} else {
+					cmd, args, path = missionTaskUpdateCmd, append(args, "task1"), path+"/task1"
+					if tc.value == "" {
+						covSetFlagCli6(t, cmd, "title", "Revised")
+					}
+					stub.OnPatch(path, clitest.JSONResponse(200, map[string]string{"id": "task1"}))
+				}
+				if tc.value != "" {
+					covSetFlagCli6(t, cmd, "max-iterations", tc.value)
+				}
+				err := cmd.RunE(cmd, args)
+				calls := stub.CallsFor(method, path)
+				if tc.invalid {
+					if err == nil || !strings.Contains(err.Error(), "--max-iterations") || len(calls) != 0 {
+						t.Fatalf("expected local rejection, got %v and %d writes", err, len(calls))
+					}
+					return
+				}
+				if err != nil || len(calls) != 1 {
+					t.Fatalf("got %v and %d writes", err, len(calls))
+				}
+				got, present := covDecodeBody(t, calls[0].Body)["max_iterations"]
+				if present != (tc.value != "") || got != tc.want {
+					t.Fatalf("max_iterations = %v (present %t), want %v", got, present, tc.want)
+				}
+			})
+		}
+	}
+}

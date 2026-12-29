@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -13,6 +15,10 @@ var missionCmd = &cobra.Command{
 	Use:   "mission",
 	Short: "Manage missions",
 }
+
+// Missions and issues share the status column. Include terminal states
+// even when they have no outgoing mission transitions.
+var missionListStatuses = []string{"PLANNING", "BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "DONE", "FAILED", "CANCELLED", "DUPLICATE"}
 
 var missionListCmd = &cobra.Command{
 	Use:   "list",
@@ -25,9 +31,21 @@ var missionListCmd = &cobra.Command{
 			return err
 		}
 
+		status, _ := cmd.Flags().GetString("status")
+		status = strings.ToUpper(status)
+		if status == "COMPLETED" {
+			status = "DONE"
+		}
+		if status != "" && !slices.Contains(missionListStatuses, status) {
+			return fmt.Errorf("--status must be one of %s (COMPLETED is an alias for DONE)", strings.Join(missionListStatuses, ", "))
+		}
 		client := newAPIClient()
 		path := "/api/v1/missions"
+		includeTasks, _ := cmd.Flags().GetBool("include-tasks")
 		if crewFilter, _ := cmd.Flags().GetString("crew"); crewFilter != "" {
+			if includeTasks {
+				return fmt.Errorf("--include-tasks cannot be combined with --crew")
+			}
 			crewID, err := resolveCrewID(client, crewFilter)
 			if err != nil {
 				return err
@@ -35,6 +53,12 @@ var missionListCmd = &cobra.Command{
 			path = "/api/v1/crews/" + crewID + "/missions"
 		}
 		params := url.Values{}
+		if status != "" {
+			params.Set("status", status)
+		}
+		if includeTasks {
+			params.Set("include_tasks", "true")
+		}
 		if q, _ := cmd.Flags().GetString("search"); q != "" {
 			params.Set("q", q)
 		}
@@ -55,11 +79,12 @@ var missionListCmd = &cobra.Command{
 		meta := readListMeta(resp)
 
 		var missions []struct {
-			ID        string `json:"id" yaml:"id"`
-			Title     string `json:"title" yaml:"title"`
-			Status    string `json:"status" yaml:"status"`
-			LeadSlug  string `json:"lead_agent_slug" yaml:"lead_agent_slug"`
-			CreatedAt string `json:"created_at" yaml:"created_at"`
+			Tasks     cli.RawJSON `json:"tasks,omitempty" yaml:"tasks,omitempty"`
+			ID        string      `json:"id" yaml:"id"`
+			Title     string      `json:"title" yaml:"title"`
+			Status    string      `json:"status" yaml:"status"`
+			LeadSlug  string      `json:"lead_agent_slug" yaml:"lead_agent_slug"`
+			CreatedAt string      `json:"created_at" yaml:"created_at"`
 			TaskStats *struct {
 				Total     int `json:"total" yaml:"total"`
 				Completed int `json:"completed" yaml:"completed"`
@@ -241,6 +266,8 @@ func findLeadAgent(client *cli.Client, crewID string) (string, error) {
 }
 
 func init() {
+	missionListCmd.Flags().String("status", "", "Filter by mission status: "+strings.Join(missionListStatuses, ", ")+" (COMPLETED is an alias for DONE)")
+	missionListCmd.Flags().Bool("include-tasks", false, "Include task details in structured output (workspace list only, without --crew)")
 	missionListCmd.Flags().String("crew", "", "Filter by crew slug or ID")
 	missionListCmd.Flags().String("search", "", "Search missions by title or identifier (server-side)")
 	addListPagingFlags(missionListCmd.Flags(), 20)
@@ -258,12 +285,15 @@ func init() {
 	missionDeleteCmd.Flags().BoolP("yes", "y", false, "Skip confirmation")
 	missionRestartCmd.Flags().BoolP("yes", "y", false, "Skip confirmation")
 
+	missionAddTaskCmd.Flags().Int("max-iterations", 0, "Task iteration cap (0-50, omitted unless set)")
 	missionAddTaskCmd.Flags().String("title", "", "Task title (required)")
 	missionAddTaskCmd.Flags().String("description", "", "Task description")
 	missionAddTaskCmd.Flags().String("agent", "", "Agent slug or ID to assign")
 	missionAddTaskCmd.Flags().Int("order", 0, "Task order (1-based)")
 	missionAddTaskCmd.Flags().String("depends-on", "", "Comma-separated task IDs this task depends on")
 
+	missionTaskUpdateCmd.Flags().Int("max-iterations", 0, "Task iteration cap (0-50, omitted unless set)")
+	missionTaskUpdateCmd.Flags().String("depends-on", "", "For PENDING or BLOCKED tasks, replace dependencies with comma-separated task IDs, or pass '' to clear. Recalculates status, incompatible with --status")
 	missionTaskUpdateCmd.Flags().String("title", "", "New task title")
 	missionTaskUpdateCmd.Flags().String("description", "", "New task description")
 	missionTaskUpdateCmd.Flags().String("status", "", "New status: PENDING|IN_PROGRESS|COMPLETED|FAILED")
