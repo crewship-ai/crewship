@@ -86,7 +86,7 @@ Examples:
 
 		var body struct {
 			Entries    []map[string]any `json:"entries" yaml:"entries"`
-			NextCursor string           `json:"next_cursor"`
+			NextCursor string           `json:"next_cursor" yaml:"next_cursor"`
 		}
 		if err := cli.ReadJSON(resp, &body); err != nil {
 			return err

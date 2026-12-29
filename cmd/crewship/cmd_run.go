@@ -961,7 +961,7 @@ when recorded. Use --view running_agents with an optional --limit for live agent
 				return fmt.Errorf("--mission requires a mission ID or issue identifier")
 			}
 			var resolved struct {
-				ID string `json:"id"`
+				ID string `json:"id" yaml:"id"`
 			}
 			if err := getJSON(client, "/api/v1/issues/"+url.PathEscape(mission), &resolved); err != nil {
 				var apiErr *cli.APIError
