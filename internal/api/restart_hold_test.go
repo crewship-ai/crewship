@@ -74,8 +74,10 @@ func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer records.Close()
+			var current *orchestrator.Orchestrator
 			server := func() (func(), func(string)) {
 				o := orchestrator.New(p, records, quietLogger())
+				current = o
 				o.SetIPCConfig(rig.baseURL, "vertical-internal-token")
 				rig.router.webhookHandler.orch = o
 				stop, hint, err := rig.router.StartAgentWorkDispatcher(context.Background(), quietLogger(), nil, 4096, 2)
@@ -144,6 +146,7 @@ func TestNextWorkAfterAnUnknownStartAndARestart(t *testing.T) {
 				advance(generation)
 			}
 			p.released.Store(true)
+			current.ReleaseRecoveredStarts(t.Context()) // the server recovery sweep
 			advance(generation)
 			done := rig.waitForState(second, work.StateSucceeded, work.StateFailed, work.StateNeedsReconciliation)
 			t.Logf("released: %s generation %d attempts %d starts %d", done.State, done.Generation, done.Attempts, p.asked())
