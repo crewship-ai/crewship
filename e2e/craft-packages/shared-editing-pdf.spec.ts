@@ -174,7 +174,8 @@ function editor(page: Page) {
       await page.keyboard.press("Enter")
       await next(found, "the dialog Extract pages opens")
       // From Pages over File name and "Delete pages after extracting" to "Extract pages as separate files".
-      for (const key of ["Tab", "Tab", "Tab", "Space"]) await press(key)
+      // Enter toggles the focused checkbox too. Tab past Cancel to Extract before confirming.
+      for (const key of ["Tab", "Tab", "Tab", "Space", "Tab", "Tab"]) await press(key)
       const [download] = await Promise.all([page.waitForEvent("download", { timeout: 30_000 }), page.keyboard.press("Enter")])
       await expect.poll(async () => difference(before, await shot()), { timeout: 15_000, message: "the dialog is closed and the document is shown as before" }).toBeLessThan(0.01)
       return { name: download.suggestedFilename(), raw: readFileSync(await download.path()) }

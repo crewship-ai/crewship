@@ -14,7 +14,8 @@ export async function enableHistory(api: APIRequestContext, workspace: string) {
 /** In the open editor, restores `target` from the History panel. Returns the new version, which the editor then shows. */
 export async function restoreFromHistory(api: APIRequestContext, page: Page, ref: N.NativeRef, format: "dxf" | "figcraft" | "pdf", target: { version: string; raw: Buffer }) {
   const before = await N.readDocument(api, ref, format)
-  await page.getByRole("group", { name: "Artifact" }).getByRole("button", { name: "History", exact: true }).click()
+  // Craft puts History on the version button once the editor has shown the saved head.
+  await page.getByRole("button", { name: `v${before.version}, latest. Version history`, exact: true }).click({ timeout: 60_000 })
   const history = page.getByRole("region", { name: "Version history" })
   const row = history.getByRole("listitem").filter({ has: page.getByRole("button", { name: `Download version ${target.version}`, exact: true }) })
   await row.getByRole("button", { name: "Restore", exact: true }).click()
