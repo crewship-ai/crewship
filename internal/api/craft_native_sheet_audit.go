@@ -48,12 +48,19 @@ type craftSheetSaved struct {
 	PageID      string
 	Version     int64
 	Source      string
-	UserID      string // the person the save acts for; "" for none
-	AgentID     string // an agent's save only
-	RunID       string // an agent's save only
-	RequestID   string // an accepted proposal only
-	Application string // "wordcraft" is audited as a Document; anything else as a Sheet
-	Native      []byte // the saved document: only its size and digest are kept
+	UserID      string         // the person the save acts for; "" for none
+	AgentID     string         // an agent's save only
+	RunID       string         // an agent's save only
+	RequestID   string         // an accepted proposal only
+	Application string         // "wordcraft" is audited as a Document; anything else as a Sheet
+	Native      []byte         // the saved document: only its size and digest are kept
+	MadeFrom    *craftMadeFrom // a new document's source; its name is not kept
+}
+
+// craftSavedAuditID is the one audit row a saved revision has.
+func craftSavedAuditID(prefix, page string, version int64) string {
+	key := sha256.Sum256([]byte(page + "\x00" + strconv.FormatInt(version, 10)))
+	return prefix + hex.EncodeToString(key[:16])
 }
 
 // recordCraftSheetSaved writes the audit row on the saving transaction (the
@@ -100,6 +107,16 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 	if s.RequestID != "" {
 		fields["request_id"] = s.RequestID
 	}
+	if s.MadeFrom != nil {
+		fields["made_from_page_id"], fields["made_from_version"] = s.MadeFrom.PageID, strconv.FormatInt(s.MadeFrom.Version, 10)
+		if s.MadeFrom.check != nil {
+			check, err := json.Marshal(s.MadeFrom.check)
+			if err != nil {
+				return err
+			}
+			fields["made_from_check"] = string(check)
+		}
+	}
 	action, prefix := auditActionCraftSheetSaved, "sheet-saved-"
 	if s.Application == "wordcraft" {
 		action, prefix = auditActionCraftDocumentSaved, "document-saved-"
@@ -112,9 +129,8 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 	if s.UserID != "" {
 		user = s.UserID
 	}
-	key := sha256.Sum256([]byte(s.PageID + "\x00" + strconv.FormatInt(s.Version, 10)))
 	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,'page',?,?,?)`,
-		prefix+hex.EncodeToString(key[:16]), s.WorkspaceID, user, action, s.PageID, string(meta), tsformat.Format(time.Now().UTC()))
+		craftSavedAuditID(prefix, s.PageID, s.Version), s.WorkspaceID, user, action, s.PageID, string(meta), tsformat.Format(time.Now().UTC()))
 	if err != nil {
 		return err
 	}

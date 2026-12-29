@@ -18,8 +18,9 @@ import { test, expect } from "./fixtures/auth"
 // of navigation labels (e.g. "Journal") or page-specific content
 // ("Approvals queue") — any one visible match proves we rendered the
 // right surface.
-const routes: { path: string; name: string; landmark: RegExp }[] = [
-  { path: "/journal", name: "journal", landmark: /journal|timeline/i },
+const routes: { path: string; name: string; landmark: RegExp; lands?: RegExp }[] = [
+  // The Journal is a view of Activity: an owner's /journal lands on its log.
+  { path: "/journal", name: "journal", landmark: /technical log/i, lands: /\/activity\?(?:.*&)?section=log(?:&|$)/ },
   { path: "/paymaster", name: "paymaster", landmark: /paymaster|spend|cost/i },
   // /approvals is a redirect into the Inbox now; harbor2-legacy-links.spec.ts
   // covers it (this loop asserts the URL stays on the path it opened).
@@ -30,7 +31,7 @@ const routes: { path: string; name: string; landmark: RegExp }[] = [
   // { path: "/eval", name: "eval", landmark: /eval|replay|regression/i },
 ]
 
-for (const { path, name, landmark } of routes) {
+for (const { path, name, landmark, lands } of routes) {
   test.describe(`Crew Journal — ${path}`, () => {
     test(`${name} mounts without uncaught JS errors`, async ({ page }) => {
       // Track uncaught page exceptions — these are real regressions
@@ -50,7 +51,8 @@ for (const { path, name, landmark } of routes) {
       await page.waitForLoadState("domcontentloaded")
 
       // URL landed on the expected path (not a /login redirect).
-      expect(page.url()).toContain(path)
+      if (lands) await expect(page).toHaveURL(lands)
+      else expect(page.url()).toContain(path)
 
       // One rendered landmark match per route — proves we actually
       // rendered the right surface, not a blank shell or a
@@ -78,7 +80,12 @@ test.describe("Crew Journal — /missions/[id]/timeline", () => {
     // `request` fixture mounts a fresh context without auth, which
     // was causing the missions endpoint to reject with 400/401 and
     // surface as a spurious smoke failure.
-    const res = await page.request.get("/api/v1/missions?limit=1")
+    // The list belongs to a workspace; without its id the server answers 400.
+    const workspaces = await page.request.get("/api/v1/workspaces")
+    expect(workspaces.ok(), `workspaces list returned ${workspaces.status()}`).toBe(true)
+    const [workspace] = await workspaces.json() as { id: string }[]
+    expect(workspace, "the signed-in user has a workspace").toBeDefined()
+    const res = await page.request.get(`/api/v1/missions?limit=1&workspace_id=${encodeURIComponent(workspace.id)}`)
 
     // Narrow skip list — only two "not applicable right now" cases
     // are tolerated, anything else fails loudly:

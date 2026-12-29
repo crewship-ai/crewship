@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -71,4 +72,28 @@ it("says what stops working before it removes the address", async () => {
   expect(writes()).toEqual([])
   fireEvent.click(screen.getByRole("button", { name: "Remove address" }))
   await waitFor(() => expect(writes()).toEqual([["DELETE", null]]))
+})
+
+it("checks the short address after an uncertain change", async () => {
+  serve(NONE)
+  write = () => Response.json({}, { status: 502 })
+  mount()
+  fireEvent.change(await field(), { target: { value: "sales" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save address" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t confirm/i)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(writes()).toHaveLength(1)
+})
+
+it("copies the whole address, with the server's public one first", async () => {
+  const writeText = vi.fn(async () => {})
+  vi.stubGlobal("isSecureContext", true)
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    serve(SALES)
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/artifacts/sales"))
+  } finally { setPublicOrigin(""); vi.unstubAllGlobals() }
 })

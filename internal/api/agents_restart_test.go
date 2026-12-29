@@ -3,14 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
@@ -18,46 +20,120 @@ import (
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
-// TestRestartCrewAgents_RealDocker exercises the full restart path against a
-// live Docker daemon: spin up a fake crew container with the canonical name
-// (crewship-team-{slug}), call the endpoint, and assert the container is
-// actually gone. Skipped when no daemon is reachable so unit CI still runs;
-// nightly e2e workflow exercises this branch on ubuntu-latest.
-//
-// Real, not mocked. The failure mode this catches — wrong container-name
-// prefix, Docker label filters, role check off-by-one — only shows up when
-// you actually talk to the daemon.
+// The live integration test pulls Alpine from the registry when the daemon
+// lacks the fixture. The Unix socket test below runs even without a registry.
 func TestRestartCrewAgents_RealDocker(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real-Docker restart test in short mode")
 	}
+	testRestartCrewAgents(t, true)
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+// Exercise the same handler, provider, naming and removal path even when
+// the machine has no Docker daemon. Serve the engine API over a Unix socket.
+func TestRestartCrewAgents_OfflineDocker(t *testing.T) {
+	var mu sync.Mutex
+	var name string
+	var cfg container.Config
+	var started, stopped, removed bool
+	const id = "restart-fixture"
+	socket := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		switch {
+		case strings.HasSuffix(path, "/_ping"):
+			w.Header().Set("Api-Version", "1.48")
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(path, "/version"):
+			_, _ = w.Write([]byte(`{"ApiVersion":"1.48","Components":[{"Name":"Engine"}]}`))
+		case strings.HasSuffix(path, "/info"):
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == "GET" && strings.HasSuffix(path, "/images/alpine:3/json"):
+			_, _ = w.Write([]byte(`{"Id":"alpine-fixture"}`))
+		case name == "" && r.Method == "GET" && strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/json"):
+			// A containerized test runner may inspect itself during provider setup.
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"no server container"}`))
+		case r.Method == "POST" && strings.HasSuffix(path, "/containers/create"):
+			name = r.URL.Query().Get("name")
+			if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+		case r.Method == "POST" && strings.HasSuffix(path, "/containers/"+id+"/start"):
+			started = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == "GET" && (strings.HasSuffix(path, "/containers/"+name+"/json") || strings.HasSuffix(path, "/containers/"+id+"/json")) && started && !removed:
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "Name": "/" + name, "Config": cfg, "State": map[string]any{"Running": true, "Status": "running"}})
+		case r.Method == "POST" && strings.HasSuffix(path, "/containers/"+id+"/stop") && started:
+			stopped = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == "DELETE" && strings.HasSuffix(path, "/containers/"+id) && stopped && !removed:
+			if r.URL.Query().Get("force") != "" || r.URL.Query().Get("v") != "" {
+				t.Error("unexpected forced or volume removal")
+			}
+			removed = true
+			w.WriteHeader(http.StatusNoContent)
+		case removed && strings.HasSuffix(path, "/containers/"+id+"/json"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"container removed"}`))
+		default:
+			t.Errorf("unexpected engine call %s %s", r.Method, path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Setenv("DOCKER_HOST", "unix://"+socket)
+	for _, key := range []string{"DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION"} {
+		t.Setenv(key, "")
+	}
+	testRestartCrewAgents(t, false)
+	mu.Lock()
+	defer mu.Unlock()
+	if !started || !stopped || !removed {
+		t.Fatalf("started=%t stopped=%t removed=%t", started, stopped, removed)
+	}
+}
+
+func testRestartCrewAgents(t *testing.T, live bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-
 	docker, err := client.New(client.FromEnv)
 	if err != nil {
-		t.Skipf("docker client unavailable: %v", err)
+		if live {
+			t.Skipf("docker client unavailable: %v", err)
+		}
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = docker.Close() })
 	if _, err := docker.Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not reachable: %v", err)
+		if live {
+			t.Skipf("docker daemon not reachable: %v", err)
+		}
+		t.Fatal(err)
 	}
-	defer func() { _ = docker.Close() }()
-
-	// Pull alpine if missing — it's tiny and we need a base image to run.
 	if _, err := docker.ImageInspect(ctx, "alpine:3"); err != nil {
-		rc, pullErr := docker.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
+		if !live || !cerrdefs.IsNotFound(err) {
+			t.Fatal(err)
+		}
+		pull, pullErr := docker.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
 		if pullErr != nil {
 			t.Skipf("cannot pull alpine: %v", pullErr)
 		}
-		_, _ = io.Copy(io.Discard, rc)
-		_ = rc.Close()
+		if pullErr = pull.Wait(ctx); pullErr != nil {
+			t.Skipf("cannot pull alpine: %v", pullErr)
+		}
 	}
 
 	db := setupTestDB(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	h := NewProvisioningHandler(db, logger, nil, nil, docker, nil, "", nil)
+	// Only the runtime restarter needs a daemon. Do not start background GC.
+	h := NewProvisioningHandler(db, logger, nil, nil, nil, nil, "", nil)
 	t.Cleanup(h.Stop)
+	t.Setenv("CREWSHIP_STRANDED_CREWS", "report")
 	runtime, err := dockerprovider.New(ctx, dockerprovider.Config{InstanceID: "restart-test", ContainerPrefix: "crewship"}, logger)
 	if err != nil {
 		t.Fatalf("create runtime provider: %v", err)
@@ -109,7 +185,11 @@ func TestRestartCrewAgents_RealDocker(t *testing.T) {
 		t.Fatalf("create test container: %v", err)
 	}
 	createdID := createResp.ID
+	removed := false
 	t.Cleanup(func() {
+		if removed {
+			return
+		}
 		// Best-effort cleanup if the test fails before RestartCrewAgents
 		// removed the container.
 		_, _ = docker.ContainerRemove(context.Background(), createdID, client.ContainerRemoveOptions{Force: true})
@@ -140,9 +220,10 @@ func TestRestartCrewAgents_RealDocker(t *testing.T) {
 	}
 
 	// The container must actually be gone — that's the whole point.
-	if _, err := docker.ContainerInspect(ctx, createdID, client.ContainerInspectOptions{}); err == nil {
-		t.Errorf("container %s still exists after restart", createdID[:12])
+	if _, err := docker.ContainerInspect(ctx, createdID, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
+		t.Fatalf("expected container %s to be gone after restart, got %v", createdID, err)
 	}
+	removed = true
 }
 
 // TestRestartCrewAgents_ForbiddenRole locks down the authorization gate. Roles

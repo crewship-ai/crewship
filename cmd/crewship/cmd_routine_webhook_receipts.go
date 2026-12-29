@@ -17,6 +17,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+
+	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 // routineReceiptRow mirrors the API's RoutineWebhookReceipt. A NAMED type so
@@ -83,8 +85,15 @@ id is only unique within a webhook, so --source-id on its own is refused.`,
 		if encoded := query.Encode(); encoded != "" {
 			path += "?" + encoded
 		}
+		resp, err := client.Get(path)
+		if err != nil {
+			return err
+		}
+		if err := cli.CheckError(resp); err != nil {
+			return err
+		}
 		var page routineReceiptPageBody
-		if err := workGetJSON(client, path, &page); err != nil {
+		if err := readListJSON(resp, &page, "items"); err != nil {
 			return err
 		}
 		f := resolvedFormatter(cmd)

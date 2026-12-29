@@ -35,3 +35,17 @@ describe("explicit field editing", () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
   })
 })
+
+it("keeps what was typed while the field was being saved, as not saved yet", async () => {
+  let answer!: (r: unknown) => void
+  h.apiFetch.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  const { onSaved, onDirtyChange } = setup()
+  fireEvent.click(screen.getByRole("button", { name: "Edit Public key" }))
+  fireEvent.change(screen.getByLabelText("Public key"), { target: { value: "first" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save Public key" }))
+  fireEvent.change(screen.getByLabelText("Public key"), { target: { value: "first and more" } })
+  answer({ ok: true })
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
+  expect(screen.getByLabelText("Public key")).toHaveValue("first and more")
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+})

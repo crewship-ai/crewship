@@ -5,6 +5,7 @@ import { TableVirtuoso } from "react-virtuoso"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { columnLabel, selectionContext, TABLE_LIMITS, visibleRows, type TableData } from "./table-data"
+import { contentHash } from "@/lib/content-hash"
 
 export function TablePreview({ bytes, path, onAskSelection }: { bytes: Uint8Array<ArrayBuffer>; path: string; onAskSelection?: (context: string) => void }) {
   const [result, setResult] = useState<{ source: Uint8Array; path: string; table?: TableData; version?: string; error?: string } | null>(null)
@@ -21,8 +22,7 @@ export function TablePreview({ bytes, path, onAskSelection }: { bytes: Uint8Arra
       if (!active) return
       if (data.error || !data.table) { setResult({ source: bytes, path, error: data.error ?? "Could not parse table." }); return }
       try {
-        const digest = await crypto.subtle.digest("SHA-256", bytes)
-        const version = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("")
+        const version = await contentHash(bytes)
         if (active) setResult({ source: bytes, path, table: data.table, version })
       } catch { if (active) setResult({ source: bytes, path, table: data.table }) }
     }

@@ -5,6 +5,12 @@ import {CraftStatusBar} from "../craft-status-bar"
 const openMenu=(name='More')=>{fireEvent.pointerDown(screen.getByRole('button',{name}),{button:0,ctrlKey:false})}
 
 describe("Craft status bar",()=>{
+ it("wraps editing guidance in a narrow toolbar",()=>{
+  render(<CraftStatusBar tone="other" text="View only" note="When it finishes, choose Edit if available."/>)
+  const note=screen.getByText(/When it finishes/)
+  expect(note).toHaveClass("whitespace-normal")
+  expect(note).not.toHaveClass("truncate")
+ })
  it("renders the state text and colours only the dot for its tone",()=>{
   const {container,rerender}=render(<CraftStatusBar tone="off" text="View only"/>)
   const bar=screen.getByRole('toolbar',{name:'Document editing'})

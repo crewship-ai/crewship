@@ -56,13 +56,7 @@ func TestPrivateArtifactConversationAudienceThroughBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "crewship")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
-	build.Dir = "../.."
-	build.Env = nestedGoBuildEnv(t)
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build actual binary: %v %s", err, out)
-	}
+	binary := apiCLIBinary(t)
 	// Even a broken audience gate must not scan an existing backup directory.
 	sandboxBackupsHome(t) // After the one binary build; does not relocate Go caches.
 	for _, user := range []string{author, admin, owner} {

@@ -129,6 +129,7 @@ export default function OnboardingPage() {
   const [onboardingWorkspaceId, setOnboardingWorkspaceId] = useState<string | null>(null)
   const [persistingWorkspace, setPersistingWorkspace] = useState(false)
   const [language, setLanguage] = useState<string>("English")
+  const [replacementName, setReplacementName] = useState<string | null>(null)
   const [crewSlug, setCrewSlug] = useState<CrewTemplateSlug | null>(null)
   // Step 3's two paths. "chat" is the new default — a conversation with the
   // setup agent that ends in a proposal (docs/prd/conversational-onboarding.md
@@ -171,6 +172,7 @@ export default function OnboardingPage() {
   // far" panel. Distinct from createdCrews, which only ever holds what THIS
   // page's Create clicks made: a reload after Create emptied it, Launch went
   // disabled, and the person had a real crew and no way to finish setup.
+  const [crewCheck, setCrewCheck] = useState<"checking" | "failed" | "ready">("checking")
   const [existingCrewCount, setExistingCrewCount] = useState(0)
   // Skip is one click away from Continue and irreversible in the sense that
   // matters — the wizard never opens again — so it asks first.
@@ -181,7 +183,7 @@ export default function OnboardingPage() {
   // with more than one crew there is no single chat that represents the work.
   // Holding here and showing the receipt is the difference between "something
   // happened" and "here is what you now have".
-  const [launchSummary, setLaunchSummary] = useState<{ agentSlug: string | null } | null>(null)
+  const [launchSummary, setLaunchSummary] = useState<{ agentSlug: string | null; resumed?: boolean } | null>(null)
   // Browser, not CLI. The old default was "cli", reasoning that Claude Code
   // users almost always have a local CLI already — true of people who
   // already run Crewship, not of the person this screen exists for, who is
@@ -207,6 +209,7 @@ export default function OnboardingPage() {
     // plaintext is intentionally unrecoverable and an empty input means
     // "reuse it", not "delete it".
     apiKey: string | null
+    unconfirmed?: boolean
   } | null>(null)
   const [persistingCredential, setPersistingCredential] = useState(false)
   const [pairRemainingSec, setPairRemainingSec] = useState<number | null>(null)
@@ -322,24 +325,31 @@ export default function OnboardingPage() {
   // Extracted so the step-2 gate can offer a re-check: the probe used to run
   // once on mount, which left anyone who started Docker mid-wizard stuck
   // behind a hard block until they reloaded the page.
-  const checkRuntime = useCallback(async () => {
+  const [runtimeAttempt, setRuntimeAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
     setRuntimeChecking(true)
-    try {
-      const r = await serverFetch("/api/v1/system/runtime")
-      const d = r.ok ? await r.json() : { available: false, in_use: false }
-      setRuntimeReady(Boolean(d.available))
-      setRuntimeInUse(Boolean(d.in_use))
-    } catch {
-      setRuntimeReady(false)
-      setRuntimeInUse(false)
-    } finally {
+    const failed = () => {
+      if (controller.signal.aborted) return
+      controller.abort()
+      setRuntimeReady(null)
+      setRuntimeInUse(null)
       setRuntimeChecking(false)
     }
-  }, [])
-
-  useEffect(() => {
-    void checkRuntime()
-  }, [checkRuntime])
+    const timer = setTimeout(failed, 10_000)
+    void serverFetch("/api/v1/system/runtime", { signal: controller.signal })
+      .then(async response => {
+        const data = response.ok ? await response.json() : null
+        if (controller.signal.aborted) return
+        if (typeof data?.available !== "boolean" || typeof data?.in_use !== "boolean") return failed()
+        setRuntimeReady(data.available)
+        setRuntimeInUse(data.in_use)
+        setRuntimeChecking(false)
+      })
+      .catch(failed)
+      .finally(() => clearTimeout(timer))
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [runtimeAttempt])
 
   useEffect(() => {
     const cfg = CLI_ADAPTERS[adapter]
@@ -512,7 +522,7 @@ export default function OnboardingPage() {
       }
     }
     if (v.startsWith("sk-ant-oat")) {
-      return { tone: "ok", text: "Looks like a Claude Code CLI token. It is verified with Anthropic when you continue." }
+      return { tone: "ok", text: "Looks like a Claude Code CLI token. We’ll ask Anthropic to check it when you continue." }
     }
     return null
   })()
@@ -569,7 +579,8 @@ export default function OnboardingPage() {
       return runtimeOk && adapterReady && (savedCredentialSelected || apiKey.trim().length >= 8 || isLocalModel(model))
     }
     if (step === 3) {
-      return crewMode === "template" ? crewSlug !== null : createdCrews.length > 0 || existingCrewCount > 0
+      if (crewMode === "template") return crewSlug !== null && (replacementName === null || !!replacementName.trim())
+      return createdCrews.length > 0 || existingCrewCount > 0
     }
     return false
   }
@@ -584,11 +595,14 @@ export default function OnboardingPage() {
     if (canContinue()) return null
     if (step === 1) return "Give your workspace a name to continue."
     if (step === 2) {
-      if (runtimeInUse !== true) return "Waiting for a container runtime."
+      if (runtimeInUse === null) return runtimeChecking ? "Checking the runtime…" : "Check the runtime again to continue."
+      if (!runtimeInUse) return "Waiting for a container runtime."
       if (CLI_ADAPTERS[adapter]?.status !== "production") return "Choose Claude Code to finish setup."
       return "Paste your CLI token to continue."
     }
     if (step === 3) {
+      if (crewMode === "chat" && crewCheck !== "ready") return crewCheck === "failed" ? "Check your crews before creating another one." : "Checking for existing crews…"
+      if (crewMode === "template" && replacementName !== null) return "Enter a different crew name."
       return crewMode === "template" ? "Pick a template to launch." : "Create a crew in the chat first, then launch."
     }
     return null
@@ -652,7 +666,7 @@ export default function OnboardingPage() {
         setError(outcome.error ?? "Could not save your token. Try again.")
         return false
       }
-      setPersistedCredential({ id: outcome.credentialId, provider, apiKey })
+      setPersistedCredential({ id: outcome.credentialId, provider, apiKey, unconfirmed: validation.unconfirmed })
       return true
     } finally {
       setPersistingCredential(false)
@@ -772,7 +786,7 @@ export default function OnboardingPage() {
         } catch {
           // localStorage unavailable — the dashboard simply skips the banner.
         }
-        setLaunchSummary({ agentSlug: null })
+        setLaunchSummary({ agentSlug: null, resumed: true })
         return
       }
       const adapterCfg = CLI_ADAPTERS[adapter]
@@ -823,20 +837,24 @@ export default function OnboardingPage() {
         pairingMode: mode === "cli",
       })
 
+      if (body.crew_template_slug && replacementName?.trim()) body.crew_name = replacementName.trim()
       const res = await apiFetch("/api/v1/onboarding/setup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       })
-      // 409 = onboarding already completed (another tab raced through).
-      // No point showing an error — we just bounce them onto the
-      // dashboard so they're not stuck on a wizard with no exit.
-      if (res.status === 409) {
-        router.push("/")
-        return
-      }
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
+        const data = await res.json().catch(() => null) ?? {}
+        if (res.status === 409 && data.code === "onboarding_completed") {
+          router.push("/")
+          return
+        }
+        if (res.status === 409 && data.code === "crew_slug_conflict" && body.crew_template_slug) {
+          setReplacementName("")
+          setError("A crew with this name already exists. Enter a different name or choose another template.")
+          setSubmitting(false)
+          return
+        }
         // Surface the server's actual message — usually a validation
         // error with concrete cause (e.g. "Unknown crew template").
         // Generic catch-all only fires when the response had no body.
@@ -1067,7 +1085,7 @@ export default function OnboardingPage() {
                     <StatusPill
                       data-testid="onboarding-docker-pill"
                       tone={runtimeReady === true ? "success" : runtimeReady === false ? "warn" : "muted"}
-                      label={runtimeReady === true ? "Docker detected" : runtimeReady === false ? "Docker not reachable" : "Checking…"}
+                      label={runtimeReady === true ? "Docker detected" : runtimeReady === false ? "Docker not reachable" : runtimeChecking ? "Checking…" : "Check unavailable"}
                     />
                   </span>
                 </li>
@@ -1086,15 +1104,17 @@ export default function OnboardingPage() {
                 role="alert"
                 data-testid="onboarding-runtime-blocker"
                 action={
-                  runtimeInUse === null || runtimeChecking ? undefined : (
-                    <Button type="button" variant="outline" size="sm" onClick={() => void checkRuntime()} disabled={runtimeChecking}>
+                  runtimeChecking ? undefined : (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setRuntimeAttempt(n => n + 1)} disabled={runtimeChecking}>
                       Check again
                     </Button>
                   )
                 }
               >
-                {runtimeInUse === null || runtimeChecking
+                {runtimeChecking
                   ? "Checking for a container runtime…"
+                  : runtimeInUse === null
+                  ? "We couldn’t check whether this server can start agents. Check your connection, then try again."
                   : // Two different failures with two different fixes, so
                     // they must not share a sentence.
                     runtimeReady
@@ -1336,6 +1356,11 @@ export default function OnboardingPage() {
           </SetupCardBody>
         )}
 
+        {crewStep && persistedCredential?.unconfirmed && persistedCredential.provider === selectedProvider && (
+          <Note tone="warn">
+            Your token was saved, but Anthropic couldn’t confirm it yet. Try a message to check the connection.
+          </Note>
+        )}
         {chatStep && (
           <SetupCardBody
             scroll={false}
@@ -1346,6 +1371,7 @@ export default function OnboardingPage() {
             <div className="order-2 flex min-h-[460px] flex-col border-hairline max-md:border-t md:order-1 md:min-h-0 md:border-r">
               <OnboardingSetupChat
                 embedded
+                onChooseTemplate={() => setCrewMode("template")}
                 onUnavailable={handleSetupAgentUnavailable}
                 onProposalApplied={handleProposalApplied}
                 onProposalPrepared={setPreparedProposal}
@@ -1365,13 +1391,13 @@ export default function OnboardingPage() {
                 Built so far
                 <ChevronDown className={cn("size-3.5 transition-transform", builtOpen && "rotate-180")} aria-hidden />
               </button>
-              <div className={cn("space-y-3", !builtOpen && "max-md:hidden")}>
+              <div className={cn("space-y-3", !builtOpen && crewCheck === "ready" && "max-md:hidden")}>
                 <div className="text-micro font-semibold uppercase tracking-wider text-muted-foreground-soft max-md:hidden">
                   Built so far
                 </div>
                 {/* The three beats of this step, while there is nothing to
                     show yet. Gone the moment there is a proposal or a crew. */}
-                {createdCrews.length === 0 && !preparedProposal && existingCrewCount === 0 && (
+                {createdCrews.length === 0 && !preparedProposal && crewCheck === "ready" && existingCrewCount === 0 && (
                   <ol className="space-y-2 rounded-lg bg-muted p-3 text-label" aria-label="How this step works">
                     {[
                       ["Describe the work", "Pick a starter prompt or write it in your own words."],
@@ -1406,7 +1432,7 @@ export default function OnboardingPage() {
                     another. Do not create the same crew twice.
                   </Note>
                 )}
-                <OnboardingCreatedPanel workspaceId={onboardingWorkspaceId} onCrewsFound={setExistingCrewCount} />
+                <OnboardingCreatedPanel workspaceId={onboardingWorkspaceId} onCrewsFound={setExistingCrewCount} onCrewCheck={setCrewCheck} />
                 {/* Escape hatch (PRD §4.3). Hidden once a crew exists —
                     switching away then would abandon a real crew. */}
                 {createdCrews.length === 0 && (
@@ -1449,10 +1475,22 @@ export default function OnboardingPage() {
             )}
             <TemplatePicker
               value={crewSlug}
-              onChange={setCrewSlug}
+              onChange={slug => {
+                if (slug !== crewSlug) {
+                  setReplacementName(null)
+                  setError(null)
+                }
+                setCrewSlug(slug)
+              }}
               hasModelToken={hasModelToken}
               runtimeInUse={runtimeInUse}
             />
+            {replacementName !== null && (
+              <label className="block space-y-1">
+                <span>Different crew name</span>
+                <Input value={replacementName} disabled={busy} onChange={event => setReplacementName(event.target.value)} />
+              </label>
+            )}
             {!chatUnavailable && (
               <button
                 type="button"
@@ -1460,6 +1498,7 @@ export default function OnboardingPage() {
                   // Clear the credential note so a retry starts clean — the
                   // chat remounts fresh and re-checks the precondition itself.
                   setChatNeedsCredential(false)
+                  setError(null)
                   setCrewMode("chat")
                 }}
                 className="text-label font-medium text-primary underline-offset-2 hover:underline"
@@ -1480,10 +1519,12 @@ export default function OnboardingPage() {
                 {/* Zero is a real case: the template path creates its crew
                     inside POST /onboarding/setup and reports no roster back,
                     so "Your 0 crews are ready" over an empty list is wrong. */}
-                {createdCrews.length <= 1 ? "Your crew is ready" : `Your ${createdCrews.length} crews are ready`}
+                {launchSummary.resumed ? "Setup is complete" : createdCrews.length <= 1 ? "Your crew is ready" : `Your ${createdCrews.length} crews are ready`}
               </h2>
               <p className="text-body text-muted-foreground">
-                {createdCrews.length === 0
+                {launchSummary.resumed
+                  ? "Open Chat and choose an agent. The first reply may take longer while we prepare the workspace."
+                  : createdCrews.length === 0
                   ? "Setup is complete — your crew is deployed and ready to talk to."
                   : "Here is what Crewship just built for you."}
               </p>
@@ -1542,10 +1583,10 @@ export default function OnboardingPage() {
             <Button
               size="sm"
               onClick={() =>
-                router.push(launchSummary.agentSlug ? `/chat/${encodeURIComponent(launchSummary.agentSlug)}` : "/")
+                router.push(launchSummary.resumed ? "/chat?new=1" : launchSummary.agentSlug ? `/chat/${encodeURIComponent(launchSummary.agentSlug)}` : "/")
               }
             >
-              {launchSummary.agentSlug ? "Start chatting" : "Go to dashboard"}
+              {launchSummary.resumed ? "Open Chat" : launchSummary.agentSlug ? "Start chatting" : "Go to dashboard"}
               <ArrowRight className="size-3.5" aria-hidden />
             </Button>
           </SetupCardFooter>

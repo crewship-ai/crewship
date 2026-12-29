@@ -1,12 +1,16 @@
 "use client"
 
-import { useRef, useState, type FormEvent } from "react"
+import { uncertainWrite } from "@/lib/uncertain-write"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Check, Copy, TriangleAlert, UserPlus } from "lucide-react"
 
 import { InitialResourceGrants, type InitialRight } from "./initial-resource-grants"
+import { GuestSignupNote, HttpLinkNote } from "./invitation-notes"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { inviteMemberSchema } from "@/lib/validations"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { apiFetch } from "@/lib/api-fetch"
+import { copyToClipboard } from "@/lib/clipboard"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -15,11 +19,13 @@ import {
   CreateSurfaceBody,
   CreateSurfaceFooter,
   CreateSurfaceHeader,
+  useCreateSurfaceClose,
 } from "@/components/layout/create-surface"
 import { CAPABILITY_BUNDLES, Capability, type CapabilityBundle } from "@/lib/capabilities"
 import { ACCESS_PROFILES, ASSIGNABLE_ROLES, ROLE_LABEL, ROLE_SUMMARY_BY_ROLE } from "@/components/features/settings/members/members-model"
 import { RadioOption } from "@/components/features/settings/members/member-bits"
 import { Segmented } from "@/components/ui/segmented"
+import { fullLink } from "@/lib/public-address"
 
 /**
  * Add someone to the workspace.
@@ -59,9 +65,15 @@ interface ProvisionResult {
   email: string
   user_id?: string
   /** Set when a preset was asked for: whether it was applied. */
-  access_applied?: boolean
+  access_applied?: boolean | "unknown"
 }
 
+
+/** Done asks first when the next person is already typed, like Escape and the X do. */
+function DoneButton({ onDone }: { onDone: () => void }) {
+  const guard = useCreateSurfaceClose()
+  return <Button type="button" onClick={() => guard(onDone)}>Done</Button>
+}
 
 export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: InviteMemberDialogProps) {
   const roleOptions = ASSIGNABLE_ROLES.filter((r) => r !== "ADMIN" || callerRole === "OWNER")
@@ -75,10 +87,22 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
   const [status, setStatus] = useState<"idle" | "saving" | "error">("idle")
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ProvisionResult | null>(null)
-  const [copied, setCopied] = useState(false)
+  // Counts the copies, so copying again starts the time anew. 0: not copied, or no longer said.
+  const [copies, setCopies] = useState(0)
+  const copied = copies > 0
+  useEffect(() => {
+    if (!copies) return
+    const timer = setTimeout(() => setCopies(0), 1500)
+    return () => clearTimeout(timer)
+  }, [copies])
+  const [copyFailed, setCopyFailed] = useState(false)
+  const linkRef = useRef<HTMLInputElement>(null)
+  // The next person may be typed while this one is being added.
+  const { sending, settled, edited } = useLateEdits({ email, fullName, role, guest, rights, access })
+  const sent = useRef<{ email: string; fullName: string } | null>(null)
   // Survives reset(), so several additions in one sitting still cost the
   // parent exactly one refresh — on the way out.
-  const provisionedAny = useRef(false)
+  const refreshOnClose = useRef(false)
   const formRef = useRef<HTMLFormElement>(null)
 
   /** Close or restart, refreshing the roster on the way out. Every path
@@ -89,10 +113,20 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     // loading, which swaps MembersSection for a skeleton and unmounts this
     // dialog — fine once the admin is finished, fatal on "Add another",
     // where it would tear down the empty form they just asked for.
+    if (next === "again" && edited) {
+      // Keep the form as it stood; only the person just added leaves it.
+      if (email === sent.current?.email) setEmail("")
+      if (fullName === sent.current?.fullName) setFullName("")
+      setResult(null)
+      setCopies(0)
+      setCopyFailed(false)
+      settled()
+      return
+    }
     reset()
     if (next === "again") return
-    if (provisionedAny.current) {
-      provisionedAny.current = false
+    if (refreshOnClose.current) {
+      refreshOnClose.current = false
       onInvited?.()
     }
     setOpen(false)
@@ -108,11 +142,15 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     setStatus("idle")
     setError(null)
     setResult(null)
-    setCopied(false)
+    setCopies(0)
+    setCopyFailed(false)
+    settled()
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    // Enter still reaches the form while one is being added.
+    if (status === "saving") return
     setStatus("saving")
     setError(null)
 
@@ -123,6 +161,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       return
     }
 
+    sending()
+    sent.current = { email, fullName }
     try {
       const res = await apiFetch(
         `/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/${guest ? "invitations" : "members/provision"}?workspace_id=${encodeURIComponent(workspaceId)}`,
@@ -143,6 +183,13 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       if (!res.ok) {
         const body = await res.json().catch(() => null)
         setStatus("error")
+        settled()
+        if (uncertainWrite(res)) {
+          refreshOnClose.current = true
+          const reason = res.status === 503 && typeof body?.error === "string" ? body.error + " " : ""
+          setError(reason + "We couldn’t confirm the request. Close to refresh Members before trying again.")
+          return
+        }
         // Verbatim: the server distinguishes "already a member" from "no
         // public URL configured", and those need different action from the
         // reader. A generic "failed" throws that away.
@@ -152,7 +199,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       const response = await res.json()
       if (guest && (typeof response.token !== "string" || typeof response.email !== "string")) throw new Error("Invalid invitation response")
       const created: ProvisionResult = guest
-        ? {invitation:true,created_user:false,email:response.email,setup_url:`${window.location.origin}/join#invitation_token=${encodeURIComponent(response.token)}`}
+        ? {invitation:true,created_user:false,email:response.email,setup_url:fullLink(`/join#invitation_token=${encodeURIComponent(response.token)}`)}
         : response as ProvisionResult
       if (!guest && access && created.user_id) {
         const ws = encodeURIComponent(workspaceId)
@@ -160,14 +207,14 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ set: [...CAPABILITY_BUNDLES[access]] }),
-        }).then((r) => r.ok, () => false)
+        }).then((r) => r.ok || (uncertainWrite(r) ? "unknown" as const : false), () => "unknown" as const)
         created.access_applied = set
       } else if (!guest && access) {
         created.access_applied = false
       }
       setResult(created)
       setStatus("idle")
-      provisionedAny.current = true
+      refreshOnClose.current = true
       // Deliberately NOT refreshing the roster here. onInvited makes the
       // settings layout refetch, which flips it to loading=true and swaps
       // MembersSection for a skeleton — unmounting this dialog with the
@@ -176,15 +223,23 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       // until the admin is finished; see dismiss() below.
     } catch {
       setStatus("error")
-      setError("Couldn't reach the server")
+      settled()
+      refreshOnClose.current = true
+      setError("We couldn’t confirm the request. Close to refresh Members before trying again.")
     }
   }
 
   async function copyLink() {
     if (!result) return
-    await navigator.clipboard.writeText(result.setup_url)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    const done = await copyToClipboard(result.setup_url)
+    setCopyFailed(!done)
+    if (!done) {
+      // The link is shown only once: leave it selected, ready for the keyboard.
+      linkRef.current?.focus()
+      linkRef.current?.select()
+      return
+    }
+    setCopies((n) => n + 1)
   }
 
   return (
@@ -199,6 +254,9 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
         open={open}
         size="sm"
         restoreOpenerFocus
+        dirty={edited}
+        discardLabel="the next person"
+        discardDescription="You typed somebody else while this person was being added. Closing throws it away. Add another keeps it."
         onOpenChange={(next) => {
           // Covers Escape and the X, not just the buttons — those discard the
           // link too, so the roster still needs refreshing.
@@ -246,6 +304,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                   ? `${result.email} already had an account here but had never set it up, so this link is a fresh one. The previous link, if any, no longer works.`
                   : `${result.email} already had an account and has been added to this workspace. They sign in with the credential they already have — no setup link is issued, because one would let anybody holding it take the account over.`}
             </p>
+            {result.access_applied === "unknown" && <p role="status">We couldn’t confirm the preset. Check their abilities in Members after closing.</p>}
             {result.access_applied === false && (
               <p role="status" className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/[0.07] px-3 py-2 text-label">
                 <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden />
@@ -256,20 +315,23 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
             <div className="space-y-2">
               <Label htmlFor="setup-link">{result.invitation ? "Invitation link" : "Setup link"}</Label>
               <div className="flex gap-2">
-                <Input id="setup-link" readOnly value={result.setup_url} className="font-mono text-xs" />
+                <Input ref={linkRef} id="setup-link" readOnly value={result.setup_url} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
                 <Button type="button" variant="outline" onClick={copyLink} aria-label="Copy setup link">
                   {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 </Button>
               </div>
+              {copyFailed && <p role="alert" className="text-label text-destructive">Couldn’t copy the link. Select it and copy it by hand.</p>}
+              <HttpLinkNote link={result.setup_url} />
+              {!result.invitation && <p className="text-label text-muted-foreground">
+                If the link is lost or runs out, a server administrator can issue a new one in Admin, People &amp; workspaces.
+              </p>}
             </div>
             ) : null}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => dismiss("again")}>
                 Add another
               </Button>
-              <Button type="button" onClick={() => dismiss("close")}>
-                Done
-              </Button>
+              <DoneButton onDone={() => dismiss("close")} />
             </div>
           </CreateSurfaceBody>
         ) : (
@@ -290,7 +352,8 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                 required
               />
             </div>
-            <div className="space-y-2">
+            {/* An invitation carries no name: a Guest types their own when they join. */}
+            {!guest && <div className="space-y-2">
               <Label htmlFor="invite-name">
                 Name <span className="text-muted-foreground font-normal">(optional)</span>
               </Label>
@@ -303,7 +366,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
               <p className="text-[11px] text-muted-foreground">
                 They can change this later. Without it the roster shows their email.
               </p>
-            </div>
+            </div>}
             <fieldset className="space-y-2">
               <legend className="mb-2 text-sm font-medium">Role <span className="font-normal text-muted-foreground">· what they manage</span></legend>
               <div role="radiogroup" aria-label="Role" className="space-y-1.5">
@@ -334,6 +397,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
               <input type="checkbox" aria-label="Guest access" checked={guest} onChange={event=>{setGuest(event.target.checked); if(event.target.checked && role==="ADMIN")setRole("MEMBER")}} />
               <span>Guest: reaches only what you share with them<span className="block text-xs text-muted-foreground">Restricts their entire account across all workspaces. Administrators cannot be guests.</span></span>
             </label>
+            {guest && <GuestSignupNote />}
             {guest && <InitialResourceGrants workspaceId={workspaceId} rights={rights} onChange={setRights} />}
 
             {status === "error" && error && (

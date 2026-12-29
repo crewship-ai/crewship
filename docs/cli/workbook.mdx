@@ -159,17 +159,29 @@ The owner can name another workspace member as an editor:
 crewship workbook share @PAGE_ID --editor ada@example.com --publish
 ```
 
-A private workbook must first be published, and `--publish` confirms it.
-Without it, the server refuses with `409 publication_required` and changes
-nothing. Publication:
+A private workbook must first be published with `--publish`. Without it, the
+server refuses with `409 publication_required` and changes nothing.
+
+The command prints who can open the workbook then, the new editor included, and
+asks. `--yes` confirms exactly the printed list, and is required without a
+terminal. `--dry-run` only prints it. Anyone marked `sees only its name through
+this grant` does not reach the contents by it. Workspace owners and admins can
+read the workbook already, so they are listed only when they become its editor.
+
+Sharing also turns off the public and client links from before for good. The
+list names each client link by its recipient, and each public link, which has no
+name, by its end date. Create new links afterwards if you still need them.
+
+If the list changes before you confirm, nothing is shared: run the command
+again. Publication:
 
 - ends the private audience,
 - revokes every live agent mandate on the Page,
 - is recorded in the audit log with the head revision at that moment,
 - happens in the same transaction as the grant.
 
-Publication is one-way. Removing the last editor does not make the Page private
-again.
+Removing the last editor does not make the Page private again. Use
+`crewship page unshare` for that.
 
 - **The editor is an ordinary Page grant** (`user`, `write`, issued by the owner).
   `crewship workbook share` is the only way to create or renew it: the generic
@@ -184,8 +196,7 @@ again.
   candidate is running commits nothing.
 - **Who reaches the contents.** The owner and the named editors read, import
   and edit cells (`workbook edit`).
-  A workspace OWNER keeps the audited, read-only access. Workspace ADMIN role,
-  folder access, crew, agent and workspace grants, `read` grants, and grants
+  Workspace OWNERs and ADMINs keep the audited, read-only access. Folder access, crew, agent and workspace grants, `read` grants, and grants
   issued by anyone other than the current owner do not reach the contents.
 - **Who sees the name.** After publication the ordinary Page ACL decides who
   sees the Page name and description, and workspace admins manage it too. At
@@ -313,7 +324,7 @@ Status codes: `200` confirms the response (`201` for a new editor session);
 `400` rejects an invalid request; `401` requires a current human credential;
 `403` rejects effects outside a mandate; `404` hides missing or inaccessible
 workbooks and sessions; `409` reports a conflict, stale candidate, operation in
-progress, `editor_session_expired`, or `proposal_required` (see sharing); `410`
+progress, `editor_session_expired`, `review_required` or `stale_review` (see sharing), or `proposal_required`; `410`
 reports a commits range outside the retained history; `429` reports
 capacity/history limits, or
 `too_many_editor_sessions` with `Retry-After`; `500` reports storage failure;
@@ -613,8 +624,14 @@ agent access and commits, including retries that would expose an old receipt.
 
 ## `crewship workbook share <page-slug|@ID>`
 
-`--editor <email|id>` (required) names the member. `--publish` confirms ending
-the private audience of a private workbook. The response has these fields:
+| Flag | Description |
+|---|---|
+| `--editor <email or id>` | Workspace member to name as editor (required). |
+| `--publish` | End the privacy of a private workbook, after the printed list is confirmed. |
+| `--dry-run` | Only show who can open the workbook once it is shared. |
+| `--yes` | Confirm the printed list without asking. |
+
+The response has these fields:
 
 - `page`, `editor`, `editor_user_id`
 - `published`: true only when this call published the workbook

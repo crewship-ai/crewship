@@ -23,6 +23,12 @@ func gridcraftCount(t *testing.T, f *instanceFixture, query string, args ...any)
 	return n
 }
 
+// publishWorkbook ends the privacy the way a person does: it reads who gets in
+// and confirms that list.
+func publishWorkbook(do func(token, method, path, body string) *httptest.ResponseRecorder, token, path, body string) *httptest.ResponseRecorder {
+	return do(token, "POST", path, readArtifactShare(body, func(ask string) *httptest.ResponseRecorder { return do(token, "POST", path, ask) }))
+}
+
 // An owner explicitly names a second human editor. The transition from private
 // output is explicit and audited, grants from anyone but the owner stay inert,
 // history stays private, OWNER reads remain audited and revocation is immediate.
@@ -60,7 +66,7 @@ func TestGridCraftSecondEditorPublishGrantAndRevoke(t *testing.T) {
 		t.Fatal("refused share changed the audience")
 	}
 
-	shared := share(ann, `{"editor":"bob@ex.com","publish":true}`)
+	shared := publishWorkbook(f.do, ann, base+"/editors"+q, `{"editor":"bob@ex.com","publish":true}`)
 	wantCode(t, shared, 200, "explicit publication")
 	if !strings.Contains(shared.Body.String(), `"published":true`) || !strings.Contains(shared.Body.String(), `"published_rev":1`) {
 		t.Fatalf("share response %s", shared.Body.String())
@@ -209,7 +215,7 @@ func TestGridCraftWorkbookPageLifecycleIsOwnerOnly(t *testing.T) {
 	if historyAudits("boss") != 1 || historyAudits("wsadmin") != 1 {
 		t.Fatalf("private history reads audits boss=%d wsadmin=%d", historyAudits("boss"), historyAudits("wsadmin"))
 	}
-	wantCode(t, f.do(ann, "POST", page+"/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
+	wantCode(t, publishWorkbook(f.do, ann, page+"/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
 	refused(f.boss, "published OWNER", true)
 	refused(f.wsAdmin, "published ADMIN", true)
 	if historyAudits("boss") != 2 || historyAudits("wsadmin") != 2 {
@@ -240,7 +246,7 @@ func TestGridCraftGenericWriteGrantCannotChangeWorkbookEditors(t *testing.T) {
 	q := "?workspace_id=ws-old"
 	grants := "/api/v1/pages/grant-book/grants" + q
 	wantCode(t, f.do(ann, "POST", "/api/v1/pages/grant-book/workbook/operations"+q, gridcraftImportBody("i", 0, 0)), 200, "import")
-	wantCode(t, f.do(ann, "POST", "/api/v1/pages/grant-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
+	wantCode(t, publishWorkbook(f.do, ann, "/api/v1/pages/grant-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
 
 	for name, token := range map[string]string{"owner": ann, "admin": f.wsAdmin} {
 		for _, subject := range []string{"bob@ex.com", "dave@ex.com"} {

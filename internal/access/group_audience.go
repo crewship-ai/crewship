@@ -10,7 +10,7 @@ import (
 func contextAudience(ctx context.Context, q queryer, a Attempt) (string, error) {
 	var visibility, raw string
 	if err := q.QueryRowContext(ctx, `SELECT visibility FROM chats WHERE id=? AND workspace_id=?`, a.Chat, a.Workspace).Scan(&visibility); err != nil {
-		return "", ErrDenied
+		return "", proofQueryError(err)
 	}
 	if visibility == "private" {
 		return "", nil

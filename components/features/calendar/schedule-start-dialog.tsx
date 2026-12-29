@@ -1,5 +1,8 @@
 "use client"
 
+import { useSessionSafe } from "@/hooks/use-auth"
+import { createScheduleRequest } from "@/lib/create-schedule-request"
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { useEffect, useId, useMemo, useState } from "react"
 import { CalendarClock } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -54,6 +57,8 @@ export function ScheduleStartDialog({
   onClose: () => void
   onScheduled: () => void
 }) {
+  const userId = useSessionSafe().data?.user.id
+  const startRoutine = useRoutineStart()
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`
   const eligible = routines.filter((r) => !r.status || r.status === "active")
   const [slug, setSlug] = useState(eligible.length === 1 ? eligible[0].slug : "")
@@ -128,21 +133,11 @@ export function ScheduleStartDialog({
       setError("Choose a valid date and time. This local hour may not exist because of daylight saving time.")
       return
     }
-    if (at.getTime() <= Date.now()) {
-      setError("Choose a time in the future.")
-      return
-    }
     setSaving(true)
     setError(null)
     try {
-      const res = await apiFetch(`${base}/pipelines/${encodeURIComponent(slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fire_at: at.toISOString(), inputs }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.pending_id) throw new Error(data.error || data.detail || "Could not schedule this routine.")
-      toast.success(`Start planned · ${formatRoutineTime(at)}`)
+      const result = await startRoutine(`${base}/pipelines/${encodeURIComponent(slug)}/run`, { fire_at: at.toISOString(), inputs })
+      toast.success(result.kind === "run" ? "This routine has already started." : result.kind === "scheduled" && result.replayed ? "This start was already planned." : `Start planned · ${formatRoutineTime(at)}`)
       onScheduled()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -155,14 +150,10 @@ export function ScheduleStartDialog({
     setSaving(true)
     setError(null)
     try {
-      const res = await apiFetch(`${base}/pipeline-schedules`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_pipeline_slug: slug, cron_expr: cron, timezone, inputs, enabled: true }),
+      const saved = await createScheduleRequest(userId, workspaceId, {
+        target_pipeline_slug: slug, cron_expr: cron, timezone, inputs, enabled: true,
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || data.detail || "Could not add this schedule.")
-      toast.success("Schedule added · it shows on the calendar")
+      toast.success(saved.replayed ? "This schedule was already created." : "Schedule added · it shows on the calendar")
       onScheduled()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

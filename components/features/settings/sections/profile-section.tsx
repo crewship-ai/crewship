@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "@/lib/toast"
 import { Copy, Check, Building2, User } from "lucide-react"
@@ -36,12 +37,14 @@ function CopyableText({ value, mono }: { value: string; mono?: boolean }) {
             type="button"
             aria-label={`Copy ${value}`}
             onClick={() => {
-              navigator.clipboard.writeText(value).then(
-                () => toast.success("Email copied"),
+              writeClipboard(value).then(
+                () => {
+                  toast.success("Email copied")
+                  setCopied(true)
+                  setTimeout(() => setCopied(false), 1500)
+                },
                 () => toast.error("Couldn’t copy the email", { duration: 6000 }),
               )
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
             }}
             className={cn("text-control text-primary-hover hover:underline underline-offset-2 truncate text-right", mono && "font-mono")}
           >

@@ -1,5 +1,6 @@
 /** Parent-only WordCraft connection. No credential or socket is transferred to
  * the opaque editor. Receipt checks use the release's Rust/WASM boundary. */
+import { randomUUIDv4 } from "../random-id"
 import { apiFetch } from "@/lib/api-fetch"
 import { getAuthMode, resolveWsBase } from "@/lib/server-base"
 import { record } from "./channel"
@@ -77,7 +78,7 @@ export function connectWordCraftHost(workspaceId: string, pageId: string, openin
   const sameScope = (value: unknown) => record(value) && value.workspace_id === workspaceId && value.artifact_id === pageId && value.application_id === "wordcraft"
   const query = new URLSearchParams({ workspace_id: workspaceId, connection_ref: opening.connection_ref })
   const socket = new WebSocket(`${resolveWsBase()}/api/v1/pages/${encodeURIComponent("@" + pageId)}/mooring/ws?${query}`)
-  const joinRequest = crypto.randomUUID(), checkpointRequest = crypto.randomUUID()
+  const joinRequest = randomUUIDv4(), checkpointRequest = randomUUIDv4()
   let joined = "", checkpoint = "", generation = "", stopped = false, bootstrapped = false, childReady = false, draftEpoch = 0, confirmedEpoch = 0, pendingBytes = 0
   let renewalTimer: ReturnType<typeof setTimeout> | undefined
   let renewalAbort: AbortController | undefined

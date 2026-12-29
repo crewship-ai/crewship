@@ -397,7 +397,7 @@ export function MembersPage() {
     : setFilters({ ...DEFAULT_MEMBER_FILTERS, flag: kind === "reveal" ? "reveal" : "risky-low-role" }))
   const revealCandidates = caps ? sorted.filter((m) => m.role !== "OWNER" && m.user.id !== currentUserId && !(caps[m.user.id] ?? []).includes(Capability.CredentialReveal)) : []
 
-  const addMember = isAdmin && workspaceId ? <InviteMemberDialog workspaceId={workspaceId} callerRole={role} onInvited={roster.refresh} /> : null
+  const addMember = isAdmin && workspaceId ? <InviteMemberDialog workspaceId={workspaceId} callerRole={role} onInvited={() => { roster.refresh(); void invitationsQuery.refetch() }} /> : null
 
   const headline = view === "look" ? "Access worth a second pair of eyes. Nothing here is broken."
     : view === "invited" ? "People who were sent a link and have not joined yet"

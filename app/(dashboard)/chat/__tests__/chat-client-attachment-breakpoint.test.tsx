@@ -2,8 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react"
 
 // An upload started on the desktop layout must survive the window crossing the
-// chat breakpoint: ChatClient swaps its whole layout tree and the composer
-// remounts underneath it.
+// chat breakpoint.
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(window.location.search.replace(/^\?/, "")),
@@ -100,7 +99,7 @@ describe("ChatClient: crossing the breakpoint mid-upload", () => {
     fireEvent.change(input)
     await waitFor(() => expect(calls).toHaveLength(1))
 
-    // Cross to the compact (phone) layout: the whole tree is replaced.
+    // Cross to the compact (phone) layout.
     Object.defineProperty(window, "innerWidth", { value: 500, writable: true, configurable: true })
     await act(async () => listeners.forEach((cb) => cb()))
     await waitFor(() => expect(screen.getByTestId("v5-step-thread")).toBeInTheDocument())

@@ -45,6 +45,7 @@ import { useMemo } from "react"
 import { useQuery } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { apiErrorMessage } from "@/lib/api-error"
 import { ApiMutationError, useApiMutation, type UseApiMutationResult } from "@/hooks/use-api-mutation"
 import { PagesRequestError, pagesKeys, type WirePage } from "@/hooks/use-pages"
@@ -84,6 +85,17 @@ export function pageGrantLevelsFor(subjectType: PageSubjectType, canDelegateAgen
 export function pageGrantDefaultLevel(subjectType: PageSubjectType, documentContent: boolean): PageGrantLevel {
   if (subjectType === "agent" && documentContent) return "propose"
   return documentContent || subjectType === "workspace" ? "read" : "produce"
+}
+
+/**
+ * The level the form offers after a grant: the default, but only when the
+ * chosen level already includes it, so the next person never gets more than
+ * was picked. `produce` and `write` are separate rights, neither includes the
+ * other: a page left on `write` or `read` does not fall back to `produce`.
+ */
+export function pageGrantNextLevel(chosen: PageGrantLevel, byDefault: PageGrantLevel): PageGrantLevel {
+  const included = byDefault === "read" || (byDefault === "propose" && chosen === "write")
+  return included ? byDefault : chosen
 }
 
 /**
@@ -362,14 +374,15 @@ export function usePageGrants(
   const on = Boolean(workspaceId) && Boolean(slug) && enabled
   const query = useQuery({
     queryKey: pageAccessKeys.grants(workspaceId ?? "", slug ?? ""),
-    queryFn: async ({ signal }) =>
-      normalizePageGrantsDocument(
-        await readJSON(
-          `/api/v1/pages/${encodeURIComponent(slug!)}/grants${pageQueryString(workspaceId!)}`,
-          signal,
-          "grants",
-        ),
-      ),
+    queryFn: async ({ signal }) => {
+      const body = await readJSON(
+        `/api/v1/pages/${encodeURIComponent(slug!)}/grants${pageQueryString(workspaceId!)}`,
+        signal,
+        "grants",
+      )
+      listAnswer(body, "grants", "grants")
+      return normalizePageGrantsDocument(body)
+    },
     enabled: on,
     retry: false,
   })
@@ -394,14 +407,14 @@ export function usePageVersions(
   const on = Boolean(workspaceId) && Boolean(slug) && enabled
   const query = useQuery({
     queryKey: pageAccessKeys.versions(workspaceId ?? "", slug ?? ""),
-    queryFn: async ({ signal }) =>
-      normalizePageVersions(
-        await readJSON(
-          `/api/v1/pages/${encodeURIComponent(slug!)}/versions${pageQueryString(workspaceId!)}`,
-          signal,
-          "versions",
-        ),
-      ),
+    queryFn: async ({ signal }) => {
+      const body = await readJSON(
+        `/api/v1/pages/${encodeURIComponent(slug!)}/versions${pageQueryString(workspaceId!)}`,
+        signal,
+        "versions",
+      )
+      return normalizePageVersions(listAnswer(body, "versions", "versions"))
+    },
     enabled: on,
     retry: false,
   })

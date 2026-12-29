@@ -19,7 +19,7 @@ vi.mock("../sharing/sharing-api", async importOriginal => {
       ...api,
       bulk: async request => {
         const result = await api.bulk(request)
-        return { ...result, items: result.items.map(row => row.slug === m.refuse ? { ...row, ok: false, reason: "the page changed since the preview" } : row) }
+        return { ...result, items: result.items.map(row => row.slug === "uncertain" ? { ...row, ok: false, unconfirmed: true, reason: "Check Archive." } : row.slug === m.refuse ? { ...row, ok: false, reason: "the page changed since the preview" } : row) }
       },
     }, input), scope)) as typeof real.useSharingMutation,
     useSharingApi: (workspaceId: string): SharingApi => useMemo(() => {
@@ -115,11 +115,41 @@ it("archive says not deleted, shows refusals with their reason, and archives onl
 })
 
 it("share previews the subject and level per item and leaves grants alone until Confirm", async () => {
-  renderBar([item("a", "Alpha", { private: true })])
+  renderBar([item("a", "Alpha", { private: false })])
   fireEvent.click(screen.getByRole("button", { name: "Share…" }))
   fireEvent.change(screen.getByRole("combobox", { name: "Level" }), { target: { value: "comment" } })
   fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
   expect((await impact())[0].textContent).toContain("Gains: Ann Novak (Comment).")
+  expect((await mockSharingApi("ws1").access(item("a", "Alpha", { private: false }))).map(e => e.label)).not.toContain("Ann Novak")
+})
+
+it("says before sharing that access to an App includes its whole source, and only then", async () => {
+  const text = "Access to an HTML artifact, App or presentation includes the entire source of its shared version, including files the app never opens."
+  renderBar([item("a", "Alpha"), item("app", "Plan", { kind: "dashboard", projectBacked: true })])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  expect(screen.getByText(text)).toBeTruthy()
+  expect(m.dryRuns).toEqual([])
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  await impact()
+  expect(screen.getByText(text)).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Share 2" })).toBeTruthy()
+  cleanup()
+  renderBar([item("a", "Alpha")])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  expect(screen.queryByText(text)).toBeNull()
+})
+
+it("share skips a private item, says why, and shares only the rest", async () => {
+  const { onDone } = renderBar([item("a", "Alpha", { private: true }), item("b", "Beta")])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  const rows = await impact()
+  expect(rows[0].textContent).toContain("Skipped")
+  expect(rows[0].textContent).toContain("Private. It can’t be shared with people yet.")
+  expect(rows[1].textContent).toContain("Gains: Ann Novak")
+  expect(screen.getByText("1 will be shared, 1 skipped")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Share 1" }))
+  await vi.waitFor(() => expect(onDone).toHaveBeenCalled())
   expect((await mockSharingApi("ws1").access(item("a", "Alpha", { private: true }))).map(e => e.label)).toEqual(["You"])
 })
 
@@ -162,4 +192,25 @@ it("a partial failure stays readable after the selection is gone", async () => {
   expect(await screen.findByText("1 deleted, 1 not")).toBeTruthy()
   expect(within(screen.getByRole("list", { name: "Not applied" })).getByText("the page changed since the preview")).toBeTruthy()
   expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull()
+})
+
+it("keeps skipped sharing rows in the final summary", async () => {
+  const prior = item("a", "Alpha")
+  await mockSharingApi("ws1").share(prior, { subjectType: "user", subjectId: "u2", label: "Ann", level: "write" })
+  const { onDone } = renderBar([prior, item("b", "Beta")])
+  fireEvent.click(screen.getByRole("button", { name: "Share…" }))
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  fireEvent.click(await screen.findByRole("button", { name: "Share 1" }))
+  expect(await screen.findByText("1 shared, 1 not")).toBeTruthy()
+  expect(within(screen.getByRole("list", { name: "Not applied" })).getByText("Alpha")).toBeTruthy()
+  expect(onDone.mock.calls[0][0].items).toHaveLength(2)
+})
+
+it("counts lost receipts separately from confirmed deletions and refusals", async () => {
+  renderBar(["a", "b", "uncertain"].map(slug => item(slug, slug, { archived: true })), { archivedView: true })
+  fireEvent.click(screen.getByRole("button", { name: "Delete…" }))
+  await impact()
+  m.refuse = "b"
+  fireEvent.click(screen.getByRole("button", { name: "Delete 3" }))
+  expect(await screen.findByText("1 deleted, 1 not, 1 unconfirmed")).toBeTruthy()
 })

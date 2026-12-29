@@ -95,7 +95,7 @@ try {
  await expect(frame.getByRole("heading",{name:"Version one"})).toBeVisible()
  // Sharing a previous version pins it independently from latest version 3.
  await page.getByLabel("Version",{exact:true}).selectOption("2")
- const shareResponse=page.waitForResponse(response=>response.url().includes("/artifact/share")&&response.request().method()==="POST")
+ const shareResponse=page.waitForResponse(response=>response.url().includes("/artifact/share")&&response.request().method()==="POST"&&!response.request().postDataJSON().dry_run)
  await page.getByRole("button",{name:"Share version 2",exact:true}).click()
  await page.getByRole("button",{name:"Share v2",exact:true}).click()
  assert.equal((await shareResponse).status(),200)

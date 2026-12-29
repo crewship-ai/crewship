@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -54,37 +55,17 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 		replyError(w, 422, "xlsx export is available for Sheets")
 		return
 	}
-	// Send a file only after both read and export audits succeed.
 	sendExport := func(data []byte, format, mediaType string) {
-		if !d.auditRead(w, r, entry, version) {
-			return
-		}
-		capture, _ := r.Context().Value(craftNativeReadCaptureKey{}).(*craftNativeReadCapture)
-		source, err := craftNativeHuman(r.Context())
-		if err != nil || capture == nil || capture.record == nil {
-			craftNativeDocumentError(w, errCraftNativeAccess)
-			return
-		}
-		if err = recordCraftSheetExported(r.Context(), d, entry, source.UserID, version, format, data); err != nil {
-			replyError(w, 500, "the export could not be audited")
-			return
-		}
 		// A download never waits for its results, so what is not known is said too.
-		calculated := "current"
-		if found, err := d.recalculations.about(r.Context(), entry.scope, version); err != nil {
-			calculated = sheetUnchecked
-		} else if found != nil && !found.foreign() {
-			calculated = found.State
-		}
-		h := w.Header()
-		h.Set(craftSheetCalculationHeader, calculated)
-		h.Set("Content-Type", mediaType)
-		h.Set("Content-Disposition", craftExportDisposition(capture.record.Name, format))
-		h.Set("Content-Length", strconv.Itoa(len(data)))
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Craft-Version", strconv.FormatInt(version, 10))
-		w.WriteHeader(200)
-		_, _ = w.Write(data)
+		d.sendNativeExport(w, r, entry, version, data, nativeExportFile{auditActionCraftSheetExported, "sheet-exported-", format, mediaType, "sheet"}, func() {
+			calculated := "current"
+			if found, err := d.recalculations.about(r.Context(), entry.scope, version); err != nil {
+				calculated = sheetUnchecked
+			} else if found != nil && !found.foreign() {
+				calculated = found.State
+			}
+			w.Header().Set(craftSheetCalculationHeader, calculated)
+		})
 	}
 	if file.Format == "xlsx" || file.Format == "xlsm" {
 		// A workbook Sheet's version is the file itself: hand it out as stored.
@@ -97,21 +78,12 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 		craftNativeDocumentError(w, mooring.ErrNativeDisabled)
 		return
 	}
-	im := d.importer()
-	im.mu.Lock()
-	if im.closed || im.exporting >= craftNativeExportMaxActive {
-		im.mu.Unlock()
-		w.Header().Set("Retry-After", "30")
-		replyError(w, 503, "too many exports are running; try again shortly")
+	ctx, done, ok := d.beginNativeExport(w, r)
+	if !ok {
 		return
 	}
-	im.exporting++
-	im.mu.Unlock()
-	defer func() { im.mu.Lock(); im.exporting--; im.mu.Unlock() }()
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(craftNativeExportDeadline + time.Minute))
-	ctx, cancel := context.WithTimeout(r.Context(), craftNativeExportDeadline)
+	defer done()
 	data, err := convert(ctx, native)
-	cancel()
 	if err != nil {
 		switch {
 		case errors.Is(err, craftsession.ErrTooLarge):
@@ -124,6 +96,81 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 		return
 	}
 	sendExport(data, "xlsx", mooring.WorkbookMediaTypeXLSX)
+}
+
+// beginNativeExport takes one of the server's export slots for a conversion and bounds it;
+// done gives the slot back. False: the answer (503) is written.
+func (d *craftNativeDocumentsHTTP) beginNativeExport(w http.ResponseWriter, r *http.Request) (context.Context, func(), bool) {
+	im := d.importer()
+	im.mu.Lock()
+	if im.closed || im.exporting >= craftNativeExportMaxActive {
+		im.mu.Unlock()
+		w.Header().Set("Retry-After", "30")
+		replyError(w, 503, "too many exports are running; try again shortly")
+		return nil, nil, false
+	}
+	im.exporting++
+	im.mu.Unlock()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(craftNativeExportDeadline + time.Minute))
+	ctx, cancel := context.WithTimeout(r.Context(), craftNativeExportDeadline)
+	return ctx, func() {
+		cancel()
+		im.mu.Lock()
+		im.exporting--
+		im.mu.Unlock()
+	}, true
+}
+
+// nativeExportFile is how one application's export is audited and named.
+type nativeExportFile struct {
+	action, auditID   string
+	format, mediaType string
+	unnamed           string // the file name of a page without a name
+}
+
+// stillReadable is the source read's own authorization again, after a conversion that can take
+// minutes: access taken away meanwhile ends the export.
+func (d *craftNativeDocumentsHTTP) stillReadable(ctx context.Context, entry *craftNativeSession) error {
+	tx, err := d.human.pages.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A capture of its own: the audits describe the page as it was when its content was read.
+	check := context.WithValue(ctx, craftNativeReadCaptureKey{}, &craftNativeReadCapture{})
+	_, err = d.human.authorizeNative(check, tx, entry.scope, "read")
+	return err
+}
+
+// sendNativeExport sends a file only when the person may still read the document and both the
+// read and the export audit succeed; describe then adds the application's own headers.
+func (d *craftNativeDocumentsHTTP) sendNativeExport(w http.ResponseWriter, r *http.Request, entry *craftNativeSession, version int64, data []byte, file nativeExportFile, describe func()) {
+	if err := d.stillReadable(r.Context(), entry); err != nil {
+		craftNativeDocumentError(w, err)
+		return
+	}
+	if !d.auditRead(w, r, entry, version) {
+		return
+	}
+	capture, _ := r.Context().Value(craftNativeReadCaptureKey{}).(*craftNativeReadCapture)
+	source, err := craftNativeHuman(r.Context())
+	if err != nil || capture == nil || capture.record == nil {
+		craftNativeDocumentError(w, errCraftNativeAccess)
+		return
+	}
+	if err = recordCraftExported(r.Context(), d, entry, source.UserID, version, file, data); err != nil {
+		replyError(w, 500, "the export could not be audited")
+		return
+	}
+	describe()
+	h := w.Header()
+	h.Set("Content-Type", file.mediaType)
+	h.Set("Content-Disposition", craftExportDisposition(capture.record.Name, file.format, file.unnamed))
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Craft-Version", strconv.FormatInt(version, 10))
+	w.WriteHeader(200)
+	_, _ = w.Write(data)
 }
 
 // exportSource reads the native bytes the export converts: the head, or ?version=N with the
@@ -194,27 +241,27 @@ func (d *craftNativeDocumentsHTTP) faithfulExporter() (func(context.Context, []b
 	}, nil
 }
 
-func recordCraftSheetExported(ctx context.Context, d *craftNativeDocumentsHTTP, entry *craftNativeSession, userID string, version int64, format string, data []byte) error {
+func recordCraftExported(ctx context.Context, d *craftNativeDocumentsHTTP, entry *craftNativeSession, userID string, version int64, file nativeExportFile, data []byte) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(data)
-	meta, err := json.Marshal(map[string]any{"version": strconv.FormatInt(version, 10), "format": format, "bytes": len(data), "sha256": hex.EncodeToString(sum[:8])})
+	meta, err := json.Marshal(map[string]any{"version": strconv.FormatInt(version, 10), "format": file.format, "bytes": len(data), "sha256": hex.EncodeToString(sum[:8])})
 	if err != nil {
 		return err
 	}
 	_, err = d.human.pages.db.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,'page',?,?,?)`,
-		"sheet-exported-"+hex.EncodeToString(id[:]), entry.scope.WorkspaceID, userID, auditActionCraftSheetExported, entry.scope.ArtifactID, string(meta), tsformat.Format(time.Now().UTC()))
+		file.auditID+hex.EncodeToString(id[:]), entry.scope.WorkspaceID, userID, file.action, entry.scope.ArtifactID, string(meta), tsformat.Format(time.Now().UTC()))
 	return err
 }
 
 // craftExportDisposition names the download after the page: an ASCII filename with anything a
 // header or a file system could misread replaced by "_", and the exact name as filename*.
-func craftExportDisposition(name, ext string) string {
+func craftExportDisposition(name, ext, unnamed string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = "sheet"
+		name = unnamed
 	}
 	if r := []rune(name); len(r) > 120 {
 		name = string(r[:120])

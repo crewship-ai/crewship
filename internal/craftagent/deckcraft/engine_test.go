@@ -3,9 +3,12 @@
 package deckcraft
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,7 +166,18 @@ func TestPinnedEngineRunsEveryTool(t *testing.T) {
 	}
 	scoped := r.adapter.(craftagent.EngineScoped)
 	logo := testFile(t, "../../../cmd/crewship/seeddata/showcase/app/client-report/brand/crewship.png")
-	scoped.Files = func(context.Context, string, int64) ([]byte, error) { return logo, nil }
+	// A photo of 60 × 20 a phone stored on its side.
+	var side bytes.Buffer
+	if err := jpeg.Encode(&side, image.NewGray(image.Rect(0, 0, 20, 60)), nil); err != nil {
+		t.Fatal(err)
+	}
+	phone := []byte("\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00" + side.String()[2:])
+	scoped.Files = func(_ context.Context, path string, _ int64) ([]byte, error) {
+		if strings.HasSuffix(path, ".jpg") {
+			return phone, nil
+		}
+		return logo, nil
+	}
 	r.adapter = scoped
 	if _, inv := r.saved("text.set", fmt.Sprintf(`{"slide":1,"id":%d,"text":"Nový „nadpis“"}`, r.objectWith(1, "Co říct"))); !has(inv.slides[0], kindText, "Nový „nadpis“") {
 		t.Error("text.set")
@@ -178,6 +192,9 @@ func TestPinnedEngineRunsEveryTool(t *testing.T) {
 	r.saved("slide.new", `{"at":2,"title":"Přidaný","layout":"Title and Content","body":"První\n\tDruhý"}`)
 	r.saved("slide.delete", `{"slide":2}`)
 	r.saved("insert.picture", `{"slide":1,"source":"/output/eva/logo.png","alt":"Logo"}`)
+	if out, _ := r.saved("insert.picture", `{"slide":1,"source":"attachment:phone.jpg","alt":"Fotka"}`); len(out.Warnings) != 0 {
+		t.Errorf("a phone photo: %q", out.Warnings)
+	}
 	out, _ := r.saved(batch, `{"commands":[{"command":"slide.new","params":{"title":"Dávka"}},{"command":"slide.hide","params":{"slide":5,"hidden":true}},{"command":"slide.move","params":{"slide":5,"to":1}}]}`)
 	if len(out.Changes) != 3 {
 		t.Errorf("batch %+v", out)

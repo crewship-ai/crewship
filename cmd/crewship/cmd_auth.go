@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -104,10 +103,16 @@ again afterwards (crewship login).`,
 			return err
 		}
 		var result struct {
-			CLITokensRevoked int `json:"cli_tokens_revoked" yaml:"cli_tokens_revoked"`
+			Success          bool `json:"success" yaml:"success"`
+			SessionsRevoked  int  `json:"sessions_revoked" yaml:"sessions_revoked"`
+			CLITokensRevoked int  `json:"cli_tokens_revoked" yaml:"cli_tokens_revoked"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&result)
-		resp.Body.Close()
+		if err := cli.ReadJSON(resp, &result); err != nil || !result.Success {
+			return fmt.Errorf("password change could not be confirmed")
+		}
+		if f := resolvedFormatter(cmd); !f.RoutesToHuman() {
+			return f.Machine(result)
+		}
 
 		if authPasswdRevokeTokens {
 			cli.PrintSuccess(fmt.Sprintf("Password changed. Your other sessions have been signed out and %d CLI token(s) revoked.", result.CLITokensRevoked))

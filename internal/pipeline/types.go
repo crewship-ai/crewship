@@ -967,9 +967,13 @@ type SaveInput struct {
 	// description rather than treating an omitted request field as a clear.
 	// Inserts still use Description, because there is no prior value to keep.
 	PreserveDescription bool
-	DSLVersion          string
-	DefinitionJSON      string
-	Author              AuthorMeta
+	// Expected is what the editor started from. When it no longer matches the
+	// stored routine the save writes nothing and returns ChangedElsewhereError.
+	// Nil saves unconditionally.
+	Expected       *ExpectedState
+	DSLVersion     string
+	DefinitionJSON string
+	Author         AuthorMeta
 	// LastTestRunAt + LastTestRunPassed are written when the save
 	// handler has confirmed a test_run within the gate window. The
 	// store does NOT enforce the freshness rule itself — the handler

@@ -20,7 +20,7 @@ it("admits the signed-in user's Document journal without deleting other identiti
   mockFetch.mockResolvedValueOnce(okJSON({ user: { id: "u1", name: "A", email: "a@b" }, expires: "2099-01-01" }))
   const { result } = renderHook(() => useAuth(), { wrapper })
   await waitFor(() => expect(result.current.status).toBe("authenticated"))
-  expect(purge).toHaveBeenCalledWith("u1")
+  expect(purge).toHaveBeenCalledWith("u1", expect.any(Number))
 })
 
 it("drains Document writers on sign-out before releasing the session", async () => {

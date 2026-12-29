@@ -12,7 +12,9 @@ import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
 import type { ChatAttachment } from "@/lib/crew-files/origins"
+import { isEnvironmentMissing, notRunMessage } from "@/lib/chat-not-run"
 import { cn } from "@/lib/utils"
+import { CrewProvisioningCard } from "../../crew-provisioning-card"
 import { groupTurnParts } from "../../turn-grouping"
 import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "../../artifact-context/projects/artifact-tool-card"
 import { useArtifactToolCardsEnabled } from "../../artifact-context/projects/artifact-viewer-context"
@@ -21,9 +23,11 @@ import { useSheetRunAudit } from "../../artifact-context/sheet/sheet-run-audit"
 import { SheetChatCard } from "../../artifact-context/sheet/sheet-chat-card"
 import { InlineRunImages } from "../../artifact/inline-run-images"
 import { MessageSheets } from "../../messages/message-sheets"
+import { UnconfirmedNote } from "../../unconfirmed-note"
 import { askProvenanceForTurn } from "../../asks/ask-provenance"
 import { turnContentKey } from "../../turn-renderer"
 import { isNetworkContinuationTurn, NetworkContinuationNotice } from "../../network-continuation-notice"
+import { AGENT_LINKS } from "../../links/agent-link"
 import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
 import { V5RunFiles } from "./v5-run-files"
@@ -31,6 +35,7 @@ import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working, type WorkingClock } from "./v5-working"
 import { V5EditBox, V5EditButton } from "./v5-user-edit"
+import { useRunningAppPublish } from "../../artifact-context/projects/app-activity"
 import { useCraftAgentVersions, useOpenChangedDocument, useRunningCraftCall } from "../../artifact-context/craft/use-craft-agent-versions"
 import { noteLiveRun } from "./live-runs"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
@@ -59,7 +64,7 @@ export function V5Prose({ content, streaming }: { content: string; streaming: bo
   const text = useSmoothText(content, streaming)
   return (
     <div className={cn(V5_PROSE, "min-w-0 break-words [&_table]:text-body [&_pre]:text-label", V5_TABLES)} data-testid="v5-prose">
-      <MessageResponse tableMaxHeight={V5_TABLE_MAX_HEIGHT} remarkPlugins={V5_REMARK_PLUGINS}>{streaming ? text + " " : text}</MessageResponse>
+      <MessageResponse components={AGENT_LINKS} tableMaxHeight={V5_TABLE_MAX_HEIGHT} remarkPlugins={V5_REMARK_PLUGINS}>{streaming ? text + " " : text}</MessageResponse>
     </div>
   )
 }
@@ -87,6 +92,7 @@ export interface V5TurnProps {
   runView?: RunStateView
   /** Stop was pressed and the server has not confirmed it yet. */
   stopping?: boolean
+  connected?: boolean
   /** When the thread saw the current run start (the working line's clock). */
   workingSince?: WorkingClock
   onOpenAttachment?: (path: string) => void
@@ -122,6 +128,8 @@ export interface V5TurnProps {
   versions?: V5VersionSwitchProps
   /** V9: on the person's last message only: saves an edit of it (the whole message text, attachments kept). */
   onEditMessage?: (content: string) => void
+  /** On a message that was not confirmed as sent: moves it back into the box. */
+  onTakeBack?: (turnId: string) => void
   /** The working line's words for this run, in place of the live status (Remember from this chat). */
   workingLabel?: string
 }
@@ -132,7 +140,7 @@ function isArtifactCardTool(part: TurnPart): boolean {
   return isSheetApplyToolName(name) || isGridCraftWriteToolName(name) || isArtifactToolName(name)
 }
 
-function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance, onEditMessage }: V5TurnProps) {
+function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachment, attachmentDetails, resolveAuthorName, resolveAskProvenance, onEditMessage, onTakeBack }: V5TurnProps) {
   const raw = turn.parts.find((p) => p.type === "text")?.content ?? ""
   const { text, files } = splitAttachmentBlock(raw)
   const shown = files.length ? text : raw
@@ -176,6 +184,7 @@ function UserTurn({ turn, chatId, workspaceId, executionProfile, onOpenAttachmen
           {shown}
         </div>
       )}
+      {turn.unconfirmed && onTakeBack && <UnconfirmedNote onTakeBack={() => onTakeBack(turn.id)} />}
       {canEdit && !editing && <V5EditButton onClick={() => setEditing(true)} />}
       <MessageSheets workspaceId={workspaceId} chatId={chatId} messageId={turn.originalMessageId} sentRefs={turn.metadata?.artifact_refs} />
     </div>
@@ -220,6 +229,8 @@ function AssistantTurn(props: V5TurnProps) {
   const partialSaved = runView?.kind === "interrupted" && !!runView.savedNote
   const onContinue = runView?.kind === "interrupted" && !runView.canContinue ? undefined : props.onContinue
   const streaming = !!turn.isStreaming
+  const activityLive = props.connected !== false && streaming && !stopping && runView?.kind !== "interrupted" && runView?.kind !== "stopped"
+    && turn.turnState !== "interrupted" && turn.turnState !== "cancelled" && !turn.metadata?.interrupted
   const artifactCards = useArtifactToolCardsEnabled()
   const sheetCards = useSheetCardsWorkspace() !== null
   const audit = useSheetRunAudit(sheetCards && !streaming ? workspaceId : undefined, chatId, turn.runId)
@@ -233,9 +244,10 @@ function AssistantTurn(props: V5TurnProps) {
 
   // A change the agent saved reaches the open editor, and opens the document when none is open.
   const craftTools = grouped.flatMap(node => node.kind === "activity" ? node.tools : node.kind === "part" ? [{ call: node.part }] : [])
+  useRunningAppPublish(grouped.flatMap(node => node.kind === "artifact" ? [node.tool] : node.kind === "activity" ? node.tools : []), workspaceId, activityLive)
   useCraftAgentVersions(craftTools)
   useOpenChangedDocument(craftTools, streaming)
-  useRunningCraftCall(craftTools, streaming, agentName)
+  useRunningCraftCall(craftTools, activityLive, agentName, workspaceId)
   const { runId } = turn
   useEffect(() => { if (streaming && runId) noteLiveRun(runId) }, [streaming, runId])
 
@@ -368,25 +380,36 @@ export function isHeldRunNote(metadata: Record<string, unknown> | undefined): bo
   )
 }
 
+const textOf = (value: unknown) => (typeof value === "string" && value ? value : undefined)
+
 function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceId }: { turn: ChatTurn; sendAgain?: V5TurnProps["sendAgain"]; onAnswerAgain?: () => void; onCopy: V5TurnProps["onCopy"]; chatId: string; workspaceId?: string }) {
   const part = turn.parts[0]
   if (!part || part.type === "system_init" || !part.content) return null
   // The block above the composer is the one place a held run is explained.
   if (isHeldRunNote(turn.metadata)) return null
+  // A missing environment has one card. A saved message shows it on its note, live and after a reload, while
+  // Send again can still run it; an older note stays a sentence. Only an unsaved message shows it on the event.
+  const isEvent = part.type === "crew_provisioning"
+  if (isEvent && isEnvironmentMissing(part.metadata) && notRunMessage(part.metadata)) return null
+  const facts = isEvent ? part.metadata : sendAgain && turn.metadata
+  const missing = facts && isEnvironmentMissing(facts) ? facts : undefined
   return (
     <div data-turn-id={turn.id} data-role="system" className="flex flex-col items-start gap-1">
-      <p role={part.type === "error" ? "alert" : undefined}
+      {missing ? <div className="w-full">
+        <CrewProvisioningCard crewId={textOf(missing.crew_id)} crewSlug={textOf(missing.crew_slug)} message={part.content}
+          enqueueStatus="failed" enqueueReason="environment_missing" refusedAt={part.timestamp?.getTime()} missingImage={textOf(missing.missing_image)} />
+      </div> : <p role={part.type === "error" ? "alert" : undefined}
         className={cn("flex items-start gap-2 text-body", part.type === "error" ? "text-destructive" : "text-muted-foreground")}>
         <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>{part.content}</span>
-      </p>
+      </p>}
       {sendAgain && (
         <button type="button" onClick={sendAgain.run} className="inline-flex items-center gap-1 rounded-md text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px]">
           <RefreshCw className="size-3" aria-hidden="true" />{sendAgain.label ?? "Send again"}
         </button>
       )}
       {/* The saved error of a failed run, last in the thread (V7): Answer again runs the question again. */}
-      {!sendAgain && part.type === "error" && onAnswerAgain && (
+      {!sendAgain && !missing && part.type === "error" && onAnswerAgain && (
         <V5TurnActions turn={turn} text="" onCopy={onCopy} onAnswerAgain={onAnswerAgain} chatId={chatId} workspaceId={workspaceId} failed />
       )}
     </div>

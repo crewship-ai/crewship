@@ -27,6 +27,7 @@ belongs to: GridCraft (.xlsx), WordCraft (.docx), CadCraft (.dxf), FigCraft
 
   crewship agent craft documents
   crewship agent craft create word "Offer for the garden" --request-id c-1
+  crewship agent craft create pdf "Offer for the garden" --from-doc <page_id> --request-id c-3
   crewship agent craft create sheet "Costs" --source /output/anna/costs.xlsx --request-id c-2
   crewship agent craft tools [<doc>] --search "insert table"
   crewship agent craft tools [<doc>] --offset 12 --withheld
@@ -138,6 +139,7 @@ func newAgentCraftCreateCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 	}
 	cmd.Flags().String("source", "", "Start from this file (/output/<agent>/… or /crew/shared/…) instead of an empty document")
+	cmd.Flags().String("from-doc", "", "With pdf: make it from this Word document of the chat (page id), from its last saved version")
 	cmd.Flags().String("request-id", "", "A new id for this document, reused only to retry the same one")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		source, _ := cmd.Flags().GetString("source")
@@ -151,6 +153,9 @@ func newAgentCraftCreateCmd() *cobra.Command {
 		body := map[string]any{"op": "create", "app": args[0], "name": args[1], "request_id": id}
 		if source != "" {
 			body["source"] = source
+		}
+		if doc, _ := cmd.Flags().GetString("from-doc"); doc != "" {
+			body["from_doc"] = doc
 		}
 		return agentCraftSend(cmd, body)
 	}

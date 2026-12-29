@@ -12,7 +12,7 @@ tag: Stable
 
 ```bash
 crewship run <agent-slug> [prompt] [flags]
-crewship run list
+crewship run list [--page <number>]
 crewship run insights
 ```
 
@@ -258,7 +258,7 @@ crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check t
 ```
 
 The server accepts a `--client-message-id` at most once per chat and person
-and remembers it for seven days, also after the message ran and across a
+and remembers it for at least 30 days, also after the message ran and across a
 restart. A repeat starts nothing: when the first send is saved (it ran, runs
 now, or was kept as not run) the command says so and exits `0` without
 streaming (follow the chat with `crewship chat stream <chat-id>`); when it
@@ -303,6 +303,10 @@ crewship run daniel "generate ADR for sidecar isolation" --save adr.md
 Saved bytes are sanitised — any ANSI / OSC sequences a tool result emitted are stripped before they hit the file, so `cat adr.md` is safe.
 
 ### List recent runs
+
+The command shows one page at a time, starting at page 1. The server defaults
+to 50 runs per page. Use `crewship run list --page 2` for the next page.
+The `--page` flag accepts integers from 1 to 1,000,000.
 
 ```bash
 crewship run list
@@ -408,7 +412,10 @@ cache image that was removed — the send gets `crew_provisioning` followed by a
 `done`. That `done` only closes the deferral: the server replays the message
 on the same session once the build finishes, and `run` keeps waiting for that
 run's own answer and `done`. A `crew_provisioning` with status `failed` means
-the build never started; `run` exits non-zero instead of waiting.
+the build never started; `run` exits non-zero instead of waiting. Its
+`metadata.reason` is `environment_missing` when the crew's selected image is no
+longer on the server: rebuild it with [`crewship crew rebuild`](/cli/crew#crewship-crew-rebuild),
+then send the message again.
 
 Chat sends bounce; assignment dispatches do not. A dispatch that loses the same
 per-agent lock — an `/assign` or an `@mention` of a busy agent — is queued

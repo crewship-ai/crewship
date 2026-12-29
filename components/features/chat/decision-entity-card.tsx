@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useId, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { E2CommandSchemas, type DecisionRef } from "@/lib/chat-e2-cards"
@@ -78,7 +79,7 @@ function DecisionCardForm({ reference, rechecking = false, onAnswer, onRecheck, 
         } else data[field.id] = raw
       }
       const answer = E2CommandSchemas.decision_answer.parse({ source_id: card.source.id, expected_version: card.source.version, action, ...(actionId ? { action_id: actionId } : {}), values: data })
-      operation.current = { answer, key: crypto.randomUUID() }
+      operation.current = { answer, key: randomUUIDv4() }
       void send(operation.current)
     } catch (e) { setError(e instanceof Error ? e.message : "Check the fields") }
   }

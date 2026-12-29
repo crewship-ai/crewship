@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useState } from "react"
 import {
   Clock,
@@ -16,6 +17,7 @@ import { useAgentFetch } from "@/hooks/use-agent-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { apiFetch } from "@/lib/api-fetch"
 import { agentScheduleArtifactAccess, agentWebhookArtifactAccess } from "@/lib/schedule-artifact-access"
+import { fullLink } from "@/lib/public-address"
 
 interface AgentScheduleInfo {
   schedule_cron: string | null
@@ -74,7 +76,7 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
   if (!agent) return <div className="p-4 text-label text-muted-foreground">Unable to load agent</div>
 
   const webhookUrl = agent.crew_id && agent.slug
-    ? `/api/v1/webhooks/${agent.crew_id}/${agentId}/trigger`
+    ? fullLink(`/api/v1/webhooks/${agent.crew_id}/${agentId}/trigger`)
     : null
 
   // Local state wins once we've rotated in this session; otherwise fall back to
@@ -192,7 +194,7 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
                   // the permission is denied — surface a toast instead of
                   // leaving an unhandled promise rejection.
                   try {
-                    await navigator.clipboard.writeText(window.location.origin + webhookUrl)
+                    await writeClipboard(webhookUrl)
                     setCopied(true)
                     setTimeout(() => setCopied(false), 2000)
                   } catch {
@@ -263,7 +265,7 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
                         aria-label={secretCopied ? "Secret copied" : "Copy webhook secret"}
                         onClick={async () => {
                           try {
-                            await navigator.clipboard.writeText(newSecret)
+                            await writeClipboard(newSecret)
                             setSecretCopied(true)
                             setTimeout(() => setSecretCopied(false), 2000)
                           } catch {

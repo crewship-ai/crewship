@@ -446,7 +446,7 @@ func (h *OnboardingHandler) setupFromAppliedProposal(w http.ResponseWriter, r *h
 		return
 	}
 	if rows == 0 {
-		replyError(w, http.StatusConflict, "Onboarding already completed")
+		replyErrorCode(w, http.StatusConflict, "Onboarding already completed", "onboarding_completed", "")
 		return
 	}
 
@@ -643,7 +643,7 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrOnboardingAlreadyCompleted):
-			replyError(w, http.StatusConflict, "Onboarding already completed")
+			replyErrorCode(w, http.StatusConflict, "Onboarding already completed", "onboarding_completed", "")
 		case errors.Is(err, services.ErrOnboardingDenied):
 			replyError(w, http.StatusForbidden, "Forbidden")
 		case errors.Is(err, services.ErrWorkspaceNotFound):
@@ -713,7 +713,7 @@ func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if rows == 0 {
-		replyError(w, http.StatusConflict, "Onboarding already completed")
+		replyErrorCode(w, http.StatusConflict, "Onboarding already completed", "onboarding_completed", "")
 		return
 	}
 
@@ -843,7 +843,7 @@ func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Req
 			replyError(w, http.StatusBadRequest, "Unknown crew template")
 		case errors.Is(err, errCrewSlugConflict):
 			h.logger.Warn("onboarding template: crew slug conflict", "error", err, "workspace_id", workspaceID, "template_slug", req.CrewTemplateSlug)
-			replyError(w, http.StatusConflict, "Crew slug already exists")
+			replyErrorCode(w, http.StatusConflict, "Crew slug already exists", "crew_slug_conflict", "")
 		default:
 			replyInternalError(w, h.logger, "onboarding template: deploy", err)
 		}

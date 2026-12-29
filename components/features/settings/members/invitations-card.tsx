@@ -3,6 +3,8 @@
 import { useState } from "react"
 import { Copy, Lock, Mail } from "lucide-react"
 import { toast } from "@/lib/toast"
+import { HttpLinkNote } from "@/components/features/members/invitation-notes"
+import { copyToClipboard } from "@/lib/clipboard"
 
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -106,11 +108,12 @@ export function InvitationRows({ invitations, workspaceId, manage = false, calle
                   <input readOnly value={link} aria-label={`New invitation link for ${inv.email}`} onFocus={(e) => e.currentTarget.select()}
                     className="h-8 min-w-0 flex-1 rounded-md border border-control-border bg-surface-subtle px-2.5 font-mono text-label text-foreground" />
                   <Button variant="outline" size="sm" className="gap-1" onClick={() => {
-                    navigator.clipboard.writeText(link).then(() => toast.success("Link copied"), () => toast.error("Couldn’t copy the link", { duration: 6000 }))
+                    void copyToClipboard(link).then((done) => done ? toast.success("Link copied") : toast.error("Couldn’t copy the link. Select it and copy it by hand.", { duration: 6000 }))
                   }}>
                     <Copy className="h-3 w-3" aria-hidden />Copy
                   </Button>
                   <span className="w-full text-label text-muted-foreground">Copy it now — it won’t be shown again. Valid 7 days.</span>
+                  <HttpLinkNote link={link} />
                 </div>
               )}
             </li>

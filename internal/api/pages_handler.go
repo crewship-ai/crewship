@@ -83,6 +83,7 @@ type PageHandler struct {
 	restrictedWorkflow               func() *restrictedworkflow.Service
 	projectStore                     *pages.ProjectStore
 	builds                           *pageBuildCoordinator
+	buildAdmission                   sync.Map // request ID -> channel closed after admission
 	pageArtifacts                    *pagebuild.Store
 	pageRuntimeOrigin                string
 	pageRuntimeDerived               bool // derived for a localhost Studio; see runtimeOriginFor
@@ -320,6 +321,10 @@ type pageSealedPanelWire struct {
 // Panels is []any because it is heterogeneous by design: a full panel or a
 // sealed placeholder, decided per panel and per viewer.
 type pageWire struct {
+	// PrivateAudience is the page's own classification, as in pageListWire.
+	// Never omitted: a client must not have to treat an absent field as a
+	// third state. A version marked as shared does not make it false.
+	PrivateAudience        bool   `json:"private_audience"`
 	CreatedByTest          bool   `json:"created_by_test"`
 	CreatedByAgent         bool   `json:"created_by_agent,omitempty"`
 	Archived               bool   `json:"archived"`
@@ -1186,12 +1191,7 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// §10b.3: pages per workspace is a soft, admin-raisable cap that exists to
 	// stop an agent loop producing thousands.
-	if err := pages.CheckCap(r.Context(), h.db, wsID); err != nil {
-		if limit, ok := pagesLimitFrom(err); ok {
-			writePagesLimit(w, limit)
-			return
-		}
-		replyInternalError(w, h.logger, "check page limit", err)
+	if h.refusePagesLimit(w, r, h.db, wsID) {
 		return
 	}
 
@@ -1267,6 +1267,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Asked again in the transaction that writes: a page made or shared since would take the last place twice.
+	if h.refusePagesLimit(w, r, tx, wsID) {
+		return
+	}
 
 	if _, err := tx.ExecContext(r.Context(), `
 		INSERT INTO pages (id, workspace_id, slug, name, description, owner_user_id, owner_crew_id, spec_json, icon, color, created_at, updated_at, created_by_test)
@@ -2263,7 +2267,8 @@ func (h *PageHandler) pageDocumentFor(ctx context.Context, rec *pageRecord, pane
 	attached, _ := h.artifactProjectAttached(ctx, rec.ID)
 	kind, profile, shared := h.artifactPageMetadata(ctx, WorkspaceIDFromContext(ctx), rec.ID)
 	out := pageWire{
-		CreatedByTest: rec.CreatedByTest, CreatedByAgent: rec.CreatedByAgent, Archived: rec.ArchivedAt != "", ArchivedAt: rec.ArchivedAt,
+		PrivateAudience: rec.PrivateAudience,
+		CreatedByTest:   rec.CreatedByTest, CreatedByAgent: rec.CreatedByAgent, Archived: rec.ArchivedAt != "", ArchivedAt: rec.ArchivedAt,
 		ArtifactKind: kind, ArtifactProfile: profile, ArtifactSharedVersion: shared,
 		HasArtifactProject: attached,
 		HasSlides:          rec.HasSlides, SlidesSchema: rec.SlidesSchema,

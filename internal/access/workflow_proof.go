@@ -29,7 +29,10 @@ func (s Store) CheckWorkflowContextAttemptIn(ctx context.Context, tx *sql.Tx, ha
 		return ErrDenied
 	}
 	a, err := resolveState(ctx, tx, digest(handle), true, map[string]bool{}, true)
-	if err != nil || a.Parent == "" || a.AdmissionOperation != "run" || a.ContextAudience != "" {
+	if err != nil {
+		return proofQueryError(err)
+	}
+	if a.Parent == "" || a.AdmissionOperation != "run" || a.ContextAudience != "" {
 		return ErrDenied
 	}
 	var one int
@@ -40,8 +43,5 @@ func (s Store) CheckWorkflowContextAttemptIn(ctx context.Context, tx *sql.Tx, ha
  JOIN access_context_dependencies dependency ON dependency.attempt_id=leaf.parent_id AND dependency.source_attempt_id=origin.id
  WHERE leaf.id=? AND leaf.completed_at IS NOT NULL AND slot.job_id=? AND job.state IN ('running','completed')
  AND job.workspace_id=? AND job.principal_id=? AND job.member_id=? AND job.member_revision=? AND job.chat_id=? AND origin.revoked_at IS NULL`, a.ID, job, a.Workspace, a.Principal, a.Member, a.Revision, a.Chat).Scan(&one)
-	if err != nil {
-		return ErrDenied
-	}
-	return nil
+	return proofQueryError(err)
 }

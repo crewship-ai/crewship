@@ -13,6 +13,7 @@ import (
 // App through a personal link:
 //
 //	page artifact clients release <slug>                     GET    …/artifact/client-release
+//	page artifact clients preview <slug>                     POST   …/artifact/client-preview
 //	page artifact clients approve <slug>                     PUT    …/artifact/client-release
 //	page artifact clients public <slug>                      GET    …/artifact/public-link
 //	page artifact clients public-off <slug>                  DELETE …/artifact/public-link
@@ -35,15 +36,11 @@ func newArtifactClientsCommand() *cobra.Command {
 		Long: "Everything you do not name stays hidden. Read `release` first: it lists what can be approved. Drawings go with the App as PDF; name the DXF with --file only when clients may download it too. A chosen picture that can show where it was taken stops the approval; --remove-location makes and shares a new version with clean copies and approves that one. A video, or a document whose pictures can't be cleaned or checked, stops it too, until you leave it out or confirm it with --accept-location.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			base, _ := cmd.Flags().GetInt64("base-release")
-			version, _ := cmd.Flags().GetInt64("version")
-			fields, _ := cmd.Flags().GetStringArray("show")
-			forms, _ := cmd.Flags().GetStringSlice("form")
-			files, _ := cmd.Flags().GetStringArray("file")
-			collections, err := parseClientFields(fields)
+			body, err := clientChoice(cmd)
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"base_release": base, "version": version, "collections": collections, "forms": append([]string{}, forms...), "files": append([]string{}, files...)}
+			body["base_release"] = base
 			if clean, _ := cmd.Flags().GetBool("remove-location"); clean {
 				body["remove_location"] = true
 			}
@@ -53,13 +50,23 @@ func newArtifactClientsCommand() *cobra.Command {
 			return artifactCLIRequest(cmd, "PUT", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/client-release", body)
 		}}
 	approve.Flags().Int64("base-release", 0, "Release this one replaces (0 for the first)")
+	preview := &cobra.Command{Use: "preview <slug>", Args: cobra.ExactArgs(1), Short: "Preview what clients would see without approving a release (owner, pages:write)", RunE: func(cmd *cobra.Command, args []string) error {
+		body, err := clientChoice(cmd)
+		if err != nil {
+			return err
+		}
+		return artifactCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/client-preview", body)
+	}}
+	preview.Flags().Int64("version", 0, "Saved version to preview, including an unshared draft")
 	approve.Flags().Int64("version", 0, "Shared version you looked at")
-	approve.Flags().StringArray("show", nil, "Fields of a collection, as collection=field,field (repeatable)")
-	approve.Flags().StringSlice("form", nil, "Form that keeps answers for each person (repeatable)")
-	approve.Flags().StringArray("file", nil, "Attached file, by its path (repeatable)")
+	for _, cmd := range []*cobra.Command{preview, approve} {
+		cmd.Flags().StringArray("show", nil, "Fields of a collection, as collection=field,field (repeatable)")
+		cmd.Flags().StringSlice("form", nil, "Form that keeps answers for each person (repeatable)")
+		cmd.Flags().StringArray("file", nil, "Attached file, by its path (repeatable)")
+		_ = cmd.MarkFlagRequired("version")
+	}
 	approve.Flags().Bool("remove-location", false, "Replace pictures that can show where they were taken with clean copies in a new shared version")
 	approve.Flags().StringArray("accept-location", nil, "File that clients get as it is although it may show where it was made, by its path (repeatable)")
-	_ = approve.MarkFlagRequired("version")
 	list := &cobra.Command{Use: "list <slug>", Args: cobra.ExactArgs(1), Short: "List clients, whether their links work and when they answered", RunE: func(cmd *cobra.Command, args []string) error {
 		return artifactCLIRequest(cmd, "GET", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/client-links", nil)
 	}}
@@ -138,7 +145,7 @@ func newArtifactClientsCommand() *cobra.Command {
 	publicOff := &cobra.Command{Use: "public-off <slug>", Args: cobra.ExactArgs(1), Short: "Stop the public link now and for good (owner, workspace owner or admin)", RunE: func(cmd *cobra.Command, args []string) error {
 		return artifactCLIRequest(cmd, "DELETE", "/api/v1/pages/"+pagePathEscape(args[0])+"/artifact/public-link", nil)
 	}}
-	clients.AddCommand(release, approve, public, publicOff, list, add, renew, state("close", "Stop a client from answering; the App stays open", true), state("reopen", "Let a client answer again", false), revoke, erase, messages, message, answers, own,
+	clients.AddCommand(release, preview, approve, public, publicOff, list, add, renew, state("close", "Stop a client from answering; the App stays open", true), state("reopen", "Let a client answer again", false), revoke, erase, messages, message, answers, own,
 		clientOwnAnswersCommand("save-draft", "PUT", "Save a draft that only you see"), clientOwnAnswersCommand("send", "POST", "Send your own answers to a form"))
 	return clients
 }
@@ -203,4 +210,16 @@ func clientLinkOptions(cmd *cobra.Command) (map[string]any, error) {
 		body["code"] = ""
 	}
 	return body, nil
+}
+
+func clientChoice(cmd *cobra.Command) (map[string]any, error) {
+	version, _ := cmd.Flags().GetInt64("version")
+	fields, _ := cmd.Flags().GetStringArray("show")
+	forms, _ := cmd.Flags().GetStringSlice("form")
+	files, _ := cmd.Flags().GetStringArray("file")
+	collections, err := parseClientFields(fields)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"version": version, "collections": collections, "forms": append([]string{}, forms...), "files": append([]string{}, files...)}, nil
 }

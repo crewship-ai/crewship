@@ -1,0 +1,1 @@
+- **A link asks every open document before it leaves.** With two documents that had unsaved changes open, only the first was asked and the changes in the other could be lost. Now each is asked once, and staying in either keeps you where you are.

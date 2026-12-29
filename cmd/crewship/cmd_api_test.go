@@ -327,7 +327,7 @@ func TestCommandManifestIncludesExecutionContract(t *testing.T) {
 	child.MarkFlagRequired("name")
 	root.AddCommand(parent)
 	parent.AddCommand(child)
-	manifest := collectCommands(root, "")
+	manifest := collectCommands(root, "", false)
 	found := findCommandManifest(manifest, "parent child")
 	if found == nil || !found.Runnable || found.Example == "" || len(found.Flags) != 1 || !found.Flags[0].Required {
 		t.Fatalf("manifest=%+v", found)

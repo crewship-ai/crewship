@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as Y from "yjs"
 
 export type DesignNodeType = "frame" | "rect" | "text" | "image"
@@ -156,14 +157,38 @@ export function clearDesignNodeFields(doc: Y.Doc, id: string, keys: readonly (ke
  }, "editor")
 }
 
+/** The text a conflict took off the canvas. */
+export const lostDesignText = (conflict: DesignConflict): string => conflict.kept === "mine" ? conflict.theirs : conflict.mine
+/** Short and the same everywhere. Not a secret: it only tells one conflict's layer from another's. */
+function conflictMark(text: string): string {
+ let a = 0xdeadbeef, b = 0x41c6ce57
+ for (let i = 0; i < text.length; i++) { const code = text.charCodeAt(i); a = Math.imul(a ^ code, 2654435761); b = Math.imul(b ^ code, 1597334677) }
+ a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+ b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+ return (b >>> 0).toString(16).padStart(8, "0") + (a >>> 0).toString(16).padStart(8, "0")
+}
+/** How the ID of a layer begins that a restore put beside this conflict's layer. A name may be shared by two conflicts, this is not. */
+const restoredLayerPrefix = (conflict: DesignConflict) => `restored-${conflictMark(JSON.stringify([conflict.id, lostDesignText(conflict)]))}-`
+/** Whether the canvas holds the lost text again: on its own layer, or in the layer its restore put beside it. */
+export function designConflictRestored(doc: Y.Doc, conflict: DesignConflict): boolean {
+ const lost = lostDesignText(conflict), prefix = restoredLayerPrefix(conflict)
+ return designNodes(doc).some(node => node.text === lost && (node.id === conflict.id || node.id.startsWith(prefix)))
+}
+
 /**
  * Brings a lost text back without taking anything else from the stale side.
  * The layer's current geometry, style, name and links stay. Text changed after
  * the conflict stays too: the lost text then lands in a separate layer beside
  * it. Only a deleted layer is rebuilt from the snapshot.
+ *
+ * `synced` says that the document holds the server's canvas. Without it a layer
+ * that has not arrived looks deleted: rebuilt under its ID, it and the server's
+ * layer compete, and the lost text goes for good in half of the cases.
  */
-export function restoreDesignConflict(doc: Y.Doc, conflict: DesignConflict): "text" | "layer" | "recreated" | "none" {
- const lost = conflict.kept === "mine" ? conflict.theirs : conflict.mine
+export function restoreDesignConflict(doc: Y.Doc, conflict: DesignConflict, synced: boolean): "text" | "layer" | "recreated" | "none" | "waiting" {
+ if (!synced) return "waiting"
+ if (designConflictRestored(doc, conflict)) return "none"
+ const lost = lostDesignText(conflict)
  const nodes = doc.getMap<Y.Map<unknown>>("nodes")
  const current = nodes.get(conflict.id)
  if (!(current instanceof Y.Map)) {
@@ -172,13 +197,12 @@ export function restoreDesignConflict(doc: Y.Doc, conflict: DesignConflict): "te
   return "recreated"
  }
  const text = current.get("text")
- if (text === lost) return "none"
  if (text === conflict.left) {
   upsertDesignNode(doc, { id: conflict.id, text: lost })
   return "text"
  }
  const { linkTo: _linkTo, ...layer } = { ...current.toJSON(), id: conflict.id } as DesignNode
- upsertDesignNode(doc, { ...layer, id: crypto.randomUUID(), name: `${layer.name || conflict.name} (restored text)`, y: (Number(layer.y) || 0) + (Number(layer.height) || 0) + 8, text: lost })
+ upsertDesignNode(doc, { ...layer, id: `${restoredLayerPrefix(conflict)}${randomUUIDv4()}`, name: `${layer.name || conflict.name} (restored text)`, y: (Number(layer.y) || 0) + (Number(layer.height) || 0) + 8, text: lost })
  return "layer"
 }
 

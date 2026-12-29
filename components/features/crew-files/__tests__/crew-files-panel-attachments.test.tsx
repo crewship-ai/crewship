@@ -23,6 +23,7 @@ function server(opts: { attachments?: unknown[] | "fail"; folder?: unknown[]; do
       if (opts.attachments === "fail") return json({ error: "Boom" }, 500)
       return json(opts.attachments ?? [])
     }
+    if (url.includes("/chats/chat1/files?")) return json({ files: [], truncated: false })
     if (url.includes("/files/activity")) return json([])
     if (url.includes("/chats?")) return json([], 200, { "X-Total-Count": "0" })
     if (url.includes("/runs?")) return json([])
@@ -33,12 +34,12 @@ function server(opts: { attachments?: unknown[] | "fail"; folder?: unknown[]; do
 }
 
 const panel = (extra: Record<string, unknown> = {}) => render(<CrewFilesPanel workspaceId="ws" crewId="c1" crewName="Research crew" agentSlug="scout" agentName="Scout" agentId="a1" chatId="chat1" {...extra} />)
-const attachmentsGroup = () => screen.findByRole("treeitem", { name: /^Attachments/ })
+const chatSection = () => document.querySelector("[data-section=chat]")!
 
 beforeEach(() => { api.fetch.mockReset() })
 afterEach(() => { vi.restoreAllMocks() })
 
-describe("This chat › Attachments lists the chat's attachment rows", () => {
+describe("This chat lists the chat's attachment rows", () => {
   it("lists each stored attachment with its size and time, without an app tag, and counts them", async () => {
     server({ attachments: [att("at1", "Agent_1_strats.xlsx", 2048), att("at2", "notes.pdf", 10)] })
     panel()
@@ -50,7 +51,7 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
     expect(within(line).getByTestId("crew-files-when").className).toMatch(/hidden @\[24rem\]\/files:inline/)
     expect(book).toHaveTextContent(/2(\.0)? KB/)
     expect(screen.getByRole("treeitem", { name: /notes\.pdf/ }).closest("[data-attachment]")).toBeTruthy()
-    expect(await attachmentsGroup()).toHaveTextContent("2")
+    expect(chatSection()).toHaveTextContent("2")
     expect(screen.getByRole("link", { name: "Download Agent_1_strats.xlsx" })).toHaveAttribute("href",
       "/api/v1/agents/a1/chats/chat1/attachments/at1?workspace_id=ws")
   })
@@ -102,7 +103,7 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
     panel()
     await screen.findByRole("treeitem", { name: /legacy\.csv/ })
     expect(screen.getAllByRole("treeitem", { name: /Agent_1_strats\.xlsx/ })).toHaveLength(1)
-    await waitFor(async () => expect(await attachmentsGroup()).toHaveTextContent("2"))
+    await waitFor(() => expect(chatSection()).toHaveTextContent("2"))
   })
 
   it("previews a workbook in the chat on click and creates no artifact", async () => {
@@ -153,7 +154,7 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
   it("shows the empty line when nothing is attached", async () => {
     server({ attachments: [] })
     panel()
-    expect(await screen.findByText("Files sent in this chat show up here.")).toBeInTheDocument()
+    expect(await screen.findByText("Files sent in this chat, and the ones the agent makes, show up here.")).toBeInTheDocument()
   })
 
   it("says the attachments couldn't be listed", async () => {

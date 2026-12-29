@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { formatDateTime } from "@/lib/time"
@@ -41,7 +42,7 @@ export function ProposalReview({ proposal, headRev, reviewedRev, canDecide, hasL
   async function decide(kind: Kind) {
     if (busy || (kind === "accept" && needsChoice)) return
     setBusy(true); setOutcome(undefined)
-    if (attempt.current?.kind !== kind) attempt.current = { kind, id: crypto.randomUUID() }
+    if (attempt.current?.kind !== kind) attempt.current = { kind, id: randomUUIDv4() }
     const current = attempt.current
     const result = await (kind === "accept" ? onAccept(current.id) : onReject(current.id))
     setBusy(false); setOutcome(result)

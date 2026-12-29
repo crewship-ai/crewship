@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 // PrefCell mirrors internal/notifyroute.PrefCell as serialized by
 // GET/PUT /api/v1/me/notification-prefs (issue #1412).
@@ -54,8 +55,9 @@ export function useNotificationPrefs(workspaceId: string | null | undefined) {
       }
       const data = await res.json()
       if (ctrl.signal.aborted) return
+      const next = listAnswer<PrefCell>(data, "notification prefs", "cells")
       scope.pending.clear()
-      setCells(Array.isArray(data?.cells) ? data.cells : [])
+      setCells(next)
     } catch (e) {
       if (ctrl.signal.aborted) return
       setError(e instanceof Error ? e.message : String(e))

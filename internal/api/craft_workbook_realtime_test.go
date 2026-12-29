@@ -313,6 +313,46 @@ func TestSheetITRealtimeAllOverlapsAndRetiredAttempt(t *testing.T) {
 	}
 }
 
+// The Sheet beside a chat has a limit of its own, for each editing session. The attempt beyond it is
+// stored once when it is sent again, also when it is merged with what the agent wrote meanwhile.
+func TestSheetITRealtimeAttemptBeyondTheLimitIsMergedOnce(t *testing.T) {
+	s := newSheetITScenario(t)
+	s.send("Change B8", true)
+	call := s.agent()
+	generation := s.acquire(call)
+	admission := s.realtimeAdmission()
+	user := s.headSheets(admission.SessionToken)
+	user["L"]["B2"] = "typed in the outage"
+	submitted := sitWorkbook(user["L"], user["Other"])
+	for i := range 8 {
+		if status, raw := s.realtimeReconcile(admission, "1", fmt.Sprintf("realtime-lost-%d", i), submitted); status != 410 {
+			t.Fatalf("lost attempt %d: %d %s", i, status, raw)
+		}
+	}
+	if status, raw := s.realtimeReconcile(admission, "1", "realtime-lost-8", submitted); status != 409 || !strings.Contains(string(raw), `"attempt_limit"`) {
+		t.Fatalf("beyond the limit: %d %s", status, raw)
+	}
+	if applied, refused := s.toolCall(call, "craft_sheet_apply", sitApply(generation, "realtime-limit")); refused || s.head() != 2 {
+		t.Fatalf("agent apply: %s", applied)
+	}
+	touched := map[string]string{"X-Craft-Touched": `["'L'!B2"]`}
+	first := s.humanSaveWith(admission.SessionToken, admission.Generation, "1", submitted, "realtime-lost-8", "", touched)
+	var merged craftRealtimeMerged
+	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &merged) != nil || merged.Kind != "merged" || merged.Receipt.Version != "3" || s.head() != 3 {
+		t.Fatalf("the same attempt again: %d %s", first.Code, first.Body)
+	}
+	again := s.humanSaveWith(admission.SessionToken, admission.Generation, "1", submitted, "realtime-lost-8", "", touched)
+	if again.Code != 200 || again.Body.String() != first.Body.String() || s.head() != 3 {
+		t.Fatalf("and once more: %d, head %d", again.Code, s.head())
+	}
+	if status, raw := s.realtimeReconcile(admission, "1", "realtime-lost-8", submitted); status != 200 || string(raw) != first.Body.String() {
+		t.Fatalf("the question afterwards: %d", status)
+	}
+	if got := s.headSheets(admission.SessionToken)["L"]["B2"]; got != "typed in the outage" {
+		t.Fatalf("B2 = %q", got)
+	}
+}
+
 func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	s := newSheetITScenario(t)
 	s.send("Change B8", true)

@@ -36,7 +36,7 @@ export const FRAME_STATUS: Record<FrameStatusKey, FrameStatusDef> = {
   draft: { tone: "warn", icon: RotateCcw, label: "Recovered draft", detail: "This browser kept a local draft. Nothing was overwritten." },
   stale: { tone: "warn", icon: Clock, label: "Stale", detail: "The last refresh did not succeed. Values keep their last confirmed state." },
   refreshing: { tone: "muted", icon: "spin", label: "Refreshing…", detail: "Showing the last confirmed data until the run finishes." },
-  unconfirmed: { tone: "warn", icon: AlertTriangle, label: "Not confirmed yet", detail: "Your last edits are on this device. Crewship has not confirmed them." },
+  unconfirmed: { tone: "warn", icon: AlertTriangle, label: "Not confirmed yet", detail: "Crewship has not confirmed your last edits yet. Keep this page open until it does." },
   error: { tone: "danger", icon: AlertTriangle, label: "Error", detail: "Something failed. Nothing was changed." },
   // A Dashboard's own datasets.json: what the author states, never a server measurement.
   sample: { tone: "warn", icon: Info, label: "Sample data", detail: "The author marked these values as sample data, not measurements." },
@@ -65,11 +65,15 @@ export const STATUS_INFO_ICON = Info
 export interface CraftHostState {
   /** The server confirmed read access and the editor opened. */
   ready: boolean
+  /** It is proven that this person may no longer read the document. */
+  accessRemoved?: boolean
   /** The save coordinator's phase: saving, saved, draft, uncertain… */
   phase?: string
   /** The last save the server acknowledged; set only after its reply. */
   savedVersion?: string
   dirty: boolean
+  /** The server holds everything typed; only the copy in this browser could not be removed, so `dirty` still guards leaving. */
+  unretired?: boolean
   canEdit: boolean
   /** The caller holds the lease and the editor is writable. */
   editing: boolean
@@ -88,14 +92,18 @@ export interface CraftHostState {
 /** The editor's offline sentences (offlineFor in native-craft-editor-host), short enough for the header; the popover says the rest. */
 const OFFLINE_STATUS: Record<string, FrameStatus> = {
   "Offline · not saved yet": { key: "offline", label: "Offline · not saved yet", detail: "Your last changes are not saved anywhere yet. Keep this tab open.", warn: true },
+  "Offline · a copy is in this browser. Recent changes may be missing.": { key: "offline", label: "Offline · recent changes not kept yet", detail: "A copy is in this browser. Recent changes may be missing. Keep this tab open.", warn: true },
   "Offline · your changes are kept in this browser": { key: "offline", label: "Offline · kept in this browser", detail: "Your changes are kept in this browser, not on the server yet." },
+  "Offline. Typing is paused.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document.", warn: true },
+  "Offline. Typing is paused. Your earlier changes are kept in this browser.": { key: "offline", label: "Offline. Typing is paused.", detail: "Nothing you type now gets into the document. Your earlier changes are kept in this browser.", warn: true },
+  "Reconnecting…": { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Crewship is checking your access." },
   "Offline · reconnecting when the network is back": { key: "offline", label: "Offline", detail: "Nothing is waiting to be saved. Crewship reconnects when the network is back." },
 }
 
 /**
- * The chip for a native Word or Sheet. The lost connection first. Then strongest first: a waiting proposal or
- * recovered draft needs the person, then the save in flight, then who holds
- * the lock. Saved only once the server acknowledged a version.
+ * The chip for a native Word or Sheet. The lost connection first. Then strongest first: what
+ * the person typed here and the server does not have yet, a waiting proposal, a recovered draft, then who holds the
+ * lock. Saved only once the server acknowledged a version.
  */
 export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
   const status = craftBaseStatus(state)
@@ -105,6 +113,7 @@ export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
 }
 
 function craftBaseStatus(state: CraftHostState): FrameStatus | null {
+  if (state.accessRemoved) return { key: "error", label: "Access removed", detail: "You can no longer read this document." }
   // The connection comes before everything else, and also while the editor is closed for it: only here is it said.
   if (state.offlineText) return OFFLINE_STATUS[state.offlineText] ?? { key: "offline", label: state.offlineText }
   if (state.resuming) return { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Your editing continues in a moment." }
@@ -112,6 +121,12 @@ function craftBaseStatus(state: CraftHostState): FrameStatus | null {
   const detail = state.calculation?.message
   if (state.calculation?.state === "calculating") return { key: "refreshing", label: "Calculating…", detail }
   if (state.calculation?.state === "blocked") return { key: "stale", label: "Not calculated", detail }
+  // A proposal and a kept draft have their own rows under the bar; what is being typed now would otherwise look safe.
+  if (state.editing) {
+    if (state.phase === "uncertain") return { key: "unconfirmed" }
+    if (state.phase === "saving") return { key: "saving" }
+    if (state.dirty && !state.unretired) return { key: "unconfirmed", ...(state.recoveredDrafts > 0 || state.openProposals > 0 ? { label: "Unsaved changes" } : {}) }
+  }
   if (state.openProposals > 0) return { key: "proposal", label: state.openProposals === 1 ? "Proposal waiting" : `${state.openProposals} proposals waiting` }
   if (state.recoveredDrafts > 0) return { key: "draft" }
   if (state.phase === "uncertain") return { key: "unconfirmed" }
@@ -123,7 +138,7 @@ function craftBaseStatus(state: CraftHostState): FrameStatus | null {
   }
   if (state.editing) {
     if (state.phase === "saved" && state.savedVersion) return { key: "saved", label: `Saved · v${state.savedVersion}` }
-    if (state.dirty) return { key: "unconfirmed" }
+    if (state.unretired) return { key: "saved", detail: "The server has your last change. A copy of it stays in this browser for now." }
     return { key: "editing" }
   }
   if (!state.canEdit) return { key: "readonly" }

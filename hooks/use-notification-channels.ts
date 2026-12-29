@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 // NotificationChannel mirrors internal/notify.Channel as serialized by
 // GET /api/v1/notification-channels. The webhook signing secret / shoutrrr
@@ -166,7 +167,7 @@ export function useNotificationChannels(
       }
       const data = await res.json()
       if (ctrl.signal.aborted) return
-      setChannels(Array.isArray(data?.channels) ? data.channels : [])
+      setChannels(listAnswer(data, "notification channels", "channels"))
     } catch (e) {
       if (ctrl.signal.aborted) return
       setError(e instanceof Error ? e.message : String(e))

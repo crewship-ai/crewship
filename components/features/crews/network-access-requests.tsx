@@ -11,6 +11,7 @@ import type { StatusTone } from "@/lib/format-status"
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { timeAgo } from "@/lib/time"
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { cn } from "@/lib/utils"
 
 /**
@@ -141,6 +142,7 @@ function NetworkRequestCard({ request, workspaceId, chatId, actor }: { request: 
   const [notice, setNotice] = useState("")
   const [reasonOpen, setReasonOpen] = useState(false)
   const [draft, setDraft] = useState("")
+  const edits = useLateEdits({ draft })
   const Icon = STATE_ICON[request.state]
   const meta = NETWORK_REQUEST_STATE[request.state]
   const pending = request.state === "pending_approval"
@@ -161,6 +163,7 @@ function NetworkRequestCard({ request, workspaceId, chatId, actor }: { request: 
 
   async function feedback(remind: boolean) {
     setBusy(remind ? "remind" : "reason")
+    const { changed } = edits.sending()
     setError("")
     setNotice("")
     try {
@@ -170,7 +173,8 @@ function NetworkRequestCard({ request, workspaceId, chatId, actor }: { request: 
         body: JSON.stringify(remind ? { remind: true } : { reason: draft.trim() }),
       })
       if (!response.ok) throw await toApiError(response, "Could not update this request")
-      if (!remind) {
+      // A reason typed further meanwhile stays open, to be sent as well.
+      if (!remind && changed().length === 0) {
         setDraft("")
         setReasonOpen(false)
       }

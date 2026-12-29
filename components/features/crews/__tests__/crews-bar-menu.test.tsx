@@ -1,5 +1,6 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, afterEach } from "vitest"
-import { render, screen, cleanup, fireEvent } from "@testing-library/react"
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react"
 
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("next/navigation", () => ({
@@ -45,4 +46,15 @@ describe("Crew options menu (v67 crmenu)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Download crewship.yaml/ }))
     expect(onDownloadYaml).toHaveBeenCalledOnce()
   })
+})
+
+it("Copy link starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    openMenu()
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/crews?crew=research"))
+  } finally { setPublicOrigin("") }
 })

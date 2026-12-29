@@ -6,6 +6,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -239,6 +240,10 @@ func (h *CredentialHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// still not be the rule the reader applies.
 	if req.Name == "" || len(req.Name) < 1 || len(req.Name) > 255 {
 		replyError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if msg := credentialTagsProblem(req.Tags); msg != "" {
+		replyError(w, http.StatusBadRequest, msg)
 		return
 	}
 	// Pending credentials (manifest slot path) bypass the value check —
@@ -869,6 +874,11 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	expected, err := takeCredentialExpected(body)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Canonicalise before validating, for the same reason Create does: the
 	// endpoint gate below is keyed by the route table's canonical name, and it
@@ -892,6 +902,10 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if msg := validateCredentialUpdate(body, currentType, currentUsername, currentProvider); msg != "" {
+		replyError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := credentialTagsProblem(credentialTagsIn(body["tags"])); msg != "" {
 		replyError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -1026,15 +1040,7 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Tags: accept either a JSON array or null. Empty/missing arrays
 	// clear the column so the row goes back to NULL rather than "[]".
 	if raw, ok := body["tags"]; ok {
-		var tags []string
-		if arr, ok := raw.([]interface{}); ok {
-			for _, v := range arr {
-				if s, ok := v.(string); ok {
-					tags = append(tags, s)
-				}
-			}
-		}
-		if encoded, ok := encodeTagsJSON(tags); ok {
+		if encoded, ok := encodeTagsJSON(credentialTagsIn(raw)); ok {
 			ub.Set("tags", encoded)
 		} else {
 			ub.SetNull("tags")
@@ -1176,6 +1182,15 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "No fields to update")
 		return
 	}
+	var writtenCrews *[]string
+	if updateCrewIDs {
+		writtenCrews = &crewIDs
+	}
+	expectedWrites, err := expected.writes(body, writtenCrews)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1185,6 +1200,27 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if !canRole(role, "manage") && !h.allowGovernanceCredentialWrite(w, r, tx, credID) {
 		tx.Rollback()
 		return
+	}
+	if len(expected) > 0 {
+		current, err := expected.changedElsewhere(r.Context(), tx, credID, workspaceID, role, UserFromContext(r.Context()), expectedWrites)
+		if err != nil || len(current) > 0 {
+			tx.Rollback()
+		}
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			replyError(w, http.StatusNotFound, "Credential not found")
+			return
+		case err != nil:
+			replyInternalError(w, h.logger, "compare credential with expected", err)
+			return
+		case len(current) > 0:
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "This secret was changed elsewhere. Nothing was saved.",
+				"code":    "changed_elsewhere",
+				"current": current,
+			})
+			return
+		}
 	}
 
 	if !ub.Empty() {

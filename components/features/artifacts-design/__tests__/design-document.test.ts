@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import * as Y from "yjs"
-import { designConflictIdentity, designConflicts, designNodes, designWorkCovered, mergeDesignConflictRecord, restoreDesignConflict, upsertDesignNode, removeDesignNode, type DesignConflict } from "../design-document"
+import { designConflictIdentity, designConflicts, designNodes, designWorkCovered, mergeDesignConflictRecord, designConflictRestored, restoreDesignConflict, upsertDesignNode, removeDesignNode, type DesignConflict } from "../design-document"
 
 describe("Design Yjs document", () => {
  it("merges concurrent changes to different properties and preserves children", () => {
@@ -79,19 +79,19 @@ describe("restoring a conflict's text", () => {
  it("changes only the text of a layer that still exists", () => {
   const doc = start()
   upsertDesignNode(doc, { id: "label", x: 99, fill: "#ff0000", name: "Renamed" })
-  expect(restoreDesignConflict(doc, conflict())).toBe("text")
+  expect(restoreDesignConflict(doc, conflict(), true)).toBe("text")
   expect(designNodes(doc)).toMatchObject([{ id: "label", text: "Lost", x: 99, y: 20, fill: "#ff0000", name: "Renamed", linkTo: "screen-b" }])
  })
  it("restores the other person's text the same way when this side won", () => {
   const doc = start()
   upsertDesignNode(doc, { id: "label", text: "Mine" })
-  expect(restoreDesignConflict(doc, conflict({ mine: "Mine", theirs: "Theirs", kept: "mine", left: "Mine" }))).toBe("text")
+  expect(restoreDesignConflict(doc, conflict({ mine: "Mine", theirs: "Theirs", kept: "mine", left: "Mine" }), true)).toBe("text")
   expect(designNodes(doc)[0].text).toBe("Theirs")
  })
  it("does not replace text changed after the conflict: it goes into a separate layer", () => {
   const doc = start()
   upsertDesignNode(doc, { id: "label", text: "Newer" })
-  expect(restoreDesignConflict(doc, conflict())).toBe("layer")
+  expect(restoreDesignConflict(doc, conflict(), true)).toBe("layer")
   const [kept, restored] = designNodes(doc)
   expect(kept).toMatchObject({ id: "label", text: "Newer", name: "Title" })
   expect(restored).toMatchObject({ type: "text", text: "Lost", x: 10, y: 68, width: 200, height: 40, fill: "#111111", name: "Title (restored text)" })
@@ -101,18 +101,74 @@ describe("restoring a conflict's text", () => {
  it("adds nothing when the text is already back", () => {
   const doc = start()
   upsertDesignNode(doc, { id: "label", text: "Lost" })
-  expect(restoreDesignConflict(doc, conflict())).toBe("none")
+  expect(restoreDesignConflict(doc, conflict(), true)).toBe("none")
   expect(designNodes(doc)).toHaveLength(1)
+ })
+ it("restores the same lost text on two layers, whatever another restore left there", () => {
+  const doc = new Y.Doc(), at = (id: string, text: string) => ({ ...layer, id, name: id, text })
+  for (const node of [at("one", "Newer"), at("two", "Theirs"), at("old", "OK")]) upsertDesignNode(doc, node)
+  upsertDesignNode(doc, { id: "old", name: "one (restored text)" })
+  const both = ["one", "two"].map(id => conflict({ id, name: id, mine: "OK", theirs: "Theirs", left: "Theirs" }))
+  expect(both.map(item => designConflictRestored(doc, item))).toEqual([false, false])
+  expect(both.map(item => restoreDesignConflict(doc, item, true))).toEqual(["layer", "text"])
+  expect(both.map(item => designConflictRestored(doc, item))).toEqual([true, true])
+  expect(designNodes(doc).find(node => node.id === "two")?.text).toBe("OK")
+  const added = designNodes(doc).find(node => node.id.startsWith("restored-"))!
+  expect(added.id).toMatch(/^restored-[0-9a-f]{16}-[0-9a-f-]{36}$/)
+  expect(added.id.length).toBeLessThanOrEqual(128)
+ })
+ it("keeps both texts of two notices on one layer, in either order", () => {
+  for (const order of [["A", "B"], ["B", "A"]]) {
+   const doc = start()
+   for (const mine of order) restoreDesignConflict(doc, conflict({ mine }), true)
+   expect(designNodes(doc).map(node => node.text).sort()).toEqual(["A", "B"])
+  }
+ })
+ it("keeps the notice when somebody deletes the layer meanwhile, and brings it back on the next click", () => {
+  for (let i = 0; i < 100; i++) {
+   const server = start(), mine = new Y.Doc()
+   const exchange = () => { Y.applyUpdate(mine, Y.encodeStateAsUpdate(server)); Y.applyUpdate(server, Y.encodeStateAsUpdate(mine)) }
+   exchange()
+   restoreDesignConflict(mine, conflict(), true)
+   removeDesignNode(server, "label")
+   exchange()
+   if (!designConflictRestored(mine, conflict())) restoreDesignConflict(mine, conflict(), true)
+   exchange()
+   expect(designNodes(server).map(node => node.text)).toEqual(["Lost"])
+  }
+ })
+ it("adds one layer however often it is asked", () => {
+  const doc = start()
+  upsertDesignNode(doc, { id: "label", text: "Newer" })
+  expect(restoreDesignConflict(doc, conflict(), true)).toBe("layer")
+  expect(restoreDesignConflict(doc, conflict(), true)).toBe("none")
+  expect(designNodes(doc)).toHaveLength(2)
+ })
+ it("never loses the text, whether it is asked before or after the canvas arrived", () => {
+  let lostBefore = 0, lostAfter = 0
+  for (let attempt = 0; attempt < 400; attempt++) {
+   const server = new Y.Doc(), mine = new Y.Doc()
+   upsertDesignNode(server, layer)
+   const exchange = () => { Y.applyUpdate(mine, Y.encodeStateAsUpdate(server)); Y.applyUpdate(server, Y.encodeStateAsUpdate(mine)) }
+   // Asked before the canvas arrived, nothing is built and the notice stays.
+   const early = restoreDesignConflict(mine, conflict(), false)
+   if (early !== "waiting" || designNodes(mine).length) lostBefore++
+   exchange()
+   restoreDesignConflict(mine, conflict(), true)
+   exchange()
+   if (designNodes(server).length !== 1 || designNodes(server)[0].text !== "Lost") lostAfter++
+  }
+  expect({ lostBefore, lostAfter }).toEqual({ lostBefore: 0, lostAfter: 0 })
  })
  it("recreates a deleted layer from the full snapshot", () => {
   const doc = start()
   removeDesignNode(doc, "label")
-  expect(restoreDesignConflict(doc, conflict({ left: undefined }))).toBe("recreated")
+  expect(restoreDesignConflict(doc, conflict({ left: undefined }), true)).toBe("recreated")
   expect(designNodes(doc)).toMatchObject([{ id: "label", text: "Lost", name: "Stale", x: 0, fill: "#000000" }])
  })
  it("recreates a layer whose screen is gone without a dangling parent", () => {
   const doc = new Y.Doc()
-  expect(restoreDesignConflict(doc, conflict({ restore: { ...layer, parentId: "gone", text: "Lost" } }))).toBe("recreated")
+  expect(restoreDesignConflict(doc, conflict({ restore: { ...layer, parentId: "gone", text: "Lost" } }), true)).toBe("recreated")
   expect(designNodes(doc)[0].parentId).toBeUndefined()
  })
  it("says what the text is when a text lost to a deletion", () => {

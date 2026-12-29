@@ -3,7 +3,7 @@
 import { useMemo, useState, type Ref } from "react"
 import {
   User, Building, Users, Volume2, Palette, MonitorSmartphone,
-  Link2, Activity, Shield, KeyRound, ChevronRight,
+  Link2, Activity, Shield, KeyRound, ChevronRight, Waypoints,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { isAdminTier, isManagerTier } from "@/lib/permissions/tiers"
@@ -112,6 +112,10 @@ const sections: NavSection[] = [
       // are gated separately. A nested page (/settings/members) like Crew
       // links: filtering people by role and capability needs its own panel.
       { key: "members", label: "Members", icon: Users, href: "/settings/members" },
+      // One person's access and the server's reason for it, read-only. The
+      // endpoint answers OWNER and ADMIN only (memberAccessTarget), so the
+      // row is hidden below that instead of opening on a refusal.
+      { key: "access-overview", label: "Access overview", icon: Waypoints, visibleTo: isAdminTier, href: "/settings/access" },
       // Workspace-wide secret policy (PRD-CREDENTIALS-V2-2026 §2.6). MANAGER
       // reads it — they have to know the rules they work under — and the
       // controls inside go read-only for them and for ADMIN, because the

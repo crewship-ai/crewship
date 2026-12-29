@@ -395,6 +395,10 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 	return streamEvents(ws, quiet, md, save)
 }
 
+func printBuildProgress(content string) {
+	fmt.Fprintf(os.Stderr, "%s[building]%s %s\n", cli.Dim, cli.Reset, sanitizeTerminal(content))
+}
+
 func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool, md *cli.MarkdownRenderer, save *cli.AtomicFile, maxTurns int, targets ...map[string]any) error {
 	ws, err := cli.NewWSClient(serverURL, wsToken)
 	if err != nil {
@@ -444,7 +448,11 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	// silent success. The collect loop is shared with routine iterate
 	// (collectAgentStream, #998); timeout 0 = block until the server closes
 	// the stream, the historical interactive behaviour.
-	res := collectAgentStream(src, 0, stop)
+	var onBuild func(string)
+	if !quiet {
+		onBuild = printBuildProgress
+	}
+	res := collectAgentStreamWithProgress(src, 0, onBuild, stop)
 	if !res.Cancelled && (res.StopEndedUnconfirmed || stop.endedUnconfirmed()) {
 		// The run is over, but the server never confirmed that the stop
 		// ended it (an older server). Its output is printed; the outcome is
@@ -752,7 +760,7 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 				return joinErrs(fmt.Errorf("environment build failed to start: %s", notice))
 			}
 			if !quiet {
-				fmt.Fprintf(os.Stderr, "%s[building]%s %s\n", cli.Dim, cli.Reset, sanitizeTerminal(event.Content))
+				printBuildProgress(event.Content)
 			}
 		case "text":
 			emitText(event.Content)
@@ -904,26 +912,30 @@ var runListCmd = &cobra.Command{
 		}
 
 		client := newAPIClient()
-		resp, err := client.Get("/api/v1/runs")
+		page, _ := cmd.Flags().GetInt("page")
+		if page < 1 || page > 1_000_000 {
+			return fmt.Errorf("--page must be between 1 and 1000000")
+		}
+		path := "/api/v1/runs"
+		if page > 1 {
+			path += fmt.Sprintf("?page=%d", page)
+		}
+		resp, err := client.Get(path)
 		if err != nil {
 			return err
 		}
 		if err := cli.CheckError(resp); err != nil {
 			return err
 		}
-
-		// Decoded into the shared cli.RunDetail rather than a local struct.
-		// `--format json` re-serialises whatever this decode produced, so a
-		// field the local struct omitted was dropped from the CLI's own output
-		// while the server had been sending it all along — `model` was missing
-		// that way from the day it shipped. One type for the run shape means
-		// the next field added server-side cannot repeat it.
 		var result struct {
-			Data []cli.RunDetail `json:"data" yaml:"data"`
+			Data       []cli.RunDetail `json:"data" yaml:"data"`
+			Pagination *historyPage    `json:"pagination" yaml:"pagination"`
 		}
-		if err := cli.ReadJSON(resp, &result); err != nil {
+		if err := readListJSON(resp, &result, "data"); err != nil {
 			return err
 		}
+		result.Pagination.hint(page)
+		runs := result.Data
 
 		f := newFormatter()
 		// Seven columns is what fits: they answer "which run, whose, how did
@@ -936,7 +948,7 @@ var runListCmd = &cobra.Command{
 		// without guessing from TRIGGER, which routine runs don't populate.
 		headers := []string{"ID", "AGENT", "STATUS", "KIND", "TRIGGER", "CREATED", "FINISHED"}
 		var rows [][]string
-		for _, r := range result.Data {
+		for _, r := range runs {
 			finished := "-"
 			if r.FinishedAt != nil {
 				finished = *r.FinishedAt
@@ -954,7 +966,7 @@ var runListCmd = &cobra.Command{
 			}
 			rows = append(rows, []string{id, derefStr(r.AgentSlug, ""), r.Status, r.Kind, r.TriggerType, r.CreatedAt, finished})
 		}
-		if err := f.Auto(result.Data, headers, rows); err != nil {
+		if err := f.Auto(runs, headers, rows); err != nil {
 			return err
 		}
 		// A skipped MCP server is the one piece of provenance that is a
@@ -966,7 +978,7 @@ var runListCmd = &cobra.Command{
 		switch f.Format {
 		case "json", "yaml", "ndjson", "quiet":
 		default:
-			printMCPSkipNotice(result.Data)
+			printMCPSkipNotice(runs)
 		}
 		return nil
 	},
@@ -1393,6 +1405,7 @@ func init() {
 	runInsightsCmd.Flags().String("window", "24h", "Aggregation window: 24h, 7d, or 30d")
 	runInsightsCmd.Flags().String("agent", "", "Only this agent's runs (slug or ID)")
 	runInsightsCmd.Flags().String("crew", "", "Only this crew's runs (slug or ID)")
+	runListCmd.Flags().Int("page", 1, "Page of run history to show (1-based)")
 	runCmd.AddCommand(runListCmd)
 	runCmd.AddCommand(runGetCmd)
 	runCmd.AddCommand(runInsightsCmd)

@@ -10,6 +10,7 @@
 // Each call stands alone: one refusal does not stop the rest, and the result
 // names what happened to every routine.
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { routineInputSpecs } from "@/lib/routine-inputs"
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
@@ -48,10 +49,7 @@ async function reason(res: Response): Promise<string> {
   return `refused (${res.status})`
 }
 
-const newKey = () =>
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `bulk-${Date.now()}-${Math.random().toString(36).slice(2)}`
+const newKey = randomUUIDv4
 
 export async function bulkRunNow(workspaceId: string, slugs: string[], fetcher: Fetcher): Promise<BulkRunResult> {
   const base = pipelinesBase(workspaceId)

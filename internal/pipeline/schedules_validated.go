@@ -136,3 +136,17 @@ func validateStoredSchedulePreset(ctx context.Context, x sqlExecQuerier, id stri
 	}
 	return nil
 }
+
+var ErrScheduleCreateConflict = errors.New("schedule create key already used")
+
+// Compare the normalized configuration only. Ticks change the next run
+// and counters. A deleted or edited schedule must never be recreated.
+func (p preparedSchedule) matches(s *Schedule) bool {
+	in := p.in
+	return in.WorkspaceID == s.WorkspaceID && in.Name == s.Name && in.TargetPipelineID == s.TargetPipelineID &&
+		reflect.DeepEqual(in.TargetPipelineVersion, s.TargetPipelineVersion) && in.ChatOriginID == s.ChatOriginID &&
+		in.CronExpr == s.CronExpr && in.Timezone == s.Timezone && string(p.inputsJSON) == s.InputsJSON && p.enabled == s.Enabled &&
+		in.WakePipelineID == s.WakePipelineID && string(p.wakeInputsJSON) == s.WakeInputsJSON && in.WakeFailClosed == s.WakeFailClosed &&
+		in.CatchupPolicy == s.CatchupPolicy && in.SpreadSeconds == s.SpreadSeconds && p.maxFailures == s.MaxConsecutiveFailures &&
+		in.CreatorKind == s.CreatorKind && in.CreatorUserID == s.CreatorUserID
+}

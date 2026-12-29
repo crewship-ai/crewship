@@ -32,8 +32,25 @@ var guide = map[string]string{
 	"mirror":          "Mirror objects by handle.",
 	"erase":           "Erase (delete) objects named by handle.",
 	"textedit":        "Change the text of a label, room name or dimension text by handle.",
-	"properties.set":  "Change properties (layer, colour, linetype) of objects by handle.",
-	"laymch":          "Move objects to another layer.",
+	"properties.set":  "Change properties (layer, colour, linetype) of objects by handle. Objects on a locked layer stay as they are.",
+	"laymch":          "Move objects to another layer, also those just drawn. A layer that does not exist is added.",
+	"line":            "Draw a line or wall edge through points. It goes on the current layer. Nakresli čáru, stěnu.",
+	"circle":          "Draw a circle on the current layer. Nakresli kruh, kružnici.",
+	"arc":             "Draw an arc, such as a door swing, on the current layer. Nakresli oblouk.",
+	"pline":           "Draw a polyline: a wall, room, rectangle or other outline, on the current layer; closed joins the ends. Nakresli zeď, stěnu, místnost, obdélník.",
+	"text":            "Write one line of text, such as a label or room name, on the current layer. Napiš text, popisek.",
+	"mtext":           "Write a note of several lines on the current layer. Napiš poznámku.",
+	"offset":          "Draw a parallel copy of an object at a distance, such as the other face of a wall.",
+	"dimlinear":       "Add a horizontal or vertical dimension: the measured length or width between two points. Kóta, kótu, kótování: přidej.",
+	"dimaligned":      "Add a dimension along a slanted line: the measured length between two points. Kóta, kótu, kótování: přidej.",
+	"dimedit":         "Change a dimension's text or slant (kóta).",
+	"dimtedit":        "Move or turn the text of a dimension (kóta).",
+	"block":           "Make a block (a reusable symbol) of objects in the drawing.",
+	"insert":          "Insert (place) a block of this drawing, such as a door, window or furniture symbol. Vlož blok.",
+	"layer.new":       "Add a new layer. With current true, what you draw next goes on it, in later calls too. Nová vrstva.",
+	"rename":          "Rename a layer, block, text style or dimension style. Přejmenuj vrstvu, blok.",
+	"layer.set":       "Change a layer: lock or unlock, show or hide, colour, linetype, new name. Vrstva: zamkni, odemkni.",
+	drawTool:          "Draw several objects in one call and one version: walls, rooms, doors, labels and dimensions, each on its own layer. Use it to draw a plan or anything of more than one object instead of one call each. Nakresli půdorys, místnost, plán, stěny, kóty.",
 	nearTextTool:      "Find the objects near a text or label (a room name such as BATH, a note): the texts that contain the words and, for each, the objects within radius drawing units of it (doors, walls …) with handles and geometry. Use it to find the door of a room before you move it.",
 }
 
@@ -43,10 +60,13 @@ const nearTextTool = "objects_near_text"
 
 const nearTextParams = `{contains: text (any case), radius?: drawing units (default 2000, at most 20000), layer?, type?, limit?: objects per text (default 50, at most 200)} → {texts: [{handle, text, at, objects: {count, returned, entities}}]} (at most 5 texts)`
 
+// parametersLabel comes before the engine's own text of a tool's parameters.
+const parametersLabel = ". Parameters: "
+
 func describe(id, label, params string) string {
 	desc := label
 	if params != "" {
-		desc += ". Parameters: " + params
+		desc += parametersLabel + params
 	}
 	if g := guide[id]; g != "" {
 		desc = g + " " + desc

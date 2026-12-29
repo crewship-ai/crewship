@@ -72,7 +72,21 @@ func (c *testClient) app() (out clientAppResponse, raw string) {
 	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &out) != nil {
 		c.m.f.t.Fatalf("app: %d %s", rr.Code, rr.Body)
 	}
-	return out, rr.Body.String()
+	return out, clientAppBodyForChecks(rr.Body.String(), c.id)
+}
+
+// The random link ID can contain "note" or "walk". Keep every other byte
+// for the disclosure checks, including text inside URLs and file contents.
+func clientAppBodyForChecks(body, id string) string {
+	return strings.ReplaceAll(body, "/api/v1/client/"+id+"/", "/api/v1/client/ID/")
+}
+
+func TestClientAppBodyForChecks(t *testing.T) {
+	const body = `{"url":"/api/v1/client/inotewalk/files/a","other":"/x/inotewalk/y","title":"x Note y"}`
+	const want = `{"url":"/api/v1/client/ID/files/a","other":"/x/inotewalk/y","title":"x Note y"}`
+	if got := clientAppBodyForChecks(body, "inotewalk"); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
 }
 
 // dead checks that every address of a link answers like one that never existed.

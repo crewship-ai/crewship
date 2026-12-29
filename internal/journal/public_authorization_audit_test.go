@@ -9,7 +9,7 @@ import (
 func TestPublicAuthorizationAuditPreservesCanonicalAndPublicFields(t *testing.T) {
 	for _, typ := range []EntryType{EntryMemberAdded, EntryMemberRemoved, EntryInvitationCreated, EntryInvitationReissued, EntryInvitationRevoked, EntryInvitationAccepted, EntryMemberCapabilitiesChanged, EntryPageGrantAdded, EntryPageGrantRemoved, "page.folder_acl_changed", "unrelated.event"} {
 		t.Run(string(typ), func(t *testing.T) {
-			e := Entry{Type: typ, Payload: map[string]any{"action": "changed", "subject_user_id": "subject", "acl_version": 7, "previous_capabilities": []string{"chat"}, "capabilities": []string{"issue.create"}, "previous_grant": map[string]any{"issuer": "old"}, "grant": map[string]any{"issuer": "new"}, "previous_acl": map[string]any{"issuer": "old"}, "acl": map[string]any{"issuer": "new"}, "previous_acl_version": 6, "previous_membership": map[string]any{"rights": []string{"private-right"}}, "rights": []string{"private-right"}, "access_mode": "restricted"}}
+			e := Entry{Type: typ, Payload: map[string]any{"action": "changed", "subject_user_id": "subject", "acl_version": 7, "previous_capabilities": []string{"chat"}, "capabilities": []string{"issue.create"}, "previous_grants": []string{"private"}, "previous_grant": map[string]any{"issuer": "old"}, "grant": map[string]any{"issuer": "new"}, "previous_acl": map[string]any{"issuer": "old"}, "acl": map[string]any{"issuer": "new"}, "previous_acl_version": 6, "previous_membership": map[string]any{"rights": []string{"private-right"}}, "rights": []string{"private-right"}, "access_mode": "restricted"}}
 			before, _ := json.Marshal(e)
 			want := make(map[string]any)
 			for k, v := range e.Payload {
@@ -26,6 +26,7 @@ func TestPublicAuthorizationAuditPreservesCanonicalAndPublicFields(t *testing.T)
 				delete(want, "capabilities")
 			case EntryPageGrantAdded, EntryPageGrantRemoved:
 				delete(want, "previous_grant")
+				delete(want, "previous_grants")
 				delete(want, "grant")
 			case "page.folder_acl_changed":
 				delete(want, "previous_acl")

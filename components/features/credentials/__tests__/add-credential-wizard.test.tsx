@@ -869,6 +869,29 @@ describe("saving", () => {
     expect(bodyOf(createCall)).toMatchObject({ tags: ["prod"] })
   })
 
+  it("keeps a ninth tag and stops at its field until one is removed", async () => {
+    const { onSuccess } = renderWizard()
+    pickShape(/^api key or token/i)
+    fireEvent.change(screen.getByLabelText(/^token$/i), { target: { value: "abc123" } })
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: "THING" } })
+    const tagInput = screen.getByLabelText(/^tags$/i)
+    for (let i = 1; i <= 9; i++) {
+      fireEvent.change(tagInput, { target: { value: `t${i}` } })
+      if (i < 9) fireEvent.keyDown(tagInput, { key: "Enter" })
+    }
+    const next = () => fireEvent.click(screen.getByRole("button", { name: /^continue$/i }))
+    next()
+    expect(screen.getByText("Remove 1 tag to save. A secret can have up to 8.")).toBeInTheDocument()
+    expect(tagInput).toHaveFocus()
+    expect(tagInput).toHaveValue("t9")
+    fireEvent.click(screen.getByRole("button", { name: "Remove tag t1" }))
+    next()
+    fireEvent.click(screen.getByRole("button", { name: /save secret|save & assign/i }))
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled())
+    const createCall = h.apiFetch.mock.calls.find(([url]) => String(url).startsWith("/api/v1/credentials?"))!
+    expect(bodyOf(createCall).tags).toEqual(["t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"])
+  })
+
   it("surfaces the server's rejection and writes nothing further", async () => {
     h.apiFetch.mockResolvedValue(fail(409, { error: "Credential with this name already exists" }))
     const { onSuccess } = renderWizard()

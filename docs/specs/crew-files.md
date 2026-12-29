@@ -203,7 +203,11 @@ its item; a removed item is shown to those who could read where it was.
   `?tab=files` opens the dock.
 - Web, chat side panel: `components/features/crew-files/crew-files-panel.tsx`,
   one list with three parts (This chat, the agent's files, Crew shared), each
-  saying who sees it. Run records and Trash open from its footer. An upload
+  saying who sees it. In a chat, This
+  chat is one folder: what people attached and what the agent made in all the
+  chat's runs, merged by path (`GET /agents/{agentId}/chats/{chatId}/files`),
+  each file once with its older versions under it. Runs are never listed there.
+  Trash opens from the footer, and so do Run records on the agent's Files page. An upload
   shows the target, its audience and a check of each file before it is sent.
 - CLI: `crewship files` with `agent:`, `crew:`, `chat:` and `run:`
   addresses (`docs/cli/files.mdx`). `crew files` and `agent files` stay.

@@ -1,7 +1,9 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { createdUnseen, readAnswer, writeResponse } from "@/lib/uncertain-write"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 // Routine folders (ODCH-RT-01): GET/POST/PATCH/DELETE .../pipeline-folders and
 // POST .../pipeline-folders/move. A folder only organises the panel. A folder
@@ -26,10 +28,13 @@ export interface RoutineFolderPatch {
 
 export interface RoutineFolders {
   folders: RoutineFolder[]
+  /** The folders could not be read; `folders` holds what was read before, if anything. */
+  error: string | null
   byId: ReadonlyMap<string, { id: string; name: string }>
   refresh: () => Promise<void>
-  /** Resolves to an error message, or null once the folder exists. A parent makes it a subfolder. */
-  create: (name: string, parentId?: string | null) => Promise<string | null>
+  /** Resolves to an error message, or to the new folder's id. A parent makes it a subfolder.
+   *  Rejects with UnconfirmedWrite when a folder was made and its id is not known. */
+  create: (name: string, parentId?: string | null) => Promise<string | { id: string }>
   /** Rename, recolour, change the icon or move a folder; resolves to an error message or null. */
   update: (id: string, patch: RoutineFolderPatch) => Promise<string | null>
   /** Delete a folder (its routines become unfiled, its subfolders move up); resolves to an error message or null. */
@@ -51,28 +56,50 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
   const [folders, setFolders] = useState<RoutineFolder[]>([])
   const base = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipeline-folders`
 
+  const [error, setError] = useState<string | null>(null)
+  // The newest request, and the workspace it may still answer for.
+  const req = useRef(0)
+  const active = useRef<string | null>(null)
+
   const refresh = useCallback(async () => {
+    if (active.current !== base) return
+    const id = ++req.current
     try {
       const res = await apiFetch(base)
-      if (!res.ok) return
-      const body = await res.json()
-      setFolders(Array.isArray(body) ? body : [])
-    } catch {
-      /* the panel falls back to its other groupings */
+      if (id !== req.current) return
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) setFolders([])
+        throw new Error(`folders: ${res.status}`)
+      }
+      const list = listAnswer<RoutineFolder>(await res.json(), "folders")
+      if (id !== req.current) return
+      setFolders(list)
+      setError(null)
+    } catch (e) {
+      if (id === req.current) setError(e instanceof Error ? e.message : String(e))
     }
   }, [base])
 
   useEffect(() => {
+    active.current = base
+    setFolders([])
+    setError(null)
     void refresh()
-  }, [refresh])
+    return () => {
+      active.current = null
+      req.current++
+    }
+  }, [refresh, base])
 
   const create = useCallback(
     async (name: string, parentId?: string | null) => {
       const body = parentId ? { name, parent_id: parentId } : { name }
       const res = await apiFetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       if (!res.ok) return failure(res, "Could not create the folder")
+      const made = await readAnswer<{ id?: string }>(res)
       await refresh()
-      return null
+      if (!made?.id) throw createdUnseen("folder", "the folder list")
+      return { id: made.id }
     },
     [base, refresh],
   )
@@ -94,11 +121,15 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
 
   const update = useCallback(
     async (id: string, patch: RoutineFolderPatch) => {
-      const res = await apiFetch(`${base}/${encodeURIComponent(id)}`, {
+      const res = await writeResponse(apiFetch(`${base}/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
-      })
+      }))
+      if (!res) {
+        await refresh()
+        return "We couldn’t confirm the change. Check the folder list."
+      }
       if (!res.ok) return failure(res, "Could not save the folder")
       await refresh()
       return null
@@ -119,5 +150,5 @@ export function useRoutineFolders(workspaceId: string, onMoved?: () => void): Ro
   )
 
   const byId = useMemo(() => new Map(folders.map((f) => [f.id, { id: f.id, name: f.name }])), [folders])
-  return { folders, byId, refresh, create, move, update, remove }
+  return { folders, error, byId, refresh, create, move, update, remove }
 }

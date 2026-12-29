@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/pages"
 	pageprofile "github.com/crewship-ai/crewship/tools/pages-build"
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -165,21 +167,46 @@ func newPageProjectCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		resp, err := client.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/project/build", map[string]any{"expected_revision": rev})
+		key, _ := cmd.Flags().GetString("idempotency-key")
+		if key == "" {
+			key = uuid.NewString()
+		}
+		if len(key) > 128 || strings.IndexFunc(key, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
+			return fmt.Errorf("--idempotency-key must be at most 128 visible ASCII characters")
+		}
+		uncertain := func() error {
+			return fmt.Errorf("Page build unconfirmed. Retry the same page and revision with --idempotency-key %s", shellArg(key))
+		}
+		client = client.WithHeader("Idempotency-Key", key)
+		// A keyed POST with a rewindable body can be replayed automatically
+		// by net/http. Leave the decision to retry to the operator.
+		body := io.NopCloser(strings.NewReader(fmt.Sprintf(`{"expected_revision":%d}`, rev)))
+		resp, err := client.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/project/build", body)
 		if err != nil {
-			return err
+			return cli.WithExitCode(uncertain(), cli.ExitCodeFor(err))
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return cli.WithExitCode(fmt.Errorf("HTTP %d. %w", resp.StatusCode, uncertain()), (&cli.APIError{Status: resp.StatusCode}).ExitCode())
+		}
 		if err := pageCheckError(resp); err != nil {
 			return err
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		if err != nil {
-			return err
+		// A failed job can contain 64 KiB of diagnostics before JSON
+		// escaping, which can expand a single byte to six bytes.
+		const maxBuildReceipt = 512 << 10
+		b, err := io.ReadAll(io.LimitReader(resp.Body, maxBuildReceipt+1))
+		var receipt struct {
+			ID       string `json:"id" yaml:"id"`
+			Revision int64  `json:"source_revision" yaml:"source_revision"`
+		}
+		if err != nil || resp.StatusCode != http.StatusAccepted || len(b) > maxBuildReceipt || json.Unmarshal(b, &receipt) != nil || receipt.ID == "" || receipt.Revision != rev {
+			return uncertain()
 		}
 		return pageEmitMachine(resolvedFormatter(cmd), b, "{}")
 	}}
 	build.Flags().Int64("revision", 0, "Expected source revision")
+	build.Flags().String("idempotency-key", "", "Reuse this request key to recover a build receipt (default: a new key)")
 	preview := &cobra.Command{Use: "preview <slug>", Args: cobra.ExactArgs(1), Short: "Read the latest preview build status and artifact", RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := pageClient()
 		if err != nil {

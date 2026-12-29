@@ -369,3 +369,43 @@ func TestPicturePreviewsWaitForTheirEngine(t *testing.T) {
 		}
 	}
 }
+
+// A new version may leave out on purpose what the one before still shows. The
+// server cannot tell a redacted PDF, so no earlier picture of one is offered,
+// not even to its owner.
+func TestPicturePreviewLastKnownLook(t *testing.T) {
+	for _, tc := range picturePreviewCases {
+		t.Run(tc.kind, func(t *testing.T) {
+			rig := newPicturePreviewRig(t, tc)
+			craftNativeEnableVersionHistory(t, rig.db, true)
+			last := func() (out contentPreviewResponse) {
+				t.Helper()
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-doc/preview?last=1", nil).WithContext(rig.owner)
+				r.SetPathValue("slug", "@native-doc")
+				w := httptest.NewRecorder()
+				rig.d.contentPreview(w, r)
+				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+					t.Fatalf("%d %v", w.Code, err)
+				}
+				return out
+			}
+			last()
+			rig.work(t)
+			if out := last(); out.State != "ready" || out.Last != nil {
+				t.Fatalf("prepared: %+v", out)
+			}
+			store := artifacts.NewVersionStore(rig.db, artifacts.VersionOptions{Enabled: true, ContentType: tc.app})
+			if _, err := store.Apply(t.Context(), artifacts.VersionKey{WorkspaceID: rig.wsID, PageID: "native-doc"}, artifacts.VersionRequest{BaseVersion: 2, EntryPoint: tc.entry,
+				Files: map[string]artifacts.VersionFile{tc.entry: {Content: tc.file(t, 50), MediaType: tc.media}}}, rig.allow); err != nil {
+				t.Fatal(err)
+			}
+			out := last()
+			if out.State != "pending" || out.Version != "3" || out.Body != nil {
+				t.Fatalf("new version: %+v", out)
+			}
+			if offered := out.Last != nil; offered != (tc.kind != "pdf") {
+				t.Fatalf("an earlier picture offered: %v", offered)
+			}
+		})
+	}
+}

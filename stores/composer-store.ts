@@ -1,10 +1,11 @@
 "use client"
 
 import { create } from "zustand"
-import { persist, createJSONStorage } from "zustand/middleware"
+import { persist } from "zustand/middleware"
 
 import type { Attachment } from "@/components/ai-elements/attachments"
 import type { AttachmentOwner } from "@/lib/attachment-message"
+import { createComposerPersistence, storedDraftId } from "@/stores/composer-persistence"
 
 export type { AttachmentOwner }
 
@@ -156,6 +157,9 @@ function withList(
   return next
 }
 
+const PERSIST_KEY = "crewship-composer"
+const persistence = createComposerPersistence()
+
 export const useComposerStore = create<ComposerState>()(
   persist(
     (set) => ({
@@ -244,9 +248,34 @@ export const useComposerStore = create<ComposerState>()(
         }),
     }),
     {
-      name: "crewship-composer",
-      storage: createJSONStorage(() => localStorage),
+      name: PERSIST_KEY,
+      storage: persistence.storage,
       partialize: (s) => ({ modelId: s.modelId, drafts: s.drafts, pageContexts: s.pageContexts }),
     },
   ),
 )
+
+persistence.watchOtherTabs(PERSIST_KEY, useComposerStore.getState, useComposerStore.setState)
+
+/** Whether the unsent message of this chat would survive closing the tab. */
+export const isDraftSaved = (key: string): boolean => persistence.isDraftSaved(PERSIST_KEY, key, useComposerStore.getState().drafts[key])
+
+export function draftSendId(userId: string | undefined, chatId: string, text: string) {
+  if (!userId) return
+  const draft = storedDraftId(PERSIST_KEY, composerDraftKey(userId, chatId), text)
+  if (draft !== null) return draft
+  // An older draft or one that barely fit has no id to protect a second send.
+  if (!window.confirm("This browser could not verify whether this draft was already sent. Send it anyway?")) return false
+}
+
+/** Keeps the stored copy of a sent message, which leaves its box on screen, until `releaseDraft`. */
+export function holdDraft(id: string, key: string, text: string): void {
+  persistence.hold(id, key, text)
+  // While it is still in the box, it is stored as it is.
+  if (!useComposerStore.getState().drafts[key]) useComposerStore.setState({})
+}
+
+/** The message is stored elsewhere, back in its box, or the server has it. */
+export function releaseDraft(id: string): void {
+  if (persistence.release(id)) useComposerStore.setState({})
+}

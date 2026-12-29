@@ -507,6 +507,9 @@ func fillsAFormAndTurnsAPage(t *testing.T, e *scenarios) {
 	if out.Status != craftagent.StatusSaved {
 		t.Fatalf("fill %+v %+v", out, out.Refusal)
 	}
+	if stored := string(out.Stored); !strings.Contains(stored, `"filled":5`) || strings.Contains(stored, "other_name") || strings.Contains(stored, "Novák") {
+		t.Fatalf("stored %s", stored)
+	}
 	fields := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "form_fields"})
 	if !strings.Contains(string(fields.Result), `"value":"Jan Novák"`) {
 		t.Fatalf("fields %s", fields.Result)
@@ -514,6 +517,15 @@ func fillsAFormAndTurnsAPage(t *testing.T, e *scenarios) {
 	out = svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "page_rotate", Params: json.RawMessage(`{"pages":[1],"degrees":90}`), BaseVersion: 2, RequestID: "p-1"})
 	if out.Status != craftagent.StatusSaved || pdfcraft.VerifyIncremental(st.Versions[1], st.Versions[2]) != nil {
 		t.Fatalf("rotate %+v %+v", out, out.Refusal)
+	}
+	// One button by its place, and an option by its label, over the earlier choices.
+	out = svc.Call(ctx, a, Binding(true, 3), craftagent.Call{Tool: "form_fill", Params: json.RawMessage(`{"values":{"size":{"widget":2},"country":"Canada","agree":{"widget":1}}}`), BaseVersion: 3, RequestID: "f-2"})
+	if out.Status != craftagent.StatusSaved || !strings.Contains(string(out.Stored), `"other_name":["country"]`) {
+		t.Fatalf("refill %+v %+v %s", out, out.Refusal, out.Stored)
+	}
+	fields = svc.Call(ctx, a, Binding(true, 4), craftagent.Call{Tool: "form_fields"})
+	if !strings.Contains(string(fields.Result), `"value":"L"`) || !strings.Contains(string(fields.Result), `"value":"ca"`) {
+		t.Fatalf("fields %s", fields.Result)
 	}
 }
 

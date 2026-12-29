@@ -8,6 +8,7 @@ import { V5ComposerHostContext, type V5ComposerHost } from "./composer-host"
 import { V5ComposerTools } from "./v5-composer-tools"
 import { V5AttachmentRefusals, type RefusedFile } from "./v5-attachment-refusals"
 import { useComposerModes } from "./v5-modes"
+import { usePublishedHeight } from "./use-published-height"
 
 /** The button's name while a held run keeps a message waiting. */
 export const HELD_CANCEL_LABEL = "Cancel waiting message"
@@ -67,6 +68,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
   const [refused, setRefused] = useState<RefusedFile[]>([])
   useEffect(() => { setRefused([]) }, [sessionId])
   const modesEnabled = useComposerModes()
+  const box = usePublishedHeight("--composer-h")
 
   const onRefused = useCallback((rejected: RejectedFile[]) => {
     setRefused((current) => [...current, ...rejected.map(({ file, reason }) => ({ id: `refused-${++refusalSeq}`, name: file.name || "File", reason }))])
@@ -90,7 +92,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
     // ChatComposer centres itself at max-w-3xl (48rem, = --thread-max-width)
     // with p-3 md:px-6; the lines around it use the same inset so the box,
     // the footer and the reading column share one edge.
-    <div data-testid="v5-composer" className="mx-auto flex w-full max-w-[var(--thread-max-width)] shrink-0 flex-col pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+    <div ref={box} data-testid="v5-composer" className="mx-auto flex w-full max-w-[var(--thread-max-width)] shrink-0 flex-col pb-[max(0.25rem,env(safe-area-inset-bottom))]">
       {above && <div className="flex flex-col gap-2 px-3 pt-2 md:px-6">{above}</div>}
       {refused.length > 0 && (
         <div className="px-3 pt-2 md:px-6">
@@ -111,7 +113,7 @@ export function V5Composer({ agentName, modelLabel, isStreaming, queueing = fals
       </AttachmentRefusalContext.Provider>
       {/* C10: the sentence is never cut. The model label gives way first (it truncates), and when the
           thread is too narrow for both (the panel open on a laptop) the meter and model wrap to a second line. */}
-      <div className="-mt-1.5 flex min-h-8 flex-wrap items-center gap-x-2 px-3 pb-1 text-micro text-muted-foreground md:px-6" data-testid="v5-composer-footer">
+      <div className="-mt-1.5 flex min-h-8 flex-wrap items-center gap-x-2 px-3 pb-1 text-micro text-muted-foreground md:px-6 [@media(max-height:520px)]:mt-0 [@media(max-height:520px)]:min-h-5 [@media(max-height:520px)]:pb-0 max-md:in-data-typing:mt-0 max-md:in-data-typing:min-h-5 max-md:in-data-typing:pb-0" data-testid="v5-composer-footer">
         <div ref={setFooterSlot} className="flex shrink-0 items-center empty:hidden" />
         <span data-testid="v5-ai-disclaimer" className="min-w-0 flex-[1_1_16rem] text-balance text-center max-sm:sr-only">{who} is AI and can make mistakes</span>
         <span className="ml-auto flex min-w-0 max-w-full items-center gap-2 pr-1 empty:hidden">

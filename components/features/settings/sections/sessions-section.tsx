@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useCallback, useEffect, useState } from "react"
 import { motion, AnimatePresence } from "motion/react"
 import { toast } from "@/lib/toast"
@@ -237,9 +238,11 @@ export function SessionsSection({ sessionExpires, onSignOut, restricted = false 
   }
 
   function handleCopyToken(text: string) {
-    navigator.clipboard.writeText(text)
-    setTokenCopied(true)
-    setTimeout(() => setTokenCopied(false), 2000)
+    // The token is shown once: never say it was copied when it was not.
+    writeClipboard(text).then(() => {
+      setTokenCopied(true)
+      setTimeout(() => setTokenCopied(false), 2000)
+    }, () => toast.error("Couldn’t copy the token. Show it and copy it by hand."))
   }
 
   function cancelCreate() {

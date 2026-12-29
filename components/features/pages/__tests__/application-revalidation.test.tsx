@@ -24,3 +24,18 @@ it("revalidates the opened artifact conditionally but exposes a later authorizat
   expect(result.current.query.error?.message).toBe("Page not found")
   unmount(); client.clear()
 })
+
+it("never reuses executable content or its ETag across readers", async () => {
+  const application = { publication: { version: 1 }, can_publish: false, artifact: { javascript: "compiled" } }
+  api.mockResolvedValueOnce(new Response(JSON.stringify(application), { headers: { ETag: '"private"' } }))
+  api.mockReturnValueOnce(new Promise(() => {}))
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const { result, rerender, unmount } = renderHook((reader: string) => usePageApplication("ws", "health", true, reader), { wrapper, initialProps: "first" })
+  await waitFor(() => expect(result.current.query.isSuccess).toBe(true))
+  rerender("second")
+  expect(result.current.query.data).toBeUndefined()
+  expect(api.mock.calls[1][1].headers).toBeUndefined()
+  unmount()
+  client.clear()
+})

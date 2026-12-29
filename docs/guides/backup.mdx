@@ -385,6 +385,29 @@ instance bundle, and each download is recorded in the instance audit log.
 
 ## Restore
 
+### Workspace recovery checklist
+
+1. Confirm the target server, workspace and backup date. Check that the bundle
+   includes `pages` if you need artifacts.
+2. Run `crewship backup restore BUNDLE --dry-run` with the intended destination
+   flags. This checks compatibility, checksum and decryption and records an audit
+   entry. For a rehearsal use `--as-workspace NEW-SLUG` with an unused slug.
+3. Review the result before repeating the command without `--dry-run`.
+   Confirm the reported workspace and row counts.
+4. If the restore reports skipped container files, follow the
+   [three-step restore](#restoring-under-a-new-identity-takes-three-steps).
+   Use the **new workspace ID** from the restore result. Run
+   `crewship crew start CREW -w NEW_ID` for each listed crew. Once all are
+   running, run `crewship backup restore BUNDLE -w NEW_ID --files-only`
+   with the same bundle and without `--as-workspace`. Confirm that the
+   container files were restored.
+5. Sign in as a member and check the restored roles and sharing permissions.
+   Open a known document and check its saved content and history. Confirm that
+   a viewer cannot edit and an editor can obtain a fresh lease.
+6. Review pending work and grant fresh permissions before restarting automation.
+
+### Restore a bundle
+
 Restoring workspace memberships invalidates previously captured web execution approvals, including those used by recurring issue templates. At their next scheduled firing, affected templates pause and notify an eligible workspace member. Review each definition and save/re-enable it with a fresh full authenticated session to admit future work; a scoped token cannot reauthorize it. Restoring old data does not restore revoked execution authority. For an upgrade accompanying recovery, follow the [execution-authority rollout](../../RELEASING.md#execution-authority-rollout-3068): audit the exact target database before upgrading and recycle retained agent containers only in a coordinated idle window afterward.
 
 ```bash
@@ -1340,6 +1363,7 @@ What recovery does with each kind of entry:
 | Regular file or directory | Copied with owner, permissions, ACLs, extended attributes and times. |
 | Symlink | Copied **as a link**, with the same target text, owner and times. It is never followed, so a link that points outside the directory, or nowhere, stays as it is and what it points to is not copied. |
 | Socket, for example a `crewship.sock` left by a crash | Left out of the copy and named under the report's warnings. A socket belongs to a process and is created again at start. The retained previous directory still holds it. |
+| `craft-compile-cache` in the top directory | Left out. It holds compiled document engines, which the server makes again. |
 | Hard-linked file (more than one name) | Refused. A copy cannot keep the link, and keeping one name would change what the other name sees. |
 | Pipe, device or other special file | Refused. |
 | Mount point inside the directory | Refused. |
@@ -1424,7 +1448,7 @@ Three proofs, never collapsed into one flag:
 |---|---|---|
 | 1 · checksum | every new bundle | the file is the one that was written |
 | 2 · contents checked | `crewship admin instance backups check <path>` | decrypted, every section read, row counts and file digests match the manifest, and SQLite's `integrity_check` and `foreign_key_check` find nothing in the database snapshot (a bundle that predates the recorded check reads as unverified) |
-| 3 · test restore | `crewship backup drill --bundle <path> --post` | restored in isolation; the database passes its integrity checks, attachments open, memory loads, credentials unlock, journals verify, routines stay held, service data and environments are staged |
+| 3 · test restore | `crewship backup drill --bundle <path> --post` | restored in isolation; the database passes its integrity checks, attachments open, chats are readable and hold every message in the search index, memory loads, credentials unlock, journals verify, routines stay held, service data and environments are staged |
 
 A drill runs the same restore as `crewship recover` into a throwaway directory
 with nothing started — no message sent, no webhook called, no model run paid

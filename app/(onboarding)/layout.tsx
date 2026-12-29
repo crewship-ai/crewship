@@ -13,16 +13,16 @@ export default function OnboardingLayout({
   children: React.ReactNode
 }) {
   const { status } = useSession()
-  const { unreachable, retryNow } = useAuth()
+  const { signedOut, unreachable, retryNow } = useAuth()
   const router = useRouter()
   const hadSession = useRef(false)
   if (status === "authenticated") hadSession.current = true
 
   useEffect(() => {
     if (status === "unauthenticated") {
-      router.push(loginRedirectUrl(window.location.pathname, window.location.search, hadSession.current))
+      router.push(loginRedirectUrl(window.location.pathname, window.location.search, signedOut || hadSession.current))
     }
-  }, [status, router])
+  }, [status, signedOut, router])
 
   // The backend cannot be reached while the app opens (#3787).
   if (status === "loading" && unreachable) {

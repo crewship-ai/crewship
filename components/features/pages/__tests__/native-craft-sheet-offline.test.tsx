@@ -11,11 +11,13 @@ import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {useState} from 'react'
 import {ArtifactFrame,craftFrameStatus,NO_FRAME_CAPABILITIES} from '@/components/features/artifacts-library/frame'
 import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
+import {DocumentLeaveGuard} from '../document-leave-guard'
+import {navigationAllowed} from '@/hooks/use-navigation-guard'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
-type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
-const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'reconcile'|'sheet-offer'|'action-result'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
+const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn(),confirmLeave:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
 vi.mock('@/lib/mooring/native-editor-port',async()=>({
@@ -24,7 +26,7 @@ vi.mock('@/lib/mooring/native-editor-port',async()=>({
 }))
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:m.port}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:m.journal,peekNativeRecovery:m.peek}))
-vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer}))
+vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer,confirmLeaveUnsavedSheet:m.confirmLeave}))
 vi.mock('@/lib/artifact-drafts',async()=>({...await vi.importActual('@/lib/artifact-drafts'),captureLocalDraftPage:m.capture,purgeLocalDraftPage:m.purge}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('../native-craft-agent-task-status',()=>({NativeCraftAgentTaskStatus:()=>null}))
@@ -43,7 +45,7 @@ const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const bytes=btoa(String.fromCharCode(...workbook))
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
 const encoder=new TextEncoder()
-function route(url:string):Route{
+function route(url:string,method='GET'):Route{
  if(url.includes('/draft-key'))return 'draft-key'
  if(url.includes('sessions/reauthorize'))return 'reauthorize'
  if(url.includes('craft/sessions'))return 'sessions'
@@ -52,7 +54,9 @@ function route(url:string):Route{
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
  if(url.includes('craft/document/calculation'))return 'calculation'
- if(url.includes('craft/document/'))return 'save'
+ if(method==='GET'&&url.includes('craft/document/action?'))return new URL(url,'https://test.invalid').searchParams.has('attemptId')?'action-result':'sheet-offer'
+ if(method==='POST'&&url.includes('craft/document/reconcile'))return 'reconcile'
+ if(url.includes('craft/document/')&&['POST','PUT','DELETE'].includes(method))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
 }
@@ -60,6 +64,11 @@ function route(url:string):Route{
 function scriptedServer(){
  const s={
   reachable:true,
+  loseReply:false,
+  holdReply:undefined as Promise<void>|undefined,
+  accepted:[] as Uint8Array[],
+  receipts:new Map<string,unknown>(),
+  recoveredReplies:0,
   state:'readable' as 'readable'|'read-lost'|'comment-only'|'signed-out'|'reader',
   proofDelay:0,
   stall:new Set<Route>(),
@@ -72,7 +81,8 @@ function scriptedServer(){
   count(name:Route){return s.calls.filter(call=>call===name).length},
  }
  m.server=async(input,init)=>{
-  const name=route(String(input));s.calls.push(name)
+  // Count attempts before a network failure can throw.
+  const name=route(String(input),init.method);s.calls.push(name)
   if(name==='draft-key'&&init.signal)s.probes.push(init.signal)
   if(!s.reachable)throw TypeError('Failed to fetch')
   // The server decides when the request arrives; a delay only holds the answer.
@@ -94,12 +104,27 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
+   case 'action-result':return json({error:'absent'},410)
+   case 'sheet-offer':return json({})
    case 'action':return json(lease())
    // Nothing sent while offline reached this server: asked about, such an attempt is absent.
-   case 'save':{if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const headers=new Headers(init.headers)
+   case 'reconcile':{
+    const {attemptId}=JSON.parse(String(init.body))
+    if(!s.receipts.has(attemptId))return json({error:'absent'},410)
+    if(s.holdReply)await s.holdReply
+    s.recoveredReplies++
+    return json(s.receipts.get(attemptId))
+   }
+   case 'save':{const headers=new Headers(init.headers)
     const request=JSON.parse(Buffer.from(headers.get('X-Craft-Metadata')!,'base64url').toString('utf8'))
     const touched=headers.get('X-Craft-Touched')
-    sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')});return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
+    sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')})
+    s.accepted.push(new Uint8Array(init.body as Uint8Array))
+    const receipt={...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}
+    s.receipts.set(request.attemptId,receipt)
+    if(s.loseReply){s.loseReply=false;throw TypeError('Response lost after commit')}
+    return json(receipt)
+   }
    case 'calculation':return json({state:'current',version:docVersion,canEdit:true})
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'gridcraft',format:'xlsx',fileName:'Plan.xlsx',size:String(workbook.length),enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
@@ -132,9 +157,9 @@ function Framed(){
  </ArtifactFrame>
 }
 const chip=()=>screen.queryByRole('button',{name:/^Status: /})?.getAttribute('aria-label')
-function show(framed=false){render(framed?<Framed/>:<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
-async function edit(framed=false){
- show(framed)
+function show(framed=false,onStatus?:(status:NativeCraftHostStatus)=>void){render(framed?<Framed/>:<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={onStatus}/>)}
+async function edit(framed=false,onStatus?:(status:NativeCraftHostStatus)=>void){
+ show(framed,onStatus)
  await advance(50)
  server.push('lease',mineLease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -149,15 +174,36 @@ async function goOffline(){
 /** The stream gives up after its retries and the editor stops writing, staying on screen. */
 async function untilKept(){
  const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
- for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+ for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline. Typing is paused. Your earlier changes are kept in this browser.'));i++)await settle(()=>false,25)
 }
 /** The persisted rows as the journal (and a reload's peek) would offer them. */
 const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
+function expectOfflineAttempts(){
+ expect(server.calls.filter(call=>call==='save'||call==='reconcile')).toEqual(['save','reconcile','reconcile'])
+ expect(sent).toEqual([])
+ expect(contentVisible()).toBe(true)
+ expect(barText()).toContain('Offline. Typing is paused. Your earlier changes are kept in this browser.')
+}
+async function checkOffline(){
+ expectOfflineAttempts()
+ await advance(30_000)
+ expectOfflineAttempts()
+ expect(server.count('sheet-offer')).toBe(1)
+ expect(server.count('action-result')).toBe(0)
+}
 async function comeBack(){
+ await checkOffline()
  online=true;server.reachable=true
  act(()=>{window.dispatchEvent(new Event('online'))})
 }
 const saves=()=>server.count('save')
+// Opening and reopening each fetch an offer. Saving a new version fetches one more.
+async function checkOffers(expected:number){
+ expect(server.count('sheet-offer')).toBe(expected)
+ await advance(30_000)
+ expect(server.count('sheet-offer')).toBe(expected)
+ expect(server.count('action-result')).toBe(0)
+}
 
 beforeEach(()=>{
  leaseDurationMs=15_000;docVersion='1';leaseNow=mineLease;online=true;sent=[];editorTouched=[]
@@ -175,6 +221,50 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
 
 describe('a Sheet through a lost network',()=>{
+ it('keeps the reconciled Sheet version when its late notification arrives after the save acknowledgement',async()=>{
+  let status:NativeCraftHostStatus|undefined
+  await edit(false,next=>{status=next})
+  editorTouched=["'L'!B2"]
+  server.loseReply=true
+  const port=options.at(-1)!
+  act(()=>port.onSaveRequest({documentId:'doc',editorRevision:'doc:2',requestId:'save-2'}))
+  await settle(()=>barText().includes('Saved')&&server.recoveredReplies===1)
+  expect(server.recoveredReplies).toBe(1)
+  expect(status).toMatchObject({version:'2',savedVersion:'2',dirty:false})
+  act(()=>port.onChanged('doc:2','doc'))
+  expect(status).toMatchObject({version:'2',savedVersion:'2',dirty:false})
+  await advance(11_000)
+  expect(saves()).toBe(1)
+  act(()=>port.onChanged('doc:3','doc'))
+  expect(status).toMatchObject({savedVersion:undefined,dirty:true})
+ })
+
+ it.each([['doc:3','doc:2'],['doc:2','doc:3']])('autosaves the later Sheet edit after %s then %s while checking a lost reply',async(first,second)=>{
+  let status:NativeCraftHostStatus|undefined
+  await edit(false,next=>{status=next})
+  const port=options.at(-1)!
+  const later=new Uint8Array([0x50,0x4b,3,4,8])
+  editorTouched=["'L'!B2"]
+  server.loseReply=true
+  let release!:()=>void
+  server.holdReply=new Promise<void>(resolve=>{release=resolve})
+  act(()=>port.onSaveRequest({documentId:'doc',editorRevision:'doc:2',requestId:'save-2'}))
+  await settle(()=>server.count('reconcile')===1)
+  expect(server.count('reconcile')).toBe(1)
+  m.port.mock.results.at(-1)!.value.snapshot.mockResolvedValue({bytes:later,editorRevision:'doc:3',documentId:'doc',format:'xlsx',touched:editorTouched})
+  act(()=>{port.onChanged(first,'doc');port.onChanged(second,'doc')})
+  release()
+  await settle(()=>server.recoveredReplies===1&&status?.phase!=='saving')
+  expect(server.recoveredReplies).toBe(1)
+  expect(status).toMatchObject({phase:'dirty',dirty:true,savedVersion:undefined})
+  await advance(10_000)
+  await settle(()=>status?.savedVersion==='3')
+  expect(server.accepted).toHaveLength(2)
+  expect(server.accepted[1]).toEqual(later)
+  expect(sent[1].base).toBe('2')
+  expect(status).toMatchObject({savedVersion:'3',dirty:false})
+ })
+
  it('D12: offline, the change is written to this browser at once, and only then is it called kept; a reload offers it',async()=>{
   await edit()
   let wrote!:()=>void
@@ -182,6 +272,7 @@ describe('a Sheet through a lost network',()=>{
   editorTouched=["'L'!B2"]
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
   const asked=server.count('calculation');expect(asked).toBeGreaterThan(0)
+  expect(server.count('sheet-offer')).toBe(1)
   await goOffline()
   await settle(()=>journal.persist.mock.calls.length>0,50)
   // Long before the 10 s autosave; nothing went to the server.
@@ -191,6 +282,8 @@ describe('a Sheet through a lost network',()=>{
   await act(async()=>{wrote()})
   await settle(()=>barText().includes('Offline · your changes are kept in this browser'),50)
   expect(barText()).toContain('Offline · your changes are kept in this browser')
+  expect(server.count('sheet-offer')).toBe(1)
+  expect(saves()).toBe(0)
   // The row holds the cells the change touched.
   expect(journal.persist.mock.calls[0][0]).toMatchObject({applicationId:'gridcraft',format:'xlsx',baseVersion:'1',touched:["'L'!B2"]})
   // A reload (here: a fresh page, still offline) finds it in the journal and says so.
@@ -198,8 +291,8 @@ describe('a Sheet through a lost network',()=>{
   cleanup();leaseNow=vacant;m.peek.mockResolvedValue([row])
   online=true;server.reachable=true
   show()
-  await settle(()=>barText().includes('You have unsaved changes from'))
-  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/)
+  await settle(()=>barText().includes('Copy from'))
+  expect(barText()).toMatch(/Copy from \d{1,2}:\d{2}:\d{2}.*Some of your latest changes may be missing, also ones typed before that time\. The last word or value may be only partly there/)
  })
  it('inside the Artifacts frame the header says it is not saved, then that this browser keeps it',async()=>{
   await edit(true)
@@ -214,24 +307,31 @@ describe('a Sheet through a lost network',()=>{
   await act(async()=>{wrote()})
   await settle(()=>chip()!=='Status: Offline · not saved yet',50)
   expect(chip()).toBe('Status: Offline · kept in this browser')
-  // It stays once the session is given up, when the kept change is also a draft.
+  // Once the session is given up, nothing typed gets in any more.
   await untilKept()
-  expect(chip()).toBe('Status: Offline · kept in this browser')
+  expect(chip()).toBe('Status: Offline. Typing is paused.')
  })
- it('D11: back online, the kept change is saved with the cells it touched (not an empty list)',async()=>{
+ it.each([false,true])('D11: back online, the kept change is saved once with the cells it touched (lost reply: %s)',async loseReply=>{
   await edit()
   journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
   editorTouched=["'L'!B2"]
   await goOffline()
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
   await untilKept()
-  expect(journal.persist.mock.calls.at(-1)![0].touched).toEqual(["'L'!B2"])
+  expect(server.count('sheet-offer')).toBe(1)
+  const draft=journal.persist.mock.calls.at(-1)![0]
+  expect(draft.touched).toEqual(["'L'!B2"])
+  expect(draft.bytes).toEqual(new Uint8Array([0x50,0x4b,3,4,7]))
+  server.loseReply=loseReply
   // The editor opened on the draft has changed nothing itself.
   editorTouched=[]
   leaseNow=vacant
   await comeBack()
   leaseNow=mineLease
   await settle(()=>sent.length>0&&/Saved/.test(barText()),600)
+  await checkOffers(3)
+  expect(server.accepted).toEqual([draft.bytes])
+  expect(server.recoveredReplies).toBe(loseReply?1:0)
   expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
   expect(barText()).toMatch(/Saved/)
  })
@@ -242,7 +342,7 @@ describe('a Sheet through a lost network',()=>{
   m.confirmNewer.mockResolvedValue(true);leaseNow=mineLease
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>sent.length>0&&journal.discardRecovered.mock.calls.length>0)
-  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown')
+  expect(m.confirmNewer).toHaveBeenCalledWith('1','2','unknown',false)
   expect(sent).toEqual([{base:'2',touched:["'L'!B2"],touchedBase:'1'}])
   expect(journal.discardRecovered).toHaveBeenCalledWith(row)
  })
@@ -263,5 +363,27 @@ describe('a Sheet through a lost network',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>sent.length>0)
   expect(sent).toEqual([{base:'1',touched:'unknown',touchedBase:null}])
+ })
+})
+
+describe('leaving outside a chat',()=>{
+ type Keys={onEditAttempt(kind:'pointer'|'key'):void;onHeldInputDropped(reason:string):void}
+ const sheet=()=>options.at(-1)! as unknown as NativeEditorPortOptions&Keys
+ const seen:NativeCraftHostStatus[]=[]
+ const last=()=>seen.at(-1)
+ async function open(answer:()=>unknown){
+  leaseNow=answer;seen.length=0;m.confirmLeave.mockReset().mockResolvedValue(false)
+  render(<DocumentLeaveGuard>{guard=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={guard.leaveRef} onStatus={status=>{seen.push(status);guard.onStatus(status)}}/>}</DocumentLeaveGuard>)
+  await settle(()=>Boolean(m.port.mock.results.length)&&contentVisible()&&last()?.ready===true);await advance(300)
+ }
+ const back=()=>{const retry=vi.fn();let now=false;act(()=>{now=navigationAllowed(retry)});return {left:()=>now||retry.mock.calls.length>0}}
+ it('my earlier session is ending and a key is held: does not leave silently',async()=>{
+  await open(()=>({can_edit:true,holder:{...holder,live:false},mine:false,generation:'6',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+30_000).toISOString(),handoff_requested_by:[]}))
+  const real=m.server
+  m.server=async(input,init)=>String(input).includes('craft/lease/')?new Response(JSON.stringify({error:'held'}),{status:409}):real(input,init)
+  act(()=>sheet().onEditAttempt('key'));await advance(300)
+  const press=back();await advance(4_000)
+  expect(press.left()).toBe(false)
+  expect(m.confirmLeave).toHaveBeenCalledOnce()
  })
 })

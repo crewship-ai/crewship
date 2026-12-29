@@ -74,6 +74,7 @@ func (s *deviceLoginStubServer) start(t *testing.T) *httptest.Server {
 }
 
 func TestAcceptance_CredentialLogin_WaitsAndPrintsCredential(t *testing.T) {
+	parallelCLIStub(t)
 	stub := &deviceLoginStubServer{pollsUntilComplete: 2}
 	srv := stub.start(t)
 	cfg := credStubConfig(t, srv.URL)

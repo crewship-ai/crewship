@@ -22,11 +22,12 @@ for (const kind of ["providers", "agents"] as const) {
             expect(String(fetch.mock.calls[0][0])).toBe(kind === "providers" ? "/api/v1/notification-providers?workspace_id=ws%20%2F%26" : "/api/v1/notification-channels/channel%20%2F%26/agents?workspace_id=ws%20%2F%26");
             expect(result.current).toMatchObject({ loading: false, error: null });
         });
-        it.each([{}, null, { [kind]: {} }])("treats malformed collections as empty (%j)", async (data) => {
+        it.each([{}, null, { [kind]: {} }])("treats a malformed collection as a failed read (%j)", async (data) => {
             fetch.mockResolvedValue(reply(data));
             const { result } = renderHook(() => useSubject("ws", "channel"));
             await waitFor(() => expect(result.current.loading).toBe(false));
             expect(result.current.items).toEqual([]);
+            expect(result.current.error).toBeTruthy();
         });
         it.each(["response", "body", "error"])("ignores obsolete %s when the workspace changes", async (stage) => {
             const pending = deferred<Response>();
@@ -115,4 +116,47 @@ it("does not fetch absent channels and invalidates a changed channel", async () 
     expect(result.current.agents).toEqual([{ id: "new" }]);
     rerender({ channel: null });
     expect(result.current).toMatchObject({ agents: [], loading: false, error: null });
+});
+
+describe("useNotificationProviders after a failed read", () => {
+    it.each([["500", {}, 500], ["a body without a list", {}, 200]])("keeps the services on %s", async (_name, body, status) => {
+        fetch.mockResolvedValueOnce(reply({ providers: [{ id: "one" }] }));
+        const { result } = renderHook(() => useNotificationProviders("ws"));
+        await waitFor(() => expect(result.current.providers).toHaveLength(1));
+        fetch.mockResolvedValueOnce(reply(body, status));
+        await act(async () => { await result.current.refresh(); });
+        expect(result.current.providers).toHaveLength(1);
+        expect(result.current.error).toBeTruthy();
+    });
+    it("drops them once they are refused", async () => {
+        fetch.mockResolvedValueOnce(reply({ providers: [{ id: "one" }] }));
+        const { result } = renderHook(() => useNotificationProviders("ws"));
+        await waitFor(() => expect(result.current.providers).toHaveLength(1));
+        fetch.mockResolvedValueOnce(reply({}, 403));
+        await act(async () => { await result.current.refresh(); });
+        expect(result.current.providers).toEqual([]);
+    });
+});
+
+describe("useChannelAgents after a failed read", () => {
+    const loaded = async () => {
+        fetch.mockResolvedValueOnce(reply({ agents: [{ id: "one" }] }));
+        const { result } = renderHook(() => useChannelAgents("ws", "channel"));
+        await waitFor(() => expect(result.current.agents).toHaveLength(1));
+        return result;
+    };
+    it.each([["500", {}, 500], ["a body without a list", {}, 200]])("keeps the agents on %s", async (_name, body, status) => {
+        const result = await loaded();
+        fetch.mockResolvedValueOnce(reply(body, status));
+        await act(async () => { await result.current.refresh(); });
+        expect(result.current.agents).toHaveLength(1);
+        expect(result.current.error).toBeTruthy();
+    });
+    it.each([401, 403, 404])("drops them once they are refused (%s)", async (status) => {
+        const result = await loaded();
+        fetch.mockResolvedValueOnce(reply({}, status));
+        await act(async () => { await result.current.refresh(); });
+        expect(result.current.agents).toEqual([]);
+        expect(result.current.error).toBeTruthy();
+    });
 });

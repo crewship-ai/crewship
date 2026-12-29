@@ -99,7 +99,7 @@ var notifyChannelListCmd = &cobra.Command{
 		var body struct {
 			Channels []NotifyChannelRow `json:"channels" yaml:"channels"`
 		}
-		if err := cli.ReadJSON(resp, &body); err != nil {
+		if err := readListJSON(resp, &body, "channels"); err != nil {
 			return err
 		}
 		f := newFormatter()
@@ -466,7 +466,7 @@ what each one is, and where to find the value. Those field keys are what
 		var body struct {
 			Providers []notifyProviderRow `json:"providers" yaml:"providers"`
 		}
-		if err := cli.ReadJSON(resp, &body); err != nil {
+		if err := readListJSON(resp, &body, "providers"); err != nil {
 			return err
 		}
 		f := newFormatter()
@@ -696,10 +696,14 @@ var notifyChannelDeliveriesCmd = &cobra.Command{
 		var body struct {
 			Deliveries []notifyDeliveryRow `json:"deliveries" yaml:"deliveries"`
 		}
-		if err := cli.ReadJSON(resp, &body); err != nil {
+		if err := readListJSON(resp, &body, "deliveries"); err != nil {
 			return err
 		}
 		f := newFormatter()
+		if limit <= 0 || limit > 500 {
+			limit = 100
+		}
+		warnHistoryLimit(len(body.Deliveries), limit, 500)
 		rows := make([][]string, 0, len(body.Deliveries))
 		for _, d := range body.Deliveries {
 			rows = append(rows, notifyDeliveryCells(f, d))
@@ -809,7 +813,7 @@ var notifyChannelAgentsListCmd = &cobra.Command{
 		var body struct {
 			Agents []notifyChannelAgentRow `json:"agents" yaml:"agents"`
 		}
-		if err := cli.ReadJSON(resp, &body); err != nil {
+		if err := readListJSON(resp, &body, "agents"); err != nil {
 			return err
 		}
 		f := newFormatter()

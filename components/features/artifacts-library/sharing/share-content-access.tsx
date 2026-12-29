@@ -1,5 +1,6 @@
 "use client"
 
+import { uncertainWrite } from "@/lib/uncertain-write"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -27,6 +28,7 @@ export function ShareContentAccess({ workspaceId, slug }: { workspaceId: string;
   const { data: access } = useQuery({ queryKey: key, queryFn: ({ signal }) => readContentAccess(workspaceId, slug, signal), retry: false, gcTime: 0 })
   const end = useMutation({
     mutationFn: (agentId: string) => endContentAccess(workspaceId, slug, agentId),
+    onError: error => { if (uncertainWrite(error)) return client.invalidateQueries({ queryKey: key }) },
     onSuccess: next => client.setQueryData(key, next),
   })
   if (!access || access.agents.length + access.ended.length === 0) return null
@@ -49,6 +51,6 @@ export function ShareContentAccess({ workspaceId, slug }: { workspaceId: string;
         <p className="text-micro text-muted-foreground">{stopped(agent)}</p>
       </li>)}
     </ul>
-    {end.error && <p role="alert" className="text-xs text-destructive">{end.error instanceof ContentError && end.error.status < 500 && end.error.message || "This was not saved. Try again."}</p>}
+    {end.error && <p role="alert" className="text-xs text-destructive">{uncertainWrite(end.error) ? "We couldn’t confirm the change. Check current access." : end.error instanceof ContentError && end.error.message || "This was not saved. Try again."}</p>}
   </section>
 }

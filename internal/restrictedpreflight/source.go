@@ -11,6 +11,7 @@ import (
 	"errors"
 
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 )
 
 var ErrNoWork = errors.New("no authorized runnable issue")
@@ -86,15 +87,21 @@ func CheckSource(ctx context.Context, q pipeline.PageActionQuery, origin string)
 	var user, workspace, agent, issue, digest string
 	err := q.QueryRowContext(ctx, `SELECT principal_id,workspace_id,agent_id,issue_id,source_hash
  FROM restricted_preflight_reservations WHERE origin_attempt_id=?`, origin).Scan(&user, &workspace, &agent, &issue, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.Join(ErrNoWork, restrictedworkflow.ErrDenied)
+	}
 	if err != nil {
-		return ErrNoWork
+		return err
 	}
 	s, err := readSource(ctx, q, user, workspace, agent, issue)
+	if errors.Is(err, ErrNoWork) {
+		return errors.Join(err, restrictedworkflow.ErrDenied)
+	}
 	if err != nil {
 		return err
 	}
 	if s.digest() != digest {
-		return ErrNoWork
+		return errors.Join(ErrNoWork, restrictedworkflow.ErrDenied)
 	}
 	return nil
 }

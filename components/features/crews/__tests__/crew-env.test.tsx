@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
+import { useState } from "react"
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
 import { _resetWorkspaceStoreForTests, refreshWorkspaceSettings } from "@/hooks/use-workspace"
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), warning: vi.fn(), loading: vi.fn() }) }))
 
 import { PageSaveBar, PageSaveProvider } from "@/components/ui/page-save-bar"
+import { guardNavigation } from "@/hooks/use-navigation-guard"
 import { CrewEnvironment } from "../crew-environment"
 import type { CrewRecord } from "../crew-canvas-tabs/types"
 
@@ -125,5 +127,32 @@ describe("Crew Environment (C-ENV)", () => {
     expect(screen.queryByRole("button", { name: "Stop container" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Add a tool/ })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Rebuild…/ })).not.toBeInTheDocument()
+  })
+})
+
+describe("Save and leave", () => {
+  afterEach(() => { vi.restoreAllMocks(); cleanup() })
+
+  it("goes once the saved crew was read back", async () => {
+    vi.spyOn(global, "fetch").mockImplementation(async (_url, init) => init?.method === "PATCH" ? new Response("{}") : new Response("{}", { status: 404 }))
+    const landed = vi.fn()
+    let readBack!: () => void
+    function Page() {
+      const [crew, setCrew] = useState(CREW)
+      return (
+        <PageSaveProvider>
+          <CrewEnvironment workspaceId="ws-1" crew={crew} canEdit isAdmin containers={[]} onSaved={() => new Promise<void>((done) => { readBack = () => { setCrew({ ...CREW, container_memory_mb: 8192 } as CrewRecord); done() } })} />
+          <PageSaveBar />
+        </PageSaveProvider>
+      )
+    }
+    render(<Page />)
+    fireEvent.click(await screen.findByRole("button", { name: "8 GB" }))
+    act(() => guardNavigation(landed))
+    fireEvent.click(await screen.findByRole("button", { name: "Save and leave" }))
+    await waitFor(() => expect(readBack).toBeTypeOf("function"))
+    expect(landed).not.toHaveBeenCalled()
+    await act(async () => readBack())
+    await waitFor(() => expect(landed).toHaveBeenCalledTimes(1))
   })
 })

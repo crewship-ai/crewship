@@ -1,7 +1,8 @@
 import { strToU8, unzipSync, zipSync } from "fflate"
 import { describe, expect, it } from "vitest"
 import type { CraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
-import { addressesKept, carryCommands, changedCells } from "../sheet-carry-cells"
+import { parseCraftAgentVersionEvent } from "@/lib/mooring/craft-agent-tools"
+import { addressesKept, addsSheet, carryCommands, changedCells } from "../sheet-carry-cells"
 import { readConflictCells, readSheetIds } from "../sheet-conflict-cells"
 
 const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -129,5 +130,25 @@ describe("the person's unsaved cells over an agent's new sheet", () => {
     expect(kept(craft("4", "insert_sheet"))).toBe(false)
     expect(kept(craft("4", "insert_sheet"), craft("5", "insert_rows"))).toBe(false)
     expect(kept(craft("4", "insert_sheet"), craft("5", "insert_sheet", "adopt_bytes", { undo: true }))).toBe(false)
+  })
+
+  it("carries over a changed workbook only when it says that no cell moved, in every version on the way", () => {
+    // As the server sends it, through the page's own reader.
+    const edit = (version: string, ...changes: { kind: string; target?: string; count?: number }[]) => [version, parseCraftAgentVersionEvent({ type: "craft.agent_version", app: "gridcraft", page_id: "p", version,
+      base_version: String(BigInt(version) - 1n), mode: "reload", tool: "edit_workbook", agent_id: "a", run_id: "r", changes })!] as const
+    const range = { kind: "range", target: "'Data'!A1:B5", count: 10 }, stays = { kind: "addresses", target: "kept" }
+    const kept = (...told: ReturnType<typeof edit>[]) => addressesKept(new Map(told), "3", String(3 + told.length))
+    expect(kept(edit("4", stays, { kind: "sheet_added", target: "Costs" }, range, { kind: "truncated", count: 3 }))).toBe(true)
+    expect(kept(edit("4", { kind: "addresses", target: "moved" }, range))).toBe(false)
+    // An older server says nothing about addresses, or the word is not where it belongs.
+    expect(kept(edit("4", range))).toBe(false)
+    expect(kept(edit("4"))).toBe(false)
+    expect(kept(edit("4", range, stays))).toBe(false)
+    // Deleted in one version, made again under the same name and number in the next.
+    expect(kept(edit("4", stays, { kind: "sheet_deleted", target: "Data" }), edit("5", stays, { kind: "sheet_added", target: "Data" }))).toBe(false)
+    // A formula typed before still names the sheet as it was called.
+    expect(kept(edit("4", stays, { kind: "sheet_renamed", target: "Costs 2027" }))).toBe(false)
+    expect(addsSheet(edit("4", stays, { kind: "sheet_added", target: "Costs" })[1])).toBe(true)
+    expect(addsSheet(edit("4", stays, range)[1])).toBe(false)
   })
 })

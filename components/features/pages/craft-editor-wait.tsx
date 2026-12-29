@@ -21,6 +21,20 @@ export const WAIT_FIRST_MS = 5_000
 export const WAIT_LONGEST_MS = 30_000
 export const WAIT_ACTED_ON_MS = 60_000
 
+const waitTitle = (state: CraftEditorWaitState, label: string) =>
+  state === "preparing" ? `${label} is getting ready` : state === "off" ? `${label} is turned off on this server` : `${label} isn’t ready on this server`
+const AdminArtifacts = ({ className }: { className?: string }) => <Link href="/admin?tab=artifacts" target="_blank" className={className}>Open Admin, Artifacts</Link>
+
+/** The same in one line above a document that stays in view meanwhile. It asks nothing itself: the editor below does. */
+export function CraftEditorWaitLine({ state, application }: { state: CraftEditorWaitState; application?: string }) {
+  const admin = useIsInstanceAdmin() === true
+  const label = nativeAppLabel(application) ?? "The editor"
+  return <p role="status" data-testid="craft-editor-wait-line" className="text-xs leading-5 text-muted-foreground">
+    {waitTitle(state, label)}. You can keep reading; the editor opens here by itself{state === "preparing" ? "." : admin ? " once that is fixed. " : " once an administrator fixes that."}
+    {admin && state !== "preparing" && <AdminArtifacts className="underline underline-offset-2" />}
+  </p>
+}
+
 /**
  * Shown in place of an editor this server cannot open yet. It asks again through `onAsk` and the caller opens the
  * document once the answer says so. `answered` counts the finished questions, failed ones too: the next one is only
@@ -55,7 +69,7 @@ export function CraftEditorWait({ state, application, answered, onAsk }: {
   }, [answered, state])
 
   const label = nativeAppLabel(application) ?? "The editor", it = nativeAppLabel(application) ?? "the editor"
-  const title = state === "preparing" ? `${label} is getting ready` : state === "off" ? `${label} is turned off on this server` : `${label} isn’t ready on this server`
+  const title = waitTitle(state, label)
   const member = {
     preparing: `The server is preparing ${it} after an update. Your document is safe and opens here by itself. If you leave, try again in a few minutes.`,
     failed: `Your document is safe. An administrator needs to finish installing ${it}. After that, the document opens here by itself.`,
@@ -71,7 +85,7 @@ export function CraftEditorWait({ state, application, answered, onAsk }: {
   return <section role="status" data-craft-editor-wait={state} className="grid min-h-72 flex-1 place-items-center p-4">
     <EmptyState size="compact" icon={FileClock} title={title} description={admin ? administrator : member}
       action={admin && state !== "preparing"
-        ? <Button asChild size="sm" variant="outline" className="coarse:min-h-[44px]"><Link href="/admin?tab=artifacts" target="_blank">Open Admin, Artifacts</Link></Button>
+        ? <Button asChild size="sm" variant="outline" className="coarse:min-h-[44px]"><AdminArtifacts /></Button>
         : undefined} />
   </section>
 }

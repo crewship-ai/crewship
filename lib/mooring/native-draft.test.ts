@@ -294,6 +294,23 @@ it("keeps a workbook draft's touched cells through the journal, and retires the 
   await again.close()
 })
 
+it("reads a v0.1.0-rc.5 Word draft and keeps its inline bytes readable after rollback", async () => {
+  mock.open.mockResolvedValue(storage())
+  const snapshot = {
+    kind: "native-whole-document-v1", applicationId: "wordcraft", enginePin: "engine-1",
+    sessionId: "tab-a", generation: "1", baseVersion: "1", editorRevision: "doc:1:0", nativeBase64: "AQL/",
+  }
+  rows.set("old", { id: "old", schema: 1, epoch: "native-v1", attempted: true, update: "", snapshot: JSON.stringify(snapshot) })
+  const journal = await openNativeDraftJournal(scope)
+  const [recovered] = await journal.recovery()
+  expect(recovered.draft).toEqual(draft())
+  await journal.persist(recovered.draft)
+  await journal.close()
+  const written = [...rows.values()].find(row => row.id !== "old")!
+  expect(written).toMatchObject({ schema: 1, epoch: "native-v1" })
+  expect(JSON.parse(written.snapshot)).toMatchObject(snapshot)
+})
+
 it("reads legacy workbook rows and preserves the previous row after a failed replacement", async () => {
   const sheet = { ...scope, applicationId: "gridcraft" }
   const store = storage()
@@ -312,4 +329,21 @@ it("reads legacy workbook rows and preserves the previous row after a failed rep
   const reopened = await openNativeDraftJournal(sheet)
   expect((await reopened.recovery())[1].draft.bytes).toEqual(Uint8Array.of(80, 75, 1))
   await reopened.close()
+})
+
+it("an incomplete Sheet copy says so when it is found again, and a complete one never does", async () => {
+  mock.open.mockResolvedValue(storage())
+  const sheet = { ...scope, applicationId: "gridcraft" }, bytes = new Uint8Array([0x50, 0x4b, 3, 4, 1])
+  const first = await openNativeDraftJournal(sheet)
+  const copy: NativeDraft = { ...draft(), applicationId: "gridcraft", format: "xlsx", bytes, incomplete: true }
+  await first.persist(copy)
+  expect(JSON.parse([...rows.values()][0].snapshot).incomplete).toBe(true)
+  // The confirmation of a whole save is not one of this copy.
+  await first.confirm({ ...copy, incomplete: undefined })
+  expect(rows.size).toBe(1)
+  const { incomplete: _mark, ...whole } = copy
+  await first.persist(whole)
+  expect(JSON.parse([...rows.values()][0].snapshot)).not.toHaveProperty("incomplete")
+  await first.close()
+  expect(validNativeDraft({ ...draft(), incomplete: true }), "a Word copy too").toBe(true)
 })

@@ -259,8 +259,10 @@ export function CrewPolicyControls({ crewId, workspaceId, canEdit }: CrewPolicyC
             "X-Workspace-ID": workspaceId,
           },
           body: JSON.stringify({
-            autonomy_level: targetAutonomy,
-            behavior_mode: targetBehavior,
+            // Only what was changed: the other may have been set by somebody
+            // else since this panel was read.
+            ...(targetAutonomy !== policy.autonomy_level ? { autonomy_level: targetAutonomy } : {}),
+            ...(targetBehavior !== policy.behavior_mode ? { behavior_mode: targetBehavior } : {}),
             reason: reason.trim(),
           }),
         })

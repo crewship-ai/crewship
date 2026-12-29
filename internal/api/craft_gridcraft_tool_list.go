@@ -286,13 +286,19 @@ func (m *craftNativeAgentManager) gridCraftListed(ctx context.Context, e *craftN
 	if reason != "" {
 		return nil, reason
 	}
-	return gridCraftCatalogAnswer(catalog, method, writeEnabled), ""
+	sorts := false
+	if method == "tools/list" && writeEnabled {
+		var title string
+		_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&title)
+		sorts = m.sheetEditOffered(ctx, e, qualified, sheetFormat(title))
+	}
+	return gridCraftCatalogAnswer(catalog, method, writeEnabled, sorts), ""
 }
 
-func gridCraftCatalogAnswer(catalog *gridCraftCatalog, method string, writeEnabled bool) any {
+func gridCraftCatalogAnswer(catalog *gridCraftCatalog, method string, writeEnabled, sorts bool) any {
 	switch method {
 	case "tools/list":
-		return map[string]any{"tools": gridCraftMCPListedTools(catalog.Tools, writeEnabled)}
+		return map[string]any{"tools": gridCraftMCPListedTools(catalog.Tools, writeEnabled, sorts)}
 	case "resources/list":
 		resources := make([]json.RawMessage, 0, len(catalog.Resources))
 		for _, rawResource := range catalog.Resources {

@@ -19,10 +19,14 @@ crewship craft view <page> [--output FILE]
 crewship craft versions <page>
 crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
+crewship craft export-workbook <page> --output FILE [--version N]
+crewship craft export-word <page> --output FILE [--version N]
+crewship craft operations <page> --from N
+crewship craft undo-receipt <page> <operation-id>
 crewship craft calculation <page> [--retry | --calculate-signed]
 crewship craft agent-access <page> --chat <chat-id>
 crewship craft agent-access <page> --chat <chat-id> --edits off
-crewship craft presence <page> [--client ID] [--leave]
+crewship craft presence <page> [--client ID] [--watch | --leave]
 crewship craft connect <page>
 crewship craft initialize <page> [--application word|sheet] --file <file|->
 crewship craft import <page> --file <workbook.xlsx> [--wait 10m]
@@ -32,7 +36,13 @@ crewship craft task instruction|start|status|stop ...
 `presence` sends one heartbeat to `POST /api/v1/pages/{slug}/craft/presence` and
 prints who else has the document open and who edits it now, a person or an
 agent. It takes no lease. Without read access it answers 404. `--leave` removes
-the tab named by `--client`.
+the tab named by `--client` and requires that ID.
+
+Use `crewship craft presence <page> --watch` to follow handoffs. It keeps
+one tab present and prints one update per heartbeat at the server’s interval.
+It stops on a failed request, including loss of access. Ctrl+C requests
+removal of the tab. If that request cannot reach the server, the tab expires
+when its heartbeats stop.
 
 `preview` reads only `GET /api/v1/pages/{slug}/craft/preview` under ordinary
 human authentication, without opening a native admission or acquiring a lease.
@@ -49,6 +59,54 @@ JSON of a legacy Sheet. It reads
 `GET /api/v1/pages/{slug}/craft/document/original-workbook` under a read-only
 admission, without a lease. The server requires private Page read access.
 The default is raw stdout. `--output FILE` writes a private file atomically.
+Neither undo nor restore can reverse the format conversion. After conversion,
+you can still download the exact original JSON with
+`crewship craft original-workbook <page> --output FILE`.
+
+To download a Sheet and inspect recent changes, use the following commands.
+All three require private Page read access and take no edit lease.
+
+```bash
+crewship craft export-workbook budget --output budget.xlsx --version 7
+crewship craft operations budget --from 7
+crewship craft undo-receipt budget "$operation_id"
+```
+
+`export-workbook` opens a read-only session and downloads the latest saved
+Sheet unless you select a version. The server audits exports and checks
+access to historical versions. Use `--output` (or `-o`) with the matching
+extension, `.xlsx` or `.xlsm`. Macro-enabled files retain their macros.
+A successful download atomically replaces the destination with a private file.
+The command prints the version, format, byte count and calculation state.
+Download does not wait for recalculation. Check that `calculation` is
+`current` before relying on formula results.
+
+To download a Word document, use `export-word` with a `.docx` output file:
+
+```bash
+crewship craft export-word handbook --output handbook.docx --version 7
+```
+
+It has the same access rules, audit and `--version` as `export-workbook`, and
+also replaces the destination only after a complete download. By
+default the file is the latest saved version, with `--version` the chosen one:
+text that is not saved yet is not in it. The command prints
+the version, format, byte count and `import_loss`: what was left out when the
+original file was imported, so this file lacks it too. `table-changes` are
+tracked changes to table rows and cells, `extension` is markup of Word
+extensions, `unchecked` are table changes nobody could check, and `unknown`
+means that the server could not tell. An empty list means that nothing is known
+to be missing.
+
+`operations` opens a read-only session and lists workbook versions after
+`--from` through the latest version. If you are more than 50 versions behind,
+reload the Sheet. When `replayable` is false, some changes cannot be replayed
+from this list.
+
+`undo-receipt` uses your ordinary human credential to look up a previously
+completed undo by operation ID. It reports the saved version and counts of
+restored and skipped cells. It never performs an undo. A missing receipt
+returns HTTP 404.
 
 `calculation` reads `GET /api/v1/pages/{slug}/craft/document/calculation`: whether
 the formula results in the Sheet's current file can be used. A Sheet made by a
@@ -107,8 +165,11 @@ refusal bodies can describe a private runtime, but exit with the same codes.
 | `request-handoff` | `POST /api/v1/pages/{slug}/craft/lease/request-handoff` |
 | `handoff` | `POST /api/v1/pages/{slug}/craft/lease/handoff` |
 | `reauthorize` | `POST /api/v1/pages/{slug}/craft/sessions/reauthorize` |
+| `end-session` | `POST /api/v1/pages/{slug}/craft/sessions/end`; ends this connection and its session without releasing the lease, so you can take it from a new `connect` at once. To let others edit, use `release` |
 | `watch` | `GET /api/v1/pages/{slug}/craft/events` |
 | `read` | `GET /api/v1/pages/{slug}/craft/document` |
+| `undo` | `POST /api/v1/pages/{slug}/craft/document/undo` |
+| `migrate-workbook` | `POST /api/v1/pages/{slug}/craft/document/migrate-workbook` only after a legacy Sheet response |
 | `versions` | `GET /api/v1/pages/{slug}/craft/document/versions` |
 | `save` | `POST /api/v1/pages/{slug}/craft/document/save` |
 | `import` | `POST /api/v1/pages/{slug}/craft/document/import` |
@@ -119,6 +180,29 @@ refusal bodies can describe a private runtime, but exit with the same codes.
 | `proposal` | `GET /api/v1/pages/{slug}/craft/proposals/{proposal_id}` |
 | `accept-proposal` | `POST /api/v1/pages/{slug}/craft/proposals/{proposal_id}/accept` |
 | `reject-proposal` | `POST /api/v1/pages/{slug}/craft/proposals/{proposal_id}/reject` |
+
+To undo one agent change in a Sheet, acquire editing and use the generation
+returned in that same connection. Replace the example ID and generation with
+the operation you want to undo and the generation you hold.
+
+```json
+{"action":"acquire"}
+{"action":"undo","operation_id":"change-42","generation":"7"}
+{"action":"release","generation":"7"}
+```
+
+Check the receipt’s `restored` and `skipped` counts. Cells changed since the
+agent’s edit may be skipped. If the undo response is lost, do not repeat the
+POST blindly. Check the result with the same `operation_id` using
+`crewship craft undo-receipt <page> <operation-id>`. Read the Sheet again for the current version.
+
+Use `{"action":"migrate-workbook"}` to open an older Sheet with conversion.
+It reads first. Only a `409 legacy_workbook` response triggers conversion,
+which needs edit access. On success it reads the document again and prints
+that result. A plain `read` leaves the original unchanged.
+Neither undo nor restore can reverse the format conversion. After conversion,
+you can still download the exact original JSON with
+`crewship craft original-workbook <page> --output FILE`.
 
 A Read grantee can open `connect`, but only `status`, `watch` and `reauthorize`
 answer: they report who holds the lease, never content. `read`, `versions`,

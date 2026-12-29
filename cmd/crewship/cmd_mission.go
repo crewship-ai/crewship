@@ -120,15 +120,16 @@ var missionGetCmd = &cobra.Command{
 		}
 
 		var mission struct {
-			ID          string  `json:"id" yaml:"id"`
-			Title       string  `json:"title" yaml:"title"`
-			Description *string `json:"description" yaml:"description"`
-			Status      string  `json:"status" yaml:"status"`
-			LeadName    string  `json:"lead_agent_name" yaml:"lead_agent_name"`
-			LeadSlug    string  `json:"lead_agent_slug" yaml:"lead_agent_slug"`
-			CreatedAt   string  `json:"created_at" yaml:"created_at"`
-			CompletedAt *string `json:"completed_at" yaml:"completed_at"`
-			Tasks       []struct {
+			ID               string  `json:"id" yaml:"id"`
+			Title            string  `json:"title" yaml:"title"`
+			Description      *string `json:"description" yaml:"description"`
+			Status           string  `json:"status" yaml:"status"`
+			WorkflowTemplate *string `json:"workflow_template,omitempty" yaml:"workflow_template,omitempty"`
+			LeadName         string  `json:"lead_agent_name" yaml:"lead_agent_name"`
+			LeadSlug         string  `json:"lead_agent_slug" yaml:"lead_agent_slug"`
+			CreatedAt        string  `json:"created_at" yaml:"created_at"`
+			CompletedAt      *string `json:"completed_at" yaml:"completed_at"`
+			Tasks            []struct {
 				ID        string  `json:"id" yaml:"id"`
 				Title     string  `json:"title" yaml:"title"`
 				Status    string  `json:"status" yaml:"status"`
@@ -158,6 +159,9 @@ var missionGetCmd = &cobra.Command{
 			{"Description", desc},
 			{"Created", mission.CreatedAt},
 			{"Completed", completed},
+		}
+		if mission.WorkflowTemplate != nil {
+			pairs = append(pairs, []string{"Template", *mission.WorkflowTemplate})
 		}
 		f.AutoDetail(mission, pairs)
 
@@ -242,6 +246,7 @@ func init() {
 	addListPagingFlags(missionListCmd.Flags(), 20)
 
 	missionCreateCmd.Flags().String("title", "", "Mission title (required)")
+	missionCreateCmd.Flags().String("template", "", "Workflow template ID from mission template list")
 	missionCreateCmd.Flags().String("description", "", "Mission description")
 	missionCreateCmd.Flags().String("crew", "", "Crew slug or ID (required)")
 	missionCreateCmd.Flags().String("lead", "", "Lead agent slug or ID (auto-detected if omitted)")
@@ -269,6 +274,7 @@ func init() {
 	missionStartCmd.Flags().Bool("wait", false, "Block until the mission reaches a terminal status (DONE/FAILED)")
 	missionStartCmd.Flags().Duration("wait-timeout", 30*time.Minute, "Max time to wait with --wait (0 = forever)")
 
+	missionCmd.AddCommand(newMissionTemplateCommand())
 	missionCmd.AddCommand(missionListCmd)
 	missionCmd.AddCommand(missionGetCmd)
 	missionCmd.AddCommand(missionCreateCmd)

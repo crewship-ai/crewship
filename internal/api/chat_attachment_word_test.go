@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
@@ -50,7 +51,8 @@ func (e *wordConvertEngine) Run(_ context.Context, dir string, args []string, st
 	case ".docx", ".doc":
 		e.imports++
 		magic := map[string]string{".docx": "PK\x03\x04word", ".doc": "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1word"}
-		if !bytes.HasPrefix(in, []byte(magic[filepath.Ext(args[1])])) {
+		_, zipErr := zip.NewReader(bytes.NewReader(in), int64(len(in)))
+		if !bytes.HasPrefix(in, []byte(magic[filepath.Ext(args[1])])) && zipErr != nil {
 			e.mu.Unlock()
 			return fmt.Errorf("not a Word document")
 		}
@@ -103,7 +105,17 @@ func TestChatAttachmentDocxOpensAsTheChatsWordDocument(t *testing.T) {
 	g := newCrewDocRig(t)
 	engine := &wordConvertEngine{model: wordChatModel}
 	g.withWord(engine)
-	docx := []byte("PK\x03\x04word meeting notes")
+	var file bytes.Buffer // read by the import's own check too, so a real package
+	z := zip.NewWriter(&file)
+	part, err := z.Create("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write([]byte(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`))
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	docx := file.Bytes()
 	g.wordAttachment(t, "att-word", "Meeting notes.docx", docx)
 
 	w := g.openInChat(g.upload, "att-word")

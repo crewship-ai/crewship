@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useEffect, useRef } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { DocumentAPIError, documentRequest } from "@/hooks/use-page-document"
@@ -82,7 +83,7 @@ export function useDocumentComments({ workspaceId, slug, pageId, humanId, enable
   const write = useMutation({
     mutationFn: async (change: CommentWrite) => {
       if (!head) throw new Error("The document is not ready.")
-      const base = { id: crypto.randomUUID(), schema: head.schema, page_id: pageId, epoch: head.epoch, ifRev: head.rev }
+      const base = { id: randomUUIDv4(), schema: head.schema, page_id: pageId, epoch: head.epoch, ifRev: head.rev }
       const { kind, ...fields } = change
       await documentRequest(workspaceId, slug, kind === "resolve" ? "/comments/resolve" : "/comments", { ...base, ...fields })
     },

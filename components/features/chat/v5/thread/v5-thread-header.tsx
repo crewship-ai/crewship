@@ -1,5 +1,7 @@
 "use client"
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import { useEffect, useRef, useState } from "react"
 import { Check, Download, Link2, Lock, MoreHorizontal, PanelRight, Pencil, Plus, SquareSlash } from "lucide-react"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
@@ -43,11 +45,11 @@ function CopyLink() {
       title="Copy link"
       data-testid="v5-copy-link"
       onClick={() => {
-        navigator.clipboard?.writeText(sessionLink(window.location.href)).then(() => {
+        writeClipboard(sessionLink(window.location.href)).then(() => {
           setCopied(true)
           clearTimeout(timer.current)
           timer.current = setTimeout(() => setCopied(false), 1500)
-        }).catch(() => {})
+        }).catch(() => { toast.error("Couldn’t copy the link") })
       }}
     >
       {copied ? <Check className="size-4 text-success" aria-hidden="true" /> : <Link2 className="size-4" aria-hidden="true" />}
@@ -94,15 +96,18 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
   const title = sessionTitle?.trim() || "New session"
   const detail = running ? "Working" : blocked ? "Can’t run" : agent.crew?.name || ""
   return (
-    <header data-testid="v5-thread-header" className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-b px-3 py-1.5 md:px-4">
+    <header data-testid="v5-thread-header" className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-b px-3 py-1.5 md:px-4 [@media(max-height:520px)]:min-h-[44px] [@media(max-height:520px)]:py-0 max-md:in-data-typing:min-h-[44px] max-md:in-data-typing:py-0">
       {leading}
       <Popover open={cardOpen} onOpenChange={setCardOpen}>
         <PopoverTrigger asChild>
           <button type="button" aria-label={`About ${agent.name}`} title={`About ${agent.name}`} data-testid="v5-header-agent"
-            className="relative inline-flex shrink-0 items-center justify-center rounded-md p-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]">
-            <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-8 rounded-md" />
-            {blocked && <span aria-hidden data-testid="v5-header-blocked-dot" className="absolute bottom-0 right-0 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
-            {running && <span aria-hidden className="agent-active-dot absolute bottom-0 right-0 size-2.5 rounded-full bg-primary ring-2 ring-background motion-reduce:[animation:none]" />}
+            className="inline-flex shrink-0 items-center justify-center rounded-md p-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px] coarse:min-w-[44px]">
+            {/* The dot sits on the avatar, also where the button is larger for a finger. */}
+            <span className="relative inline-flex">
+              <AgentAvatar seed={agent.avatar_seed || agent.slug} style={agent.avatar_style} avatarUrl={agent.avatar_url} alt="" className="size-8 rounded-md" />
+              {blocked && <span aria-hidden data-testid="v5-header-blocked-dot" className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
+              {running && <span aria-hidden className="agent-active-dot absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background motion-reduce:[animation:none]" />}
+            </span>
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-4">

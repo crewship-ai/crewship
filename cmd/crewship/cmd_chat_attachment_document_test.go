@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -82,5 +83,64 @@ func TestChatAttachmentDocumentCommandsNeedYes(t *testing.T) {
 		if err := cmd.RunE(cmd, []string{"c_abc123", "att_1"}); err == nil || !strings.Contains(err.Error(), "--yes") {
 			t.Fatalf("%s without --yes: %v", cmd.Name(), err)
 		}
+	}
+}
+
+func TestChatAttachmentDocumentColdStart(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/agents" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":"cagentagentagentagent","slug":"atlas"}]`))
+	}))
+	defer srv.Close()
+	useMockServer(t, srv.URL)
+	for _, tc := range []struct {
+		name, timeout string
+		share         bool
+		want          time.Duration
+	}{
+		{"open", "", false, 2 * time.Minute},
+		{"explicit", "45", false, 45 * time.Second},
+		{"share", "", true, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CREWSHIP_HTTP_TIMEOUT", tc.timeout)
+			cmd := chatAttachmentsOpenDocumentCmd
+			if tc.share {
+				cmd = chatAttachmentsShareDocumentCmd
+			}
+			if err := cmd.Flags().Set("agent", "atlas"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Flags().Set("agent", "") })
+			transport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = transport })
+			posts := 0
+			http.DefaultTransport = artifactAgentRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodPost {
+					return transport.RoundTrip(r)
+				}
+				posts++
+				if r.Body != nil {
+					r.Body.Close()
+				}
+				deadline, ok := r.Context().Deadline()
+				if left := time.Until(deadline); !ok || left > tc.want || left < tc.want-time.Second {
+					t.Errorf("deadline in %v, want %v", left, tc.want)
+				}
+				resp := &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody, Request: r}
+				if !tc.share && posts == 1 {
+					resp.StatusCode = http.StatusTemporaryRedirect
+					resp.Header = http.Header{"Location": {"/replayed"}}
+				}
+				return resp, nil
+			})
+			if _, err := chatAttachmentDocumentRequest(cmd, []string{"c_abc123", "att_1"}, tc.share); err == nil || posts != 1 {
+				t.Fatalf("posts=%d, error=%v; want one failed POST", posts, err)
+			}
+		})
 	}
 }

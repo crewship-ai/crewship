@@ -66,4 +66,98 @@ describe("CalendarSavedViews", () => {
     expect(post).toMatchObject({ name: "Scout week", view_type: "list", shared: true })
     expect(JSON.parse(post.filters_json)).toEqual({ surface: "calendar", params: { scope: "workspace", agent: "ag" } })
   })
+
+  /** Opens the dialog, saves "Scout" and goes on typing before the answer comes. */
+  async function typeWhileSaving(answer: () => Response | Promise<Response>) {
+    let respond: () => void = () => {}
+    const writes: { url: string; method: string; body: Record<string, unknown> }[] = []
+    vi.mocked(apiFetch).mockImplementation(async (url, init) => {
+      const { method, body } = (init ?? {}) as RequestInit
+      if (!method) return ok([])
+      writes.push({ url: String(url), method, body: JSON.parse(String(body)) })
+      if (writes.length > 1) return ok({ id: "v1" })
+      await new Promise<void>((resolve) => { respond = resolve })
+      return answer()
+    })
+    render(<CalendarSavedViews workspaceId="ws" filters={EMPTY_CALENDAR_FILTERS} onApply={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Save this view" }))
+    const dialog = await screen.findByRole("dialog")
+    const name = within(dialog).getByLabelText("Name")
+    fireEvent.change(name, { target: { value: "Scout" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save view" }))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    fireEvent.change(name, { target: { value: "Scout week" } })
+    respond()
+    return { dialog, name, writes }
+  }
+
+  it("keeps a name typed while saving, and saves it to the same view", async () => {
+    const { dialog, name, writes } = await typeWhileSaving(() => ok({ id: "v1" }, 201))
+    expect(await within(dialog).findByText("Saved. What you changed meanwhile is not saved yet.")).toBeInTheDocument()
+    expect(name).toHaveValue("Scout week")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save view" }))
+    await waitFor(() => expect(writes).toHaveLength(2))
+    expect(writes[1]).toEqual({ url: "/api/v1/saved-views/v1?workspace_id=ws", method: "PATCH", body: { name: "Scout week" } })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("saves only what was changed, so a rename by somebody else stays, and repeats a change whose answer was lost", async () => {
+    const view = { id: "v1", name: "First", shared: false }
+    const bodies: Record<string, unknown>[] = []
+    let respond: (lost?: boolean) => void = () => {}
+    vi.mocked(apiFetch).mockImplementation(async (_url, init) => {
+      const { method, body } = (init ?? {}) as RequestInit
+      if (!method) return ok([])
+      const sent = JSON.parse(String(body))
+      bodies.push(method === "POST" ? { name: sent.name, shared: sent.shared } : sent)
+      Object.assign(view, method === "POST" ? { name: sent.name, shared: sent.shared } : sent)
+      const lost = await new Promise<boolean | undefined>((resolve) => { respond = resolve })
+      if (lost) throw new TypeError("Failed to fetch")
+      return ok({ ...view }, method === "POST" ? 201 : 200)
+    })
+    render(<CalendarSavedViews workspaceId="ws" filters={EMPTY_CALENDAR_FILTERS} onApply={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Save this view" }))
+    const dialog = await screen.findByRole("dialog")
+    const name = within(dialog).getByLabelText("Name")
+    const share = within(dialog).getByRole("checkbox")
+    const save = async (count: number) => {
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "Save view" })).toBeEnabled())
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save view" }))
+      await waitFor(() => expect(bodies).toHaveLength(count))
+    }
+    fireEvent.change(name, { target: { value: "First" } })
+    await save(1)
+    fireEvent.click(share)
+    respond()
+    await within(dialog).findByText("Saved. What you changed meanwhile is not saved yet.")
+
+    view.name = "Remote"
+    await save(2)
+    expect(bodies[1]).toEqual({ shared: true })
+    respond(true)
+    await within(dialog).findByText(/couldn’t confirm the save/)
+    // The old value put back: the server may hold the new one.
+    fireEvent.click(share)
+    await save(3)
+    expect(bodies[2]).toEqual({ shared: false })
+    fireEvent.click(share)
+    respond()
+    await waitFor(() => expect(name).toHaveValue("Remote"))
+    await save(4)
+    expect(bodies[3]).toEqual({ shared: true })
+    respond()
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(view).toEqual({ id: "v1", name: "Remote", shared: true })
+  })
+
+  it.each([
+    ["the answer to it broke off", () => ({ ok: true, status: 201, json: async () => { throw new SyntaxError("cut off") } }) as unknown as Response],
+    ["the connection was lost", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("keeps a name typed while saving and makes no second view when %s", async (_name, answer) => {
+    const { dialog, name, writes } = await typeWhileSaving(answer)
+    expect(await within(dialog).findByText(/We don’t know how creating the view ended/)).toBeInTheDocument()
+    expect(name).toHaveValue("Scout week")
+    expect(within(dialog).getByRole("button", { name: "Save view" })).toBeDisabled()
+    expect(writes).toHaveLength(1)
+  })
 })

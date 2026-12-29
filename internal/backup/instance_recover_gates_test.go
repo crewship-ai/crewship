@@ -2,10 +2,7 @@ package backup_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/quiesce"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // A recover that fails after the database landed leaves a directory a server
@@ -265,14 +263,7 @@ func TestRecoverInstance_RefusesUnknownVersionBelowMax(t *testing.T) {
 // migrations, so it tests the upgrade this binary would perform.
 func TestDrillKeylessOldSchemaRunsForwardMigrations(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", "")
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "old.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err := database.MigrateBefore(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), "convert_waitpoint_identities"); err != nil {
-		t.Fatal(err)
-	}
+	db := testutil.BeforeWaitpointIdentities(t)
 	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)

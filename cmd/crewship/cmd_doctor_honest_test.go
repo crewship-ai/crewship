@@ -212,3 +212,15 @@ func TestDockerHostUnreachable_RedactsUserInfo(t *testing.T) {
 		t.Errorf("ssh: %q", got)
 	}
 }
+
+func TestRunCheckDiskSpaceHiddenPodman(t *testing.T) {
+	old := daemonStorage
+	t.Cleanup(func() { daemonStorage = old })
+	daemonStorage = func(context.Context) (docker.DaemonStorageInfo, error) {
+		return docker.DaemonStorageInfo{RootDir: t.TempDir() + "/missing", Driver: "overlay", PodmanSocket: "unix:///run/user/999999999/podman/podman.sock"}, nil
+	}
+	rows := runCheckDiskSpace(t.Context())
+	if len(rows) != 2 || rows[1].status != "WARN" || !strings.Contains(rows[1].detail, "Podman storage unknown") {
+		t.Fatalf("%+v", rows)
+	}
+}

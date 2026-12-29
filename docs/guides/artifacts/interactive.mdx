@@ -163,6 +163,17 @@ A second person sees the same data when they open the artifact. A page that
 wants to show other people's changes calls `crewship.data.get` again, for
 example on a button or a timer; the runtime does not push changes.
 
+When the agent saves a new version, the open App changes to it by itself. If
+you have typed something that is not saved, the version you are in stays and
+**New version ready** appears below it. The new one opens when the text is
+saved or cleared, or when you press **Show**, which clears what you typed.
+A tick or a number counts as saved when the saved value has the same name as
+its field (`name` or `id`), a text also when a saved value is exactly that text
+and no other field has it. In any doubt the new version keeps waiting. The
+version that waits can still read data, but the server accepts writes only
+from the latest one, so a save from it is refused with `conflict`.
+For this the frame tells Crewship only whether something is typed, never what.
+
 ## The runtime: `window.crewship`
 
 Every call returns a promise. A refused call rejects with an `Error` whose

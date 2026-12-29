@@ -16,9 +16,9 @@ import {legacyPagesTarget} from "@/components/features/artifacts-library/legacy-
 import {LegacyPagesRedirect} from "@/components/features/artifacts-library/legacy-pages-redirect"
 import {RestrictedPagesRedirect} from "@/components/features/artifacts-library/restricted-pages-redirect"
 import {CraftEditorWait,craftEditorWaitState,type CraftEditorWaitState} from "@/components/features/pages/craft-editor-wait"
-import {appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
+import {SERVER_CANNOT_RUN,SERVER_FAILED,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 
-interface Availability {scope:string;state:"loading"|"enabled"|"preview"|"disabled"|"error";off?:string;preview?:boolean;application?:string;wait?:CraftEditorWaitState}
+interface Availability {unsupported?:boolean;failed?:boolean;scope:string;state:"loading"|"enabled"|"preview"|"disabled"|"error";off?:string;preview?:boolean;application?:string;wait?:CraftEditorWaitState}
 export default function CraftPage(){return <Suspense fallback={<p className="p-6">Connecting…</p>}><CraftEntry/></Suspense>}
 // A trusted session opens the document in its Artifacts detail, /artifacts/<id>,
 // which mounts this same editor host (#5129). Any address that does not resolve,
@@ -76,7 +76,7 @@ function NativeWordEntry(){
    const off=Boolean(value)&&typeof value==='object'&&!Array.isArray(value)?nativeAppOff(value as Record<string,unknown>)??undefined:undefined
    if(abort.signal.aborted)return
    const application=Boolean(value)&&typeof value==='object'&&typeof (value as {application?:unknown}).application==='string'?(value as {application:string}).application:undefined
-   setAvailability({scope,state:off?'disabled':enabled?'enabled':preview?'preview':'disabled',off,preview,application,wait:Boolean(value)&&typeof value==='object'?craftEditorWaitState(value as Record<string,unknown>):undefined})
+   setAvailability({scope,unsupported:(value as {server_unsupported?:unknown}|null)?.server_unsupported===true,failed:(value as {server_failed?:unknown}|null)?.server_failed===true,state:off?'disabled':enabled?'enabled':preview?'preview':'disabled',off,preview,application,wait:Boolean(value)&&typeof value==='object'?craftEditorWaitState(value as Record<string,unknown>):undefined})
    setAnswered(n=>n+1)
    if(!enabled||off)proveReadLoss()
   }).catch(()=>{if(!abort.signal.aborted){setAnswered(n=>n+1);setAvailability(now=>now?.scope===scope&&now.wait?now:{scope,state:'error'});proveReadLoss()}})
@@ -89,9 +89,11 @@ function NativeWordEntry(){
  if(availability?.scope!==scope||availability.state==='loading')return <p className="p-6">Connecting…</p>
  if(availability.state==='error')return <p role="alert" className="p-6">Editor availability was not confirmed.</p>
  if(availability.wait)return <CraftEditorWait key={scope!} state={availability.wait} application={availability.application} answered={answered} onAsk={()=>setAttempt(n=>n+1)}/>
- if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <DocumentLeaveGuard key={scope!}>{guard=><FileCraftEditorHost workspaceId={workspaceId!} pageId={pageId} applicationId={availability.application!} {...guard}/>}</DocumentLeaveGuard>
+ if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <DocumentLeaveGuard key={scope!}>{guard=><FileCraftEditorHost workspaceId={workspaceId!} pageId={pageId} humanId={humanId!} applicationId={availability.application!} {...guard}/>}</DocumentLeaveGuard>
  if(availability.state==='preview')return <NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>
  if(availability.off)return <><p role="status" className="p-6">{appOffText(availability.off)}</p>{availability.preview&&<NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>}</>
+ if(availability.unsupported)return <p role="status" className="p-6">{SERVER_CANNOT_RUN}</p>
+ if(availability.failed)return <p role="status" className="p-6">{SERVER_FAILED}</p>
  if(availability.state!=='enabled')return <p className="p-6">The native editor is not turned on.</p>
  // The host's local UI and journal lifecycle must be remounted for every
  // identity/document scope; recovery data is never carried into a new scope.

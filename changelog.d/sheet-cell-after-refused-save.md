@@ -1,0 +1,1 @@
+- **A cell written after a refused save is kept when the window closes.** When the server refused to save a workbook or a document and you kept writing, the last change could be lost if you closed the window within about ten seconds. It is now kept in this browser and offered when you open the document again.

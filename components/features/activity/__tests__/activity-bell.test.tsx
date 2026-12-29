@@ -22,6 +22,9 @@ const h = vi.hoisted(() => ({
   runs: [] as unknown[],
   agentItems: [] as unknown[],
   refresh: vi.fn(),
+  refreshAgents: vi.fn(),
+  agentError: null as string | null,
+  routineError: null as string | null,
   role: "OWNER" as string | null,
 }))
 
@@ -52,7 +55,7 @@ vi.mock("@/hooks/use-active-routine-runs", async (importOriginal) => {
       recentRuns: mod.deriveRecentTerminalRuns(h.runs as PipelineRun[]),
       recentDashboardRuns: mod.deriveRecentTerminalRuns(h.runs as PipelineRun[], 12),
       loading: false,
-      error: null,
+      error: h.routineError,
       refresh: h.refresh,
     }),
   }
@@ -64,6 +67,8 @@ vi.mock("@/hooks/use-active-runs", () => ({
     runs: h.agentItems as ActiveRunItem[],
     count: (h.agentItems as ActiveRunItem[]).length,
     loading: false,
+    error: h.agentError,
+    refresh: h.refreshAgents,
   }),
 }))
 
@@ -129,6 +134,8 @@ const reset = () => {
   h.runs = []
   h.agentItems = []
   h.role = "OWNER"
+  h.agentError = null
+  h.routineError = null
 }
 
 describe("<ActivityBell> badge", () => {
@@ -371,5 +378,32 @@ describe("activity chip helpers", () => {
     { chip: "failed", live: 0, waiting: 0, want: "/activity?status=failed" },
   ])("activityFooterHref($chip, $live, $waiting) → $want", ({ chip, live, waiting, want }) => {
     expect(activityFooterHref(chip, live, waiting)).toBe(want)
+  })
+})
+
+describe("<ActivityBell> when the runs could not be read", () => {
+  beforeEach(reset)
+
+  it.each(["agentError", "routineError"] as const)("%s: says so with Retry, not that nothing runs", (which) => {
+    h[which] = "500"
+    render(<ActivityBell />)
+    openDropdown()
+    expect(screen.getByRole("alert")).toHaveTextContent("Some runs could not be loaded.")
+    expect(screen.queryByText(/nothing live|nothing running|completed today/i)).not.toBeInTheDocument()
+
+    h.refresh.mockClear()
+    h.refreshAgents.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(h.refresh).toHaveBeenCalledOnce()
+    expect(h.refreshAgents).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the runs it knows next to the error", () => {
+    h.runs = [run({ id: "r1" })]
+    h.agentError = "500"
+    render(<ActivityBell />)
+    openDropdown()
+    expect(screen.getByRole("alert")).toBeInTheDocument()
+    expect(screen.getByText("Classify support ticket")).toBeInTheDocument()
   })
 })

@@ -76,15 +76,25 @@ type Refusal struct {
 // MaxRefusalSchemaBytes bounds the schema an invalid_params refusal carries.
 const MaxRefusalSchemaBytes = 8 << 10
 
-// withSchema adds t's schema to an invalid_params refusal. Another refusal, and
-// one of a tool whose schema is too long to repeat, stays as it is.
-func (r *Refusal) withSchema(t Tool) *Refusal {
-	if r == nil || r.Reason != ReasonInvalid || len(t.InputSchema) == 0 || len(t.InputSchema) > MaxRefusalSchemaBytes {
+// withSchema adds t's schema to an invalid_params refusal, and what of params
+// does not fit it when the refusal does not say. Another refusal stays as it
+// is, and a schema too long to repeat is left out.
+func (r *Refusal) withSchema(t Tool, params json.RawMessage) *Refusal {
+	if r == nil || r.Reason != ReasonInvalid || len(t.InputSchema) == 0 {
 		return r
 	}
 	out := *r
+	if out.Detail == nil {
+		out.Detail = map[string]string{"problem": paramProblem(t.InputSchema, params)}
+	}
+	if len(t.InputSchema) > MaxRefusalSchemaBytes {
+		return &out
+	}
 	out.InputSchema = t.InputSchema
-	out.Hint = "Correct the parameters to match input_schema, given here. A change needs a new request_id."
+	// A refusal that names the way on keeps its own hint.
+	if out.Hint == reasonText[ReasonInvalid].hint {
+		out.Hint = "Correct the parameters to match input_schema, given here. A change needs a new request_id."
+	}
 	return &out
 }
 
@@ -97,9 +107,13 @@ type reasonInfo struct {
 	retry   Retry
 }
 
+// NotBoundHint is the same whether the document does not exist or is not this
+// run's: it must never tell the agent which.
+const NotBoundHint = "List the documents with craft_documents. If the one the person means is not there, tell them to open it in Artifacts, choose Share and give you Edit, then ask again. Never work on a copy of the file with another tool."
+
 var reasonText = map[string]reasonInfo{
 	ReasonFeatureOff:      {403, "Agent tools for this Craft application are turned off.", "Tell the person; an administrator can turn them on.", RetryNever},
-	ReasonNotBound:        {404, "No such document is available to this run.", "List the documents with craft_documents. Never work on a copy of the file with another tool.", RetryNever},
+	ReasonNotBound:        {404, "No such document is available to this run.", NotBoundHint, RetryNever},
 	ReasonConsent:         {403, "The person has not allowed agent edits to this document.", "Ask the person to attach it with Allow agent edits turned on, or to give you Edit in Share, then send the message again.", RetryAskPerson},
 	ReasonConsentStale:    {409, "The person changed the document after allowing your edits.", "Ask the person to allow your edits again.", RetryAskPerson},
 	ReasonAgentPolicy:     {403, "This workspace does not let this agent change documents.", "Tell the person.", RetryNever},

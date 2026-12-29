@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -117,17 +118,7 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 		replyError(w, 400, "Guest access requires a non-administrator role and explicit resource grants")
 		return
 	}
-	// Config wins, else derive from the host the admin is already browsing.
-	// Requiring an env var to add a colleague is friction a self-hosted
-	// product should not impose — and unlike /forgot, which MAILS its link
-	// to a third party and therefore must never trust a Host header, this
-	// link is returned in the response to the authenticated caller who asked
-	// for it. A forged Host here misleads nobody but the forger.
-	//
-	// InstanceURLFromRequest is the house helper for exactly this and
-	// deliberately ignores X-Forwarded-* (attacker-controlled on a directly
-	// exposed instance); operators behind a proxy pin CREWSHIP_PUBLIC_URL.
-	origin := InstanceURLFromRequest(r, strings.TrimSpace(os.Getenv("CREWSHIP_PUBLIC_URL")))
+	origin := setupLinkOrigin(r)
 	if origin == "" {
 		replyError(w, http.StatusServiceUnavailable,
 			"cannot determine this instance's URL; set CREWSHIP_PUBLIC_URL")
@@ -387,6 +378,37 @@ func issueSetupTokenTx(ctx context.Context, tx *sql.Tx, email string) (string, t
 		return "", time.Time{}, err
 	}
 	return rawToken, expires, nil
+}
+
+// setupLinkOrigin is only for links returned to the requesting admin.
+// Emailed recovery links must never derive their host from a request.
+// A proxy might terminate TLS even when the immediate peer is untrusted.
+// Keep HTTPS unless this is an unambiguously direct local HTTP request.
+func setupLinkOrigin(r *http.Request) string {
+	configured := strings.TrimSpace(os.Getenv("CREWSHIP_PUBLIC_URL"))
+	if configured != "" || r.TLS != nil || !directLocalSetupRequest(r) {
+		return InstanceURLFromRequest(r, configured)
+	}
+	return expectedSelfOrigin(r)
+}
+
+func directLocalSetupRequest(r *http.Request) bool {
+	matchingOrigin := false
+	for key, values := range r.Header {
+		name := strings.ToLower(key)
+		if name == "forwarded" || strings.HasPrefix(name, "x-forwarded-") || name == "x-real-ip" || name == "via" {
+			return false
+		}
+		if name == "origin" {
+			if len(values) != 1 || !strings.EqualFold(values[0], "http://"+r.Host) {
+				return false
+			}
+			matchingOrigin = true
+		}
+	}
+	host := (&url.URL{Host: r.Host}).Hostname()
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip.IsLoopback() || (ip.IsPrivate() && matchingOrigin)
 }
 
 // setupLinkURL is the page an invitee opens to choose a password.

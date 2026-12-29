@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // nativeAgentFormulaFunctions is the whole set of functions an agent-written
@@ -11,7 +13,8 @@ import (
 // functions. It leaves out everything that reaches outside the workbook
 // (WEBSERVICE, HYPERLINK, DDE, RTD, CALL, REGISTER, FILTERXML, IMPORT*),
 // everything that reads the clock or randomness (NOW, TODAY, RAND*) and the
-// reflective ones (INDIRECT, OFFSET, INFO, CELL, FORMULATEXT).
+// reflective ones (INDIRECT, OFFSET, INFO, CELL, FORMULATEXT). DATEVALUE is out
+// too: the engine reads "5.6.2026" with the month first and does not say so.
 var nativeAgentFormulaFunctions = func() map[string]bool {
 	set := map[string]bool{}
 	for _, name := range strings.Fields(`
@@ -21,7 +24,12 @@ var nativeAgentFormulaFunctions = func() map[string]bool {
 		LARGE LEFT LEN LOWER MATCH MAX MAXIFS MEDIAN MID MIN MINIFS MOD MONTH NOT OR
 		POWER PRODUCT PROPER RANK RIGHT ROUND ROUNDDOWN ROUNDUP ROW ROWS SEARCH
 		SMALL SQRT SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SWITCH TEXT
-		TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR`) {
+		TEXTJOIN TRIM TRUE UPPER VALUE VLOOKUP XLOOKUP XMATCH YEAR
+
+		AVERAGEA CEILING CHAR DATEDIF DAYS FLOOR FV HOUR IPMT IRR ISERR ISEVEN
+		ISNA ISODD ISOWEEKNUM MINUTE MODE MROUND NETWORKDAYS NPER NPV PERCENTILE PMT PPMT
+		PV QUARTILE RATE REPLACE REPT SECOND SIGN STDEV TIME TIMEVALUE TRUNC VAR WEEKDAY
+		WEEKNUM WORKDAY`) {
 		set[name] = true
 	}
 	return set
@@ -126,7 +134,7 @@ func nativeAgentEngineFormula(text string) bool {
 			code.WriteString(string(runes[start : i+1]))
 		}
 	}
-	return depth == 0 && nativeAgentFormulaRangesAreBounded(strings.ToUpper(code.String()))
+	return depth == 0 && nativeAgentFormulaRangesAreBounded(strings.ToUpper(code.String())) && formulaAmbiguousDate(body) == ""
 }
 
 const nativeAgentFormulaMaxDepth = 64
@@ -203,4 +211,23 @@ func isFormulaNameStart(r rune) bool {
 
 func isFormulaNamePart(r rune) bool {
 	return isFormulaNameStart(r) || r >= '0' && r <= '9' || r == '.'
+}
+
+// CraftAgentFormulaRefusal says why an agent may not write a formula, or "".
+func CraftAgentFormulaRefusal(text string) string {
+	if nativeAgentEngineFormula(text) {
+		return ""
+	}
+	for _, name := range sheetresults.Calls(text) {
+		if !nativeAgentFormulaFunctions[strings.ToUpper(name)] {
+			return "the function " + name + " is not offered to agents; calculate it another way or tell the person"
+		}
+	}
+	if date := formulaAmbiguousDate(text); date != "" {
+		return "the text \"" + date + "\" would be read as a date with the month first; write the year first, for 5 June 2026 DATE(2026,6,5) or \"2026-06-05\", and ask the person if it is not clear which day is meant"
+	}
+	if strings.Contains(text, ";") {
+		return "arguments are separated by commas, not semicolons"
+	}
+	return "this formula can't be written: use cells and areas such as B2:B10, sheet names and plain functions, without defined names, table names, brackets or other workbooks"
 }

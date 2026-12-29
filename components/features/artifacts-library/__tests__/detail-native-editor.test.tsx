@@ -90,6 +90,8 @@ it("shows the server's read-only preview when only the preview is enabled", asyn
 
 it.each([
   ["the editor is off", () => { state.availability = { enabled: false } }, "Editing is not available here right now."],
+  ["the server cannot run it", () => { state.availability = { enabled: false, server_unsupported: true } }, "Word and Sheet do not run on this server’s operating system yet. The document is kept unchanged."],
+  ["the server could not start it", () => { state.availability = { enabled: false, server_failed: true } }, "Word and Sheet cannot open on this server right now. The document is kept unchanged. An administrator can see the cause."],
   ["this person may not edit", () => { state.availability = { enabled: true, can_edit: false } }, "You can read this document but not edit it."],
   ["availability is not confirmed", () => { state.status = 503 }, /Editing could not be confirmed right now/],
 ])("keeps the saved preview, and no Edit that opens the Pages editor, when %s", async (_name, setup, notice) => {

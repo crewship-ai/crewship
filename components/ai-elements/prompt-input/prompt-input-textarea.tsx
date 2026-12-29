@@ -9,7 +9,7 @@ import type {
 
 import { InputGroupTextarea } from "@/components/ui/input-group";
 import { cn } from "@/lib/utils";
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useRef } from "react";
 
 import {
   useOptionalPromptInputController,
@@ -37,7 +37,9 @@ export const PromptInputTextarea = memo(({
 }: PromptInputTextareaProps) => {
   const controller = useOptionalPromptInputController();
   const attachments = usePromptInputAttachments();
-  const [isComposing, setIsComposing] = useState(false);
+  // A ref, not state: Firefox ends a composition before it reports the new
+  // text, and a render in between puts the old value back over the character.
+  const isComposing = useRef(false);
 
   const handleKeyDown: KeyboardEventHandler<HTMLTextAreaElement> = useCallback(
     (e) => {
@@ -50,7 +52,7 @@ export const PromptInputTextarea = memo(({
       }
 
       if (e.key === "Enter") {
-        if (isComposing || e.nativeEvent.isComposing) {
+        if (isComposing.current || e.nativeEvent.isComposing) {
           return;
         }
         if (e.shiftKey) {
@@ -83,7 +85,7 @@ export const PromptInputTextarea = memo(({
         }
       }
     },
-    [onKeyDown, isComposing, attachments]
+    [onKeyDown, attachments]
   );
 
   const handlePaste: ClipboardEventHandler<HTMLTextAreaElement> = useCallback(
@@ -113,8 +115,8 @@ export const PromptInputTextarea = memo(({
     [attachments]
   );
 
-  const handleCompositionEnd = useCallback(() => setIsComposing(false), []);
-  const handleCompositionStart = useCallback(() => setIsComposing(true), []);
+  const handleCompositionEnd = useCallback(() => { isComposing.current = false; }, []);
+  const handleCompositionStart = useCallback(() => { isComposing.current = true; }, []);
 
   const controlledProps = controller
     ? {

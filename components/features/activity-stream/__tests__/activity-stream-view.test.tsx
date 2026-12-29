@@ -525,6 +525,19 @@ describe("ActivityStreamView", () => {
     expect(mock.refreshChains).toHaveBeenCalled()
   })
 
+  it("does not call an open run removed when the runs could not be loaded", async () => {
+    window.history.replaceState(null, "", "/activity?run=run_bad")
+    const { rerender } = render(<ActivityStreamView workspaceId="ws" />)
+    fireEvent.click(within(await screen.findByTestId("activity-row-detail")).getByRole("button", { name: /^Open/ }))
+    expect(await screen.findByText("Run page run_bad")).toBeVisible()
+    mock.chains.mockReturnValue(chainsState({ chains: [], error: "HTTP 403" }))
+    rerender(<ActivityStreamView workspaceId="ws" />)
+    expect(screen.getByText("Could not load this run")).toBeVisible()
+    expect(screen.queryByText(/or it was removed/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(mock.refreshChains).toHaveBeenCalled()
+  })
+
   it("dims the list and offers a reconnect while live updates are down", async () => {
     const reconnect = vi.fn()
     mock.stream.mockReturnValue({ status: "error", reconnect })

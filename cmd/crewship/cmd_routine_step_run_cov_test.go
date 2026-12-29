@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,6 +87,7 @@ func TestParseOutputsFixture(t *testing.T) {
 
 func TestRoutineStepRunRunE_PrintsWarnings(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "reconcile", StepType: "agent_run", Adapter: "claude_code", Model: "m",
@@ -107,6 +110,7 @@ func TestRoutineStepRunRunE_PrintsWarnings(t *testing.T) {
 
 func TestRoutineStepRunRunE_PrintsVerdictAndOutput(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "extract", StepType: "agent_run", Adapter: "claude_code", Model: "claude-haiku-4-5",
@@ -137,6 +141,7 @@ func TestRoutineStepRunRunE_PrintsVerdictAndOutput(t *testing.T) {
 
 func TestRoutineStepRunRunE_FailVerdictShowsReason(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "extract", StepType: "agent_run", Adapter: "claude_code", Model: "m",
@@ -158,6 +163,7 @@ func TestRoutineStepRunRunE_FailVerdictShowsReason(t *testing.T) {
 
 func TestRoutineStepRunRunE_FormatJSON(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "extract", StepType: "agent_run", Output: "done", Valid: true, Simulated: true,
@@ -183,6 +189,7 @@ func TestRoutineStepRunRunE_FormatJSON(t *testing.T) {
 // misleading "[ ]" bracket or "0→0 tok" line for it.
 func TestRoutineStepRunRunE_DeterministicStepOmitsAdapterLine(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.JSONResponse(200, cli.StepRunResult{
 		StepID: "normalize", StepType: "transform", Output: `{"a":1}`, Valid: true,
@@ -210,6 +217,7 @@ func TestRoutineStepRunRunE_DeterministicStepOmitsAdapterLine(t *testing.T) {
 
 func TestRoutineStepRunRunE_ServerError(t *testing.T) {
 	s := clitest.NewStubServer()
+	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]any{"valid": true, "user_id": "account-A"}))
 	defer s.Close()
 	s.OnPost(covStepRunPath, clitest.ErrorResponse(404, "step not found: ghost"))
 	covSetupCli10(t, s.URL())
@@ -235,5 +243,114 @@ func TestRoutineStepRunRunE_NoAuth(t *testing.T) {
 	if err := routineStepRunCmd.RunE(routineStepRunCmd, []string{"parse-invoice", "extract"}); err == nil ||
 		!strings.Contains(err.Error(), "not logged in") {
 		t.Errorf("expected not-logged-in, got %v", err)
+	}
+}
+
+func TestRoutineStepRunUnknownNeedsConfirmation(t *testing.T) {
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
+	client := cli.NewClient(attemptTestURL(t), "token", "cabcdefghijklmnopqrs")
+	calls := 0
+	attempt := func(confirm string) error {
+		_, err := runLiveStep(client, "routine", "publish", confirm, func() (*cli.StepRunResult, error) {
+			calls++
+			if calls <= 2 {
+				return nil, &cli.APIError{Status: 502, Detail: "secret"}
+			}
+			return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
+		})
+		return err
+	}
+	code := func(err error) string {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("expected safe uncertainty warning, got %v", err)
+		}
+		_, id, ok := strings.Cut(err.Error(), "--confirm-repeat ")
+		if !ok || len(id) != 32 {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := code(attempt(""))
+	if code(attempt("")) != first || code(attempt("wrong")) != first || calls != 1 {
+		t.Fatal("unconfirmed repeat")
+	}
+	second := code(attempt(first))
+	if first == second || code(attempt(first)) != second || calls != 2 {
+		t.Fatal("stale confirmation reused")
+	}
+	if err := attempt(second); err != nil || calls != 3 {
+		t.Fatal(err, calls)
+	}
+	if err := attempt(second); err == nil || calls != 3 {
+		t.Fatal("confirmation reused after success")
+	}
+}
+
+func attemptTestURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(attemptTestIdentity))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestRoutineStepRunSeparateCredentials(t *testing.T) {
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
+	a := cli.NewClient(attemptTestURL(t), "token-A", "cabcdefghijklmnopqrs")
+	b := cli.NewClient(a.BaseURL, "token-B", a.WorkspaceID)
+	calls := 0
+	run := func(c *cli.Client, confirm string) error {
+		_, err := runLiveStep(c, "routine", "publish", confirm, func() (*cli.StepRunResult, error) {
+			calls++
+			if c == a {
+				return nil, &cli.APIError{Status: 502}
+			}
+			return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
+		})
+		return err
+	}
+	err := run(a, "")
+	if err == nil {
+		t.Fatal("missing A marker")
+	}
+	_, id, ok := strings.Cut(err.Error(), "--confirm-repeat ")
+	if !ok || id == "" {
+		t.Fatal(err)
+	}
+	if err := run(b, id); err == nil || strings.Contains(err.Error(), id) || calls != 1 {
+		t.Fatal("B could use A confirmation")
+	}
+	if err := run(b, ""); err != nil || calls != 2 {
+		t.Fatal("B was not isolated", err)
+	}
+	a2 := cli.NewClient(a.BaseURL, "token-A2", a.WorkspaceID)
+	if err := run(a2, ""); err == nil || !strings.Contains(err.Error(), id) || calls != 2 {
+		t.Fatal("A marker lost")
+	}
+	unverified := cli.NewClient(a.BaseURL, "unverified", a.WorkspaceID)
+	if err := run(unverified, ""); err == nil || !strings.Contains(err.Error(), "--confirm-repeat") || strings.Contains(err.Error(), id) || calls != 2 {
+		t.Fatal("unverified account ran or received another account's confirmation", err)
+	}
+	if err := run(a2, id); err != nil || calls != 3 {
+		t.Fatal("confirmation did not survive login", err)
+	}
+}
+
+func TestRoutineStepRunHostMismatchBeforePost(t *testing.T) {
+	t.Setenv("CREWSHIP_CONFIG", filepath.Join(t.TempDir(), "cli-config.yaml"))
+	c := cli.NewClient(attemptTestURL(t), "token", "cabcdefghijklmnopqrs")
+	c.TokenHost = "wrong.test"
+	_, err := runLiveStep(c, "routine", "publish", "", func() (*cli.StepRunResult, error) {
+		return c.WithSinglePost().StepRunRoutine(t.Context(), "routine", "publish", nil, nil, "")
+	})
+	if err == nil || strings.Contains(err.Error(), "unknown") {
+		t.Fatal("local refusal treated as live", err)
+	}
+	c.TokenHost = ""
+	_, err = runLiveStep(c, "routine", "publish", "", func() (*cli.StepRunResult, error) {
+		return &cli.StepRunResult{StepID: "publish", StepType: "http"}, nil
+	})
+	if err != nil {
+		t.Fatal("false warning left behind", err)
 	}
 }

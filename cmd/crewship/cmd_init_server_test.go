@@ -147,7 +147,17 @@ func TestInitServerSelection(t *testing.T) {
 				root.SetIn(strings.NewReader("fixture-password\n"))
 				return root.Execute()
 			}
-			output, err := captureStderrCov(t, run)
+			capture := func() (string, error) {
+				var runErr error
+				out := covCaptureAll(t, func() { runErr = run() })
+				for _, secret := range []string{"synthetic-bootstrap-token", "synthetic-env-token", "synthetic-profile-token", "synthetic-stored-token", "fixture-password", "--token"} {
+					if strings.Contains(out, secret) || runErr != nil && strings.Contains(runErr.Error(), secret) {
+						t.Fatal("init exposed credentials or recommended a token argument")
+					}
+				}
+				return out, runErr
+			}
+			output, err := capture()
 			if tc.missing || tc.serverless {
 				if err == nil || !strings.Contains(err.Error(), `profile "fixture" has no server URL`) || calls.Load() != 0 {
 					t.Fatalf("selected profile must report its missing server URL without selecting a fallback: err=%v calls=%d", err, calls.Load())
@@ -157,11 +167,11 @@ func TestInitServerSelection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("first init should reach selected fixture: %v", err)
 			}
-			if !strings.Contains(output, "crewship login --server "+s.URL+" --token synthetic-bootstrap-token") {
+			if !strings.Contains(output, "crewship login --server '"+s.URL+"' --email 'admin@example.invalid'") {
 				t.Errorf("login hint does not identify selected server: %s", output)
 			}
-			_, err = captureStderrCov(t, run)
-			if err == nil || !strings.Contains(err.Error(), "Already initialized") {
+			_, err = capture()
+			if err == nil || err.Error() != "instance already initialized (HTTP 410)" {
 				t.Errorf("repeat init should surface selected server refusal: %v", err)
 			}
 			if calls.Load() != 2 {

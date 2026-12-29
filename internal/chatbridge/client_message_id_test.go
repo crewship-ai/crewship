@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -162,5 +163,119 @@ func TestClientMessageID_SendsWithoutIDStayDistinct(t *testing.T) {
 	release()
 	if items, err := store.List(ctx, "chat-m1"); err != nil || len(items) != 1 || items[0].ID != c.ItemID || items[0].State != chatqueue.StatePaused {
 		t.Fatalf("after release: %+v, %v, want second item paused", items, err)
+	}
+}
+
+// echoHost is a host that records the events of server-started runs.
+type echoHost struct {
+	broadcastCountHost
+	mu     sync.Mutex
+	events []ws.ChatEvent
+}
+
+type echoRun struct{ host *echoHost }
+
+func (h *echoHost) BeginSessionRun(string) ws.SessionRun { return echoRun{h} }
+func (r echoRun) Emit(ev ws.ChatEvent) {
+	r.host.mu.Lock()
+	defer r.host.mu.Unlock()
+	r.host.events = append(r.host.events, ev)
+}
+func (echoRun) End() {}
+
+// A message that waited in the queue names its send too, and one queued
+// without an id names none.
+func TestClientMessageID_QueuedMessageNamesItsSend(t *testing.T) {
+	for _, id := range []string{"cm-queued", ""} {
+		b, store, _, _, conv := queueBridge(t, queueChatInfo())
+		host := &echoHost{}
+		b.SetChatQueue(store, host)
+		b.AgentRunLock().TryStart("agent-1")
+		item := mustQueue(t, b.HandleChatMessage(context.Background(), "user-1", "chat-m1", "later", func(ws.ChatEvent) {}, optInWithID(id)))
+		b.AgentRunLock().End("agent-1")
+		waitFor(t, "the message to run", func() bool { return chatUserTurns(conv, "chat-m1", "later") == 1 })
+		var metadata map[string]any
+		waitFor(t, "its echo", func() bool {
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			for _, ev := range host.events {
+				if ev.Type == "user_message" {
+					metadata, _ = ev.Metadata.(map[string]any)
+				}
+			}
+			return metadata != nil
+		})
+		waitFor(t, "the agent to be free", func() bool { return !b.AgentRunLock().InFlight("agent-1") })
+		got, named := metadata["client_message_id"]
+		if metadata["queue_item_id"] != item.ItemID || named != (id != "") || (named && got != id) {
+			t.Fatalf("queued as %q: echo %v, want item %s and that id", id, metadata, item.ItemID)
+		}
+	}
+}
+
+// The id of a queued message was accepted when it was queued. Its own run
+// carries it again and must not take itself for a repeat: it runs, once, by
+// itself, after it had to go back to waiting, and on "Send now". A repeat of
+// the send after that runs nothing.
+func TestClientMessageID_QueuedMessageRunsOnce(t *testing.T) {
+	for _, how := range []string{"by itself", "goes back", "send now"} {
+		b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+		b.SetChatQueue(store, &echoHost{})
+		ctx := context.Background()
+		b.AgentRunLock().TryStart("agent-1")
+		queued := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "run me", func(ws.ChatEvent) {}, optInWithID("cm-run")))
+		if how == "goes back" {
+			// Claimed while the agent still works elsewhere.
+			item, ok, err := store.ClaimNext(ctx, "chat-m1")
+			if err != nil || !ok || item.ClientMessageID != "cm-run" {
+				t.Fatalf("claim: %+v %v %v", item, ok, err)
+			}
+			b.runClaimedItem(item)
+			if items, _ := store.List(ctx, "chat-m1"); len(items) != 1 || ctr.starts.Load() != 0 {
+				t.Fatalf("a claim of a busy agent left %+v and %d runs", items, ctr.starts.Load())
+			}
+		}
+		if how == "send now" {
+			// As after Stop: nothing starts by itself.
+			b.pauseQueue("chat-m1")
+			b.AgentRunLock().End("agent-1")
+			if started, err := b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1"); err != nil || !started {
+				t.Fatalf("send now: %v %v", started, err)
+			}
+			_, _ = b.SendQueuedNow(ctx, "chat-m1", queued.ItemID, "user-1")
+		} else {
+			b.AgentRunLock().End("agent-1")
+		}
+		b.WakeAgentMailbox("agent-1")
+		waitFor(t, "the message to run", func() bool {
+			items, _ := store.List(ctx, "chat-m1")
+			return len(items) == 0 && ctr.starts.Load() > 0 && !b.AgentRunLock().InFlight("agent-1")
+		})
+		mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "run me", func(ws.ChatEvent) {}, optInWithID("cm-run")), ws.AcceptedStatusSaved)
+		if runs, turns := ctr.starts.Load(), chatUserTurns(conv, "chat-m1", "run me"); runs != 1 || turns != 1 {
+			t.Fatalf("%s: %d runs and %d saved messages, want 1 and 1", how, runs, turns)
+		}
+	}
+}
+
+// The saved message names the send it came from, so the sender's tab knows its
+// own message from one the same person sent in another tab.
+func TestClientMessageID_SavedMessageNamesItsSend(t *testing.T) {
+	for _, id := range []string{"cm-echo", ""} {
+		b, _, _, _, _ := queueBridge(t, queueChatInfo())
+		var names []any
+		_ = b.HandleChatMessage(context.Background(), "user-1", "chat-m1", "hello", func(ev ws.ChatEvent) {
+			if ev.Type == "user_message" {
+				metadata, _ := ev.Metadata.(map[string]any)
+				names = append(names, metadata["client_message_id"])
+			}
+		}, optInWithID(id))
+		var want any
+		if id != "" {
+			want = id
+		}
+		if len(names) != 1 || names[0] != want {
+			t.Fatalf("send %q: user_message names %v, want [%v]", id, names, want)
+		}
 	}
 }

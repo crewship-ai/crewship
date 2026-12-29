@@ -132,3 +132,36 @@ func TestCraftNativeAvailabilityEditorState(t *testing.T) {
 		}
 	}
 }
+
+func TestCraftNativeAvailabilityEditorCode(t *testing.T) {
+	f, h, d, owner, _, _, _ := craftNativeDocumentsFixture(t)
+	check := func(ctx context.Context, want string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/native-page/craft/availability", nil).WithContext(ctx)
+		req.SetPathValue("slug", "native-page")
+		w := httptest.NewRecorder()
+		h.availability(w, req)
+		var got craftNativeAvailabilityResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.EditorCode != want {
+			t.Fatalf("want editor code %q, got %d %s", want, w.Code, w.Body)
+		}
+	}
+	word := d.applications[craftapps.Word]
+	word.EditorCode = "/_editor/b/" + word.Store.EditorBundle + "/word.wasm"
+	d.applications[craftapps.Word] = word
+	check(owner, word.EditorCode)
+
+	// A new default must never replace the document's pinned editor.
+	d.retainedWord[word.documentPin()] = qualifiedNativeDocumentProfile{application: word}
+	next := word
+	next.Store.EditorBundle = strings.Repeat("d", 64)
+	next.EditorCode = "/_editor/b/" + next.Store.EditorBundle + "/word.wasm"
+	d.applications[craftapps.Word] = next
+	check(owner, word.EditorCode)
+	peer := craftNativePreviewPeer(t, f, "read")
+	check(peer, "")
+	mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_id=?`, UserFromContext(peer).ID)
+	check(peer, "")
+	d.retainedWord = nil
+	check(owner, "")
+}

@@ -138,14 +138,15 @@ export function RoutineSchedulesTab({
   const [editing, setEditing] = useState<PipelineSchedule | null>(null)
   const [editSaving, setEditSaving] = useState(false)
   const saveEdit = async (body: SchedulePatchBody) => {
-    if (!editing) return
+    if (!editing) return false
     setEditSaving(true)
     try {
       await update(editing.id, body)
       toast.success("Schedule saved")
-      setEditing(null)
+      return true
     } catch (e) {
       toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setEditSaving(false)
     }
@@ -165,7 +166,7 @@ export function RoutineSchedulesTab({
   const submit = async (inputs: Record<string, unknown>) => {
     setBusy(true)
     try {
-      await create({
+      const saved = await create({
         name: name || defaultScheduleName(cronExpr),
         target_pipeline_slug: slug,
         cron_expr: cronExpr,
@@ -173,7 +174,7 @@ export function RoutineSchedulesTab({
         inputs,
         enabled: true,
       })
-      toast.success("Schedule created")
+      toast.success(saved?.replayed ? "This schedule was already created." : "Schedule created")
       setFormOpen(false)
       setName("")
       setCronExpr("0 9 * * *")

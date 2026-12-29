@@ -1,0 +1,1 @@
+- **An agent can filter a list in a workbook you uploaded.** It sets the filter, changes it or takes it off in the workbook's own file. Rows are hidden, never deleted, and everything else in the file stays as it was. Where hidden rows, a table or merged cells stand in the way, the agent says so instead.

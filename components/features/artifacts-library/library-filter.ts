@@ -51,6 +51,22 @@ export type GroupKey = "none" | "kind" | "folder"
 /** Project, and Word or Sheet stored natively, carry a version head; only they can say what is shared. */
 export const versioned = (item: LibraryItem) => item.projectBacked || item.native
 
+/**
+ * What a versioned item says about sharing, or null when the list does not
+ * know: without a shared version, people may still have access through a crew,
+ * a folder or a grant. A version keeps its mark after the artifact returned to
+ * private. A private Word or Sheet only has a published preview, which need
+ * not have been shared at all.
+ */
+export function sharedText(item: LibraryItem): string | null {
+  if (item.private && (!item.sharedVersion || item.native)) return "Not shared"
+  if (!item.sharedVersion) return null
+  return `${item.private ? "Was shared" : "Shared"} v${item.sharedVersion}`
+}
+/** Others can open its shared version now. */
+export const sharedNow = (item: LibraryItem) => Boolean(item.sharedVersion) && !item.private
+
+/** Whether a shared version exists, as the server counts it; `sharedText` says who can open the item now. */
 export function versionOf(item: LibraryItem): VersionState {
   if (!versioned(item)) return "unversioned"
   return item.sharedVersion ? "shared" : "unshared"

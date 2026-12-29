@@ -49,7 +49,7 @@ type memberUser struct {
 func (h *WorkspaceHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
 
-	seesAccess, err := h.callerReadsMemberAccess(r.Context(), workspaceID)
+	seesAccess, err := callerReadsMemberAccess(r.Context(), h.db, workspaceID)
 	if err != nil {
 		replyInternalError(w, h.logger, "list members access", err)
 		return
@@ -100,13 +100,13 @@ func (h *WorkspaceHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 // callerReadsMemberAccess mirrors the member access policy read gate
 // (access.Store.Policy): a workspace:admin token scope and a trusted
 // OWNER/ADMIN membership in this workspace.
-func (h *WorkspaceHandler) callerReadsMemberAccess(ctx context.Context, workspaceID string) (bool, error) {
+func callerReadsMemberAccess(ctx context.Context, q pageAuthQueryer, workspaceID string) (bool, error) {
 	caller := UserFromContext(ctx)
 	if caller == nil || workspaceID == "" || !canScope(ctx, "workspace:admin") {
 		return false, nil
 	}
 	var one int
-	err := h.db.QueryRowContext(ctx, `SELECT 1 FROM workspace_members
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM workspace_members
 		WHERE user_id = ? AND workspace_id = ? AND access_mode = 'trusted' AND role IN ('OWNER', 'ADMIN')`,
 		caller.ID, workspaceID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {

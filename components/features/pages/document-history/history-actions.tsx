@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import type { DocumentHistoryActions, HistoryActionResult } from "@/lib/documents/history-actions"
@@ -39,7 +40,7 @@ export function HistoryActions({ checkpointId, revision, headRev, hasLocalDraft,
   async function confirm() {
     if (busy || hasLocalDraft) return
     setBusy(true); setResult(undefined)
-    if (request.current?.rev !== reviewedRev) request.current = { id: crypto.randomUUID(), rev: reviewedRev }
+    if (request.current?.rev !== reviewedRev) request.current = { id: randomUUIDv4(), rev: reviewedRev }
     const outcome = await actions.revertChange({ checkpointId, expectedRev: reviewedRev, requestId: request.current.id })
     setBusy(false); setResult(outcome)
     if (outcome.status === "unknown") return // keep the same request ID for a retry

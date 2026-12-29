@@ -1,3 +1,4 @@
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "member" } } }) }))
 // The one-time starts card is where an accepted deferred start stays
 // accountable: planned and waiting starts on top, and the ones that already
 // left the queue below with what became of them.

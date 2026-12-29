@@ -376,3 +376,29 @@ func TestCheckError4xx(t *testing.T) {
 		})
 	}
 }
+
+func TestClientPostDoesNotReplayStart(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/again", http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	parent := NewClient(srv.URL, "", "")
+	for _, key := range []string{"", "attempt"} {
+		c := parent.WithoutPostReplay().WithHeader("Idempotency-Key", key)
+		resp, err := c.Post("/start", map[string]string{"value": "input"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusTemporaryRedirect {
+			t.Fatalf("POST replayed: %d", resp.StatusCode)
+		}
+	}
+	if parent.noPostReplay {
+		t.Fatal("request clone changed parent")
+	}
+}

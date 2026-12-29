@@ -177,7 +177,7 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 				return
 			}
 			streamStart.Do(func() { run = h.beginSessionRun(chatID, nil) })
-			if ev.Type == "error" {
+			if ev.ReportsFailure() {
 				streamedError = true
 			}
 			run.Emit(ev)

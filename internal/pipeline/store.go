@@ -197,6 +197,9 @@ func (s *Store) save(ctx context.Context, in SaveInput, trigger *TriggerInput) (
 	existingID, existingCreatedAt, wasDeleted, err := s.findIDBySlug(ctx, in.WorkspaceID, in.Slug)
 	switch {
 	case errors.Is(err, ErrNotFound):
+		if in.Expected != nil {
+			return nil, nil, ErrNotFound
+		}
 		// fall through to insert
 	case err != nil:
 		return nil, nil, fmt.Errorf("pipeline: lookup existing slug: %w", err)
@@ -216,6 +219,9 @@ func (s *Store) save(ctx context.Context, in SaveInput, trigger *TriggerInput) (
 			return nil, nil, err
 		}
 		if err := bindSaveOrigin(ctx, tx, &in, existingID); err != nil {
+			return nil, nil, err
+		}
+		if err := checkExpectedTx(ctx, tx, in, existingID, hash); err != nil {
 			return nil, nil, err
 		}
 		// Read inside the tx so the "did the recipe change" question and the

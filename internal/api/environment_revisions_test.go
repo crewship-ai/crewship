@@ -209,6 +209,8 @@ func TestEnvironmentRevisionKeepsQualificationBoundToArtifact(t *testing.T) {
 func TestProvisionResultOutwaitsBusyWriter(t *testing.T) {
 	config := `{"image":"ubuntu:22.04"}`
 	h, wsID, crewID := covProvRig(t, &covCommitClient{}, config)
+	// Keep the full wait on this fixture's writer off the serial path.
+	t.Parallel()
 	writer, err := h.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)

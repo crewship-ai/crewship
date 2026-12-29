@@ -24,6 +24,7 @@ import {
 import type { StatusTone } from "@/lib/format-status"
 import { AgentlessBadge } from "./routine-agentless-badge"
 import { toast } from "@/lib/toast"
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { apiFetch } from "@/lib/api-fetch"
 import { encodeApiPathSegment } from "@/lib/api-path-segment"
 import { loadRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
@@ -57,7 +58,7 @@ import { RoutineApprovalBanner } from "@/components/features/routines/routine-ap
 import { RoutineActionsMenu } from "./routine-actions-menu"
 import { RoutineProposalAsk, type RoutineAskDefinition } from "./routine-proposal-ask"
 import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
-import { RoutinePage, type RoutinePageActionContext } from "./routine-page"
+import { RoutinePage, type RoutineDepthControl, type RoutinePageActionContext } from "./routine-page"
 import { RoutineLiveRunBanner } from "./routine-live-run-banner"
 import { RoutineDryRunReport, type DryRunResult } from "./routine-dry-run-report"
 import { isAgentless, type RoutineManifest } from "@/lib/routine-flow"
@@ -152,6 +153,8 @@ interface Props {
   /** The top bar's action slot; the page actions render there. */
   /** Put the page actions in the SubBar above (SubBarActions). */
   actionsInBar?: boolean
+  /** Simple or Full detail, owned by the layout whose panel lists the sections. */
+  depth?: RoutineDepthControl
   /** Opens another routine (a duplicate saved as a draft). */
   onOpenRoutine?: (slug: string) => void
 }
@@ -167,6 +170,7 @@ export function RoutinesDetailPanel({
   crewName,
   routines,
   actionsInBar,
+  depth,
   saveGuardRef,
   onRefreshFailed,
   onOpenRoutine,
@@ -220,7 +224,7 @@ export function RoutinesDetailPanel({
   // Live run records for THIS routine power the live-run banner under the
   // header. The hook already refreshes on pipeline.run.* WS events, so the
   // banner tracks run starts/finishes without polling.
-  const { records: runRecords, refresh: refreshRunRecords } = usePipelineRunRecords(
+  const { records: runRecords, loading: runRecordsLoading, error: runRecordsError, refresh: refreshRunRecords } = usePipelineRunRecords(
     workspaceSegment && routineSegment ? workspaceId : null,
     workspaceSegment && routineSegment ? slug : null,
   )
@@ -547,23 +551,21 @@ export function RoutinesDetailPanel({
 
   // Later: a one-time start. The server holds it until fire_at and lists it
   // with the routine's triggers, where it can be cancelled.
+  const startRoutine = useRoutineStart()
   const planStart = async (inputs: Record<string, unknown>, fireAt: string, pinnedVersion: number | null) => {
     if (!routine || routine.slug !== slug) return
     setBusyAction("later")
     try {
-      const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}) }),
+      const outcome = await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(slug)}/run`, {
+        inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}),
       })
-      if (!res.ok) {
-        const data = await res.json().catch(() => null)
-        throw new Error((data && (data.error || extractProblemDetail(data))) || `The start was refused (${res.status}).`)
-      }
-      toast.success("Start planned", { description: `${formatRoutineTime(fireAt)} · cancel it in Triggers` })
+      if (outcome.kind === "run") toast.success("This routine has already started.")
+      else if (outcome.kind === "scheduled" && outcome.replayed) toast.success("This start was already planned.")
+      else toast.success("Start planned", { description: `${formatRoutineTime(fireAt)} · cancel it in Triggers` })
+      setPendingRun(current => current === pendingRun ? null : current)
       onChanged()
     } catch (e) {
-      toast.error("Could not plan the start", { description: e instanceof Error ? e.message : String(e) })
+      toast.error("Start not confirmed", { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusyAction(null)
     }
@@ -628,7 +630,7 @@ export function RoutinesDetailPanel({
     ? accessError ? "Your access could not be determined" : "Checking your access…"
     : runAccess.state === "denied"
     ? runAccess.reason === "missing_role_or_capability"
-      ? "Running requires a manager role or an explicit Run routines permission"
+      ? "Ask a workspace admin for permission to run routines."
       : `Run unavailable: ${runAccess.reason.replaceAll("_", " ")}`
     : routine?.draft_only
     ? "Publish the draft first — nothing can run until then"
@@ -802,18 +804,19 @@ export function RoutinesDetailPanel({
           <RoutinePage
             saveGuardRef={saveGuardRef}
             key={JSON.stringify([workspaceId, routine.slug, routine.id])}
-            savedRefresh={saveRefresh === "refreshed"}
             routine={routine}
             workspaceId={workspaceId}
             crewName={crewName}
             routines={routines}
             records={runRecords}
+            recordsState={{ loading: runRecordsLoading, error: runRecordsError, onRetry: () => void refreshRunRecords() }}
             lifecycle={lifecycle}
             canEdit={canEdit}
             canManage={permissions.manage}
             canRun={mayRun && !runGuard}
             actions={pageActions}
             actionsInBar={actionsInBar}
+            depthControl={depth}
             onChanged={() => {
               void fetchRoutine()
               onChanged()
@@ -840,6 +843,9 @@ export function RoutinesDetailPanel({
             }
             top={
               <>
+                {!accessLoading && runAccess?.state === "denied" && runAccess.reason === "missing_role_or_capability" && (
+                  <p className="text-sm text-muted-foreground">{runGuard}</p>
+                )}
                 {lifecycle === "proposed" && (
                   <section className="flex flex-col gap-1.5 rounded-lg border border-purple/25 bg-purple/[0.06] px-4 py-3" data-testid="routine-proposal">
                     <p className="text-sm font-medium">Proposed · waiting for approval</p>
@@ -921,9 +927,9 @@ export function RoutinesDetailPanel({
             return
           }
           const mode = options?.mode ?? pendingRun.mode ?? "run"
+          if (mode === "later" && options?.fireAt) return void planStart(inputs, options.fireAt, options.pinnedVersion ?? null)
           setPendingRun(null)
           if (mode === "test") void runTest(inputs)
-          else if (mode === "later" && options?.fireAt) void planStart(inputs, options.fireAt, options.pinnedVersion ?? null)
           else void triggerAction("run", inputs)
         }}
       />

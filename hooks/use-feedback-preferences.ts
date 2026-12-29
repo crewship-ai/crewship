@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { apiFetch, type ApiFetchInit } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { useFeedbackStore } from "@/stores/feedback-store"
 
 export const feedbackPreferenceChoices = [
@@ -95,7 +96,7 @@ export function useAgentPreferences(workspaceId: string, userId: string, agentId
   const enabled = !!workspaceId && !!userId && !!agentId
   const entries = useQuery({ queryKey: key, enabled, queryFn: async ({ signal }) => {
     const data = await request<{ preferences?: FeedbackPreference[] }>(`${base}?${query}`, { signal })
-    return data.preferences ?? []
+    return listAnswer<FeedbackPreference>(data, "preferences", "preferences")
   }, refetchInterval: query => query.state.data?.some(entry => entry.status === "processing") && Date.now() < pollUntil ? 1000 : false, refetchIntervalInBackground: false })
   const consent = useQuery({ queryKey: consentKey, enabled, queryFn: ({ signal }) => request<{ opted_out: boolean }>(`/api/v1/users/me/peer-consent?${query}`, { signal }) })
   const refresh = async () => {

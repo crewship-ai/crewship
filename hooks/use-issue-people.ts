@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 
-export function useIssuePeople(workspaceId: string, enabled = true) {
-  const [people, setPeople] = useState<{ id: string; name: string }[]>([])
+export function useIssuePeople(workspaceId: string, enabled = true, attempt = 0) {
+  const [people, setPeople] = useState<{ id: string; name: string }[] | null>(null)
   const [error, setError] = useState(false)
   useEffect(() => {
-    setPeople([])
+    setPeople(null)
     setError(false)
     if (!workspaceId || !enabled) return
     const controller = new AbortController()
@@ -19,6 +19,6 @@ export function useIssuePeople(workspaceId: string, enabled = true) {
       })
       .catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
-  }, [workspaceId, enabled])
-  return { people, error }
+  }, [workspaceId, enabled, attempt])
+  return { people: people ?? [], error, loading: enabled && !!workspaceId && people === null && !error }
 }

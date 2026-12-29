@@ -1,9 +1,10 @@
 "use client"
 import { useMutation, useQuery, useQueryClient, type UseMutationResult, type UseQueryResult } from "@tanstack/react-query"
+import { uncertainWrite } from "@/lib/uncertain-write"
 import { useSessionSafe } from "@/hooks/use-auth"
 import {
-  createArtifactComment, fetchArtifactAvailability, fetchArtifactProject, restoreArtifactVersion, shareArtifactVersion,
-  type ArtifactAvailability, type ArtifactRequestError,
+  createArtifactComment, fetchArtifactAvailability, fetchArtifactProject, restoreArtifactVersion, shareArtifactVersion, type ShareArtifactBody,
+  type ArtifactAvailability, ArtifactRequestError,
 } from "./client"
 import type { ArtifactComment, ArtifactProjectSnapshot, CreateArtifactCommentBody } from "./types"
 
@@ -43,7 +44,18 @@ export function useArtifactProjectSnapshot(workspaceId: string, slug: string | n
   return useQuery<ArtifactProjectSnapshot, ArtifactRequestError>({
     queryKey: artifactProjectKeys.snapshot(workspaceId, userId, slug ?? "", version),
     enabled: Boolean(workspaceId && slug),
-    queryFn: ({ signal }) => fetchArtifactProject(workspaceId, slug!, version, signal),
+    queryFn: async ({ signal, client, queryKey }) => {
+      try {
+        return await fetchArtifactProject(workspaceId, slug!, version, signal)
+      } catch (error) {
+        if (!signal.aborted && error instanceof ArtifactRequestError && [401, 403, 404].includes(error.status)) {
+          // A later transient error replaces the refusal in Query. Erase the
+          // cached content now so it cannot return until a fresh read succeeds.
+          client.getQueryCache().find({ queryKey, exact: true })?.setState({ data: undefined })
+        }
+        throw error
+      }
+    },
     retry: false, gcTime: 30_000,
     // The agent publishes new versions and answers comments while the card is open; a pinned version never changes,
     // but the right to read it may end.
@@ -56,18 +68,24 @@ type VersionBody = { base_version: number; version: number }
 
 export function useArtifactProjectMutations(workspaceId: string, slug: string): {
   restore: UseMutationResult<{ version: number; actor?: string }, ArtifactRequestError, VersionBody>
-  share: UseMutationResult<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>
+  share: UseMutationResult<{ shared_version: number; url?: string }, ArtifactRequestError, ShareArtifactBody>
   comment: UseMutationResult<ArtifactComment, ArtifactRequestError, CreateArtifactCommentBody>
 } {
   const client = useQueryClient()
   const userId = useUserKey()
-  // Only a success refreshes: on a 409 the UI keeps what the user saw, shows the conflict and offers a reload.
+  // A conflict keeps the snapshot for review until the person reloads.
   const onSuccess = () => client.invalidateQueries({ queryKey: artifactProjectKeys.snapshots(workspaceId, userId, slug) })
   const restore = useMutation<{ version: number; actor?: string }, ArtifactRequestError, VersionBody>({ mutationFn: body => restoreArtifactVersion(workspaceId, slug, body), onSuccess })
-  const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>({
+  const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, ShareArtifactBody>({
     mutationFn: body => shareArtifactVersion(workspaceId, slug, body),
     // The same project may be open under its slug and under @<page id>; both must show what readers now see.
-    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: [ROOT, "snapshot", workspaceId, userId] }), client.invalidateQueries({ queryKey: ["pages", workspaceId] })]),
+    onSettled: (_data, error) => {
+      if (error && !uncertainWrite(error)) return
+      return Promise.all([
+        client.invalidateQueries({ queryKey: [ROOT, "snapshot", workspaceId, userId] }),
+        client.invalidateQueries({ queryKey: ["pages", workspaceId] }),
+      ])
+    },
   })
   const comment = useMutation<ArtifactComment, ArtifactRequestError, CreateArtifactCommentBody>({ mutationFn: body => createArtifactComment(workspaceId, slug, body), onSuccess })
   return { restore, share, comment }

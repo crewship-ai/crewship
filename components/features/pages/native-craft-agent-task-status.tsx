@@ -34,32 +34,58 @@ export function NativeCraftAgentTaskStatus({workspaceId,pageId,humanId,enabled=f
  // Each scope transition gets a fresh lifetime, including A → B → A.
  // Reusing a string scope key could expose an old receipt before revalidation.
  const key=useMemo(()=>({humanId,workspaceId,pageId,enabled,workId}),[humanId,workspaceId,pageId,enabled,workId])
- const [value,setValue]=useState<{key:object;selected:boolean;task?:Task;error?:boolean}>()
+ const [value,setValue]=useState<{key:object;selected:boolean;task?:Task;error?:boolean;retry?:()=>void}>()
  useEffect(()=>{
   if(!enabled||!humanId)return
   if(!id(workId))return
-  let active=true,timer:ReturnType<typeof setTimeout>|undefined,call:AbortController|undefined
+  let active=true,delay=2000,timer:ReturnType<typeof setTimeout>|undefined,call:AbortController|undefined
   const retire=()=>{active=false;clearTimeout(timer);call?.abort();setValue(undefined)}
   window.addEventListener(AUTH_EVENT,retire)
   const poll=async()=>{
-   call=new AbortController();const current=call,timeout=setTimeout(()=>current.abort(),5000)
-   let terminal=false
+   if(!active||call)return
+   clearTimeout(timer)
+   const current=new AbortController()
+   call=current
+   const timeout=setTimeout(()=>current.abort(),5000)
+   let permanent=false
    try{
     const query=new URLSearchParams({workspace_id:workspaceId})
     const response=await apiFetch(`/api/v1/pages/${encodeURIComponent('@'+pageId)}/craft/tasks/${encodeURIComponent(workId)}?${query}`,{method:'GET',cache:'no-store',redirect:'error',skipRefresh:true,signal:current.signal})
-    if(!response.ok){terminal=[401,403,404,503].includes(response.status);throw Error('native_task_unavailable')}
-    terminal=true
-    const task=taskView(await response.json(),workId,{workspaceId,pageId,humanId,enabled})
-    terminal=false
-    if(active&&!current.signal.aborted)setValue({key,selected:true,task})
-   }catch{if(active){if(terminal)retire();setValue({key,selected:true,error:true})}}
-   finally{clearTimeout(timeout);if(active)timer=setTimeout(()=>{void poll()},2000)}
+    if(!response.ok){
+     permanent=[401,403,404].includes(response.status)
+     throw Error('native_task_unavailable')
+    }
+    const body=await response.json()
+    permanent=true
+    const task=taskView(body,workId,{workspaceId,pageId,humanId,enabled})
+    if(!active)return
+    if(current.signal.aborted)throw Error('native_task_timeout')
+    setValue({key,selected:true,task})
+    if(['succeeded','failed','cancelled'].includes(task.state))return
+    delay=2000
+    timer=setTimeout(poll,delay)
+   }catch{
+    if(!active)return
+    if(permanent&&!current.signal.aborted){
+     active=false
+     setValue({key,selected:true,error:true})
+     return
+    }
+    const retry=()=>{
+     if(!active||call)return
+     setValue({key,selected:true,error:true})
+     void poll()
+    }
+    setValue({key,selected:true,error:true,retry})
+    timer=setTimeout(retry,delay)
+    delay=Math.min(delay*2,30000)
+   }finally{clearTimeout(timeout);call=undefined}
   }
   void poll()
   return()=>{active=false;clearTimeout(timer);call?.abort();window.removeEventListener(AUTH_EVENT,retire)}
  },[key,enabled,humanId,workspaceId,pageId,workId])
  if(!enabled||value?.key!==key||!value.selected)return null
- if(value.error||!value.task)return <p role="alert" className="border-b px-3 py-2 text-sm">The agent task status is not available.</p>
+ if(value.error||!value.task)return <p role="alert" className="border-b px-3 py-2 text-sm">The agent task status is not available.{value.retry&&<> Checking again soon. <button type="button" className="underline coarse:min-h-[44px]" onClick={value.retry}>Check now</button></>}</p>
  const task=value.task,states:Record<string,string>={queued:'Agent task queued',starting:'Agent is starting',running:'Agent is working',succeeded:'Agent task finished',failed:'Agent task failed',cancelled:'Agent task cancelled',needs_reconciliation:'Checking the task result'}
  const lastAcquire=task.events.findLast(event=>event.operation==='acquire')
  const humanBusy=lastAcquire?.status===409&&lastAcquire.holder_kind==='human'

@@ -1,8 +1,8 @@
 "use client"
 
-import { Lock } from "lucide-react"
+import { Lock, Settings, Share2 } from "lucide-react"
 
-import { PageNoAccess } from "@/components/layout/page-state"
+import { PageEmpty, PageNoAccess } from "@/components/layout/page-state"
 import { SubBar } from "@/components/layout/sub-bar"
 import { areaOf } from "@/lib/nav-sections"
 import { RESTRICTED_SURFACE_PATHS, restrictedHome } from "@/lib/restricted-surfaces"
@@ -50,6 +50,23 @@ export function RestrictedUnavailable({ pathname, home }: {
         title={`${name} isn’t part of your access`}
         description="You can open what was shared with you in this workspace."
         primary={allowed && targetName ? { label: `Go to ${targetName}`, href: target } : undefined}
+      />
+    </div>
+  )
+}
+
+/** The first screen of a Guest who has nothing to open yet: nothing is shared
+ *  with them, or only something without a screen of its own, like a crew. Like the screen
+ *  above it names nobody and says nothing about how the workspace is run. */
+export function RestrictedEmpty() {
+  return (
+    <div role="status" className="flex min-h-full flex-col bg-background">
+      <SubBar icon={Share2} title="Shared with you" ariaLabel="Shared with you" />
+      <PageEmpty
+        icon={Share2}
+        title="There is nothing for you to open yet"
+        description="You’re in this workspace as a Guest. Chats, issues, routines and artifacts that people share with you show up in the menu. If you expected something here, ask the person who invited you."
+        primary={{ label: "Account settings", href: "/settings", icon: Settings }}
       />
     </div>
   )

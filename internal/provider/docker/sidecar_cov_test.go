@@ -8,6 +8,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -728,6 +730,54 @@ func TestEnsureSidecar_VolumeEnsureError(t *testing.T) {
 	_, err := p.ensureSidecar(context.Background(), covCrewID, "alpha", p.crewNetworkFor(covCrewID, "alpha"), netip.Addr{}, &svc)
 	if err == nil || !strings.Contains(err.Error(), `ensure volume "data"`) {
 		t.Fatalf("expected ensure-volume error, got %v", err)
+	}
+}
+
+func TestPullSidecarImage_LocalIDAndRegistryReferences(t *testing.T) {
+	t.Parallel()
+	id := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name      string
+		ref       string
+		missing   bool
+		wantPulls int32
+	}{
+		{"local ID", id, false, 0},
+		{"missing local ID", id, true, 0},
+		{"mutable tag", "redis:7", false, 1},
+		{"registry digest", "redis@" + id, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pulls atomic.Int32
+			p := newCovProvider(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/json"):
+					if tc.missing {
+						w.WriteHeader(http.StatusNotFound)
+						_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such image"})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+				case strings.HasSuffix(r.URL.Path, "/images/create"):
+					pulls.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": "pulled"})
+				default:
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			err := p.pullSidecarImage(context.Background(), tc.ref)
+			if tc.missing {
+				if !errors.Is(err, ErrCachedImageMissing) || !strings.Contains(err.Error(), id) {
+					t.Fatalf("missing local service image: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := pulls.Load(); got != tc.wantPulls {
+				t.Fatalf("got %d registry pulls, want %d", got, tc.wantPulls)
+			}
+		})
 	}
 }
 

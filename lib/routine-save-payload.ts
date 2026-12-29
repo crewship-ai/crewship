@@ -19,6 +19,11 @@ export interface RoutineSaveSource {
   author_crew_id?: string
 }
 
+/** A rename sends the steps back, so it must know which ones it was built from. */
+export interface RoutineRenameSource extends RoutineSaveSource {
+  definition_hash: string
+}
+
 export interface RoutineSaveBody {
   slug: string
   name: string
@@ -27,6 +32,8 @@ export interface RoutineSaveBody {
   author_crew_id?: string
   skip_test_gate: true
   skip_governance_gate?: true
+  /** What the edit started from; the server refuses the save if it changed. */
+  expected?: { name: string; description: string; definition_hash: string }
 }
 
 /** Slug from a human name — lowercase, hyphenated, trimmed of edges. */
@@ -53,9 +60,12 @@ export function slugify(name: string): string {
  * fixing a typo in a description demotes an approved routine to
  * "awaiting approval" — a gate firing on a change that cannot affect
  * what the routine does.
+ *
+ * The body carries the whole definition, so `expected` names the one it was
+ * built from: without it a rename would put back steps somebody has replaced.
  */
 export function renamePayload(
-  routine: RoutineSaveSource,
+  routine: RoutineRenameSource,
   next: { name: string; description: string },
 ): RoutineSaveBody {
   const name = next.name.trim()
@@ -68,6 +78,11 @@ export function renamePayload(
     author_crew_id: routine.author_crew_id,
     skip_test_gate: true,
     skip_governance_gate: true,
+    expected: {
+      name: routine.name ?? "",
+      description: routine.description ?? "",
+      definition_hash: routine.definition_hash,
+    },
   }
 }
 

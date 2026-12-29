@@ -9,6 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import type { StorageState } from "../auth"
 import { trackPage } from "../created"
+import { shareArtifact } from "../share-artifact"
 
 export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -238,9 +239,7 @@ export async function readArtifact(api: APIRequestContext, workspaceId: string, 
  * audience, which ordinary grants cannot widen). Returns the HTTP status.
  */
 export async function shareProject(api: APIRequestContext, workspaceId: string, pageId: string, version: number): Promise<number> {
-  const res = await api.post(`/api/v1/pages/@${encodeURIComponent(pageId)}/artifact/share?workspace_id=${encodeURIComponent(workspaceId)}`, {
-    data: { base_version: version, version },
-  })
+  const res = await shareArtifact(api, workspaceId, `@${pageId}`, version, version)
   return res.status()
 }
 

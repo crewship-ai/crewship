@@ -11,6 +11,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// RuntimeSupported: the managed Rust runtime of live sessions runs here.
+const RuntimeSupported = true
+
 func startRuntime(ctx context.Context, c RuntimeConfig, cmd *exec.Cmd) (*Runtime, error) {
 	return startRuntimeSelected(ctx, c, cmd, false)
 }

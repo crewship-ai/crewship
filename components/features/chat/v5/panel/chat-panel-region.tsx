@@ -8,8 +8,8 @@ import { useDrawerStore, type DrawerTab } from "@/stores/drawer-store"
 
 import { EnsureChatSessionProvider, useAttachmentUpload, type EnsureChatSession } from "../../composer/attachment-zone"
 import { fileRoute } from "../../hooks/use-file-editor"
-import { useV5PanelMemory } from "./panel-store"
-import { isV5PanelTab, type V5ExecutionProfile, type V5PanelDocument, type V5PanelFile, type V5PanelTab, type V5RememberedDocument } from "./types"
+import { useV5PanelMemory, v5PanelMemoryKey } from "./panel-store"
+import { isV5PanelTab, sameRemembered, type V5ExecutionProfile, type V5PanelDocument, type V5PanelFile, type V5PanelTab, type V5RememberedDocument, type V5RightPanelProps } from "./types"
 import { useV5PanelLayout } from "./use-panel-layout"
 import { V5RightPanel } from "./v5-right-panel"
 
@@ -32,43 +32,61 @@ export function useV5PanelState() {
 }
 
 /**
- * P15 per session: the last tab and the open document. On entering a session its tab comes back (the panel stays as
- * open or closed as it was) and, once the chat is verified, its remembered Sheet opens again without taking the
+ * P15 per person and chat: the last tab and the open document. On entering a session its tab comes back (the panel stays as
+ * open or closed as it was) and, once the chat is verified, its remembered document opens again without taking the
  * keyboard. A change of document inside the session is remembered; the render that switches sessions is not.
  */
-export function useV5SessionMemory({ sessionId, document, canRestore, restoreDocument }: {
-  sessionId: string | null | undefined
+export function useV5SessionMemory({ sessionKey, document, canRestore, restoreDocument }: {
+  /** `v5PanelMemoryKey` of the person and chat; null while it is not known. */
+  sessionKey: string | null | undefined
   document: V5PanelDocument | null | undefined
   canRestore: boolean
   restoreDocument: (doc: V5RememberedDocument) => void
 }) {
   const remember = useV5PanelMemory(s => s.remember)
-  const seen = useRef<{ session: string | null | undefined; doc: string | null }>({ session: undefined, doc: null })
+  const seen = useRef<string | null | undefined>(undefined)
   const restored = useRef<string | null>(null)
   const docKey = document ? document.id : null
-  const docMemory = document?.memory ?? null
+  const onScreen = useDrawerStore(s => s.open && ["files", "artifacts"].includes(toV5Tab(s.activeTab))) && document?.visible !== false
+  // Subscribe after overlay entry closed the drawer. Session changes detach the
+  // old listener before the next layout effects run, so entry is never a Close.
+  useLayoutEffect(() => {
+    if (!sessionKey) return
+    const memory = useV5PanelMemory.getState().sessions[sessionKey]
+    if (memory?.tab) useDrawerStore.setState({ activeTab: memory.tab })
+    return useDrawerStore.subscribe((next, prev) => {
+      const hides = next.activeTab !== prev.activeTab && (next.activeTab === "work" || next.activeTab === "memory")
+      const memory = useV5PanelMemory.getState()
+      const doc = memory.sessions[sessionKey]?.document
+      if (prev.open && !next.open) memory.close(sessionKey, doc && doc.kind !== "attachment" ? doc.pageId : undefined)
+      else if (hides) remember(sessionKey, { document: null })
+    })
+  }, [sessionKey, remember])
 
   useEffect(() => {
-    const previous = seen.current
-    seen.current = { session: sessionId, doc: docKey }
-    if (!sessionId) return
-    if (previous.session !== sessionId) {
-      const memory = useV5PanelMemory.getState().sessions[sessionId]
-      if (memory?.tab) useDrawerStore.setState({ activeTab: memory.tab })
+    const entering = seen.current !== sessionKey
+    seen.current = sessionKey
+    if (!sessionKey) return
+    if (entering) {
       restored.current = null
       return
     }
-    if (previous.doc !== docKey) remember(sessionId, { document: docMemory })
-  }, [sessionId, docKey]) // eslint-disable-line react-hooks/exhaustive-deps -- the id says when the document changed
+    // A missing viewer or invisible placeholder during loading is not a close.
+    if (!onScreen || !document) return
+    const tab = toV5Tab(useDrawerStore.getState().activeTab)
+    const memory = document.memory
+    remember(sessionKey, { document: memory ?? null, tab })
+    if (memory && memory.kind !== "attachment") useV5PanelMemory.getState().reopen(sessionKey, memory.pageId)
+  }, [sessionKey, docKey, onScreen, remember]) // eslint-disable-line react-hooks/exhaustive-deps -- memory follows the document identity
 
   useEffect(() => {
-    if (!sessionId || !canRestore || restored.current === sessionId) return
-    restored.current = sessionId
-    const memory = useV5PanelMemory.getState().sessions[sessionId]
-    if (memory?.document && !document) restoreDocument(memory.document)
-  }, [sessionId, canRestore]) // eslint-disable-line react-hooks/exhaustive-deps -- once per session, when it can open
+    if (!sessionKey || !canRestore || restored.current === sessionKey) return
+    restored.current = sessionKey
+    const memory = useV5PanelMemory.getState().sessions[sessionKey]
+    if (memory?.document && !document && memory.tab !== "work" && memory.tab !== "memory") restoreDocument(memory.document)
+  }, [sessionKey, canRestore]) // eslint-disable-line react-hooks/exhaustive-deps -- once per session, when it can open
 
-  return useCallback((tab: V5PanelTab) => { if (sessionId) remember(sessionId, { tab }) }, [sessionId, remember])
+  return useCallback((tab: V5PanelTab) => { if (sessionKey) remember(sessionKey, { tab }) }, [sessionKey, remember])
 }
 
 export interface V5ChatPanelRegionProps {
@@ -82,7 +100,8 @@ export interface V5ChatPanelRegionProps {
   runActive: boolean
   openDocument: V5PanelDocument | null
   onCloseDocument: () => void
-  /** Opens a remembered document again (a Sheet: `openSheet(pageId, false)`). */
+  onOpenAttachment?: V5RightPanelProps["onOpenAttachment"]
+  /** Opens a remembered document again, without taking the keyboard. */
   restoreDocument: (doc: V5RememberedDocument) => void
   /** The chat can open a document now (verified, trusted, not a phone). */
   canRestoreDocument: boolean
@@ -121,27 +140,36 @@ export function useV5OverlayEntry(sessionId: string | null | undefined, overlay:
   return entering
 }
 
-function Region({ sessionId, agentId, agentName, crewName, executionProfile, workspaceId, viewerId, runActive, openDocument, onCloseDocument, restoreDocument, canRestoreDocument, workHeader, workTakeover, artifactDrafts, artifactAudienceConfirmed }: V5ChatPanelRegionProps) {
+function Region({ sessionId, agentId, agentName, crewName, executionProfile, workspaceId, viewerId, runActive, openDocument, onCloseDocument, onOpenAttachment, restoreDocument, canRestoreDocument, workHeader, workTakeover, artifactDrafts, artifactAudienceConfirmed }: V5ChatPanelRegionProps) {
   const { open, activeTab, onOpenChange, setTab } = useV5PanelState()
   const overlay = useV5PanelLayout() !== "desktop"
   const entering = useV5OverlayEntry(sessionId, overlay)
+  const sessionKey = v5PanelMemoryKey({ userId: viewerId, workspaceId, agentId, sessionId })
   // A remembered document opened again on entry is not the person opening it: over the thread it stays closed.
-  const restoring = useRef(false)
-  const restore = useCallback((doc: V5RememberedDocument) => { restoring.current = true; restoreDocument(doc) }, [restoreDocument])
-  const rememberTab = useV5SessionMemory({ sessionId, document: openDocument, canRestore: canRestoreDocument, restoreDocument: restore })
+  const restoring = useRef<{ sessionKey: string | null; doc: V5RememberedDocument } | null>(null)
+  const restore = useCallback((doc: V5RememberedDocument) => {
+    restoring.current = { sessionKey, doc }
+    restoreDocument(doc)
+  }, [sessionKey, restoreDocument])
+  const rememberTab = useV5SessionMemory({ sessionKey, document: openDocument, canRestore: canRestoreDocument, restoreDocument: restore })
   const onTabChange = useCallback((tab: V5PanelTab) => { setTab(tab); rememberTab(tab) }, [setTab, rememberTab])
 
   // A document opened from the thread opens the panel on a tab that shows it.
   const docId = openDocument && openDocument.visible !== false ? openDocument.id : null
   useEffect(() => {
+    if (restoring.current?.sessionKey !== sessionKey) restoring.current = null
     if (!docId) return
-    const restored = restoring.current
-    restoring.current = false
-    if (restored && overlay) return
+    // A temporary gap in the viewer can deliver the same restoration again.
+    if (sameRemembered(restoring.current?.doc, openDocument?.memory)) {
+      if (overlay || !sessionKey || !useV5PanelMemory.getState().sessions[sessionKey]?.document) return
+    } else {
+      restoring.current = null
+    }
     const state = useDrawerStore.getState()
+    if (!state.open && openDocument?.uncovered) return
     if (!state.open) state.setOpen(true)
     if (toV5Tab(state.activeTab) !== "artifacts" && toV5Tab(state.activeTab) !== "files") state.setActiveTab("artifacts")
-  }, [docId]) // eslint-disable-line react-hooks/exhaustive-deps -- a resize must not open the panel; only a new document does
+  }, [sessionKey, docId]) // eslint-disable-line react-hooks/exhaustive-deps -- evaluate layout on delivery, never reopen on resize
 
   const { upload } = useAttachmentUpload(agentId, sessionId ?? "")
   const onAddFileToMessage = useCallback(async (file: V5PanelFile) => {
@@ -158,7 +186,7 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
   }, [agentId, workspaceId, upload])
 
   return <V5RightPanel sessionId={sessionId} agentId={agentId} agentName={agentName} crewName={crewName} executionProfile={executionProfile}
-    open={open && !entering} onOpenChange={onOpenChange} activeTab={activeTab} onTabChange={onTabChange} openDocument={openDocument} onCloseDocument={onCloseDocument}
+    open={open && !entering} onOpenChange={onOpenChange} activeTab={activeTab} onTabChange={onTabChange} openDocument={openDocument} onCloseDocument={onCloseDocument} onOpenAttachment={onOpenAttachment}
     onAddFileToMessage={file => void onAddFileToMessage(file)} runActive={runActive} workspaceId={workspaceId} viewerId={viewerId}
     workHeader={workHeader} workTakeover={workTakeover} artifactDrafts={artifactDrafts} artifactAudienceConfirmed={artifactAudienceConfirmed} />
 }

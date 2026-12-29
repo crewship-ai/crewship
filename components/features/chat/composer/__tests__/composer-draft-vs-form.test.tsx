@@ -143,6 +143,19 @@ describe("a form submit leaves the composer's own draft alone", () => {
     expect(screen.getByPlaceholderText("Message Riley...")).toHaveValue("")
   })
 
+  it.each([true, false])("clears a late document draft only if unchanged (edited: %s)", edited => {
+    const draft = { current: null as null | (() => () => boolean) }
+    const view = render(<ChatComposer {...baseProps} documentDraftRef={draft} />)
+    const textarea = screen.getByPlaceholderText("Message Riley...")
+    fireEvent.change(textarea, { target: { value: TYPED } })
+    const clear = draft.current!()
+    view.rerender(<ChatComposer {...baseProps} documentDraftRef={draft} isStreaming />)
+    if (edited) fireEvent.change(textarea, { target: { value: "New message" } })
+    act(() => { expect(clear()).toBe(!edited) })
+    expect(textarea).toHaveValue(edited ? "New message" : "")
+    expect(useComposerStore.getState().drafts[draftKey]).toBe(edited ? "New message" : undefined)
+  })
+
   it("keeps what was typed in the textarea when the sheet sends", async () => {
     useComposerStore.getState().setDraft(draftKey, TYPED)
     render(

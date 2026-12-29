@@ -1,8 +1,10 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, fireEvent, cleanup, within } from "@testing-library/react"
 
+import { PageDetailsStrip } from "@/components/features/pages/editor/editor-header"
 import { PropertiesCard } from "@/components/features/pages/editor/properties-card"
 import { derivePageCapabilities } from "@/components/features/pages/editor/use-page-capabilities"
 import type { WirePageDetail } from "@/hooks/use-page-grants"
@@ -71,7 +73,7 @@ describe("the Properties card", () => {
     const card = screen.getByTestId("page-properties")
     // The address is a fact, not a field: the server refuses a slug change
     // through PATCH because every producer pushes to that address.
-    expect(within(card).getByText("/artifacts/cpage1")).toBeTruthy()
+    expect(within(card).getByText(`${window.location.origin}/artifacts/cpage1`)).toBeTruthy()
     expect(within(card).getByRole("button", { name: /copy address/i })).toBeTruthy()
     // §7.1 rule 1: the kind is printed, never trimmed off.
     expect(card.textContent).toContain("crew")
@@ -120,4 +122,20 @@ describe("where the Page is filed", () => {
     mount(PAGE)
     expect(document.querySelector("[data-slot='page-folder']")).toBeNull()
   })
+})
+
+it("copies the whole address, with the server's public one first", async () => {
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    mount()
+    expect(screen.getByText("https://crew.example.com/artifacts/cpage1")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /copy address/i }))
+    expect(writeText).toHaveBeenCalledWith("https://crew.example.com/artifacts/cpage1")
+    expect(await screen.findByText("Copied")).toBeTruthy()
+    cleanup()
+    render(<PageDetailsStrip slug={PAGE.slug!} page={PAGE} />)
+    expect(screen.getByText("https://crew.example.com/artifacts/cpage1")).toBeTruthy()
+  } finally { setPublicOrigin("") }
 })

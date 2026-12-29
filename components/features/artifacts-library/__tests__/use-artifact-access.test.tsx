@@ -36,3 +36,11 @@ it.each([[401, "signedout"], [403, "denied"], [404, "missing"], [500, "unknown"]
   const { result } = probe()
   await waitFor(() => expect(result.current).toBe(access))
 })
+
+it("does not wait for a catalog that failed", async () => {
+  apiFetch.mockResolvedValue(new Response(JSON.stringify({ slug: "price-list" }), { status: 200 }))
+  const client = new QueryClient()
+  const { result } = renderHook(() => useArtifactAccess("ws1", "@page1", true, true), { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> })
+  expect(result.current).toBe("loading")
+  await waitFor(() => expect(result.current).toBe("ok"))
+})

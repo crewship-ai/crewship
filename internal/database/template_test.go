@@ -31,10 +31,9 @@ import (
 // compiled into the binary being run. There is nothing on disk to go stale
 // between runs, and nothing to clear when a migration is added or edited.
 //
-// Tests that need an OLDER schema — applyRegistry up to a version, a raw
-// fixture of a legacy table, MigrateSkipping — do not use the template; they
-// keep building their own starting point, because the thing under test there
-// is the transition, not the destination. Tests that re-run one migration by
+// Upgrade tests can copy a snapshot immediately before the migration they
+// exercise. Raw legacy tables and MigrateSkipping still need custom fixtures.
+// Tests that re-run one migration by
 // deleting its ledger row and calling Migrate again work fine on a copy: the
 // copy is at head, and Migrate replays only the row they removed.
 
@@ -129,6 +128,10 @@ func copyMigratedTemplate(dst string) error {
 	if err != nil {
 		return err
 	}
+	return copyTemplateFile(src, dst)
+}
+
+func copyTemplateFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 		return fmt.Errorf("copy migrated template: mkdir: %w", err)
 	}
@@ -149,6 +152,84 @@ func copyMigratedTemplate(dst string) error {
 		return fmt.Errorf("copy migrated template: close: %w", err)
 	}
 	return nil
+}
+
+// Keep only clean prefixes. Each upgrade, including all later migrations,
+// runs on the test's own copy after it has seeded its particular case.
+var prefixTemplates = struct {
+	sync.Mutex
+	paths map[int]string
+}{paths: make(map[int]string)}
+
+func beforeMigrationPath(t *testing.T, version int) string {
+	t.Helper()
+	src := prefixTemplate(t, version)
+	dst := filepath.Join(t.TempDir(), "upgrade.db")
+	if err := copyTemplateFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+func prefixTemplate(t *testing.T, version int) string {
+	t.Helper()
+	prefixTemplates.Lock()
+	defer prefixTemplates.Unlock()
+	if path := prefixTemplates.paths[version]; path != "" {
+		return path
+	}
+
+	// Start from the nearest earlier snapshot, if any. Tests may run in
+	// any order. Never use a later schema with ledger entries removed.
+	var earlier int
+	for v := range prefixTemplates.paths {
+		if v < version && v > earlier {
+			earlier = v
+		}
+	}
+	work := filepath.Join(t.TempDir(), "work.db")
+	if earlier != 0 {
+		if err := copyTemplateFile(prefixTemplates.paths[earlier], work); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only the disposable builder can use NORMAL. Each test opens its
+	// private copy with its original connection settings.
+	db, err := Open(work, WithSynchronous(SynchronousNormal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, m := range migrations {
+		if m.version != version {
+			continue
+		}
+		ctx := t.Context()
+		if err := MigrateBefore(ctx, db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)), m.name); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(templateDir, fmt.Sprintf("before-%d.db", version))
+		if _, err := db.ExecContext(ctx, "VACUUM INTO ?", out); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(out, 0400); err != nil {
+			t.Fatal(err)
+		}
+		prefixTemplates.paths[version] = out
+		return out
+	}
+	t.Fatalf("migration v%d not in registry", version)
+	return ""
+}
+
+func openBeforeMigration(t *testing.T, version int) *DB {
+	t.Helper()
+	db, err := Open(beforeMigrationPath(t, version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 
 // openMigratedTestDB returns a fresh database at schema head, opened through

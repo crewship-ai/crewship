@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { RunEvidencePanel } from "../run-evidence-panel"
@@ -62,4 +63,15 @@ describe("RunEvidencePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /copy evidence/i }))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not copy evidence", { duration: Infinity }))
   })
+})
+
+it("Copy link starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<RunEvidencePanel workspaceId="ws" run={run} />)
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/activity?run=run_123"))
+  } finally { setPublicOrigin("") }
 })

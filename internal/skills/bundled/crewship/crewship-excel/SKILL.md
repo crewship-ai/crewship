@@ -1,7 +1,7 @@
 ---
 name: crewship-excel
 display_name: Excel
-version: 1.5.0
+version: 1.6.1
 category: DATA
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -44,6 +44,13 @@ live one: never copy it, never replace it with a new workbook, and never use a f
 a direct request to get around a refusal. A workbook file in your working
 directory is only a copy, and changing it changes nothing the person sees.
 
+## Numbers
+
+Write numbers as numbers with a decimal point, not as text the way people
+type them: `1234.5`, not `"1 234,50 Kč"`. Put the currency, the percent sign and
+the look of a date into the cell's format. A total leaves out a number stored
+as text and shows no error, so check that no amount went in as text.
+
 ## Live Sheet from Files
 
 Prefer MCP for interactive edits. Use CLI for automation with the same permissions.
@@ -60,6 +67,10 @@ sheet name. Chart the existing data if there is one clear source. Keep
 the original labels and units. Never invent prices. Check both tools
 before creating a sheet. If the chart needs local data, copy the source
 range in one write and verify the chart on the destination afterwards.
+
+To sort rows, look up `edit_workbook` with `craft_tools`. When it is offered,
+always send its `sort` with `craft_call`. It moves whole rows and knows the order of Czech and
+Slovak letters.
 
 For a new worksheet, look up `insert_sheet` first. Use it only when requested
 and offered. Confirm the saved version and sheet name before further edits.
@@ -89,6 +100,8 @@ instead of rewriting the cells yourself. It changes text cells that start
 with the prefix and the leading string literal of formulas, so `="L_"&E8`
 becomes `="Loan_"&E8` with the reference intact. If it answers
 `replace_not_contiguous`, call it again for each block of matching cells.
+
+Never use `write_range` to sort rows when the `sort` described above is offered.
 
 If the person authorized another change and `write_range` is offered, send
 one bounded write for the range you read, with the `read_receipt` from that

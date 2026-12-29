@@ -219,3 +219,14 @@ describe("trusted crew Manage sharing", () => {
     expect(()=>resourceShareReplacement(policy,crew,["manage"],[])).toThrow("Invalid resource operation");
   });
 });
+
+it("reads shares again when a gateway loses the write response", async () => {
+  mockApi(502)
+  show()
+  fireEvent.click(screen.getByRole("button", { name: "Share" }))
+  fireEvent.click(await screen.findByLabelText("Run"))
+  fireEvent.click(screen.getByRole("button", { name: "Save access for Client One" }))
+  expect(await screen.findByText(/couldn’t confirm/i)).toBeTruthy()
+  await waitFor(() => expect(h.fetch.mock.calls.filter(([url, init]) => url.includes("/members/member-1/access?") && !init?.method)).toHaveLength(2))
+  expect(writes()).toHaveLength(1)
+})

@@ -62,7 +62,14 @@ func artifactProjectCoreComponents() map[string]any {
 		"time_zone": described(str(), "IANA time zone of the person, such as Europe/Prague. The dates in the template are moved to around today there; UTC when left out."),
 	}), "slug", "name")
 	schemas["ArtifactProjectPublishRequest"] = object(mergeProps(manifestProps, map[string]any{"base_version": described(integer(1), "Latest version the caller read; a stale value returns 409 artifact_version_conflict without writing.")}), "base_version", "entrypoint", "files")
-	schemas["ArtifactProjectVersionRequest"] = object(map[string]any{"base_version": described(integer(1), "Latest version for compare-and-swap; neither restore nor share may race a newer save."), "version": described(integer(1), "Retained version to restore as a new version, or pin as the shared version.")}, "base_version", "version")
+	schemas["ArtifactProjectVersionRequest"] = object(map[string]any{"base_version": described(integer(1), "Latest version for compare-and-swap; a restore may not race a newer save."), "version": described(integer(1), "Retained version to restore as a new version.")}, "base_version", "version")
+	schemas["ArtifactProjectShareRequest"] = object(map[string]any{
+		"base_version": described(integer(1), "Latest version for compare-and-swap; a share may not race a newer save."), "version": described(integer(1), "Retained version to pin as the shared version."),
+		"dry_run": described(boolean(), "Write nothing and return who can open the artifact once it is shared."), "confirm": described(boolean(), "Confirm exactly the list that `review_token` was returned with. Required for a private artifact."),
+		"review_token":      described(str(), "From the dry run. It covers the versions, everyone who would get access and the listed links."),
+		"keep_public_links": described(boolean(), "Leave it out. A share that ends privacy keeps no links from before: true returns 400 `share_keeps_no_links` and nothing is shared."),
+		"keep_client_links": described(boolean(), "Leave it out, like `keep_public_links`."),
+	}, "base_version", "version")
 	schemas["ArtifactProjectConsentRequest"] = object(map[string]any{"run_id": str(), "page_id": str()}, "run_id")
 	schemas["ArtifactProjectConsentResponse"] = object(map[string]any{"run_id": str(), "page_id": str(), "expires_at": stamp(), "authorized": boolean()}, "run_id", "page_id", "expires_at", "authorized")
 	appProblems := func(description string) map[string]any {
@@ -114,7 +121,23 @@ func artifactProjectCoreComponents() map[string]any {
 		"collections": described(list(str()), "The `collection` of every list shown for that App, in the same order; required with allow. When the App shows others by now, nothing is allowed."),
 	}, "decision")
 	schemas["ArtifactProjectShareResponse"] = object(map[string]any{"shared_version": integer(1), "url": str(), "warnings": appProblems("Findings about the shared App made of blocks (app.json), such as an attached file that is not the picture its name says. Omitted when there are none.")}, "shared_version", "url")
+	shareLink := object(map[string]any{"label": str(), "expires_at": stamp()})
+	schemas["ArtifactShareOpening"] = object(map[string]any{
+		"ends_private": described(boolean(), "The artifact is private and sharing ends that. When false there is nothing to review."), "version": integer(1), "latest_version": integer(1),
+		"subjects": list(object(map[string]any{
+			"subject_type": map[string]any{"type": "string", "enum": []string{"user", "crew", "agent"}}, "label": str(),
+			"sees":     map[string]any{"type": "string", "enum": []string{"shared", "latest", "name"}, "description": "Which version a person reads. Omitted for a crew and an agent. name is used for workbooks only: through this grant they see that it exists, not its contents."},
+			"can_edit": boolean(), "can_comment": boolean(), "via_folder": described(boolean(), "Only the folder lets them in; otherwise something on the artifact does."),
+		}, "subject_type", "label", "can_edit", "can_comment", "via_folder")),
+		"withheld_crews":    described(boolean(), "Crews the caller may not see get access too. Nobody is listed, or listed with more rights, for being in one."),
+		"withheld_can_edit": described(boolean(), "One of those crews can edit."),
+		"folder":            str(), "folder_agents": map[string]any{"type": "string", "enum": []string{"none", "read", "propose"}, "description": "The folder's rule for the agents of its crew."},
+		"public_links": described(list(shareLink), "Links that the share revokes."), "client_links": list(shareLink),
+		"review_token": str(),
+		"warnings":     appProblems("Findings about the App made of blocks (app.json). Omitted when there are none."),
+	}, "ends_private", "version", "latest_version", "subjects", "withheld_crews", "withheld_can_edit", "folder_agents", "public_links", "client_links")
 	schemas["ArtifactProjectError"] = object(map[string]any{"error": str(), "code": str(),
+		"preview":    described(ref("ArtifactShareOpening"), "With code stale_review: the new list, with its own review_token."),
 		"problems":   appProblems("With code app_invalid: what is wrong in app.json. At most 20 entries."),
 		"missing":    map[string]any{"type": "array", "items": str(), "description": "With code app_files_missing: files the version shows that are not attached to it."},
 		"suggestion": described(str(), "With code artifact_address_taken: a free address close to the one asked for."),

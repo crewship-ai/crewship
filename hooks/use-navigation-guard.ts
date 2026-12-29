@@ -32,13 +32,21 @@ import { useRouter } from "next/navigation"
  */
 export type NavigationGuard = (retry: () => void) => boolean
 
-const guards = new Set<NavigationGuard>()
+// One entry per registration, not per function: a surface that registers again after it agreed may hold new work.
+const guards = new Set<{ guard: NavigationGuard; closer?: object | null }>()
+
+/**
+ * The Close of the document this is inside of, for a surface that puts something else in that document's place. It runs
+ * that Close, which saves and asks by itself: the document's guard is then not asked as well, everyone else's is.
+ */
+export const DocumentCloser = React.createContext<object | null>(null)
 
 /** Returns an unregister function. */
-export function registerNavigationGuard(guard: NavigationGuard): () => void {
-  guards.add(guard)
+export function registerNavigationGuard(guard: NavigationGuard, closer?: object | null): () => void {
+  const entry = { guard, closer }
+  guards.add(entry)
   return () => {
-    guards.delete(guard)
+    guards.delete(entry)
   }
 }
 
@@ -46,16 +54,37 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
  * True when every registered guard allows the navigation. A guard that throws
  * is treated as allowing it: a broken guard must not be able to wedge the
  * whole application into a state where nothing can be navigated away from.
+ *
+ * Two surfaces can hold unsaved work at once. The `retry` a guard gets goes on
+ * with the others that are registered by then, and `retry` itself runs only
+ * after the last one agreed. Whoever agreed is not asked again.
+ *
+ * `closers`: whose guards are not asked: the document that `retry` closes through its own Close, see `DocumentCloser`,
+ * and one that `retry` only shows again.
  */
-export function navigationAllowed(retry: () => void): boolean {
-  for (const guard of guards) {
-    try {
-      if (!guard(retry)) return false
-    } catch {
-      // Deliberately ignored; see above.
+export function navigationAllowed(retry: () => void, ...closers: (object | null | undefined)[]): boolean {
+  const agreed = new Set<object>()
+  const ask = (): boolean => {
+    for (const entry of Array.from(guards)) {
+      if (agreed.has(entry) || !guards.has(entry) || entry.closer && closers.includes(entry.closer)) continue
+      try {
+        if (!entry.guard(() => { agreed.add(entry); if (ask()) retry() })) return false
+      } catch {
+        // Deliberately ignored; see above.
+      }
+      agreed.add(entry)
     }
+    return true
   }
-  return true
+  return ask()
+}
+
+/**
+ * Run `go` now, or once the person agreed to leave their unsaved edits. For a
+ * move that is not a router push: a selection kept in the address or in state.
+ */
+export function guardNavigation(go: () => void): void {
+  if (navigationAllowed(go)) go()
 }
 
 /**
@@ -89,6 +118,12 @@ export function useGuardedRouter(): ReturnType<typeof useRouter> {
 }
 
 /**
+ * For a link whose own click handler opens its target inside this page, where what is open is asked before it is
+ * replaced. When it leaves the page after all, it has to go through `useGuardedRouter`.
+ */
+export const OPENS_IN_PAGE = { "data-opens-in-page": "" }
+
+/**
  * Which clicks are this module's business.
  *
  * Deliberately narrow: anything a person could reasonably expect to escape the
@@ -103,7 +138,7 @@ export function interceptableHref(event: MouseEvent): string | null {
   if (!(target instanceof Element)) return null
   const anchor = target.closest("a")
   if (!(anchor instanceof HTMLAnchorElement)) return null
-  if (anchor.hasAttribute("download")) return null
+  if (anchor.hasAttribute("download") || anchor.hasAttribute("data-opens-in-page")) return null
   const explicitTarget = anchor.getAttribute("target")
   if (explicitTarget !== null && explicitTarget !== "_self") return null
   const href = anchor.getAttribute("href")
@@ -120,29 +155,40 @@ export function interceptableHref(event: MouseEvent): string | null {
   return url.pathname + url.search + url.hash
 }
 
+type Router = ReturnType<typeof useRouter>
+
+// One listener for the page, however many surfaces registered: with one each, a click both agreed to was asked about twice.
+const armed = new Set<{ router: Router }>()
+
+function onLinkClick(event: MouseEvent): void {
+  const href = interceptableHref(event)
+  if (href === null) return
+  const router = Array.from(armed).at(-1)?.router
+  if (!router) return
+  // The listener is on capture so the decision happens before Next's own
+  // handler starts the navigation; `stopPropagation` is what keeps it
+  // from starting at all when a guard refuses.
+  if (navigationAllowed(() => router.push(href))) return
+  event.preventDefault()
+  event.stopPropagation()
+}
+
 /**
  * Register for the lifetime of a component, and while registered, put the same
  * question in front of every in-app link.
  */
-export function useNavigationGuard(guard: NavigationGuard, enabled: boolean): void {
+export function useNavigationGuard(guard: NavigationGuard, enabled: boolean, closer?: object | null): void {
   const router = useRouter()
   useEffect(() => {
     if (!enabled) return
-    const unregister = registerNavigationGuard(guard)
-    const onClick = (event: MouseEvent) => {
-      const href = interceptableHref(event)
-      if (href === null) return
-      // The listener is on capture so the decision happens before Next's own
-      // handler starts the navigation; `stopPropagation` is what keeps it
-      // from starting at all when a guard refuses.
-      if (navigationAllowed(() => router.push(href))) return
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    document.addEventListener("click", onClick, true)
+    const unregister = registerNavigationGuard(guard, closer), entry = { router }
+    armed.add(entry)
+    // Adding the same function again changes nothing.
+    document.addEventListener("click", onLinkClick, true)
     return () => {
-      document.removeEventListener("click", onClick, true)
+      armed.delete(entry)
+      if (armed.size === 0) document.removeEventListener("click", onLinkClick, true)
       unregister()
     }
-  }, [guard, enabled, router])
+  }, [guard, enabled, router, closer])
 }

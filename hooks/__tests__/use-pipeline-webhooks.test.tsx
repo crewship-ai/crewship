@@ -67,6 +67,20 @@ describe("pipeline webhook configuration", () => {
     expect(fetchMock.mock.calls[1]).toEqual(["/api/v1/workspaces/ws/pipeline-webhooks/hook", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }])
     expect(result.current.webhooks[0]?.enabled).toBe(false)
   })
+  it("says how creating ended is not known when the answer broke off, and reads the list again", async () => {
+    fetchMock.mockResolvedValueOnce(response([])).mockResolvedValueOnce(new Response('{"id":"ho', { status: 201 })).mockResolvedValueOnce(response([webhook]))
+    const { result } = renderHook(() => usePipelineWebhooks("ws"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await expect(result.current.create({ name: "Deploy" })).rejects.toThrow(/Check the list of triggers/) })
+    expect(result.current.webhooks).toEqual([webhook])
+  })
+  it("says a saved change is not confirmed when its answer broke off, and reads the list again", async () => {
+    fetchMock.mockResolvedValueOnce(response([webhook])).mockResolvedValueOnce(new Response('{"id":"ho')).mockResolvedValueOnce(response([{ ...webhook, name: "First" }]))
+    const { result } = renderHook(() => usePipelineWebhooks("ws"))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await expect(result.current.update("hook", { name: "First" })).rejects.toThrow(/couldn’t confirm the save/) })
+    expect(result.current.webhooks[0]?.name).toBe("First")
+  })
   it.each(["create", "update"] as const)("surfaces the server's %s refusal without refreshing configuration", async operation => {
     fetchMock.mockResolvedValueOnce(response([webhook])).mockResolvedValueOnce(new Response("permission denied", { status: 403 }))
     const { result } = renderHook(() => usePipelineWebhooks("ws"))

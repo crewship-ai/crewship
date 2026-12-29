@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { encodeApiPathSegment, requireApiPathSegment } from "@/lib/api-path-segment"
 import { apiFetch } from "@/lib/api-fetch"
+import { contentHash } from "@/lib/content-hash"
 
 type FileVersion = { id: string; name: string; size_bytes: number; sha256: string; created_at: string }
 
@@ -36,8 +37,7 @@ export function RestrictedFiles({ chatId, workspaceId, refreshKey }: { chatId: s
       if (!response.ok) throw new Error("File is unavailable. Your access may have changed.")
       const content = await response.blob()
       if (content.size !== file.size_bytes) throw new Error("Download was interrupted. Refresh and try again.")
-      const checksum = await crypto.subtle.digest("SHA-256", await content.arrayBuffer())
-      const hash = Array.from(new Uint8Array(checksum), byte => byte.toString(16).padStart(2, "0")).join("")
+      const hash = await contentHash(new Uint8Array(await content.arrayBuffer()))
       if (hash !== file.sha256) throw new Error("Download was interrupted. Refresh and try again.")
       const url = URL.createObjectURL(content)
       const link = document.createElement("a")

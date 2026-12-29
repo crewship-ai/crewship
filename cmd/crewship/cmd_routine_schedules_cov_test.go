@@ -508,7 +508,7 @@ func TestScheduleNow_RunE(t *testing.T) {
 		t.Errorf("handler 404 path: got %v", err)
 	}
 
-	stub.OnPost(schedulesPath+"/sch1/run", clitest.JSONResponse(200, map[string]string{"run_id": "r1"}))
+	stub.OnPost(schedulesPath+"/sch1/run", clitest.JSONResponse(200, map[string]string{"run_id": "r1", "status": "COMPLETED"}))
 	out := captureStdoutCovCli2(t, func() {
 		if err := routineSchedulesNowCmd.RunE(routineSchedulesNowCmd, []string{"sch1"}); err != nil {
 			t.Errorf("now: %v", err)
@@ -521,7 +521,7 @@ func TestScheduleNow_RunE(t *testing.T) {
 	// Non-404 API error surfaces via CheckError.
 	stub.OnPost(schedulesPath+"/sch1/run", clitest.ErrorResponse(500, "scheduler offline"))
 	err = routineSchedulesNowCmd.RunE(routineSchedulesNowCmd, []string{"sch1"})
-	if err == nil || !strings.Contains(err.Error(), "scheduler offline") {
+	if err == nil || strings.Contains(err.Error(), "scheduler offline") || !strings.Contains(err.Error(), "--idempotency-key cli-") {
 		t.Errorf("500 path: got %v", err)
 	}
 }

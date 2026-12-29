@@ -57,6 +57,22 @@ type drawing struct {
 	// Foreign are the handles other applications' extended data (1005)
 	// points to, outside CADCraft's own (matrix: "Přečíslování handle").
 	Foreign []foreignRef
+	// Measured names the entities each dimension measures, from the DIMASSOC
+	// objects and CADCraft's own link data on the dimension.
+	Measured map[string][]string
+	// Links counts the DIMASSOC objects of each dimension, LinkDicts the
+	// dictionaries that belong to it and hold nothing but such a link.
+	Links, LinkDicts map[string]int
+	// Classes are the C++ names of the class records, upper case.
+	Classes map[string]bool
+}
+
+// dictionary is an OBJECTS dictionary while it is read: the entity it belongs
+// to, if one, and the names of its entries.
+type dictionary struct {
+	owner   string
+	owned   bool
+	entries []string
 }
 
 // foreignRef is one handle another application's data holds.
@@ -198,8 +214,16 @@ func parseDXF(raw []byte) (*drawing, error) {
 	}
 	tg := targets(lines)
 	canonical := func(code int, v string) string { return canonical(code, v, tg) }
-	var curHandle, curApp string
-	d := &drawing{Entities: map[string]*entity{}, Records: map[string]int{}, Names: map[string]bool{}, Header: map[string]bool{}, Tables: map[string][]group{}, HeaderValues: map[string]string{}}
+	var curHandle, curApp, dimension string
+	d := &drawing{Entities: map[string]*entity{}, Records: map[string]int{}, Names: map[string]bool{}, Header: map[string]bool{}, Tables: map[string][]group{}, HeaderValues: map[string]string{}, Measured: map[string][]string{}, Links: map[string]int{}, LinkDicts: map[string]int{}, Classes: map[string]bool{}}
+	var dict *dictionary
+	inList := false // between 102 {… and 102 }: reactors, not the owner
+	endRecord := func() {
+		if dict != nil && dict.owner != "" && len(dict.entries) == 1 && dict.entries[0] == "ACAD_DIMASSOC" {
+			d.LinkDicts[dict.owner]++
+		}
+		dict, inList = nil, false
+	}
 	var section, block, recType string
 	var cur *entity
 	var rec []group // the current table record's groups until its name is read
@@ -213,8 +237,9 @@ func parseDXF(raw []byte) (*drawing, error) {
 		}
 		value := strings.TrimRight(lines[i+1], "\r")
 		if code == 0 {
+			endRecord()
 			cur, inBlockHeader, nameDone = nil, false, false
-			curHandle, curApp = "", ""
+			curHandle, curApp, dimension = "", "", ""
 			rec, recKey = nil, ""
 			recType = strings.TrimSpace(value)
 			switch {
@@ -237,6 +262,9 @@ func parseDXF(raw []byte) (*drawing, error) {
 				d.Entities[fmt.Sprintf("?%d", seq)] = cur
 			case section != "" && section != "HEADER":
 				d.Records[section+"/"+recType]++
+				if section == "OBJECTS" && recType == "DICTIONARY" {
+					dict = &dictionary{}
+				}
 			}
 			continue
 		}
@@ -263,6 +291,25 @@ func parseDXF(raw []byte) (*drawing, error) {
 			} else {
 				rec = append(rec, group{code, canonical(code, value)})
 			}
+		case section == "CLASSES" && code == 2:
+			d.Classes[strings.ToUpper(strings.TrimSpace(value))] = true
+		case dict != nil && code == 102:
+			inList = strings.HasPrefix(strings.TrimSpace(value), "{")
+		case dict != nil && code == 330 && !inList && !dict.owned:
+			dict.owned = true
+			if h, ok := strings.CutPrefix(strings.Trim(canonical(code, value), "<>"), "entity "); ok {
+				dict.owner = h
+			}
+		case dict != nil && code == 3:
+			dict.entries = append(dict.entries, strings.ToUpper(strings.TrimSpace(value)))
+		case section == "OBJECTS" && recType == "DIMASSOC" && (code == 330 || code == 331):
+			h, ok := strings.CutPrefix(strings.Trim(canonical(code, value), "<>"), "entity ")
+			if ok && code == 330 {
+				dimension = h
+				d.Links[h]++
+			} else if ok && dimension != "" {
+				d.Measured[dimension] = append(d.Measured[dimension], h)
+			}
 		case cur != nil && code == 5 && len(cur.Groups) == 0:
 			h := strings.ToUpper(strings.TrimLeft(strings.TrimSpace(value), "0"))
 			for k, e := range d.Entities {
@@ -285,12 +332,16 @@ func parseDXF(raw []byte) (*drawing, error) {
 			if code == 1005 && curApp != "" && !own(curApp) && c != "<null>" {
 				d.Foreign = append(d.Foreign, foreignRef{Entity: curHandle, App: curApp, Handle: normHandle(value), Target: strings.Trim(c, "<>")})
 			}
+			if h, ok := strings.CutPrefix(strings.Trim(c, "<>"), "entity "); ok && code == 1005 && curApp == "CADCRAFT" && cur.Type == "DIMENSION" {
+				d.Measured[curHandle] = append(d.Measured[curHandle], h)
+			}
 			cur.Groups = append(cur.Groups, group{code, c})
 		}
 		if pointer(code) && strings.TrimSpace(value) != "" && canonical(code, value) == "<dangling>" {
 			d.Dangling++
 		}
 	}
+	endRecord()
 	return d, nil
 }
 
@@ -349,6 +400,26 @@ func sameEntity(a, b *entity) bool {
 		}
 	}
 	return true
+}
+
+// sameShape reports whether an entity has the same geometry in both drawings:
+// its coordinates, sizes and angles, not its layer or colour. Zeros are left
+// out, since a first save writes the ones another program left out.
+func sameShape(a, b *entity) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	shape := func(e *entity) []group {
+		var out []group
+		for _, g := range e.Groups {
+			linetypeScale := g.Code == 48
+			if (g.Code >= 10 && g.Code <= 59 && !linetypeScale || g.Code == 90) && g.Value != "0" {
+				out = append(out, g)
+			}
+		}
+		return out
+	}
+	return a.Type == b.Type && sameGroups(shape(a), shape(b))
 }
 
 // recordDiff names the table records and header variables that differ:

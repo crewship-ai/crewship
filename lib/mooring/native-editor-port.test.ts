@@ -1,14 +1,14 @@
 import { webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { createNativeEditorPort, type NativeEditorPortOptions, type NativeStructuredPort } from "./native-editor-port"
+import { createNativeEditorPort, nativeWriteAccessMs, type NativeEditorPortOptions, type NativeStructuredPort } from "./native-editor-port"
 import { createSingleEditorSave, type NativeSaveRequest } from "./single-editor-save"
 
 beforeEach(() => vi.stubGlobal("crypto", webcrypto))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
-function rig(applicationId: "wordcraft" | "gridcraft" = "wordcraft", accessRequired = false, workbookFormat?: "xlsx") {
+function rig(applicationId: "wordcraft" | "gridcraft" = "wordcraft", accessRequired = false, workbookFormat?: "xlsx", drawn?: () => boolean) {
   const port = { postMessage: vi.fn(), onmessage: null, start: vi.fn(), close: vi.fn() } satisfies NativeStructuredPort
   const frame = { postMessage: vi.fn() }, peer = {}
-  const options: NativeEditorPortOptions = { applicationId, workbookFormat, enginePin: "pinned-engine", bundle: "a".repeat(64), frame, scope: { workspaceId: "w", pageId: "p", baseVersion: "1", generation: "9007199254740993", sessionId: "public-tab" }, createChannel: () => ({ port1: port, port2: peer }), onChanged: vi.fn(), onSaveRequest: vi.fn(), onError: vi.fn() }
+  const options: NativeEditorPortOptions = { drawn, applicationId, workbookFormat, enginePin: "pinned-engine", bundle: "a".repeat(64), frame, scope: { workspaceId: "w", pageId: "p", baseVersion: "1", generation: "9007199254740993", sessionId: "public-tab" }, createChannel: () => ({ port1: port, port2: peer }), onChanged: vi.fn(), onSaveRequest: vi.fn(), onError: vi.fn() }
   if (accessRequired) options.requireAccessProtocol = true
   const adapter = createNativeEditorPort(options)
   const hello = { source: frame, origin: "null", data: { type: `${applicationId}:hello`, protocol: workbookFormat ? 2 : 1, bundle: options.bundle } }
@@ -334,10 +334,30 @@ it("bounds access transitions and retires a timed-out unlock", async () => {
   const request = latest(r)
   await expect(r.adapter.setReadOnly(true, signal())).rejects.toThrow("native_access_unavailable")
   expect(latest(r)).toBe(request)
-  await vi.advanceTimersByTimeAsync(10_001)
+  await vi.advanceTimersByTimeAsync(30_001)
   await expect(changing).rejects.toThrow("native_access_unconfirmed")
   expect(r.options.onError).toHaveBeenCalledWith("native_access_unconfirmed")
   expect(r.port.close).toHaveBeenCalled()
+})
+it.each(["wordcraft", "gridcraft"] as const)("waits for a slow computer to make %s writable, and locks it on the short deadline", async app => {
+  const r = rig(app); await bootstrap(r)
+  r.receive({ type: `${app}:ready`, version: "1", accessProtocol: 1, readOnly: true })
+  vi.useFakeTimers()
+  const unlocking = r.adapter.setReadOnly(false, signal()); void unlocking.catch(() => {})
+  await vi.advanceTimersByTimeAsync(29_000)
+  expect(r.options.onError).not.toHaveBeenCalled()
+  r.receive({ type: `${app}:access`, requestId: latest(r).requestId, readOnly: false })
+  await expect(unlocking).resolves.toBe(false)
+  const locking = r.adapter.setReadOnly(true, signal()); void locking.catch(() => {})
+  await vi.advanceTimersByTimeAsync(10_001)
+  await expect(locking).rejects.toThrow("native_access_unconfirmed")
+  expect(r.port.close).toHaveBeenCalled()
+})
+it("gives an editor time to turn writable by what its document may take to open and by what it took", () => {
+  expect(nativeWriteAccessMs(30_000, 800)).toBe(30_000)
+  expect(nativeWriteAccessMs(30_000, 20_000)).toBe(60_000)
+  expect(nativeWriteAccessMs(90_000, 2_000)).toBe(90_000)
+  expect(nativeWriteAccessMs(360_000, 300_000)).toBe(180_000)
 })
 it("keeps a Word manual save ticket when a failure message exceeds the native UTF-8 limit", async () => {
   const r = rig(); await bootstrap(r)
@@ -630,4 +650,144 @@ it("passes any other editor error text through unchanged", async () => {
   r.receive({ type: "gridcraft:native-exported", requestId: latest(r).requestId, error: "No workbook is open." })
   await expect(snapshot).rejects.toThrow("No workbook is open.")
   r.adapter.close()
+})
+it("waits for an editor the browser does not draw, and takes silence for a failure once it does", async () => {
+  let drawn = true
+  const r = rig("wordcraft", false, undefined, () => drawn); await bootstrap(r)
+  r.receive({ type: "wordcraft:ready", version: "1", accessProtocol: 1, readOnly: true })
+  vi.useFakeTimers(); drawn = false
+  const snapshot = r.adapter.snapshot(signal()); void snapshot.catch(() => {})
+  await vi.advanceTimersByTimeAsync(120_000)
+  drawn = true; reply(r, latest(r)); await expect(snapshot).resolves.toMatchObject({ bytes })
+  drawn = false
+  const locking = r.adapter.setReadOnly(true, signal()); void locking.catch(() => {})
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(r.options.onError).not.toHaveBeenCalled(); expect(r.port.close).not.toHaveBeenCalled()
+  drawn = true; r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: true })
+  await expect(locking).resolves.toBe(true)
+  const again = r.adapter.setReadOnly(true, signal()).catch((error: Error) => error.message)
+  await vi.advanceTimersByTimeAsync(300_000)
+  expect(await again).toBe("native_access_unconfirmed"); expect(r.port.close).toHaveBeenCalled()
+})
+
+it("speaks to Word as before: no input to follow and no copies beside its saves", async () => {
+  const onInput = vi.fn(), r = rig(); r.options.onInput = onInput
+  await bootstrap(r)
+  expect(r.adapter.copies).toBeUndefined(); expect(r.adapter.copy).toBeUndefined()
+  r.receive({ type: "wordcraft:changed", document: "bound", revision: "opaque:2" })
+  const snapshot = r.adapter.snapshot(signal()); void snapshot.catch(() => {})
+  expect(r.port.postMessage.mock.calls.map(([message]) => (message as { type: string }).type)).toEqual(["wordcraft:snapshot"])
+  expect(onInput).not.toHaveBeenCalled()
+  r.adapter.close()
+})
+async function writableWord() {
+  const r = rig("wordcraft", true); r.adapter.loaded(); r.adapter.handleWindowMessage(r.hello)
+  r.receive({ type: "wordcraft:ready", version: "0.21.0", accessProtocol: 1, readOnly: true }); await bootstrapped(r)
+  const unlocked = r.adapter.setReadOnly(false, signal()); r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: false }); await unlocked
+  r.port.postMessage.mockClear(); return r
+}
+async function bootstrapped(r: ReturnType<typeof rig>) {
+  const boot = r.adapter.bootstrap(bytes, signal()); void boot.catch(() => {})
+  reply(r, latest(r), "seed"); await vi.waitFor(() => expect(latest(r).type).toBe("wordcraft:open"))
+  r.receive({ type: "wordcraft:opened", requestId: latest(r).requestId, document: "bound", revision: "opaque-open" })
+  await vi.waitFor(() => expect(latest(r).type).toBe("wordcraft:snapshot")); reply(r, latest(r)); await boot
+}
+it("asks Word for the keyboard and takes only the answer to the latest question", async () => {
+  const r = await writableWord()
+  const first = r.adapter.confirmKeyboard!(signal(), 1_000), firstId = latest(r).requestId
+  expect(latest(r)).toEqual({ type: "wordcraft:confirm-keyboard", requestId: expect.any(String) })
+  const second = r.adapter.confirmKeyboard!(signal(), 1_000), secondId = latest(r).requestId
+  expect(await first).toBe(false); expect(secondId).not.toBe(firstId)
+  const settled = vi.fn(); void second.then(settled)
+  r.receive({ type: "wordcraft:keyboard", requestId: firstId }); await flush(); expect(settled).not.toHaveBeenCalled()
+  r.receive({ type: "wordcraft:keyboard", requestId: secondId }); expect(await second).toBe(true)
+  r.receive({ type: "wordcraft:keyboard", requestId: secondId }); expect(r.options.onError).not.toHaveBeenCalled(); r.adapter.close()
+})
+it("a question about the keyboard ends with no when it is given up, late, locked or closed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const r = await writableWord(), left = new AbortController()
+  const given = r.adapter.confirmKeyboard!(left.signal, 1_000); left.abort(); expect(await given).toBe(false)
+  const late = r.adapter.confirmKeyboard!(signal(), 1_000), lateId = latest(r).requestId
+  await vi.advanceTimersByTimeAsync(1_000); expect(await late).toBe(false)
+  r.receive({ type: "wordcraft:keyboard", requestId: lateId }); expect(r.options.onError).not.toHaveBeenCalled()
+  const locked = r.adapter.confirmKeyboard!(signal(), 1_000), lock = r.adapter.setReadOnly(true, signal()); expect(await locked).toBe(false)
+  r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: true }); await lock
+  r.port.postMessage.mockClear(); expect(await r.adapter.confirmKeyboard!(signal(), 1_000)).toBe(false); expect(r.port.postMessage).not.toHaveBeenCalled()
+  const again = r.adapter.setReadOnly(false, signal()); r.receive({ type: "wordcraft:access", requestId: latest(r).requestId, readOnly: false }); await again
+  const closed = r.adapter.confirmKeyboard!(signal(), 1_000); r.adapter.close(); expect(await closed).toBe(false)
+})
+it("a very late answer about the keyboard keeps the connection, a malformed one ends it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const r = await writableWord(), late = r.adapter.confirmKeyboard!(signal(), 1_000), lateId = latest(r).requestId
+  await vi.advanceTimersByTimeAsync(1_000); expect(await late).toBe(false)
+  expect(latest(r)).toEqual({ type: "wordcraft:cancel-keyboard", requestId: lateId })
+  // The port remembers the last 64 finished requests.
+  for (let at = 0; at < 70; at++) { const copy = r.adapter.snapshot(signal()); reply(r, latest(r)); await copy }
+  r.receive({ type: "wordcraft:keyboard", requestId: lateId }); expect(r.options.onError).not.toHaveBeenCalled()
+  const next = r.adapter.confirmKeyboard!(signal(), 1_000); r.receive({ type: "wordcraft:keyboard", requestId: latest(r).requestId }); expect(await next).toBe(true)
+  r.receive({ type: "wordcraft:keyboard", requestId: lateId, extra: true }); expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})
+const input = (r: ReturnType<typeof rig>, sequence: unknown, done = false) => r.receive({ type: done ? "wordcraft:input-done" : "wordcraft:input", document: "bound", sequence })
+const sent = (r: ReturnType<typeof rig>) => r.port.postMessage.mock.calls.map(call => call[0])
+async function watched() { const r = rig(); await bootstrap(r); r.adapter.watchInput!(); return r }
+it("asks Word once to announce input, and only after the document is open", async () => {
+  const r = rig(); r.adapter.loaded(); r.adapter.handleWindowMessage(r.hello)
+  r.adapter.watchInput!(); expect(sent(r)).not.toContainEqual({ type: "wordcraft:watch-input" }); r.adapter.close()
+  const open = await watched(); open.adapter.watchInput!()
+  expect(sent(open)).toEqual([{ type: "wordcraft:watch-input" }]); open.adapter.close()
+  const sheet = rig("gridcraft"); await bootstrap(sheet); sheet.adapter.watchInput!()
+  expect(sheet.port.postMessage).not.toHaveBeenCalled(); sheet.adapter.close()
+})
+it("an arrow, a copy or a cancelled composition reaches Word and ends without a change", async () => {
+  const r = await watched()
+  input(r, 1); expect(r.adapter.inputPending).toBe(true)
+  const settled = r.adapter.settleInput!(signal(), 1000)
+  input(r, 1, true); expect(await settled).toBe("settled")
+  expect(r.adapter.inputPending).toBe(false)
+  expect(r.options.onChanged).not.toHaveBeenCalled(); expect(r.options.onSaveRequest).not.toHaveBeenCalled()
+  // Neither a snapshot nor a copy was asked for.
+  expect(r.port.postMessage).toHaveBeenCalledTimes(1); r.adapter.close()
+})
+it("typed, pasted or deleted text is reported as a change before its input is settled", async () => {
+  const r = await watched(), order: string[] = []
+  vi.mocked(r.options.onChanged).mockImplementation(() => { order.push("changed") })
+  input(r, 1)
+  const settled = r.adapter.settleInput!(signal(), 1000).then(outcome => order.push(outcome))
+  r.receive({ type: "wordcraft:changed", document: "bound", revision: "r2" }); input(r, 1, true)
+  await settled; expect(order).toEqual(["changed", "settled"]); r.adapter.close()
+})
+it("another character during the wait has to be dealt with as well", async () => {
+  const r = await watched(), done = vi.fn()
+  input(r, 1); void r.adapter.settleInput!(signal(), 1000).then(done)
+  input(r, 2); input(r, 1, true); await flush()
+  expect(done).not.toHaveBeenCalled(); expect(r.adapter.inputPending).toBe(true)
+  input(r, 2, true); await flush(); expect(done).toHaveBeenCalledWith("settled"); r.adapter.close()
+})
+it("a late answer to an older input takes back neither newer input nor a reported change", async () => {
+  const r = await watched()
+  input(r, 1); r.receive({ type: "wordcraft:changed", document: "bound", revision: "r2" }); input(r, 2)
+  input(r, 2, true); input(r, 3); input(r, 1, true)
+  expect(r.adapter.inputPending).toBe(true); expect(r.options.onChanged).toHaveBeenCalledTimes(1)
+  expect(r.options.onError).not.toHaveBeenCalled(); r.adapter.close()
+})
+it("input Word does not answer in time, given up or cut off stays unclear", async () => {
+  const r = await watched(); input(r, 1)
+  vi.useFakeTimers()
+  const late = r.adapter.settleInput!(signal(), 500); await vi.advanceTimersByTimeAsync(500); expect(await late).toBe("unclear")
+  vi.useRealTimers()
+  const stop = new AbortController(), given = r.adapter.settleInput!(stop.signal, 1000); stop.abort(); expect(await given).toBe("unclear")
+  const cut = r.adapter.settleInput!(signal(), 1000); r.adapter.close(); expect(await cut).toBe("unclear")
+  expect(await r.adapter.settleInput!(signal(), 1000)).toBe("unclear")
+})
+it("a Word that was not asked behaves as before, and nothing waits for it", async () => {
+  const r = rig(); await bootstrap(r)
+  expect(r.adapter.inputPending).toBe(false); expect(await r.adapter.settleInput!(signal(), 1000)).toBe("settled")
+  r.receive({ type: "wordcraft:changed", document: "bound", revision: "r2" }); expect(r.options.onChanged).toHaveBeenCalledTimes(1)
+  // Only an editor that was asked may say this.
+  input(r, 1); expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})
+it.each([["a repeated number", [1, 1], false], ["an answer to input never announced", [1, 2], true], ["no whole number", [1.5], false], ["text", ["1"], false]] as const)("%s ends the connection", async (_name, sequences, done) => {
+  const r = await watched()
+  sequences.forEach((sequence, index) => input(r, sequence, done && index === sequences.length - 1))
+  expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
 })

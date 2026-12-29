@@ -1,5 +1,6 @@
 "use client"
 
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import { CircleCheck, Loader2 } from "lucide-react"
@@ -7,6 +8,7 @@ import { toast } from "@/lib/toast"
 
 import { cn } from "@/lib/utils"
 import { registerNavigationGuard } from "@/hooks/use-navigation-guard"
+import { guardTraversal } from "@/lib/navigation-history-guard"
 import { Button } from "@/components/ui/button"
 import {
   AlertDialog,
@@ -31,7 +33,7 @@ import {
  * Why one bar and not a Save per card: on a long page the card's own Save is
  * off screen, and people leave without saving. The bar is always in view, and
  * the page asks before anyone leaves with edits pending (links, the section
- * nav, a reload).
+ * nav, the browser's Back, a reload).
  *
  * Errors never sit inside a card: a failed save is a toast in the bottom-right
  * corner that stays until dismissed and offers Retry; the edits are kept.
@@ -107,12 +109,16 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === "string" ? e : "Save failed."
 }
 
-export function PageSaveProvider({ children, guardLeaving = true }: {
+export function PageSaveProvider({ children, guardLeaving = true, placeKeys }: {
   children: React.ReactNode
   /** False when the host page asks its own "leave with unsaved work?" (the
    *  Pages editor, whose guard owns Back and its address): the bar then only
    *  saves and discards, so the person is asked once, not twice. */
   guardLeaving?: boolean
+  /** Query parameters that name what this page edits. Back between addresses
+   *  that agree on them (a tab of the same routine) keeps the edits, so it is
+   *  not asked about. Without it any other query counts as leaving. */
+  placeKeys?: readonly string[]
 }) {
   const router = useRouter()
   const [entries, setEntries] = React.useState<Record<string, Registered>>({})
@@ -120,7 +126,7 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
   entriesRef.current = entries
 
   const set = React.useCallback((id: string, entry: Registered | null) => {
-    setEntries((prev) => {
+    const apply = (prev: Record<string, Registered>) => {
       if (!entry) {
         if (!(id in prev)) return prev
         const next = { ...prev }
@@ -128,7 +134,11 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
         return next
       }
       return { ...prev, [id]: entry }
-    })
+    }
+    // The ref at once: a card reports in an effect, and the page's own effects
+    // of that same pass must already see it, not one render later.
+    entriesRef.current = apply(entriesRef.current)
+    setEntries(apply)
   }, [])
 
   // Saves the bar started and that have not settled yet, by card. A card that
@@ -162,7 +172,14 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
     if (count > lastCount.current && !saving) awaiting.current = false
     lastCount.current = count
   }, [count, saving])
-  const failed = React.useCallback(() => { awaiting.current = false }, [])
+  // Where "Save and leave" goes once everything is stored.
+  const leaveAfterSave = React.useRef<(() => void) | null>(null)
+  // One refused save is enough to stay, whatever the other cards did and even
+  // when the person has put the old value back meanwhile.
+  const failed = React.useCallback(() => {
+    awaiting.current = false
+    leaveAfterSave.current = null
+  }, [])
 
   const saveAll = React.useCallback(function saveAll() {
     const pending = Object.entries(entriesRef.current).filter(([, e]) => e.count > 0)
@@ -175,8 +192,10 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
       Promise.resolve()
         .then(() => e.save())
         .catch((err) => {
-          awaiting.current = false
-          toastSaveError(e.label, errorMessage(err), saveAll)
+          failed()
+          if (err instanceof UnconfirmedWrite) {
+            toast.error(`Couldn’t confirm changes to ${e.label}`, { id: `save-error:${e.label}`, description: err.message })
+          } else toastSaveError(e.label, errorMessage(err), saveAll)
         })
         .finally(() => setInFlight((m) => {
           const next = { ...m }
@@ -184,7 +203,7 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
           return next
         }))
     }
-  }, [])
+  }, [failed])
 
   const discardAll = React.useCallback(() => {
     awaiting.current = false
@@ -193,7 +212,6 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
 
   // Leaving with edits pending asks first.
   const [leaveTo, setLeaveTo] = React.useState<(() => void) | null>(null)
-  const leaveAfterSave = React.useRef<(() => void) | null>(null)
   const guard = React.useCallback((go: () => void) => {
     const pending = Object.values(entriesRef.current).some((e) => e.count > 0)
     if (pending) setLeaveTo(() => go)
@@ -215,12 +233,24 @@ export function PageSaveProvider({ children, guardLeaving = true }: {
     })
   }, [dirty, guardLeaving])
 
+  // Back and Forward of the browser leave the page as well.
+  const passTraversal = React.useRef(false)
+  const place = placeKeys?.join("&")
+  React.useEffect(() => {
+    if (!dirty || !guardLeaving) return
+    passTraversal.current = false
+    return guardTraversal((retry) => {
+      setLeaveTo(() => retry)
+      return false
+    }, passTraversal, place === undefined ? undefined : place.split("&").filter(Boolean))
+  }, [dirty, guardLeaving, place])
+
   // Once a "Save and leave" lands with nothing left pending, go.
   React.useEffect(() => {
     const go = leaveAfterSave.current
     if (!go || saving) return
     leaveAfterSave.current = null
-    if (count === 0) go()
+    if (!Object.values(entriesRef.current).some((e) => e.count > 0)) go()
   }, [saving, count])
 
   // A link anywhere on the page (rail, back arrow, a card's own link) is a way
@@ -402,6 +432,29 @@ export function usePageSave(entry: PageSaveEntry): boolean {
   return api !== null
 }
 
+/** Tells the toasts how far up the bar reaches (--save-bar-reach, globals.css),
+ *  so they never cover Save. It moves with its pane: a dock opened under it lifts it. */
+function useSaveBarReach(shown: boolean) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const bar = ref.current
+    if (!shown || !bar) return
+    const root = document.documentElement
+    const measure = () => root.style.setProperty("--save-bar-reach", `${Math.max(0, Math.round(window.innerHeight - bar.getBoundingClientRect().top))}px`)
+    measure()
+    const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure)
+    watch?.observe(bar)
+    if (bar.offsetParent) watch?.observe(bar.offsetParent)
+    window.addEventListener("resize", measure)
+    return () => {
+      watch?.disconnect()
+      window.removeEventListener("resize", measure)
+      root.style.removeProperty("--save-bar-reach")
+    }
+  }, [shown])
+  return ref
+}
+
 /**
  * The floating bar. Place it once inside the page's content pane (a
  * `relative` box around the scroller); it docks to the phone tab bar below
@@ -417,12 +470,15 @@ export function PageSaveBar({
   saveLabel?: string
 }) {
   const s = React.useContext(PageSaveStateContext)
-  if (!s || (s.count === 0 && !s.saving && !s.justSaved)) return null
+  const shown = !!s && (s.count > 0 || s.saving || s.justSaved)
+  const ref = useSaveBarReach(shown)
+  if (!s || !shown) return null
   const done = s.count === 0 && !s.saving
   return (
     // Green like the success toasts in the corner (--save-bar-* tokens): the
     // edits are one step from done, and the bar must not be overlooked.
     <div
+      ref={ref}
       role="region"
       aria-label="Unsaved changes"
       data-slot="page-save-bar"

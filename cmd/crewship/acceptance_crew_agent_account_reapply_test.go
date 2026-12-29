@@ -13,10 +13,21 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
 
 const reapplySlimManifest = `apiVersion: crewship/v1
@@ -26,7 +37,7 @@ metadata:
   slug: slim
 spec:
   devcontainer:
-    image: debian:bookworm-slim
+    image: %s
   agents:
     - slug: slim-lead
       name: Lead
@@ -61,13 +72,36 @@ func requireAgentAccount(t *testing.T, step string, opts map[string]any) {
 }
 
 func TestAcceptance_CrewReapplyKeepsAgentAccount(t *testing.T) {
+	// Exercise the real manifest HEAD without depending on Docker Hub.
+	var checked atomic.Bool
+	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && r.URL.Path == "/v2/library/debian/manifests/bookworm-slim" {
+			checked.Store(true)
+		}
+		reg.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	image := strings.TrimPrefix(srv.URL, "http://") + "/library/debian:bookworm-slim"
+	ref, err := name.NewTag(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(ref, empty.Image, remote.WithContext(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	checked.Store(false)
+
 	rig := startCredAdminServer(t)
 	cfgJSON := rig.config(credAdminOwnerToken, "json")
 	cfgTable := rig.config(credAdminOwnerToken, "table")
-	path := writeManifest(t, "slim.yaml", reapplySlimManifest)
+	path := writeManifest(t, "slim.yaml", fmt.Sprintf(reapplySlimManifest, image))
 
 	if out, err := applyManifest(t, rig, cfgTable, path); err != nil {
 		t.Fatalf("first apply: %v\n%s", err, out)
+	}
+	if !checked.Load() {
+		t.Fatal("crew create did not check the image manifest with HEAD")
 	}
 	requireAgentAccount(t, "after create", exportedAgentAccount(t, rig, cfgJSON, "slim"))
 
@@ -87,7 +121,7 @@ func TestAcceptance_CrewReapplyKeepsAgentAccount(t *testing.T) {
 	requireAgentAccount(t, "after re-apply", exportedAgentAccount(t, rig, cfgJSON, "slim"))
 
 	bare := filepath.Join(t.TempDir(), "devcontainer.json")
-	if err := os.WriteFile(bare, []byte(`{"image":"debian:bookworm-slim"}`), 0o600); err != nil {
+	if err := os.WriteFile(bare, []byte(fmt.Sprintf(`{"image":%q}`, image)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := rig.run(cfgTable, "", "crew", "config", "slim", "--devcontainer", bare); err != nil {

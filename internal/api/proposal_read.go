@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"syscall"
@@ -35,26 +34,12 @@ func isNoFollowRefusal(err error) bool {
 }
 
 // openProposalFileNoFollow opens a staged proposal or canonical learned file
-// for reading. With a storage root every path component below it is pinned
-// and symlinks are refused; without one (tests, or a handler that was never
-// given its root) the final component is still opened without following a
-// link. Either way the result is a regular file or an error.
+// for reading. Every path component below the storage root is pinned and
+// symlinks are refused; the result is a regular file or an error. The storage
+// root is required.
 func openProposalFileNoFollow(storageRoot, path string) (*os.File, error) {
-	if storageRoot != "" {
-		return memory.OpenFileNoFollowRoot(storageRoot, path)
+	if storageRoot == "" {
+		return nil, errors.New("proposals need a storage root")
 	}
-	f, err := memory.OpenNoFollow(path)
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("not a regular file: %s", path)
-	}
-	return f, nil
+	return memory.OpenFileNoFollowRoot(storageRoot, path)
 }

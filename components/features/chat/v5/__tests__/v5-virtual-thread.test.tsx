@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { VirtuosoMockContext } from "react-virtuoso"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatTurn } from "@/hooks/use-chat"
@@ -85,5 +85,18 @@ describe("V12 a 2 000-message thread in the virtual list", () => {
     mount(make(3))
     await settle()
     expect(document.querySelector('[data-testid="list-header"]')).not.toBeNull()
+  })
+})
+
+describe("V12 opening a chat", () => {
+  it("goes to the end of a last reply longer than the view, not to its start", async () => {
+    render(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 400, itemHeight: 1500 }}>
+        <VirtualConversation sessionId="s1" agentId="a1" historyLoading={false} isStreaming={false} animateAfter={0} onCopy={vi.fn()} onFileClick={vi.fn()} resolveAuthorName={() => null} turns={make(2)} renderTurn={(turn) => <p>{turn.id}</p>} renderJump={({ atBottom }) => <p>{atBottom ? "at the end" : "further up"}</p>} />
+      </VirtuosoMockContext.Provider>,
+    )
+    // The list goes there a few frames after its rows are measured.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
+    expect(screen.getByText(/at the end|further up/).textContent).toBe("at the end")
   })
 })

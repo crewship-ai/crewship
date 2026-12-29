@@ -5,15 +5,19 @@ import type { VersionFilesSource } from "@/components/features/chat/artifact-con
 import type { App, AppCheck } from "@/lib/pages/app-kit/check"
 import { AppFrame, type AppFrameProps } from "./app-frame"
 import { useAddFile } from "./add-file"
-import { useMemberSource } from "./member-source"
+import { useMemberSource, type NextVersion } from "./member-source"
 
 export interface AppKitViewProps extends Omit<AppFrameProps, "app" | "source"> {
   /** checkApp of `files`; an App is never drawn from a file that was not checked. */
+  /** Guests can read attached files, but have no access to live data or actions. */
+  guest?: boolean
   check: AppCheck
   pageId: string
   files: ArtifactFile[]
   /** The version on screen and the files attached to it. */
   source: VersionFilesSource
+  /** The version that waits until the person is done in this one. */
+  next?: NextVersion
 }
 
 /** An App as a member of the workspace opens it. */
@@ -28,7 +32,7 @@ export default function AppKitView({ check, ...props }: AppKitViewProps) {
   </div>
 }
 
-function MemberApp({ pageId, files, source, ...props }: Omit<AppKitViewProps, "check"> & { app: App }) {
-  const member = useMemberSource(source, pageId, files, props.app.lang)
+function MemberApp({ pageId, files, source, guest, next, ...props }: Omit<AppKitViewProps, "check"> & { app: App }) {
+  const member = useMemberSource(source, pageId, files, props.app, guest, next)
   return <AppFrame {...props} source={member} adding={useAddFile({ ...props, source: member })} />
 }

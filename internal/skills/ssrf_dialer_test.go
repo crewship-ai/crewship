@@ -81,39 +81,14 @@ func TestSafeDialContext_RefusesLoopback(t *testing.T) {
 	assert.ErrorIs(t, err, ErrSSRFBlocked, "loopback dial must surface ErrSSRFBlocked")
 }
 
-// TestSafeDialContext_AllowsPublicIP confirms the guard isn't a silent
-// blanket reject — connecting to a non-private literal IP works. We can
-// rely on a TCP connect attempt to a public IP succeeding at the syscall
-// layer (it'll route out the default gateway); we don't care what the
-// peer does afterwards, only that the Control hook approved.
-//
-// Skipped automatically when there's no IPv4 default route (CI sandbox).
+// Exercise the exact post-resolution hook without opening a socket. A
+// network failure before Control ran used to pass this test or skip it.
 func TestSafeDialContext_AllowsPublicIP(t *testing.T) {
-	if !hasDefaultRoute() {
-		t.Skip("no default route — running in sandbox without egress")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	// 1.1.1.1:443 is a stable, well-known target. Even if the firewall drops
-	// the SYN, the Control hook still runs first.
-	conn, err := safeDialContext()(ctx, "tcp", "1.1.1.1:443")
-	if conn != nil {
-		_ = conn.Close()
-	}
-	if err != nil {
-		// If it failed, make sure it's NOT the SSRF guard — that would be a
-		// false positive (1.1.1.1 is public).
-		assert.NotErrorIs(t, err, ErrSSRFBlocked, "public IP must not trigger SSRF guard")
-	}
-}
-
-func hasDefaultRoute() bool {
-	conn, err := net.DialTimeout("udp", "1.1.1.1:53", 200*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
+	control := safeDialer().Control
+	require.NotNil(t, control)
+	require.NoError(t, control("tcp4", "1.1.1.1:443", nil))
+	require.NoError(t, control("tcp6", "[2606:4700:4700::1111]:443", nil))
+	require.ErrorIs(t, control("tcp4", "127.0.0.1:443", nil), ErrSSRFBlocked)
 }
 
 func TestClassifyFetchError(t *testing.T) {

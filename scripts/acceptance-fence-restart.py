@@ -26,12 +26,12 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def command(*args, check=True):
-    return subprocess.run(args, check=check, text=True, stdout=subprocess.PIPE, timeout=110)
+def command(*args, check=True, timeout=110):
+    return subprocess.run(args, check=check, text=True, stdout=subprocess.PIPE, timeout=timeout)
 
 
-def docker(*args, check=True):
-    return command("docker", *args, check=check)
+def docker(*args, check=True, timeout=110):
+    return command("docker", *args, check=check, timeout=timeout)
 
 
 def wait_for(description, predicate):
@@ -60,17 +60,17 @@ class Instance:
     def manifest(self):
         return json.loads(self.manifest_path.read_text())
 
-    def request(self, method, path, body=None, headers=None):
+    def request(self, method, path, body=None, headers=None, *, timeout=65):
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(
             self.url + path, data=data, method=method,
             headers={"Content-Type": "application/json", **self.headers, **(headers or {})},
         )
-        with self.http.open(request, timeout=65) as response:
+        with self.http.open(request, timeout=timeout) as response:
             return response.read()
 
-    def api(self, method, path, body=None, headers=None):
-        return json.loads(self.request(method, "/api/v1" + path, body, headers))
+    def api(self, method, path, body=None, headers=None, *, timeout=65):
+        return json.loads(self.request(method, "/api/v1" + path, body, headers, timeout=timeout))
 
     def ready(self):
         try:
@@ -107,9 +107,9 @@ class Instance:
             require(changed == 1, "could not set the fixture's initial image")
         return image_id
 
-    def policy(self, crew_id):
+    def policy(self, crew_id, *, timeout=5):
         # Observe the revision and persisted state using a read-only connection.
-        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=timeout)) as db:
             return db.execute(
                 "SELECT network_policy_revision, network_apply_state "
                 "FROM crews WHERE id=? AND deleted_at IS NULL", (crew_id,),
@@ -147,12 +147,12 @@ def direct_peer(peer_ip):
                    f"http://{peer_ip}/", check=False)
 
 
-def proxy_result(container):
+def proxy_result(container, *, timeout=110):
     probe = docker("exec", "--user", "1001:1001", container, "curl",
-                   "--silent", "--max-time", "4", "--noproxy", "",
+                   "--silent", "--max-time", str(min(4, timeout)), "--noproxy", "",
                    "--proxy", "http://127.0.0.1:9119",
                    "--write-out", "\n%{http_code}", f"http://{HOST}/",
-                   check=False)
+                   timeout=timeout)
     return probe.stdout.strip()
 
 
@@ -185,6 +185,51 @@ def exercise(instance, helper, image, slug):
         verify_restart(instance, helper, crew_path, crew_id, container, runtime, peer, network)
 
 
+def wait_for_pending(instance, crew_path, crew_id, revision, container, occupant, peer_ip):
+    # The fence log precedes the process census and its database update.
+    # An inconclusive census leaves the old policy in force until the next
+    # pass. Never wait through an activation or a change of revision.
+    observed_at = time.monotonic()
+    deadline = observed_at + STATE_TIMEOUT
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        require(seconds > 0, "timed out verifying the pending policy after restart")
+        return seconds
+
+    def pending():
+        allowed = ("pending_idle", "apply_failed")
+        api_state = instance.api("GET", crew_path, timeout=remaining()).get("network_apply_state")
+        require(api_state in allowed, f"unexpected policy state while busy: {api_state}")
+        stored = instance.policy(crew_id, timeout=min(5, remaining()))
+        print(f"fence restart +{time.monotonic() - observed_at:.3f}s: expected revision={revision} "
+              f"API={api_state} DB={stored}", flush=True)
+        require(stored and stored[0] == revision and stored[1] in allowed,
+                "same revision must still be pending while the fixture is busy")
+        return api_state == "pending_idle" and stored[1] == "pending_idle"
+
+    while True:
+        before = pending()
+        docker("exec", "--user", "1001:1001", container, "sh", "-c", 'kill -0 "$1"',
+               "fence-fixture", occupant, timeout=remaining())
+        require(proxy_result(container, timeout=remaining()).endswith("\n403"),
+                "policy became usable before the fixture released")
+        # A dropped SYN must not consume the whole observation window. Even
+        # a connection that times out waiting for HTTP headers is a failure.
+        budget = remaining()
+        direct = docker("exec", "--user", "1001:1001", container, "curl", "--silent",
+                        "--noproxy", "*", "--max-time", str(min(0.25, budget)),
+                        "--output", "/dev/null", "--write-out", "%{remote_ip}",
+                        f"http://{peer_ip}/", check=False, timeout=budget)
+        require(direct.returncode in (7, 28) and not direct.stdout,
+                "network-layer fence did not block the direct HTTP connection while busy")
+        after = pending()
+        left = remaining()
+        if before and after:
+            return
+        time.sleep(min(0.25, left))
+
+
 def verify_restart(instance, helper, crew_path, crew_id, container, runtime, peer, network):
     peer_networks = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", peer).stdout)
     peer_ip = peer_networks[network]["IPAddress"]
@@ -199,11 +244,14 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     wait_for("baseline policy to become active", lambda: state_is("active"))
     require(proxy_result(container).endswith("\n403"), "baseline sidecar must deny the HTTP fixture")
 
-    # This non-daemon process survives a host server restart and exercises the
-    # real idle census. It waits for the harness to create an explicit marker.
-    docker("exec", "--detach", "--user", "1001:1001", container, "sh", "-c",
-           'printf "%s" "$$" > "$1"; while [ ! -e "$1.release" ]; do sleep 0.1; done',
-           "fence-fixture", PID_MARKER)
+    # Keep one process alive across the restart. Spawning sleep repeatedly can
+    # make a PID disappear between the idle census listing /proc and reading
+    # its status, which correctly makes that observation inconclusive.
+    docker("exec", "--detach", "--user", "1001:1001", container, "node", "-e",
+           'const fs = require("node:fs"), marker = process.argv[1]; '
+           'fs.writeFileSync(marker, String(process.pid), {flag: "wx"}); '
+           'setInterval(() => { if (fs.existsSync(marker + ".release")) process.exit(0) }, 100)',
+           PID_MARKER)
     occupant = wait_for("live synthetic process", lambda: docker("exec", "--user", "1001:1001", container,
                         "cat", PID_MARKER, check=False).stdout.strip())
     require(occupant.isdecimal(), "fixture did not record a process ID")
@@ -234,11 +282,8 @@ def verify_restart(instance, helper, crew_path, crew_id, container, runtime, pee
     # Read-only checks up to here: only the new server's reconciler can restore
     # fence state. Keep the fixture busy until we see that exact installation.
     wait_for("fence restoration by the new server", restored)
-    require(state_is("pending_idle") and instance.policy(crew_id) == (revision, "pending_idle"),
-            "same revision must still be pending while the fixture is busy")
-    docker("exec", "--user", "1001:1001", container, "sh", "-c", 'kill -0 "$1"', "fence-fixture", occupant)
-    require(proxy_result(container).endswith("\n403"), "policy became usable before the fixture released")
 
+    wait_for_pending(instance, crew_path, crew_id, revision, container, occupant, peer_ip)
     docker("exec", "--user", "1001:1001", container, "touch", PID_MARKER + ".release")
     wait_for("automatic pending_idle -> active", lambda: state_is("active"))
     require(instance.policy(crew_id) == (revision, "active"), "server activated a different policy revision")

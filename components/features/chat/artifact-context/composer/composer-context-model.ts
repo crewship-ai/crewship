@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import type { ChatPrivacy } from "../chat-privacy"
 import { targetKey, type LinkedViewerTarget } from "../linked-viewer-targets"
 
@@ -141,7 +142,7 @@ export interface DocumentIterationIntent {
 }
 
 /** One id per send intent. Reuse it when retrying so the server can deduplicate. */
-export const newSubmissionId = () => crypto.randomUUID()
+export const newSubmissionId = () => randomUUIDv4()
 
 /**
  * The intent for the next send, or null when the message carries none: only an

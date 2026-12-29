@@ -5,6 +5,8 @@ package toolchain
 import (
 	"context"
 	"crypto/rand"
+	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -14,6 +16,16 @@ import (
 
 type Qualification = devcontainer.ToolchainQualification
 type ToolResult = devcontainer.ToolchainProbe
+
+// A daemon error can echo environment values, commands or probe output.
+// Only log operation names and fixed audit fields supplied by the provider.
+func logSandboxFailure(ctx context.Context, phase, field string, err error) {
+	var failure *provider.SandboxError
+	if errors.As(err, &failure) {
+		phase, field = failure.Phase, failure.Field
+	}
+	slog.WarnContext(ctx, "offline CLI qualification failed", "phase", phase, "field", field)
+}
 
 // Qualify creates one disposable offline instance. It never receives credentials
 // and never modifies an existing crew instance. A failing probe is evidence,
@@ -32,18 +44,27 @@ func Qualify(ctx context.Context, runtime provider.SandboxRuntime, inventory *de
 	defer cancel()
 	ref, err := runtime.CreateSandbox(ctx, provider.SandboxSpec{Lifetime: 90 * time.Second, ID: "toolchain-" + strings.ToLower(rand.Text()), ImageID: inventory.ImageID, MemoryBytes: 512 << 20, NanoCPUs: 1e9, PIDs: 64})
 	if err != nil {
+		logSandboxFailure(ctx, "create", "ContainerCreate", err)
 		result.Status = "instance_failed"
 		return
 	}
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
-		if runtime.RemoveSandbox(cleanup, ref) != nil {
+		if err := runtime.RemoveSandbox(cleanup, ref); err != nil {
+			logSandboxFailure(cleanup, "cleanup", "RemoveSandbox", err)
 			result.Status = "cleanup_failed"
 		}
 	}()
 	state, err := runtime.InspectSandbox(ctx, ref)
 	if err != nil || !state.Running || state.ImageID != inventory.ImageID {
+		field := "ImageID"
+		if err != nil {
+			field = "ContainerInspect"
+		} else if !state.Running {
+			field = "State.Running"
+		}
+		logSandboxFailure(ctx, "inspect", field, err)
 		result.Status = "instance_failed"
 		return
 	}
@@ -70,8 +91,10 @@ func Qualify(ctx context.Context, runtime provider.SandboxRuntime, inventory *de
 			out, err := runtime.ExecSandbox(ctx, ref, provider.SandboxExec{Command: []string{tool.Path, "--version"}, Env: env, Timeout: 10 * time.Second, OutputLimit: 1024})
 			switch {
 			case err != nil:
+				logSandboxFailure(ctx, "exec", "ExecSandbox", err)
 				observed.Status = "probe_failed"
 			case out.ExitCode != 0:
+				logSandboxFailure(ctx, "exec", "ExitCode", nil)
 				observed.Status = "probe_failed"
 			case devcontainer.ObservedToolVersion(tool.Binary, out.Output) != tool.Version:
 				observed.Status = "version_mismatch"

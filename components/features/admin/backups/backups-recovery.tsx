@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import Link from "next/link"
 import { toast } from "@/lib/toast"
@@ -575,7 +576,7 @@ function OfflineCard({ target, bundle, onNext }: { target: RestoreTarget; bundle
   const cmd = offlineCommand(target, bundle)
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(cmd)
+      await writeClipboard(cmd)
       toast.success("Command copied")
     } catch {
       toast.error("Could not copy; select the command and copy it by hand")

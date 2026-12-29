@@ -19,7 +19,8 @@ it("shows the saved version after Confirm and opens the document", async () => {
   show()
   fireEvent.click(await screen.findByRole("button", { name: "Confirm" }))
   expect((await screen.findByRole("status")).textContent).toBe("Confirmed and saved as version 2.")
-  expect(api.noteDocument).toHaveBeenCalledWith("page-1")
+  // The document opens after the answer is on the screen, not in the same step.
+  await waitFor(() => expect(api.noteDocument).toHaveBeenCalledWith("page-1"))
 })
 
 it("does not open the document for an old answer", async () => {
@@ -111,4 +112,17 @@ it("says nothing under the reply to somebody who was not asked", async () => {
   render(reply1())
   await waitFor(() => expect(screen.queryByRole("group")).toBeNull())
   expect(last()).toBeNull()
+})
+
+it.each([
+  ["the answer given there", reply({ state: "declined" }), "Cancelled. Nothing was changed."],
+  ["that it was answered, when the answer cannot be read", reply({}, 503), "This question was already answered in another window."],
+])("shows %s once another window answered, and asks no more", async (_, now, text) => {
+  api.fetch.mockResolvedValueOnce(reply({ state: "pending" })).mockResolvedValueOnce(reply({ code: "confirmation_answered" }, 409)).mockResolvedValueOnce(now)
+  show()
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm" }))
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe(text))
+  await waitFor(() => expect(api.fetch).toHaveBeenCalledTimes(3))
+  expect(screen.queryByRole("button")).toBeNull()
+  expect(screen.queryByRole("alert")).toBeNull()
 })

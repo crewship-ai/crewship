@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   AlertCircle, Boxes, Check, Copy, FileJson, HardDrive, Info as InfoIcon,
@@ -485,11 +486,11 @@ export function RuntimeConfig({ value, onChange, canEditPrivileged = false, brow
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(devcontainerJSON)
+      await writeClipboard(devcontainerJSON)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      // noop
+      toast.error("Couldn’t copy. Select the text and copy it by hand.")
     }
   }
 

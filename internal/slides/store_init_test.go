@@ -4,31 +4,22 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io"
-	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 func initStoreFixture(t *testing.T) (*database.DB, Deck) {
 	t.Helper()
-	db, err := database.Open("file:" + filepath.Join(t.TempDir(), "slides.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err = database.Migrate(t.Context(), db.DB, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatal(err)
-	}
+	db := testutil.MigratedDBWithFullSync(t)
 	for _, query := range []string{
 		`INSERT INTO users(id,email) VALUES('slides-owner','slides-owner@example.test')`,
 		`INSERT INTO workspaces(id,name,slug) VALUES('ws-a','A','slides-a'),('ws-b','B','slides-b')`,
 		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('fixture_page','ws-a','deck','Deck','slides-owner','{}'),('spare_page','ws-a','spare','Spare','slides-owner','{}'),('other_page','ws-b','other','Other','slides-owner','{}')`,
 	} {
-		if _, err = db.Exec(query); err != nil {
+		if _, err := db.Exec(query); err != nil {
 			t.Fatal(err)
 		}
 	}

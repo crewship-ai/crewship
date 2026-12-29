@@ -135,7 +135,7 @@ func (r *Router) restrictedWorkflowResult(w http.ResponseWriter, req *http.Reque
 	}
 	result, err := r.restrictedWorkflow.Result(req.Context(), user.ID, WorkspaceIDFromContext(req.Context()), req.PathValue("runId"))
 	if err != nil {
-		replyError(w, 404, "workflow unavailable")
+		replyRestrictedWorkflowError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

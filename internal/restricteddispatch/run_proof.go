@@ -34,8 +34,11 @@ func (p RunProof) Check(ctx context.Context, store access.Store, user, workspace
 
 func (p RunProof) ReadWorkflow(ctx context.Context, store access.Store, user, workspace, agent, chat, job string) ([]access.ContextEntry, error) {
 	entries, err := p.Read(ctx, store, user, workspace, agent, chat)
-	if err != nil || store.CheckWorkflowContextAttempt(ctx, p.handle, job) != nil {
-		return nil, access.ErrDenied
+	if err != nil {
+		return nil, err
+	}
+	if err = store.CheckWorkflowContextAttempt(ctx, p.handle, job); err != nil {
+		return nil, err
 	}
 	return entries, nil
 }

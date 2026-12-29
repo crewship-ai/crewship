@@ -226,6 +226,8 @@ function ApprovalDetail({
             <Textarea
               aria-label="Decision comment"
               value={comment}
+              // It went out with the decision: what is added now would not be saved.
+              disabled={busy !== null}
               onChange={(event) => setComment(event.target.value)}
               placeholder="Optional context for the permanent audit record"
               rows={3}

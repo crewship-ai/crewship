@@ -54,9 +54,17 @@ func workbookInput(cmd *cobra.Command) ([]byte, error) {
 func newWorkbookCommand() *cobra.Command { return newWorkbookCommandWithTransport(nil) }
 func newWorkbookCommandWithTransport(transport http.RoundTripper) *cobra.Command {
 	root := &cobra.Command{Use: "workbook", Short: "Experimental offline workbook import and targeted agent operations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
+	short := map[string]string{
+		"read":   "Read the workbook's current content, revision and generation",
+		"import": "Import a native workbook into a Page, as a new revision",
+		"edit":   "Set 1-64 cells of one sheet in an open editor session",
+		"status": "Show whether an import or edit was saved, by its mutation ID",
+		"admit":  "Allow one live agent run to change one cell of your private workbook",
+		"revoke": "Withdraw a permission given with admit",
+	}
 	for _, op := range []string{"read", "import", "edit", "status", "admit", "revoke"} {
 		operation := op
-		cmd := &cobra.Command{Use: operation + " <page-slug|@ID>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		cmd := &cobra.Command{Use: operation + " <page-slug|@ID>", Short: short[operation], Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if os.Getenv("CREWSHIP_AGENT_TOKEN") != "" {
 				return errors.New("human workbook operations require a human credential; use workbook agent for an admitted run")
 			}
@@ -144,26 +152,7 @@ func newWorkbookCommandWithTransport(transport http.RoundTripper) *cobra.Command
 	create.Flags().String("name", "", "Page name; repeat the same slug and name to retry safely")
 	_ = create.MarkFlagRequired("name")
 	root.AddCommand(create)
-	share := &cobra.Command{Use: "share <page-slug|@ID>", Short: "Name a workspace member as an editor of your workbook (revoke with page revoke --user)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if os.Getenv("CREWSHIP_AGENT_TOKEN") != "" {
-			return errors.New("human workbook operations require a human credential; use workbook agent for an admitted run")
-		}
-		editor, _ := cmd.Flags().GetString("editor")
-		publish, _ := cmd.Flags().GetBool("publish")
-		client, err := pageClient()
-		if err != nil {
-			return err
-		}
-		response, err := client.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/workbook/editors", map[string]any{"editor": editor, "publish": publish})
-		if err != nil {
-			return err
-		}
-		return printPageArtifactResponse(cmd, response)
-	}}
-	share.Flags().String("editor", "", "Workspace member to name as editor, by email or user ID")
-	share.Flags().Bool("publish", false, "Confirm ending the private audience: the editor sees the current contents, workspace admins see the name; history stays private")
-	_ = share.MarkFlagRequired("editor")
-	root.AddCommand(share)
+	root.AddCommand(newWorkbookShareCommand())
 	agent := &cobra.Command{Use: "agent", Short: "Send a retained read/apply/status packet through the protected run sidecar", Args: cobra.NoArgs, PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 		for _, key := range []string{"config", "server", "profile", "workspace", "server-allow-mismatch"} {
 			if cmd.Flags().Changed(key) || cmd.InheritedFlags().Changed(key) {

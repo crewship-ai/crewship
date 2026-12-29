@@ -117,7 +117,7 @@ describe("onboarding credential persistence", () => {
     await expect(validateWorkspaceModelCredential({
       provider: "ANTHROPIC",
       value: "sk-ant-oat01-example",
-    })).resolves.toEqual({ ok: true })
+    })).resolves.toEqual({ ok: true, unconfirmed: true })
   })
 
   it("updates the matching row after a wizard refresh instead of creating a duplicate", async () => {
@@ -578,4 +578,13 @@ describe("crew icon and colour ride the proposal end to end", () => {
     expect(parsed?.crewIcon).toBeUndefined()
     expect(parsed?.crewColor).toBeUndefined()
   })
+})
+
+it.each([429, 503])("keeps the distinction between an inconclusive Anthropic probe and success (%i)", async status => {
+  mockedApiFetch.mockResolvedValueOnce(jsonResponse(200, { supported: true, valid: false, status }))
+  expect(await validateWorkspaceModelCredential({ provider: "ANTHROPIC", value: "sk-ant-oat01-example" })).toEqual({ ok: true, unconfirmed: true })
+})
+it("does not accept an unreadable token check", async () => {
+  mockedApiFetch.mockResolvedValueOnce(jsonResponse(200, { supported: true }))
+  expect(await validateWorkspaceModelCredential({ provider: "ANTHROPIC", value: "sk-ant-oat01-example" })).toEqual({ ok: false, error: "We couldn’t check your token. Try again." })
 })

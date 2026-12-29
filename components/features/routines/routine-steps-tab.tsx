@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { DetailCard } from "@/components/ui/detail"
-import { CreateSurfaceField } from "@/components/layout/create-surface"
+import { CreateSurfaceField, CreateSurfaceRefusal } from "@/components/layout/create-surface"
 import { Segmented } from "@/components/ui/segmented"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { useWorkspaceAgentDirectory } from "@/hooks/use-workspace-agent-directory"
@@ -88,6 +88,7 @@ export function RoutineStepsTab({
 
   return (
     <div className="flex flex-col gap-4">
+      <CreateSurfaceRefusal message={editor.refusal} onDismiss={() => editor.setRefusal(null)} />
       <div className="flex flex-wrap items-center gap-2">
         <Segmented<Mode>
           ariaLabel="Show steps as"

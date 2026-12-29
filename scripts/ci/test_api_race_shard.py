@@ -119,11 +119,11 @@ class APIRaceShards(unittest.TestCase):
                                          [n for n in original if n not in peers])
                         self.assertEqual(parts[index], sorted(parts[index]))
 
-    def test_measured_six_shards_cover_each_root_once_and_share_binary_builds(self):
+    def test_measured_eight_shards_cover_each_root_once_and_share_binary_builds(self):
         starts = json.loads(SCRIPT.with_name('api-race-cost-boundaries.json').read_text())['upper_starts']
-        names = ['TestBodyCap', *starts, *BINARY_BUILDERS, 'TestSlugify']
-        inventory, parts = shard.partition('\n'.join(names), 6, adjacent=True, boundaries=starts)
-        self.assertEqual(len(parts), 6)
+        names = ['FuzzA', *starts, *BINARY_BUILDERS, 'TestSlugify']
+        inventory, parts = shard.partition('\n'.join(names), 8, adjacent=True, boundaries=starts)
+        self.assertEqual(len(parts), 8)
         self.assertCountEqual([name for part in parts for name in part], names)
         self.assertEqual([part[0] for part in parts[1:]], starts)
         self.assertTrue(any(set(BINARY_BUILDERS).issubset(part) for part in parts))

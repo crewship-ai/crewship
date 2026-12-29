@@ -59,6 +59,10 @@ func authFilePermOK(f *os.File, info os.FileInfo) bool {
 	if err != nil {
 		return false
 	}
+	return authFileDescriptorOK(sd)
+}
+
+func authFileDescriptorOK(sd *windows.SECURITY_DESCRIPTOR) bool {
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
 		return false
@@ -75,16 +79,16 @@ func authFilePermOK(f *os.File, info os.FileInfo) bool {
 	if err != nil {
 		return false
 	}
-	const aclHeaderSize = 8
 	const sensitiveMask = windows.FILE_GENERIC_READ | windows.GENERIC_READ | windows.GENERIC_ALL | windows.MAXIMUM_ALLOWED | windows.WRITE_DAC | windows.WRITE_OWNER
-	offset := uintptr(unsafe.Pointer(dacl)) + aclHeaderSize
-	for i := uint16(0); i < dacl.AceCount; i++ {
-		header := (*windows.ACE_HEADER)(unsafe.Pointer(offset))
-		switch header.AceType {
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil || ace == nil {
+			return false
+		}
+		switch ace.Header.AceType {
 		case windows.ACCESS_DENIED_ACE_TYPE:
 			// A deny ACE can only remove access; nothing to enforce.
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
-			ace := (*windows.ACCESS_ALLOWED_ACE)(unsafe.Pointer(offset))
 			if ace.Mask&sensitiveMask != 0 {
 				sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 				if !windows.EqualSid(sid, owner) && !windows.EqualSid(sid, systemSID) && !windows.EqualSid(sid, adminsSID) {
@@ -100,7 +104,6 @@ func authFilePermOK(f *os.File, info os.FileInfo) bool {
 			// is exactly the exposure the check exists to prevent.
 			return false
 		}
-		offset += uintptr(header.AceSize)
 	}
 	return true
 }

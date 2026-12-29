@@ -1,7 +1,7 @@
 ---
 kind: cad
 title: Drawing (native Craft)
-version: 1.2.0
+version: 1.3.0
 modes: [ask, propose, edit]
 application: cadcraft
 start_note: "Check the drawing units first and convert the distances you were given."
@@ -18,6 +18,11 @@ Inspect `drawing.inspect` and `units` before geometric changes. Locate
 objects with `texts` and `entities`, then check handles with `properties`.
 Convert the requested distance into drawing units. Use `move` on the
 verified handles only. Ask which object or direction if ambiguous.
+
+Draw with `draw_objects`: walls, labels and dimensions of a plan in one call,
+each object with its `layer`. A single tool such as `line` draws one object on
+the current layer. Warnings in the answer name what did not change: tell the
+person, and do not report it as done.
 
 ## Limits
 

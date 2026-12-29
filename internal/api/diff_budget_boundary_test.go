@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestProposedDiff_BoundedCanonicalLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = h // setup owns the database and staged proposal directory
-	rr := requestDiffBoundary(t, db, user, ws, "/api/v1/consolidate/proposed/"+id+"/diff")
+	rr := requestDiffBoundary(t, db, user, ws, "/api/v1/consolidate/proposed/"+id+"/diff", WithOutputBasePath(filepath.Dir(filepath.Dir(proposalPath))))
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("canonical diff returned%d, want413; body length%d", rr.Code, rr.Body.Len())
 	}
@@ -92,7 +93,7 @@ func TestProposedDiff_BoundedCanonicalLines(t *testing.T) {
 
 // Real route registration, database-backed MEMBER and issued session/JWT. This
 // does not inject authorization context into a directly invoked diff method.
-func requestDiffBoundary(t *testing.T, db *sql.DB, user, ws, url string) *httptest.ResponseRecorder {
+func requestDiffBoundary(t *testing.T, db *sql.DB, user, ws, url string, opts ...RouterOption) *httptest.ResponseRecorder {
 	t.Helper()
 	changed, e := db.Exec(`UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, ws, user)
 	if e != nil {
@@ -102,7 +103,7 @@ func requestDiffBoundary(t *testing.T, db *sql.DB, user, ws, url string) *httpte
 		t.Fatalf("member fixture rows%d error%v", n, e)
 	}
 	const secret = "owned-night-diff-boundary-jwt-secret-at-least-32bytes"
-	router, e := NewRouter(db, secret, newTestLogger())
+	router, e := NewRouter(db, secret, newTestLogger(), opts...)
 	if e != nil {
 		t.Fatal(e)
 	}

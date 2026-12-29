@@ -1,4 +1,5 @@
 """Qualify source/build identity and actual-test discovery, not product outcomes."""
+import io
 import importlib.util
 from importlib.machinery import ModuleSpec
 import hashlib
@@ -24,6 +25,24 @@ runner = load("actual_runner_tests", "mooring-actual.py")
 
 
 class ActualRunnerTests(unittest.TestCase):
+    def test_failed_case_replays_test_and_package_output_and_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = Path(directory) / "go-test.jsonl"
+            events.with_name("go-test.stderr.log").write_text("tool diagnostic\n")
+            events.write_text("".join(json.dumps(dict(Package="p", **event)) + "\n" for event in [
+                dict(Action="run", Test="TestActual"),
+                dict(Action="output", Test="TestActual", Output="recipient=peer\n"),
+                dict(Action="fail", Test="TestActual"),
+                dict(Action="output", Output="::error::after failure\n"),
+            ]))
+            with patch.object(sys, "stderr", new_callable=io.StringIO) as log:
+                with self.assertRaisesRegex(ValueError, "non-execution or failure"):
+                    runner.verify_case(events, "p", "TestActual", 1)
+                lines = log.getvalue().splitlines()
+                self.assertEqual(lines[1:4], ["recipient=peer", "::error::after failure", "tool diagnostic"])
+                self.assertTrue(lines[0].startswith("::stop-commands::"))
+                self.assertEqual(lines[-1], "::" + lines[0].split("::")[-1] + "::")
+
     def test_real_go_json_events_are_separate_from_stderr_diagnostics(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -155,6 +174,7 @@ class ActualRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported tagged test declaration"):
                     runner.cases()
 
+    @unittest.skipUnless(sys.platform == 'linux', 'The Go fixtures require the linux build tag.')
     def test_compiler_visible_r1_declarations_cannot_evade_inventory(self):
         variants = {
             "indented": ("", "//go:build linux && mooring_rust_integration", "  func TestOmitted(tb *testing.T) {}\n"),

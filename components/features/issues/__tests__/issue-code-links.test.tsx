@@ -464,3 +464,17 @@ describe("IssueCardDetail — the pull-requests card is on the page", () => {
     expect(screen.queryByRole("button", { name: /remove link to/i })).toBeNull()
   })
 })
+
+it("stays open with the next URL typed while the first was being attached", async () => {
+  let answer!: (r: { ok: true }) => void
+  const edit = editStub({ attach: vi.fn(() => new Promise<{ ok: true }>((resolve) => { answer = resolve })) })
+  render(<IssueCodeLinksCard links={[]} edit={edit} />)
+  const menu = openAttach()
+  const box = within(menu).getByLabelText(/pull request url/i)
+  fireEvent.change(box, { target: { value: "https://github.com/acme/thing/pull/7" } })
+  fireEvent.click(within(menu).getByRole("button", { name: /^attach$/i }))
+  fireEvent.change(box, { target: { value: "https://github.com/acme/thing/pull/8" } })
+  answer({ ok: true })
+  await waitFor(() => expect(within(screen.getByRole("dialog")).getByRole("button", { name: /^attach$/i })).toBeEnabled())
+  expect(box).toHaveValue("https://github.com/acme/thing/pull/8")
+})

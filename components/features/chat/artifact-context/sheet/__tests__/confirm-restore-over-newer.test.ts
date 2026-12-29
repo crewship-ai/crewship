@@ -16,6 +16,14 @@ it("promises the version history only where it can be opened", async () => {
   expect(await said()).toBe(start + "It stays saved on the server in version 5.")
 })
 
+it("says who saved the newer version only when that was the person", async () => {
+  const description = () => (ask.mock.lastCall![0] as unknown as { description: string }).description
+  await confirmRestoreOverNewer("1", "3", "on", true)
+  expect(description()).toBe("Your changes were made on version 1. You saved version 3 since.")
+  await confirmRestoreOverNewer("1", "3", "on")
+  expect(description()).toBe("Your changes were made on version 1. Someone saved version 3 since.")
+})
+
 it("takes only the server's own answer for off; a failure or a late answer stays unknown", async () => {
   const signal = new AbortController().signal
   expect(await readHistoryState(async () => "off", signal)).toBe("off")

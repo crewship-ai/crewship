@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"slices"
 
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
@@ -26,6 +27,17 @@ func addWorkbookTransfers(routes map[string]DomainSchema, prefix string) {
 			"application/json": map[string]any{"schema": route.Response},
 			media:              map[string]any{"schema": map[string]any{"type": "string", "format": "binary", "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON."}},
 		}}}
+		routes[key] = route
+	}
+	// The two reads an open page repeats. Both check and audit the read before they compare.
+	for _, key := range []string{"GET " + prefix + "/document", "GET " + prefix + "/preview"} {
+		route := routes[key]
+		route.SuccessStatuses = append(slices.Clone(route.SuccessStatuses), "304")
+		route.StatusResponses["304"] = map[string]any{"description": "The caller may still read this and already has exactly this answer"}
+		route.Parameters = append(slices.Clone(route.Parameters), map[string]any{
+			"name": "If-None-Match", "in": "header", "required": false, "schema": map[string]any{"type": "string"},
+			"description": "The ETag of the answer the caller still shows. When the same request would get exactly that answer again, metadata included, it gets 304 without content. Access is checked and an administrator's read is audited as for the whole answer.",
+		})
 		routes[key] = route
 	}
 }
@@ -184,7 +196,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	}
 	schemas["ChatAttachmentDocumentShareRequest"] = obj(map[string]any{"share_anyway": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Only for a Sheet with formulas Crewship cannot calculate, after 409 share_unconfirmed: the version it named."}})
 	routes["POST "+chatDocPath+"/share"] = DomainSchema{
-		Request: ref("ChatAttachmentDocumentShareRequest"), Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "403", "404", "409", "503"},
+		Request: ref("ChatAttachmentDocumentShareRequest"), Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "403", "404", "409", "422", "503"},
 	}
 	// The person's answer to an agent write that changes original content
 	// (craft_call needs_confirmation, KONTRAKT 7b).
@@ -253,8 +265,37 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	add("POST", "/undo", "NativeCraftUndoRequest", "NativeCraftUndoReceipt")
 	undo := routes["POST /api/v1/pages/{slug}/craft/document/undo"]
 	undo.SuccessStatuses = []string{"200", "201"}
-	undo.Parameters = append(undo.Parameters, map[string]any{"name": "X-Craft-Generation", "in": "header", "required": true, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission."})
+	generationHeader := map[string]any{"name": "X-Craft-Generation", "in": "header", "required": true, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission."}
+	undo.Parameters = append(undo.Parameters, generationHeader)
 	routes["POST /api/v1/pages/{slug}/craft/document/undo"] = undo
+	schemas["NativeSheetActionRequest"] = obj(map[string]any{
+		"sessionId": str(), "enginePin": str(), "baseVersion": version(false),
+		"attemptId": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+		"action":    map[string]any{"type": "string", "enum": []string{"insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort", "undo"}},
+		"sheet":     str(), "range": map[string]any{"type": "string", "description": "The row or column to insert before, or the inclusive range to delete, such as 3:5 or B:D. For sort, supply the whole list such as A1:D20."},
+		"count":    map[string]any{"type": "integer", "minimum": 1, "description": "Insert only. Defaults to one."},
+		"header":   map[string]any{"type": "boolean", "description": "Sort only. Keep the first row in place."},
+		"language": map[string]any{"type": "string", "enum": []string{"cs", "sk", "en"}},
+		"by":       map[string]any{"type": "array", "minItems": 1, "maxItems": 5, "items": obj(map[string]any{"column": str(), "order": map[string]any{"type": "string", "enum": []string{"asc", "desc"}}}, "column", "order")},
+		"undoOf":   map[string]any{"type": "string", "description": "Undo only. The operationId of your own action at the current head."},
+	}, "sessionId", "enginePin", "baseVersion", "attemptId", "action")
+	schemas["NativeSheetActionReceipt"] = obj(map[string]any{"version": version(false), "baseVersion": version(false), "contentHash": str(), "operationId": str()}, "version", "baseVersion", "contentHash", "operationId")
+	option := obj(map[string]any{"available": map[string]any{"type": "boolean"}, "reason": str()}, "available", "reason")
+	hint := obj(map[string]any{"range": str(), "headings": map[string]any{"type": "array", "items": str()}, "header": map[string]any{"type": "boolean", "description": "True only when the first row looks like headings."}}, "range", "header")
+	schemas["NativeSheetActions"] = obj(map[string]any{"sortHints": map[string]any{"type": "object", "additionalProperties": hint}, "version": version(false), "sheets": map[string]any{"type": "array", "items": str()}, "actions": obj(map[string]any{"insert_rows": option, "delete_rows": option, "insert_columns": option, "delete_columns": option, "sort": option}, "insert_rows", "delete_rows", "insert_columns", "delete_columns", "sort")}, "version", "sheets", "actions")
+	add("POST", "/action", "NativeSheetActionRequest", "NativeSheetActionReceipt")
+	add("GET", "/action", "", "NativeSheetActions")
+	for _, method := range []string{"GET", "POST"} {
+		key := method + " /api/v1/pages/{slug}/craft/document/action"
+		route := routes[key]
+		route.Parameters = append(route.Parameters, generationHeader)
+		if method == "POST" {
+			route.SuccessStatuses = []string{"200", "201"}
+		} else {
+			route.Response = map[string]any{"oneOf": []any{ref("NativeSheetActions"), ref("NativeSheetActionReceipt")}}
+		}
+		routes[key] = route
+	}
 	author := obj(map[string]any{"actorId": map[string]any{"type": "string", "description": "Recorded actor, `user:<id>`, `agent:<id>` or a system actor."}, "kind": map[string]any{"type": "string", "enum": []string{"human", "agent", "system"}}, "displayName": str()}, "actorId", "kind", "displayName")
 	schemas["NativeCraftVersionAuthor"] = author
 	schemas["NativeCraftVersionProposal"] = obj(map[string]any{"id": map[string]any{"type": "string", "pattern": "^ncp_[a-f0-9]{24}$"}, "author": ref("NativeCraftVersionAuthor")}, "id", "author")
@@ -306,6 +347,9 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	exportVersion := map[string]any{"name": "version", "in": "query", "required": false, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version, except version 1 of a workbook Sheet: the file it was started from."}
 	routes["GET /api/v1/pages/{slug}/craft/document/export.xlsx"] = DomainSchema{NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, SuccessStatuses: []string{"200"}, Parameters: []map[string]any{routes["GET /api/v1/pages/{slug}/craft/document"].Parameters[0], exportVersion},
 		SuccessHeaders: map[string]any{"X-Craft-Calculation": map[string]any{"description": "Whether the formula results in this file can be used; unchecked when that could not be found out.", "schema": map[string]any{"type": "string", "enum": []string{"current", "unchecked", "pending", "incomplete", "failed"}}}}}
+	exportWordVersion := map[string]any{"name": "version", "in": "query", "required": false, "schema": exportVersion["schema"], "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version."}
+	routes["GET /api/v1/pages/{slug}/craft/document/export.docx"] = DomainSchema{NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}, SuccessStatuses: []string{"200"}, Parameters: []map[string]any{routes["GET /api/v1/pages/{slug}/craft/document"].Parameters[0], exportWordVersion},
+		SuccessHeaders: map[string]any{"X-Craft-Import-Loss": map[string]any{"description": "What the import of the original file left out, so this file does not have it either: a comma-separated list of table-changes (tracked changes that insert, delete or merge table rows or cells), extension (extension markup) and unchecked (table changes could not be checked), or unknown when that could not be found out. Absent when nothing was left out.", "schema": map[string]any{"type": "string"}}}}
 	session := map[string]any{"name": "X-Craft-Session", "in": "header", "required": true, "schema": map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}, "description": "Private original-human admission for this exact Page."}
 	proposals := "/api/v1/pages/{slug}/craft/proposals"
 	routes["GET "+proposals] = DomainSchema{NoRequest: true, Response: ref("NativeCraftProposalList"), SuccessStatuses: []string{"200"}, Parameters: []map[string]any{session}}

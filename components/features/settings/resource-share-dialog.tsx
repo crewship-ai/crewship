@@ -1,5 +1,6 @@
 "use client"
 
+import { writeResponse } from "@/lib/uncertain-write"
 import { useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { z } from "zod"
@@ -28,6 +29,7 @@ export function ResourceShareDialog({ workspaceId, resource }: { workspaceId: st
 
 function ShareDialog({ workspaceId, resource }: { workspaceId: string; resource: SharedResource }) {
   const [open, setOpen] = useState(false)
+  const [notice, setNotice] = useState("")
   const [busyMember, setBusyMember] = useState<string | null>(null)
   const client = useQueryClient()
   const queryKey = ["object-resource-sharing", workspaceId, resource.kind, resource.id]
@@ -56,7 +58,7 @@ function ShareDialog({ workspaceId, resource }: { workspaceId: string; resource:
       return { members, policies }
     },
   })
-  const requestOpen = (next: boolean) => { if (!busyMember) setOpen(next) }
+  const requestOpen = (next: boolean) => { if (!busyMember) { setOpen(next); setNotice("") } }
   return <>
     <Button variant="outline" size="sm" className="coarse:h-[44px]" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><Share2 className="mr-1.5 h-3.5 w-3.5" />Share</Button>
     <CreateSurface open={open} onOpenChange={requestOpen} size="md" restoreOpenerFocus>
@@ -66,6 +68,7 @@ function ShareDialog({ workspaceId, resource }: { workspaceId: string; resource:
       <CreateSurfaceBody className="space-y-4">
       <p className="text-sm text-muted-foreground">{resource.kind === "crew" ? "Guest shares permit View/Use. Trusted MEMBER/MANAGER shares permit only Manage; workspace roles and account mode stay unchanged. Existing inactive shares remain visible for deliberate revocation." : "Trusted members use their workspace role. Individual shares apply to Guest accounts; changing account mode is managed in Settings."}</p>
       {open && resource.kind === "project" && <ProjectGuestIntake workspaceId={workspaceId} projectId={resource.id} disabled={busyMember !== null} onBusy={busy => setBusyMember(busy ? "__intake__" : null)} />}
+      {notice && <p role="alert">{notice}</p>}
       {query.isPending && <p role="status">Loading shares…</p>}
       {query.isError && <div role="alert"><p>{query.error.message}</p></div>}
       {!query.isError && query.data && <>
@@ -74,7 +77,8 @@ function ShareDialog({ workspaceId, resource }: { workspaceId: string; resource:
         {query.data.members.filter(member => query.data.policies.has(member.id)).map(member => {
           const policy = query.data.policies.get(member.id)!
           return <ShareMember key={`${member.id}:${policy.revision}`} workspaceId={workspaceId} resource={resource} policy={policy}
-            label={member.user.full_name || member.user.email} eligible={member.access_mode === "restricted" || member.role === "MEMBER" || member.role === "MANAGER"} disabled={busyMember !== null && busyMember !== member.id} onBusy={busy => setBusyMember(busy ? member.id : null)}
+            label={member.user.full_name || member.user.email} eligible={member.access_mode === "restricted" || member.role === "MEMBER" || member.role === "MANAGER"} disabled={busyMember !== null && busyMember !== member.id} onBusy={busy => { if (busy) setNotice(""); setBusyMember(busy ? member.id : null) }}
+            onUnconfirmed={() => setNotice(`We couldn’t confirm changes for ${member.user.full_name || member.user.email}. Check the current shares. Your edits are kept if access hasn’t changed.`)}
             onSaved={updated => client.setQueryData<typeof query.data>(queryKey, current => current ? { ...current, policies: new Map(current.policies).set(member.id, updated) } : current)} />
         })}
       </>}
@@ -86,8 +90,8 @@ function ShareDialog({ workspaceId, resource }: { workspaceId: string; resource:
   </>
 }
 
-function ShareMember({ workspaceId, resource, policy, label, eligible, onSaved, disabled, onBusy }: {
-  workspaceId: string; resource: SharedResource; policy: ResourcePolicy; label: string; eligible: boolean; onSaved: (policy: ResourcePolicy) => void; disabled: boolean; onBusy: (busy: boolean) => void
+function ShareMember({ workspaceId, resource, policy, label, eligible, onUnconfirmed, onSaved, disabled, onBusy }: {
+  workspaceId: string; resource: SharedResource; policy: ResourcePolicy; label: string; eligible: boolean; onUnconfirmed: () => void; onSaved: (policy: ResourcePolicy) => void; disabled: boolean; onBusy: (busy: boolean) => void
 }) {
   const client = useQueryClient()
   const operations = resourceShareOperations(policy, resource)
@@ -102,7 +106,13 @@ function ShareMember({ workspaceId, resource, policy, label, eligible, onSaved, 
   async function save() {
     setSaving(true); onBusy(true); setError("")
     try {
-      const response = await apiFetch(policyUrl(workspaceId, policy.membership_id), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(resourceShareReplacement(policy, resource, selected.filter(op => operations.includes(op)), reissue)) })
+      const response = await writeResponse(apiFetch(policyUrl(workspaceId, policy.membership_id), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(resourceShareReplacement(policy, resource, selected.filter(op => operations.includes(op)), reissue)) }))
+      if (!response) {
+        onUnconfirmed()
+        await Promise.all(["object-resource-sharing", "member-resource-access", "own-access"].map(key =>
+          client.invalidateQueries({ queryKey: [key, workspaceId] })))
+        return
+      }
       if (response.status === 409) { setConflict(true); throw new Error("Access changed. Reload shares and review the current policy before saving.") }
       if (!response.ok) throw new Error("Sharing was not saved. Your edits are kept.")
       const updated = resourcePolicySchema.parse(await response.json())

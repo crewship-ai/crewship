@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 
 /**
  * One agent that may post to a channel of its own accord.
@@ -55,15 +56,17 @@ export function useChannelAgents(
         { signal: controller.signal },
       )
       if (controller.signal.aborted) return
-      if (!res.ok) throw new Error(`load channel agents: ${res.status}`)
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) setAgents([])
+        throw new Error(`load channel agents: ${res.status}`)
+      }
       const body = await res.json()
       if (controller.signal.aborted) return
-      setAgents(Array.isArray(body?.agents) ? body.agents : [])
+      setAgents(listAnswer<ChannelAgent>(body, "channel agents", "agents"))
       setError(null)
     } catch (e) {
       if (controller.signal.aborted) return
       setError(e instanceof Error ? e.message : "failed to load")
-      setAgents([])
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }

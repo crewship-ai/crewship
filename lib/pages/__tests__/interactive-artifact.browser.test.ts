@@ -98,12 +98,14 @@ async function withStudio(run: (fixture: Fixture) => Promise<void>) {
     await page.addScriptTag({ content: module })
     await page.evaluate(({ poll, bootstrap }) => {
       const api = (window as unknown as { interactive: typeof import("../interactive-artifact") }).interactive
-      const files = [{ path: "index.html", media_type: "text/html", content: poll }]
+      const said: boolean[] = []
+      Object.assign(window, { typed: said })
       ;(window as unknown as { mount: (name: string, viewer: string, canWrite: boolean) => void }).mount = (name, viewer, canWrite) => {
         document.querySelector(`iframe[name="${name}"]`)?.remove()
         api.validateInteractiveRuntime(bootstrap, location.href, false)
         const access = api.createInteractiveDataAccess({ fetcher: (input, init) => fetch(input, { ...init, credentials: "include" }), workspaceId: "ws1", pageId: "pg1", codeVersion: 1, viewerName: () => viewer })
-        const session = new api.InteractiveFrameSession(api.interactiveArtifactSource(files, "index.html"), access, { collections: ["votes"], canWrite, onReady: () => frame.setAttribute("data-ready", "1") })
+        const files = [{ path: "index.html", media_type: "text/html", content: (window as unknown as { poll?: string }).poll ?? poll }]
+        const session = new api.InteractiveFrameSession(api.interactiveArtifactSource(files, "index.html"), access, { collections: ["votes"], canWrite, onTyped: typed => said.push(typed), onReady: () => frame.setAttribute("data-ready", "1") })
         const frame = document.createElement("iframe")
         frame.name = name
         frame.sandbox.add("allow-scripts")
@@ -122,6 +124,8 @@ async function mount(page: Page, name: string, viewer: string, canWrite: boolean
   await page.waitForSelector(`iframe[name="${name}"][data-ready="1"]`)
   const frame = page.frame({ name })
   if (!frame) throw new Error("frame missing")
+  // READY comes before the first paint, and Chromium drops a click on a frame it has not painted yet.
+  await frame.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
   return frame
 }
 
@@ -175,3 +179,104 @@ it("ends the session when the frame navigates away from the verified bootstrap",
   await frame.evaluate(() => { location.href = location.href + "#x"; location.reload() }).catch(() => {})
   await page.waitForSelector(`iframe[name="owner"][data-ended="1"]`)
 }), 60_000)
+
+const NOTES = `<h1>Notes</h1>
+<input id="name" value="Ada"><input id="tick" type="checkbox"><div id="rich" contenteditable></div>
+<input id="count"><button id="save" type="button">Save</button><button id="clear" type="button">Clear</button><button id="redraw" type="button">Redraw</button><p id="said"></p>
+<script>
+  const field = id => document.getElementById(id)
+  field("save").onclick = async () => {
+    await crewship.data.batch("votes", [{ id: "note", ifVersion: 0, value: { count: field("count").value } }])
+    field("said").textContent = "saved"
+  }
+  field("clear").onclick = () => { field("name").value = "Ada"; field("rich").textContent = "" }
+  field("redraw").onclick = () => { const next = document.createElement("input"); next.id = "name"; next.value = field("name").value; field("name").replaceWith(next) }
+  // A page cannot say it for the person.
+  field("name").value = "Script"; field("name").dispatchEvent(new Event("input", { bubbles: true })); field("name").value = "Ada"
+</script>`
+
+it("tells the host only whether the person has something typed and not saved", () => withStudio(async ({ page }) => {
+  await page.evaluate(html => { (window as unknown as { poll: string }).poll = html }, NOTES)
+  const frame = await mount(page, "notes", "Ada", true)
+  const said = () => page.evaluate(() => (window as unknown as { typed: unknown[] }).typed)
+  const now = (expected: boolean[]) => expect.poll(said, { timeout: 3000 }).toEqual(expected)
+  await page.waitForTimeout(100)
+  await now([])
+  await frame.click("#name")
+  await page.keyboard.type("x")
+  await now([true])
+  await frame.click("#redraw")
+  await page.waitForTimeout(700)
+  await now([true])
+  await frame.click("#clear")
+  await now([true, false])
+  await frame.click("#rich")
+  await page.keyboard.type("Lake")
+  await now([true, false, true])
+  await frame.click("#clear")
+  await now([true, false, true, false])
+  await frame.check("#tick")
+  await now([true, false, true, false, true])
+  await frame.uncheck("#tick")
+  await now([true, false, true, false, true, false])
+  // The saved text stays in its field and is no longer waited for.
+  await frame.click("#count")
+  await page.keyboard.type("7")
+  await frame.click("#save")
+  await frame.waitForSelector("#said:text('saved')")
+  await now([true, false, true, false, true, false, true, false])
+}), 30_000)
+
+const FORMS = `<input id="note"><input id="twin"><input id="amount"><input id="done" type="checkbox"><input id="other" type="checkbox"><button id="save" type="button">Save</button><button id="close" type="button">Close</button><p id="said"></p>
+<script>
+  let saves = 0
+  document.getElementById("close").onclick = () => document.querySelectorAll("input").forEach(field => field.remove())
+  document.getElementById("save").onclick = async () => {
+    await crewship.data.batch("votes", [{ id: "row" + ++saves, ifVersion: 0, value: window.next }])
+    document.getElementById("said").textContent = "saved " + saves
+  }
+</script>`
+
+it.each<[string, Record<string, string | true>, object, boolean]>([
+  // Kept as typed: something else was saved, or nobody can tell.
+  ["a tick beside a saved number", { done: true }, { count: 1 }, true],
+  ["a tick beside another one's value", { done: true }, { other: true }, true],
+  ["a text that is the name of a value", { note: "count" }, { count: 1 }, true],
+  ["a text inside a longer one", { note: "Lake" }, { title: "Lakeside" }, true],
+  ["a text that is only the ID of a document", { note: "row1" }, { count: 1 }, true],
+  ["a number that something else has too", { amount: "7" }, { count: 7 }, true],
+  ["one of two fields with the same text", { note: "Lake", twin: "Lake" }, { title: "Lake" }, true],
+  ["a tick beside the number that was saved", { done: true, amount: "7" }, { amount: "7" }, true],
+  ["a text that is the name of the number that was saved", { note: "amount", amount: "7" }, { amount: "7" }, true],
+  ["one text of two", { note: "Lake", twin: "Pond" }, { title: "Lake" }, true],
+  // Surely saved.
+  ["a text saved whole", { note: "Lake" }, { title: "Lake" }, false],
+  ["a tick saved under its own name", { done: true }, { done: true }, false],
+  ["a number saved under its own name", { amount: "7" }, { amount: 7 }, false],
+])("after a save counts %s as typed only when it is not surely saved", (_, typed, value, stays) => withStudio(async ({ page }) => {
+  await page.evaluate(html => { (window as unknown as { poll: string }).poll = html }, FORMS)
+  const frame = await mount(page, "forms", "Ada", true)
+  for (const [id, text] of Object.entries(typed)) {
+    if (text === true) await frame.check(`#${id}`)
+    else { await frame.click(`#${id}`); await page.keyboard.type(text) }
+  }
+  await frame.evaluate(next => { Object.assign(window, { next }) }, value)
+  await frame.click("#save")
+  await frame.waitForSelector("#said:text('saved 1')")
+  await page.waitForTimeout(100)
+  expect(await page.evaluate(() => (window as unknown as { typed: unknown[] }).typed)).toEqual(stays ? [true] : [true, false])
+}), 30_000)
+
+it.each<[string, boolean]>([["#note", false], ["#done", true]])("keeps %s as typed when the page takes the field away, until it is saved", (selector, tick) => withStudio(async ({ page }) => {
+  await page.evaluate(html => { (window as unknown as { poll: string }).poll = html }, FORMS)
+  const frame = await mount(page, "forms", "Ada", true)
+  const said = () => page.evaluate(() => (window as unknown as { typed: unknown[] }).typed)
+  if (tick) await frame.check(selector)
+  else { await frame.click(selector); await page.keyboard.type("Lake") }
+  await frame.click("#close")
+  await page.waitForTimeout(700)
+  expect(await said()).toEqual([true])
+  await frame.evaluate(next => { Object.assign(window, { next }) }, tick ? { done: true } : { title: "Lake" })
+  await frame.click("#save")
+  await expect.poll(said, { timeout: 3000 }).toEqual([true, false])
+}), 30_000)

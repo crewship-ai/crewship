@@ -1,15 +1,24 @@
 import {webcrypto} from "node:crypto"
+import type * as React from "react"
 import {render,screen,fireEvent,waitFor,act,within,cleanup} from "@testing-library/react"
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest"
 import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
+// Which editors the release knows is checked in lib/wordcraft-keyboard-builds.test.ts.
+const KNOWN_WORD="e".repeat(64)
+vi.mock("@/lib/wordcraft-keyboard-builds",()=>({takesKeyboard:(bundle?:string)=>bundle==="e".repeat(64),announcesInput:(bundle?:string)=>bundle==="e".repeat(64)}))
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
-import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
-import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
+import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
+import {observeServer} from "@/lib/server-back"
+import {INPUT_SETTLE_MS,NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,refusedRetryText,type NativeCraftHandBack,type NativeCraftHostStatus,type NativeLeave,type NativeLeaveOutcome,notedTransport,type EditorWork} from "../native-craft-editor-host"
+import {mayHoldWork,saveUnknown} from "../ask-editor-to-leave"
+import {DocumentLeaveGuard} from "../document-leave-guard"
+import {ConfirmHost} from "@/components/ui/confirm-host"
+import {navigationAllowed} from "@/hooks/use-navigation-guard"
 import {publishAgentVersion} from "@/lib/mooring/native-agent-version"
 import {noteCraftAgentCall} from "@/lib/craft-agent-activity"
 import {publishCraftAgentVersion,routeCraftAgentStreamEvent} from "@/lib/mooring/craft-agent-tools"
 
-const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
+const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),downloadWord:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
 import { requestSheetUndo } from "@/lib/mooring/native-undo"
 import {SheetNotCalculatedError,SheetShareUnconfirmedError} from "@/lib/mooring/sheet-calculation"
 vi.mock("@/lib/api-fetch",()=>({apiFetch:m.apiFetch,AUTH_EVENT:"unit-native-auth-retired"}))
@@ -18,6 +27,7 @@ vi.mock("@/lib/mooring/native-document-client",async importOriginal=>({
  ...await importOriginal<typeof import("@/lib/mooring/native-document-client")>(),
  createNativeDocumentClient:m.createClient,
 }))
+vi.mock("@/lib/word-download",async original=>({...await original<typeof import("@/lib/word-download")>(),downloadWord:m.downloadWord}))
 vi.mock("@/lib/mooring/native-editor-port",()=>({createNativeEditorPort:m.createPort}))
 vi.mock("@/lib/mooring/native-draft",async()=>({...await vi.importActual("@/lib/mooring/native-draft"),openNativeDraftJournal:m.openJournal}))
 // Journal retries without real pauses; deadlines and late-answer handling stay real.
@@ -39,16 +49,20 @@ function journalRig(){return {persist:vi.fn().mockResolvedValue(undefined),confi
 // Word's port names the engine's own revision as nativeState; most tests leave it unset.
 // Bootstrap and an untouched snapshot export the same normalized bytes, as the real port requires.
 let rigNativeState:string|undefined
-function portRig(){const state=rigNativeState?{nativeState:rigNativeState}:{};return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn().mockResolvedValue({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:"initial",documentId:"doc",...state}),snapshot:vi.fn().mockResolvedValue({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:"snapshot-1",documentId:"doc",...state}),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),execute:vi.fn(async()=>({documentId:'doc',revision:'doc:9',applied:1})),close:vi.fn()}}
-beforeEach(()=>{vi.stubGlobal('crypto',webcrypto);rigNativeState=undefined;client=clientRig();journal=journalRig();ports=[];portOptions=[];stream=undefined;privacyRetire=undefined;authSuspend=undefined;m.purge.mockResolvedValue(undefined);m.registerPrivacy.mockImplementation((_human:string,retire:()=>Promise<void>,options?:{suspend?:()=>Promise<void>})=>{privacyRetire=retire;authSuspend=options?.suspend;return vi.fn()});m.createClient.mockReturnValue(client);m.openJournal.mockResolvedValue(journal);m.createPort.mockImplementation((o:NativeEditorPortOptions)=>{const p=portRig();ports.push(p);portOptions.push(o);queueMicrotask(()=>o.onReady?.('qualified'));return p})})
-afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks()})
-const mount=()=>render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled />)
+// Holds the unlocking of the editors mounted from now on.
+let rigUnlock:Promise<void>|undefined
+function portRig(){const state=rigNativeState?{nativeState:rigNativeState}:{};return {loaded:vi.fn(),confirmKeyboard:vi.fn().mockResolvedValue(true),handleWindowMessage:vi.fn(),bootstrap:vi.fn().mockResolvedValue({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:"initial",documentId:"doc",...state}),snapshot:vi.fn().mockResolvedValue({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:"snapshot-1",documentId:"doc",...state}),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>{if(!v&&rigUnlock)await rigUnlock;return v}),execute:vi.fn(async()=>({documentId:'doc',revision:'doc:9',applied:1})),close:vi.fn()}}
+beforeEach(()=>{vi.stubGlobal('crypto',webcrypto);rigNativeState=undefined;rigUnlock=undefined;client=clientRig();journal=journalRig();ports=[];portOptions=[];stream=undefined;privacyRetire=undefined;authSuspend=undefined;m.purge.mockResolvedValue(undefined);m.registerPrivacy.mockImplementation((_human:string,retire:()=>Promise<void>,options?:{suspend?:()=>Promise<void>})=>{privacyRetire=retire;authSuspend=options?.suspend;return vi.fn()});m.createClient.mockReturnValue(client);m.openJournal.mockResolvedValue(journal);m.createPort.mockImplementation((o:NativeEditorPortOptions)=>{const p=portRig();ports.push(p);portOptions.push(o);queueMicrotask(()=>o.onReady?.('qualified'));return p})})
+// The pointer ends what still gives the keyboard back after Keep editing, before the page of this file is gone.
+afterEach(()=>{cleanup();fireEvent.pointerDown(document.body);vi.unstubAllGlobals();vi.clearAllMocks()})
+const mount=(more?:Partial<React.ComponentProps<typeof NativeCraftEditorHost>>)=>render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled {...more} />)
 async function ready(){await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce());await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled())}
 // Publish preview is an item of the status bar's More menu.
 async function openMore(){const more=screen.queryByRole('button',{name:'More'});if(!more)return null;fireEvent.pointerDown(more,{button:0,ctrlKey:false});return screen.findByRole('menu')}
 async function publish(){await openMore();fireEvent.click(await screen.findByRole('menuitem',{name:'Publish preview'}))}
 async function publishOffered(){const menu=await openMore();if(!menu)return false;const offered=within(menu).queryByRole('menuitem',{name:'Publish preview'})!==null;fireEvent.keyDown(menu,{key:'Escape'});await waitFor(()=>expect(screen.queryByRole('menu')).toBeNull());return offered}
-async function acquire(){fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}));await waitFor(()=>expect(ports.at(-1)?.setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)))}
+// Taken over once the editor is unlocked and the bar offers Stop editing: until then its button is disabled and a click on it does nothing.
+async function acquire(){fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}));await waitFor(()=>expect(ports.at(-1)?.setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)));await waitFor(()=>expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled())}
 
 describe('retired draft rendered state',()=>{
  it.each(['untouched','edited','unretired'] as const)('write retirement keeps leave guard only for recoverable work (%s)',async(kind)=>{
@@ -683,6 +697,21 @@ describe('native Word host authority and persistence',()=>{
   expect(status).toHaveTextContent('Unsaved draft')
  })
 
+ it('tells the frame that the server has the work when only the copy in this browser could not be removed, and unsaved after a further edit',async()=>{
+  client.open.mockResolvedValueOnce({sessionId:'private-session',applicationId:'gridcraft'})
+  const base=await client.read(new AbortController().signal)
+  client.read.mockResolvedValue({...base,applicationId:'gridcraft',bytes:new TextEncoder().encode('{"sheets":[]}')})
+  let last:NativeCraftHostStatus|undefined
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={status=>{last=status}}/>);await ready();await acquire()
+  const p=ports.at(-1)!,o=portOptions.at(-1)!
+  journal.confirm.mockRejectedValueOnce(Error('storage deadline')).mockRejectedValueOnce(Error('storage deadline'))
+  p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"sheets":[2]}'),editorRevision:'grid:2',documentId:'doc'});act(()=>o.onChanged('grid:2','doc'))
+  // Still dirty: leaving stays guarded until the copy is gone.
+  await waitFor(()=>expect(last).toMatchObject({phase:'draft',dirty:true,unretired:true}))
+  p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"sheets":[3]}'),editorRevision:'grid:3',documentId:'doc'});act(()=>o.onChanged('grid:3','doc'))
+  expect(last).toMatchObject({dirty:true});expect(last).not.toHaveProperty('unretired')
+ })
+
  it('#4852: after storage recovers with no further edit, the original receipt is acknowledged and publish waits for that ACK',async()=>{
   client.open.mockResolvedValueOnce({sessionId:'private-session',applicationId:'gridcraft'})
   const base=await client.read(new AbortController().signal)
@@ -762,6 +791,17 @@ describe('native Word host authority and persistence',()=>{
  })
 
  it('is default-off and never admits or mounts an editor',()=>{render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human"/>);expect(m.createClient).not.toHaveBeenCalled();expect(document.querySelector('iframe')).toBeNull()})
+ it('says to click in the text when the focus came back to Word from the page, and never on the way in',async()=>{
+  const read=await client.read();client.read.mockResolvedValue({...read,editorBundle:KNOWN_WORD,editorURL:`https://native.example/b/${KNOWN_WORD}/index.html`})
+  mount();await ready();await acquire()
+  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]'),frame=document.querySelector('iframe')!
+  act(()=>frame.focus());expect(note()).toHaveTextContent('')
+  act(()=>screen.getByRole('button',{name:/^Stop editing$/}).focus());expect(note()).toHaveTextContent('')
+  act(()=>frame.focus());expect(note()).toHaveTextContent('Click or tap in the text to continue typing.');expect(document.activeElement).toBe(frame)
+  // Leaving the frame again, and coming back, says it again.
+  act(()=>screen.getByRole('button',{name:/^Stop editing$/}).focus());expect(note()).toHaveTextContent('')
+  act(()=>frame.focus());fireEvent.click(screen.getByRole('button',{name:'Dismiss'}));expect(note()).toHaveTextContent('')
+ })
  it('opens one shared human session, boots an isolated read-only Word frame and never auto-acquires',async()=>{mount();await ready();expect(client.open).toHaveBeenCalledOnce();expect(m.createClient).toHaveBeenCalledOnce();expect(client.leaseAction).not.toHaveBeenCalled();expect(portOptions[0].requireAccessProtocol).toBe(true);expect(portOptions[0].applicationId).toBe('wordcraft');expect(document.querySelector('iframe')).toHaveAttribute('sandbox','allow-scripts');expect(document.querySelector('iframe')).toHaveAttribute('credentialless');expect(document.querySelector('iframe')?.src).toContain('readonly=1');expect(journal.persist).not.toHaveBeenCalled();expect(client.save).not.toHaveBeenCalled()})
  it('delegates only clipboard writes to the opaque native frame',async()=>{mount();await ready();const frame=document.querySelector('iframe');expect(frame).toHaveAttribute('allow','clipboard-write *');expect(frame).toHaveAttribute('sandbox','allow-scripts');expect(frame).toHaveAttribute('credentialless');expect(frame).toHaveAttribute('referrerpolicy','no-referrer')})
  it('downloads an editor export as a copy without confirming a server save',async()=>{
@@ -854,9 +894,9 @@ describe('native Word host authority and persistence',()=>{
   expect(client.save.mock.calls[2][0]).toMatchObject({baseVersion:'2'})
   expect(client.reconcile).toHaveBeenCalledOnce()
  })
- it('offers old local recovery only for compare or copy and never publishes it on mount or acquire',async()=>{journal.recovery.mockResolvedValueOnce([{draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'old',generation:'1',baseVersion:'1',editorRevision:'old',bytes:new Uint8Array([99])},actions:['compare','copy']}]);mount();await ready();expect(m.openJournal).not.toHaveBeenCalled();await acquire();await screen.findByRole('button',{name:'Compare'});expect(screen.getByRole('button',{name:'Keep a copy'})).toBeInTheDocument();expect(client.save).not.toHaveBeenCalled();expect(journal.persist).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'Compare'}));const server=await screen.findByRole('textbox',{name:'Server version'});expect(server).toHaveAttribute('readonly');expect(screen.getByRole('textbox',{name:'Local draft'})).toHaveAttribute('readonly');expect(server).toHaveValue('{\"body\":[]}');expect(client.save).not.toHaveBeenCalled()})
+ it('offers old local recovery only for compare or copy and never publishes it on mount or acquire',async()=>{journal.recovery.mockResolvedValueOnce([{draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'old',generation:'1',baseVersion:'1',editorRevision:'old',bytes:new Uint8Array([99])},actions:['compare','copy']}]);mount();await ready();expect(m.openJournal).not.toHaveBeenCalled();await acquire();await screen.findByRole('button',{name:'Compare'});expect(screen.getByRole('button',{name:'Keep a copy'})).toBeInTheDocument();expect(client.save).not.toHaveBeenCalled();expect(journal.persist).not.toHaveBeenCalled();fireEvent.click(screen.getByRole('button',{name:'Compare'}));await screen.findByText('Your copy can’t be compared with saved version 1 here. Choose Keep a copy to download it.');expect(screen.queryByRole('textbox')).toBeNull();expect(client.save).not.toHaveBeenCalled()})
  it('does not send a whole version when native engine validation fails',async()=>{mount();await ready();await acquire();ports.at(-1)!.validate.mockRejectedValueOnce(Error('invalid engine state'));act(()=>portOptions.at(-1)!.onChanged('r2','doc'));await waitFor(()=>expect(ports.at(-1)!.validate).toHaveBeenCalledOnce());await screen.findByText('Unsaved draft');expect(client.save).not.toHaveBeenCalled();expect(screen.queryByText('Saved')).not.toBeInTheDocument()})
- it('awaits pending-draft IDB and the applied native read-only ACK before server handoff and journal release',async()=>{mount();await ready();await acquire();const p=ports.at(-1)!,disk=deferred<void>(),guard=deferred<boolean>();journal.persist.mockReturnValueOnce(disk.promise);p.setReadOnly.mockImplementationOnce(()=>guard.promise);client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,generation:'9007199254740996',holder:{actor_id:'user:other',display_name:'Jana',kind:'human'}});return emptyLease});act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));fireEvent.click(await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(journal.persist).toHaveBeenCalledOnce());expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);expect(document.querySelector('iframe')?.style.pointerEvents).toBe('none');await act(async()=>disk.resolve());await waitFor(()=>expect(p.setReadOnly).toHaveBeenCalledWith(true,expect.any(AbortSignal)));expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);await act(async()=>guard.resolve(true));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true));expect(journal.revokeRead).not.toHaveBeenCalled();await waitFor(()=>expect(journal.close).toHaveBeenCalled());const handoffIndex=client.leaseAction.mock.calls.findIndex(c=>c[0]==='handoff');expect(client.leaseAction.mock.invocationCallOrder[handoffIndex]).toBeLessThan(journal.close.mock.invocationCallOrder[0]);expect(client.save).toHaveBeenCalledOnce()})
+ it('awaits pending-draft IDB and the applied native read-only ACK before server handoff and journal release',async()=>{mount();await ready();await acquire();const initial=await client.read();client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{client.read.mockResolvedValue({...initial,version:'2',bytes:r.bytes});return receipt(r)});const p=ports.at(-1)!,disk=deferred<void>(),guard=deferred<boolean>();journal.persist.mockReturnValueOnce(disk.promise);p.setReadOnly.mockImplementationOnce(()=>guard.promise);client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,generation:'9007199254740996',holder:{actor_id:'user:other',display_name:'Jana',kind:'human'}});return emptyLease});act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));fireEvent.click(await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(journal.persist).toHaveBeenCalledOnce());expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);expect(document.querySelector('iframe')?.style.pointerEvents).toBe('none');await act(async()=>disk.resolve());await waitFor(()=>expect(p.setReadOnly).toHaveBeenCalledWith(true,expect.any(AbortSignal)));expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);await act(async()=>guard.resolve(true));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true));expect(journal.revokeRead).not.toHaveBeenCalled();await waitFor(()=>expect(journal.close).toHaveBeenCalled());const handoffIndex=client.leaseAction.mock.calls.findIndex(c=>c[0]==='handoff');expect(client.leaseAction.mock.invocationCallOrder[handoffIndex]).toBeLessThan(journal.close.mock.invocationCallOrder[0]);expect(client.save).toHaveBeenCalledOnce()})
  it('commits and acknowledges the last edit before handing custody to another human before idle autosave',async()=>{mount();await ready();await acquire();const p=ports.at(-1)!,saved=new TextEncoder().encode('{"body":[1]}'),initial=await client.read();client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{client.read.mockResolvedValue({...initial,version:'2',bytes:r.bytes});return receipt(r)});client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,holder:{actor_id:'user:other',display_name:'Jana',kind:'human'},generation:'9007199254740996'});return emptyLease});act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/});act(()=>portOptions.at(-1)!.onChanged('last-unflushed-edit','doc'));fireEvent.click(screen.getByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true));expect(client.save).toHaveBeenCalled();expect(p.ack).toHaveBeenCalled();const handoff=client.leaseAction.mock.calls.findIndex(c=>c[0]==='handoff');expect(client.save.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[handoff]);expect(p.ack.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[handoff]);await waitFor(()=>expect(ports.at(-1)).not.toBe(p));await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled());expect(ports.at(-1)!.bootstrap.mock.calls[0][0]).toEqual(saved);expect(ports.at(-1)!.setReadOnly).not.toHaveBeenCalledWith(false,expect.anything());expect(await client.read()).toMatchObject({version:'2',bytes:saved})})
  it('awaits successful editor receipt acknowledgement before transferring custody',async()=>{mount();await ready();await acquire();const acknowledgement=deferred<boolean>(),p=ports.at(-1)!;p.ack.mockReturnValueOnce(acknowledgement.promise);act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}));act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));fireEvent.click(await screen.findByRole('button',{name:/^(Hand over to Jana|Pass editing to Jana)$/}));await waitFor(()=>expect(p.ack).toHaveBeenCalledOnce());expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(false);await act(async()=>acknowledgement.resolve(true));await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='handoff')).toBe(true))})
  describe('the first click or keystroke in a Sheet takes over editing',()=>{
@@ -878,6 +918,16 @@ describe('native Word host authority and persistence',()=>{
    expect(await screen.findByText('You are editing now.')).toBeInTheDocument()
    // The take-over that succeeded is not undone when it finishes: the editor stays writable.
    expect(ports[0].setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
+  })
+  it('closing the window asks for keys the Sheet only holds yet, not who merely looks at it',async()=>{
+   const closes=()=>{const event=new Event('beforeunload',{cancelable:true});window.dispatchEvent(event);return !event.defaultPrevented}
+   const using=(isActive:boolean)=>vi.stubGlobal('navigator',new Proxy(navigator,{get:(at,key)=>key==='userActivation'?{isActive,hasBeenActive:true}:Reflect.get(at,key,at)}))
+   using(false);mount();await ready();rebindable();const reply=deferred<unknown>();client.leaseAction.mockImplementationOnce(()=>reply.promise)
+   act(()=>document.querySelector('iframe')!.focus());expect(closes()).toBe(true)
+   // Just typed, and the page has not heard of it.
+   using(true);expect(closes()).toBe(false);using(false)
+   attempt('key');await waitFor(()=>expect(acquires()).toBe(1));expect(ports[0].setReadOnly).not.toHaveBeenCalledWith(false,expect.anything());expect(closes()).toBe(false)
+   await act(async()=>reply.resolve(emptyLease))
   })
   it('never unlocks before the server gave the lock',async()=>{
    mount();await ready();rebindable();const reply=deferred<unknown>();client.leaseAction.mockImplementationOnce(()=>reply.promise)
@@ -1097,13 +1147,122 @@ describe('native Word host authority and persistence',()=>{
   expect(client.save).not.toHaveBeenCalled()
   expect(screen.queryByText('Couldn’t confirm changes.')).not.toBeInTheDocument()
  })
+ for(const later of ['read','event'] as const)it(`handles late transfer proof from a subsequent ${later}`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!
+  writer.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
+  client.leaseAction.mockImplementationOnce(async()=>{
+   if(later==='read')client.lease.mockResolvedValueOnce(ownedLease).mockResolvedValue(emptyLease)
+   throw new TypeError('network')
+  })
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  if(later==='event'){
+   await screen.findByText('Couldn’t confirm changes.')
+   act(()=>stream?.('lease',emptyLease))
+  }else await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+  await waitFor(()=>expect(screen.queryByText('Couldn’t confirm changes.')===null).toBe(true))
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='release')).toHaveLength(1)
+ })
+ it('clears the refresh prompt on reading the same confirmed version',async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!
+  writer.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
+  client.leaseAction.mockImplementationOnce(async()=>{
+   client.lease.mockResolvedValue(emptyLease)
+   client.read.mockRejectedValueOnce(new Error('native_document_unavailable'))
+   return emptyLease
+  })
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  fireEvent.click(await screen.findByRole('button',{name:'Refresh document'}))
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Refresh document'})).toBeNull())
+  expect(ports.at(-1)).toBe(writer)
+  expect(client.save).not.toHaveBeenCalled()
+ })
+ for(const succeeds of [true,false])it(`opens a reacquired generation through normal admission (success: ${succeeds})`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,fresh={...ownedLease,generation:'9007199254740997'}
+  writer.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
+  client.leaseAction.mockImplementationOnce(async()=>{
+   client.lease.mockResolvedValue(fresh)
+   if(!succeeds)client.read.mockRejectedValueOnce(new Error('native_document_unavailable'))
+   return fresh
+  }).mockImplementationOnce(async()=>{client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  if(succeeds){
+   await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+   await waitFor(()=>expect(ports.at(-1)!.setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)))
+   expect(portOptions.at(-1)!.scope.generation).toBe(fresh.generation)
+   expect(document.querySelector('iframe[inert]')).toBeNull()
+  }else{
+   await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled())
+   expect(screen.queryByText('You have editing access again.')).toBeNull()
+   expect(writer.setReadOnly).toHaveBeenLastCalledWith(true,expect.any(AbortSignal))
+  }
+ })
+ for(const failure of ['stale','unavailable'])it(`offers a reader refresh after confirmed transfer when the saved version is ${failure}`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,initial=await client.read()
+  if(failure==='unavailable')client.read.mockRejectedValueOnce(new Error('native_document_unavailable'))
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'))
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  const refresh=await screen.findByRole('button',{name:'Refresh document'})
+  expect(screen.getByRole('alert')).toHaveTextContent('Editing ended, but the latest version could not be displayed.')
+  expect(screen.queryByText('Couldn’t confirm changes.')).toBeNull()
+  expect(ports.at(-1)).toBe(writer)
+  client.read.mockResolvedValue({...initial,version:'2',bytes:client.save.mock.calls[0][0].bytes})
+  fireEvent.click(refresh)
+  await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+  await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled())
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='release')).toHaveLength(1)
+  expect(client.save).toHaveBeenCalledOnce()
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Refresh document'})).toBeNull())
+ })
+ it('never mounts a reader older than the final save after transfer',async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,initial=await client.read()
+  client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{
+   client.read.mockResolvedValueOnce(initial).mockResolvedValue({...initial,version:'2',bytes:r.bytes})
+   return receipt(r)
+  })
+  client.leaseAction.mockImplementationOnce(async()=>{client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'))
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await waitFor(()=>expect(ports.at(-1)===writer).toBe(false))
+  await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled())
+  expect(ports.at(-1)!.bootstrap.mock.calls[0][0]).toEqual(client.save.mock.calls[0][0].bytes)
+  expect(client.save).toHaveBeenCalledOnce()
+ })
+ for(const action of ['handoff','release'] as const)it(`reopens the reader when the ${action} reply is lost after editing moved`,async()=>{
+  mount();await ready();await acquire()
+  const writer=ports.at(-1)!,initial=await client.read()
+  client.save.mockImplementationOnce(async(r:NativeSaveRequest)=>{
+   client.read.mockResolvedValue({...initial,version:'2',bytes:r.bytes})
+   return receipt(r)
+  })
+  const jana={actor_id:'user:other',display_name:'Jana',kind:'human'}
+  client.leaseAction.mockImplementationOnce(async()=>{
+   client.lease.mockResolvedValue({...ownedLease,mine:false,can_write:false,holder:action==='handoff'?jana:null,generation:'9007199254740996'})
+   throw new TypeError('network')
+  })
+  if(action==='handoff')act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{...jana,request_id:'request'}]}))
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'))
+  fireEvent.click(await screen.findByRole('button',{name:action==='release'?/^Stop editing$/:/^(Hand over to Jana|Pass editing to Jana)$/}))
+  await waitFor(()=>expect(ports.at(-1)).not.toBe(writer))
+  await waitFor(()=>expect(ports.at(-1)!.bootstrap).toHaveBeenCalled())
+  expect(ports.at(-1)!.setReadOnly).not.toHaveBeenCalledWith(false,expect.anything())
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(ports.at(-1)!.bootstrap.mock.calls[0][0]).toEqual(client.save.mock.calls[0][0].bytes)
+  expect(client.leaseAction.mock.calls.filter(c=>c[0]===action)).toHaveLength(1)
+  expect(screen.queryByText('Couldn’t confirm changes.')).not.toBeInTheDocument()
+ })
  // The final save is already proven and write is retired, so a failed POST can
  // only be sent again. The other person must not wait for this tab to close.
  for(const action of ['handoff','release'] as const)it(`retries a failed ${action} without saving again`,async()=>{
   mount();await ready();await acquire()
   const p=ports.at(-1)!
   p.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[]}'),editorRevision:'initial',documentId:'doc'})
-  client.leaseAction.mockRejectedValueOnce(new Error('network'))
+  client.leaseAction.mockRejectedValueOnce(new TypeError('network'))
   const press=async()=>{
    if(action==='handoff'){
     act(()=>stream?.('lease',{...ownedLease,handoff_requested_by:[{actor_id:'user:other',request_id:'request',display_name:'Jana',kind:'human'}]}))
@@ -1257,7 +1416,7 @@ describe('write access removed while read access remains (#4348)',()=>{
   })
   const recovered=()=>({draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'old',generation:'1',baseVersion:'1',editorRevision:'old',bytes:new TextEncoder().encode('{"body":["draft"]}')},actions:['compare','copy']})
   const proposal={id:'ncp_private',author:{actor_id:'agent:a',display_name:'Agent',kind:'agent'},authorName:'Agent',baseVersion:'1',summary:'private summary',state:'open',createdAt:'2026-11-01T00:00:00Z'}
-  const privateBytes=new TextEncoder().encode('{"body":["private-latest"]}')
+  const privateBytes=new TextEncoder().encode('{"body":[{"kind":"para","text":"private-latest","runs":[]}]}')
   function revoke(){
    const second=clientRig();second.lease.mockResolvedValue(readerLease);second.read.mockRejectedValue(refused);m.createClient.mockReturnValueOnce(second)
    act(()=>stream?.('session_retired',writeRevoked))
@@ -1270,9 +1429,9 @@ describe('write access removed while read access remains (#4348)',()=>{
   it('an open comparison leaves the page and its state when private read is refused',async()=>{
    journal.recovery.mockResolvedValueOnce([recovered()])
    mount();await ready();await acquire()
-   client.read.mockResolvedValueOnce({version:'1',bytes:privateBytes})
+   client.read.mockResolvedValueOnce({...await client.read(),version:'1',bytes:privateBytes})
    fireEvent.click(await screen.findByRole('button',{name:'Compare'}))
-   await screen.findByLabelText('Server version')
+   await screen.findByText('private-latest')
    await settled(revoke())
    expect(screen.queryByLabelText('Server version')).not.toBeInTheDocument()
    expect(screen.queryByLabelText('Local draft')).not.toBeInTheDocument()
@@ -1647,11 +1806,11 @@ describe('agent proposals while a person holds the editor (#4480)',()=>{
  })
  it('rejects without a lease and compares the candidate read-only',async()=>{
   client.proposals.mockResolvedValue([proposal])
-  client.proposalBytes.mockResolvedValue(new TextEncoder().encode('{"body":["agent"]}'))
+  client.proposalBytes.mockResolvedValue(new TextEncoder().encode('{"body":[{"kind":"para","text":"from the agent","runs":[]}]}'))
   client.decideProposal.mockResolvedValue({...proposal,state:'rejected'})
   mount();await ready()
   fireEvent.click(await screen.findByRole('button',{name:'Compare'}))
-  expect(await screen.findByLabelText('Proposal by Jamie on version 1')).toHaveValue('{"body":["agent"]}')
+  expect(await screen.findByText('from the agent')).toBeVisible();expect(screen.getByText('Only in the proposal')).toBeVisible();expect(screen.queryByRole('textbox')).toBeNull()
   fireEvent.click(screen.getByRole('button',{name:'Reject'}))
   await waitFor(()=>expect(client.decideProposal).toHaveBeenCalledWith(proposal.id,'reject',undefined,expect.any(AbortSignal)))
   expect(client.leaseAction).not.toHaveBeenCalled()
@@ -1682,6 +1841,112 @@ describe('full native history',()=>{
  })
  // #5124: the session used to stay blocked after one refusal, so the work
  // typed meanwhile could only be downloaded, never saved.
+ it('offers Try again only after the slow server retires both attempts',async()=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   client.save.mockImplementationOnce(()=>new Promise(()=>{})).mockImplementationOnce(()=>new Promise(()=>{}))
+   client.reconcile.mockRejectedValue(new NativeSaveError('absent'))
+   act(()=>portOptions.at(-1)!.onChanged('slow-edit','doc'))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledOnce())
+   await act(async()=>vi.advanceTimersByTimeAsync(15010))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(2))
+   expect(screen.getByText('This is taking longer than usual.')).toBeVisible()
+   await act(async()=>vi.advanceTimersByTimeAsync(60100))
+   expect(screen.getByText('Not saved. The server took too long. Crewship keeps trying.')).toBeVisible()
+   expect(client.save).toHaveBeenCalledTimes(2)
+   fireEvent.click(screen.getByRole('button',{name:'Try again'}))
+   await screen.findByText('Saved')
+   expect(client.save).toHaveBeenCalledTimes(3)
+  }finally{vi.useRealTimers()}
+ })
+ it('keeps one notice standing through its own tries, and takes it away once one is stored',async()=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   client.save.mockImplementation(()=>new Promise(()=>{}))
+   client.reconcile.mockRejectedValue(new NativeSaveError('absent'))
+   act(()=>portOptions.at(-1)!.onChanged('slow-edit','doc'))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledOnce())
+   await act(async()=>vi.advanceTimersByTimeAsync(15010))
+   await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(2))
+   await act(async()=>vi.advanceTimersByTimeAsync(60100))
+   const text='Not saved. The server took too long. Crewship keeps trying.',notice=screen.getByText(text)
+   for(let i=0;i<30;i++){
+    await act(async()=>vi.advanceTimersByTimeAsync(5000))
+    // The very same element with the same words: a screen reader has nothing new to read.
+    expect(screen.getByText(text)).toBe(notice)
+    expect(screen.getAllByRole('button',{name:'Try again'})).toHaveLength(1)
+    expect(screen.queryByText('This is taking longer than usual.')).toBeNull()
+   }
+   expect(client.save.mock.calls.length).toBeGreaterThan(3)
+   client.save.mockImplementation(async(request:NativeSaveRequest)=>receipt(request))
+   for(let i=0;i<30&&screen.queryByText(text);i++)await act(async()=>vi.advanceTimersByTimeAsync(5000))
+   expect(screen.queryByText(text)).toBeNull()
+   await screen.findByText('Saved')
+  }finally{vi.useRealTimers()}
+ })
+ it.each([['busy',false],['server_timeout',true]] as const)('after %s another service that answers again brings the next try forward: %s',async(reason,sooner)=>{
+  mount();await ready();await acquire()
+  vi.useFakeTimers({shouldAdvanceTime:true})
+  try{
+   if(reason==='busy')client.save.mockRejectedValue(new NativeSaveError('busy'))
+   else{client.save.mockImplementation(()=>new Promise(()=>{}));client.reconcile.mockRejectedValue(new NativeSaveError('absent'))}
+   act(()=>portOptions.at(-1)!.onChanged('edit-while-down','doc'))
+   const said=/Crewship keeps trying/
+   // Until the wait is long: 30 s after the third try that ended.
+   const tries=reason==='busy'?3:4
+   for(let i=0;i<400&&client.save.mock.calls.length<tries;i++)await act(async()=>vi.advanceTimersByTimeAsync(1000))
+   if(reason==='server_timeout')await act(async()=>vi.advanceTimersByTimeAsync(61000))
+   expect(client.save).toHaveBeenCalledTimes(tries)
+   expect(screen.getByText(said)).toBeVisible()
+   await act(async()=>vi.advanceTimersByTimeAsync(4000))
+   await act(async()=>{await observeServer(async()=>new Response(null,{status:503}));await observeServer(async()=>new Response('{}'))})
+   await act(async()=>vi.advanceTimersByTimeAsync(9000))
+   expect(client.save).toHaveBeenCalledTimes(sooner?tries+1:tries)
+  }finally{vi.useRealTimers()}
+ })
+ it('names what a Sheet would lose, and which editor keeps it',()=>{
+  const lost=(...parts:NativeRefusedPart[])=>refusedRetryText({reason:'fidelity_loss',parts},false)
+  expect(lost({code:'vba_project',count:1},{code:'vba_signature',count:1})).toMatch(/some content would be lost \(the macros \(VBA\), the digital signature of the macros\).*Copy the edited cells before closing\. Reopen the original workbook and apply those changes in an editor that preserves macros and signatures\.$/)
+  expect(lost({code:'charts',count:2})).toMatch(/\(2 charts\).*an editor that preserves these parts\.$/)
+  // The server only could not tell what changed: it named nothing that would be lost.
+  expect(lost({code:'cell',count:1,check:'outside_edit_scope'})).not.toMatch(/lost/)
+  expect(refusedRetryText({reason:'something new'},false)).toBe('Save not confirmed. The server refused the retry. An earlier save may still finish. Crewship keeps checking.')
+ })
+ // The first request may still arrive, so nothing here may say that nothing was saved.
+ it.each([
+  ['quota',undefined,/because version history is full\. An earlier save may still finish\. Crewship keeps checking\. Once space is available, choose Save again\./],
+  ['too_large',undefined,/because the file is too large\. An earlier save may still finish.*Keep this editor open until you’ve checked your copy/],
+  ['fidelity_loss',[{code:'comments',count:2}],/because some content would be lost \(2 comments\)\. An earlier save may still finish.*Copy the text you changed before closing\. Reopen the saved version and add only what’s missing\.$/],
+  ['conflict',undefined,/The server refused the retry\. An earlier save may still finish\. Crewship keeps checking\.$/],
+ ] as const)('says why the same save was refused while its outcome is unknown, and offers only what can help: %s',async(reason,parts,text)=>{
+  mount();await ready();await acquire()
+  client.save.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValue(new NativeSaveError(reason,parts?.map(part=>({...part}))))
+  client.reconcile.mockRejectedValue(new NativeSaveError('attempt_limit'))
+  act(()=>portOptions.at(-1)!.onChanged('during-outage','doc'))
+  const check=await screen.findByRole('button',{name:'Check the result'})
+  act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'during-outage'}))
+  const notice=await screen.findByText(text)
+  expect(notice).toHaveTextContent(/^Save not confirmed\. The server refused the retry/)
+  expect(notice.closest('[role=alert]')).not.toBeNull()
+  expect(check).not.toBeInTheDocument()
+  expect(screen.getByText('Result not confirmed')).toBeInTheDocument()
+  expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
+  const sent=client.save.mock.calls.length,again=screen.queryByRole('button',{name:'Save again'})
+  if(reason==='too_large'||reason==='fidelity_loss'){expect(again).toBeNull();return}
+  // Two quick presses are one try of the very same save; the notice stands meanwhile.
+  fireEvent.click(again!);fireEvent.click(again!)
+  await waitFor(()=>expect(client.save).toHaveBeenCalledTimes(sent+1))
+  expect(client.save.mock.calls[sent][0].attemptId).toBe(client.save.mock.calls[0][0].attemptId)
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Save again'})).toBeEnabled())
+  expect(client.save).toHaveBeenCalledTimes(sent+1)
+  // It gets through: the notice goes.
+  client.save.mockReset().mockImplementation(async(r:NativeSaveRequest)=>receipt(r))
+  fireEvent.click(screen.getByRole('button',{name:'Save again'}))
+  await waitFor(()=>expect(screen.queryByText(text)).toBeNull())
+  expect(client.save.mock.calls[0][0].attemptId).toBe(client.reconcile.mock.calls[0][0].attemptId)
+ })
  it('keeps the changes and saves them with "Save again" once space is free',async()=>{
   mount();await ready();await acquire()
   client.save.mockRejectedValueOnce(new NativeSaveError('quota')).mockRejectedValueOnce(new NativeSaveError('quota'))
@@ -1709,6 +1974,22 @@ describe('unchanged-content transfer (G4 B1/B2)',()=>{
   mount();await ready();await acquire()
   ports.at(-1)!.snapshot.mockResolvedValue({bytes:baseBytes(),editorRevision:'same',documentId:'doc'})
   fireEvent.click(screen.getByRole('button',{name:/^Stop editing$/}))
+  await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(true))
+  expect(client.save).not.toHaveBeenCalled()
+ })
+ it('B1: Stop editing waits for a slow take-over, and a click the moment it is enabled counts',async()=>{
+  mount();await ready()
+  const unlocked=deferred<void>();rigUnlock=unlocked.promise
+  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+  await waitFor(()=>expect(ports.at(-1)!.setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)))
+  ports.at(-1)!.snapshot.mockResolvedValue({bytes:baseBytes(),editorRevision:'same',documentId:'doc'})
+  const stop=await screen.findByRole('button',{name:/^Stop editing$/})
+  expect(stop).toBeDisabled()
+  fireEvent.click(stop)
+  const clicked=new Promise<void>(done=>{const seen=new MutationObserver(()=>{const now=screen.queryByRole<HTMLButtonElement>('button',{name:/^Stop editing$/});if(!now||now.disabled)return;seen.disconnect();fireEvent.click(now);done()});seen.observe(document.body,{subtree:true,childList:true,attributes:true})})
+  await act(async()=>{await new Promise(done=>setTimeout(done,20))})
+  expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(false)
+  unlocked.resolve();await clicked
   await waitFor(()=>expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(true))
   expect(client.save).not.toHaveBeenCalled()
  })
@@ -2118,20 +2399,333 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(before.isConnected).toBe(false)
   for(const frame of frames())expect(seen(frame)).toBe(false)
  })
+ describe('from Edit to a Word editor that can be written in',()=>{
+  const note=()=>document.querySelector('[data-craft-banner="click-to-type"]'),slot=(frame:HTMLElement)=>frame.parentElement!
+  /** Presses Edit and holds the editor that opens: `open` lets it open, `unlock` lets it be written in, `answer` has Word
+   *  say that the next key is typed. `bundle` is the editor the frame loads: as the real Word, the editor itself names no
+   *  build. As the real port, the question ends with false once it is given up or its time is over. */
+  async function pressEdit(bundle?:string,more?:Parameters<typeof mount>[0]){
+   if(bundle){const read=client.read.getMockImplementation()!;client.read.mockImplementation(async(...at:Parameters<typeof read>)=>({...await read(...at),editorBundle:bundle,editorURL:`https://native.example/b/${bundle}/index.html`}))}
+   mount(more);await ready()
+   // Locking it again ends the question too.
+   const asked:{focused:Element|null;end(ready:boolean):void}[]=[]
+   const before=frames()[0],opened=deferred<unknown>(),unlocked=deferred<boolean>(),create=m.createPort.getMockImplementation()!
+   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(opened.promise);const lock=port.setReadOnly.getMockImplementation();port.setReadOnly.mockImplementation((value:boolean,...rest:unknown[])=>value?(asked.at(-1)?.end(false),lock)?.(value,...rest)??Promise.resolve(true):unlocked.promise);return port})
+   const ask=vi.fn((signal:AbortSignal,ms:number)=>new Promise<boolean>(resolve=>{
+    const limit=setTimeout(()=>end(false),ms),end=(ready:boolean)=>{clearTimeout(limit);resolve(ready)}
+    signal.addEventListener('abort',()=>end(false),{once:true});asked.push({focused:document.activeElement,end})
+   }))
+   const made=m.createPort.getMockImplementation()!;m.createPort.mockImplementation((options:NativeEditorPortOptions)=>Object.assign(made(options),{confirmKeyboard:ask}))
+   return {before,ask,asked,answer:async(ready=true)=>{await act(async()=>asked.at(-1)!.end(ready))},
+    writable:async()=>{await act(async()=>unlocked.resolve(false));await waitFor(()=>expect(asked).toHaveLength(1))},
+    press:async()=>{fireEvent.click(screen.getByRole('button',{name:/^Edit$/}));await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())},
+    open:async()=>{await act(async()=>opened.resolve({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}));await waitFor(()=>expect(ports[1].setReadOnly).toHaveBeenCalledWith(false,expect.any(AbortSignal)),{timeout:3000})},
+    unlock:async()=>{await act(async()=>unlocked.resolve(false));await act(async()=>asked.at(-1)?.end(true));await waitFor(()=>expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled())},
+    /** As the real port does when the answer to the unlock never comes: it ends the connection too. */
+    fail:async()=>{await act(async()=>{portOptions.at(-1)!.onError('timeout');unlocked.reject(Error('timeout'))})},
+    refuse:async()=>{await act(async()=>opened.reject(Error('refused')))}}
+  }
+  it('the view stays visible but takes no input, and the bar says Editing only once the new editor can be written in',async()=>{
+   const edit=await pressEdit();act(()=>edit.before.focus());await edit.press()
+   expect(seen(edit.before)).toBe(true);expect(edit.before).toHaveAttribute('inert');expect(document.activeElement).not.toBe(edit.before)
+   expect(screen.getAllByText('Opening the editor…').length).toBeGreaterThan(0);expect(screen.queryByText('Editing')).toBeNull()
+   await edit.open();expect(screen.queryByText('Editing')).toBeNull()
+   await edit.unlock();expect(screen.queryByText('Opening the editor…')).toBeNull();expect(screen.getAllByText('Editing').length).toBeGreaterThan(0)
+   // The keyboard was in the document: it is there again, and the person is told to click.
+   expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('Click or tap in the text to continue typing.')
+  })
+  it.each(['click','key'] as const)('a %s in the document while the editor opens gets the keyboard once it can be written in',async kind=>{
+   const edit=await pressEdit();await edit.press()
+   if(kind==='click')fireEvent.pointerDown(slot(edit.before));else{act(()=>slot(edit.before).focus());fireEvent.keyDown(slot(edit.before),{key:'a'})}
+   await edit.open();expect(note()).toHaveTextContent('')
+   await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('Click or tap in the text')
+  })
+  it.each([undefined,'d'.repeat(64)])('tells who only pressed Edit to click at once, before any key, when the Word is not known to take the keyboard (%s)',async bundle=>{
+   const edit=await pressEdit(bundle);await edit.press();await edit.open();await edit.unlock()
+   expect(note()).toHaveTextContent('Click or tap in the text');expect(edit.ask).not.toHaveBeenCalled()
+   // The keys would be lost in it, so the page does not send them there.
+   expect(document.activeElement).not.toBe(frames()[0])
+   act(()=>{frames()[0].focus();window.dispatchEvent(new Event('blur'))});expect(note()).toHaveTextContent('')
+  })
+  it.each(['was in the document','only pressed Edit'])('says Editing only once Word answers that the next key is typed (the person %s)',async who=>{
+   const edit=await pressEdit(KNOWN_WORD);if(who==='was in the document')act(()=>edit.before.focus());await edit.press()
+   let had:Element|null=null;const lock=ports[1].setReadOnly.getMockImplementation()!;ports[1].setReadOnly.mockImplementation((...at:Parameters<typeof lock>)=>{if(!at[0])had=document.activeElement;return lock(...at)})
+   await edit.open()
+   // Not before it is unlocked: nothing the person types may go into a locked editor.
+   expect(had).toBe(slot(frames().at(-1)!));expect(edit.ask).not.toHaveBeenCalled()
+   await edit.writable();expect(edit.asked[0].focused).toBe(frames()[0]);expect(frames()[0]).not.toHaveAttribute('inert')
+   expect(screen.queryByText('Editing')).toBeNull();expect(screen.getAllByText('Opening the editor…').length).toBeGreaterThan(0);expect(note()).toHaveTextContent('')
+   await edit.answer();expect(screen.getAllByText('Editing').length).toBeGreaterThan(0);expect(screen.queryByText('Opening the editor…')).toBeNull()
+   expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('');expect(edit.ask).toHaveBeenCalledOnce()
+  })
+  it.each(['stays','goes away'] as const)('leaves the keyboard with who went to the chat while Word was asked (the field %s)',async field=>{
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();expect(document.activeElement).toBe(frames()[0])
+   const input=chat();try{
+    if(field==='goes away')input.remove();await waitFor(()=>expect(screen.getAllByText('Editing').length).toBeGreaterThan(0))
+    expect(document.activeElement).toBe(field==='stays'?input:document.body);expect(note()).toHaveTextContent('')
+   }finally{input.remove()}
+  })
+  it('does not say Editing when editing was taken away while Word was asked, also after its late answer',async()=>{
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable()
+   client.lease.mockResolvedValue({...emptyLease,can_edit:false});await act(async()=>{portOptions.at(-1)!.onError('native_port_closed')})
+   await edit.answer();await settle();expect(screen.queryByText('Editing')).toBeNull();expect(screen.queryByText('Opening the editor…')).toBeNull()
+  })
+  it.each(['somebody else took it over','it ended'])('does not say Editing when the lease changed while Word was asked: %s',async how=>{
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable()
+   const next=how==='it ended'?{...emptyLease,generation:'9007199254740996'}:{...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'}
+   client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)})
+   await waitFor(()=>expect(ports[1].setReadOnly).toHaveBeenLastCalledWith(true,expect.any(AbortSignal)))
+   await edit.answer();await settle();expect(screen.queryByText('Editing')).toBeNull();expect(screen.queryByText('Opening the editor…')).toBeNull();expect(note()).toHaveTextContent('')
+   expect(document.activeElement?.tagName).not.toBe('IFRAME')
+  })
+  it('nobody goes on typing into a Word that was not unlocked',async()=>{
+   client.leaseAction.mockImplementation(async(action:string)=>{const next=action==='acquire'?ownedLease:emptyLease;client.lease.mockResolvedValue(next);return next})
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();const locked=frames().at(-1);expect(document.activeElement).not.toBe(locked)
+   await edit.fail();await settle();expect(document.activeElement).not.toBe(locked);expect(edit.ask).not.toHaveBeenCalled();expect(screen.queryByText('Editing')).toBeNull();expect(screen.queryByText('Opening the editor…')).toBeNull()
+  })
+  /** Word was unlocked and asked, and has not answered. `taken` counts what took the focus out of its frame. */
+  async function unanswered(){
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable()
+   const frame=frames()[0] as HTMLIFrameElement,taken=vi.spyOn(frame,'blur');expect(document.activeElement).toBe(frame)
+   return {...edit,frame,taken,later:(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms)}),
+    change:(revision:string)=>act(async()=>{portOptions.at(-1)!.onChanged(revision,'doc')})}
+  }
+  const UNSURE='If typing doesn’t work, click in the text.'
+  describe('Word does not answer in time',()=>{
+   beforeEach(()=>{vi.useFakeTimers({shouldAdvanceTime:true})});afterEach(()=>{vi.useRealTimers()})
+   it('silence ends the waiting but never takes the keyboard from the document',async()=>{
+    const {frame,taken,later}=await unanswered()
+    await later(9_000);expect(screen.queryByText('Editing')).toBeNull();expect(note()).toHaveTextContent('')
+    await later(2_000);expect(screen.getAllByText('Editing').length).toBeGreaterThan(0);expect(screen.queryByText('Opening the editor…')).toBeNull()
+    expect(note()).toHaveTextContent(UNSURE);expect(document.activeElement).toBe(frame);expect(frame).not.toHaveAttribute('inert')
+    // An input method composing a word tells the page nothing at all, however long it takes.
+    await later(120_000);expect(document.activeElement).toBe(frame);expect(taken).not.toHaveBeenCalled()
+   })
+   it('who types all along keeps the keyboard, and the note goes with the first change',async()=>{
+    const {frame,taken,later,change}=await unanswered();let told=0
+    for(let n=0;n<14;n++){await change(`typed-${n}`);expect(note()).toHaveTextContent('');await later(1_000);if(note()?.textContent?.includes(UNSURE))told++;expect(document.activeElement).toBe(frame)}
+    // Once at most, in the second between the end of the waiting and the next change.
+    expect(told).toBe(1);expect(screen.queryByText('Opening the editor…')).toBeNull();expect(note()).toHaveTextContent('');expect(taken).not.toHaveBeenCalled()
+   })
+   it('a late answer takes the note away and moves no focus',async()=>{
+    const {frame,taken,later,answer,ask}=await unanswered();const focus=vi.spyOn(frame,'focus')
+    await later(11_000);expect(note()).toHaveTextContent(UNSURE);await later(20_000);await answer()
+    expect(note()).toHaveTextContent('');expect(document.activeElement).toBe(frame);expect(taken).not.toHaveBeenCalled();expect(focus).not.toHaveBeenCalled();expect(ask).toHaveBeenCalledOnce()
+   })
+   it('a late answer does not bring back who went to the chat after the time was over',async()=>{
+    const {frame,later,answer,asked}=await unanswered();await later(11_000);const input=chat()
+    try{await answer();await later(1_000);expect(document.activeElement).toBe(input);expect(document.activeElement).not.toBe(frame);expect(note()).toHaveTextContent('');expect(asked).toHaveLength(1)}finally{input.remove()}
+   })
+   it('editing taken away after the time was over still locks the document at once',async()=>{
+    const {frame,later,answer}=await unanswered();await later(11_000)
+    const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'}
+    client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)});await later(100)
+    expect(ports[1].setReadOnly).toHaveBeenLastCalledWith(true,expect.any(AbortSignal));expect(document.activeElement).not.toBe(frame);expect(note()).toHaveTextContent('')
+    await answer();await later(1_000);expect(note()).toHaveTextContent('');expect(screen.queryByText('Editing')).toBeNull()
+   })
+  })
+  it('a Word that refuses gives the keyboard back to the page, until the person really goes into the document',async()=>{
+   const {frame,answer}=await unanswered();await answer(false);expect(screen.getAllByText('Editing').length).toBeGreaterThan(0)
+   const page=slot(frame);expect(document.activeElement).toBe(page);expect(note()).toHaveTextContent('Click or tap in the text')
+   for(const key of ['a','b']){fireEvent.keyDown(page,{key});expect(document.activeElement).toBe(page);expect(note()).toHaveTextContent('Click or tap in the text')}
+   // A click into the frame: the page only loses the focus to it.
+   act(()=>{frame.focus();window.dispatchEvent(new Event('blur'))});expect(note()).toHaveTextContent('');expect(document.activeElement).toBe(frame)
+  })
+  it('leaving asks a Word that was just unlocked, although nothing says yet that it is typed in, and does not wait for its answer',async()=>{
+   const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null};let guarded=false
+   const edit=await pressEdit(KNOWN_WORD,{leaveRef:ref as never,onStatus:status=>{guarded=mayHoldWork(status)}});await edit.press();expect(guarded).toBe(false)
+   // From the unlock on, before the page hears that it happened.
+   await edit.open();expect(guarded).toBe(true)
+   await edit.writable();expect(screen.queryByText('Editing')).toBeNull();expect(guarded).toBe(true)
+   let outcome:NativeLeaveOutcome|undefined;await act(async()=>{void ref.current!().then(value=>{outcome=value})})
+   await waitFor(()=>expect(outcome).toBeDefined(),{timeout:4000});expect(outcome!.state).not.toBe('busy');expect(ports[1].snapshot).toHaveBeenCalled()
+  },10_000)
+  describe('closing the window',()=>{
+   const closes=()=>{const event=new Event('beforeunload',{cancelable:true});window.dispatchEvent(event);return !event.defaultPrevented}
+   /** What the browser tells about keys and clicks, in this page and in the frame. */
+   const using=(isActive:boolean)=>vi.stubGlobal('navigator',new Proxy(navigator,{get:(at,key)=>key==='userActivation'?{isActive,hasBeenActive:true}:Reflect.get(at,key,at)}))
+   it('asks from before the unlock until the first change has arrived, whatever is drawn',async()=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);expect(closes()).toBe(true)
+    await edit.press();expect(closes()).toBe(true)
+    await edit.open();expect(screen.queryByText('Editing')).toBeNull();expect(closes()).toBe(false)
+    await edit.writable();expect(closes()).toBe(false)
+    await edit.answer();expect(screen.getAllByText('Editing').length).toBeGreaterThan(0);expect(closes()).toBe(false)
+   })
+   it('asks also after Word took too long to answer',async()=>{
+    vi.useFakeTimers({shouldAdvanceTime:true});try{using(false);const {later}=await unanswered();await later(11_000);expect(note()).toHaveTextContent(UNSURE);expect(closes()).toBe(false)}finally{vi.useRealTimers()}
+   })
+   it('does not ask who opened the document only to read, or left it for the page without typing',async()=>{
+    using(true);const edit=await pressEdit(KNOWN_WORD);act(()=>edit.before.focus());expect(closes()).toBe(true)
+    await edit.press();await edit.open();await edit.writable();await edit.answer();const input=chat(),now=Date.now()
+    try{expect(closes()).toBe(false);vi.spyOn(Date,'now').mockReturnValue(now+2_500);expect(closes()).toBe(true)}finally{vi.mocked(Date.now).mockRestore();input.remove()}
+   })
+   it('a change the page was told about but has not drawn yet is asked about',async()=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();const input=chat(),now=Date.now()
+    try{vi.spyOn(Date,'now').mockReturnValue(now+2_500);expect(closes()).toBe(true)
+     let closed:boolean|undefined;act(()=>{portOptions.at(-1)!.onChanged('typed','doc');closed=closes()});expect(closed).toBe(false)}finally{vi.mocked(Date.now).mockRestore();input.remove()}
+   })
+   it('who stays gets the late change saved, and is asked again only while something was just typed',async()=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();expect(closes()).toBe(false)
+    await edit.answer();ports[1].snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":["all of it"]}'),editorRevision:'typed',documentId:'doc'})
+    act(()=>portOptions.at(-1)!.onChanged('typed','doc'))
+    await waitFor(()=>expect(client.save).toHaveBeenCalled());await waitFor(()=>expect(screen.getByRole('status')).toHaveAttribute('data-save-phase','saved'))
+    expect(new TextDecoder().decode(client.save.mock.calls.at(-1)![0].bytes)).toBe('{"body":["all of it"]}')
+    expect(document.activeElement).toBe(frames()[0]);expect(closes()).toBe(true)
+    // Typed since, and the page has not heard of it.
+    using(true);expect(closes()).toBe(false)
+   })
+   it('a browser that does not tell about keys is asked about as long as Word has the keyboard',async()=>{
+    vi.stubGlobal('navigator',new Proxy(navigator,{get:(at,key)=>key==='userActivation'?undefined:Reflect.get(at,key,at)}))
+    const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();act(()=>portOptions.at(-1)!.onChanged('typed','doc'))
+    await waitFor(()=>expect(screen.getByRole('status')).toHaveAttribute('data-save-phase','saved'));expect(document.activeElement).toBe(frames()[0]);expect(closes()).toBe(false)
+   })
+   it('asks for the draft that stays when editing is taken away',async()=>{
+    using(true);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();expect(closes()).toBe(false)
+    const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'}
+    client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)});await waitFor(()=>expect(screen.queryByText('Editing')).toBeNull())
+    expect(await screen.findByText('Unsaved draft')).toBeInTheDocument();expect(closes()).toBe(false)
+   })
+   it.each([['stopped editing','stop'],['lost the edit access','lost']] as const)('asks who %s until the editor was read out: it may hold a change nobody has heard of',async(_,how)=>{
+    using(false);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer()
+    // Typed just now, and a large document takes long to say so.
+    using(true);expect(closes()).toBe(false)
+    const read=deferred<{bytes:Uint8Array;editorRevision:string;documentId:string}>();ports[1].snapshot.mockReturnValue(read.promise)
+    if(how==='stop')fireEvent.click(screen.getByRole('button',{name:/^Stop editing$/}))
+    else{const next={...emptyLease,holder:{actor_id:'user:other',display_name:'Eva',kind:'human'},generation:'9007199254740996'};client.lease.mockResolvedValue(next);await act(async()=>{stream?.('lease',next)})}
+    await waitFor(()=>expect(ports[1].snapshot).toHaveBeenCalled());using(false);const input=chat()
+    try{expect(closes()).toBe(false)
+    await act(async()=>read.resolve({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}))
+    // Taken away, what was read out stays as a draft, which is asked about too.
+    if(how==='stop')await waitFor(()=>expect(closes()).toBe(true),{timeout:4000});else{expect(await screen.findByText('Unsaved draft')).toBeInTheDocument();expect(closes()).toBe(false)}}finally{input.remove()}
+   },10_000)
+   it('stops asking once the person stopped editing',async()=>{
+    using(true);const edit=await pressEdit(KNOWN_WORD);await edit.press();await edit.open();await edit.writable();await edit.answer();expect(closes()).toBe(false)
+    fireEvent.click(screen.getByRole('button',{name:/^Stop editing$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Edit$/})).toBeEnabled());expect(closes()).toBe(true)
+   })
+  })
+  it('a key typed while Word opens starts nothing on the page',async()=>{
+   const edit=await pressEdit(KNOWN_WORD),heard=vi.fn(),page=slot(edit.before);document.addEventListener('keydown',heard)
+   try{
+    screen.getByRole('button',{name:/^Edit$/}).focus();await edit.press();expect(document.activeElement).toBe(page)
+    for(const key of [' ','Backspace','Enter','x'])for(const at of [page,document.body])expect(fireEvent.keyDown(at,{key})).toBe(false)
+    expect(heard).not.toHaveBeenCalled()
+    // The browser's own shortcuts and the chat keep their keys.
+    expect(fireEvent.keyDown(page,{key:'r',metaKey:true})).toBe(true)
+    const input=chat();expect(fireEvent.keyDown(input,{key:' '})).toBe(true);input.remove()
+    expect(heard).toHaveBeenCalledTimes(2)
+   }finally{document.removeEventListener('keydown',heard)}
+  })
+  it.each([undefined,KNOWN_WORD])('leaves the keyboard where the person went meanwhile (%s)',async bundle=>{
+   const field=document.body.appendChild(document.createElement('input'))
+   try{const edit=await pressEdit(bundle);act(()=>edit.before.focus());await edit.press();act(()=>field.focus());await edit.open();await edit.unlock();expect(document.activeElement).toBe(field);expect(note()).toHaveTextContent('')}finally{field.remove()}
+  })
+  const chat=()=>{const field=document.body.appendChild(document.createElement('input'));act(()=>field.focus());return field}
+  it.each([undefined,KNOWN_WORD])('takes no keys from who left for the chat, also when the focus falls back to the page (%s)',async bundle=>{
+   const edit=await pressEdit(bundle);await edit.press();chat().remove();expect(document.activeElement).toBe(document.body)
+   fireEvent.keyDown(document.body,{key:'a'});await edit.open();fireEvent.keyDown(document.body,{key:'b'});await edit.unlock()
+   expect(document.activeElement).toBe(document.body);expect(note()).toHaveTextContent('')
+   fireEvent.keyDown(document.body,{key:'c'});expect(document.activeElement).toBe(document.body)
+  })
+  it('gives the keyboard to who left for the chat and came back to the document',async()=>{
+   const edit=await pressEdit(KNOWN_WORD);await edit.press();chat().remove();fireEvent.pointerDown(slot(edit.before))
+   await edit.open();await edit.unlock();expect(document.activeElement).toBe(frames()[0]);expect(note()).toHaveTextContent('')
+  })
+  it('stops saying that the editor opens once opening ran out of time, and opens on the next try',async()=>{
+   vi.useFakeTimers({shouldAdvanceTime:true})
+   try{
+    const edit=await pressEdit();await edit.press();expect(screen.getAllByText('Opening the editor…').length).toBeGreaterThan(0)
+    await act(async()=>{await vi.advanceTimersByTimeAsync(120_000)});expect(await screen.findByRole('alert')).toBeInTheDocument();expect(screen.queryByText('Opening the editor…')).toBeNull()
+    m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const p=portRig();ports.push(p);portOptions.push(options);queueMicrotask(()=>options.onReady?.('0.21.0'));return p})
+    fireEvent.click(screen.getByRole('button',{name:/^(Reconnect|Try again)$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Edit$/})).toBeEnabled());expect(screen.queryByText('Opening the editor…')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:/^Edit$/}));await waitFor(()=>expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled());expect(screen.queryByText('Opening the editor…')).toBeNull()
+   }finally{vi.useRealTimers()}
+  })
+ })
+ it('a Word reader sees only the displayed version in the activity line',async()=>{
+  client.lease.mockResolvedValue({...emptyLease,can_edit:false})
+  mount()
+  await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  let end=()=>{}
+  try{
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'},"w")})
+   const line=screen.getByTestId('agent-line')
+   await waitFor(()=>expect(line).toHaveTextContent('Showing version 1'))
+   expect(line.outerHTML).not.toMatch(/Alex|rewriting|block 3/)
+  }finally{act(()=>end())}
+ })
+ it('keeps one live Word step in the chat toolbar and clears it on stop',async()=>{
+  const toolbar=document.createElement('div')
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled toolbar={toolbar}/>)
+  await waitFor(()=>expect(within(toolbar).getByRole("button",{name:"Edit"})).toBeEnabled())
+  let end=()=>{}
+  try{
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'}, "w")})
+   await waitFor(()=>expect(toolbar.querySelector('[data-testid="agent-working"]')).toHaveTextContent('Alex is rewriting block 3…'))
+  }finally{act(()=>end())}
+  expect(toolbar).not.toHaveTextContent('rewriting')
+ })
  it('says what the agent does and did, only from the tool it called',async()=>{
   mount();await ready()
   const pill=()=>screen.queryByTestId('agent-working')
   let end=()=>{}
-  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'})})
+  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'}, "w")})
   expect(pill()).toHaveTextContent('Alex is adding a paragraph…')
   act(()=>end());expect(pill()).toBeNull()
-  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'})})
+  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'}, "w")})
   expect(pill()).toBeNull();act(()=>end())
   const create=m.createPort.getMockImplementation()!
   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
   client.read.mockResolvedValue({...await client.read(),version:'2'})
   act(()=>publishCraftAgentVersion({...event('2','1'),tool:'insert_table'}))
   await waitFor(()=>expect(pill()).toHaveTextContent('The agent added a table. Opening the new version…'))
+ })
+ const body=(...texts:string[])=>new TextEncoder().encode(JSON.stringify({body:texts.map(text=>({kind:'para',text}))}))
+ const note=()=>screen.queryByTestId('agent-change-note')
+ const opens=async(version:string,bytes:Uint8Array)=>client.read.mockResolvedValue({...await client.read(),version,bytes})
+ it('names the changed paragraph once its version is on the screen, without taking focus, and not again',async()=>{
+  await opens('1',body('Intro','Old terms'))
+  mount();await ready()
+  const focused=document.activeElement
+  await opens('2',body('Intro','Payment is due in 14 days'))
+  const change={...event('2','1'),changes:[{kind:'paragraph',target:'p:1',count:1}]}
+  act(()=>publishCraftAgentVersion(change))
+  expect(note()).toBeNull()
+  await waitFor(()=>expect(note()).toHaveTextContent('The agent rewrote a paragraph: “Payment is due in 14 days”'))
+  expect(ports).toHaveLength(2)
+  expect(note()!.parentElement!.querySelector('[aria-live=polite]')).not.toBeNull()
+  // Below the document, never over it.
+  expect(note()!.closest('[data-testid="agent-line"]')).toHaveClass('h-7','shrink-0')
+  await waitFor(()=>expect(screen.queryByTestId('agent-working')).toBeNull())
+  expect(document.activeElement).toBe(focused)
+  const said=note();act(()=>publishCraftAgentVersion(change));await settle();expect(note()).toBe(said)
+ })
+ it.each(['read removed','tab shown again'] as const)('the note quotes the document, so it leaves with it: %s',async(kind)=>{
+  await opens('1',body('Old'));mount();await ready()
+  await opens('2',body('New'))
+  act(()=>publishCraftAgentVersion({...event('2','1'),changes:[{kind:'paragraph',target:'p:0'}]}))
+  await waitFor(()=>expect(note()).not.toBeNull())
+  if(kind==='read removed')act(()=>{void privacyRetire!()})
+  else act(()=>{window.dispatchEvent(new Event('pageshow'))})
+  expect(note()).toBeNull()
+ })
+ it('the note leaves when the next version is on the screen, although nothing said what that one changed',async()=>{
+  await opens('1',body('Old'));mount();await ready()
+  await opens('2',body('New'))
+  act(()=>publishCraftAgentVersion({...event('2','1'),changes:[{kind:'paragraph',target:'p:0'}]}))
+  await waitFor(()=>expect(note()).not.toBeNull())
+  await opens('3',body('Newer'))
+  act(()=>{publishAgentVersion({pageId:'p',version:'3'})})
+  await waitFor(()=>expect(ports).toHaveLength(3),{timeout:4000})
+  await waitFor(()=>expect(note()).toBeNull())
+ })
+ it('an old result a reloaded chat repeats, or a change without a known place, gets no note',async()=>{
+  await opens('3',body('One'));mount();await ready()
+  act(()=>publishCraftAgentVersion({...event('3','2'),changes:[{kind:'paragraph',target:'p:0'}]}));await settle()
+  expect(note()).toBeNull()
+  await opens('4',body('Two'))
+  act(()=>publishCraftAgentVersion(event('4','3')))
+  await waitFor(()=>expect(ports).toHaveLength(2));await settle();await settle()
+  expect(note()).toBeNull()
  })
  it('versions saved right after another open once, as the newest one',async()=>{
   mount();await ready()
@@ -2148,15 +2742,16 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(ports).toHaveLength(3);expect(client.read).toHaveBeenCalledTimes(2)
   expect(screen.queryByTestId('agent-changed-notice')).not.toBeInTheDocument()
  })
- it('a large document is closed before its next version opens',async()=>{
+ it.each(['rewrite_paragraph','a_tool_without_words'])('a large document is closed before its next version opens, and the line below says so (%s)',async tool=>{
   client.read.mockResolvedValue({...await client.read(),bytes:new Uint8Array(9*1024*1024).fill(32)})
   mount();await ready()
   const before=frames()[0],create=m.createPort.getMockImplementation()!
   m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
   client.read.mockResolvedValue({...await client.read(),version:'2'})
-  act(()=>publishCraftAgentVersion(event('2','1')))
+  act(()=>publishCraftAgentVersion({...event('2','1'),tool}))
   await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
   expect(before.isConnected).toBe(false)
+  expect(screen.getByTestId('agent-line')).toHaveTextContent('Opening the new version…')
  })
  it('unsaved work is never replaced: the version waits and the notice says so',async()=>{
   mount();await ready();await acquire();await screen.findByText('Ready to edit')
@@ -2270,13 +2865,22 @@ describe('a slow save of a large workbook',()=>{
   await waitFor(()=>expect(screen.getByRole('status')).toHaveAttribute('data-save-phase','saved'))
   expect(leaveWarns()).toBe(false)
  })
+ it('says of a Word document that the document is too large to save, not a workbook',async()=>{
+  mount();await ready();await acquire()
+  client.save.mockRejectedValueOnce(new NativeSaveError('too_large'))
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  const alert=(await screen.findByText(/exceeds the save limit/)).closest('[role="alert"]')!
+  expect(alert).toHaveTextContent('The document exceeds the save limit.')
+  expect(alert).toHaveTextContent('remove content or split the document')
+  expect(document.body.textContent).not.toMatch(/workbook|this Sheet|the Sheet/i)
+ })
  it('on a conflict keeps the changes, says so, and offers the latest version or a copy, never a retry the server refuses again',async()=>{
   mount();await ready();await acquire()
   client.save.mockRejectedValueOnce(new NativeSaveError('conflict'))
   act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
   const alert=await screen.findByRole('alert')
   // One sentence and two actions; the detail is there, folded.
-  expect(alert.querySelector('p')).toHaveTextContent(/^Not saved: this Sheet changed on the server meanwhile\. Your changes are kept here\.$/)
+  expect(alert.querySelector('p')).toHaveTextContent(/^Not saved: this document changed on the server meanwhile\. Your changes are kept here\.$/)
   expect(alert.querySelectorAll('b, strong'),'nothing in bold').toHaveLength(0)
   const detail=alert.querySelector('details')!
   expect(detail).not.toHaveAttribute('open')
@@ -2379,6 +2983,56 @@ describe('Download as .xlsx for a Sheet',()=>{
  })
 })
 
+describe('Download as .docx for a Word document',()=>{
+ const NAME=/^Download as \.docx/
+ const item=async()=>{await openMore();return screen.findByRole('menuitem',{name:NAME})}
+ const close=async()=>{fireEvent.keyDown(screen.getByRole('menu'),{key:'Escape'});await waitFor(()=>expect(screen.queryByRole('menu')).toBeNull())}
+ const state=async()=>{const menu=await openMore();if(!menu)return 'absent';const found=within(menu).queryByRole('menuitem',{name:NAME});const now=found?found.getAttribute('aria-disabled')==='true'?'disabled':'enabled':'absent';await close();return now}
+ let saved:string[]
+ const original={create:URL.createObjectURL,revoke:URL.revokeObjectURL,click:Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,'click')}
+ beforeEach(()=>{
+  saved=[];URL.createObjectURL=()=>'blob:docx';URL.revokeObjectURL=()=>{}
+  Object.defineProperty(HTMLAnchorElement.prototype,'click',{configurable:true,writable:true,value:function(this:HTMLAnchorElement){saved.push(this.download)}})
+ })
+ afterEach(()=>{
+  URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke
+  if(original.click)Object.defineProperty(HTMLAnchorElement.prototype,'click',original.click);else delete (HTMLAnchorElement.prototype as {click?:unknown}).click
+ })
+ const word=(more:object={})=>({blob:new Blob(['PK']),filename:'Plan.docx',version:'3',loss:[],...more})
+ it('downloads the saved version once and cannot be pressed twice meanwhile',async()=>{
+  mount();await ready()
+  const answer=deferred<ReturnType<typeof word>>();m.downloadWord.mockReturnValueOnce(answer.promise)
+  fireEvent.click(await item())
+  expect(screen.getByText('Preparing the .docx… a long document can take a minute.')).toBeInTheDocument()
+  expect(await state()).toBe('disabled')
+  await act(async()=>answer.resolve(word()))
+  expect(saved).toEqual(['Plan.docx'])
+  expect(m.downloadWord).toHaveBeenCalledExactlyOnceWith({workspaceId:'w',pageId:'p',signal:expect.any(AbortSignal)})
+  expect(await screen.findByText('Downloaded version 3 as .docx.')).toBeInTheDocument()
+  expect(await state()).toBe('enabled')
+ })
+ it('says before and after that unsaved changes are not in the file',async()=>{
+  mount();await ready();await acquire()
+  client.save.mockRejectedValueOnce(new NativeSaveError('conflict'))
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft'))
+  const offered=await item();expect(offered).toHaveTextContent('Last saved version, without unsaved changes')
+  m.downloadWord.mockResolvedValueOnce(word());fireEvent.click(offered)
+  expect(await screen.findByText('Downloaded version 3 as .docx. It is the last saved version. Your unsaved changes are not in it.')).toBeInTheDocument()
+ })
+ it('says what the import left out',async()=>{
+  mount();await ready();m.downloadWord.mockResolvedValueOnce(word({loss:['table-changes']}));fireEvent.click(await item())
+  expect(await screen.findByText(/Tracked changes that insert, delete or merge table rows or cells are not in this file/)).toBeInTheDocument()
+ })
+ it.each([['busy','The server is preparing other downloads. Try again in a moment.','enabled'],['failed','The document could not be downloaded. The document itself did not change.','enabled'],
+  ['too_large','This document is too large to download as .docx.','disabled'],['forbidden','You can no longer read this document, so it cannot be downloaded.','absent']] as const)('a refusal (%s) says why, and offers it again only when it can help',async(reason,text,after)=>{
+  const {WordDownloadError}=await import('@/lib/word-download')
+  mount();await ready();m.downloadWord.mockRejectedValueOnce(new WordDownloadError(reason));fireEvent.click(await item())
+  expect(await screen.findByText(text)).toBeInTheDocument()
+  expect(await state()).toBe(after);expect(saved).toEqual([])
+ })
+})
+
 // The chat card's Undo is sent by this host, under its session and the lease it holds.
 describe('Undo of an agent change from the chat card',()=>{
  const undoAnswer=(status:number,body:unknown)=>new Response(JSON.stringify(body),{status})
@@ -2469,6 +3123,33 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(releases()).toEqual([['release',{generation:ownedLease.generation},expect.any(AbortSignal)]])
   expect(client.save.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[client.leaseAction.mock.calls.findIndex(c=>c[0]==='release')])
  },10000)
+ it('puts the keyboard into the document after a refused leave, but never into one that is locked',async()=>{
+  const {ref}=mountWithLeave() as unknown as {ref:{current:null|NativeLeave<boolean>}};await ready()
+  const frame=document.querySelector('iframe')!
+  // Only read, and nobody asked to edit it: there is nothing to wait for either.
+  expect(ref.current!.focusEditor!()).toBe('gone')
+  expect(document.activeElement).not.toBe(frame)
+  await acquire()
+  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  await act(async()=>{expect(await ref.current!()).toBe(false)})
+  act(()=>{expect(ref.current!.focusEditor!()).toBe('document')})
+  expect(document.activeElement).toBe(document.querySelector('iframe'))
+ },10000)
+ it('says how the save stands the moment it answers, before the page has drawn it: a refused save is not one that may still finish',async()=>{
+  const drawn:{now?:NativeCraftHostStatus}={},ref:{current:null|NativeLeave<boolean>}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} onStatus={status=>{drawn.now=status}} />);await ready();await acquire()
+  const reply=deferred<unknown>()
+  client.save.mockImplementation(async()=>{await reply.promise;throw new NativeSaveError('conflict')})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  const editor=ref.current!
+  let said:unknown
+  await act(async()=>{void editor().then(left=>{said={left,phase:editor.savePhase!(),unknown:saveUnknown(editor,left,{...drawn.now!,phase:'saving'})}})})
+  await waitFor(()=>expect(drawn.now?.phase).toBe('saving'))
+  expect(saveUnknown(editor,undefined,drawn.now)).toBe(true)
+  await act(async()=>reply.resolve(undefined))
+  await waitFor(()=>expect(said).toEqual({left:false,phase:'draft',unknown:false}))
+ },10000)
  it('a save that fails keeps the lease, the editor and the draft, and says so',async()=>{
   const {ref}=mountWithLeave();await ready();await acquire()
   client.save.mockRejectedValue(new NativeSaveError('conflict'))
@@ -2481,6 +3162,112 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('draft')
  },10000)
  const mountWithOutcome=()=>{const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null};const view=render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} />);return {ref,view}}
+ it('leaving reads the last key out of the editor and saves it, although the editor reported no change',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  ports.at(-1)!.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[2]}'),editorRevision:'typed',documentId:'doc',nativeState:'revision:typed'})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(new TextDecoder().decode((client.save.mock.calls[0][0] as NativeSaveRequest).bytes)).toBe('{"body":[2]}')
+  expect(outcome).toEqual({state:'released'})
+ },10000)
+ it('leaving waits until Word has dealt with the last key, and saves only then',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  const dealt=deferred<'settled'|'unclear'>(),port=Object.assign(ports.at(-1)!,{inputPending:true,settleInput:vi.fn(()=>dealt.promise)})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  let leaving!:Promise<NativeLeaveOutcome>
+  await act(async()=>{leaving=ref.current!();await Promise.resolve()})
+  await waitFor(()=>expect(port.settleInput).toHaveBeenCalledWith(expect.any(AbortSignal),INPUT_SETTLE_MS))
+  expect(client.save).not.toHaveBeenCalled()
+  port.snapshot.mockResolvedValue({bytes:new TextEncoder().encode('{"body":[2]}'),editorRevision:'typed',documentId:'doc',nativeState:'revision:typed'})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{dealt.resolve('settled');outcome=await leaving})
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(new TextDecoder().decode((client.save.mock.calls[0][0] as NativeSaveRequest).bytes)).toBe('{"body":[2]}')
+  expect(outcome).toEqual({state:'released'})
+ },10000)
+ it('a key Word does not answer for is never left behind silently',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  Object.assign(ports.at(-1)!,{inputPending:true,settleInput:vi.fn(async()=>'unclear' as const)})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'unsaved',reason:'local-only'})
+  // The editor is still there with the text, and still writable.
+  expect(document.querySelector('iframe')).not.toBeNull();expect(screen.getByRole('button',{name:/^Stop editing$/})).toBeEnabled()
+ },10000)
+ it('input alone, without a change: no copy stays, no save, and the document closes without a question',async()=>{
+  rigNativeState='revision:opened'
+  render(<><ConfirmHost/><DocumentLeaveGuard>{g=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled {...g}/>}</DocumentLeaveGuard></>)
+  await ready();await acquire()
+  const port:ReturnType<typeof portRig>&{inputPending?:boolean}=ports.at(-1)!,settleInput=vi.fn(async()=>{port.inputPending=false;return "settled" as const});Object.assign(port,{inputPending:true,settleInput})
+  const copies=port.snapshot.mock.calls.length
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,1500))})
+  expect(port.snapshot.mock.calls.length).toBe(copies);expect(journal.persist).not.toHaveBeenCalled()
+  const retry=vi.fn();act(()=>{expect(navigationAllowed(retry)).toBe(false)})
+  await waitFor(()=>expect(retry).toHaveBeenCalledOnce(),{timeout:4000})
+  expect(settleInput).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('alertdialog')).toBeNull();expect(client.save).not.toHaveBeenCalled()
+  // Leaving reads the document out and keeps that as a copy only until it is known to be the version on the server.
+  const last=(call:typeof journal.persist)=>call.mock.invocationCallOrder.at(-1)??0
+  expect(last(journal.confirm)).toBeGreaterThan(last(journal.persist))
+  // The very copy that was kept: what was added on the way is only where it belongs and the hash of these bytes.
+  const persisted=journal.persist.mock.calls.at(-1)![0],confirmed=journal.confirm.mock.calls.at(-1)![0]
+  expect(confirmed.editorRevision).toBe(persisted.editorRevision);expect([...confirmed.bytes]).toEqual([...persisted.bytes])
+  expect(confirmed.contentHash).toBe(`sha256:${Buffer.from(await webcrypto.subtle.digest('SHA-256',persisted.bytes)).toString('hex')}`)
+  expect(confirmed).toMatchObject(persisted)
+ },15000)
+ it.each([[KNOWN_WORD,1],[undefined,0]] as const)('a Word that announces input is asked to, any other one is not (%s)',async(bundle,times)=>{
+  const watchInput=vi.fn(),create=m.createPort.getMockImplementation()!
+  m.createPort.mockImplementation((options:NativeEditorPortOptions)=>Object.assign(create(options),{watchInput}))
+  if(bundle){const read=client.read.getMockImplementation()!;client.read.mockImplementation(async(...at:Parameters<typeof read>)=>({...await read(...at),editorBundle:bundle,editorURL:`https://native.example/b/${bundle}/index.html`}))}
+  mount();await ready();expect(watchInput).toHaveBeenCalledTimes(times)
+ })
+ it.each(['before','after'] as const)('a last key not reported when the edit access is lost %s leaving: never left silently, however long the read-out takes',async(when)=>{
+  rigNativeState='revision:opened'
+  let guarded=false
+  const seen:string[]=[]
+  const ref:{current:null|((kept?:()=>void)=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} onStatus={status=>{guarded=mayHoldWork(status);seen.push(`${status.editing}/${status.dirty}/${status.retiring===true}`)}} />)
+  await ready();await acquire()
+  const readOut=deferred<unknown>()
+  ports.at(-1)!.snapshot.mockImplementation(()=>readOut.promise as never)
+  const lose=()=>act(async()=>{stream?.('lease',{...ownedLease,mine:false,can_write:false})})
+  const kept=vi.fn();let outcome:NativeLeaveOutcome|undefined
+  const leave=()=>act(async()=>{void ref.current!(kept).then(value=>{outcome=value})})
+  if(when==='before'){await lose();expect(guarded,seen.join(' ')).toBe(true);await leave()}
+  else{await leave();await lose()}
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,300))})
+  expect(guarded,seen.join(' ')).toBe(true)
+  expect(kept).not.toHaveBeenCalled();expect(outcome).toBeUndefined()
+  await act(async()=>{readOut.resolve({bytes:new TextEncoder().encode('{"body":[2]}'),editorRevision:'typed',documentId:'doc',nativeState:'revision:typed'})})
+  await waitFor(()=>expect(outcome).toBeDefined(),{timeout:5000})
+  expect(outcome).toMatchObject({state:'unsaved'})
+  expect(kept).not.toHaveBeenCalled()
+ },15000)
+ it('says nothing can be lost once the save is confirmed, before the edit access is back',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  const released=deferred<unknown>()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release'){await released.promise;client.lease.mockResolvedValue(emptyLease)}return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  const order:string[]=[]
+  client.save.mockImplementation(async(r:NativeSaveRequest)=>{order.push('save');return receipt(r)})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{void (ref.current as unknown as (kept:()=>void)=>Promise<NativeLeaveOutcome>)(()=>order.push('kept')).then(value=>{outcome=value})})
+  await waitFor(()=>expect(order).toEqual(['save','kept']))
+  expect(outcome).toBeUndefined()
+  await act(async()=>released.resolve(undefined))
+  await waitFor(()=>expect(outcome).toEqual({state:'released'}))
+ },10000)
+ it('leaving an editor with nothing new saves nothing',async()=>{
+  rigNativeState='revision:opened'
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'released'})
+  expect(client.save).not.toHaveBeenCalled()
+ },10000)
  it('S5: a confirmed save whose release fails is retried once, then left to a keepalive release and the lease expiry',async()=>{
   const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
   const {ref,view}=mountWithOutcome();await ready();await acquire()
@@ -2504,15 +3291,63 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(outcome).toEqual({state:'released'})
   expect(releases()).toHaveLength(1)
  },10000)
- it('a save that is not confirmed keeps the editor and says so, releasing nothing',async()=>{
+ it.each([
+  ['refused by the server is not one that may still finish',()=>new NativeSaveError('conflict'),'local-only'],
+  ['whose answer was lost may still finish',()=>new Error('network'),'save-unconfirmed'],
+ ] as const)('a save %s: the editor stays and says so, releasing nothing',async(_name,failure,reason)=>{
   const {ref}=mountWithOutcome();await ready();await acquire()
-  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  client.save.mockRejectedValue(failure())
   act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
   let outcome:NativeLeaveOutcome|undefined
   await act(async()=>{outcome=await ref.current!()})
-  expect(outcome).toEqual({state:'unsaved',reason:'save-unconfirmed'})
+  expect(outcome).toEqual({state:'unsaved',reason})
   expect(releases()).toHaveLength(0)
  },10000)
+ it('a save the server has, whose copy in this browser could not be cleared, is never called unsaved',async()=>{
+  const drawn:{now?:NativeCraftHostStatus}={},ref:{current:null|NativeLeave<boolean>}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} onStatus={status=>{drawn.now=status}} />);await ready();await acquire()
+  journal.confirm.mockRejectedValue(Error('storage deadline'))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'typing'}))
+  await waitFor(()=>expect(document.querySelector('[data-save-reason=unretired]')).not.toBeNull())
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(drawn.now?.phase).toBe('draft')
+  expect(saveUnknown(ref.current!,false,drawn.now)).toBe(true)
+ },10000)
+ it.each([['conflict',true],['conflict',false],['quota',true],['quota',false]] as const)('refused by the server (%s), kept in this browser: %s: leaving says it is not saved, and whether a copy stays',async(why,copy)=>{
+  const drawn:{now?:NativeCraftHostStatus}={},ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} onStatus={status=>{drawn.now=status}} />);await ready();await acquire()
+  if(!copy)journal.persist.mockRejectedValue(Object.assign(new Error('refused'),{name:'QuotaExceededError'}))
+  client.save.mockRejectedValue(new NativeSaveError(why))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'typing'}))
+  await waitFor(()=>expect(drawn.now?.phase).toBe('draft'))
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'unsaved',reason:'local-only'})
+  expect(client.save).toHaveBeenCalled()
+  expect(Boolean(drawn.now?.notKept||drawn.now?.noCopy)).toBe(!copy)
+  expect(releases()).toHaveLength(0)
+ },10000)
+ it('a save confirmed only after the person was asked: never called unsaved before, and the next leave goes',async()=>{
+  const ref:{current:null|NativeLeave<boolean>}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} />);await ready();await acquire()
+  client.save.mockRejectedValueOnce(new Error('network'));client.reconcile.mockRejectedValue(new Error('network'))
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  const editor=ref.current!
+  let left:boolean|undefined
+  await act(async()=>{left=await editor()})
+  expect(left).toBe(false)
+  // Whatever the page drew last, the question says that it may still finish.
+  expect(saveUnknown(editor,left,{ready:true,dirty:true,phase:'dirty'} as NativeCraftHostStatus)).toBe(true)
+  client.reconcile.mockImplementation(async(r:NativeSaveRequest)=>({...r,bytes:undefined,version:'2',durability:'node',issuedBy:'crewship',phase:'committed',candidateHash:r.contentHash}))
+  act(()=>{window.dispatchEvent(new Event('online'))})
+  await waitFor(()=>expect(editor.savePhase!()).toBe('saved'),{timeout:5000})
+  expect(client.save).toHaveBeenCalledOnce()
+  await act(async()=>{left=await editor()})
+  expect(left).toBe(true)
+ },15000)
  it('leaving during an acquire waits for it, then saves and releases',async()=>{
   const {ref}=mountWithOutcome();await ready()
   const granted=deferred<unknown>()
@@ -2542,6 +3377,42 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   await waitFor(()=>expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toMatch(/dirty|saving/))
   view.unmount()
   expect(releaseOnExit).not.toHaveBeenCalled()
+ })
+ const leavePage=(persisted=false)=>act(()=>{window.dispatchEvent(Object.assign(new Event('pagehide'),{persisted}))})
+ const exits=()=>{const releaseOnExit=vi.fn(()=>true),endOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit,endOnExit});return {releaseOnExit,endOnExit}}
+ const typeUnsaved=async()=>{
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('dirty'))
+ }
+ it('a page that closes with unsaved typing says its session is over and does not release the lease',async()=>{
+  const {releaseOnExit,endOnExit}=exits()
+  mountWithLeave();await ready();await acquire();await typeUnsaved()
+  leavePage()
+  expect(endOnExit).toHaveBeenCalledOnce()
+  expect(releaseOnExit).not.toHaveBeenCalled()
+ })
+ it('a page the browser keeps to come back to does not end its session',async()=>{
+  const {endOnExit}=exits()
+  mountWithLeave();await ready();await acquire();await typeUnsaved()
+  leavePage(true)
+  expect(endOnExit).not.toHaveBeenCalled()
+ })
+ it('a page that closes while its save is under way does not end its session',async()=>{
+  const {endOnExit}=exits()
+  mountWithLeave();await ready();await acquire()
+  client.save.mockImplementation(()=>new Promise(()=>{}))
+  await typeUnsaved()
+  fireEvent.keyDown(document.body,{key:'s',ctrlKey:true})
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('saving'),{timeout:15000})
+  leavePage()
+  expect(endOnExit).not.toHaveBeenCalled()
+ },20000)
+ it('a clean page releases as before and sends no end',async()=>{
+  const {releaseOnExit,endOnExit}=exits()
+  mountWithLeave();await ready();await acquire()
+  leavePage()
+  expect(releaseOnExit).toHaveBeenCalledOnce()
+  expect(endOnExit).not.toHaveBeenCalled()
  })
  it('pagehide with nothing unsaved sends the keepalive release once',async()=>{
   const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
@@ -2592,6 +3463,35 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled(),{timeout:4000})
   expect(acquires()).toBe(0)
  },10000)
+ const saidOver={...ended,expires_at:new Date(Date.now()+60_000).toISOString(),holder:{...ended.holder,ended:true}}
+ it('offers Edit at once when the earlier session said it is over, and takes nothing by itself',async()=>{
+  client.lease.mockResolvedValue(saidOver)
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled())
+  expect(screen.queryByText(/your earlier session ends in a moment/i)).not.toBeInTheDocument()
+  expect(acquires()).toBe(0)
+ })
+ it('a click that already waits for the lapse goes on as soon as the earlier session says it is over',async()=>{
+  client.lease.mockResolvedValue({...saidOver,holder:{...ended.holder}})
+  let stream:StreamListener|undefined
+  client.events.mockImplementation((_signal:AbortSignal,onEvent:StreamListener)=>{stream=onEvent;return new Promise(()=>{})})
+  let over=false
+  client.leaseAction.mockImplementation(async(action:string)=>{
+   if(action!=='acquire')return emptyLease
+   if(!over)throw new NativeSaveError('conflict')
+   client.lease.mockResolvedValue(ownedLease);return ownedLease
+  })
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(stream).toBeDefined())
+  Object.assign(ports[0],{rebind:vi.fn(()=>true)})
+  attempt()
+  await waitFor(()=>expect(acquires()).toBe(1))
+  await waitFor(()=>expect(notice()).toBe('reconnecting'))
+  over=true;client.lease.mockResolvedValue(saidOver)
+  await act(async()=>{stream!('lease',saidOver)})
+  await waitFor(()=>expect(acquires()).toBe(2),{timeout:2000})
+  expect(await screen.findByText('You are editing now.')).toBeInTheDocument()
+ },10000)
  it('a live other editor of the same person is a real conflict: nothing is asked',async()=>{
   client.lease.mockResolvedValue({...ended,holder:{...ownedLease.holder,live:true}})
   mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
@@ -2599,5 +3499,296 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   attempt()
   expect(await screen.findByText(/another tab/,{selector:'[data-take-over-notice] *'})).toBeInTheDocument()
   expect(acquires()).toBe(0)
+ })
+})
+
+describe.each(['wordcraft','gridcraft'] as const)('the person stays because leaving took too long (%s)',applicationId=>{
+ async function opened(){
+  client.open.mockResolvedValue({sessionId:'private-session',applicationId});const base=await client.read();client.read.mockResolvedValue({...base,applicationId})
+  client.leaseAction.mockImplementation(async(action:string)=>{const next=action==='acquire'?ownedLease:emptyLease;client.lease.mockResolvedValue(next);return next})
+  const ref:{current:null|((kept?:()=>void,staying?:AbortSignal)=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  return ref
+ }
+ const locked=()=>ports.at(-1)!.setReadOnly.mock.calls.at(-1)?.[0]===true
+ const inert=()=>document.querySelector('iframe')!.hasAttribute('inert')
+ it('a slow save: typing goes on at once, the save that lands later locks nothing, and leaving again works',async()=>{
+  const ref=await opened(),slow=deferred<ReturnType<typeof receipt>>(),staying=new AbortController()
+  client.save.mockImplementationOnce(()=>slow.promise)
+  act(()=>portOptions.at(-1)!.onChanged('r2','doc'))
+  let outcome:NativeLeaveOutcome|undefined
+  const leaving=ref.current!(undefined,staying.signal).then(o=>{outcome=o})
+  await waitFor(()=>expect(client.save).toHaveBeenCalledOnce());expect(inert()).toBe(true)
+  act(()=>staying.abort());expect(inert()).toBe(false)
+  await act(async()=>{slow.resolve(receipt(client.save.mock.calls[0][0]));await leaving})
+  expect(outcome).toMatchObject({state:'unsaved'});expect(locked()).toBe(false);expect(inert()).toBe(false)
+  expect(client.leaseAction).not.toHaveBeenCalledWith('release',expect.anything(),expect.anything())
+  expect(await act(async()=>ref.current!())).toEqual({state:'released'});expect(locked()).toBe(true)
+ })
+ it('a slow read of a document without a change: it can still be edited',async()=>{
+  const ref=await opened(),staying=new AbortController(),port=ports.at(-1)!,gate=deferred<void>(),answer=port.snapshot.getMockImplementation()!
+  port.snapshot.mockImplementationOnce(async(...args:unknown[])=>{await gate.promise;return (answer as (...a:unknown[])=>unknown)(...args) as never})
+  const leaving=ref.current!(undefined,staying.signal);await waitFor(()=>expect(inert()).toBe(true))
+  act(()=>staying.abort());expect(inert()).toBe(false)
+  await act(async()=>{gate.resolve();await leaving})
+  expect(locked()).toBe(false);expect(inert()).toBe(false)
+ })
+ it('it left, but nothing took its place: it stays as it is, and one press edits it again',async()=>{
+  const ref=await opened(),before=ports.length
+  expect(await act(async()=>ref.current!())).toEqual({state:'released'});expect(locked()).toBe(true)
+  await act(async()=>{await new Promise(r=>setTimeout(r,2_300))})
+  expect(ports.length).toBe(before);expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeVisible()
+  await acquire();expect(locked()).toBe(false)
+ })
+})
+
+describe('leaving a document that is only large, or whose export is never byte for byte the same',()=>{
+ const pause=(ms:number)=>act(async()=>{await new Promise(r=>setTimeout(r,ms))})
+ it('a large document without a change, whose export takes 4 s: no question, it leaves by itself',async()=>{
+  rigNativeState='revision:opened'
+  render(<><ConfirmHost/><DocumentLeaveGuard>{g=><NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled {...g}/>}</DocumentLeaveGuard></>)
+  await ready();await acquire();await pause(60)
+  const same=await ports.at(-1)!.bootstrap.mock.results[0].value
+  ports.at(-1)!.snapshot.mockImplementation(async()=>{await new Promise(r=>setTimeout(r,4000));return {...same}})
+  const retry=vi.fn();expect(navigationAllowed(retry)).toBe(false);await pause(3500)
+  expect(screen.queryByRole('alertdialog')).toBeNull();expect(retry).not.toHaveBeenCalled()
+  // Leaving reads it out twice: before the save, and once more after the editor is locked.
+  await pause(5500);expect(screen.queryByRole('alertdialog')).toBeNull();expect(retry).toHaveBeenCalledOnce()
+ },20000)
+ const leaveSheet=async(edit:boolean,late=false)=>{
+  client.open.mockResolvedValue({sessionId:'private-session',applicationId:'gridcraft'})
+  const base=await client.read();client.read.mockResolvedValue({...base,applicationId:'gridcraft'})
+  rigNativeState='doc:1'
+  const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  let n=0;const rev=edit?'doc:2':'doc:1'
+  const port=ports.at(-1)!,options=portOptions.at(-1)!
+  port.snapshot.mockImplementation(async()=>{
+   // A change that comes in after the save, while the editor is read out for the last time.
+   const now=late&&client.save.mock.calls.length?'doc:3':rev
+   if(now==='doc:3')options.onChanged(now,'doc')
+   return {bytes:new TextEncoder().encode(JSON.stringify({sheets:[],exported:++n})),editorRevision:`${now}#${n}`,documentId:'doc',nativeState:now}
+  })
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  if(edit)act(()=>portOptions.at(-1)!.onChanged('doc:2','doc'))
+  let outcome:NativeLeaveOutcome|undefined;await act(async()=>{outcome=await ref.current!()})
+  return outcome
+ }
+ it('a Sheet edited and saved on leaving leaves without a question',async()=>{const o=await leaveSheet(true);expect(client.save).toHaveBeenCalled();expect(o).toEqual({state:'released'})},10000)
+ it('a change made after that save is not left behind: the person is asked',async()=>{const o=await leaveSheet(true,true);expect(client.save).toHaveBeenCalled();expect(o).toMatchObject({state:'unsaved'})},10000)
+ it('a Sheet opened and not changed leaves without a question',async()=>{expect(await leaveSheet(false)).toEqual({state:'released'})},10000)
+})
+
+describe('the server ends the session of a person who may still open the document',()=>{
+ const changed={delivery:'stopped',draft:'retain',reason:'authority_changed'}
+ beforeEach(()=>{vi.spyOn(Math,'random').mockReturnValue(0)})
+ afterEach(()=>{vi.mocked(Math.random).mockRestore();m.createClient.mockReset()})
+ const next=(over:(c:ReturnType<typeof clientRig>)=>void=()=>{})=>{const c=clientRig();over(c);m.createClient.mockReturnValueOnce(c);return c}
+ it('opens the document again by itself when nothing was unsaved',async()=>{
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  expect(screen.getByRole('alert')).toHaveTextContent('The connection was closed.')
+  expect(screen.getByRole('button',{name:'Try again'})).toBeEnabled()
+  await waitFor(()=>expect(second.read).toHaveBeenCalled(),{timeout:3000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  await waitFor(()=>expect(screen.queryByText('The connection was closed.')).not.toBeInTheDocument())
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
+ it('comes back after every one of several quick changes, waiting longer each time, and Try again does not wait',async()=>{
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(second.events).toHaveBeenCalled(),{timeout:3000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  const third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await act(async()=>{await new Promise(done=>setTimeout(done,1500))})
+  expect(third.open).not.toHaveBeenCalled()
+  await waitFor(()=>expect(third.events).toHaveBeenCalled(),{timeout:2000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  const fourth=next()
+  await act(async()=>stream?.('session_retired',changed))
+  fireEvent.click(await screen.findByRole('button',{name:'Try again'}))
+  await waitFor(()=>expect(fourth.read).toHaveBeenCalled(),{timeout:800})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  // Read is lost right after: nothing comes back any more.
+  const fifth=next()
+  await act(async()=>stream?.('session_retired',{...changed,draft:'purge'}))
+  await act(async()=>{await new Promise(done=>setTimeout(done,2500))})
+  expect(fifth.open).not.toHaveBeenCalled()
+  expect(document.querySelectorAll('iframe')).toHaveLength(0)
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ },15000)
+ // A right that changes once more while the document is opening again: the server refuses a step of that opening.
+ it.each(['native_lease_unavailable','native_private_read_refused'])('tries again when the new opening is refused with %s',async code=>{
+  mount();await ready()
+  const second=next(c=>{(code==='native_lease_unavailable'?c.lease:c.read).mockRejectedValue(Error(code))}),third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(code==='native_lease_unavailable'?second.lease:second.read).toHaveBeenCalled(),{timeout:3000})
+  expect(await screen.findByRole('button',{name:'Try again'})).toBeEnabled()
+  await waitFor(()=>expect(third.events).toHaveBeenCalled(),{timeout:4000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument())
+ },10000)
+ it('tries again when the right to edit is removed while the document is opening',async()=>{
+  const first=next(c=>{c.lease.mockReturnValue(new Promise(()=>{}))}),second=next()
+  mount();await waitFor(()=>expect(first.lease).toHaveBeenCalled(),{timeout:3000})
+  await act(async()=>stream?.('session_retired',{...changed,reason:'write_revoked'}))
+  expect(screen.getByRole('alert')).toHaveTextContent('Edit access was removed while opening.')
+  expect(screen.getByRole('button',{name:'Try again'})).toBeEnabled()
+  await waitFor(()=>expect(second.events).toHaveBeenCalled(),{timeout:3000})
+  await waitFor(()=>expect(document.querySelectorAll('iframe')).toHaveLength(1))
+ },10000)
+ it('offers no other try for a document that is too large, and does not try by itself',async()=>{
+  next(c=>{c.read.mockRejectedValue(Error('native_document_too_large'))});mount()
+  const alert=await screen.findByRole('alert',{},{timeout:3000}),calls=m.createClient.mock.calls.length
+  await act(async()=>{await new Promise(done=>setTimeout(done,2200))})
+  expect(alert).toBeInTheDocument();expect(m.createClient.mock.calls.length).toBe(calls)
+ })
+ it('spreads the moment, so that many pages do not come back at once',async()=>{
+  vi.mocked(Math.random).mockReturnValue(.99)
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await act(async()=>{await new Promise(done=>setTimeout(done,1500))})
+  expect(second.open).not.toHaveBeenCalled()
+  await waitFor(()=>expect(second.read).toHaveBeenCalled(),{timeout:1500})
+ })
+ it('gives a kept draft back after two quick changes',async()=>{
+  mount();await ready();await acquire()
+  act(()=>portOptions.at(-1)!.onChanged('unsaved','doc'))
+  const second=next(),third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(second.events).toHaveBeenCalled(),{timeout:3000})
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(third.read).toHaveBeenCalled(),{timeout:3000})
+  expect(await screen.findByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+ },10000)
+ it.each(['the session ended','another account','another document'])('does not open again after %s',async what=>{
+  const view=mount();await ready()
+  await act(async()=>stream?.('session_retired',changed))
+  expect(screen.getByRole('button',{name:'Try again'})).toBeEnabled()
+  const later=next()
+  if(what==='the session ended'){await act(async()=>authSuspend?.());await act(async()=>{await new Promise(done=>setTimeout(done,1600))});expect(later.open).not.toHaveBeenCalled();expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument();return}
+  // The new identity opens its own document once; the earlier one never asks for anything more.
+  const calls=m.createClient.mock.calls.length
+  view.rerender(<NativeCraftEditorHost workspaceId="w" pageId={what==='another document'?'other':'p'} humanId={what==='another account'?'somebody':'human'} enabled />)
+  await waitFor(()=>expect(later.open).toHaveBeenCalled())
+  await act(async()=>{await new Promise(done=>setTimeout(done,1600))})
+  expect(m.createClient.mock.calls.length).toBe(calls+1)
+ })
+ it('offers Try again while a kept draft waits, asks at once and gives the draft back',async()=>{
+  mount();await ready();await acquire()
+  act(()=>portOptions.at(-1)!.onChanged('unsaved','doc'))
+  const refusing=next(c=>c.open.mockRejectedValue(Error('native_session_unavailable'))),third=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await waitFor(()=>expect(refusing.open).toHaveBeenCalled(),{timeout:2500})
+  const again=await screen.findByRole('button',{name:'Try again'})
+  await act(async()=>{await new Promise(done=>setTimeout(done,50))})
+  expect(third.open).not.toHaveBeenCalled()
+  fireEvent.click(again)
+  await waitFor(()=>expect(third.read).toHaveBeenCalled(),{timeout:800})
+  expect(await screen.findByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
+ it('neither opens again nor offers it once read is gone',async()=>{
+  mount();await ready()
+  const second=next()
+  await act(async()=>stream?.('session_retired',changed))
+  await act(async()=>privacyRetire?.())
+  await act(async()=>{await new Promise(done=>setTimeout(done,1600))})
+  expect(second.open).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button',{name:'Try again'})).not.toBeInTheDocument()
+ })
+})
+describe('a document whose reading was taken away while it was open',()=>{
+ const GONE='You no longer have access to this document.',LOST='Your latest changes were not saved.',UNKNOWN='We couldn’t confirm whether your latest changes were saved.'
+ const purge=()=>act(()=>stream?.('session_retired',{delivery:'stopped',draft:'purge',reason:'authority_changed'}))
+ const type=(revision:string)=>act(()=>portOptions.at(-1)!.onChanged(revision,'doc'))
+ /** Only the reason is left, in sight and announced: no document, and no state that would explain it otherwise. */
+ async function says(...lines:string[]){
+  const alert=(await screen.findByText(GONE)).closest('[role="alert"]')!
+  expect([...alert.querySelectorAll('p')].map(line=>line.textContent)).toEqual(lines)
+  expect(alert.closest('.sr-only,[hidden],[inert],[aria-hidden="true"]')).toBeNull()
+  expect(screen.getByText('Access removed')).toBeInTheDocument()
+  expect(screen.queryByText(/Not connected|Opening/)).toBeNull();expect(document.querySelector('iframe')).toBeNull()
+ }
+ it('says only that when nothing was changed, and nothing brings the document back',async()=>{
+  mount();await ready();await acquire();const before=ports.length;purge()
+  await says(GONE)
+  act(()=>stream?.('lease',ownedLease));type('late');await act(async()=>{await new Promise(done=>setTimeout(done,400))})
+  await says(GONE);expect(ports).toHaveLength(before);expect(client.save).not.toHaveBeenCalled()
+ })
+ const PAUSED='Saving changes. Typing is paused.'
+ it('does not go on saying that changes are being saved when it is taken away right after it was saved and left',async()=>{
+  const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null},paused:(boolean|undefined)[]=[]
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} onStatus={status=>paused.push(status.typingPaused)}/>);await ready();await acquire()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  type('typed');let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'released'});expect(client.save).toHaveBeenCalledOnce();expect(screen.queryAllByText(PAUSED)).not.toHaveLength(0);expect(paused.at(-1)).toBe(true)
+  purge();await says(GONE);expect(screen.queryAllByText(PAUSED)).toHaveLength(0);expect(paused.at(-1)).toBeFalsy()
+  await act(async()=>{await new Promise(done=>setTimeout(done,2_300))});expect(screen.queryAllByText(PAUSED)).toHaveLength(0)
+ },10000)
+ it('stops saying it as soon as the session ends, while the save has no answer yet',async()=>{
+  const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null}
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref}/>);await ready();await acquire()
+  client.save.mockReturnValue(new Promise(()=>{}));type('typed')
+  await act(async()=>{void ref.current!();await Promise.resolve()});await waitFor(()=>expect(client.save).toHaveBeenCalled());expect(screen.queryAllByText(PAUSED)).not.toHaveLength(0)
+  act(()=>{void authSuspend!().catch(()=>{})});expect(screen.queryAllByText(PAUSED)).toHaveLength(0)
+ },10000)
+ it('says it to somebody who only read it',async()=>{mount();await ready();purge();await says(GONE)})
+ it('says that the latest changes were not saved when none of them went out',async()=>{
+  mount();await ready();await acquire();type('typed');purge()
+  await says(GONE,LOST);expect(client.save).not.toHaveBeenCalled()
+ })
+ it.each([['nothing was typed since',UNKNOWN],['something was typed since',LOST]])('with a save on its way and no answer to it, when %s',async(since,line)=>{
+  client.save.mockReturnValue(new Promise(()=>{}))
+  mount();await ready();await acquire();type('typed');await waitFor(()=>expect(client.save).toHaveBeenCalled())
+  if(since.startsWith('something'))type('typed more')
+  purge();await says(GONE,line)
+ })
+ it('says that they were not saved when the server refused the save itself',async()=>{
+  client.save.mockRejectedValue(new NativeSaveError('write_revoked'))
+  mount();await ready();await acquire();type('typed');await waitFor(()=>expect(client.save).toHaveBeenCalled())
+  await act(async()=>{await new Promise(done=>setTimeout(done,50))});purge()
+  await says(GONE,LOST)
+ })
+ it('says nothing about changes that the server confirmed',async()=>{
+  mount();await ready();await acquire();type('typed');await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('version 2'))
+  purge();await says(GONE)
+ })
+ it.each([['nothing was typed since',[]],['something was typed since',[LOST]]])('goes by the server when it confirmed a save whose copy here could not be cleared, and %s',async(since,more)=>{
+  journal.confirm.mockRejectedValue(Error('disk'))
+  mount();await ready();await acquire();type('typed')
+  await waitFor(()=>expect(client.save).toHaveBeenCalledOnce());await waitFor(()=>expect(journal.confirm).toHaveBeenCalled())
+  await act(async()=>{await new Promise(done=>setTimeout(done,50))})
+  if(since.startsWith('something'))type('typed more')
+  purge();await says(GONE,...more)
+ })
+ it('remembers no save that was answered, however many there were',async()=>{
+  const work:EditorWork={edits:0,unanswered:new Set(),dirty:false},noted=notedTransport(client as unknown as NativeDocumentClient,work,()=>work.edits)
+  const request=(id:string,base=50):NativeSaveRequest=>({applicationId:'wordcraft',enginePin:'a'.repeat(64),baseVersion:String(base),generation:'5',sessionId:'private-session',editorRevision:id,bytes:new TextEncoder().encode('{"body":[1]}'),workspaceId:'w',pageId:'p',contentHash:`sha256:${'c'.repeat(64)}`,attemptId:id})
+  const signal=new AbortController().signal,send=(id:string,base?:number)=>noted.save(request(id,base),signal)
+  for(let i=1;i<=50;i++){work.edits=i;expect(await send(`save-${i}`,i)).toMatchObject({phase:'committed',editorRevision:`save-${i}`,version:String(i+1)});expect(work.confirmed).toBe(i)}
+  expect(work.unanswered.size).toBe(0);expect(work).toMatchObject({confirmed:50,sent:undefined})
+  client.save.mockRejectedValueOnce(new NativeSaveError('quota'));await expect(send('refused')).rejects.toThrow()
+  expect(work.unanswered.size).toBe(0)
+  client.save.mockRejectedValueOnce(Error('lost'));await expect(send('lost')).rejects.toThrow()
+  expect([...work.unanswered]).toEqual(['lost'])
+  client.reconcile.mockImplementation(async(r:NativeSaveRequest)=>receipt(r))
+  expect(await noted.reconcile!(request('lost'),signal)).toMatchObject({phase:'committed',version:'51'})
+  expect(work.unanswered.size).toBe(0)
+ })
+ it('does not say it after a sign-out, nor when only editing was taken away',async()=>{
+  const first=mount();await ready();await acquire();type('typed')
+  await act(async()=>{await privacyRetire!()})
+  expect(document.querySelector('iframe')).toBeNull();expect(screen.queryByText(GONE)).toBeNull()
+  first.unmount();client=clientRig();m.createClient.mockReturnValue(client);ports=[];portOptions=[]
+  mount();await ready();await acquire();type('typed')
+  act(()=>stream?.('session_retired',{delivery:'stopped',draft:'retain',reason:'write_revoked'}))
+  await waitFor(()=>expect(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})).toBeNull());await act(async()=>{await new Promise(done=>setTimeout(done,50))})
+  expect(screen.queryByText(GONE)).toBeNull()
  })
 })

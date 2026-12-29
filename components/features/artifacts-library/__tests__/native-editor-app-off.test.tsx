@@ -1,11 +1,13 @@
 import {cleanup,render,screen} from '@testing-library/react'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
+import {KeepDrawn} from '@/components/features/chat/artifact-context/open-document'
 import {ArtifactNativeEditor} from '../native-editor'
 
 // #5381: while an administrator has Word or Sheet draining or off, the editor
 // opens read-only, says why, and never mounts the editing host.
 const m=vi.hoisted(()=>({fetch:vi.fn(),readLoss:vi.fn()}))
 // The parallel read and the surface over the opening have their own tests.
+vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock('@/components/features/pages/native-early-open', () => ({ startEarlyOpen: () => undefined }))
 vi.mock('@/hooks/use-content-preview', () => ({ useContentPreview: () => ({ state: 'none' }) }))
 vi.mock('@/hooks/use-auth',()=>({useSessionSafe:()=>({status:'authenticated',data:{user:{id:'human'}}})}))
@@ -60,4 +62,17 @@ it('hands a file application (CAD) the same status and leave contract as Sheet a
  expect(host.dataset.status).toBe('yes')
  expect(host.dataset.leave).toBe('yes')
  expect(host.dataset.fileName).toBe('Floor plan')
+})
+
+it.each([
+ ['Word','host',{can_edit:true,application:'wordcraft',applications:{wordcraft:'open',gridcraft:'open'}}],
+ ['CAD','file host',{can_edit:true,application:'cadcraft',applications:{wordcraft:'open',gridcraft:'open',cadcraft:'open'}}],
+ ['a document without its editor','You can read this document but not edit it.',{can_edit:false,application:'wordcraft',applications:{wordcraft:'closed',gridcraft:'open'}}],
+])('asks the place around it to keep drawing only a live editor: %s',async(_,text,fields)=>{
+ answer({enabled:true,preview_enabled:false,...fields})
+ const release=vi.fn(),keep=vi.fn(()=>release),live=text!=='You can read this document but not edit it.'
+ const view=render(<KeepDrawn.Provider value={keep}><ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null}/></KeepDrawn.Provider>)
+ expect(await screen.findByText(text)).toBeTruthy()
+ expect(keep).toHaveBeenCalledTimes(live?1:0);expect(release).not.toHaveBeenCalled()
+ view.unmount();expect(release).toHaveBeenCalledTimes(live?1:0)
 })

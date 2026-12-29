@@ -1,5 +1,6 @@
 "use client"
 
+import { UnconfirmedWrite, writeResponse } from "@/lib/uncertain-write"
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { z } from "zod"
@@ -89,9 +90,13 @@ function PolicyEditor({ policy, url, queryKey, workspaceId, role, label, onSaved
     onMutate: () => onPolicySaveStarted(),
     mutationFn: async () => {
       if (invalidPublish) throw new Error("Publish requires Edit on the same routine")
-      const response = await apiFetch(url, { method: "PUT", headers: { "Content-Type": "application/json" },
+      const response = await writeResponse(apiFetch(url, { method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ membership_id: policy.membership_id, revision: policy.revision, mode, rights: mode === "trusted" && policy.mode !== "trusted" ? [] : rights,
-          ...(reissue.length ? {reissue: reissue.filter(r => rights.some(right => rightKey(right) === rightKey(r)))} : {}) }) })
+          ...(reissue.length ? {reissue: reissue.filter(r => rights.some(right => rightKey(right) === rightKey(r)))} : {}) }) }))
+      if (!response) {
+        await queryClient.invalidateQueries({ queryKey })
+        throw new UnconfirmedWrite("Check the current access before trying again.")
+      }
       if (response.status === 409) { setConflict(true); throw new Error("Policy changed. Reload the current policy before saving.") }
       if (!response.ok) throw new Error("Resource access was not saved")
       const updated = policySchema.parse(await response.json())

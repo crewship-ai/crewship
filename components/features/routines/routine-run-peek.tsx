@@ -40,7 +40,7 @@ const TONE: Record<RunBarTone, "success" | "danger" | "warn" | "muted" | "blue">
 export function runSentence(r: { status: string; outcome?: string; mode?: string }): string {
   if (r.mode === "dry_run" || r.mode === "test_run") return "A test run: messages and writes were simulated."
   const { tone } = runBarTone(r)
-  if (r.status === "cancelled") return "Someone stopped it. What finished before stays."
+  if (r.status === "cancelled") return "The run stopped. Completed steps may still have taken effect."
   if (tone === "bad") return "Could not finish. Nothing after the failed step ran."
   if (tone === "warn") return "Waits for a person to decide."
   if (tone === "info") return "Running now."

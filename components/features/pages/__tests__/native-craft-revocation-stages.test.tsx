@@ -2,14 +2,15 @@
 // T0 the server committed it, T1 it reached this client, T2 the client reacted,
 // T3 what a reconnect may do. The real document client and draft-key cipher run
 // against a scripted server, so no stage can be taken for another.
-import {webcrypto} from 'node:crypto'
+import {createHash,webcrypto} from 'node:crypto'
 import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
 import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
 import type {NativeDraftJournal} from '@/lib/mooring/native-draft'
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
 import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZE_DEADLINE_MS,NATIVE_REAUTHORIZE_INTERVAL_MS} from '@/lib/mooring/native-revocation-bounds'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
-import {NativeCraftEditorHost} from '../native-craft-editor-host'
+import {noteCraftAgentCall} from '@/lib/craft-agent-activity'
+import {NativeCraftEditorHost,type NativeCraftHostStatus,type NativeLeave} from '../native-craft-editor-host'
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn()}))
@@ -28,6 +29,7 @@ vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>true,createEdit
 
 const holder={actor_id:'user:human',display_name:'Pavel',kind:'human'}
 let leaseDurationMs=15_000
+let reported:NativeCraftHostStatus|undefined
 const lease=()=>({can_edit:true,holder,mine:true,generation:'7',can_write:true,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+leaseDurationMs).toISOString(),handoff_requested_by:[]})
 const bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
@@ -101,7 +103,7 @@ const recovered={draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessi
 // The newest one: an editor being replaced stays before it until the new one is shown.
 const frame=()=>[...document.querySelectorAll('iframe')].at(-1)??null
 // The host conceals a frame by opacity first (#5060, #5073); visibility follows only after
-// the write capture, which hashes with real crypto that fake time does not move.
+// the write capture has been hashed.
 const contentVisible=()=>{const f=frame();return Boolean(f&&f.style.visibility!=='hidden'&&f.style.opacity!=='0')}
 const offered=()=>screen.queryAllByRole('button',{name:'Keep a copy'}).length>0
 /** An unconfirmed edit is captured locally while the network is already gone. */
@@ -112,20 +114,26 @@ async function editWhileOffline(beforeRetirementWait?:()=>void){
  server.dropStream()
  // Establish the captured-copy state before T0. persist precedes hashing;
  // only this public post-retirement state confirms capture has finished.
- // Stop fake time once the host withdraws the editor, so a deliberately
- // held real hash cannot also trip an unrelated capture deadline.
- for(let elapsed=0;elapsed<NATIVE_REAUTHORIZE_INTERVAL_MS&&contentVisible();elapsed+=250)await advance(250)
+ // An outage is no refusal: the content may stay, read-only, up to the detection bound.
+ // Stop fake time once the host withdraws the draft's offer, the start of retirement,
+ // so a deliberately held real hash cannot also trip an unrelated capture deadline.
+ for(let elapsed=0;elapsed<NATIVE_REAUTHORIZE_INTERVAL_MS&&offered();elapsed+=250)await advance(250)
  beforeRetirementWait?.()
- const captured=()=>screen.getByRole('status').textContent?.includes('Editor disconnected · the captured local copy is kept')===true
+ const captured=()=>screen.getByRole('status').textContent?.includes('Offline. Typing is paused. Your earlier changes are kept in this browser.')===true
  await settle(captured)
  expect(captured(),`offline setup did not finish retirement: ${screen.getByRole('status').textContent}`).toBe(true)
 }
 async function advance(ms:number){let left=ms;while(left>0){const step=Math.min(250,left);await act(async()=>{await vi.advanceTimersByTimeAsync(step)});left-=step}}
-// Hashing runs on real crypto threads, so waiting for it takes real time too.
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let a
+// fixed advance return before a capture was hashed. The same SHA-256, answered in a microtask, keeps every
+// step on the fake clock (as in single-editor-save-deadline.test.ts).
+const digest=async(_algorithm:string,data:Uint8Array)=>{const hash=createHash('sha256').update(data).digest();return hash.buffer.slice(hash.byteOffset,hash.byteOffset+hash.byteLength)}
+const testCrypto=()=>({getRandomValues:webcrypto.getRandomValues.bind(webcrypto),randomUUID:webcrypto.randomUUID.bind(webcrypto),subtle:{digest}})
+// Work outside the fake clock may still be under way, so waiting also takes real time.
 const realTimeout=globalThis.setTimeout
 async function settle(ready:()=>boolean){for(let i=0;i<300&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
-async function opened(){
- render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)
+async function opened(leaveRef?:{current:NativeLeave|null}){
+ render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={leaveRef} onStatus={next=>{reported=next}}/>)
  await advance(50)
  server.push('lease',lease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -135,7 +143,7 @@ async function opened(){
  server.calls.length=0
 }
 /** Starts T0 right after a confirmed reauthorization, the worst case for a silent
- * stream. opened() spends a varying part of the first interval on real hashing. */
+ * stream. opened() spends a varying part of the first interval. */
 async function justConfirmed(){
  for(let i=0;i<1300&&!server.count('reauthorize');i++)await advance(25)
  expect(server.count('reauthorize')).toBe(1)
@@ -144,7 +152,7 @@ async function justConfirmed(){
 beforeEach(()=>{
  leaseDurationMs=15_000
  vi.useFakeTimers({shouldAdvanceTime:false})
- vi.stubGlobal('crypto',webcrypto)
+ vi.stubGlobal('crypto',testCrypto())
  server=scriptedServer();options=[]
  journal={persist:vi.fn<NativeDraftJournal['persist']>().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([recovered]),discardRecovered:vi.fn().mockResolvedValue(undefined),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}
  m.journal.mockResolvedValue(journal);m.capture.mockResolvedValue({local:[],artifacts:[],documents:[{key:['row']}]});m.purge.mockResolvedValue(undefined)
@@ -248,10 +256,10 @@ describe('offline',()=>{
    // missing its public retirement barrier must now settle and be detected.
    await Promise.resolve();await Promise.resolve()
    expect(finished).toBe(false)
-   expect(screen.getByRole('status')).not.toHaveTextContent('Editor disconnected · the captured local copy is kept')
+   expect(screen.getByRole('status')).not.toHaveTextContent('Offline. Typing is paused. Your earlier changes are kept in this browser.')
    release()
    await setup
-   expect(screen.getByRole('status')).toHaveTextContent('Editor disconnected · the captured local copy is kept')
+   expect(screen.getByRole('status')).toHaveTextContent('Offline. Typing is paused. Your earlier changes are kept in this browser.')
   }finally{
    release();hashing.mockRestore()
    await Promise.allSettled([setup])
@@ -399,7 +407,7 @@ describe('a draft kept after write loss',()=>{
  })
  it('marks the capture of a retiring editor as final, and an edit as not',async()=>{
   await opened()
-  // The capture hashes with real crypto, which fake time does not move on a busy host.
+  // The capture is hashed before it is stored.
   const settled=async(final:boolean)=>{await settle(()=>journal.persist.mock.calls.at(-1)?.[1]===final)}
   act(()=>options.at(-1)!.onChanged('typed','doc'))
   await settled(false)
@@ -422,7 +430,7 @@ describe('a draft kept after write loss',()=>{
  })
 })
 describe('keeping a draft is not offering it',()=>{
- const rows=()=>screen.queryAllByText(/^Local draft/).length
+ const rows=()=>screen.queryAllByText(/^(Local draft|Incomplete copy|Copy) from/).length
  const recoveredOffer=()=>offered()||rows()>0
  const setVisibility=(state:'hidden'|'visible')=>Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>state})
  afterEach(()=>{Reflect.deleteProperty(document,'visibilityState')})
@@ -496,6 +504,23 @@ describe('keeping a draft is not offering it',()=>{
    await act(async()=>{back()})
    expect(opacity()).toBe('0')
    expect(frame()!.isConnected).toBe(true)
+  })
+  it.each(returns)('%s: the keyboard is not put into the document before the read answers',async(_,back)=>{
+   const leaveRef:{current:NativeLeave|null}={current:null}
+   await opened(leaveRef)
+   server.stall.add('document')
+   await act(async()=>{back()})
+   expect(opacity()).toBe('0')
+   let focus:unknown
+   act(()=>{focus=leaveRef.current!.focusEditor!()})
+   expect(focus).toBe('locked')
+   expect(document.activeElement).not.toBe(frame())
+   server.stall.delete('document')
+   await act(async()=>{back()})
+   await settle(()=>opacity()==='')
+   act(()=>{focus=leaveRef.current!.focusEditor!()})
+   expect(focus).toBe('document')
+   expect(document.activeElement).toBe(frame())
   })
   it.each(returns)('%s hides it from pointer and accessibility, keeping focus and the engine as it is, until the read',async(_,back)=>{
    await dirty()
@@ -583,6 +608,23 @@ describe('keeping a draft is not offering it',()=>{
    await advance(5_000)
    await settle(()=>opacity()==='')
    expect(opacity()).toBe('')
+  })
+  it('says nothing of the agent’s step while it asks, from the first moment',async()=>{
+   await dirty()
+   let end=()=>{}
+   act(()=>{end=noteCraftAgentCall('p','c1',{tool:'rewrite_paragraph',params:{paragraph:0},agentName:'Alex'},'w')})
+   expect(document.body.textContent).toContain('Alex is rewriting')
+   server.stall.add('document')
+   await act(async()=>{window.dispatchEvent(new Event('pageshow'))})
+   expect(document.body.textContent).not.toContain('Alex')
+   // The panel around the editor names the step itself, so it is told.
+   expect(reported?.accessAsked).toBe(true)
+   server.stall.delete('document')
+   await act(async()=>{window.dispatchEvent(new Event('pageshow'))})
+   await settle(()=>opacity()==='')
+   expect(reported?.accessAsked).toBeUndefined()
+   expect(document.body.textContent).toContain('Alex is rewriting')
+   act(()=>end())
   })
   it('says why it is empty when the answer takes long, and not on a quick one',async()=>{
    await dirty()
@@ -676,12 +718,15 @@ describe('a retiring editor keeps rendering until it is captured',()=>{
   ['Edit lost',()=>{server.state='reader';server.push('session_retired',{delivery:'stopped',reason:'write_revoked',draft:'retain'})}],
   ['a retired connection',()=>{server.push('session_retired',{delivery:'stopped',reason:'session_ended',draft:'retain'})}],
  ] as [string,()=>void][])('%s',async(_,retire)=>{
-  const seen=await watched()
+  const seen=await watched(),ended=frame()
   await act(async()=>{retire()})
-  await advance(2_000)
+  await advance(900)
   expect(seen.length).toBeGreaterThan(0)
   expect(seen).not.toContain('hidden')
   expect(frame()===null||!contentVisible()||frame()!.style.opacity==='0').toBe(true)
+  // The person may still read: what comes back later is a new editor on a new admission, never this one.
+  await advance(1_100)
+  expect(frame()!==ended||!contentVisible()||ended!.style.opacity==='0').toBe(true)
  })
  it('an auth suspension',async()=>{
   const seen=await watched()
@@ -704,7 +749,8 @@ describe('a stale proof',()=>{
   expect(contentVisible()).toBe(true);expect(offered()).toBe(true)
   // Read fails again before A lands, so a boolean "readable" guard would pass.
   server.reachable=false;server.dropStream()
-  await advance(30_000)
+  // An outage, not a refusal: hidden by the bound after the last confirmed read.
+  await advance(NATIVE_DETECTION_BOUND_MS)
   expect(contentVisible()).toBe(false)
   await advance(5*60_000)
   expect(journal.revokeRead).not.toHaveBeenCalled();expect(journal.eraseOwnRow).not.toHaveBeenCalled();expect(m.purge).not.toHaveBeenCalled()

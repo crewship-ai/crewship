@@ -54,6 +54,7 @@ import { saveInstanceGovernance, type InstanceGovRow, type InstanceGovSettings }
 import { PRESET_LABEL } from "@/components/features/admin/security/security-model"
 import { OptionList, QuickPicks } from "@/components/features/admin/security/security-kit"
 import { Segmented } from "@/components/ui/segmented"
+import { readAnswer, savedUnseen, uncertainWrite, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { cn } from "@/lib/utils"
 
 interface GovernanceResponse {
@@ -461,7 +462,7 @@ export const KeeperGovernancePanel = React.memo(function KeeperGovernancePanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       },
-    )
+    ).catch(() => { throw savedUnseen() })
     if (!res.ok) {
       let msg = `HTTP ${res.status}`
       try {
@@ -470,9 +471,10 @@ export const KeeperGovernancePanel = React.memo(function KeeperGovernancePanel({
       } catch {
         /* keep the status fallback */
       }
-      throw new Error(msg)
+      throw uncertainWrite(res) ? new UnconfirmedWrite(msg) : new Error(msg)
     }
-    const next = (await res.json()) as GovernanceResponse
+    const next = await readAnswer<GovernanceResponse>(res)
+    if (!next) throw savedUnseen()
     setGov(next)
     // A non-blocking advisory (e.g. four-eyes enabled without a second
     // eligible approver) is a warning toast, not an error — the save succeeded.
@@ -558,6 +560,15 @@ function OwnRules({ value, onChange, disabled }: { value: string; onChange: (v: 
   )
 }
 
+const watchdogForm = (gov: GovernanceResponse) => ({
+  enabled: gov.enabled,
+  presets: presetsToKey(gov.watch_presets ?? []),
+  spec: gov.watch_spec ?? "",
+  // Kept as a string so the number input can be cleared and retyped without
+  // snapping mid-edit. Empty renders the sentinel as the default it means.
+  sampleEvery: gov.behavior_sample_every ? String(gov.behavior_sample_every) : String(SAMPLE_EVERY_DEFAULT),
+})
+
 function WatchdogCard({
   gov, serverEnabled, canEdit, put,
 }: {
@@ -566,14 +577,7 @@ function WatchdogCard({
   canEdit: boolean
   put: PutGovernance
 }) {
-  const form = useDirtyForm({
-    enabled: gov.enabled,
-    presets: presetsToKey(gov.watch_presets ?? []),
-    spec: gov.watch_spec ?? "",
-    // Kept as a string so the number input can be cleared and retyped without
-    // snapping mid-edit. Empty renders the sentinel as the default it means.
-    sampleEvery: gov.behavior_sample_every ? String(gov.behavior_sample_every) : String(SAMPLE_EVERY_DEFAULT),
-  })
+  const form = useDirtyForm(watchdogForm(gov))
 
   const sampleEveryNum = Number(form.draft.sampleEvery)
   const sampleEveryProblem = sampleEveryIssue(form.draft.sampleEvery)
@@ -585,20 +589,21 @@ function WatchdogCard({
   const sampleEveryBlocksSave = form.draft.enabled && sampleEveryProblem !== null
 
   function handleSave() {
-    void form.submit(async (draft) => {
-      await put({
-        enabled: draft.enabled,
-        watch_presets: keyToPresets(draft.presets),
-        watch_spec: draft.spec,
+    // Only what was changed: another admin may have saved the rest since.
+    void form.submit(async (draft, changed) => {
+      return watchdogForm(await put({
+        ...("enabled" in changed ? { enabled: draft.enabled } : {}),
+        ...("presets" in changed ? { watch_presets: keyToPresets(draft.presets) } : {}),
+        ...("spec" in changed ? { watch_spec: draft.spec } : {}),
         // Sent only when the row was actually on screen and valid. A cadence is
         // a rule about a running monitor: writing one while the switch is off
         // would write a field nobody was shown, and would spend the "never
         // configured" sentinel that keeps an untouched workspace on the built-in
         // default rather than on a frozen copy of today's number.
-        ...(draft.enabled && sampleEveryIssue(draft.sampleEvery) === null
+        ...("sampleEvery" in changed && draft.enabled && sampleEveryIssue(draft.sampleEvery) === null
           ? { behavior_sample_every: Number(draft.sampleEvery) }
           : {}),
-      })
+      }))
     })
   }
 
@@ -750,6 +755,14 @@ interface FindingsTestResult {
   warning?: string
 }
 
+const alertsForm = (gov: GovernanceResponse) => ({
+  contact: gov.security_contact_user_id ?? "",
+  // Kept as a string so the number input can be cleared and retyped without
+  // snapping to a value mid-edit.
+  risk: String(gov.deny_notify_min_risk ?? 7),
+  secondApprover: gov.require_second_approver ?? false,
+})
+
 function FindingsRoutingCard({
   gov, admins, canEdit, put, workspaceId,
 }: {
@@ -798,13 +811,7 @@ function FindingsRoutingCard({
     }
   }
 
-  const form = useDirtyForm({
-    contact: gov.security_contact_user_id ?? "",
-    // Kept as a string so the number input can be cleared and retyped without
-    // snapping to a value mid-edit.
-    risk: String(gov.deny_notify_min_risk ?? 7),
-    secondApprover: gov.require_second_approver ?? false,
-  })
+  const form = useDirtyForm(alertsForm(gov))
 
   const riskNum = Number(form.draft.risk)
   const riskValid = Number.isInteger(riskNum) && riskNum >= 1 && riskNum <= 10
@@ -815,12 +822,12 @@ function FindingsRoutingCard({
   const tierFloorLabel = gov.effective_second_approver?.tier_floor_label ?? ""
 
   function handleSave() {
-    void form.submit(async (draft) => {
-      await put({
-        security_contact_user_id: draft.contact,
-        deny_notify_min_risk: Number(draft.risk),
-        require_second_approver: draft.secondApprover,
-      })
+    void form.submit(async (draft, changed) => {
+      return alertsForm(await put({
+        ...("contact" in changed ? { security_contact_user_id: draft.contact } : {}),
+        ...("risk" in changed ? { deny_notify_min_risk: Number(draft.risk) } : {}),
+        ...("secondApprover" in changed ? { require_second_approver: draft.secondApprover } : {}),
+      }))
     })
   }
 

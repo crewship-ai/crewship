@@ -19,8 +19,10 @@ import { ConversationExpansion } from "./conversation-expansion"
 import { ConversationDetailsPanel } from "./conversation-details-panel"
 import { ConversationActivity } from "./conversation-activity"
 import { DirectMessagePicker } from "./direct-message-picker"
+import { roomDraftKey } from "./room-draft"
 import { ConversationAgents, type JoinedAgent } from "./conversation-agents"
 import { apiFetch } from "@/lib/api-fetch"
+import { newChatStartKey } from "@/lib/chat-v5-api"
 import { setSoundReadingConversation } from "@/lib/notification-sound-coordinator"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { cn } from "@/lib/utils"
@@ -102,6 +104,8 @@ export function CreateConversation({ workspaceId, userId, onCreated, initialKind
   const requestRef = useRef<AbortController | null>(null)
   useEffect(() => () => { requestRef.current?.abort(); creatingRef.current = false }, [workspaceId, userId])
   const [error, setError] = useState<Error | null>(null)
+  // One key for one conversation: trying again after a lost answer opens the one already made.
+  const attempt = useRef<{ what: string; key: string } | null>(null)
   const people = useQuery({ queryKey: ["workspace-conversation-people", workspaceId, userId], queryFn: ({ signal }) => conversationRequest<{ user: ConversationPerson }[]>(workspaceId, `workspaces/${encodeURIComponent(workspaceId)}/members`, undefined, signal) })
   async function create() {
     if (creatingRef.current || !title.trim()) return
@@ -110,7 +114,10 @@ export function CreateConversation({ workspaceId, userId, onCreated, initialKind
     requestRef.current = controller
     setBusy(true); setError(null)
     try {
-      const result = await conversationRequest<WorkspaceConversation>(workspaceId, "conversations", { title: title.trim(), kind, member_ids: kind === "group" ? members : [] }, controller.signal)
+      const room = { title: title.trim(), kind, member_ids: kind === "group" ? members : [] }
+      const what = JSON.stringify(room)
+      if (attempt.current?.what !== what) attempt.current = { what, key: newChatStartKey() }
+      const result = await conversationRequest<WorkspaceConversation>(workspaceId, "conversations", { ...room, client_id: attempt.current.key }, controller.signal)
       if (!controller.signal.aborted) onCreated(result)
     }
     catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e : new Error("Unable to create conversation.")) }
@@ -126,7 +133,7 @@ export function CreateConversation({ workspaceId, userId, onCreated, initialKind
 
 export function ConversationThread({ conversation, workspaceId, userId, refresh, onBack, onOpenConversation }: { conversation: WorkspaceConversation; workspaceId: string; userId: string; refresh: () => void; onBack: () => void; onOpenConversation?: (c: WorkspaceConversation) => void }) {
   const messages = useConversationMessages(workspaceId, userId, conversation.id)
-  const draftKey = JSON.stringify(["workspace-conversation-draft", workspaceId, userId, conversation.id])
+  const draftKey = roomDraftKey(workspaceId, userId, conversation.id)
   const [text, setText] = useState(() => readDraft(draftKey).text)
   const [pending, setPending] = useState<PendingSend | null>(() => readDraft(draftKey).pending)
   const [mentionedAgents, setMentionedAgents] = useState<string[]>([])

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import type { Automation } from "@/lib/automations"
 
 // The workspace's automation rules, read-only.
@@ -18,13 +19,16 @@ import type { Automation } from "@/lib/automations"
 // half of one behind a routine page is worse than pointing at the CLI, which
 // is the whole write surface. See docs/guides/automations.
 //
-// A failure returns an empty list and an error string rather than throwing.
-// Both surfaces treat automations as a secondary fact: a page that cannot say
-// what can start a routine must still render the routine.
+// A failure returns an error string rather than throwing, and keeps the rules
+// already read. Both surfaces treat automations as a secondary fact: a page that
+// cannot say what can start a routine must still render the routine. `failed` is
+// what they show; a refusal (403) is not a fault to report, there is just no
+// section for that reader.
 export function useAutomations(workspaceId: string | null | undefined) {
   const [automations, setAutomations] = useState<Automation[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const activeWorkspaceRef = useRef<typeof workspaceId>(null)
 
@@ -34,6 +38,7 @@ export function useAutomations(workspaceId: string | null | undefined) {
       setAutomations([])
       setLoading(false)
       setError(null)
+      setFailed(false)
       return
     }
     abortRef.current?.abort()
@@ -50,19 +55,19 @@ export function useAutomations(workspaceId: string | null | undefined) {
       )
       if (controller.signal.aborted) return
       if (!res.ok) {
-        // 403 is the ordinary case for a member on an ADMIN-gated surface, not
-        // a fault. Either way the list is empty and the page carries on.
         setError(`automations: ${res.status}`)
-        setAutomations([])
+        setFailed(res.status !== 403)
+        if (res.status === 401 || res.status === 403 || res.status === 404) setAutomations([])
         return
       }
       const data = await res.json()
       if (controller.signal.aborted) return
-      setAutomations(Array.isArray(data?.automations) ? data.automations : [])
+      setAutomations(listAnswer<Automation>(data, "automations", "automations"))
+      setFailed(false)
     } catch (e) {
       if (controller.signal.aborted) return
       setError(e instanceof Error ? e.message : String(e))
-      setAutomations([])
+      setFailed(true)
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
@@ -71,6 +76,7 @@ export function useAutomations(workspaceId: string | null | undefined) {
   useEffect(() => {
     activeWorkspaceRef.current = workspaceId
     setAutomations([])
+    setFailed(false)
     refresh()
     return () => {
       activeWorkspaceRef.current = null
@@ -78,5 +84,5 @@ export function useAutomations(workspaceId: string | null | undefined) {
     }
   }, [refresh, workspaceId])
 
-  return { automations, loading, error, refresh }
+  return { automations, loading, error, failed, refresh }
 }

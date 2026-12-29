@@ -28,12 +28,20 @@ const imageReferenceDigestsLabel = "crewship.image.reference.repo-digests"
 const imageReferenceIDLabel = "crewship.image.reference.image-id"
 const imageReferenceNamePrefix = "crewship-image-ref-"
 
-// imageReferenceStepTimeout bounds the daemon calls that retain one image.
+// imageReferenceStepTimeout bounds the creation of one reference container.
+// The queries around it have their own limits and are repeated (QueryEngine).
 // Creating a reference container waits for the engine's storage lock, which a
 // running agent's rebuild holds while it commits and cleans up a multi-GiB
 // scratch container. A few seconds is too short then on both Docker and
 // Podman. The caller's own deadline still applies when it is shorter.
+// dockerutil.CreateContainer also inspects the image within this limit.
 const imageReferenceStepTimeout = 30 * time.Second
+
+// ImageReferencePreserveTimeout bounds the work on one image, because it holds
+// the gate other crews wait for. It fits one creation that used up its limit
+// and a query that got no answer in any attempt (62 seconds). It starts once
+// the gate is taken, so a caller that waited still has all of it.
+const ImageReferencePreserveTimeout = 95 * time.Second
 
 type ImageReferenceClient interface {
 	ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error)
@@ -94,20 +102,21 @@ func imageReferenceName(owner, id string) string {
 	return fmt.Sprintf("%s%x", imageReferenceNamePrefix, sha256.Sum256([]byte(owner+"\x00"+id)))
 }
 
+// Preserve secures refs one after another and lets waiting crews in between.
+//
+// The gate only keeps a retention and the release of a reference container
+// apart; it never guarded the images. A release or an image collection needs
+// ImageUse exclusively and the image's names unused, so what keeps them from
+// an image of this call, secured already or not, is what the caller holds
+// before the call and until its selection is recorded: ImageUse.Use or Restore,
+// or UseImages. That covers the time between two images as well.
 func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle.ImageReference) (map[string]string, error) {
 	resolved := map[string]string{}
-	refs = slices.DeleteFunc(slices.Clone(refs), func(ref resourcelifecycle.ImageReference) bool { return !needsDaemon(ref) })
-	if len(refs) == 0 {
-		return resolved, nil
-	}
-	if err := p.lock(ctx); err != nil {
-		return nil, err
-	}
-	defer p.unlock()
 	for _, ref := range refs {
-		stepCtx, cancel := context.WithTimeout(ctx, imageReferenceStepTimeout)
-		id, err := p.preserve(stepCtx, ref)
-		cancel()
+		if !needsDaemon(ref) {
+			continue
+		}
+		id, err := p.preserveGated(ctx, ref)
 		if err != nil {
 			if id != "" {
 				return nil, &referenceValidationError{id, err}
@@ -121,11 +130,30 @@ func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle
 	return resolved, nil
 }
 
+// preserveGated secures one image under the gate and within its own limit.
+func (p *ImageReferences) preserveGated(ctx context.Context, ref resourcelifecycle.ImageReference) (string, error) {
+	if err := p.lock(ctx); err != nil {
+		return "", err
+	}
+	defer p.unlock()
+	budget, cancel := context.WithTimeout(ctx, ImageReferencePreserveTimeout)
+	defer cancel()
+	id, err := p.preserve(budget, ref)
+	if err != nil && budget.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("the container engine was too slow to secure the environment within %s: %w", ImageReferencePreserveTimeout, err)
+	}
+	return id, err
+}
+
 func (p *ImageReferences) preserve(ctx context.Context, ref resourcelifecycle.ImageReference) (string, error) {
 	if p.client == nil || p.owner == "" {
 		return "", fmt.Errorf("image reference protection has no installation/runtime")
 	}
-	img, err := p.client.ImageInspect(ctx, ref.Ref)
+	var img client.ImageInspectResult
+	err := dockerutil.QueryEngine(ctx, "inspect environment image", func(ctx context.Context) (err error) {
+		img, err = p.client.ImageInspect(ctx, ref.Ref)
+		return err
+	})
 	if err != nil {
 		if cerrdefs.IsNotFound(err) && !ref.Required && (ref.IfPresent || !(ref.BuildInput && dockerutil.IsLocalImageID(ref.Ref))) {
 			return "", nil // future output, not-yet-pulled base, or a deleted crew's reclaimed environment
@@ -147,9 +175,15 @@ func (p *ImageReferences) preserve(ctx context.Context, ref resourcelifecycle.Im
 	// Scope engine evidence to this operation and endpoint. A second version
 	// probe after a slow create can consume the remaining deadline and turn
 	// a verified Podman display tag into a spurious image mismatch.
-	isPodman := sync.OnceValues(func() (bool, error) { return dockerutil.DetectPodman(ctx, p.client) })
+	isPodman := sync.OnceValues(func() (podman bool, err error) {
+		err = dockerutil.QueryEngine(ctx, "identify engine", func(ctx context.Context) (err error) {
+			podman, err = dockerutil.DetectPodman(ctx, p.client)
+			return err
+		})
+		return podman, err
+	})
 	name := imageReferenceName(p.owner, img.ID)
-	existing, err := p.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	existing, err := p.inspectReference(ctx, name)
 	if err == nil {
 		return img.ID, p.validate(ctx, existing, img.ID, img.RepoTags, isPodman)
 	}
@@ -181,7 +215,10 @@ func (p *ImageReferences) preserve(ctx context.Context, ref resourcelifecycle.Im
 		// reference container. Keep the names inspected at creation.
 		referenceLabels[imageReferenceTagsLabel] = strings.Join(img.RepoTags, "\n")
 	}
-	created, err := dockerutil.CreateContainer(ctx, p.client, client.ContainerCreateOptions{
+	// Creating is not a query: it is sent once.
+	createCtx, cancel := context.WithTimeout(ctx, imageReferenceStepTimeout)
+	defer cancel()
+	created, err := dockerutil.CreateContainer(createCtx, p.client, client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
 			Image: img.ID, Entrypoint: []string{"/bin/false"}, Cmd: []string{"crewship-image-reference"},
@@ -197,17 +234,25 @@ func (p *ImageReferences) preserve(ctx context.Context, ref resourcelifecycle.Im
 	if err != nil {
 		// A timeout/conflict may mean the deterministic create succeeded. Its
 		// immutable labels/ID/state, not the name alone, establish ownership.
-		existing, inspectErr := p.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+		existing, inspectErr := p.inspectReference(ctx, name)
 		if inspectErr != nil {
 			return "", fmt.Errorf("retain exact environment %s: %w", img.ID, err)
 		}
 		return img.ID, p.validate(ctx, existing, img.ID, img.RepoTags, isPodman)
 	}
-	existing, err = p.client.ContainerInspect(ctx, created.ID, client.ContainerInspectOptions{})
+	existing, err = p.inspectReference(ctx, created.ID)
 	if err != nil {
 		return "", fmt.Errorf("confirm environment reference: %w", err)
 	}
 	return img.ID, p.validate(ctx, existing, img.ID, img.RepoTags, isPodman)
+}
+
+func (p *ImageReferences) inspectReference(ctx context.Context, id string) (existing client.ContainerInspectResult, err error) {
+	err = dockerutil.QueryEngine(ctx, "inspect environment reference", func(ctx context.Context) (err error) {
+		existing, err = p.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+		return err
+	})
+	return existing, err
 }
 
 func (p *ImageReferences) validate(ctx context.Context, result client.ContainerInspectResult, imageID string, imageTags []string, isPodman func() (bool, error)) error {

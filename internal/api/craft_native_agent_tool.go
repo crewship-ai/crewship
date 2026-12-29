@@ -17,6 +17,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -465,6 +466,7 @@ func (m *craftNativeAgentManager) directMandate(ctx context.Context, e *craftNat
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	return m.checkDirectMandate(ctx, tx, e)
 }
 
@@ -501,6 +503,7 @@ func (m *craftNativeAgentManager) toolAuthority(ctx context.Context, e *craftNat
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	return m.checkRun(ctx, tx, e)
 }
 func nativeAgentHolderKind(lease mooring.EditLease) string {
@@ -809,6 +812,9 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	} else if hosted.structural != nil {
 		f := hosted.structural.footprint
 		attempt.replacementSummary = &craftNativeChangeSummary{Sheets: []string{f.Sheet}, Ranges: []string{f.Range}}
+		if edit := hosted.structural.edit; edit != nil {
+			attempt.replacementSummary = edit.summary()
+		}
 	} else if strictBase {
 		summary := nativeAgentChangeSummary(commands)
 		attempt.replacementSummary = &summary

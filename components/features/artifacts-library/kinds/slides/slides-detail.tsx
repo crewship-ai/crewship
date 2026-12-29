@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { ShareVersionConfirm } from "../../sharing/share-files"
+import { sharedStatus } from "../../sharing/shared-label"
 import { ChevronDown, Download, Film, LayoutGrid, MonitorSpeaker, MousePointerClick, NotebookText, Play, Presentation, Square, ZoomIn, ZoomOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -10,15 +11,18 @@ import { StatusPill } from "@/components/ui/status-pill"
 import { Textarea } from "@/components/ui/textarea"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
-import { artifactDraftKey, artifactDraftRevision, clearArtifactDraft, loadArtifactDraft, writeArtifactDraft } from "@/lib/artifact-drafts"
+import { artifactDraftKey } from "@/lib/artifact-drafts"
+import { useCommentDraft } from "@/hooks/use-comment-draft"
+import { CommentDraftNotice } from "@/components/features/chat/artifact-context/viewer/comment-draft-notice"
 import { artifactSlidesMode, artifactSlideThumbnail, type ArtifactSlidesProjection } from "@/lib/pages/artifact-slides"
 import type { Slide } from "@/lib/slides/model"
 import { cn } from "@/lib/utils"
 import { SlideCanvas } from "@/components/features/slides/slide-canvas"
-import { SlidePresent, type PresentFollow } from "@/components/features/slides/slide-present"
+import { SlidePresent, useSameSlide, type PresentFollow } from "@/components/features/slides/slide-present"
 import { newPresenterSession, presenterSessionOf, SlidePresenterView, usePresenterChannel } from "@/components/features/slides/slide-presenter"
 import { useArtifactProjectMutations, useArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
 import { useArtifactSlides } from "@/components/features/chat/artifact-context/projects/use-artifact-slides"
+import { useKeptVersion } from "@/components/features/chat/artifact-context/viewer/use-kept-version"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
 import { commentQueueChip } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import "@/components/features/chat/artifact-context/viewer/artifact-slides-preview.css"
@@ -50,7 +54,9 @@ export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { work
   const data = snapshot.data
   const status = data ? slidesFrameStatus({ ready: true, canWrite: data.can_write === true, shown: data.manifest.version, latest: data.latest_version, refreshFailed: Boolean(snapshot.error) }) : null
   const canEdit = Boolean(data && !snapshot.error && data.can_write === true)
-  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, shown: data.manifest.version } : undefined
+  // Only the version on screen is offered to readers, never one still loading behind it.
+  const [kept, setKept] = React.useState<number | null>(null)
+  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, isPrivate: data.private_audience, shown: kept ?? data.manifest.version, ...(kept !== null && { waiting: true }) } : undefined
   const key = JSON.stringify([status, canEdit, data?.manifest.version, data?.shared_version, share])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
@@ -63,7 +69,7 @@ export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { work
   }
   const mode = artifactSlidesMode(data.artifact_kind, data.manifest.files)
   if (mode !== "slides") return <SlidesMessage alert={mode === "unsupported"} text={mode === "unsupported" ? "This Slides format is unsupported." : "Slides preview is unavailable."} />
-  return <SlidesDeckView key={data.page_id} workspaceId={workspaceId} slug={slug} data={data} canWrite={canEdit} setViewing={setViewing} />
+  return <SlidesDeckView key={data.page_id} workspaceId={workspaceId} slug={slug} data={data} canWrite={canEdit} setViewing={setViewing} onKept={setKept} />
 }
 
 function SlidesMessage({ text, alert, action }: { text: string; alert?: boolean; action?: React.ReactNode }) {
@@ -84,15 +90,16 @@ function useGoFont(enabled: boolean): "loading" | "ready" | "error" {
   return font
 }
 
-function SlidesDeckView({ workspaceId, slug, data, canWrite, setViewing }: { workspaceId: string; slug: string; data: ArtifactProjectSnapshot; canWrite: boolean; setViewing: (version: number | undefined) => void }) {
+function SlidesDeckView({ workspaceId, slug, data, canWrite, setViewing, onKept }: { workspaceId: string; slug: string; data: ArtifactProjectSnapshot; canWrite: boolean; setViewing: (version: number | undefined) => void; onKept: (version: number | null) => void }) {
   const slides = useArtifactSlides({ workspaceId, pageId: data.page_id, codeVersion: data.manifest.version, artifactKind: data.artifact_kind })
+  useKeptVersion(slides.held, onKept)
   const font = useGoFont(slides.enabled)
   const ready = slides.projection && font === "ready" ? slides.projection : null
   const message = !slides.enabled ? "Slides preview is unavailable."
     : slides.error ? (slides.error instanceof Error && slides.error.message === "Slides response exceeds the data limit" ? "Slides exceeds the preview data limit." : slides.error instanceof Error && slides.error.message === "This Slides format is unsupported." ? slides.error.message : "Slides preview is unavailable. Reload to check access.")
       : slides.projection && font === "error" ? "Slides font is unavailable." : null
   return <>
-    {ready ? <SlidesStage projection={ready} codeVersion={data.manifest.version} download={slides.downloadPDF} data={data} workspaceId={workspaceId} slug={slug} canWrite={canWrite} setViewing={setViewing} />
+    {ready ? <SlidesStage projection={ready} held={slides.held !== null} codeVersion={data.manifest.version} download={slides.downloadPDF} data={data} workspaceId={workspaceId} slug={slug} canWrite={canWrite} setViewing={setViewing} />
       : message ? <SlidesMessage alert text={message} /> : <div aria-busy="true" aria-label="Loading slides" className="flex flex-1 flex-col p-6 pt-16"><Skeleton className="mx-auto aspect-video w-full max-w-4xl" /></div>}
     {!ready && <ProjectVersionHistory data={data} workspaceId={workspaceId} slug={slug} canWrite={canWrite} setViewing={setViewing} />}
   </>
@@ -152,6 +159,8 @@ function useSlideLink(order: readonly string[], slideId: string | undefined, sel
 
 interface StageProps {
   projection: ArtifactSlidesProjection
+  /** The deck is still the version before `codeVersion`: shown, but not selected from or downloaded. */
+  held: boolean
   codeVersion: number
   download: () => Promise<Uint8Array<ArrayBuffer> | null>
   data: ArtifactProjectSnapshot
@@ -161,12 +170,13 @@ interface StageProps {
   setViewing: (version: number | undefined) => void
 }
 
-function SlidesStage({ projection, codeVersion, download, data, workspaceId, slug, canWrite, setViewing }: StageProps) {
+function SlidesStage({ projection, held, codeVersion, download, data, workspaceId, slug, canWrite, setViewing }: StageProps) {
   const { deck, anchors } = projection
   const frame = useArtifactFrame()
   const phone = frame?.layout === "phone"
   // One selection for the stage, filmstrip, grid, picker, notes and Present; the link names it.
   const [current, setCurrent] = React.useState(() => Math.max(0, linkedSlide(deck.slide_order)))
+  useSameSlide(deck.slide_order, current, setCurrent)
   const index = Math.min(current, deck.slide_order.length - 1)
   const slideId = deck.slide_order[index]
   const slide = deck.slides.find(entry => entry.id === slideId)
@@ -182,6 +192,9 @@ function SlidesStage({ projection, codeVersion, download, data, workspaceId, slu
   const [selectMode, setSelectMode] = React.useState(false)
   const [anchor, setAnchor] = React.useState<{ version: number; path: string; selector: string; quote: string } | null>(null)
   const [selectionError, setSelectionError] = React.useState("")
+  // A selection belongs to the version it was made on.
+  const [selectedOn, setSelectedOn] = React.useState(codeVersion)
+  if (selectedOn !== codeVersion) { setSelectedOn(codeVersion); setAnchor(null); setSelectionError(""); setPdfError("") }
   const mounted = React.useRef(true)
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const area = React.useRef<HTMLDivElement>(null)
@@ -320,7 +333,7 @@ function SlidesStage({ projection, codeVersion, download, data, workspaceId, slu
     </div> : <div ref={area} className={cn("relative min-h-0 flex-1 overflow-auto", phone ? "pt-16" : "pt-12", !strip && !notes && (phone ? "pb-28" : "pb-12"))}>
       <div className="flex min-h-full min-w-full items-center justify-center" style={{ padding: pad, width: zoom === "fit" ? undefined : deck.width * scale + pad * 2 }}>
         <div data-slide-stage className="artifact-slides-main shrink-0 overflow-hidden rounded-card shadow-lg" style={{ width: deck.width * scale }}>
-          <SlideCanvas deck={deck} slideId={slideId} onSelectElement={canComment && selectMode && !viewingOld ? select : undefined} onOverflowChange={onOverflow} />
+          <SlideCanvas deck={deck} slideId={slideId} onSelectElement={canComment && selectMode && !viewingOld && !held ? select : undefined} onOverflowChange={onOverflow} />
         </div>
       </div>
     </div>}
@@ -361,7 +374,7 @@ function SlidesStage({ projection, codeVersion, download, data, workspaceId, slu
       <DropdownMenu>
         <DropdownMenuTrigger asChild><ArtifactTool icon={Download} label="Download" disabled={pdfPending} /></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuItem onSelect={() => void pdf()} disabled={pdfPending}><Download aria-hidden />{pdfPending ? "Preparing PDF…" : "PDF"}<span className="ml-auto text-xs text-muted-foreground">v{codeVersion}</span></DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void pdf()} disabled={pdfPending || held}><Download aria-hidden />{pdfPending ? "Preparing PDF…" : "PDF"}<span className="ml-auto text-xs text-muted-foreground">v{codeVersion}</span></DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <ArtifactTool icon={Play} label="Present" text="Present" onClick={startPresent} />
@@ -418,28 +431,18 @@ function SlidesComments({ data, workspaceId, slug, canWrite, canComment, viewing
   const agent = useArtifactAgentDispatch(workspaceId, data.page_id, data.origin ?? undefined, maySend)
   const { comment } = useArtifactProjectMutations(workspaceId, slug)
   const draftKey = artifactDraftKey("artifact-viewer-comment", me, workspaceId, data.page_id)
-  const [draftState, setDraftState] = React.useState<{ key: string | null; text: string }>({ key: null, text: "" })
-  const draft = draftState.key === draftKey ? draftState.text : ""
+  // The field stays locked until the stored draft is read, so typing never replaces one that could not be.
+  const stored = useCommentDraft(draftKey, canComment)
+  const draft = stored.text
   const [notice, setNotice] = React.useState("")
-  React.useEffect(() => {
-    if (!draftKey) return
-    let live = true
-    void loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) }, () => { if (live) setDraftState({ key: draftKey, text: "" }) })
-    return () => { live = false }
-  }, [draftKey])
-  const setDraft = (text: string) => {
-    if (!draftKey || draftState.key !== draftKey) return
-    setDraftState({ key: draftKey, text })
-    void writeArtifactDraft(draftKey, text).catch(() => { /* the in-memory draft remains */ })
-  }
+  const setDraft = (text: string) => void stored.change(text).catch(() => { /* the in-memory draft remains */ })
   const submit = (send: boolean) => {
-    if (!draftKey || draftState.key !== draftKey || !anchor || !draft.trim() || viewingOld || (send && !maySend)) return
-    const submitted = { key: draftKey, text: draft, revision: artifactDraftRevision(draftKey) }
+    const submitted = stored.submitted()
+    if (!submitted || !anchor || !draft.trim() || viewingOld || (send && !maySend)) return
     setNotice("")
     comment.mutate({ ...anchor, text: draft.trim(), send_to_agent: send }, {
       onSuccess: async saved => {
-        void clearArtifactDraft(submitted.key, submitted.text, submitted.revision).catch(() => {})
-        setDraftState(previous => previous.key === submitted.key && previous.text === submitted.text ? { key: submitted.key, text: "" } : previous)
+        void stored.settle(submitted).stored.catch(() => {})
         setAnchor(null); setSelectMode(false)
         if (!send) { setNotice("Comment saved"); return }
         if (!data.origin) { setNotice("Comment saved for the agent"); return }
@@ -450,15 +453,16 @@ function SlidesComments({ data, workspaceId, slug, canWrite, canComment, viewing
       onError: error => setNotice(error.code === "artifact_version_conflict" ? "The deck changed meanwhile. Your comment is kept; reload the latest version and select again." : error.message || "The comment could not be saved. Your text is kept."),
     })
   }
-  const composer = (label: string, send: boolean) => <div className="grid gap-2">
+  const composer = (label: string, send: boolean) => stored.status === "revoked" ? <CommentDraftNotice draft={stored} /> : <div className="grid gap-2">
     <Button type="button" size="sm" variant={selectMode ? "secondary" : "outline"} aria-pressed={selectMode} disabled={viewingOld} onClick={() => setSelectMode(!selectMode)}>
       <MousePointerClick aria-hidden />{selectMode ? "Selecting on the slide…" : "Select on the slide"}
     </Button>
     <p className="text-xs text-muted-foreground">{viewingOld ? "Comments go on the latest version." : anchor ? <>On “{anchor.quote}”</> : "Select authored text or a table on the slide."}</p>
-    <Textarea aria-label={label} value={draft} disabled={!draftKey || draftState.key !== draftKey} onChange={event => setDraft(event.target.value)} placeholder="What should change?" className="min-h-20 text-sm" />
+    <Textarea aria-label={label} value={draft} disabled={!stored.ready} onChange={event => setDraft(event.target.value)} placeholder="What should change?" className="min-h-20 text-sm" />
     <div className="flex justify-end">
       <Button type="button" size="sm" disabled={!anchor || !draft.trim() || comment.isPending || viewingOld} onClick={() => submit(send)}>{send ? "Send to agent" : "Save comment"}</Button>
     </div>
+    <CommentDraftNotice draft={stored} />
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
   </div>
   const comments = [...data.comments].reverse()
@@ -498,6 +502,10 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
   const mayShare = canWrite && data.can_share === true
   const fail = (error: { code?: string; message?: string }) => setNotice(error.code === "artifact_version_conflict" ? "This artifact changed meanwhile. Nothing was changed; check the latest version." : error.message || "That did not work. Nothing was changed.")
   const versions = data.versions.length ? [...data.versions].reverse() : [{ version: shown }]
+  const shareEntry = (version: number) => confirmShare === version
+    ? <div className="basis-full"><ShareVersionConfirm key={version} workspaceId={workspaceId} slug={slug} base={latest} version={version} pending={share.isPending} stale={share.error?.code === "stale_review"} onCancel={() => { share.reset(); setConfirmShare(null) }}
+      onShare={body => share.mutate(body, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { if (error.code === "stale_review") return; setConfirmShare(null); fail(error) } })} /></div>
+    : <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(version)}>Share…</Button>
   return <ArtifactDrawerSection tab="history" label="History">
     <div className="grid content-start gap-2 p-3.5">
       {shown !== latest && <Button type="button" size="sm" variant="secondary" onClick={() => setViewing(undefined)}>Back to latest · v{latest}</Button>}
@@ -507,7 +515,7 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
           <div className="flex flex-wrap items-center gap-1.5">
             <b className="font-mono font-semibold">v{entry.version}</b>
             {entry.version === latest && <StatusPill tone="muted" label="Latest" />}
-            {entry.version === data.shared_version && <StatusPill tone="success" label="Shared" />}
+            {entry.version === data.shared_version && <StatusPill {...sharedStatus(data.private_audience)} />}
           </div>
           {"message" in entry && entry.message && <p className="mt-1 text-xs text-muted-foreground">{entry.message}</p>}
           {"created_at" in entry && entry.created_at && <p className="mt-0.5 text-xs text-muted-foreground">{new Date(entry.created_at).toLocaleString()}</p>}
@@ -515,10 +523,7 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
             {entry.version !== shown && <Button type="button" size="sm" variant="ghost" onClick={() => setViewing(entry.version === latest ? undefined : entry.version)}>View</Button>}
             {mayRestore && entry.version !== latest && <Button type="button" size="sm" variant="ghost" disabled={restore.isPending}
               onClick={() => restore.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setNotice(`Restored v${entry.version} as v${result.version} · nothing deleted`); setViewing(undefined) }, onError: fail })}>Restore as new version</Button>}
-            {mayShare && entry.version !== data.shared_version && (confirmShare === entry.version
-              ? <div className="basis-full"><ShareVersionConfirm key={entry.version} workspaceId={workspaceId} slug={slug} version={entry.version} pending={share.isPending} onCancel={() => setConfirmShare(null)}
-                onShare={() => share.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { setConfirmShare(null); fail(error) } })} /></div>
-              : <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(entry.version)}>Share…</Button>)}
+            {mayShare && (entry.version !== data.shared_version || data.private_audience === true) && shareEntry(entry.version)}
           </div>
         </li>)}
       </ul>

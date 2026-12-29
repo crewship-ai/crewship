@@ -20,11 +20,32 @@ import (
 // can forward to another machine, and the listener's SO_PEERCRED may identify
 // systemd. SCM_CREDENTIALS on the HTTP reply names the actual writer.
 func dialPodmanBinds(ctx context.Context, socket string, binds []string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return retryPodmanBindView(ctx, func(ctx context.Context) (net.Conn, error) {
+	return queryPodmanBinds(ctx, func(ctx context.Context) (net.Conn, error) {
 		return dialPodmanBindsOnce(ctx, socket, binds)
 	})
+}
+
+func queryPodmanBinds(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	var conn net.Conn
+	var refused error
+	err := QueryEngine(ctx, "verify the local Podman connection", func(ctx context.Context) error {
+		c, err := retryPodmanBindView(ctx, dial)
+		// A refused peer or path is final, however long the check took.
+		var refusal *relabelRefusal
+		if errors.As(err, &refusal) {
+			refused = err
+			return nil
+		}
+		conn = c
+		return err
+	})
+	if err == nil {
+		err = refused
+	}
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 // Nothing has been sent to ContainerCreate yet. The retry opens a new socket
@@ -67,6 +88,9 @@ func dialPodmanBindsOnce(ctx context.Context, socket string, binds []string) (ne
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
+	// A cancelled start must not wait for the reply.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	resp, control, err := unixHTTPPeer(conn.(*net.UnixConn), http.MethodHead, "/_ping")
 	if err != nil {
 		return nil, err
@@ -77,6 +101,9 @@ func dialPodmanBindsOnce(ctx context.Context, socket string, binds []string) (ne
 	}
 	if err := verifyPodmanBindPeer(control, binds); err != nil {
 		return nil, &relabelRefusal{err}
+	}
+	if !stop() {
+		return nil, ctx.Err()
 	}
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return nil, err

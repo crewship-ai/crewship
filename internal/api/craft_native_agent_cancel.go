@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -108,6 +109,7 @@ func (m *craftNativeAgentManager) cancelTask(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(r.Context(), m.human.pages.db, tx)()
 	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
 	rec, err := m.human.pages.loadPageForRead(ctx, WorkspaceIDFromContext(ctx), r.PathValue("slug"))
 	if err != nil {
@@ -173,6 +175,7 @@ func (m *craftNativeAgentManager) canStop(ctx context.Context, human *craftNativ
 		return false
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	_, err = m.human.checkEntry(ctx, tx, human, true)
 	return err == nil
 }

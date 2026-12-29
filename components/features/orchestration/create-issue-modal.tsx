@@ -56,6 +56,8 @@ import { STATUS_TEXT } from "@/components/features/issues/issues-view-model"
 import type { AssigneeOption } from "@/components/features/issues/assignee-picker"
 import { cn } from "@/lib/utils"
 import { isImeComposing } from "@/lib/ime"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { beginRoutineAttempt as beginRequest } from "@/lib/routine-attempts"
 import { apiFetch } from "@/lib/api-fetch"
 import { useIssuePeople } from "@/hooks/use-issue-people"
 import { toast } from "@/lib/toast"
@@ -184,6 +186,7 @@ export function CreateIssueModal({
   // applied to the new issue right after it is created.
   const [needsAcceptance, setNeedsAcceptance] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [receipt, setReceipt] = useState<{ issue: string; userId: string; workspaceId: string } | null>(null)
   // What the server said when it said no. The toast stays — this is the copy
   // that is still on screen when you look back up.
   const [refusal, setRefusal] = useState<string | null>(null)
@@ -202,6 +205,8 @@ export function CreateIssueModal({
   const [estimateOpen, setEstimateOpen] = useState(false)
   const [milestoneOpen, setMilestoneOpen] = useState(false)
   const [parentOpen, setParentOpen] = useState(false)
+
+  const userId = useSessionSafe().data?.user.id
 
   // A ref, not the `saving` state, and it is the difference between one create
   // and two. The footer's primary is disabled while `saving` is true, but ⌘↵
@@ -418,7 +423,7 @@ export function CreateIssueModal({
     return () => { cancelled = true }
   }, [projectId, workspaceId, milestoneReload])
 
-  function reset() {
+  const reset = useCallback(() => {
     setTitle("")
     setDescription("")
     setPriority("none")
@@ -433,7 +438,7 @@ export function CreateIssueModal({
     setMilestoneId(null)
     setNeedsAcceptance(false)
     setRefusal(null)
-  }
+  }, [initialProjectId])
 
   // Anything typed or picked that closing would throw away. The crew is not
   // in here: it auto-selects on open, so it is never the user's input.
@@ -463,41 +468,48 @@ export function CreateIssueModal({
   const submit = useCallback(async (startNow: boolean) => {
     if (submittingRef.current) return
     if (!crewId) { toast.error("Please select a crew"); return }
+    if (!userId) { toast.error("Wait for your account to load before creating an issue."); return }
     if (!title.trim()) { toast.error("Title is required"); return }
 
     submittingRef.current = true
     setSaving(true)
+    setReceipt(null)
     setRefusal(null)
     try {
-      const res = await apiFetch(
-        `/api/v1/crews/${crewId}/issues?workspace_id=${encodeURIComponent(workspaceId)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: title.trim(),
-            description: description.trim() || undefined,
-            priority,
-            // Absent = BACKLOG on the server, so the default stays off the wire.
-            status: startStatus !== "BACKLOG" ? startStatus : undefined,
-            labels: selectedLabels.length > 0 ? selectedLabels : undefined,
-            owner_user_id: ownerId ?? undefined,
-            delegate_agent_id: delegateId ?? undefined,
-            project_id: projectId ?? undefined,
-            routine_id: routineId ?? undefined,
-            // Where a value is optional, absent must stay absent on the wire —
-            // `?? undefined` rather than "" / null, so readJSON's *string /
-            // *int pointers on issue_handler_create.go:38-42 land nil, not a
-            // zero value the server would try to validate or store.
-            due_date: dueDate || undefined,
-            estimate: estimate ?? undefined,
-            parent_issue_id: parentIssueId ?? undefined,
-            milestone_id: milestoneId ?? undefined,
-          }),
+      const url = `/api/v1/crews/${crewId}/issues?workspace_id=${encodeURIComponent(workspaceId)}`
+      const payload = JSON.stringify({
+        title: title.trim(),
+        description: description.trim() || undefined,
+        priority,
+        // Absent = BACKLOG on the server, so the default stays off the wire.
+        status: startStatus !== "BACKLOG" ? startStatus : undefined,
+        labels: selectedLabels.length > 0 ? selectedLabels : undefined,
+        owner_user_id: ownerId ?? undefined,
+        delegate_agent_id: delegateId ?? undefined,
+        project_id: projectId ?? undefined,
+        routine_id: routineId ?? undefined,
+        // Where a value is optional, absent must stay absent on the wire —
+        // `?? undefined` rather than "" / null, so readJSON's *string /
+        // *int pointers on issue_handler_create.go:38-42 land nil, not a
+        // zero value the server would try to validate or store.
+        due_date: dueDate || undefined,
+        estimate: estimate ?? undefined,
+        parent_issue_id: parentIssueId ?? undefined,
+        milestone_id: milestoneId ?? undefined,
+      })
+      const attempt = await beginRequest(userId, url, "new-issue", payload)
+      const res = await apiFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Crewship-Issue-Form": "1",
+          "Idempotency-Key": attempt.key,
         },
-      )
+        body: payload,
+      })
 
       if (!res.ok) {
+        if (res.status >= 500 || res.status === 408) throw new Error("Unconfirmed issue")
         const body = await res.json().catch(() => null)
         toast.error(body?.detail ?? "Failed to create issue")
         setRefusal(body?.detail ?? "Failed to create issue")
@@ -507,8 +519,14 @@ export function CreateIssueModal({
       // The follow-ups need the issue that now exists. Each is its own call,
       // so a refusal here leaves a created issue and says exactly what is
       // missing, instead of reporting the whole create as failed.
-      const created = (await res.json().catch(() => null)) as { identifier?: string | null } | null
-      const identifier = created && !Array.isArray(created) ? created.identifier : null
+      const created = (await res.json().catch(() => null)) as { id?: string; identifier?: string | null } | null
+      if (typeof created?.id !== "string" || !created.id) throw new Error("Unconfirmed issue")
+      attempt.finish()
+      if (res.headers?.get("Idempotency-Replayed") === "true") {
+        setReceipt({ issue: created.identifier || created.id, userId, workspaceId })
+        return
+      }
+      const identifier = created.identifier
       const issuePath = identifier
         ? `/api/v1/crews/${encodeURIComponent(crewId)}/issues/${encodeURIComponent(identifier)}`
         : null
@@ -553,15 +571,35 @@ export function CreateIssueModal({
         onOpenChange(false)
       }
     } catch {
-      toast.error("Failed to create issue")
-      setRefusal("Failed to create issue")
+      const message = "We couldn’t confirm creation. Retry with the same details to check for the issue."
+      toast.error(message)
+      setRefusal(message)
     } finally {
       setSaving(false)
       submittingRef.current = false
     }
-  }, [crewId, title, description, priority, selectedLabels, ownerId, delegateId, projectId, routineId, dueDate, estimate, parentIssueId, milestoneId, workspaceId, onCreated, createMore, onOpenChange, startStatus, needsAcceptance])
+  }, [userId, crewId, title, description, priority, selectedLabels, ownerId, delegateId, projectId, routineId, dueDate, estimate, parentIssueId, milestoneId, workspaceId, onCreated, createMore, onOpenChange, startStatus, needsAcceptance, reset])
 
   const handleSubmit = useCallback(() => submit(false), [submit])
+
+  if (receipt && receipt.userId === userId && receipt.workspaceId === workspaceId) {
+    const close = () => {
+      setReceipt(null)
+      reset()
+      onOpenChange(false)
+    }
+    return (
+      <CreateSurface open={open} onOpenChange={next => { if (!next) close() }} size="md">
+        <CreateSurfaceHeader concept="issues" title="New issue" onClose={close} />
+        <CreateSurfaceBody>
+          <p role="status"><a className="underline" href={`/issues?issue=${encodeURIComponent(receipt.issue)}`}>{receipt.issue}</a> was already created.</p>
+          <p>No further changes were made.</p>
+        </CreateSurfaceBody>
+        <CreateSurfaceFooter hint={null} cancelLabel="Close" onCancel={close}
+          primaryLabel="Create another" onPrimary={() => void submit(false)} />
+      </CreateSurface>
+    )
+  }
 
   function toggleLabel(labelId: string) {
     setSelectedLabels((prev) =>

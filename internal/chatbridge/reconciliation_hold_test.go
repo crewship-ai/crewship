@@ -125,6 +125,11 @@ func TestRuntimeStartCause(t *testing.T) {
 		"container create: write /var/lib/docker/x: no space left on device":                       "disk is full",
 		"container start: dial tcp 10.0.0.2:2375: connect: connection refused":                     "refused the connection",
 		"ensure image: pull registry.example/crew:1: context deadline exceeded":                    "image could not be pulled in time",
+
+		`native agent CLI probe could not start: exec create: Post "http://%2Frun%2Fuser%2F1000%2Fpodman%2Fpodman.sock/v1.41/containers/abc/exec": context deadline exceeded`: "did not answer in time",
+
+		"failed to connect to the docker API at unix:///run/podman/podman.sock; check if the path is correct and if the daemon is running: dial unix /run/podman/podman.sock: connect: no such file or directory": "container runtime socket",
+
 		"something odd happened": "",
 	}
 	for raw, want := range cases {

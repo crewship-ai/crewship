@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -65,11 +66,13 @@ type WorkspaceArtifactCreationPolicyError struct {
 	Code  string `json:"code,omitempty"`
 }
 
+const artifactCreationPolicyQuery accessreads.Query = `SELECT COUNT(*) FROM workspace_artifact_creation_policy p JOIN workspace_artifact_creation_crews a ON a.workspace_id=p.workspace_id JOIN workspaces w ON w.id=p.workspace_id AND w.deleted_at IS NULL JOIN crews c ON c.id=a.crew_id AND c.workspace_id=p.workspace_id AND c.deleted_at IS NULL WHERE p.workspace_id=? AND a.crew_id=? AND p.enabled=1`
+
 // This is only the administrative ceiling. Callers still need the trusted
 // human run principal, per-run opt-in and the existing content permissions.
 func (h *PageHandler) artifactAgentPolicyAllows(ctx context.Context, workspace, crew string) bool {
 	var allowed int
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_artifact_creation_policy p JOIN workspace_artifact_creation_crews a ON a.workspace_id=p.workspace_id JOIN workspaces w ON w.id=p.workspace_id AND w.deleted_at IS NULL JOIN crews c ON c.id=a.crew_id AND c.workspace_id=p.workspace_id AND c.deleted_at IS NULL WHERE p.workspace_id=? AND a.crew_id=? AND p.enabled=1`, workspace, crew).Scan(&allowed)
+	err := artifactCreationPolicyQuery.Row(ctx, h.pageAuthReader(ctx), workspace, crew).Scan(&allowed)
 	return err == nil && allowed == 1
 }
 

@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   schedules: [] as unknown[],
   webhooks: [] as unknown[],
   replace: vi.fn(),
+  failed: { schedules: false, webhooks: false, automations: false },
+  refresh: { schedules: vi.fn(), webhooks: vi.fn(), automations: vi.fn() },
 }))
 
 vi.mock("next/link", () => ({
@@ -61,10 +63,10 @@ vi.mock("../routine-budget-card", () => ({ RoutineBudgetCard: () => <div /> }))
 vi.mock("../routine-publish-dialog", () => ({ RoutinePublishDialog: () => null }))
 vi.mock("@/components/features/settings/resource-share-dialog", () => ({ ResourceShareDialog: () => <button type="button">Share</button> }))
 vi.mock("@/hooks/use-pipeline-schedules", () => ({
-  usePipelineSchedules: () => ({ schedules: h.schedules, loading: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), preview: vi.fn() }),
+  usePipelineSchedules: () => ({ schedules: h.schedules, loading: false, error: h.failed.schedules ? "500" : null, refresh: h.refresh.schedules, create: vi.fn(), update: vi.fn(), remove: vi.fn(), preview: vi.fn() }),
 }))
-vi.mock("@/hooks/use-pipeline-webhooks", () => ({ usePipelineWebhooks: () => ({ webhooks: h.webhooks, loading: false, error: null }) }))
-vi.mock("@/hooks/use-automations", () => ({ useAutomations: () => ({ automations: h.automations, loading: false, error: null }) }))
+vi.mock("@/hooks/use-pipeline-webhooks", () => ({ usePipelineWebhooks: () => ({ webhooks: h.webhooks, loading: false, error: h.failed.webhooks ? "500" : null, refresh: h.refresh.webhooks }) }))
+vi.mock("@/hooks/use-automations", () => ({ useAutomations: () => ({ automations: h.automations, loading: false, error: null, failed: h.failed.automations, refresh: h.refresh.automations }) }))
 
 import { inOneLook } from "../routine-card-detail"
 import { apiFetch } from "@/lib/api-fetch"
@@ -249,6 +251,28 @@ describe("what starts it", () => {
 })
 
 describe("what a routine writes back to Crewship", () => {
+  it.each(["schedules", "webhooks", "automations"] as const)("does not say it runs only by hand when its %s could not be read", (which) => {
+    h.failed[which] = true
+    try {
+      renderPage()
+      // Overview
+      expect(screen.getByRole("alert")).toHaveTextContent("Some could not be loaded.")
+      expect(screen.queryByText("It runs when someone presses Run.")).not.toBeInTheDocument()
+      h.refresh[which].mockClear()
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+      expect(h.refresh[which]).toHaveBeenCalled()
+      cleanup()
+      // Triggers
+      window.history.replaceState({}, "", "/routines?tab=triggers")
+      renderPage()
+      expect(screen.getByText(/Some triggers could not be loaded\./)).toBeInTheDocument()
+      expect(screen.queryByText("Runs only when someone presses Run.")).not.toBeInTheDocument()
+    } finally {
+      h.failed[which] = false
+      window.history.replaceState({}, "", "/routines")
+    }
+  })
+
   it("stays quiet for a routine with no crewship steps", () => {
     renderPage()
     tab("Settings")

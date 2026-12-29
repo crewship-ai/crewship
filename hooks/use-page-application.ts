@@ -9,9 +9,9 @@ import type { FencedPublishRequest } from "@/lib/pages/editor-contract"
 
 export interface PagePublication { version: number; build_id: string; source_revision: number; artifact_digest: string; git_commit: string; created_at: string; live_version?: number; published?: boolean; is_current?: boolean; replayed?: boolean }
 export interface PageApplication { publication: PagePublication | null; publication_version?: number; can_publish: boolean; runtime_url?: string; development_same_origin?: boolean; artifact?: PreviewArtifact; etag?: string }
-export function usePageApplication(workspace: string, slug: string, enabled = true) {
+export function usePageApplication(workspace: string, slug: string, enabled = true, scope?: string) {
   const client = useQueryClient()
-  const key = ["page-application", workspace, slug] as const
+  const key = ["page-application", workspace, slug, ...(scope ? [scope] : [])] as const
   const invalidate = useCallback(() => { void client.invalidateQueries({ queryKey: ["page-application", workspace, slug] }) }, [client, workspace, slug])
   useRealtimeEventSafe("page.updated", invalidate)
   useRealtimeEventSafe("page.deleted", invalidate)
@@ -20,7 +20,7 @@ export function usePageApplication(workspace: string, slug: string, enabled = tr
   const params = new URLSearchParams({ workspace_id: workspace })
   const query = useQuery({ queryKey: key, enabled: enabled && Boolean(workspace) && Boolean(slug), retry: false, gcTime: 0,
     queryFn: async ({ signal }): Promise<PageApplication> => {
-      const previous = client.getQueryData<PageApplication>(["page-application", workspace, slug])
+      const previous = client.getQueryData<PageApplication>(key)
       const response = await apiFetch(`${endpoint}/application?${params}`, { signal, headers: previous?.etag ? { "If-None-Match": previous.etag } : undefined })
       if (response.status === 304 && previous?.publication && previous.artifact) return previous
       if (!response.ok) { const body = await response.json().catch(() => null); throw Object.assign(new Error(body?.error ?? "Could not load the Page application."), { status: response.status }) }

@@ -103,6 +103,19 @@ describe("reset password", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Password updated")
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
+  it("says what to do with a link that was used or ran out", async () => {
+    vi.mocked(serverFetch).mockResolvedValue(Response.json({ error: "Invalid or expired token" }, { status: 400 }))
+    render(<ResetPasswordPage />)
+    expect(screen.queryByRole("link", { name: "Request a new link" })).not.toBeInTheDocument()
+    fillReset()
+    await submitReset()
+    expect(screen.getByRole("alert")).toHaveTextContent("This link was already used or has expired. If you have a password, sign in. Otherwise request a new link.")
+    // The server may have no email set up, and does not say so here.
+    expect(screen.getByRole("alert")).toHaveTextContent("If no email arrives, ask your administrator.")
+    expect(screen.getByRole("link", { name: "Request a new link" })).toHaveAttribute("href", "/forgot-password")
+    expect(screen.getByRole("alert")).not.toHaveTextContent("token")
+    expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/login")
+  })
   it.each([false, true])("redirects only a still-mounted successful reset (unmount=%s)", async (unmountBeforeRedirect) => {
     vi.useFakeTimers()
     let finish!: (response: Response) => void
@@ -113,7 +126,8 @@ describe("reset password", () => {
     expect(screen.getByRole("button", { name: "Updating…" })).toBeDisabled()
     expect(serverFetch).toHaveBeenCalledWith("/api/v1/auth/reset", expect.objectContaining({ method: "POST", body: JSON.stringify({ token: "synthetic-reset", new_password: "new-passphrase" }) }))
     await act(async () => { finish(Response.json({ ok: true })) })
-    expect(screen.getByRole("status")).toHaveTextContent("All existing sessions have been signed out")
+    // Also read by a new person, who has never had a session.
+    expect(screen.getByRole("status")).toHaveTextContent("You can sign in with your new password. Any other sessions were signed out.")
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login")
     if (unmountBeforeRedirect) view.unmount()
     act(() => { vi.advanceTimersByTime(4999) })

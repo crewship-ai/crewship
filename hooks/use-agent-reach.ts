@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
-import { invalidate, readThrough } from "@/lib/stale-cache"
+import { listAnswer } from "@/lib/list-answer"
+import { amend, expire, invalidate, readThrough } from "@/lib/stale-cache"
 import type { AgentBinding } from "@/components/features/integrations/composio/types"
 
 /** A notification channel this agent may post to. Destination deliberately absent. */
@@ -13,6 +14,48 @@ export interface AgentChannel {
   enabled: boolean
 }
 
+const NO_TOOLS: AgentBinding[] = []
+const NO_CHANNELS: AgentChannel[] = []
+
+const toolsKey = (workspaceId: string, agentId: string) => `composio:${workspaceId}:bind:${agentId}`
+const channelsKey = (workspaceId: string, agentId: string) => `notify:${workspaceId}:agent-channels:${agentId}`
+
+/** Every reader on screen: the overview and a card over it show the same agent. */
+const readers = new Set<{ scope: string; load: () => Promise<void> }>()
+const scopeOf = (workspaceId: string | null | undefined, agentId: string | null) => `${workspaceId}:${agentId}`
+function readAgain(scope: string, except?: () => Promise<void>) {
+  for (const reader of [...readers]) if (reader.scope === scope && reader.load !== except) void reader.load()
+}
+
+/** The server confirmed this channel was granted or revoked: show that now, then check it. */
+export function confirmAgentChannel(workspaceId: string, agentId: string, channel: AgentChannel, granted: boolean) {
+  amend<AgentChannel[]>(channelsKey(workspaceId, agentId), (known) => {
+    const others = known?.filter((c) => c.id !== channel.id)
+    return others && granted ? [...others, channel] : others
+  })
+  readAgain(scopeOf(workspaceId, agentId))
+}
+
+/** The server confirmed this is the agent's whole set of tools; null = changed, but ask what to. */
+export function confirmAgentTools(workspaceId: string, agentId: string, bindings: AgentBinding[] | null) {
+  amend<AgentBinding[]>(toolsKey(workspaceId, agentId), () => bindings ?? undefined)
+  readAgain(scopeOf(workspaceId, agentId))
+}
+
+/** The server says this list is not (or no longer) ours to see. */
+class Denied extends Error {}
+
+/** One list. A refusal also drops what was known; any other failure leaves it. */
+async function readList<T>(key: string, url: string, what: string, field: string): Promise<T[]> {
+  const r = await apiFetch(url)
+  if (r.status === 401 || r.status === 403 || r.status === 404) {
+    invalidate(key)
+    throw new Denied(String(r.status))
+  }
+  if (!r.ok) throw new Error(String(r.status))
+  return listAnswer<T>(await r.json(), what, field)
+}
+
 /**
  * Everything this agent can reach outside itself: the app toolkits it may call
  * and the notification channels it may post to.
@@ -21,43 +64,45 @@ export interface AgentChannel {
  * touch?" — that a reviewer asks in one go. Two calls behind it, cached, so
  * opening several agents in a row does not re-fetch what was just shown.
  *
- * Failed requests are reported separately from an empty set of permissions.
+ * Failed requests are reported separately from an empty set of permissions:
+ * `toolkitsKnown` / `channelsKnown` are false while the server has not said.
  */
 export function useAgentReach(workspaceId: string | null | undefined, agentId: string | null) {
-  const [toolkits, setToolkits] = useState<AgentBinding[]>([])
-  const [channels, setChannels] = useState<AgentChannel[]>([])
+  const [toolkits, setToolkits] = useState<AgentBinding[] | null>(null)
+  const [channels, setChannels] = useState<AgentChannel[] | null>(null)
+  const [toolkitsError, setToolkitsError] = useState<string | null>(null)
+  const [channelsError, setChannelsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const generation = useRef(0)
+  // The workspace and agent the lists on screen belong to.
+  const shown = useRef("")
   const cancelPending = useCallback(() => { generation.current++ }, [])
 
   const load = useCallback(async () => {
     const request = ++generation.current
-    setError(null)
+    setToolkitsError(null)
+    setChannelsError(null)
     setLoading(true)
-    setToolkits([])
-    setChannels([])
+    // Only another agent starts empty; a refresh keeps the lists until a good answer replaces them.
+    const scope = scopeOf(workspaceId, agentId)
+    if (shown.current !== scope) {
+      shown.current = scope
+      setToolkits(null)
+      setChannels(null)
+    }
     if (!workspaceId || !agentId) {
-      setToolkits([])
-      setChannels([])
       setLoading(false)
       return
     }
     const ws = encodeURIComponent(workspaceId)
     const id = encodeURIComponent(agentId)
 
-    const bind = readThrough(`composio:${workspaceId}:bind:${agentId}`, async () => {
-      const r = await apiFetch(`/api/v1/integrations/composio/agents/${id}/bind?workspace_id=${ws}`)
-      if (!r.ok) throw new Error(String(r.status))
-      const b = (await r.json()) as { bindings?: AgentBinding[] }
-      return b.bindings ?? []
-    })
-    const chans = readThrough(`notify:${workspaceId}:agent-channels:${agentId}`, async () => {
-      const r = await apiFetch(`/api/v1/agents/${id}/notification-channels?workspace_id=${ws}`)
-      if (!r.ok) throw new Error(String(r.status))
-      const b = (await r.json()) as { channels?: AgentChannel[] }
-      return b.channels ?? []
-    })
+    const tk = toolsKey(workspaceId, agentId)
+    const ck = channelsKey(workspaceId, agentId)
+    const bind = readThrough(tk, () =>
+      readList<AgentBinding>(tk, `/api/v1/integrations/composio/agents/${id}/bind?workspace_id=${ws}`, "tools", "bindings"))
+    const chans = readThrough(ck, () =>
+      readList<AgentChannel>(ck, `/api/v1/agents/${id}/notification-channels?workspace_id=${ws}`, "channels", "channels"))
 
     if (bind.value) setToolkits(bind.value)
     if (chans.value) setChannels(chans.value)
@@ -65,23 +110,47 @@ export function useAgentReach(workspaceId: string | null | undefined, agentId: s
 
     const [t, c] = await Promise.allSettled([bind.fresh, chans.fresh])
     if (generation.current !== request) return
-    if (t.status === "rejected" || c.status === "rejected") setError("Some tools or channels could not be loaded.")
     if (t.status === "fulfilled") setToolkits(t.value)
-    else if (!bind.value) setToolkits([])
+    else {
+      setToolkitsError("The tools could not be loaded.")
+      if (t.reason instanceof Denied) setToolkits(null)
+    }
     if (c.status === "fulfilled") setChannels(c.value)
-    else if (!chans.value) setChannels([])
+    else {
+      setChannelsError("The channels could not be loaded.")
+      if (c.reason instanceof Denied) setChannels(null)
+    }
     setLoading(false)
   }, [workspaceId, agentId])
 
   const refresh = useCallback(() => {
-    invalidate(`composio:${workspaceId}:bind:${agentId}`)
-    invalidate(`notify:${workspaceId}:agent-channels:${agentId}`)
-    return load()
+    if (workspaceId && agentId) {
+      expire(toolsKey(workspaceId, agentId))
+      expire(channelsKey(workspaceId, agentId))
+    }
+    const mine = load()
+    readAgain(scopeOf(workspaceId, agentId), load)
+    return mine
   }, [workspaceId, agentId, load])
   useEffect(() => {
+    const reader = { scope: scopeOf(workspaceId, agentId), load }
+    readers.add(reader)
     void load()
-    return cancelPending
-  }, [load, cancelPending])
+    return () => {
+      readers.delete(reader)
+      cancelPending()
+    }
+  }, [workspaceId, agentId, load, cancelPending])
 
-  return { toolkits, channels, loading, error, refresh }
+  return {
+    toolkits: toolkits ?? NO_TOOLS,
+    channels: channels ?? NO_CHANNELS,
+    toolkitsKnown: toolkits !== null,
+    channelsKnown: channels !== null,
+    toolkitsError,
+    channelsError,
+    loading,
+    error: toolkitsError || channelsError ? "Some tools or channels could not be loaded." : null,
+    refresh,
+  }
 }

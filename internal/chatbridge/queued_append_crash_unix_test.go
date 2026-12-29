@@ -256,9 +256,109 @@ func TestQueuedAppendSyncFailureCannotReplay(t *testing.T) {
 	}
 }
 
-func TestQueuedRestartPreservesTornTranscript(t *testing.T) {
+// A crash while the queued message was being saved leaves its record cut short
+// at the end. The run starts only after the record is saved and the item is
+// gone from the queue, so the item is safe to offer again.
+func TestQueuedRestartSettlesTornTranscript(t *testing.T) {
+	for _, tc := range []struct {
+		lost  int
+		saved bool
+	}{{1, true}, {8, false}} {
+		t.Run(fmt.Sprintf("missing_%d_bytes", tc.lost), func(t *testing.T) {
+			ctx := t.Context()
+			f := newDedupeFixture(t)
+			ctr := &countingFailContainer{}
+			_, s := f.bridge(ctr)
+			const chat = "chat-d1"
+			it, _, err := s.EnqueueItem(ctx, chatqueue.NewItem{ChatID: chat, UserID: "user-1", Content: "message", ClientMessageID: "retry"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := s.ClaimNext(ctx, chat); err != nil || !ok {
+				t.Fatalf("claim %v %v", ok, err)
+			}
+			for _, m := range []conversation.Message{
+				{ID: "earlier", Role: conversation.RoleUser, Content: "earlier"},
+				{ID: queuedMessageID(it.ID), Role: conversation.RoleUser, AuthorUserID: "user-1", Content: "message"},
+			} {
+				if err := f.conv.Append(ctx, chat, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(f.dir, "conversations", chat+".jsonl")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, original[:len(original)-tc.lost], 0600); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"earlier"}
+			if tc.saved {
+				want = append(want, queuedMessageID(it.ID), "notrun-"+queuedMessageID(it.ID))
+			}
+			check := func(when string) {
+				t.Helper()
+				msgs, err := f.conv.ReadTranscript(ctx, chat)
+				if err != nil {
+					t.Fatalf("%s: %v", when, err)
+				}
+				var got []string
+				for _, m := range msgs {
+					got = append(got, m.ID)
+				}
+				if fmt.Sprint(got) != fmt.Sprint(want) {
+					t.Fatalf("%s: transcript %v, want %v", when, got, want)
+				}
+				item, err := s.Get(ctx, chat, it.ID)
+				if tc.saved {
+					if !errors.Is(err, chatqueue.ErrNotFound) {
+						t.Fatalf("%s: saved message still queued: %+v %v", when, item, err)
+					}
+				} else if err != nil || item.State != chatqueue.StatePaused || item.Content != "message" {
+					t.Fatalf("%s: unsaved message must wait for its sender: %+v %v", when, item, err)
+				}
+				if _, ok, err := s.ClaimNext(ctx, chat); err != nil || ok {
+					t.Fatalf("%s: automatic replay: %v %v", when, ok, err)
+				}
+				a, found, err := s.AcceptedSend(ctx, chat, "user-1", "retry")
+				if err != nil || !found || (a.MessageID != "") != tc.saved {
+					t.Fatalf("%s: receipt %+v %v %v", when, a, found, err)
+				}
+			}
+			for i := range 2 {
+				f.conv = conversation.NewStore(f.dir, slog.Default())
+				restarted, _ := f.bridge(ctr)
+				if err := restarted.RecoverQueueAfterRestart(ctx); err != nil {
+					t.Fatalf("restart %d: %v", i, err)
+				}
+				check(fmt.Sprintf("restart %d", i))
+			}
+			aside, err := os.ReadFile(path + ".incomplete")
+			if tc.saved {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("whole record set aside: %q %v", aside, err)
+				}
+			} else if start := bytes.IndexByte(original, '\n') + 1; err != nil || string(aside) != string(original[start:len(original)-tc.lost])+"\n" {
+				t.Fatalf("set aside %q, %v", aside, err)
+			}
+			if err := f.conv.Append(ctx, chat, conversation.Message{ID: "later", Role: conversation.RoleUser, Content: "later"}); err != nil {
+				t.Fatalf("chat still refuses messages: %v", err)
+			}
+			want = append(want, "later")
+			check("after a new message")
+			if ctr.starts.Load() != 0 {
+				t.Fatal("unexpected runtime start")
+			}
+		})
+	}
+}
+
+// Damage before the last record is not an interrupted append: nothing may
+// change it, and the message it leaves uncertain must not run again.
+func TestQueuedRestartPreservesDamagedTranscript(t *testing.T) {
 	for _, lost := range []int{1, 8} {
-		t.Run(fmt.Sprintf("missing_%d_bytes", lost), func(t *testing.T) {
+		t.Run(fmt.Sprintf("earlier_record_missing_%d_bytes", lost), func(t *testing.T) {
 			ctx := t.Context()
 			f := newDedupeFixture(t)
 			ctr := &countingFailContainer{}
@@ -273,6 +373,9 @@ func TestQueuedRestartPreservesTornTranscript(t *testing.T) {
 					t.Fatalf("claim %v %v", ok, err)
 				}
 				ids[chat] = it.ID
+				if err := f.conv.Append(ctx, chat, conversation.Message{ID: "earlier", Role: conversation.RoleUser, Content: "earlier"}); err != nil {
+					t.Fatal(err)
+				}
 				if err := f.conv.Append(ctx, chat, conversation.Message{ID: queuedMessageID(it.ID), Role: conversation.RoleUser, AuthorUserID: "user-1", Content: "message"}); err != nil {
 					t.Fatal(err)
 				}
@@ -286,7 +389,8 @@ func TestQueuedRestartPreservesTornTranscript(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			damaged := original[:len(original)-lost]
+			end := bytes.IndexByte(original, '\n')
+			damaged := append(append([]byte(nil), original[:end-lost]...), original[end:]...)
 			if err := os.WriteFile(path, damaged, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -295,9 +399,6 @@ func TestQueuedRestartPreservesTornTranscript(t *testing.T) {
 				restarted, _ := f.bridge(ctr)
 				if err := restarted.RecoverQueueAfterRestart(ctx); err == nil {
 					t.Errorf("restart %d accepted incomplete history", i)
-				}
-				if err := f.conv.Append(ctx, bad, conversation.Message{ID: "later", Role: conversation.RoleUser, Content: "later"}); err == nil {
-					t.Errorf("restart %d appended after an unterminated record", i)
 				}
 				raw, err := os.ReadFile(path)
 				if err != nil || !bytes.Equal(raw, damaged) {
@@ -331,11 +432,11 @@ func TestQueuedRestartPreservesTornTranscript(t *testing.T) {
 			}
 			for chat, id := range ids {
 				msgs, err := f.conv.ReadTranscript(ctx, chat)
-				if err != nil || len(msgs) != 2 || msgs[0].ID != queuedMessageID(id) || msgs[1].ID != "notrun-"+queuedMessageID(id) {
+				if err != nil || len(msgs) != 3 || msgs[1].ID != queuedMessageID(id) || msgs[2].ID != "notrun-"+queuedMessageID(id) {
 					t.Fatalf("repaired %s: %+v %v", chat, msgs, err)
 				}
 				a, found, err := s.AcceptedSend(ctx, chat, "user-1", "retry")
-				if err != nil || !found || a.MessageID != msgs[0].ID {
+				if err != nil || !found || a.MessageID != msgs[1].ID {
 					t.Fatalf("repaired receipt: %+v %v", a, err)
 				}
 			}

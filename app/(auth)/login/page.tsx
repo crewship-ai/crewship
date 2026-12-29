@@ -1,6 +1,7 @@
 "use client"
 
 import { Suspense, useState, useEffect, type FormEvent } from "react"
+import { useSetupStatus } from "../use-setup-status"
 import { useRouter, useSearchParams } from "next/navigation"
 import { User } from "lucide-react"
 import {
@@ -20,7 +21,6 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { safeRedirectPath } from "./safe-redirect"
 import { returnPageName } from "./return-to"
-import { serverFetch } from "@/lib/server-base"
 import { SignedOutScreen } from "@/components/branding/signed-out-screen"
 import { forgetSignedOut, readSignedOut, signedOutKindFromQuery } from "@/lib/signed-out"
 
@@ -59,47 +59,17 @@ function LoginForm() {
   const { signIn } = useAuth()
   // First-run gate: on an empty Crewship install the visitor should
   // never see the login form — they should land on /bootstrap to
-  // create the initial admin. `gateChecked` lets us render nothing
+  // create the initial admin. Hide the form
   // until /system/setup-status resolves so the form doesn't flash on
   // every page load.
-  const [gateChecked, setGateChecked] = useState(false)
-  const [signupAllowed, setSignupAllowed] = useState(true)
-
-  // Same tab, set by the auth provider just before it came here. Read with
-  // the first-run gate, which holds the page anyway.
+  const { status: setup, retry } = useSetupStatus()
+  const signupAllowed = setup && setup !== "failed" && setup.allow_signup === true
   useEffect(() => { setRemembered(readSignedOut()) }, [])
-
   useEffect(() => {
-    let cancelled = false
-
-     
-    void serverFetch("/api/v1/system/setup-status")
-      .then(async (r) => (r.ok ? r.json() : { needs_bootstrap: false, allow_signup: true }))
-      .then((data: { needs_bootstrap?: boolean; allow_signup?: boolean }) => {
-        if (cancelled) return
-        if (data.needs_bootstrap) {
-          // Preserve any redirect target through the bootstrap flow
-          // so a session-expired user who clicked a deep link still
-          // lands where they meant to go after onboarding finishes.
-          const next = redirectTarget && redirectTarget !== "/" ? `?next=${encodeURIComponent(redirectTarget)}` : ""
-          router.replace(`/bootstrap${next}`)
-          return
-        }
-        setSignupAllowed(data.allow_signup !== false)
-        setGateChecked(true)
-      })
-      .catch(() => {
-        if (!cancelled) setGateChecked(true)
-      })
-
-    // The /auth/google/status probe went with the button. The endpoint
-    // still answers false for older frontend builds, but this one has
-    // nothing to render from it.
-
-    return () => {
-      cancelled = true
-    }
-  }, [router, redirectTarget])
+    if (!setup || setup === "failed" || !setup.needs_bootstrap) return
+    const next = redirectTarget && redirectTarget !== "/" ? `?next=${encodeURIComponent(redirectTarget)}` : ""
+    router.replace(`/bootstrap${next}`)
+  }, [setup, router, redirectTarget])
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -122,10 +92,13 @@ function LoginForm() {
   // Block the entire form until the first-run gate resolves —
   // otherwise a fresh install would briefly flash the login UI before
   // redirecting to /bootstrap. The skeleton stays empty for the first second.
-  if (!gateChecked) {
+  if (!setup || setup === "failed" || setup.needs_bootstrap) {
     return (
       <AuthScreen panel="login">
-        <AuthCardSkeleton />
+        {setup === "failed" ? <div role="alert" className="space-y-3 p-4 text-sm">
+          <p>We couldn’t check whether this server needs its first administrator. Check your connection and try again.</p>
+          <Button type="button" onClick={retry}>Try again</Button>
+        </div> : <AuthCardSkeleton />}
       </AuthScreen>
     )
   }

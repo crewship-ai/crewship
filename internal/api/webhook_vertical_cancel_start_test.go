@@ -81,7 +81,7 @@ func (rig *verticalRig) cancelOverHTTP(t *testing.T, workID string) string {
 }
 
 func TestVerticalServer_CancelDuringContainerStartIsConfirmedAndNoAgentStarts(t *testing.T) {
-	rig := newVerticalRig(t)
+	rig := newObservedVerticalRig(t)
 	hold := &holdingContainer{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	t.Cleanup(func() { close(hold.release) })
 	rig.router.webhookHandler.container = hold
@@ -102,6 +102,7 @@ func TestVerticalServer_CancelDuringContainerStartIsConfirmedAndNoAgentStarts(t 
 		t.Fatal("the crew container start was never entered")
 	}
 
+	original := rig.onlyAttempt(rec.WorkID)
 	// The attempt is live (claimed, start intent written) and the container
 	// is mid-start. Cancel over the real route: a live attempt can only be
 	// ASKED.
@@ -125,7 +126,8 @@ func TestVerticalServer_CancelDuringContainerStartIsConfirmedAndNoAgentStarts(t 
 	}
 
 	// And it stays that way: the dispatcher keeps polling, cancelled is terminal.
-	time.Sleep(3 * time.Second)
+	rig.awaitClaimScans()
+	rig.assertStillCancelled(rec.WorkID, original)
 	if got := rig.proc.runsStarted(); len(got) != 0 {
 		t.Fatalf("%d agent runtimes started later for cancelled work, want 0", len(got))
 	}

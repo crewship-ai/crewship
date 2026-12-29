@@ -175,11 +175,21 @@ func TestSyncWait_ScheduleRunNowReturnsWaitingReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := withWorkspaceUser(httptest.NewRequest("POST", "/schedule/run", nil), rig.user, rig.ws, "OWNER")
+	req.Header.Set("Idempotency-Key", "one-attempt")
 	req.SetPathValue("scheduleId", saved.ID)
 	rr := httptest.NewRecorder()
 	syncWithin(t, 15*time.Second, "schedule run-now", func() { rig.h.RunSchedule(rr, req) })
 	rc := rig.mustWaiting(t, rr)
 	rig.approveAndWaitCompleted(t, rc.RunID, rc.WaitpointToken)
+	again := httptest.NewRecorder()
+	rig.h.RunSchedule(again, req.Clone(req.Context()))
+	var replay struct {
+		RunID  string `json:"run_id"`
+		Status string `json:"status"`
+	}
+	if again.Code != 200 || json.Unmarshal(again.Body.Bytes(), &replay) != nil || replay.RunID != rc.RunID || replay.Status != "DEDUPED" {
+		t.Fatalf("replay: %d %s", again.Code, again.Body)
+	}
 	if got := rig.actions.executed(); got != 1 {
 		t.Fatalf("the approved action executed %d times, want once", got)
 	}
@@ -607,5 +617,9 @@ func TestSyncWait_DisconnectBetweenWaitpointAndSignalCancelsAndClosesTheCard(t *
 	}
 	if rig.actions.executed() != 0 {
 		t.Fatal("the action ran")
+	}
+	var reason string
+	if err := rig.db.QueryRow("SELECT COALESCE(error_message,'') FROM pipeline_runs WHERE pipeline_id='pln_held' AND status='cancelled'").Scan(&reason); err != nil || !strings.Contains(reason, "client disconnected") || !strings.Contains(reason, "--async --wait --idempotency-key") {
+		t.Fatalf("missing disconnect reason %q: %v", reason, err)
 	}
 }

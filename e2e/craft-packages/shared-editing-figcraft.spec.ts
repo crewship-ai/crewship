@@ -5,7 +5,8 @@ import { expect, type Page } from "@playwright/test"
 import { strFromU8, unzipSync } from "fflate"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write, type AgentRun, type ToolReply } from "./agent-run"
-import { createDocument, holdSaves, marker, restoreFromHistory, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { restoreFromHistory } from "./version-history"
+import { createDocument, holdSaves, marker, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 interface Layer {
   id: number; type: string; name: string; parent?: number; characters?: string

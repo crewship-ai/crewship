@@ -409,6 +409,7 @@ POST /api/v1/pages/{slug}/artifact/proposals/{proposal} roleInline
 POST /api/v1/pages/{slug}/artifact/restore roleInline
 POST /api/v1/pages/{slug}/artifact/share roleInline
 POST /api/v1/pages/{slug}/artifact/versions roleInline
+POST /api/v1/pages/{slug}/craft/document/action roleSelf
 POST /api/v1/pages/{slug}/craft/document/calculation roleSelf
 POST /api/v1/pages/{slug}/craft/document/import roleSelf
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook roleSelf
@@ -430,6 +431,7 @@ POST /api/v1/pages/{slug}/craft/presence roleSelf
 POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/accept roleSelf
 POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/reject roleSelf
 POST /api/v1/pages/{slug}/craft/sessions roleSelf
+POST /api/v1/pages/{slug}/craft/sessions/end roleSelf
 POST /api/v1/pages/{slug}/craft/sessions/reauthorize roleSelf
 POST /api/v1/pages/{slug}/craft/tasks roleSelf
 POST /api/v1/pages/{slug}/craft/tasks/cancel roleSelf

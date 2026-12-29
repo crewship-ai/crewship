@@ -4,11 +4,13 @@ package groupchat
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +45,9 @@ type CreateInput struct {
 	// member can read and join) or "private" (members only, added by the
 	// creator, no agents). Set at creation; groups take none.
 	Visibility string `json:"visibility,omitempty"`
+	// ClientID names this creation, so a repeat after a lost answer opens the
+	// room the first request made instead of making another one.
+	ClientID string `json:"client_id,omitempty"`
 }
 type SendInput struct {
 	ClientID          string   `json:"client_id"`
@@ -178,10 +183,28 @@ func getForWrite(ctx context.Context, q querier, w, u, id string) (Conversation,
 func (s *Store) Get(ctx context.Context, w, u, id string) (Conversation, error) {
 	return get(ctx, s.db, w, u, id)
 }
+
+// roomID gives one person's named creation for the same people the same room
+// every time. The primary key then keeps two requests from making two rooms.
+// The people are part of the name because the room's members change later, so
+// they cannot tell who the first request was for.
+func roomID(w, u, clientID string, members []string) string {
+	name, _ := json.Marshal([]any{w, u, clientID, members})
+	sum := sha256.Sum256(name)
+	return "cr" + hex.EncodeToString(sum[:16])
+}
+
 func (s *Store) Create(ctx context.Context, w, u string, in CreateInput) (Conversation, error) {
+	c, _, err := s.CreateOnce(ctx, w, u, in)
+	return c, err
+}
+
+// CreateOnce is Create that also tells whether the room was made now or by an
+// earlier request with the same ClientID.
+func (s *Store) CreateOnce(ctx context.Context, w, u string, in CreateInput) (Conversation, bool, error) {
 	in.Title = strings.TrimSpace(in.Title)
-	if in.Title == "" || !utf8.ValidString(in.Title) || utf8.RuneCountInString(in.Title) > 120 || (in.Kind != "channel" && in.Kind != "group") || len(in.MemberIDs) > 500 {
-		return Conversation{}, ErrInvalid
+	if in.Title == "" || !utf8.ValidString(in.Title) || utf8.RuneCountInString(in.Title) > 120 || (in.Kind != "channel" && in.Kind != "group") || len(in.MemberIDs) > 500 || len(in.ClientID) > 128 || !utf8.ValidString(in.ClientID) {
+		return Conversation{}, false, ErrInvalid
 	}
 	switch {
 	case in.Kind == "channel" && in.Visibility == "":
@@ -190,18 +213,37 @@ func (s *Store) Create(ctx context.Context, w, u string, in CreateInput) (Conver
 	case in.Kind == "group" && in.Visibility == "":
 		in.Visibility = "public" // column default; a group is member-only by kind
 	default:
-		return Conversation{}, ErrInvalid
+		return Conversation{}, false, ErrInvalid
 	}
 	c := Conversation{ID: newID(), WorkspaceID: w, Kind: in.Kind, Visibility: in.Visibility, Title: in.Title, CreatedBy: u, CreatedAt: now()}
+	ids := map[string]bool{u: true}
+	for _, id := range in.MemberIDs {
+		ids[id] = true
+	}
+	if strings.TrimSpace(in.ClientID) != "" {
+		c.ID = roomID(w, u, in.ClientID, slices.Sorted(maps.Keys(ids)))
+	}
 	c.UpdatedAt = c.CreatedAt
 	c.AccessScope = accessScope(c.Kind, c.Visibility)
+	created := true
 	err := s.write(ctx, func(q querier) error {
 		if err := workspaceMember(ctx, q, w, u); err != nil {
 			return err
 		}
-		ids := map[string]bool{u: true}
-		for _, id := range in.MemberIDs {
-			ids[id] = true
+		var made bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_conversations WHERE id=?)`, c.ID).Scan(&made); err != nil {
+			return err
+		}
+		if made {
+			existing, err := get(ctx, q, w, u, c.ID)
+			if err != nil {
+				return err
+			}
+			if existing.Kind != c.Kind || existing.Visibility != c.Visibility {
+				return ErrConflict
+			}
+			c, created = existing, false
+			return nil
 		}
 		for id := range ids {
 			if err := workspaceMember(ctx, q, w, id); err != nil {
@@ -218,7 +260,10 @@ func (s *Store) Create(ctx context.Context, w, u string, in CreateInput) (Conver
 		}
 		return nil
 	})
-	return c, err
+	if err != nil {
+		return Conversation{}, false, err
+	}
+	return c, created, nil
 }
 func boundedLimit(n int) int {
 	if n <= 0 {

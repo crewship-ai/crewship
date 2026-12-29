@@ -143,7 +143,7 @@ func TestGridCraftWorkbookDeleteRequiresHumanCredential(t *testing.T) {
 func TestGridCraftWorkbookFolderMoveIsOwnerOnly(t *testing.T) {
 	f, ann, bob := gridcraftCustodyFixture(t, false)
 	q := "?workspace_id=ws-old"
-	wantCode(t, f.do(ann, "POST", "/api/v1/pages/custody-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
+	wantCode(t, publishWorkbook(f.do, ann, "/api/v1/pages/custody-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
 	mustExec(t, f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('folder-a','ws-old','folder-a','Folder A','crew-a','2026-10-22T00:00:00Z','2026-10-22T00:00:00Z')`)
 	for _, user := range []string{"ann", "bob"} {
 		mustExec(t, f.db, `INSERT INTO page_folder_acl(folder_id,subject_type,subject_id,can_write,set_at) VALUES('folder-a','user',?,1,'2026-10-22T00:00:00Z')`, user)
@@ -291,7 +291,7 @@ func TestGridCraftWorkbookCustodyOnlyForDepartedOwners(t *testing.T) {
 
 	t.Run("live owner keeps the workbook, refused removal opens custody", func(t *testing.T) {
 		f, ann, bob := gridcraftCustodyFixture(t, false)
-		wantCode(t, f.do(ann, "POST", "/api/v1/pages/custody-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
+		wantCode(t, publishWorkbook(f.do, ann, "/api/v1/pages/custody-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
 		refuseLiveOwner(t, f, ann, bob)
 		var member string
 		if err := f.db.QueryRow(`SELECT id FROM workspace_members WHERE user_id='ann' AND workspace_id='ws-old'`).Scan(&member); err != nil {
@@ -304,7 +304,7 @@ func TestGridCraftWorkbookCustodyOnlyForDepartedOwners(t *testing.T) {
 	})
 	t.Run("a stale removal request does not open custody", func(t *testing.T) {
 		f, ann, bob := gridcraftCustodyFixture(t, false)
-		wantCode(t, f.do(ann, "POST", "/api/v1/pages/custody-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
+		wantCode(t, publishWorkbook(f.do, ann, "/api/v1/pages/custody-book/workbook/editors"+q, `{"editor":"bob@ex.com","publish":true}`), 200, "publish")
 		mustExec(t, f.db, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES('old-request','ws-old','wsadmin','artifact.workbook_custody_requested','page','custody-book-id','{"owner_user_id":"ann"}','2020-01-01T00:00:00.000000000Z')`)
 		refuseLiveOwner(t, f, ann, bob)
 	})
@@ -347,7 +347,7 @@ func TestGridCraftAuthorizationAuditFailureRollsBack(t *testing.T) {
 			}
 			switch action {
 			case "publication":
-				wantCode(t, f.do(ann, "POST", "/api/v1/pages/custody-book/workbook/editors?workspace_id=ws-old", `{"editor":"bob@ex.com","publish":true}`), 500, "publication audit fails closed")
+				wantCode(t, publishWorkbook(f.do, ann, "/api/v1/pages/custody-book/workbook/editors?workspace_id=ws-old", `{"editor":"bob@ex.com","publish":true}`), 500, "publication audit fails closed")
 				if n := gridcraftCount(t, f, `SELECT count(*) FROM page_grants WHERE page_id='custody-book-id'`); n != 0 {
 					t.Fatalf("publication left %d grants", n)
 				}

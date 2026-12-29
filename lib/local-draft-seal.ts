@@ -1,5 +1,6 @@
 import { GRIDCRAFT_MAX_FILE_BYTES } from "./mooring/gridcraft-draft-file"
 import { apiFetch } from "./api-fetch"
+import { SECURE_ADDRESS_HELP, secureAddressMissing } from "./secure-address"
 
 export interface LocalDraftScope { human: string; workspace: string; page: string }
 export interface SealedLocalDraft { format: "crewship-local-draft-v1"; envelope: string; iv: string; ciphertext: string }
@@ -117,6 +118,8 @@ export async function createLocalDraftCipher(scope: LocalDraftScope, options?: {
       const result = await request("wrap", base64(raw))
       if (typeof result.envelope !== "string" || result.envelope.length > 2048 || !/^v[1-9]\d?:/.test(result.envelope)) throw unavailable()
       writerEnvelope = result.envelope
+      // Only after the server answered: a removed Page access must be learned over plain http too.
+      if (secureAddressMissing()) throw new LocalDraftProtectionError(`Unsaved changes can be kept in this browser only over a secure address (https). ${SECURE_ADDRESS_HELP}`)
       writer = await importKey(base64(raw)); ready()
     } finally { raw.fill(0) }
   } catch (error) { handle.close(); throw error }

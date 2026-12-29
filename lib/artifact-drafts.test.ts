@@ -2,10 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 // Lane/storage tests use an identity cipher; actual cryptography and admission
 // are exercised in local-draft-seal and the real-browser retention tests.
+const sealed = vi.hoisted(() => vi.fn((_raw: string) => true))
+const decrypt = vi.hoisted(() => vi.fn(async (text: string) => text))
 vi.mock("./local-draft-seal", () => ({
  // The real cipher asks /pages/@<page>/draft-key, which accepts only this Page identity.
- createLocalDraftCipher: async (scope: { page: string }) => { if (!/^[A-Za-z0-9_-]{1,128}$/.test(scope.page)) throw new Error("draft-key 400: immutable Page reference required"); return { seal: async (text: string) => text, open: async (text: string) => text, close() {} } },
- forgetLocalDraftPage() {}, isSealedLocalDraft: () => true,
+ createLocalDraftCipher: async (scope: { page: string }) => { if (!/^[A-Za-z0-9_-]{1,128}$/.test(scope.page)) throw new Error("draft-key 400: immutable Page reference required"); return { seal: async (text: string) => text, open: decrypt, close() {} } },
+ forgetLocalDraftPage() {}, isSealedLocalDraft: sealed,
  LocalDraftReadRevoked: class extends Error {},
 }))
 type Drafts = typeof import("./artifact-drafts")
@@ -17,6 +19,11 @@ function durableStore() {
   const pending: (() => void)[] = []
   const store = {
     disk,
+    migrate: async (row: Row, expected: { text: string } | undefined, text: string, _revision: string, current: () => boolean) => {
+      if (disk.get(JSON.stringify(row)) !== expected?.text || !current()) return false
+      await store.put(row, text)
+      return true
+    },
     capture: vi.fn(async () => []),
     removeCaptured: vi.fn(async () => {}),
     auto: true,
@@ -39,6 +46,7 @@ function durableStore() {
 const local = new Map<string, string>()
 async function load(): Promise<Drafts> { vi.resetModules(); return import("./artifact-drafts") }
 beforeEach(() => {
+  sealed.mockImplementation(() => true)
   local.clear()
   vi.mocked(localStorage.getItem).mockImplementation(key => local.get(key) ?? null)
   vi.mocked(localStorage.setItem).mockImplementation((key, value) => { local.set(key, value) })
@@ -399,6 +407,12 @@ it("clearing a fallback copy also removes the older IndexedDB revision it replac
 function revisionStore() {
   const disk = new Map<string, { text: string; revision?: string }>()
   const store = {
+    migrate: async (row: Row, expected: { text: string; revision?: string } | undefined, text: string, revision: string, current: () => boolean) => {
+      const value = disk.get(JSON.stringify(row))
+      if (value?.revision !== expected?.revision || value?.text !== expected?.text || !current()) return false
+      await store.put(row, text, revision)
+      return true
+    },
     disk, refuse: false as boolean, beforeRefuse: undefined as undefined | (() => void), removeFails: false as boolean,
     capture: async () => [], purge: async () => {},
     get: async (row: Row) => disk.get(JSON.stringify(row))?.text,
@@ -488,4 +502,230 @@ it("merges an admitted capture into what the row holds", async () => {
  const capture = drafts.admittedArtifactDraftMerge(key, existing => `${existing}+mine`, parts => parts.join("|"))
  await expect(capture()).resolves.toBe("other tab+mine")
  await expect(drafts.loadArtifactDraft(key)).resolves.toBe("other tab+mine")
+})
+
+it("keeps reading a slow draft quietly for half a minute, then reports it once and stops", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = durableStore(); const drafts = await load(); drafts.setArtifactDraftStore(store)
+    const key = drafts.artifactDraftKey("artifact-comment", "alice", "w", "demo")!
+    await drafts.writeArtifactDraft(key, "Stored")
+    store.get.mockRejectedValue(new Error("too slow"))
+    const read = vi.fn(), failed = vi.fn()
+    drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(29_900)
+    expect(store.get.mock.calls.length).toBeGreaterThan(3)
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(failed.mock.calls).toEqual([[false]])
+    const asked = store.get.mock.calls.length
+    store.get.mockImplementation(async row => store.disk.get(JSON.stringify(row)))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.get.mock.calls.length).toBe(asked)
+    expect(read).not.toHaveBeenCalled()
+    expect(failed).toHaveBeenCalledTimes(1)
+    drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read.mock.calls).toEqual([["Stored"]])
+    expect(store.puts).toEqual(["Stored"])
+  } finally { vi.useRealTimers() }
+})
+
+it("reports removed read access at once and stops for good when closed", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = durableStore(); const drafts = await load(); drafts.setArtifactDraftStore(store)
+    const { LocalDraftReadRevoked } = await import("./local-draft-seal")
+    const key = drafts.artifactDraftKey("artifact-comment", "alice", "w", "demo")!
+    const read = vi.fn(), failed = vi.fn()
+    store.capture.mockRejectedValueOnce(new LocalDraftReadRevoked("removed"))
+    drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(failed.mock.calls).toEqual([[true]])
+    expect(store.capture).toHaveBeenCalledTimes(1)
+    store.get.mockRejectedValue(new Error("too slow"))
+    const stop = drafts.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(3_000); stop()
+    const asked = store.get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.get.mock.calls.length).toBe(asked)
+    expect(failed).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it("does not migrate a delayed local copy over another tab's newer draft", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const b = await load(); b.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  local.set("artifact-comment:alice:w:page", "old")
+  const paused = Promise.withResolvers<string>()
+  decrypt.mockImplementationOnce(() => paused.promise)
+  const reading = a.readArtifactDraft(key)
+  await vi.waitFor(() => expect(decrypt).toHaveReturnedWith(paused.promise))
+  expect(await b.loadArtifactDraft(key)).toBe("old")
+  await b.writeArtifactDraft(key, "new")
+  const newer = store.disk.get(ROW)
+  paused.resolve("old")
+  const result = await reading
+  expect(store.disk.get(ROW)).toEqual(newer)
+  expect(result).not.toBe("old")
+  expect(await a.loadArtifactDraft(key)).toBe("new")
+})
+
+it("pins a send acknowledgement to its original revision across a same-text reload", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const b = await load(); b.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  await a.writeArtifactDraft(key, "X")
+  const sent = a.artifactDraftRevision(key)
+  await b.writeArtifactDraft(key, "X")
+  const newer = store.disk.get(ROW)
+  const paused = Promise.withResolvers<string>()
+  decrypt.mockImplementationOnce(() => paused.promise)
+  const reading = a.loadArtifactDraft(key)
+  await vi.waitFor(() => expect(decrypt).toHaveReturnedWith(paused.promise))
+  paused.resolve("X")
+  expect(await reading).toBe("X")
+  await a.clearArtifactDraft(key, "X", sent)
+  expect(store.disk.get(ROW)).toEqual(newer)
+  await a.clearArtifactDraft(key, "X", a.artifactDraftRevision(key))
+  expect(store.disk.has(ROW)).toBe(false)
+})
+
+it("compares the database revision even when the local copy and stored text are unchanged", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  local.set("artifact-comment:alice:w:page", "fallback")
+  store.disk.set(ROW, { text: "X", revision: "first" })
+  const paused = Promise.withResolvers<string>()
+  decrypt.mockImplementationOnce(() => paused.promise)
+  const reading = a.loadArtifactDraft(key)
+  await vi.waitFor(() => expect(decrypt).toHaveReturnedWith(paused.promise))
+  store.disk.set(ROW, { text: "X", revision: "second" })
+  paused.resolve("fallback")
+  await expect(reading).rejects.toThrow("changed")
+  expect(store.disk.get(ROW)).toEqual({ text: "X", revision: "second" })
+  expect(local.get("artifact-comment:alice:w:page")).toBe("fallback")
+})
+
+it("does not migrate after the field has stopped waiting for decryption", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = revisionStore()
+    const a = await load(); a.setArtifactDraftStore(store)
+    const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+    local.set("artifact-comment:alice:w:page", "old")
+    const paused = Promise.withResolvers<string>()
+    decrypt.mockImplementationOnce(() => paused.promise)
+    const read = vi.fn(), failed = vi.fn()
+    a.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(decrypt).toHaveReturnedWith(paused.promise)
+    expect(failed.mock.calls).toEqual([[false]])
+    paused.resolve("old")
+    await vi.advanceTimersByTimeAsync(100)
+    expect(read).not.toHaveBeenCalled()
+    expect(store.disk.has(ROW)).toBe(false)
+    expect(local.get("artifact-comment:alice:w:page")).toBe("old")
+  } finally { vi.useRealTimers() }
+})
+
+it("stops automatic retries after a revision conflict and preserves both copies on reopen", async () => {
+  vi.useFakeTimers()
+  try {
+    const store = revisionStore()
+    const a = await load(); a.setArtifactDraftStore(store)
+    const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+    local.set("artifact-comment:alice:w:page", "old")
+    const paused = Promise.withResolvers<string>()
+    decrypt.mockImplementationOnce(() => paused.promise)
+    const read = vi.fn(), failed = vi.fn()
+    a.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(decrypt).toHaveReturnedWith(paused.promise)
+    store.disk.set(ROW, { text: "new", revision: "other-tab" })
+    paused.resolve("old")
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(store.disk.get(ROW)).toEqual({ text: "new", revision: "other-tab" })
+    expect(local.get("artifact-comment:alice:w:page")).toBe("old")
+    expect(read).not.toHaveBeenCalled()
+    expect(failed.mock.calls).toEqual([[false]])
+    const b = await load(); b.setArtifactDraftStore(store)
+    b.openArtifactDraft(key, { read, failed })
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(store.disk.get(ROW)).toEqual({ text: "new", revision: "other-tab" })
+    expect(local.get("artifact-comment:alice:w:page")).toBe("old")
+    expect(read).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it.each(["absent", "refused"])("recovers an authorized plaintext comment with IndexedDB %s without replacing its source", async mode => {
+  vi.stubGlobal("indexedDB", undefined)
+  const a = await load()
+  const store = revisionStore()
+  if (mode === "refused") { store.refuse = true; a.setArtifactDraftStore(store) }
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  sealed.mockReturnValue(false)
+  local.set("artifact-comment:alice:w:page", "plain comment")
+  await expect(a.loadArtifactDraft(key)).resolves.toBe("plain comment")
+  await expect(a.loadArtifactDraft(a.artifactDraftKey("artifact-comment", "bob", "w", "page")!)).resolves.toBe("")
+  expect(local.get("artifact-comment:alice:w:page")).toBe("plain comment")
+  expect(store.disk.size).toBe(0)
+})
+
+it("clears the same revision after reload and follows its fallback migration during send", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  await a.writeArtifactDraft(key, "first")
+  const first = a.artifactDraftRevision(key)
+  await a.loadArtifactDraft(key)
+  await a.clearArtifactDraft(key, "first", first)
+  expect(store.disk.has(ROW)).toBe(false)
+  store.refuse = true
+  await a.writeArtifactDraft(key, "second")
+  const second = a.artifactDraftRevision(key)
+  store.refuse = false
+  await a.loadArtifactDraft(key)
+  expect(store.disk.get(ROW)?.text).toBe("second")
+  expect(a.artifactDraftRevision(key)).toBe(second)
+  await a.clearArtifactDraft(key, "second", second)
+  expect(store.disk.has(ROW)).toBe(false)
+})
+
+it("clears the sent fallback migrated in another tab but keeps a later edit", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const b = await load(); b.setArtifactDraftStore(store)
+  const key = a.artifactDraftKey("artifact-comment", "alice", "w", "page")!
+  for (const edit of [false, true]) {
+    store.refuse = true
+    await a.writeArtifactDraft(key, "sent")
+    const sent = a.artifactDraftRevision(key)
+    store.refuse = false
+    await b.loadArtifactDraft(key)
+    if (edit) await b.writeArtifactDraft(key, "edited")
+    await a.clearArtifactDraft(key, "sent", sent)
+    expect(store.disk.get(ROW)?.text).toBe(edit ? "edited" : undefined)
+  }
+})
+
+it("withholds both copies if opening the database copy revokes access", async () => {
+  const store = revisionStore()
+  const a = await load(); a.setArtifactDraftStore(store)
+  const { LocalDraftReadRevoked } = await import("./local-draft-seal")
+  const key = a.artifactDraftKey("design-comment", "alice", "w", "page")!
+  local.set("design-comment:alice:w:page", "local")
+  store.disk.set(key, { text: "database", revision: "another" })
+  decrypt.mockResolvedValueOnce("local").mockRejectedValueOnce(new LocalDraftReadRevoked("removed"))
+  const read = vi.fn(), recover = vi.fn(), conflict = vi.fn(), failed = vi.fn()
+  a.openArtifactDraft(key, { read, recover, conflict, failed })
+  await vi.waitFor(() => expect(failed.mock.calls).toEqual([[true]]))
+  expect(read).not.toHaveBeenCalled()
+  expect(recover).not.toHaveBeenCalled()
+  expect(conflict).not.toHaveBeenCalled()
 })

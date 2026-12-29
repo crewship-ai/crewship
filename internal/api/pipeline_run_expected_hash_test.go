@@ -31,6 +31,9 @@ func TestManualRunExpectedHashPinsReviewedRecipe(t *testing.T) {
 		h.Run(rr, req)
 		var response map[string]any
 		_ = json.Unmarshal(rr.Body.Bytes(), &response)
+		if (rr.Header().Get("Idempotency-Replayed") == "true") != (response["status"] == "DEDUPED") {
+			t.Errorf("replay header does not match status %v", response["status"])
+		}
 		return rr.Code, response
 	}
 	if status, _ := run(`{"expected_definition_hash":"`+first.DefinitionHash+`"}`, ""); status != http.StatusConflict {
@@ -90,5 +93,57 @@ func TestManualRunExpectedHashPinsReviewedRecipe(t *testing.T) {
 	status, recovered := run(`{"pinned_version":1,"expected_definition_hash":"`+first.DefinitionHash+`"}`, "historic-key")
 	if status != http.StatusOK || recovered["run_id"] != historical["run_id"] || recovered["status"] != "DEDUPED" {
 		t.Fatalf("archived version removed after run, retry = %d: %v", status, recovered)
+	}
+}
+
+func TestManualReceiptCaller(t *testing.T) {
+	h, user, ws := newPipelineHandlerForCRUDTest(t)
+	h.SetRunner(&stubRunner{output: "ok"})
+	h.SetRunStore(pipeline.NewRunStore(h.db))
+	_, p := seedPinnable(t, h, user, ws, "ownership")
+	seedRoleMemberToken(t, h.db, ws, "other", "OWNER", "other-owner")
+	run := func(actor, body string, async bool) *httptest.ResponseRecorder {
+		r := withWorkspaceUser(httptest.NewRequest("POST", "/run", strings.NewReader(body)), actor, ws, "OWNER")
+		r.SetPathValue("slug", "ownership")
+		r.Header.Set("Idempotency-Key", "original")
+		if async {
+			r.Header.Set("Prefer", "respond-async")
+		}
+		w := httptest.NewRecorder()
+		h.Run(w, r)
+		return w
+	}
+	first := run(user, "{}", false)
+	var rec struct {
+		ID string `json:"run_id"`
+	}
+	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &rec) != nil || rec.ID == "" {
+		t.Fatal(first.Body)
+	}
+	check := func(w *httptest.ResponseRecorder, hint string) {
+		t.Helper()
+		if w.Code != 409 || strings.Contains(w.Body.String(), rec.ID) || !strings.Contains(w.Body.String(), hint) {
+			t.Errorf("unexpected receipt: %d %s", w.Code, w.Body)
+		}
+	}
+	for _, async := range []bool{false, true} {
+		check(run("other", "{}", async), "another key")
+		if w := run(user, "{}", async); w.Code != 200 || !strings.Contains(w.Body.String(), rec.ID) {
+			t.Errorf("owner lost original: %d %s", w.Code, w.Body)
+		}
+	}
+	mismatch := `{"expected_definition_hash":"` + strings.Repeat("a", 64) + `"}`
+	check(run("other", mismatch, false), "another key")
+	mustExec(t, h.db, "UPDATE pipeline_runs SET invoking_user_id=NULL WHERE id=?", rec.ID)
+	check(run(user, "{}", false), "same key")
+	mustExec(t, h.db, "UPDATE pipeline_runs SET invoking_user_id=?, triggered_via='schedule' WHERE id=?", user, rec.ID)
+	check(run(user, "{}", false), "another key")
+	check(run(user, mismatch, false), "another key")
+	mustExec(t, h.db, "UPDATE pipeline_run_idempotency SET run_id='not-started' WHERE pipeline_id=?", p.ID)
+	check(run(user, "{}", false), "same key")
+	check(run(user, mismatch, false), "same key")
+	mustExec(t, h.db, "ALTER TABLE pipeline_run_idempotency RENAME TO inaccessible_keys")
+	if w := run(user, mismatch, false); w.Code != 500 {
+		t.Errorf("lookup failure returned %d", w.Code)
 	}
 }

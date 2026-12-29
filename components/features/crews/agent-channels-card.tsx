@@ -9,10 +9,9 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api-fetch"
-import { invalidate } from "@/lib/stale-cache"
 import { useAbilities } from "@/hooks/use-abilities"
-import { useNotificationChannels } from "@/hooks/use-notification-channels"
-import { useAgentReach } from "@/hooks/use-agent-reach"
+import { useNotificationChannels, type NotificationChannel } from "@/hooks/use-notification-channels"
+import { confirmAgentChannel, useAgentReach } from "@/hooks/use-agent-reach"
 import { ProviderMark } from "@/components/features/integrations/provider-marks"
 
 /**
@@ -38,7 +37,7 @@ interface AgentChannelsCardProps {
 }
 
 export function AgentChannelsCard({ agentId, agentName, workspaceId }: AgentChannelsCardProps) {
-  const { channels: granted, loading, refresh } = useAgentReach(workspaceId, agentId)
+  const { channels: granted, channelsKnown, channelsError, loading, refresh } = useAgentReach(workspaceId, agentId)
   const { channels: allChannels, loading: listLoading } = useNotificationChannels(workspaceId)
   const { abilities } = useAbilities()
   const canManage = abilities.can("manage", "Workspace")
@@ -48,7 +47,8 @@ export function AgentChannelsCard({ agentId, agentName, workspaceId }: AgentChan
 
   const grantedIds = React.useMemo(() => new Set(granted.map((c) => c.id)), [granted])
 
-  const toggle = async (channelId: string, next: boolean) => {
+  const toggle = async (channel: NotificationChannel, next: boolean) => {
+    const channelId = channel.id
     setBusyId(channelId)
     try {
       const ws = encodeURIComponent(workspaceId)
@@ -70,8 +70,12 @@ export function AgentChannelsCard({ agentId, agentName, workspaceId }: AgentChan
         // would be a second, weaker copy of that rule.
         throw new Error(body?.error ?? body?.detail ?? `Request failed (${res.status})`)
       }
-      invalidate(`notify:${workspaceId}:agent-channels:${agentId}`)
-      await refresh()
+      confirmAgentChannel(
+        workspaceId,
+        agentId,
+        { id: channel.id, type: channel.type, provider: channel.provider, enabled: channel.enabled },
+        next,
+      )
       toast.success(next ? `${agentName} may now post there` : `${agentName} can no longer post there`)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to change the grant")
@@ -95,8 +99,12 @@ export function AgentChannelsCard({ agentId, agentName, workspaceId }: AgentChan
       </div>
 
       <div className="border-t border-foreground/5 px-4 py-3">
-        {loading ? (
-          <Skeleton className="h-5 w-52 rounded" />
+        {channelsError && (
+          <p role="alert" className="mb-2 text-sm text-destructive">{channelsError} <button type="button" className="underline" onClick={() => void refresh()}>Retry</button></p>
+        )}
+        {!channelsKnown ? (
+          // Neither "no channels" nor a row of switches that are off: nobody has said so.
+          loading && <Skeleton className="h-5 w-52 rounded" />
         ) : editing ? (
           <ul className="space-y-1.5">
             {allChannels.map((c) => {
@@ -108,7 +116,7 @@ export function AgentChannelsCard({ agentId, agentName, workspaceId }: AgentChan
                     size="sm"
                     checked={on}
                     disabled={busyId !== null}
-                    onCheckedChange={(next) => toggle(c.id, next)}
+                    onCheckedChange={(next) => toggle(c, next)}
                     aria-label={`${on ? "Revoke" : "Grant"} ${agentName} access to this ${label} channel`}
                   />
                   <ProviderMark

@@ -41,17 +41,12 @@ type setupStatusResponse struct {
 
 // Status — GET /api/v1/system/setup-status (no auth)
 //
-// Errors are surfaced as needs_bootstrap=false so a transient DB
-// blip doesn't ship the user into the bootstrap flow on an already-
-// initialised server (the bootstrap POST itself enforces "no users
-// exist", so a false positive here can't actually create a second
-// admin — but the UX of bouncing the user into a setup wizard on a
-// healthy install would still be confusing).
+// A failed lookup leaves both forms unavailable until a successful retry.
 func (h *SetupStatusHandler) Status(w http.ResponseWriter, r *http.Request) {
 	var count int
 	if err := h.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
 		h.logger.Error("setup-status: count users", "error", err)
-		writeJSON(w, http.StatusOK, setupStatusResponse{})
+		replyError(w, http.StatusServiceUnavailable, "Setup status unavailable")
 		return
 	}
 	writeJSON(w, http.StatusOK, setupStatusResponse{

@@ -1,3 +1,5 @@
+import { observeServer } from "./server-back"
+
 /** Client availability fence, never a substitute for server authorization. */
 let workspaceId: string | null = null
 let sessionId: string | null = null
@@ -13,6 +15,19 @@ function advance() {
   epoch++
   for (const controller of pending.keys()) controller.abort()
   pending.clear()
+}
+let onRefused: (() => void) | null = null
+/** The workspace store reads its membership again when the server says the person is not in the workspace. */
+export function onWorkspaceRefused(check: () => void) { onRefused = check }
+/** The server's code for "not a member", unlike a 403 about a role or one item. */
+const NOT_MEMBER = "not_workspace_member"
+/** Looks at a refusal without using up the caller's body or making the caller wait. */
+export function noticeWorkspaceRefusal(response: Response, captured: number | null) {
+  if (response.status !== 403 || captured === null) return
+  void (async () => {
+    const body = await response.clone().json() as { code?: unknown } | null
+    if (body?.code === NOT_MEMBER) onRefused?.()
+  })().catch(() => { /* no readable reason: an ordinary refusal */ })
 }
 export function setWorkspaceRequestSession(id: string | null) {
   if (sessionId === id) return
@@ -121,13 +136,13 @@ function fencedResponse(response: Response, captured: number, abort: AbortContro
  * already admitted by the server cannot be undone by this client boundary. */
 export async function workspaceFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const captured = captureWorkspaceRequest(input, init)
-  if (captured === null) return fetch(input, init)
-  const controller = new AbortController()
   const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  if (captured === null) return observeServer(() => fetch(input, init), callerSignal)
+  const controller = new AbortController()
   const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal
   const finish = track(controller)
   try {
-    const response = await fetch(input, {...init, signal})
+    const response = await observeServer(() => fetch(input, {...init, signal}), signal)
     assertWorkspaceRequest(captured)
     return fencedResponse(response, captured, controller)
   } catch (error) { assertWorkspaceRequest(captured); throw error }

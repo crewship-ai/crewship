@@ -13,6 +13,8 @@
 // spans"), so any entry that carries one can be resolved to its run and
 // rendered as the graph rather than described in prose.
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import dynamic from "next/dynamic"
 import { ArrowLeft, Clock, Coins, GitBranch, Layers, ListTree } from "lucide-react"
@@ -353,7 +355,7 @@ export function ActivityDetail({
             traceID ? (
               <button
                 type="button"
-                onClick={() => void navigator.clipboard?.writeText(traceID)}
+                onClick={() => void writeClipboard(traceID).then(() => toast.success("Trace id copied"), () => toast.error("Couldn’t copy the trace id"))}
                 className="text-primary hover:underline"
               >
                 Copy trace id

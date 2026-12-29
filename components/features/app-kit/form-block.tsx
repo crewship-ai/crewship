@@ -27,9 +27,9 @@ export function FormView({ block, id }: { block: FormBlock; id: string }) {
 
 /** For a member: what a client is asked. Only the client's own answers belong here, so nothing can be written. */
 function OnlyQuestions({ block, id }: { block: FormBlock; id: string }) {
-  const { words } = useAppKit()
+  const { words, source } = useAppKit()
   return <div className="app-form">
-    <p className="app-note">{words.form.own.preview}</p>
+    {!source.guest && <p className="app-note">{words.form.own.preview}</p>}
     {block.fields.map((field, index) => <Question key={field.name} field={field} id={`${id}_${index}`} index={index} value="" disabled words={words} onChange={() => {}} />)}
   </div>
 }
@@ -83,7 +83,8 @@ function Fields({ block, id, draft: draftKey }: { block: FormBlock; id: string; 
     if (first >= 0) form.current?.querySelector<HTMLElement>(`[data-app-field="${first}"] :is(input, select, textarea)`)?.focus()
   }
 
-  const result = typeof state === "object" && state.version === version ? state.sent : null
+  // A version that waited for this answer opens right after it is saved, and the answer is still saved.
+  const result = typeof state === "object" && (state.version === version || state.sent.saved) ? state.sent : null
   const problems = result && !result.saved ? result.problems : []
   const says = (reason: Exclude<Sent, { saved: true }>["reason"]) => reason === "answers" ? words.correct
     // The first try may have been saved, so "nothing was saved" would be a guess.

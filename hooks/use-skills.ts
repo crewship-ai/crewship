@@ -1,8 +1,11 @@
 "use client"
 
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueries, useQuery, useQueryClient, type QueryFunctionContext } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { dropRefused } from "@/lib/drop-refused"
+import { listAnswer } from "@/lib/list-answer"
+import { createdUnseen, readAnswer, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import type {
   ProposedSkill,
@@ -55,7 +58,7 @@ export function useSkillsList(workspaceId: string | null | undefined) {
   return useQuery({
     queryKey: skillsKeys.list(workspaceId ?? ""),
     enabled: !!workspaceId,
-    queryFn: ({ signal }) => getJSON<SkillRow[]>(`/api/v1/skills?${ws(workspaceId!)}`, signal).then((r) => r ?? []),
+    queryFn: ({ signal }) => getJSON<unknown>(`/api/v1/skills?${ws(workspaceId!)}`, signal).then((r) => listAnswer<SkillRow>(r, "skills")),
   })
 }
 
@@ -75,7 +78,7 @@ export function useSkillsAgents(workspaceId: string | null | undefined) {
   return useQuery({
     queryKey: skillsKeys.agents(workspaceId ?? ""),
     enabled: !!workspaceId,
-    queryFn: ({ signal }) => getJSON<SkillsAgent[]>(`/api/v1/agents?${ws(workspaceId!)}`, signal).then((r) => r ?? []),
+    queryFn: ({ signal }) => getJSON<unknown>(`/api/v1/agents?${ws(workspaceId!)}`, signal).then((r) => listAnswer<SkillsAgent>(r, "agents")),
   })
 }
 
@@ -83,24 +86,27 @@ export function useSkillsCrews(workspaceId: string | null | undefined) {
   return useQuery({
     queryKey: skillsKeys.crews(workspaceId ?? ""),
     enabled: !!workspaceId,
-    queryFn: ({ signal }) => getJSON<SkillsCrew[]>(`/api/v1/crews?${ws(workspaceId!)}`, signal).then((r) => r ?? []),
+    queryFn: ({ signal }) => getJSON<unknown>(`/api/v1/crews?${ws(workspaceId!)}`, signal).then((r) => listAnswer<SkillsCrew>(r, "crews")),
   })
 }
 
 /**
  * Staged proposals across the workspace's crews. Reviewing them needs a
- * manager role: for anyone else the endpoint refuses and the page simply
- * has nothing to review, so a refusal reads as an empty list.
+ * manager role, so the page asks only for those who have it. A crew that
+ * could not be read is an error, not a crew with nothing proposed.
  */
 export function useProposedSkills(workspaceId: string | null | undefined, crewIds: string[]) {
   const results = useQueries({
     queries: crewIds.map((crewId) => ({
       queryKey: skillsKeys.proposed(workspaceId ?? "", crewId),
       enabled: !!workspaceId,
-      queryFn: async ({ signal }: { signal?: AbortSignal }) => {
-        const res = await apiFetch(`/api/v1/skills/proposed?crew_id=${encodeURIComponent(crewId)}&${ws(workspaceId!)}`, { signal })
-        if (!res.ok) return [] as ProposedSkill[]
-        const rows = ((await res.json()) ?? []) as Omit<ProposedSkill, "crew_id">[]
+      // A refusal is an answer: say so at once instead of asking three more times.
+      retry: (count: number, err: Error) => !/\bHTTP 40[134]\b/.test(err.message) && count < 3,
+      queryFn: async (query: QueryFunctionContext) => {
+        const res = await apiFetch(`/api/v1/skills/proposed?crew_id=${encodeURIComponent(crewId)}&${ws(workspaceId!)}`, { signal: query.signal })
+        dropRefused(res, query)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const rows = listAnswer<Omit<ProposedSkill, "crew_id">>(await res.json(), "proposed skills")
         return rows.map((r) => ({ ...r, crew_id: crewId }))
       },
     })),
@@ -108,6 +114,8 @@ export function useProposedSkills(workspaceId: string | null | undefined, crewId
   return {
     proposed: results.flatMap((r) => r.data ?? []),
     loading: results.some((r) => r.isLoading),
+    failed: results.some((r) => r.isError),
+    retry: () => { for (const r of results) if (r.isError) void r.refetch() },
   }
 }
 
@@ -164,10 +172,15 @@ export function useGenerateSkill(workspaceId: string | null | undefined) {
         body: JSON.stringify({ slug, prompt }),
       })
       if (!res.ok) throw new Error(await skillsErrorMessage(res, "Could not write the skill"))
-      return (await res.json()) as { skill_id: string; slug: string; content: string }
+      const made = await readAnswer<{ skill_id: string; slug: string; content: string }>(res)
+      if (made?.skill_id) return made
+      throw createdUnseen("skill", "the Skills page")
     },
     onSuccess: () => {
       if (workspaceId) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
+    },
+    onError: (e) => {
+      if (workspaceId && e instanceof UnconfirmedWrite) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
     },
   })
 }
@@ -183,17 +196,27 @@ export function useGenerateSkill(workspaceId: string | null | undefined) {
 export function useImportSkill(workspaceId: string | null | undefined) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ content, allowUnsafeLicense }: { content: string; allowUnsafeLicense?: boolean }) => {
+    mutationFn: async ({ content, exists, allowUnsafeLicense }: {
+      content: string
+      /** The skill is there already: after a broken-off answer it is only saved again. */
+      exists?: boolean
+      allowUnsafeLicense?: boolean
+    }) => {
       const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId!)}/skills/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(allowUnsafeLicense ? { content, allow_unsafe_license: true } : { content }),
       })
       if (!res.ok) throw new Error(await skillsErrorMessage(res, "Could not save the skill"))
-      return (await res.json()) as { skill_id: string; slug: string; name: string; created: boolean }
+      const stored = await readAnswer<{ skill_id: string; slug: string; name: string; created: boolean }>(res)
+      if (stored?.skill_id) return stored
+      throw exists ? savedUnseen() : createdUnseen("skill", "the Skills page")
     },
     onSuccess: () => {
       if (workspaceId) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
+    },
+    onError: (e) => {
+      if (workspaceId && e instanceof UnconfirmedWrite) void queryClient.invalidateQueries({ queryKey: skillsKeys.all(workspaceId) })
     },
   })
 }

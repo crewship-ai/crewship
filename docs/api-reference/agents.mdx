@@ -61,6 +61,7 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}](#delete-chat) | Delete a chat session |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#chat-attachments) | Upload a chat attachment |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#list-chat-attachments) | List a chat's attachments |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/files](#list-chat-files) | List the files the agent made in a chat |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#download-chat-attachment) | Download one chat attachment |
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#delete-chat-attachment) | Delete one chat attachment |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document](#open-a-chat-file-in-its-craft-application) | Open a chat file in its Craft application |
@@ -1897,7 +1898,7 @@ the chat socket: the send runs with the person's authority, not the token's scop
 
 `client_message_id` (1–128 ASCII letters, digits or `.` `_` `:` `-`; the key
 itself when omitted) is the message's own id, as on the socket. The server
-accepts it at most once per chat and sender and remembers it for seven days:
+accepts it at most once per chat and sender and remembers it for at least 30 days:
 a repeat whose send was already accepted answers the original with
 `"duplicate": true` (`200 sent` with its `message_id`, `202 queued` with its
 `item_id`, or `409 queued_removed`) and sends nothing; one whose original is
@@ -2104,6 +2105,34 @@ takes, and it is the segment inside `path`.
 an unknown, mis-nested or cross-tenant chat (the three are indistinguishable
 by design), `500` on a read failure.
 
+### List Chat Files
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/files?workspace_id={workspaceId}
+```
+
+The files the agent made in one chat, as one folder. Every message runs the
+agent in an output directory of its own; this route merges those directories by
+the file's path inside them. The newest file is the item and the older ones are
+its `versions`, newest first. Files people attached are listed by
+[List Chat Attachments](#list-chat-attachments).
+
+**Auth:** Any member who can open the chat and the crew's files.
+
+**Query:** `hidden=true` also returns dot-files, `node_modules`, `__pycache__`
+and the instruction files Crewship writes into every run.
+
+**Response:** `200 OK` with `files` and `truncated`. Each file carries `id`,
+`path` (its storage path, which the crew file routes take), `rel_path` (its path
+in the chat's folder), `name`, `size`, `mod_time`, `etag`, `place`, `actions`
+and `versions`. `truncated` is `true` when the chat has more than 1,000 runs or
+2,000 files; the newest are returned.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403` when
+the caller has no access to the crew's files, `404` for an unknown, mis-nested
+or cross-tenant chat, `500` on a read failure, `502` when a run's directory
+could not be listed.
+
 ### Delete Chat Attachment
 
 ```
@@ -2200,7 +2229,9 @@ the chat may make the document.
 found, also for anyone outside the chat's audience; `409` `app_off` (the
 application is not turned on), `preparing` (being made; retry) or
 `source_changed`; `413` larger than 32 MiB; `422` `unsupported` (no Craft
-application opens the file) or `conversion_failed` (Word could not read the
+application opens the file), `chat_documents_limit` (the workspace holds ten
+times its [page limit](/configuration/artifacts#page-limit) in documents opened
+from chats) or `conversion_failed` (Word could not read the
 file: damaged, protected by a password or not a Word document; nothing is
 made); `502` the file could not be read; `503` documents
 unavailable.
@@ -2228,7 +2259,9 @@ formulas Crewship cannot calculate. The decision is recorded in the audit log.
 **Statuses:** `403` `chat_owner_only`; `404` chat, attachment or document not
 found; `409` for a Sheet: `calculating`, `not_calculated` or
 `share_unconfirmed` (repeat with the `version` of the answer to share it
-anyway); `503` documents unavailable.
+anyway); `422` `pages_limit` (a shared document counts as a page and the
+workspace is at its page limit; the document stays in the chat); `503`
+documents unavailable.
 
 ### Craft Agent Confirmation
 
@@ -2239,14 +2272,17 @@ POST /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId
 
 An agent's Craft tool call that changes a document's original content
 (deleting PDF pages, replacing or redacting text; the tool's catalog entry
-says `confirm: true`) does not run at once. It answers
+says `confirm: true`) does not run at once. The same goes for a file attached
+to the chat that would go into the person's own private document, or into a copy
+made with `copy_as`, when workspace owners and administrators can open the document but not
+the chat; the summary then names the files and the document and says whether it is the original or a new copy. It answers
 `{"status":"needs_confirmation","confirmation":{id, summary, tool, page_id, base_version, expires_at}}`
 and the chat shows the summary with Confirm / Cancel. On Confirm Crewship
 makes that exact call itself, once, also when the agent's run has ended, and
 the response waits for the result. Everything else is checked at that moment
 as for the agent's own call: the person's and the agent's rights, **Allow agent
 edits**, the document's lock and its version. A confirmation covers that tool,
-parameters, base version, document, run and person only, and expires after ten
+parameters, copy name, base version, document, run and person only, and expires after ten
 minutes. The parameters are deleted once the change is made, cancelled or
 expired.
 

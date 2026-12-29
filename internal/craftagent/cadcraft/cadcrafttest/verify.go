@@ -38,6 +38,8 @@ func VerifyBeforeMove(t *testing.T, e craftengine.Engine, apartment []byte) {
 		"verify handle":  {"properties"},
 		"units":          {"units"},
 		"stretch door":   {"stretch"},
+		"draw room":      {"draw_objects"},
+		"dimension":      {"dimlinear", "dimaligned"},
 		"layer":          {"entities", "layer"},
 		"query entities": {"entities"},
 		// D15: an agent asked to move a door must find move, in English,

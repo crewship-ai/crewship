@@ -15,20 +15,39 @@ export const V5_THREAD_TAIL = 80
 export const V5_THREAD_EARLIER = 200
 
 const REVEAL_EVENT = "crewship:v5-reveal-turn"
+const TURNS_EVENT = "crewship:v5-thread-turns"
 
-/** Asks the open thread to draw a turn it holds outside its window (search jumps to an old message). */
-export function revealThreadTurn(turnId: string): void {
-  window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: { turnId } }))
+/** On a thread's outermost element: whose turns are inside, when more than one chat is on the page. */
+export const THREAD_SESSION_ATTR = "data-thread-session"
+
+/** Asks the open thread to draw a turn it holds outside its window (search or a link jumps to an old message). */
+export function revealThreadTurn(turnId: string, sessionId?: string): void {
+  window.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: { turnId, sessionId } }))
 }
 
-/** Subscribes to reveal requests (the virtual list scrolls to the turn); returns the unsubscribe. */
-export function onRevealThreadTurn(handler: (turnId: string) => void): () => void {
+/** Subscribes the thread of `sessionId` to reveal requests (the virtual list scrolls to the turn); returns the unsubscribe. */
+export function onRevealThreadTurn(sessionId: string, handler: (turnId: string) => void): () => void {
   const listener = (event: Event) => {
-    const id = (event as CustomEvent<{ turnId?: string }>).detail?.turnId
-    if (id) handler(id)
+    const detail = (event as CustomEvent<{ turnId?: string; sessionId?: string }>).detail
+    if (detail?.turnId && (!detail.sessionId || detail.sessionId === sessionId)) handler(detail.turnId)
   }
   window.addEventListener(REVEAL_EVENT, listener)
   return () => window.removeEventListener(REVEAL_EVENT, listener)
+}
+
+/** The thread says that its turns changed (its history came, a message was added), drawn or not. */
+export function useAnnounceTurns(sessionId: string, turns: ChatTurn[]) {
+  const first = turns[0]?.id
+  const count = turns.length
+  useEffect(() => { window.dispatchEvent(new CustomEvent(TURNS_EVENT, { detail: { sessionId } })) }, [sessionId, first, count])
+}
+
+export function onThreadTurns(sessionId: string, handler: () => void): () => void {
+  const listener = (event: Event) => {
+    if ((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId === sessionId) handler()
+  }
+  window.addEventListener(TURNS_EVENT, listener)
+  return () => window.removeEventListener(TURNS_EVENT, listener)
 }
 
 /** The first turn index the thread draws, for this session. */
@@ -54,15 +73,11 @@ export function useThreadWindow(sessionId: string, turns: ChatTurn[]) {
     if (id) setAnchor({ sessionId, turnId: id })
   }, [sessionId])
 
-  useEffect(() => {
-    const onReveal = (event: Event) => {
-      const id = (event as CustomEvent<{ turnId?: string }>).detail?.turnId
-      const index = id ? turnsRef.current.findIndex((turn) => turn.id === id) : -1
-      if (index >= 0 && index < startRef.current) setAnchor({ sessionId, turnId: turnsRef.current[index].id })
-    }
-    window.addEventListener(REVEAL_EVENT, onReveal)
-    return () => window.removeEventListener(REVEAL_EVENT, onReveal)
-  }, [sessionId])
+  useEffect(() => onRevealThreadTurn(sessionId, (id) => {
+    const index = turnsRef.current.findIndex((turn) => turn.id === id)
+    if (index >= 0 && index < startRef.current) setAnchor({ sessionId, turnId: id })
+  }), [sessionId])
+  useAnnounceTurns(sessionId, turns)
 
   return { start, showFrom }
 }

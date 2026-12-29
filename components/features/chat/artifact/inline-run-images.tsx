@@ -12,6 +12,7 @@ import { previewMime } from "../files/file-preview-data"
 import { isClientArtifactPath } from "./artifact-scope"
 import { artifactDownloadUrl, readArtifactSnapshot, readArtifactVersion } from "./artifact-file-io"
 import type { FileEntry } from "../chat-tree-row"
+import { contentHash } from "@/lib/content-hash"
 
 const RUN_IMAGE_DEBOUNCE_MS = 500
 
@@ -72,8 +73,7 @@ export async function loadRunImages(opts: { agentId: string; workspaceId: string
     if (!version || version !== JSON.stringify([file.mod_time, file.size])) throw new Error("Image changed; refresh to load its current version")
     const mime = previewMime(snapshot.bytes)
     if (!mime?.startsWith("image/")) return null
-    const digest = await crypto.subtle.digest("SHA-256", snapshot.bytes)
-    const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
+    const fingerprint = await contentHash(snapshot.bytes)
     return { ...snapshot, name: file.name, fingerprint }
   })).then(images => images.filter(image => image !== null))
 }

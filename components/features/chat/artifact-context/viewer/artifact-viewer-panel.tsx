@@ -1,4 +1,6 @@
 "use client"
+import { writeClipboard } from "@/lib/clipboard"
+import { useAppPublishing } from "../projects/app-activity"
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -13,10 +15,12 @@ import { Textarea } from "@/components/ui/textarea"
 import type { StatusTone } from "@/lib/format-status"
 import { fmtSize } from "@/lib/file-format"
 import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
+import { sharedName as nameOfShared } from "@/components/features/artifacts-library/sharing/shared-label"
 import { timeAgo } from "@/lib/time"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
-import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
+import { artifactDraftKey } from "@/lib/artifact-drafts"
+import { useCommentDraft } from "@/hooks/use-comment-draft"
+import { CommentDraftNotice } from "./comment-draft-notice"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { cn } from "@/lib/utils"
 import { artifactDesignSystem } from "@/lib/feature-flags"
@@ -24,10 +28,12 @@ import { artifactsEditHref, artifactsItemHref } from "../artifacts-href"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { checkApp, isAppKit } from "@/lib/pages/app-kit/check"
+import { AppVersions } from "@/components/features/app-kit/app-versions"
 import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { useArtifactViewer, type ArtifactViewerTarget } from "../projects/artifact-viewer-context"
 import { useArtifactProjectMutations, useArtifactProjectSnapshot } from "../projects/use-artifact-project-data"
+import type { ShareArtifactBody } from "../projects/client"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../projects/types"
 import { ArtifactPreviewFrame, type PreviewSelection } from "./artifact-preview-frame"
 import { useArtifactFrame } from "@/components/features/artifacts-library/frame"
@@ -39,6 +45,7 @@ import { ArtifactDesignSystemPreview } from "@/components/features/artifacts/des
 import { hasDesignSystemFile } from "@/components/features/artifacts/design-system/manifest"
 import { LibraryPinNotice, usePinnedLibrary } from "@/components/features/artifacts-library/kinds/design/library-publication"
 import { pinnedSlideTheme, withPinnedTheme } from "@/components/features/artifacts/design-system/pinned-theme"
+import { fullLink } from "@/lib/public-address"
 import { isValidAnchorSelector, screenLabel, screenLabels } from "./element-select"
 
 export type ArtifactViewerVariant = "pane" | "fullscreen" | "library"
@@ -67,7 +74,8 @@ export interface ArtifactViewerParts {
   canComment: boolean
   /** Edit plus the server's send_to_agent grant. */
   maySend: boolean
-  version: { latest: number; shared: number; shown: number; viewingOld: boolean; pick: (value: "latest" | "shared" | number) => void }
+  /** `kept` is on screen in place of `shown`, which waits for what the person is typing or is still being drawn. */
+  version: { latest: number; shared: number; /** The artifact is private now: nobody else opens `shared`. */ wasShared?: boolean; shown: number; kept: number | null; viewingOld: boolean; pick: (value: "latest" | "shared" | number) => void }
   screens: string[]
   screen: string
   labelOf: (path: string) => string
@@ -167,9 +175,10 @@ function ViewerState({ icon: Icon, title, text, action, children }: { icon: type
 function NoAccess({ slug }: { slug: string }) {
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle")
   const request = async () => {
-    const link = typeof window === "undefined" ? "" : window.location.href
+    const { pathname, search, hash } = window.location
+    const link = fullLink(pathname + search + hash)
     try {
-      await navigator.clipboard.writeText(`Could you give me access to the artifact ${slug}? ${link}`.trim())
+      await writeClipboard(`Could you give me access to the artifact ${slug}? ${link}`.trim())
       setCopied("copied")
     } catch { setCopied("failed") }
   }
@@ -232,11 +241,11 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
 
   const status = errorOf(snapshot.error).status
   // Lost access wins over the cached copy: a background 403/404 must not leave the old preview on screen.
-  if (snapshot.error && status === 403) return shell(<div className="flex-1" />, <NoAccess slug={target.slug} />)
+  if (snapshot.error && (status === 401 || status === 403)) return shell(<div className="flex-1" />, <NoAccess slug={target.slug} />)
   // A 404 never says whether the artifact exists: archived and private look the same.
   if (snapshot.error && status === 404) {
     return shell(<div className="flex-1" />, <ViewerState icon={Search} title="This artifact isn't available"
-      text="It was archived, or the link points to a private version. We don't say which, so private work stays private."
+      text="Check your workspace or ask the sender for a link you can open."
       action={variant === "library" && <Button type="button" size="sm" variant="secondary" onClick={onClose}><ArrowLeft aria-hidden />All artifacts</Button>} />)
   }
   if (!data) {
@@ -250,13 +259,14 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
       <Skeleton className="h-8 w-full" /><Skeleton className="min-h-40 flex-1" />
     </div>)
   }
-  const props = { data, target, setViewing, refetch: () => void snapshot.refetch({ cancelRefetch: false }), workspaceId, shell, fullscreen, writeEnabled: !snapshot.error && data.can_write === true, commentEnabled: !snapshot.error && (data.can_write === true || data.can_comment === true), readForRetry: async () => { const fresh = await snapshot.refetch(); return fresh && !fresh.error ? fresh.data : undefined }, render, onSection }
+  const props = { data, target, updatesPaused: Boolean(snapshot.error), setViewing, refetch: () => void snapshot.refetch({ cancelRefetch: false }), workspaceId, shell, fullscreen, writeEnabled: !snapshot.error && data.can_write === true, commentEnabled: !snapshot.error && (data.can_write === true || data.can_comment === true), readForRetry: async () => { const fresh = await snapshot.refetch(); return fresh && !fresh.error ? fresh.data : undefined }, render, onSection }
   return variant === "library"
     ? <LibraryLoadedViewer {...props} dispatchEnabled={props.writeEnabled && data.can_send_to_agent === true} />
     : <LoadedViewer {...props} />
 }
 
 interface LoadedProps {
+  updatesPaused: boolean
   data: ArtifactProjectSnapshot
   target: ArtifactViewerTarget
   setViewing: (version: number | undefined) => void
@@ -281,7 +291,7 @@ function LibraryLoadedViewer(props: LoadedProps & { dispatchEnabled: boolean }) 
   return <LoadedViewer {...props} library sendToOrigin={data.origin && dispatchEnabled ? request => agent.dispatch(request.comment) : undefined} />
 }
 
-function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspaceId, shell, fullscreen, writeEnabled, commentEnabled, library = false, sendToOrigin, render, onSection }: LoadedProps) {
+function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, refetch, workspaceId, shell, fullscreen, writeEnabled, commentEnabled, library = false, sendToOrigin, render, onSection }: LoadedProps) {
   const me = useSessionSafe()?.data?.user?.id
   const canWrite = writeEnabled && data.can_write === true
   const mayShare=canWrite && data.can_share === true
@@ -320,28 +330,20 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   // (IndexedDB, strict durability: lib/artifact-drafts), per person,
   // workspace and Page; the selected place must be picked again.
   const draftKey = artifactDraftKey("artifact-viewer-comment", me, workspaceId, data.page_id)
-  const [draftReadError, setDraftReadError] = useState<{key:string; revoked:boolean}>()
-  const [draftState, setDraftState] = useState<{ key: string | null; text: string }>({ key: null, text: "" })
-  const draft = draftState.key === draftKey ? draftState.text : ""
-  const currentDraft = useRef({ key: draftKey, text: draft, anchor })
-  currentDraft.current = { key: draftKey, text: draft, anchor }
-  useEffect(() => {
-    if (!draftKey) return
-    let live = true
-    // Text typed while the stored draft loads wins over the stored copy.
-    void loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous.key === draftKey ? previous : { key: draftKey, text }) }, error => { if(live)setDraftReadError({key:draftKey,revoked:error instanceof LocalDraftReadRevoked}) })
-    return () => { live = false }
-  }, [draftKey])
-  const setDraft = (text: string) => {
-    if (!draftKey || draftState.key !== draftKey) return
-    setDraftState({ key: draftKey, text })
-    if (draftKey) void writeArtifactDraft(draftKey, text).catch(() => { /* the in-memory draft and Copy my comment remain */ })
-  }
+  const stored = useCommentDraft(draftKey, canComment)
+  const draft = stored.text
+  const currentAnchor = useRef(anchor); currentAnchor.current = anchor
+  // The in-memory text and Copy my comment remain when the browser does not store it.
+  const setDraft = (text: string) => void stored.change(text).catch(() => {})
   const [banner, setBanner] = useState<Banner | null>(null)
   // A comment notice belongs to the version it was sent on and to that selection; see below.
   const [notice, setNotice] = useState<{ text: string; commentOn?: number }>({ text: "" })
   const [highlight, setHighlight] = useState<{ selector: string; seq: number } | null>(null)
   const [confirmShare, setConfirmShare] = useState(false)
+  const [kept, setKept] = useState<number | null>(null)
+  // The question was about the version on screen then.
+  const inView = kept ?? data.manifest.version
+  useEffect(() => { setConfirmShare(false) }, [inView])
   useEffect(() => {
     if (!canComment) { setSelectMode(false); setAnchor(null) }
     if(!maySend)setUndispatched(null)
@@ -362,7 +364,10 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const sharedVersion = data.shared_version
   const shown = data.manifest.version
   const viewingOld = shown !== latest
-  const isShared = sharedVersion > 0 && sharedVersion === latest
+  // The mark stays on the version when the artifact returns to private.
+  const wasShared = sharedVersion > 0 && data.private_audience === true
+  const sharedName = nameOfShared(wasShared)
+  const latestIsShared = sharedVersion > 0 && sharedVersion === latest
   // An app.json entry point is drawn from blocks, or refused. It never falls back to an HTML screen beside it.
   const appKit = useMemo(() => isAppKit(data.manifest) ? checkApp(data.manifest.files) : null, [data.manifest])
   const slidesMode = appKit ? null : artifactSlidesMode(data.artifact_kind, data.manifest.files)
@@ -407,24 +412,25 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     if (banner === "anchor") setBanner(null)
   }
   const resetComposer = () => {
-    if (!draftKey || draftState.key !== draftKey) return
-    if(draftKey)void clearArtifactDraft(draftKey,draft,artifactDraftRevision(draftKey)).catch(()=>{})
-    setDraftState({key:draftKey,text:""});setAnchor(null);setSelectMode(false)
+    const dropped = stored.submitted()
+    if (dropped) void stored.settle(dropped).stored.catch(() => {})
+    setAnchor(null); setSelectMode(false)
   }
   // The API admits an agent run only for a comment saved with send_to_agent. The library saves it as a
   // waiting task (Add to queue) and Send to agent starts the waiting ones; there is no batch route.
   // "queue" saves the agent's task without starting it (Waiting); Send to agent in the queue starts it.
   const submit = (mode: "send" | "queue" | "save") => {
     const send = mode !== "save"
-    if (!draftKey || draftState.key !== draftKey || !writeAllowed() || send && !maySend || viewingOld || !anchor || !draft.trim()) return
-    const submitted = { ...currentDraft.current, revision: draftKey ? artifactDraftRevision(draftKey) : 0 }
+    const submitted = stored.submitted()
+    if (!submitted || !writeAllowed() || send && !maySend || viewingOld || !anchor || !draft.trim()) return
     comment.mutate({ version: anchor.version, path: anchor.path, selector: anchor.selector, quote: anchor.quote, text: draft.trim(), send_to_agent: send }, {
       onSuccess: saved => {
         if (!writeAllowed()) return
-        if(submitted.key&&currentDraft.current.key===submitted.key&&currentDraft.current.text===submitted.text&&currentDraft.current.anchor===submitted.anchor&&artifactDraftRevision(submitted.key)===submitted.revision){
-          void clearArtifactDraft(submitted.key,submitted.text,submitted.revision).catch(()=>{})
-          setDraftState(previous=>previous.key===submitted.key&&previous.text===submitted.text?{key:submitted.key,text:""}:previous)
-          setAnchor(null);setSelectMode(false)
+        // A place picked meanwhile belongs to a comment still being written.
+        if (currentAnchor.current === anchor) {
+          const settled = stored.settle(submitted)
+          void settled.stored.catch(() => {})
+          if (settled.emptied) { setAnchor(null); setSelectMode(false) }
         }
         setBanner(null)
         if (mode === "send" && sendToAgent) void dispatch(saved)
@@ -531,7 +537,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     window.requestAnimationFrame(() => historyRef.current?.focus())
   }
   const copyDraft = async () => {
-    try { await navigator.clipboard.writeText(draft); if (writeAllowed()) setNotice({ text: "Comment copied" }) } catch { if (writeAllowed()) setNotice({ text: "Could not copy the comment" }) }
+    try { await writeClipboard(draft); if (writeAllowed()) setNotice({ text: "Comment copied" }) } catch { if (writeAllowed()) setNotice({ text: "Could not copy the comment" }) }
   }
   const jumpTo = (c: ArtifactComment) => {
     if (render && onSection) onSection(null)
@@ -547,11 +553,11 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
       onError: fail,
     })
   }
-  const doShare = (version: number) => {
+  const doShare = (body: ShareArtifactBody) => {
     if (!writeAllowed() || !mayShare) return
-    share.mutate({ base_version: latest, version }, {
+    share.mutate(body, {
       onSuccess: result => { if (!writeAllowed()) return; setConfirmShare(false); setBanner(null); setNotice({ text: `Shared v${result.shared_version}` }) },
-      onError: error => { if (!writeAllowed()) return; setConfirmShare(false); fail(error) },
+      onError: error => { if (!writeAllowed() || error.code === "stale_review") return; setConfirmShare(false); fail(error) },
     })
   }
 
@@ -559,7 +565,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const versionValue = !viewingOld ? "latest" : shown === sharedVersion ? "shared" : `v${shown}`
   const versionOptions = [
     { value: "latest", label: `Latest · v${latest}` },
-    ...(sharedVersion > 0 && sharedVersion !== latest ? [{ value: "shared", label: `Shared · v${sharedVersion}` }] : []),
+    ...(sharedVersion > 0 && sharedVersion !== latest ? [{ value: "shared", label: `${sharedName} · v${sharedVersion}` }] : []),
     ...(viewingOld && shown !== sharedVersion ? [{ value: `v${shown}`, label: `v${shown}` }] : []),
   ]
   const pickVersion = (value: string) => setViewing(value === "latest" ? undefined : value === "shared" ? sharedVersion : Number(value.slice(1)))
@@ -567,14 +573,14 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   // The library detail names both versions in its header, Shared even when there is none yet.
   const librarySwitch = <Segmented ariaLabel="Version" size="xs" value={versionValue} onChange={pickVersion} options={[
     { value: "latest", label: <>Latest {versionNumber(`v${latest}`)}</> },
-    { value: "shared", label: <>Shared {versionNumber(sharedVersion > 0 ? `v${sharedVersion}` : "—")}</>, disabled: sharedVersion === 0, title: sharedVersion === 0 ? "No version is shared yet" : undefined },
+    { value: "shared", label: <>{sharedName} {versionNumber(sharedVersion > 0 ? `v${sharedVersion}` : "—")}</>, disabled: sharedVersion === 0, title: sharedVersion === 0 ? "No version is shared yet" : undefined },
     ...(viewingOld && shown !== sharedVersion ? [{ value: `v${shown}`, label: versionNumber(`v${shown}`) }] : []),
   ]} />
 
   const header = <>
     <h2 className="min-w-0 truncate text-sm font-semibold">{data.name ?? data.slug ?? target.slug}</h2>
     <Badge variant="outline" className="shrink-0">{slidesMode === "slides" ? "Slides" : slidesMode === "unsupported" ? "Artifact" : designSystem ? "Design System" : "App"}</Badge>
-    <StatusPill tone={isShared ? "success" : "muted"} label={isShared ? "Shared" : "Draft"} />
+    <StatusPill tone={latestIsShared && !wasShared ? "success" : "muted"} label={latestIsShared ? sharedName : "Draft"} />
     <div className="flex-1" />
     {library && librarySwitch}
     {/* The chat shows the artifact beside the conversation; its home, with the library, list and history, is Artifacts. */}
@@ -582,16 +588,18 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
       <Link href={artifactsItemHref(workspaceId, data.page_id)}>Open in Artifacts<ArrowUpRight className="size-3.5" aria-hidden /></Link>
     </Button>}
   </>
-  const shareTarget = shown
-  const canShare = mayShare && shareTarget !== sharedVersion
+  // Only what is on screen, never a version that still waits behind it.
+  const shareTarget = kept ?? shown
 
   const askToShare = (version: number, trigger: React.ReactNode) => <Popover open={confirmShare} onOpenChange={setConfirmShare}>
     <PopoverTrigger asChild>{trigger}</PopoverTrigger>
     <PopoverContent align="end" className="w-72">
-      <ShareVersionConfirm key={version} workspaceId={workspaceId} slug={target.slug} version={version} pending={share.isPending} onShare={() => doShare(version)} onCancel={() => setConfirmShare(false)} />
+      <ShareVersionConfirm key={version} workspaceId={workspaceId} slug={target.slug} base={latest} version={version} pending={share.isPending} stale={share.error?.code === "stale_review"} onShare={doShare} onCancel={() => { share.reset(); setConfirmShare(false) }} />
     </PopoverContent>
   </Popover>
-  const shareControl = canShare && askToShare(shareTarget, <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button>)
+  const canShare = mayShare && shareTarget !== sharedVersion
+  const shareButton = mayShare && askToShare(shareTarget, <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button>)
+  const shareControl = shareTarget === sharedVersion && !wasShared ? null : shareButton
   // The App source editor opens inside the artifact's own frame, /artifacts/<id>?edit=1 (never Pages).
   const editSourceHref = artifactsEditHref(workspaceId, data.page_id)
   const toolbar = <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2">
@@ -628,6 +636,10 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const quota = data.quota
   const pct = quota && quota.limit_bytes > 0 ? Math.min(100, Math.round(quota.used_bytes / quota.limit_bytes * 100)) : 100
   const banners = <>
+    {updatesPaused && <div role="status" className="flex flex-wrap items-center gap-2 text-xs">
+      <span>Updates paused. You’re viewing version {shown}.{data.can_write && " Editing will return when we reconnect."}</span>
+      <Button type="button" size="sm" variant="outline" onClick={refetch}>Retry</Button>
+    </div>}
     {artifactDesignSystem() && !hasDesignSystemFile(data.manifest.files) && <LibraryPinNotice pageId={data.page_id} canWrite={canWrite} />}
     {banner === "conflict" && <ViewerBanner tone="warn" title="Changed meanwhile" action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" onClick={() => void reapply()}>Reload and reapply</Button>}>
       <span>Someone saved a newer version while you were working. Nothing was overwritten. Your comment and selection are kept; Reload and reapply puts them on the newest version.</span>
@@ -652,7 +664,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
       The comment is saved. Sending it to the agent in this chat did not go through.</ViewerBanner>}
     {viewingOld && shown === sharedVersion && <ViewerBanner tone="info" icon={Eye}
       action={mayShare && askToShare(latest, <Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" disabled={share.isPending}>Share v{latest}…</Button>)}>
-      You see the shared version v{shown}, the one people with the link get. Latest is v{latest}.
+      {wasShared ? `You see v${shown}, which was shared. The artifact is private now, so readers can’t open it.` : `You see the shared version v${shown}, the one people with the link get.`} Latest is v{latest}.
     </ViewerBanner>}
     {viewingOld && shown !== sharedVersion && <ViewerBanner tone="info" icon={Eye} action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" onClick={() => setViewing(undefined)}>Back to latest</Button>}>
       You are viewing v{shown}. Latest is v{latest}.
@@ -669,7 +681,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
         <small className="text-xs text-muted-foreground">{[v.created_at && timeAgo(v.created_at), v.restored_from ? `Restored from v${v.restored_from}` : null].filter(Boolean).join(" · ")}</small>
       </div>
       {v.version === latest && <StatusPill tone="muted" label="Latest" />}
-      {v.version === sharedVersion && <StatusPill tone="success" label="Shared" />}
+      {v.version === sharedVersion && <StatusPill tone={wasShared ? "muted" : "success"} label={sharedName} />}
       {v.version !== shown && <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setViewing(v.version === latest ? undefined : v.version)}>View</Button>}
       {mayRestore && v.version !== latest && <Button type="button" size="sm" variant="ghost" className="h-7" disabled={restore.isPending} onClick={() => doRestore(v.version)}>Restore as new version</Button>}
     </li>)}</ul>
@@ -682,7 +694,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     <span aria-hidden className={cn(PIN, "size-6 bg-primary text-xs text-primary-foreground")}>{pinNumber}</span>
     <div className="grid min-w-0 flex-[1_1_160px] gap-1.5">
       <b className="truncate text-xs font-semibold">{anchor ? `On ${anchor.selector}${anchor.quote ? ` · ${elementLabel(anchor.selector, anchor.quote)}` : ""} · v${anchor.version}` : "Select an element to attach this comment"}</b>
-      <Textarea aria-label="Comment" disabled={!draftKey||draftState.key!==draftKey} value={draft} onChange={event => setDraft(event.target.value)} rows={3} placeholder="What should change here?" className="min-h-16 text-sm" />
+      <Textarea aria-label="Comment" disabled={!stored.ready} value={draft} onChange={event => setDraft(event.target.value)} rows={3} placeholder="What should change here?" className="min-h-16 text-sm" />
     </div>
     <div className="flex w-full flex-wrap justify-end gap-1.5">
       <Button type="button" size="sm" variant="ghost" onClick={resetComposer}>Cancel</Button>
@@ -699,19 +711,21 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     : (unavailable || (data.interactive && !selectingElement)) ? "interactive" : designSystem ? "design-system"
       : hasDashboard ? "dashboard" : "static"
   const versionFiles = { workspaceId, slug: target.slug, version: shown, files: data.attached_files, onRefused: refetch }
-  const boundPreview = <ArtifactDashboardPreview versionFiles={versionFiles} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
+  const boundPreview = <ArtifactDashboardPreview onKept={setKept} versionFiles={versionFiles} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
   const filePreview = <ArtifactPreviewFrame versionFiles={versionFiles} html={themedHtml} files={data.manifest.files} screens={screens} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`}
           highlight={highlight} onSelect={select} onNavigate={setScreenPath} />
   // An interactive project is an App whatever data it declares (kinds.ts): its own screens, which need no data read.
   const staticPreview = !data.manifest.files.some(file => file.path === "interactive.json") && parseDashboardManifest(data.manifest.files) ? boundPreview : filePreview
   const inertReason = staticReason({ data, previewKind })
-  const preview = appKit ? <FramedApp check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} />
+  const publishing = useAppPublishing(workspaceId, data.slug ?? target.slug, shown, appKit && canWrite && !viewingOld ? data.manifest.files : undefined, labels)
+  const preview = appKit ? <AppVersions onKept={setKept} view={FramedApp} latest={!viewingOld} versions={data.versions} line={{ now: publishing, otherwise: `Showing version ${shown}` }}
+    check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} />
         : slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
-        : slidesMode === "slides" ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
+        : slidesMode === "slides" ? <ArtifactSlidesPreview onKept={setKept} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
         // Select mode keeps the static preview so comments anchor to inert markup.
         : inertReason ? <div className="flex h-full flex-col"><div className="px-3 py-2"><StaticViewNote reason={inertReason} /></div><div className="relative min-h-0 flex-1">{staticPreview}</div></div>
         : data.interactive && !selectingElement
-        ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
+        ? <ArtifactInteractivePreview onKept={setKept} latest={!viewingOld} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
         : designSystem ? <ArtifactDesignSystemPreview files={data.manifest.files} title={`Preview of ${data.name ?? data.slug ?? target.slug}`} />
         : hasDashboard ? boundPreview
         : filePreview
@@ -769,13 +783,15 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const waitingCount = data.comments.filter(c => c.status === "pending").length
   const tabCount = (n: number) => n > 0 && <span aria-hidden className="ml-1.5 font-mono text-micro text-muted-foreground">{n}</span>
 
-  if(draftReadError?.key===draftKey&&draftReadError.revoked)return shell(header,<p role="alert" className="p-6">Page read access was removed. The local draft has been deleted where this browser could reach it.</p>)
+  // Only for somebody who is about to comment: an App made of blocks takes no comment at all.
+  const draftUnread = canComment && (selectMode || anchor || draft) && <CommentDraftNotice draft={stored} className="p-3" />
+  if (canComment && stored.status === "revoked") return shell(header,<p role="alert" className="p-6">Page read access was removed. The local draft has been deleted where this browser could reach it.</p>)
   if (render) {
     // The server anchors a comment to an element of an HTML file; an App made of blocks has none.
     const selectable = canComment && !appKit && slidesMode !== "unsupported" && !viewingOld
     const laidOut = render({
       data, previewKind, canWrite, canComment, maySend,
-      version: { latest, shared: sharedVersion, shown, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },
+      version: { latest, shared: sharedVersion, wasShared, shown, kept, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },
       screens, screen, labelOf, setScreen: setScreenPath,
       select: { on: selectMode, available: selectable, toggle: () => { if (selectMode) setAnchor(null); else clearCommentNotice(); setSelectMode(on => !on) },
         hint: selectable && selectMode && !anchor && (anchorable
@@ -783,7 +799,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
           : <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Info className="size-3.5" aria-hidden />Nothing on this screen can take a comment yet: comments anchor to parts with an id, and this screen has none. Ask the agent in chat to add them.</p>) },
       preview, staticPreview, pinCard, canvasRef,
       banners: <>
-        {draftReadError?.key===draftKey&&<p role="alert" className="p-3">Private draft could not be opened. Reconnect and reopen; the stored copy is retained.</p>}
+        {draftUnread}
         {banners}
       </>,
       notice: notice.text,
@@ -796,7 +812,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     if (laidOut !== undefined) return laidOut
   }
   return shell(header, <>
-    {draftReadError?.key===draftKey&&<p role="alert" className="p-3">Private draft could not be opened. Reconnect and reopen; the stored copy is retained.</p>}
+    {draftUnread}
     {library && <div role="tablist" aria-label="Artifact detail" className="flex gap-1 border-b px-3 py-2" onKeyDown={event => {
       const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
       const index = tabs.indexOf(event.target as HTMLButtonElement)

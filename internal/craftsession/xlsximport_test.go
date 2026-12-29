@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,6 +261,52 @@ func TestCheckArchiveCountsFormulas(t *testing.T) {
 	rep, err := CheckArchive(xlsxZip(t, map[string]string{"xl/workbook.xml": "<w/>", "xl/worksheets/s.xml": sheet}), ArchiveLimits{})
 	if err != nil || rep.Cells != 3 || rep.Formulas != 2 {
 		t.Fatalf("%+v %v", rep, err)
+	}
+}
+
+// The counts do not depend on where a block of the part ends.
+func TestTagCounterAcrossBlocks(t *testing.T) {
+	sheet := `<?xml version="1.0"?><!-- c --><worksheet><cols><col min="1"/></cols><row><c r="A1"><f>1+1</f><v>2</v></c><c/><c r="B1"><f t="shared"/></c><cx/><f/></row></worksheet>`
+	want := tagCounter{cells: 3, formulas: 3, elements: 12}
+	for size := 1; size <= len(sheet); size++ {
+		var got tagCounter
+		for rest := []byte(sheet); len(rest) > 0; {
+			n := min(size, len(rest))
+			got.add(rest[:n])
+			rest = rest[n:]
+		}
+		if got != want {
+			t.Fatalf("blocks of %d: %+v, want %+v", size, got, want)
+		}
+	}
+}
+
+// A long text is read block by block and never collected.
+func TestCheckArchiveReadsLongTextInPlace(t *testing.T) {
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	for _, part := range [][2]string{
+		{"xl/workbook.xml", "<w/>"},
+		{"xl/worksheets/s.xml", `<worksheet><c r="A1"><v>` + strings.Repeat("x", 16<<20) + `</v></c></worksheet>`},
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: part[0], Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(part[1]))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	rep, err := CheckArchive(b.Bytes(), ArchiveLimits{})
+	runtime.ReadMemStats(&after)
+	if err != nil || rep.Cells != 1 || rep.LargestPart != 3 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 4<<20 {
+		t.Fatalf("allocated %d MiB for one text", used>>20)
 	}
 }
 

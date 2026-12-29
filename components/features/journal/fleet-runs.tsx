@@ -13,6 +13,8 @@
 // is the one the old RunsView read (/api/v1/runs, /api/v1/runs/insights); the
 // hook is shared by the panel and the page so both count the same thing.
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { Activity, ChevronLeft, ChevronRight, Play, ScrollText, Link2 } from "lucide-react"
@@ -28,6 +30,7 @@ import { entityHref } from "@/lib/entity-links"
 import { RUN_WINDOWS, WINDOW_LABEL, barPercent, maxTotal, shortModel, successRate, type RunInsights, type RunWindow } from "@/lib/runs-insights"
 import { formatDurationBetween, formatDurationMillis, formatRelativeShort } from "@/lib/time"
 import { cn } from "@/lib/utils"
+import { fullLink } from "@/lib/public-address"
 
 export interface FleetRun {
   id: string
@@ -549,7 +552,7 @@ function FleetRunDetail({ run, onTechnicalLog }: { run: FleetRun; onTechnicalLog
           size="sm"
           variant="ghost"
           onClick={() => {
-            void navigator.clipboard?.writeText(`${location.origin}/activity?section=log&trace_id=${encodeURIComponent(run.id)}`).then(() => setCopied(true), () => {})
+            void writeClipboard(fullLink(`/activity?section=log&trace_id=${encodeURIComponent(run.id)}`)).then(() => setCopied(true), () => toast.error("Couldn’t copy"))
           }}
         >
           <Link2 className="size-3.5" aria-hidden />

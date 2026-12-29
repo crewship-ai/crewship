@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -258,5 +259,76 @@ func TestARequestGoesAheadInTheOneQueue(t *testing.T) {
 	}
 	if Prepared(dropped) {
 		t.Fatal("a dropped engine was prepared")
+	}
+}
+
+// workersEngine records how many compile workers its preparation may use.
+type workersEngine struct {
+	countingEngine
+	begun   chan struct{}
+	let     chan struct{}
+	workers int
+}
+
+func (e *workersEngine) Prepare(ctx context.Context) error {
+	e.workers = compileWorkers(ctx)
+	close(e.begun)
+	<-e.let
+	return nil
+}
+
+// Only the engine a request waits for is compiled with more workers. What
+// nobody waits for, background work included, stays at one.
+func TestOnlyAWaitedForEngineGetsMoreWorkers(t *testing.T) {
+	log := captureWarmerLog(t)
+	before := runtime.GOMAXPROCS(8)
+	defer runtime.GOMAXPROCS(before)
+	made := func() *workersEngine {
+		return &workersEngine{begun: make(chan struct{}), let: make(chan struct{})}
+	}
+	running, quiet, wanted := made(), made(), made()
+	Warm(running)
+	<-running.begun
+	Warm(quiet)
+	Warm(wanted)
+	if err := WaitPrepared(Background(t.Context()), quiet, time.Millisecond); !errors.Is(err, ErrPreparing) {
+		t.Fatalf("background work: %v", err)
+	}
+	if err := WaitPrepared(t.Context(), wanted, time.Millisecond); !errors.Is(err, ErrPreparing) {
+		t.Fatalf("a request: %v", err)
+	}
+	for _, e := range []*workersEngine{running, wanted, quiet} {
+		close(e.let)
+		if err := WaitPrepared(Background(t.Context()), e, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if running.workers != 1 || quiet.workers != 1 || wanted.workers != 4 {
+		t.Fatalf("workers: running %d, quiet %d, wanted %d", running.workers, quiet.workers, wanted.workers)
+	}
+	if got := strings.Count(log.String(), "waited_for=true"); got != 2 { // started and finished
+		t.Fatalf("waited_for=true %d times:\n%s", got, log)
+	}
+}
+
+// A small host keeps processors for its other requests.
+func TestWaitedCompileWorkersLeaveHalfOfTheProcessors(t *testing.T) {
+	before := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(before)
+	for procs, want := range map[int]int{1: 1, 2: 1, 3: 1, 4: 2, 6: 3, 8: 4, 32: 4} {
+		runtime.GOMAXPROCS(procs)
+		if got := waitedCompileWorkers(); got != want {
+			t.Fatalf("%d processors: %d workers, want %d", procs, got, want)
+		}
+	}
+}
+
+// The largest modules keep one worker, so that no compile needs more memory than
+// the largest one already does.
+func TestALargeModuleKeepsOneCompileWorker(t *testing.T) {
+	for size, want := range map[int]int{1 << 20: 4, maxManyWorkersModule: 4, maxManyWorkersModule + 1: 1, 99 << 20: 1} {
+		if got := workersFor(size, 4); got != want {
+			t.Fatalf("module of %d bytes: %d workers, want %d", size, got, want)
+		}
 	}
 }

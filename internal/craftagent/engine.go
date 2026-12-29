@@ -3,6 +3,8 @@ package craftagent
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"sync"
 
 	"github.com/crewship-ai/crewship/internal/craftengine"
 )
@@ -32,14 +34,43 @@ type EngineScoped struct {
 	Engine craftengine.Engine
 	// Files reads a file a call names, with the run's rights. Nil: none.
 	Files FileReader
+	// Author is the agent's name, for what a document records with its author.
+	Author string
+}
+
+// noting is ctx whose pictures are also noted on the candidate of a write.
+func (s EngineScoped) noting(ctx context.Context) (context.Context, func(*Candidate)) {
+	read := s.Files
+	var used []string
+	if read != nil {
+		var mu sync.Mutex
+		s.Files = func(ctx context.Context, path string, limit int64) ([]byte, error) {
+			b, err := read(ctx, path, limit)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil && !slices.Contains(used, path) {
+				used = append(used, path)
+			}
+			return b, err
+		}
+	}
+	return s.ctx(ctx), func(c *Candidate) { c.Files = used }
 }
 
 func (s EngineScoped) ctx(ctx context.Context) context.Context {
-	return context.WithValue(WithEngine(ctx, s.Engine), filesKey{}, s.Files)
+	return context.WithValue(context.WithValue(WithEngine(ctx, s.Engine), filesKey{}, s.Files), authorKey{}, s.Author)
 }
 
-// FileReader reads a file of the run, /output/<agent>/… or /crew/shared/…, of
-// at most limit bytes. It refuses with a *Refusal.
+type authorKey struct{}
+
+// Author is the name of the agent whose call it is, or "".
+func Author(ctx context.Context) string {
+	name, _ := ctx.Value(authorKey{}).(string)
+	return name
+}
+
+// FileReader reads a file a call names, by one of the forms PictureSource
+// describes, of at most limit bytes. It refuses with a *Refusal.
 type FileReader func(ctx context.Context, path string, limit int64) ([]byte, error)
 
 type filesKey struct{}
@@ -64,7 +95,10 @@ func (s EngineScoped) Read(ctx context.Context, doc Document, call Call, current
 	return s.Adapter.Read(s.ctx(ctx), doc, call, current)
 }
 func (s EngineScoped) Write(ctx context.Context, doc Document, call Call, base []byte) (Candidate, error) {
-	return s.Adapter.Write(s.ctx(ctx), doc, call, base)
+	ctx, note := s.noting(ctx)
+	c, err := s.Adapter.Write(ctx, doc, call, base)
+	note(&c)
+	return c, err
 }
 func (s EngineScoped) Verify(ctx context.Context, doc Document, t Tool, call Call, base, candidate []byte) error {
 	return s.Adapter.Verify(s.ctx(ctx), doc, t, call, base, candidate)
@@ -86,5 +120,8 @@ type scopedCopier struct {
 }
 
 func (c scopedCopier) WriteCopy(ctx context.Context, doc Document, call Call, base []byte) (Candidate, error) {
-	return c.copier.WriteCopy(c.scope.ctx(ctx), doc, call, base)
+	ctx, note := c.scope.noting(ctx)
+	out, err := c.copier.WriteCopy(ctx, doc, call, base)
+	note(&out)
+	return out, err
 }

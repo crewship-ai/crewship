@@ -1,5 +1,6 @@
-// COM-14: the routine page's save bar names the primary the way v67 does,
-// "Save as draft" — the edits become a draft, nothing goes live.
+// COM-14: the routine page's save bar says what its Save does. Edits that
+// become a draft say "Save as draft"; a name or a purpose alone goes live at
+// once, so there it says "Save".
 
 import * as React from "react"
 import { describe, it, expect, vi, beforeEach } from "vitest"
@@ -31,20 +32,41 @@ const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body
 
 beforeEach(() => {
   h.fetcher.mockReset()
-  h.fetcher.mockImplementation(async (url: string) => (url.endsWith("/weekly/draft") ? { ...json({}), ok: false, status: 404 } : json([])))
+  h.fetcher.mockImplementation(async (url: string) => (url.endsWith("/weekly/draft") ? json({ slug: "weekly", revision: 0, base_pipeline_id: "pipe-1", document: {} }) : json([])))
 })
 
+async function open(over: Partial<RoutineDetail> = {}) {
+  render(
+    <RoutinePage
+      routine={{ ...routine, ...over }} workspaceId="ws" records={[]} lifecycle="active" canEdit canManage canRun
+      onChanged={vi.fn()} onRun={vi.fn()} onOpenRun={vi.fn()} onGovernance={vi.fn()} onDelete={vi.fn()}
+    />,
+  )
+  await waitFor(() => expect(screen.queryByText(/Loading the current draft/)).toBeNull())
+}
+const rename = () => fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Weekly digest" } })
+const primary = () => within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: /^Save/ })
+
 describe("RoutinePage save bar", () => {
-  it("names the primary Save as draft", async () => {
-    render(
-      <RoutinePage
-        routine={routine} workspaceId="ws" records={[]} lifecycle="active" canEdit canManage canRun
-        onChanged={vi.fn()} onRun={vi.fn()} onOpenRun={vi.fn()} onGovernance={vi.fn()} onDelete={vi.fn()}
-      />,
-    )
-    await waitFor(() => expect(screen.queryByText(/Loading the current draft/)).toBeNull())
-    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Weekly digest" } })
-    const bar = within(screen.getByRole("region", { name: "Unsaved changes" }))
-    expect(bar.getByRole("button", { name: "Save as draft" })).toBeInTheDocument()
+  it("says Save when only the name changes, and saves it to the live routine", async () => {
+    await open()
+    rename()
+    expect(primary()).toHaveTextContent(/^Save$/)
+    fireEvent.click(primary())
+    await waitFor(() => expect(h.fetcher.mock.calls.some(([url]) => String(url).endsWith("/pipelines/save"))).toBe(true))
+    expect(h.fetcher.mock.calls.some(([url]) => String(url).endsWith("/pipelines/drafts"))).toBe(false)
+  })
+
+  it("says Save as draft once the definition changes too", async () => {
+    await open()
+    rename()
+    fireEvent.change(screen.getByLabelText(/^Cost cap per run/), { target: { value: "5" } })
+    expect(primary()).toHaveTextContent(/^Save as draft$/)
+  })
+
+  it("says Save as draft when the routine has no published version", async () => {
+    await open({ head_version: 0, draft_only: true })
+    rename()
+    expect(primary()).toHaveTextContent(/^Save as draft$/)
   })
 })

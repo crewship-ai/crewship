@@ -274,8 +274,8 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	addRequest("PUT", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaRequestV1", personaRequest)
 	addRequest("PATCH", "/api/v1/agents/{agentId}/learning", "RemainingAgentLearningRequestV1", object(map[string]any{"enabled": boolean(), "mode": str()}))
 	addRequest("PUT", "/api/v1/crews/{crewId}/persona", "RemainingCrewPersonaRequestV1", personaRequest)
-	crewPolicyRequest := object(map[string]any{"autonomy_level": str(), "behavior_mode": str(), "whole_run_approval": map[string]any{"type": "boolean", "nullable": true, "description": "Omitted or null preserves the current whole-run approval setting."}, "reason": str()})
-	crewPolicyRequest["required"] = []string{"autonomy_level", "behavior_mode"}
+	keepable := map[string]any{"type": "string", "nullable": true, "description": "Left out or null keeps the stored value. At least one of autonomy_level and behavior_mode is required."}
+	crewPolicyRequest := object(map[string]any{"autonomy_level": keepable, "behavior_mode": keepable, "whole_run_approval": map[string]any{"type": "boolean", "nullable": true, "description": "Omitted or null preserves the current whole-run approval setting."}, "reason": str()})
 	crewBudgetRequest := object(map[string]any{"limit_usd": map[string]any{"type": "number", "minimum": 0, "exclusiveMinimum": true, "maximum": 1e9}, "mode": map[string]any{"type": "string", "enum": []string{"soft", "hard", "tiered"}}})
 	crewBudgetRequest["required"] = []string{"limit_usd"}
 	addRequest("PUT", "/api/v1/crews/{crewId}/budget", "CrewBudgetRequestV1", crewBudgetRequest)
@@ -310,6 +310,27 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 		"created_at": str(), "path": str(), "agent_path": str(), "storage": attachmentStorage,
 		"modified_at": str(), "modified_by_name": str(), "current_size_bytes": integer(),
 	})))
+	// One chat's folder: a file by its path in the run that made it (rel_path),
+	// with the older files of that path as versions, newest first.
+	chatFile := func(extra map[string]any) map[string]any {
+		props := map[string]any{
+			"id": str(), "path": str(), "rel_path": str(), "name": str(), "size": integer(),
+			"mod_time": str(), "etag": str(), "place": str(), "actions": array(str()),
+		}
+		required := []string{"id", "path", "rel_path", "name", "size", "mod_time", "place", "actions"}
+		for key, value := range extra {
+			props[key] = value
+			required = append(required, key)
+		}
+		schema := object(props)
+		schema["required"] = required
+		return schema
+	}
+	chatFiles := object(map[string]any{
+		"files": array(chatFile(map[string]any{"versions": array(chatFile(nil))})), "truncated": boolean(),
+	})
+	chatFiles["required"] = []string{"files", "truncated"}
+	add("GET", "/api/v1/agents/{agentId}/chats/{chatId}/files", "RemainingAgentChatFilesV1", chatFiles)
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}")
 	add("PUT", "/api/v1/agents/{agentId}/files/save", "RemainingAgentFileSavedV1", object(map[string]any{"path": str(), "saved": boolean(), "message": str()}))
 	// Stop answers {id, status: "STOPPED", outcome} (#2879): outcome is

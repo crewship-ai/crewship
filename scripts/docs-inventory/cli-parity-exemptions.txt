@@ -17,9 +17,6 @@
 
 /api/health                                        unauthenticated liveness probe; `crewship doctor` reads /healthz
 GET /api/v1/auth/google/status                     retained legacy compatibility metadata, always enabled=false; current CLI and UI do not support Google sign-in and there is no CLI authentication action
-/api/v1/auth/forgot                                password-reset e-mail flow, driven from the login page
-/api/v1/auth/signup                                public browser registration; CLI seed uses authenticated member provisioning instead of enabling signup
-/api/v1/system/setup-status                        public browser setup/signup discovery; CLI seed authenticates its explicit target and does not alter signup policy
 /api/v1/oauth/callback                             provider redirect target; the browser lands here, `crewship oauth` only names it
 /api/v1/pages/runtime/bootstrap                    serves the page-runtime iframe HTML (#2472)
 /api/v1/client/{id}/open                           client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
@@ -37,15 +34,11 @@ GET /api/v1/auth/google/status                     retained legacy compatibility
 /api/v1/webhooks/{token}                           public dispatch route: the external sender drives it, `crewship routine webhooks` manages it
 /api/v1/webhooks/{token}/github-pull-request       public dispatch route for GitHub's PR events (#2558); management is `crewship routine webhooks`
 /api/v1/webhooks/{crewId}/{agentId}/trigger        public dispatch route signed with the agent webhook secret; `crewship agent rotate-webhook-secret` manages it
-POST /api/v1/auth/reset                            browser reset-link flow: the one-time token arrives in the e-mail /auth/forgot sends, and the login page submits it
 PUT /api/v1/crews/{crewId}                         alias of PATCH on the same handler; `crewship crew update` sends PATCH
 
 POST /api/v1/pages/{slug}/craft/import/{id}/initialize  browser publishes the converted document held by the server; craft import retrieves it and uses the ordinary initialize command path
-GET /api/v1/pages/{slug}/craft/document/operations  editor replays the saved operations over its local draft
-GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads the saved undo result
-POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder reverses an operation from the agent change card
-GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version
-POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls this automatically on first open; the CLI exposes the original through craft original-workbook
+GET /api/v1/pages/{slug}/craft/document/action       the mounted Sheet editor checks its session's available actions and recovers receipts after disconnects
+POST /api/v1/pages/{slug}/craft/document/action      the mounted Sheet editor saves pending cells and freezes input before changing rows or columns under its live admission
 
 # --- Pre-existing gaps: authenticated routes with no command when this gate was
 # introduced (2026-09-15). Listed so the count can only go down; each needs a
@@ -53,7 +46,6 @@ POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls 
 /api/v1/templates                                  legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
 /api/v1/templates/{templateId}                     legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
 /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}  the card in the chat; only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
-POST /api/v1/pages/{slug}/artifact/client-preview  a screen for the owner in Share, drawn from this answer; `crewship page artifact clients release` lists what can be approved
 GET /api/v1/pages/{slug}/artifact/client-preview/files/{sha256}  pictures and files of that screen; `crewship page artifact files get` reads the files of the App
 PUT /api/v1/pages/{slug}/artifact/content-access  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
 PUT /api/v1/pages/{slug}/artifact/public-link  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 public_link_sign_in)

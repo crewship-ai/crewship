@@ -27,7 +27,10 @@ it('says plainly that the local draft was deleted when read access goes',async()
  m.fetch.mockImplementation(()=>Promise.resolve(allowed?new Response(JSON.stringify(snapshot)):new Response(JSON.stringify({error:'not found'}),{status:404})))
  const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
  render(<QueryClientProvider client={client}><ArtifactProject workspaceId="w" slug="demo" /></QueryClientProvider>)
- fireEvent.click(await screen.findByRole('button',{name:'Edit source'}))
+ const edit=await screen.findByRole('button',{name:'Edit source'})
+ // It stays disabled until the kept draft is known.
+ await waitFor(()=>expect(edit).toBeEnabled())
+ fireEvent.click(edit)
  fireEvent.change(screen.getByLabelText('Source file'),{target:{value:'Private human source'}})
  allowed=false
  m.revoked=true

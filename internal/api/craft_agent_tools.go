@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/sheetedit"
 )
 
 // Native Craft tools for an agent run through the one craftagent layer
@@ -52,6 +53,8 @@ type craftAgentToolsRequest struct {
 	App    string `json:"app,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Source string `json:"source,omitempty"`
+	// FromDoc is a Word document of the run to make a PDF from.
+	FromDoc string `json:"from_doc,omitempty"`
 }
 
 // craftAgentDocumentsReply lists what the run may use. Names are untrusted.
@@ -72,6 +75,11 @@ type craftAgentDocumentLine struct {
 	Write        bool                   `json:"write"`
 	Handoff      craftagent.HandoffMode `json:"handoff"`
 	Enabled      bool                   `json:"enabled"`
+	// MadeFrom: the saved version of the Word document a PDF was made from.
+	MadeFrom *craftMadeFrom `json:"made_from,omitempty"`
+	// Start is what craft_create gives with a new document, for a workbook
+	// that takes many changes in one call.
+	Start *craftCreateStart `json:"start,omitempty"`
 }
 
 func replyCraftAgentRefusal(w http.ResponseWriter, r *craftagent.Refusal) {
@@ -112,6 +120,7 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 		}
 		unbound()
 	}
+	r = r.WithContext(m.accessReads.Context(r.Context(), m.human.pages.db))
 	gate := &craftNativeChatBuffer{header: http.Header{}}
 	r, allowed := m.human.pages.artifactAgentRequestMode(gate, r, false)
 	if !allowed {
@@ -160,7 +169,9 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 			replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonEngine, nil))
 			return
 		}
-		writeJSON(w, http.StatusOK, craftAgentDocumentsReply{Documents: append(documents, created...), Confirmations: answers})
+		documents = append(documents, created...)
+		m.craftDocumentsStart(r, a, documents)
+		writeJSON(w, http.StatusOK, craftAgentDocumentsReply{Documents: documents, Confirmations: answers})
 		return
 	}
 	if refusal != nil {
@@ -259,17 +270,16 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 	}
 	b.Document.AttachmentID = attachment
 	if scoped, ok := adapter.(craftagent.EngineScoped); ok {
-		scoped.Files = func(ctx context.Context, source string, limit int64) ([]byte, error) {
-			// The request carries who asks; the call's own time runs out sooner.
-			timed, cancel := context.WithCancel(r.Context())
-			defer cancel()
-			defer context.AfterFunc(ctx, cancel)()
-			data, err := m.craftCreateSource(r.WithContext(timed), a, source, limit)
-			if refusal := craftagent.AsRefusal(err); refusal != nil && refusal.Reason == craftagent.ReasonSource {
-				refusal.Message, refusal.Hint = "This file can't be used; nothing was saved.", "Read detail.message. Use a file from your own output folder or /crew/shared/."
-				return nil, refusal
+		pictures := &craftRunPictures{m: m, r: r, a: a}
+		scoped.Files = pictures.read
+		if host, ok := svc.Store.(*craftAgentHost); ok {
+			host.pictures = pictures
+			svc.Sharing = pictures
+			if ledger, ok := svc.Ledger.(*craftAgentDBLedger); ok {
+				ledger.pictures = pictures
 			}
-			return data, err
+		} else {
+			scoped.Files = nil // nobody would check the right again when saving
 		}
 		adapter = scoped
 	}
@@ -313,11 +323,8 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	}
 	var title string
 	_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&title)
-	format := "xlsx"
-	if strings.HasSuffix(strings.ToLower(title), ".xlsm") {
-		format = "xlsm"
-	}
-	write := !e.chat.viaAgentFiles && m.gridCraftMCPWriteAllowed(ctx, nil, a) && m.directMandate(ctx, e) == nil && m.chatRunWritable(ctx, e)
+	format := sheetFormat(title)
+	write := m.sheetAgentWrites(ctx, e)
 	source := craftagent.SourceAttached
 	if e.chat.shared {
 		source = craftagent.SourceShared
@@ -342,6 +349,7 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	if m.config.GridCraftMCPStructural != nil && flags.Enabled(ctx, a.WorkspaceID, gridCraftStructuralFlagApp) {
 		adapter.structural = m.config.GridCraftMCPStructural(qualified.profile)
 	}
+	adapter.edit = m.sheetEditEngine(ctx, a.WorkspaceID, qualified, format)
 	return svc, b, adapter, nil
 }
 
@@ -413,6 +421,8 @@ type gridCraftAgentAdapter struct {
 	manager   *craftsession.Manager
 	// structural is the hosted worker with the structural profile, nil when off.
 	structural *craftsession.Manager
+	// edit changes a whole workbook in one run (edit_workbook), nil when off.
+	edit sheetedit.Engine
 }
 
 // gridCraftStructuralFlagApp names the workspace flag craft_agent_tools_gridcraft_structural.
@@ -432,7 +442,7 @@ func (g *gridCraftAgentAdapter) Handoff(craftagent.Document) craftagent.HandoffM
 // With the structural profile the catalog comes from that worker: it lists a structural tool,
 // and a structural command of execute_command (x-crewship-commands), only when its preserving
 // writer saves that class. Such an entry is kept only when the host verifies the same class.
-func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Document) ([]craftagent.EngineTool, error) {
+func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.Document) ([]craftagent.EngineTool, error) {
 	var raws []json.RawMessage
 	structural := false
 	if g.structural != nil {
@@ -451,7 +461,26 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Do
 		}
 		raws, _ = result.([]json.RawMessage)
 	}
-	return gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural), nil
+	tools := gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural)
+	if g.edit != nil {
+		edit := craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.InPlaceDescription, InputSchema: json.RawMessage(sheetedit.InPlaceSchema), Next: gridCraftInPlaceNext}
+		if g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+			edit.Description, edit.InputSchema, edit.Next, edit.Whole = sheetedit.Description, json.RawMessage(sheetedit.Schema), gridCraftEditNext, true
+		}
+		standsIn, offered := g.editStandsIn(ctx, doc), g.m.sheetEditOffered(ctx, g.e, g.qualified, doc.Format)
+		for i := range tools {
+			if tools[i].Name == "write_range" {
+				if offered {
+					tools[i].Description += gridCraftSortNote
+				}
+				if standsIn {
+					tools[i].Description += " Only for values in one range: for values with formats, or in several places, call " + gridCraftEditTool + " once instead."
+				}
+			}
+		}
+		tools = append(tools, edit)
+	}
+	return tools, nil
 }
 
 // gridCraftEngineTools reads the hosted engine's catalog. A tool or command the engine marks
@@ -495,14 +524,22 @@ func (g *gridCraftAgentAdapter) Savable(ctx context.Context, doc craftagent.Docu
 	if g.qualified.application.Store.Format != mooring.NativeFormatWorkbook {
 		return false, craftagent.WithheldNotSavable
 	}
-	switch t.Class {
-	case craftagent.ClassContent:
-	case craftagent.ClassStructure:
+	switch {
+	case t.Class == craftagent.ClassContent:
+	case t.Name == gridCraftEditTool:
+		if g.edit == nil {
+			return false, craftagent.WithheldHostDisabled
+		}
+	case t.Class == craftagent.ClassStructure:
 		if _, ok := gridCraftStructuralOps[t.EngineName()]; !ok {
 			return false, craftagent.WithheldNotSavable
 		}
 		if g.structural == nil {
 			return false, craftagent.WithheldHostDisabled
+		}
+		if g.edit != nil && g.editStandsIn(ctx, doc) {
+			// Agents picked these first and then could not finish the request.
+			return false, craftagent.WithheldUse + gridCraftEditTool
 		}
 	default:
 		return false, craftagent.WithheldNotSavable
@@ -522,7 +559,11 @@ func gridCraftAgentCall(call craftagent.Call) (gridCraftMCPToolCall, *craftagent
 	}
 	parsed, reason := parseGridCraftMCPTool(raw, true)
 	if reason != "" {
-		return parsed, gridCraftAgentRefusal(reason)
+		refusal := gridCraftAgentRefusal(reason)
+		if why := gridCraftFormulaWhy(reason, raw); why != "" {
+			refusal.Detail = map[string]string{"host_reason": reason, "why": why}
+		}
+		return parsed, refusal
 	}
 	return parsed, nil
 }
@@ -579,9 +620,13 @@ func (g *gridCraftAgentAdapter) Commit(ctx context.Context, b craftagent.Binding
 		var refused struct {
 			Reason  string `json:"reason"`
 			AuditID string `json:"audit_id"`
+			Why     string `json:"why"`
 		}
 		_ = json.Unmarshal([]byte(text), &refused)
 		r := gridCraftAgentRefusal(refused.Reason)
+		if refused.Why != "" {
+			r.Detail = map[string]string{"why": refused.Why, "next": "Nothing was saved. Send the values as this says, with a new request_id."}
+		}
 		return craftagent.Outcome{Status: craftagent.StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, AuditID: refused.AuditID, Refusal: r}, nil
 	}
 	var saved craftNativeChatApplyResult

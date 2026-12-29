@@ -8,9 +8,8 @@ runner-minutes and holds runners the live groups are waiting for.
 
 A run is cancelled only when all of these hold:
   * it is a merge_group run of this repository that has not completed;
-  * its queue ref names the same PR as the group that started this run, with a
-    different base, and its run id is lower (it was created earlier);
-  * its queue ref no longer exists, so GitHub has discarded that group.
+  * its queue ref differs from the group that started this run, and its run id is lower (it was created earlier);
+  * its queue ref no longer exists and its head has not landed on main.
 Anything unexpected cancels nothing. The script never fails the caller.
 """
 import json
@@ -18,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 
 QUEUE_REF = re.compile(r'^(?:refs/heads/)?(gh-readonly-queue/main/pr-(\d+)-[0-9a-f]{40})$')
@@ -29,15 +29,15 @@ def queue_branch(ref):
     return (match[1], match[2]) if match else (None, None)
 
 
-def stale_runs(runs, repo, own_branch, own_pr, own_run_id):
-    """Candidate runs of older groups of the same PR. Ref existence is checked separately."""
+def stale_runs(runs, repo, own_branch, own_run_id):
+    """Candidate runs of older groups including PRs removed without requeueing. Ref existence is checked separately."""
     picked = []
     for run in runs:
-        branch, pr = queue_branch(run.get('head_branch'))
-        if (branch is None or pr != own_pr or branch == own_branch
+        branch, _ = queue_branch(run.get('head_branch'))
+        if (branch is None or branch == own_branch
                 or run.get('event') != 'merge_group' or run.get('status') not in ACTIVE
                 or (run.get('head_repository') or {}).get('full_name') != repo
-                or not isinstance(run.get('id'), int) or run['id'] >= own_run_id):
+                or type(run.get('id')) is not int or not 0 < run['id'] < own_run_id):
             continue
         picked.append(run)
     return picked
@@ -52,12 +52,22 @@ def ref_exists(repo, branch):
     if result.returncode == 0:
         return True
     # Only an explicit 404 proves the group is gone; any other error keeps the run.
-    return 'HTTP 404' not in result.stderr
+    return not result.stderr.strip().endswith('(HTTP 404)')
+
+
+def abandoned(repo, branch, run):
+    # Merging also removes the queue ref. Push CI can still need that run as
+    # evidence, so require a positive comparison against main before each POST.
+    sha = run.get('head_sha')
+    if not re.fullmatch(r'[0-9a-f]{40}', sha or '') or ref_exists(repo, branch):
+        return False
+    result = gh(f'repos/{repo}/compare/main...{sha}?per_page=1')
+    return result.returncode == 0 and json.loads(result.stdout).get('status') in ('ahead', 'diverged')
 
 
 def main():
     repo = os.environ['REPO']
-    own_branch, own_pr = queue_branch(os.environ.get('HEAD_REF'))
+    own_branch, _ = queue_branch(os.environ.get('HEAD_REF'))
     own_run_id = int(os.environ['RUN_ID'])
     if own_branch is None:
         print('not a main merge-queue ref; nothing to do')
@@ -67,17 +77,38 @@ def main():
         print(f'::warning::could not list merge-queue runs: {listed.stderr.strip()}')
         return
     runs = json.loads(listed.stdout).get('workflow_runs', [])
-    gone = {}
-    for run in stale_runs(runs, repo, own_branch, own_pr, own_run_id):
-        branch = run['head_branch']
-        if branch not in gone:
-            gone[branch] = not ref_exists(repo, branch)
-        if not gone[branch]:
-            print(f'keep run {run["id"]} ({run.get("name")}): {branch} still exists')
+    pending = []
+    for run in stale_runs(runs, repo, own_branch, own_run_id):
+        branch, _ = queue_branch(run['head_branch'])
+        if not abandoned(repo, branch, run):
             continue
-        cancel = gh('--method', 'POST', f'repos/{repo}/actions/runs/{run["id"]}/cancel')
-        state = 'cancelled' if cancel.returncode == 0 else f'not cancelled ({cancel.stderr.strip()})'
-        print(f'run {run["id"]} ({run.get("name")}) of abandoned {branch}: {state}')
+        path = f'repos/{repo}/actions/runs/{run["id"]}'
+        cancel = gh('--method', 'POST', path + '/cancel')
+        if cancel.returncode:
+            print(f'{path}: cancellation failed ({cancel.stderr.strip()})')
+            continue
+        print(f'{path}: cancellation requested for abandoned {branch}')
+        if run.get('run_attempt'):
+            pending.append((run, branch, path))
+
+    # A 202 accepts the request. Jobs guarded by always() can still run.
+    # Give all requests one shared grace period before bypassing those guards.
+    if pending:
+        time.sleep(30)
+    for run, branch, path in pending:
+        result = gh(path)
+        if result.returncode:
+            continue
+        latest = json.loads(result.stdout)
+        if (not stale_runs([latest], repo, own_branch, own_run_id)
+                or any(latest.get(k) != run[k] for k in ('id', 'run_attempt', 'head_branch', 'head_sha'))
+                or not abandoned(repo, branch, latest)):
+            continue
+        forced = gh('--method', 'POST', path + '/force-cancel')
+        if forced.returncode:
+            print(f'{path}: force-cancel failed ({forced.stderr.strip()})')
+        else:
+            print(f'{path}: force-cancel requested for abandoned {branch}')
 
 
 if __name__ == '__main__':

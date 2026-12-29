@@ -123,6 +123,9 @@ type DetectResult struct {
 // It auto-detects the container runtime (Docker, Podman, Colima, OrbStack, etc.)
 // and manages crew containers with security isolation (non-root, cap-drop ALL).
 type Provider struct {
+	// Tests can supply the host status of a simulated Podman process.
+	sandboxProcessStatus func(context.Context, string, int) ([]byte, error)
+
 	// mountWarnings keeps each dropped-mount warning to one line per crew,
 	// source and target instead of one per reuse check (crew_mounts.go).
 	mountWarnings sync.Map
@@ -156,6 +159,9 @@ type Provider struct {
 	// networkDisconnectHook, when set, can fail a service network detach.
 	// Tests only.
 	networkDisconnectHook func(netName string) error
+
+	// agentCLILimit replaces agentCLICheckLimit. Tests only.
+	agentCLILimit time.Duration
 
 	serviceOperation serviceOperationGate
 	client           *client.Client
@@ -894,6 +900,10 @@ const localCacheImagePrefix = "crewship-cache:"
 // error "pull access denied for crewship-cache, repository does not exist".
 var ErrCachedImageMissing = errors.New("cached devcontainer image missing locally; crew needs reprovisioning")
 
+// localImageInspectTimeout bounds one local inspect during a container start. A
+// busy engine has needed more than eight seconds for such a query.
+const localImageInspectTimeout = 20 * time.Second
+
 // ImagePresentLocally reports whether ref exists in the local image store,
 // distinguishing "definitely absent" (false, nil) from "couldn't tell"
 // (false, err). Exported so higher layers — notably the chatbridge
@@ -902,7 +912,11 @@ var ErrCachedImageMissing = errors.New("cached devcontainer image missing locall
 func (p *Provider) ImagePresentLocally(ctx context.Context, ref string) (bool, error) {
 	inspectCtx, cancel := context.WithTimeout(ctx, dockerutil.DefaultHeadTimeout)
 	defer cancel()
-	if _, err := p.client.ImageInspect(inspectCtx, ref); err != nil {
+	return p.imagePresent(inspectCtx, ref)
+}
+
+func (p *Provider) imagePresent(ctx context.Context, ref string) (bool, error) {
+	if _, err := p.client.ImageInspect(ctx, ref); err != nil {
 		if cerrdefs.IsNotFound(err) {
 			return false, nil
 		}
@@ -1002,7 +1016,14 @@ func (p *Provider) ensureImage(ctx context.Context, ref string) (imageProvenance
 		//
 		// Same rule the sidecar health check had to learn: a check that could
 		// not run must not be reported as a check that failed.
-		present, err := p.ImagePresentLocally(ctx, ref)
+		//
+		// The start depends on this answer, so a slow daemon is asked again.
+		// Callers of ImagePresentLocally carry on without one instead.
+		var present bool
+		err := dockerutil.QueryEngine(ctx, "inspect local image", func(ctx context.Context) (err error) {
+			present, err = p.imagePresent(ctx, ref)
+			return err
+		})
 		if err != nil {
 			return imageProvenance{}, fmt.Errorf("could not determine whether %s is present locally: %w", ref, err)
 		}
@@ -1014,10 +1035,12 @@ func (p *Provider) ensureImage(ctx context.Context, ref string) (imageProvenance
 
 	remoteDigest := p.digestResolver.Remote(ctx, ref)
 
-	// Cap ImageInspect with a short timeout. Older Docker Desktop versions
+	// Cap ImageInspect with a timeout. Older Docker Desktop versions
 	// could block indefinitely on remote registry references — the timeout
 	// treats that as "unknown local state" and lets the pull path decide.
-	inspectCtx, cancel := context.WithTimeout(ctx, dockerutil.DefaultHeadTimeout)
+	// Offline, that pull fails although the image is here, so the cap must
+	// outlast a busy daemon.
+	inspectCtx, cancel := context.WithTimeout(ctx, localImageInspectTimeout)
 	defer cancel()
 	inspect, inspectErr := p.client.ImageInspect(inspectCtx, ref)
 	localPresent := inspectErr == nil
@@ -1174,7 +1197,7 @@ func (p *Provider) ensureImage(ctx context.Context, ref string) (imageProvenance
 		// we just fetched. Ask the daemon instead of assuming, on a FRESH
 		// timeout — inspectCtx above was bounded before the pull and is long
 		// expired by now.
-		postCtx, postCancel := context.WithTimeout(ctx, dockerutil.DefaultHeadTimeout)
+		postCtx, postCancel := context.WithTimeout(ctx, localImageInspectTimeout)
 		defer postCancel()
 		post, postErr := p.client.ImageInspect(postCtx, ref)
 		if postErr != nil {
@@ -1905,6 +1928,7 @@ func verifySidecarIsLinuxELF(path string) error {
 // DaemonStorageInfo describes storage reported by the daemon. DockerRootDir
 // does not identify the containerd content/snapshot filesystem.
 type DaemonStorageInfo struct {
+	PodmanSocket    string `json:"-"`
 	RootDir         string
 	OperatingSystem string
 	Driver          string
@@ -1939,7 +1963,11 @@ func DaemonStorage(ctx context.Context, cli *client.Client) (DaemonStorageInfo, 
 	if err != nil {
 		return DaemonStorageInfo{}, err
 	}
-	return DaemonStorageInfo{RootDir: info.Info.DockerRootDir, OperatingSystem: info.Info.OperatingSystem,
+	var socket string
+	if info.Info.Driver == "overlay" && dockerutil.LocalPodmanSocket(cli.DaemonHost()) {
+		socket = cli.DaemonHost()
+	}
+	return DaemonStorageInfo{PodmanSocket: socket, RootDir: info.Info.DockerRootDir, OperatingSystem: info.Info.OperatingSystem,
 		Driver: info.Info.Driver, DriverStatus: info.Info.DriverStatus}, nil
 }
 

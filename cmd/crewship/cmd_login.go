@@ -607,7 +607,7 @@ func resolveLoginPassword(reader *bufio.Reader) (string, error) {
 		if err != nil && !errors.Is(err, io.EOF) {
 			return "", fmt.Errorf("read password from stdin: %w", err)
 		}
-		pw := strings.TrimSpace(line)
+		pw := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if pw == "" {
 			return "", fmt.Errorf("--password-stdin: no password on stdin")
 		}

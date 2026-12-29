@@ -95,41 +95,78 @@ func TestResolveOneEnvVar_ExactNameFirst(t *testing.T) {
 // not assigned to the agent, and the credential called that is a Codex or
 // Gemini login, allowed as the CLI's login file but refused to an MCP server.
 func TestResolve_WhenAReferenceStopsTheRun(t *testing.T) {
-	// The 420 combinations share a database; each has its own workspace, crew,
-	// agent and credential.
-	h, _, _, _ := covCfg2Rig(t)
-	value, combination := covEnc(t, "synthetic"), 0
+	// Bound the number of unrelated grants the resolver must walk. Each
+	// type gets its own database, with 60 distinct sets of fixture rows.
 	for _, typ := range []string{"SECRET", "GENERIC_SECRET", "CLI_TOKEN", "API_KEY", "AI_CLI_TOKEN", "OAUTH2", "PROVIDER_LOGIN"} {
-		for _, provider := range []string{"NONE", "GITHUB", "OPENAI", "ANTHROPIC", "GOOGLE"} {
-			for _, sensitivity := range []string{"STANDARD", "RESTRICTED", "SEALED"} {
-				t.Run(typ+"/"+provider+"/"+sensitivity, func(t *testing.T) {
-					for _, assignedAs := range []string{"GH_TOKEN", "OTHER_NAME"} {
-						for _, enforced := range []bool{false, true} {
-							combination++
-							id := func(kind string) string { return fmt.Sprintf("%s-%d", kind, combination) }
-							wsID, credID := id("ws"), id("cred")
-							mustExec(t, h.db, `INSERT INTO workspaces (id, name, slug) VALUES (?, 'Test', ?)`, wsID, wsID)
-							crewID := seedCrewRow(t, h.db, id("crew"), wsID, "Crew", id("crew"))
-							agentID := seedAgentRow(t, h.db, id("agent"), wsID, crewID, "Agent", id("agent"), "AGENT")
-							h.credDeliveryV2.Store(enforced)
-							covSeedMCPCred(t, h.db, wsID, "test-user-id", credID, "gh-token", typ, value, nil)
-							mustExec(t, h.db, `UPDATE credentials SET provider = ?, sensitivity = ? WHERE id = ?`, provider, sensitivity, credID)
-							mustExec(t, h.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority) VALUES (?, ?, ?, ?, 1)`, id("ac"), agentID, credID, assignedAs)
-							run := func(reference string) int {
-								mustExec(t, h.db, `DELETE FROM crew_mcp_servers`)
-								mustExec(t, h.db, `INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, command, env_json) VALUES ('m', ?, 'm', 'M', 'stdio', 'server', ?)`, crewID, `{"T":"`+reference+`"}`)
-								return covCfg2Resolve(t, h, agentID).Code
-							}
-							login := (typ == "AI_CLI_TOKEN" || typ == "PROVIDER_LOGIN") && (provider == "OPENAI" || provider == "GOOGLE")
-							want := login && assignedAs == "OTHER_NAME" && (enforced || sensitivity == "SEALED")
-							bare, ref := run("GH_TOKEN"), run("${GH_TOKEN}")
-							if got := bare == http.StatusOK && ref != bare; got != want {
-								t.Errorf("assigned as %s, enforced %v: bare name %d, reference %d", assignedAs, enforced, bare, ref)
-							}
+		t.Run(typ, func(t *testing.T) {
+			testReferenceStopsRun(t, typ)
+		})
+	}
+}
+
+func testReferenceStopsRun(t *testing.T, typ string) {
+	h, _, _, _ := covCfg2Rig(t)
+	// Prepare the fixture statements once per type. Each combination still owns fresh
+	// rows, and both spellings go through the full resolver.
+	prepare := func(query string) func(*testing.T, ...any) {
+		t.Helper()
+		stmt, err := h.db.PrepareContext(t.Context(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stmt.Close() })
+		return func(t *testing.T, args ...any) {
+			t.Helper()
+			if _, err := stmt.ExecContext(t.Context(), args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	workspace := prepare(`INSERT INTO workspaces (id, name, slug) VALUES (?, 'Test', ?)`)
+	crew := prepare(`INSERT INTO crews (id, workspace_id, name, slug, network_mode, container_memory_mb, container_cpus)
+		VALUES (?, ?, 'Crew', ?, 'free', 4096, 2.0)`)
+	agent := prepare(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, agent_role, status, cli_adapter, tool_profile, timeout_seconds, memory_enabled)
+		VALUES (?, ?, ?, 'Agent', ?, 'AGENT', 'IDLE', 'CLAUDE_CODE', 'CODING', 1800, 0)`)
+	credential := prepare(`INSERT INTO credentials (id, workspace_id, name, type, encrypted_value, status,
+		oauth_client_id, oauth_client_secret_enc, oauth_token_url, oauth_refresh_token_enc, oauth_token_expires_at,
+		created_by, created_at, updated_at)
+		VALUES (?, ?, 'gh-token', ?, ?, 'ACTIVE', '', '', '', '', '', 'test-user-id', datetime('now'), datetime('now'))`)
+	classify := prepare(`UPDATE credentials SET provider = ?, sensitivity = ? WHERE id = ?`)
+	assign := prepare(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority) VALUES (?, ?, ?, ?, 1)`)
+	clearServers := prepare(`DELETE FROM crew_mcp_servers`)
+	server := prepare(`INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, command, env_json)
+		VALUES ('m', ?, 'm', 'M', 'stdio', 'server', ?)`)
+	value, combination := covEnc(t, "synthetic"), 0
+	for _, provider := range []string{"NONE", "GITHUB", "OPENAI", "ANTHROPIC", "GOOGLE"} {
+		for _, sensitivity := range []string{"STANDARD", "RESTRICTED", "SEALED"} {
+			t.Run(provider+"/"+sensitivity, func(t *testing.T) {
+				for _, assignedAs := range []string{"GH_TOKEN", "OTHER_NAME"} {
+					for _, enforced := range []bool{false, true} {
+						combination++
+						id := func(kind string) string { return fmt.Sprintf("%s-%d", kind, combination) }
+						wsID, credID := id("ws"), id("cred")
+						crewID, agentID := id("crew"), id("agent")
+						workspace(t, wsID, wsID)
+						crew(t, crewID, wsID, crewID)
+						agent(t, agentID, wsID, crewID, agentID)
+						h.credDeliveryV2.Store(enforced)
+						credential(t, credID, wsID, typ, value)
+						classify(t, provider, sensitivity, credID)
+						assign(t, id("ac"), agentID, credID, assignedAs)
+						run := func(reference string) int {
+							clearServers(t)
+							server(t, crewID, `{"T":"`+reference+`"}`)
+							return covCfg2Resolve(t, h, agentID).Code
+						}
+						login := (typ == "AI_CLI_TOKEN" || typ == "PROVIDER_LOGIN") && (provider == "OPENAI" || provider == "GOOGLE")
+						want := login && assignedAs == "OTHER_NAME" && (enforced || sensitivity == "SEALED")
+						bare, ref := run("GH_TOKEN"), run("${GH_TOKEN}")
+						if got := bare == http.StatusOK && ref != bare; got != want {
+							t.Errorf("assigned as %s, enforced %v: bare name %d, reference %d", assignedAs, enforced, bare, ref)
 						}
 					}
-				})
-			}
+				}
+			})
 		}
 	}
 }

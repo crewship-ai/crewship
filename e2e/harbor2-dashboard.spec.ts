@@ -19,7 +19,8 @@ async function seed(page: Page) {
   }, PINNED)
 }
 
-/** Four kinds waiting: decisions, a failed run, issues for review, missed schedules. */
+/** Four kinds waiting: decisions, a failed run, an expiring key, missed schedules.
+ *  Issues for review are not a tile: Results & review lists them. */
 async function routeAttention(page: Page) {
   await page.route(/\/api\/v1\/inbox\?/, (route: Route) =>
     route.fulfill({
@@ -33,6 +34,9 @@ async function routeAttention(page: Page) {
         { id: "r2", identifier: "E2E-2", title: "Review two", status: "REVIEW", updated_at: new Date().toISOString() },
       ],
     }),
+  )
+  await page.route(/\/api\/v1\/credentials(\?|$)/, (route: Route) =>
+    route.fulfill({ json: [{ id: "k1", name: "E2E key", status: "ACTIVE", token_expires_at: new Date(Date.now() + 2 * 86_400_000 + 3_600_000).toISOString() }] }),
   )
 }
 
@@ -53,6 +57,9 @@ for (const [name, viewport, cols] of [
       await expect(tiles(page)).toHaveCount(4)
       const tops = await tiles(page).evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)))
       expect(new Set(tops).size).toBe(4 / cols)
+      // What waits for review is right below, each issue with its action.
+      const results = page.getByRole("region", { name: "Results & review" })
+      for (const title of ["Review one", "Review two"]) await expect(results.getByText(title)).toBeVisible()
     })
 
     test("page head: greeting size and no sticky period bar", async ({ page }) => {

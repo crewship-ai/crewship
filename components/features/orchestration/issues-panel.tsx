@@ -1,8 +1,9 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useMemo } from "react"
 import { AlertTriangle, Bot, CheckCircle2, Copy, ExternalLink, Inbox, Layers, MessageSquare, MoreHorizontal, Plus, Repeat, Star, User, UserRound } from "lucide-react"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/toast"
@@ -35,6 +36,7 @@ import { PRIORITY_TEXT, QUICK_VIEWS, STATUS_TEXT, normalStatus, type QuickView }
 import { activeFilterCount, type IssueFilters } from "@/hooks/use-issue-filters"
 import type { IssuePriority, Mission, MissionStatus, Project, SavedView } from "@/lib/types/mission"
 import type { CrewSummary } from "@/lib/types/orchestration"
+import { fullLink } from "@/lib/public-address"
 
 /** What the panel has selected: a quick view, a saved view or a project. */
 export type IssuesPanelSelection =
@@ -319,8 +321,8 @@ export function IssuesPanel({
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => {
-                        const url = `${window.location.origin}/issues?project=${encodeURIComponent(p.id)}`
-                        navigator.clipboard?.writeText(url).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
+                        const url = fullLink(`/issues?project=${encodeURIComponent(p.id)}`)
+                        writeClipboard(url).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
                       }}
                     >
                       <Copy className="size-3.5" /> Copy link

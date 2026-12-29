@@ -264,6 +264,8 @@ function ScopedCredentialPicker({
                 <Input
                   value={createName}
                   onChange={(ev) => setCreateName(ev.target.value)}
+                  // The form closes on the answer: what is added now would be lost.
+                  disabled={creating}
                   placeholder="github-token"
                   className="h-7 text-xs"
                   autoFocus
@@ -275,6 +277,7 @@ function ScopedCredentialPicker({
                   type="password"
                   value={createValue}
                   onChange={(ev) => setCreateValue(ev.target.value)}
+                  disabled={creating}
                   placeholder="ghp_xxxxxxxxxxxx"
                   className="h-7 text-xs font-mono"
                 />

@@ -27,6 +27,7 @@ const (
 	ReasonInstallFailed          Reason = "component_install_failed"
 	ReasonPlatformUnsupported    Reason = "platform_unsupported"
 	ReasonClockUnsupported       Reason = "clock_unsupported"
+	ReasonClockUnreadable        Reason = "clock_unreadable"
 	ReasonEngineStartFailed      Reason = "engine_start_failed"
 	ReasonEngineSelftestFailed   Reason = "engine_selftest_failed"
 	ReasonEditorIsolationFailed  Reason = "editor_isolation_failed"
@@ -61,7 +62,9 @@ func (r Reason) Message() string {
 	case ReasonPlatformUnsupported:
 		return "The application does not run on this operating system or processor yet."
 	case ReasonClockUnsupported:
-		return "This system has no suspend-aware clock for edit locks."
+		return "Word and Sheet do not run on this server's operating system yet. Documents are kept; to open them, run Crewship on Linux or macOS."
+	case ReasonClockUnreadable:
+		return "This server could not read the system clock that edit locks need, so Word and Sheet are unavailable. Documents are kept. See the server log, then restart Crewship."
 	case ReasonEngineStartFailed:
 		return "The document engine could not start. See the server log."
 	case ReasonEngineSelftestFailed:
@@ -101,7 +104,8 @@ type Component struct {
 	EngineSHA256   string `json:"engine_sha256,omitempty"`
 	EditorBundle   string `json:"editor_bundle,omitempty"`
 	Runtime        string `json:"runtime,omitempty"` // "wasm" or "native"
-	// Detail is the last installation error, for the administrator.
+	// Detail is the last installation error, or why the clock could not be
+	// read, for the administrator.
 	Detail string `json:"detail,omitempty"`
 }
 

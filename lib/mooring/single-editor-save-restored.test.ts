@@ -97,8 +97,8 @@ describe("an edit no save carries soon is kept in this browser (D12)", () => {
     vi.useFakeTimers()
     const r = sheet()
     r.controller.edited("doc:1")
-    await vi.advanceTimersByTimeAsync(LOCAL_CAPTURE_MS * 3)
-    expect(r.journal.persist, "online, the autosave keeps it").not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(LOCAL_CAPTURE_MS / 2)
+    expect(r.journal.persist).not.toHaveBeenCalled()
     r.controller.setOffline(true)
     await vi.advanceTimersByTimeAsync(1)
     expect(r.journal.persist).toHaveBeenCalledOnce()
@@ -128,8 +128,9 @@ describe("an edit no save carries soon is kept in this browser (D12)", () => {
     expect(r.last()?.phase).toBe("saving")
     r.controller.edited("doc:5")
     expect(r.last()?.phase, "the upload is still running").toBe("saving")
+    const before = r.journal.persist.mock.calls.length
     await vi.advanceTimersByTimeAsync(LOCAL_CAPTURE_MS + 50)
-    expect(r.journal.persist).toHaveBeenCalledTimes(2)
+    expect(r.journal.persist).toHaveBeenCalledTimes(before + 1)
     expect(r.kept.at(-1)).toBe(true)
     // The autosave of the newer edit comes due while the first save is still on its way: still saving.
     await vi.advanceTimersByTimeAsync(10_000)

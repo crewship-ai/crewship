@@ -63,6 +63,23 @@ func (o *Orchestrator) VerifyRuntimeIdle(ctx context.Context, crewID, containerI
 	}
 	ctx, cancel := context.WithTimeout(ctx, tmuxProbeTimeout)
 	defer cancel()
+	// A process that ends while its /proc entry is read leaves the census
+	// inconclusive, although the runtime may well be idle. It is taken again at
+	// once, within the same time limit. Only a complete census can say idle;
+	// without one the last observation error stands.
+	for attempt := 1; ; attempt++ {
+		err := o.runtimeCensus(ctx, containerID)
+		if !errors.Is(err, provider.ErrRuntimeObservation) || attempt == idleCensusAttempts || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
+// idleCensusAttempts bounds how often an inconclusive process census is taken.
+const idleCensusAttempts = 3
+
+// runtimeCensus reads the runtime's processes once.
+func (o *Orchestrator) runtimeCensus(ctx context.Context, containerID string) error {
 	// Read kernel process metadata using shell builtins, without requiring
 	// procps or collecting process arguments/environment. A disappearing or
 	// unreadable process makes the observation inconclusive.

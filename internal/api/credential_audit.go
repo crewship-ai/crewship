@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Retired material is checked after the audit append as well as by the
@@ -444,31 +445,67 @@ func parseTags(raw sql.NullString) []string {
 	return tags
 }
 
+const (
+	maxCredentialTags      = 8
+	maxCredentialTagLength = 32
+)
+
+// credentialTagsProblem says why a list somebody sent cannot be stored whole,
+// or "". Writers ask before normaliseTags, which would drop the rest silently.
+func credentialTagsProblem(in []string) string {
+	tags := distinctTags(in)
+	for _, t := range tags {
+		if utf8.RuneCountInString(t) > maxCredentialTagLength {
+			return fmt.Sprintf("a tag can have up to %d characters; %q is longer", maxCredentialTagLength, string([]rune(t)[:maxCredentialTagLength])+"…")
+		}
+	}
+	if len(tags) > maxCredentialTags {
+		return fmt.Sprintf("a credential can have up to %d different tags; got %d", maxCredentialTags, len(tags))
+	}
+	return ""
+}
+
+// credentialTagsIn reads the tags of a PATCH body; anything but a list is none.
+func credentialTagsIn(raw any) []string {
+	list, _ := raw.([]any)
+	var tags []string
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			tags = append(tags, s)
+		}
+	}
+	return tags
+}
+
 // normaliseTags trims, lowercases, dedupes, and caps the tag list to
 // keep storage predictable. Empty input → nil so the column stays
 // NULL rather than "[]"-as-text.
 func normaliseTags(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, t := range in {
-		t = strings.TrimSpace(strings.ToLower(t))
-		if t == "" || len(t) > 32 {
+	var out []string
+	for _, t := range distinctTags(in) {
+		if utf8.RuneCountInString(t) > maxCredentialTagLength {
 			continue
 		}
-		if _, ok := seen[t]; ok {
+		out = append(out, t)
+		if len(out) >= maxCredentialTags {
+			break
+		}
+	}
+	return out
+}
+
+// distinctTags is the whole list in its stored form, over the limits too:
+// what is compared must not lose a tag that is there.
+func distinctTags(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	var out []string
+	for _, t := range in {
+		t = strings.TrimSpace(strings.ToLower(t))
+		if _, ok := seen[t]; ok || t == "" {
 			continue
 		}
 		seen[t] = struct{}{}
 		out = append(out, t)
-		if len(out) >= 8 {
-			break
-		}
-	}
-	if len(out) == 0 {
-		return nil
 	}
 	return out
 }

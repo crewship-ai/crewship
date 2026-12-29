@@ -64,7 +64,7 @@ func TestGridCraftStructuralPolicyHasVerifiers(t *testing.T) {
 	p := craftagent.MustPolicy(craftapps.Sheet)
 	structural := 0
 	for _, pt := range p.Tools {
-		if pt.Class != craftagent.ClassStructure || pt.Blocked != "" {
+		if pt.Class != craftagent.ClassStructure || pt.Blocked != "" || pt.Name == gridCraftEditTool {
 			continue
 		}
 		structural++
@@ -282,6 +282,45 @@ func TestGridCraftChartPromptOnAnEngineWithoutTheStructuralWriter(t *testing.T) 
 	} {
 		if got := string(gridCraftStructuralUnavailableText(tc.reason, json.RawMessage(tc.params))); got != `{"reason":"`+tc.reason+`"}` {
 			t.Fatalf("%s: %s", tc.params, got)
+		}
+	}
+}
+
+// The same engine and edit_workbook: it is not listed, values can still be written,
+// and an agent that asks for it or calls it learns that this server lacks it.
+func TestEditWorkbookOnAnEngineWithoutIt(t *testing.T) {
+	g := &gridCraftAgentAdapter{}
+	g.qualified.application.Store.Format = mooring.NativeFormatWorkbook
+	a := rc5GridCraft{g}
+	svc := &craftagent.Service{Flags: craftagent.StaticFlags{craftapps.Sheet: true, gridCraftStructuralFlagApp: true}}
+	b := craftagent.Binding{WorkspaceID: "w", UserID: "u", AgentID: "a", Write: true,
+		Document: craftagent.Document{WorkspaceID: "w", PageID: "p", App: craftapps.Sheet, Format: "xlsx", Head: 4}}
+	res, err := svc.Tools(t.Context(), a, b, craftagent.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, tool := range res.Tools {
+		listed[tool.Name] = true
+	}
+	if listed[gridCraftEditTool] || !listed["set_cell"] || !listed["read_range"] {
+		t.Fatalf("listed %v", listed)
+	}
+	clear := func(what string, r *craftagent.Refusal) {
+		t.Helper()
+		if r == nil || r.Reason != craftagent.ReasonNotSavable || r.Retry != craftagent.RetryNever ||
+			!strings.Contains(r.Message, "does not offer that tool") || !strings.Contains(r.Hint, "newer version of this editor") {
+			t.Errorf("%s: %+v", what, r)
+		}
+	}
+	for _, name := range []string{gridCraftEditTool, "insert_chart"} {
+		_, err := svc.Tools(t.Context(), a, b, craftagent.Query{Tool: name})
+		clear("the schema of "+name, craftagent.AsRefusal(err))
+		out := svc.Call(t.Context(), a, b, craftagent.Call{Tool: name, BaseVersion: 4, RequestID: "r1",
+			Params: json.RawMessage(`{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":2}]}]}`)})
+		clear("a call of "+name, out.Refusal)
+		if out.Status != craftagent.StatusRefused || out.Version != 0 {
+			t.Errorf("%s: %+v", name, out)
 		}
 	}
 }

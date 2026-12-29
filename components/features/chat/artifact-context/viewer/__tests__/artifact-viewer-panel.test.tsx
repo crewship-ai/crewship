@@ -6,7 +6,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactElement } from "react"
-import { purgeOtherArtifactDrafts, setArtifactDraftStore } from "@/lib/artifact-drafts"
+import { purgeOtherArtifactDrafts, setArtifactDraftStore, suspendOtherArtifactDrafts } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
 import type { ArtifactViewerTarget } from "../../projects/artifact-viewer-context"
@@ -73,7 +73,8 @@ const err = (status: number, code: string) => Object.assign(new Error(code), { s
 beforeEach(() => {
   // Only desktop Chrome runs an App; elsewhere it shows its static view.
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
-  vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ files: [], live: false, notPictures: [] })
+  vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ source: [], files: [], live: false, notPictures: [] })
+  vi.spyOn(projectClient, "previewArtifactShare").mockResolvedValue({ endsPrivate: false, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "" })
   state.userId = "user-me"
   state.target = { slug: "launch" }
   state.snapshot = { data: snap(), isLoading: false, error: null, refetch: vi.fn() }
@@ -117,6 +118,30 @@ it("hides the Shared segment when the latest version is shared", async () => {
   expect(within(screen.getByRole("radiogroup", { name: "Version" })).getAllByRole("radio")).toHaveLength(1)
   expect(screen.getByText("Shared")).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
+})
+
+it("offers the shared version again while the artifact is private", async () => {
+  state.snapshot.data = snap({ shared_version: 3, private_audience: true })
+  vi.mocked(projectClient.previewArtifactShare).mockResolvedValue({ endsPrivate: true, version: 3, latestVersion: 3, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "list-1" })
+  render(<ArtifactViewerPanel />)
+  fireEvent.click(screen.getByRole("button", { name: "Share" }))
+  expect(await screen.findByText(/This artifact stops being private./)).toBeInTheDocument()
+  await confirmShare()
+  expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3, confirm: true, review_token: "list-1" }, expect.anything())
+})
+
+it("never says Shared while the artifact is private: the header, the switch, the notice and the history", () => {
+  state.snapshot.data = snap({ shared_version: 3, private_audience: true })
+  const { unmount } = render(<ArtifactViewerPanel />)
+  expect(screen.getAllByText("Was shared").length).toBeGreaterThan(0)
+  expect(screen.queryByText("Shared")).toBeNull()
+  unmount()
+  state.snapshot.data = snap({ private_audience: true, manifest: { ...snap().manifest, version: 2 } })
+  render(<ArtifactViewerPanel />)
+  expect(screen.getByText("Draft")).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "Was shared · v2" })).toBeInTheDocument()
+  expect(screen.getByText(/You see v2, which was shared. The artifact is private now, so readers can’t open it. Latest is v3./)).toBeInTheDocument()
+  expect(screen.queryByText(/people with the link/)).toBeNull()
 })
 
 it("switches to the shared version and offers to share the latest", async () => {
@@ -347,7 +372,7 @@ it("names version authors You or Agent instead of account and run ids", async ()
 it("shares only when the viewer can write, after confirming", async () => {
   render(<ArtifactViewerPanel />)
   fireEvent.click(screen.getByRole("button", { name: "Share" }))
-  expect(screen.getByText(/People with access will see v3. Later versions stay private until you share them./)).toBeInTheDocument()
+  expect(screen.getByText("v3 becomes the version that readers see.")).toBeInTheDocument()
   await confirmShare()
   expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
   cleanup()
@@ -360,6 +385,7 @@ it.each([[403, "You can't open this artifact"], [404, "This artifact isn't avail
   state.snapshot = { data: undefined, isLoading: false, error: err(status, "forbidden"), refetch: vi.fn() }
   render(<ArtifactViewerPanel />)
   expect(screen.getByText(message)).toBeInTheDocument()
+  if (status === 404) expect(screen.getByText("Check your workspace or ask the sender for a link you can open.")).toBeVisible()
   expect(screen.queryByText("Launch site")).toBeNull()
 })
 
@@ -401,6 +427,9 @@ it("keeps the last project through a transient refresh failure", async () => {
   state.snapshot = { data: snap(), isLoading: false, error: err(0, "unavailable"), refetch: vi.fn() }
   render(<ArtifactViewerPanel />)
   expect(screen.getByTitle(/Preview of/)).toBeInTheDocument()
+  expect(screen.getByText(/Updates paused.*version 3/)).toBeVisible()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(state.snapshot.refetch).toHaveBeenCalledOnce()
 })
 
 for (const phase of ["working", "answered"] as const) {
@@ -895,4 +924,72 @@ it("draws what the entry point names, never HTML that lies beside app.json", asy
   const own = show("index.html", app, html("index.html"))
   await waitFor(() => expect(own.container.querySelector("iframe")).not.toBeNull())
   expect(screen.queryByText(/^App (Houses|refused)$/)).toBeNull()
+})
+
+it("opens a stored comment that is slow to read without a word, for its own author only", async () => {
+  vi.useFakeTimers()
+  const mine = JSON.stringify(["author", "artifact-viewer-comment", "ws1", "p1"])
+  const disk = new Map([[mine, "Stored comment"]])
+  let slow = true
+  setArtifactDraftStore({
+    capture: async () => [], removeCaptured: async () => {},
+    get: async row => { if (slow) throw new Error("too slow"); return disk.get(JSON.stringify(row)) },
+    put: async (row, text) => { disk.set(JSON.stringify(row), text) },
+    delete: async row => { disk.delete(JSON.stringify(row)) }, purge: async () => { disk.clear() },
+  })
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const signIn = async (person: string) => { state.userId = person; await suspendOtherArtifactDrafts(person) }
+  const box = () => screen.getByRole("textbox", { name: "Comment" })
+  const words = /You can't write a comment here yet/
+  try {
+    await signIn("author")
+    const view = render(<ArtifactViewerPanel />)
+    await wait(3_000)
+    expect(screen.queryByText(/could not be opened|write a comment here yet/)).toBeNull()
+    selectHero()
+    expect(box()).toBeDisabled()
+    await wait(28_000)
+    expect(screen.getByText(words)).toBeInTheDocument()
+    expect(box()).toBeDisabled()
+    // Back to an earlier project before the next one was read: locked again, and its own text comes.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    slow = false; await wait(0)
+    expect(box()).toHaveValue("Stored comment")
+    slow = true
+    for (const page of ["p2", "p1"]) { state.snapshot.data = snap({ page_id: page }); view.rerender(<ArtifactViewerPanel />); await wait(0) }
+    expect(box()).toBeDisabled()
+    expect(box()).toHaveValue("")
+    await wait(31_000)
+    expect(screen.getByText(words)).toBeInTheDocument()
+    // Someone else signs in while the read is still being repeated.
+    await signIn("next-person")
+    view.rerender(<ArtifactViewerPanel />)
+    expect(screen.queryByText(words)).toBeNull()
+    slow = false
+    await wait(30_000)
+    view.unmount()
+    const next = render(<ArtifactViewerPanel />)
+    await wait(1_000)
+    selectHero()
+    expect(box()).toHaveValue("")
+    await signIn("author")
+    next.unmount()
+    render(<ArtifactViewerPanel />)
+    await wait(1_000)
+    expect(box()).toHaveValue("Stored comment")
+    expect([...disk]).toEqual([[mine, "Stored comment"]])
+  } finally { setArtifactDraftStore(undefined); vi.useRealTimers(); await suspendOtherArtifactDrafts("user-me") }
+})
+
+it("a person who cannot comment is not told about comment drafts", async () => {
+  vi.useFakeTimers()
+  const get = vi.fn(async () => { throw new Error("too slow") })
+  setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get, put: async () => {}, delete: async () => {}, purge: async () => {} })
+  state.snapshot.data = snap({ can_write: false, can_comment: false, can_send_to_agent: false })
+  try {
+    render(<ArtifactViewerPanel />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+    expect(screen.queryByText(/write a comment here yet/)).toBeNull()
+    expect(get).not.toHaveBeenCalled()
+  } finally { setArtifactDraftStore(undefined); vi.useRealTimers() }
 })

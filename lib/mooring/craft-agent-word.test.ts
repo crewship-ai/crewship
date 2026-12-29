@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { handoverRequest, createWordCraftAgentTarget, wordDroppedList, wordImportDropped, wordImportDroppedText } from "./craft-agent-word"
+import { handoverRequest, createWordCraftAgentTarget, wordDroppedList, wordDroppedName, wordImportDropped, wordImportDroppedText } from "./craft-agent-word"
 import type { CraftAgentVersionEvent } from "./craft-agent-tools"
 
 const event = (version: string, extra: Partial<CraftAgentVersionEvent> = {}): CraftAgentVersionEvent => ({
@@ -121,6 +121,34 @@ describe("what the import left out", () => {
     const text = wordImportDroppedText([{ part: "a.xml", namespaces: ["x"] }, { part: "b.xml", namespaces: ["x"] }, { part: "c.xml", namespaces: ["x"] }])
     expect(text.detail).toContain("a.xml, b.xml and 1 more")
     expect(text.detail).toContain("The agent won't edit this document.")
+    expect(text.detail).not.toMatch(/tracked|attach the file to a chat again/)
+  })
+
+  it("says in plain words that tracked table rows and cells are not kept", () => {
+    const mark = "http://schemas.openxmlformats.org/wordprocessingml/2006/main#trPr/del"
+    const { detail } = wordImportDroppedText([{ part: "word/document.xml", namespaces: [mark] }])
+    expect(detail).toContain("can't keep tracked changes that insert, delete or merge table rows or cells")
+    expect(detail).toContain("No version of this document has it; the original file still does.")
+    expect(detail).not.toMatch(/Extension markup|word\/|trPr/)
+    expect(detail).toContain("accept or reject them in Word and attach the file to a chat again. The agent can edit the new document.")
+    const both = wordImportDroppedText([{ part: "word/document.xml", namespaces: ["urn:x-zz", mark] }]).detail
+    expect(both).toContain("can't keep tracked changes")
+    expect(both).toContain("Extension markup in word/document.xml")
+    expect(both).toContain("attach the file to a chat again.")
+    expect(both).not.toContain("The agent can edit the new document.")
+  })
+
+  it("does not claim a loss when the file could not be checked", () => {
+    const unchecked = "http://schemas.openxmlformats.org/wordprocessingml/2006/main#unchecked"
+    const only = wordImportDroppedText([{ part: "word/document.xml", namespaces: [unchecked] }])
+    expect(only.title).toBe("The original file may have had content this editor can't keep.")
+    expect(only.detail).toBe("We couldn't check the whole file for tracked changes that insert, delete or merge table rows or cells. If it had any, this document doesn't keep them. The agent won't edit this document.")
+    expect(wordDroppedName(unchecked)).toBe("tracked table rows and cells not checked")
+    const lost = wordImportDroppedText([{ part: "word/document.xml", namespaces: [unchecked] }, { part: "word/header1.xml", namespaces: ["http://schemas.openxmlformats.org/wordprocessingml/2006/main#trPr/ins"] }])
+    expect(lost.title).toContain("had content")
+    expect(lost.detail).toContain("nobody can accept or reject")
+    expect(lost.detail).toContain("couldn't check the whole file")
+    expect(lost.detail).not.toContain("The agent can edit the new document.")
   })
 })
 

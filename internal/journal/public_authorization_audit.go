@@ -41,6 +41,7 @@ func PublicAuthorizationAudit(e Entry) Entry {
 		delete(e.Payload, "capabilities")
 	case EntryPageGrantAdded, EntryPageGrantRemoved:
 		delete(e.Payload, "previous_grant")
+		delete(e.Payload, "previous_grants")
 		delete(e.Payload, "grant")
 	case EntryType("page.folder_acl_changed"):
 		delete(e.Payload, "previous_acl")

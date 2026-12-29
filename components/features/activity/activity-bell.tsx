@@ -58,13 +58,15 @@ export function ActivityBell() {
   const router = useRouter()
   const { workspaceId } = useWorkspace()
   const [open, setOpen] = useState(false)
-  const { runs: agentRuns } = useActiveRuns(workspaceId)
+  const { runs: agentRuns, error: agentError, refresh: refreshAgents } = useActiveRuns(workspaceId)
   const {
     runs: liveRuns,
     activeCount,
     awaitingApproval,
     recentRuns,
     recentDashboardRuns,
+    error: routineError,
+    refresh: refreshRoutines,
   } = useActiveRoutineRuns()
 
   const liveTotal = activeCount + agentRuns.length
@@ -102,6 +104,11 @@ export function ActivityBell() {
           // not finish chip and today's tally count across it. Falls back for
           // a provider that predates the wider slice.
           recentRuns={recentDashboardRuns ?? recentRuns}
+          unread={Boolean(agentError || routineError)}
+          onRetry={() => {
+            void refreshAgents()
+            refreshRoutines()
+          }}
           onNavigate={() => setOpen(false)}
           onOpenItem={(href) => {
             setOpen(false)
@@ -169,6 +176,8 @@ function ActivityPanelBody({
   liveTotal,
   awaitingApproval,
   recentRuns,
+  unread,
+  onRetry,
   onNavigate,
   onOpenItem,
 }: {
@@ -178,6 +187,9 @@ function ActivityPanelBody({
   liveTotal: number
   awaitingApproval: number
   recentRuns: PipelineRun[]
+  /** Some of the runs could not be read, so an empty list says nothing. */
+  unread: boolean
+  onRetry: () => void
   onNavigate: () => void
   onOpenItem: (href: string) => void
 }) {
@@ -226,7 +238,7 @@ function ActivityPanelBody({
             <StatusPill size="md" tone="warn" label={`${awaitingApproval} waiting for you`} />
           ) : undefined
         }
-        meta={liveTotal > 0 ? `${liveTotal} live` : "nothing live"}
+        meta={liveTotal > 0 ? `${liveTotal} live` : unread ? undefined : "nothing live"}
       />
 
       {/* The connection, the fleet and the container builds (v67 "Now"
@@ -249,7 +261,8 @@ function ActivityPanelBody({
       )}
 
       <BarMenuBody>
-        {total === 0 ? (
+        {unread && <p role="alert" className="px-3 py-2 type-row text-destructive">Some runs could not be loaded. <button type="button" className="underline" onClick={onRetry}>Retry</button></p>}
+        {unread && shown.length === 0 ? null : total === 0 ? (
           <BarMenuEmpty icon={Activity} message="Nothing running right now" />
         ) : shown.length === 0 ? (
           <BarMenuEmpty icon={Activity} message={chip === "failed" ? "Nothing failed lately" : chip === "waiting" ? "Nobody is waiting on you" : "Nothing running right now"} />
@@ -270,7 +283,7 @@ function ActivityPanelBody({
 
       <BarMenuFooter>
         <span data-testid="activity-footer-tally" className="type-meta tabular-nums text-muted-foreground">
-          {today.more ? `${TERMINAL_WINDOW}+` : today.count} completed today
+          {unread && today.count === 0 ? "" : `${today.more ? `${TERMINAL_WINDOW}+` : today.count} completed today`}
           {today.costUsd > 0 ? ` · $${today.costUsd.toFixed(2)}` : ""}
         </span>
         <BarMenuFooterLink asChild onClick={onNavigate}>

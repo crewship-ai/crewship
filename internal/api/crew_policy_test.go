@@ -42,9 +42,9 @@ func TestCrewPolicy_WholeRunApprovalOptInPreservedWhenOmitted(t *testing.T) {
 	path := "/api/v1/crews/" + crewID + "/policy"
 	for _, enabled := range []bool{true, false} {
 		for _, body := range []any{
-			crewPolicyUpdateBody{AutonomyLevel: "guided", BehaviorMode: "warn", WholeRunApproval: &enabled},
+			crewPolicyUpdateBody{AutonomyLevel: ptr("guided"), BehaviorMode: ptr("warn"), WholeRunApproval: &enabled},
 			map[string]any{"autonomy_level": "guided", "behavior_mode": "warn"},
-			crewPolicyUpdateBody{AutonomyLevel: "guided", BehaviorMode: "warn", WholeRunApproval: nil},
+			crewPolicyUpdateBody{AutonomyLevel: ptr("guided"), BehaviorMode: ptr("warn"), WholeRunApproval: nil},
 		} {
 			w := doPolicyRequest(h, http.MethodPut, path, body, wsID, "u1")
 			if w.Code != 200 {
@@ -70,8 +70,8 @@ func TestCrewPolicy_Put_HappyPath(t *testing.T) {
 	h, wsID, crewID := setupPolicyHandler(t)
 
 	body := crewPolicyUpdateBody{
-		AutonomyLevel: "trusted",
-		BehaviorMode:  "warn",
+		AutonomyLevel: ptr("trusted"),
+		BehaviorMode:  ptr("warn"),
 		Reason:        "engineering crew has earned the uplift",
 	}
 	w := doPolicyRequest(h, http.MethodPut, "/api/v1/crews/"+crewID+"/policy", body, wsID, "u1")
@@ -107,8 +107,8 @@ func TestCrewPolicy_Put_RejectsBogusEnum(t *testing.T) {
 	h, wsID, crewID := setupPolicyHandler(t)
 
 	body := crewPolicyUpdateBody{
-		AutonomyLevel: "yolo",
-		BehaviorMode:  "warn",
+		AutonomyLevel: ptr("yolo"),
+		BehaviorMode:  ptr("warn"),
 	}
 	w := doPolicyRequest(h, http.MethodPut, "/api/v1/crews/"+crewID+"/policy", body, wsID, "u1")
 	if w.Code != http.StatusBadRequest {
@@ -125,8 +125,8 @@ func TestCrewPolicy_Put_RejectsForbiddenFullBlock(t *testing.T) {
 	h, wsID, crewID := setupPolicyHandler(t)
 
 	body := crewPolicyUpdateBody{
-		AutonomyLevel: "full",
-		BehaviorMode:  "block",
+		AutonomyLevel: ptr("full"),
+		BehaviorMode:  ptr("block"),
 		Reason:        "want both autonomy AND block — should fail",
 	}
 	w := doPolicyRequest(h, http.MethodPut, "/api/v1/crews/"+crewID+"/policy", body, wsID, "u1")
@@ -143,8 +143,8 @@ func TestCrewPolicy_Put_FullRequiresReason(t *testing.T) {
 	h, wsID, crewID := setupPolicyHandler(t)
 
 	body := crewPolicyUpdateBody{
-		AutonomyLevel: "full",
-		BehaviorMode:  "warn",
+		AutonomyLevel: ptr("full"),
+		BehaviorMode:  ptr("warn"),
 		// no reason
 	}
 	w := doPolicyRequest(h, http.MethodPut, "/api/v1/crews/"+crewID+"/policy", body, wsID, "u1")
@@ -161,7 +161,7 @@ func TestCrewPolicy_Put_CrossWorkspace_Rejected(t *testing.T) {
 	execOrFatal(t, h.db, `INSERT INTO workspaces (id, name, slug) VALUES ('ws2', 'WS2', 'ws2')`)
 	execOrFatal(t, h.db, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('cr2', 'ws2', 'Crew2', 'crew2')`)
 
-	body := crewPolicyUpdateBody{AutonomyLevel: "trusted", BehaviorMode: "warn"}
+	body := crewPolicyUpdateBody{AutonomyLevel: ptr("trusted"), BehaviorMode: ptr("warn")}
 	// caller's workspace context is ws1
 	w := doPolicyRequest(h, http.MethodPut, "/api/v1/crews/cr2/policy", body, "ws1", "u1")
 	if w.Code != http.StatusNotFound {
@@ -252,5 +252,90 @@ func mustDecode(t *testing.T, raw []byte, dst any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, dst); err != nil {
 		t.Fatalf("decode: %v\nbody: %s", err, string(raw))
+	}
+}
+
+// One value alone changes only itself: the other keeps what is stored, which
+// may be what another admin has just set.
+func TestCrewPolicy_Put_OneValueKeepsTheOther(t *testing.T) {
+	h, wsID, crewID := setupPolicyHandler(t)
+	path := "/api/v1/crews/" + crewID + "/policy"
+	put := func(body map[string]any) (int, crewPolicyResponse, string) {
+		t.Helper()
+		w := doPolicyRequest(h, http.MethodPut, path, body, wsID, "u1")
+		var got crewPolicyResponse
+		if w.Code == http.StatusOK {
+			mustDecode(t, w.Body.Bytes(), &got)
+		}
+		return w.Code, got, w.Body.String()
+	}
+	stored := func() string {
+		t.Helper()
+		var level, mode string
+		if err := h.db.QueryRow(`SELECT autonomy_level, behavior_mode FROM crews WHERE id = ?`, crewID).Scan(&level, &mode); err != nil {
+			t.Fatal(err)
+		}
+		return level + "/" + mode
+	}
+
+	if code, got, raw := put(map[string]any{"behavior_mode": "block"}); code != 200 || got.AutonomyLevel != "guided" || got.BehaviorMode != "block" {
+		t.Fatalf("mode alone: %d %s", code, raw)
+	}
+	if code, got, raw := put(map[string]any{"autonomy_level": "trusted"}); code != 200 || got.AutonomyLevel != "trusted" || got.BehaviorMode != "block" {
+		t.Fatalf("level alone: %d %s", code, raw)
+	}
+	if got := stored(); got != "trusted/block" {
+		t.Fatalf("stored %s", got)
+	}
+
+	// The rules judge the resulting pair, not only what was sent.
+	for name, body := range map[string]map[string]any{
+		"full over a stored block": {"autonomy_level": "full", "reason": "trial"},
+		"neither value":            {"reason": "nothing to change"},
+		"only whole-run approval":  {"whole_run_approval": true},
+		"an empty level":           {"autonomy_level": ""},
+		"an unknown mode":          {"behavior_mode": "shout"},
+	} {
+		if code, _, raw := put(body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, code, raw)
+		}
+	}
+	if got := stored(); got != "trusted/block" {
+		t.Fatalf("a refused change was stored: %s", got)
+	}
+	if code, _, raw := put(map[string]any{"autonomy_level": "full", "behavior_mode": "warn", "reason": "trial"}); code != 200 {
+		t.Fatalf("full with warn: %d %s", code, raw)
+	}
+	if code, _, _ := put(map[string]any{"behavior_mode": "block", "reason": "careful"}); code != http.StatusBadRequest {
+		t.Fatal("block was stored beside full")
+	}
+}
+
+// Two people each change one value at the same moment. Either order may win,
+// but the forbidden pair must never be stored.
+func TestCrewPolicy_Put_RacingHalvesNeverStoreTheForbiddenPair(t *testing.T) {
+	h, wsID, crewID := setupPolicyHandler(t)
+	path := "/api/v1/crews/" + crewID + "/policy"
+	for i := 0; i < 20; i++ {
+		if w := doPolicyRequest(h, http.MethodPut, path, map[string]any{"autonomy_level": "trusted", "behavior_mode": "warn"}, wsID, "u1"); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+		start := make(chan struct{})
+		codes := make(chan int, 2)
+		for _, body := range []map[string]any{{"autonomy_level": "full", "reason": "trial"}, {"behavior_mode": "block"}} {
+			go func() {
+				<-start
+				codes <- doPolicyRequest(h, http.MethodPut, path, body, wsID, "u1").Code
+			}()
+		}
+		close(start)
+		a, b := <-codes, <-codes
+		if a+b != http.StatusOK+http.StatusBadRequest {
+			t.Fatalf("round %d: answers %d and %d, want one saved and one refused", i, a, b)
+		}
+		var forbidden int
+		if err := h.db.QueryRow(`SELECT COUNT(*) FROM crews WHERE id = ? AND autonomy_level = 'full' AND behavior_mode = 'block'`, crewID).Scan(&forbidden); err != nil || forbidden != 0 {
+			t.Fatalf("round %d: forbidden pair stored (%v)", i, err)
+		}
 	}
 }

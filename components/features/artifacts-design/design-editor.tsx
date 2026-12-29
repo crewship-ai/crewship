@@ -1,12 +1,17 @@
 "use client"
 
+import { sharedName } from "@/components/features/artifacts-library/sharing/shared-label"
+import { writeClipboard } from "@/lib/clipboard"
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react"
 import dynamic from "next/dynamic"
 import { ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronLeft, ChevronRight, Download, Eye, EyeOff, Frame, ImagePlus, Info, Layers, Lock, LockOpen, MessageSquare, MousePointer2, Play, Plus, Redo2, Save, Scan, SlidersHorizontal, Square, Trash2, Type, Undo2, ZoomIn, ZoomOut, X } from "lucide-react"
 import * as Y from "yjs"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
+import { artifactDraftKey } from "@/lib/artifact-drafts"
+import { useCommentDraft } from "@/hooks/use-comment-draft"
+import { CommentDraftNotice } from "@/components/features/chat/artifact-context/viewer/comment-draft-notice"
 import { artifactsDesignHideLock, artifactsDesignPrototype, artifactsDesignShapeStyle, artifactsDesignTextStyle } from "@/lib/feature-flags"
 import { Button } from "@/components/ui/button"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceField, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
@@ -17,9 +22,9 @@ import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactSlot, ArtifactTool, A
 import { enterFullscreen, exitFullscreen } from "@/components/features/artifacts-library/kinds/canvas-fullscreen"
 import { cn } from "@/lib/utils"
 import type { DesignConnection, DesignPeer } from "./design-provider"
-import { useDesign } from "./use-design"
+import { useDesign, type DesignRestore } from "./use-design"
 import { readablePeerFill } from "./peer-colors"
-import { clearDesignNodeFields, designHiddenIds, designLockedIds, designNodes, designShapeStyle, DESIGN_RADIUS, DESIGN_STROKE_WIDTH, DESIGN_FONT_SIZE, DESIGN_FONT_WEIGHTS, DESIGN_LINE_HEIGHT, designTextStyle, designLinkTarget, designScreenOf, removeDesignNode, reorderDesignNode, restoreDesignConflict, safeImageSource, setDesignNodeLink, upsertDesignNode, type DesignConflict, type DesignNode, type DesignNodeType, type DesignOrderMove } from "./design-document"
+import { clearDesignNodeFields, designConflictIdentity, designHiddenIds, lostDesignText, designLockedIds, designNodes, designShapeStyle, DESIGN_RADIUS, DESIGN_STROKE_WIDTH, DESIGN_FONT_SIZE, DESIGN_FONT_WEIGHTS, DESIGN_LINE_HEIGHT, designTextStyle, designLinkTarget, designScreenOf, removeDesignNode, reorderDesignNode, safeImageSource, setDesignNodeLink, upsertDesignNode, type DesignConflict, type DesignNode, type DesignNodeType, type DesignOrderMove } from "./design-document"
 import { DesignNodeShape } from "./design-node-shape"
 import { DesignPrototypePlayer } from "./design-prototype-player"
 import { DesignExportButton } from "./design-export-button"
@@ -86,9 +91,9 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const session = useSessionSafe()
  const commentPageId = design.query.data?.page_id
  const commentKey = artifactDraftKey("design-comment", session?.data?.user?.id, workspaceId, !design.query.isError ? commentPageId : null)
- const [draftState, setDraftState] = useState<{ key: string | null; text: string }>({ key: null, text: "" })
- const draft = draftState.key === commentKey ? draftState.text : ""
- const currentDraft = useRef({ key: commentKey, text: draft }); currentDraft.current = { key: commentKey, text: draft }
+ const mayWriteComment = design.query.data?.can_comment !== false && Boolean(design.query.data?.can_comment || design.query.data?.can_edit)
+ const stored = useCommentDraft(commentKey, mayWriteComment)
+ const draft = stored.text
  const [delivery, setDelivery] = useState<Record<string, string>>({})
  const [commentError, setCommentError] = useState("")
  const [downloadError, setDownloadError] = useState("")
@@ -103,16 +108,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const continueScope=JSON.stringify([human,workspaceId,commentPageId])
  useEffect(()=>{continueEpoch.current++;setContinueOpen(false);setContinuing(false);setContinued(null);setContinueError("");return()=>{continueEpoch.current++}},[continueScope])
  const agent = useArtifactAgentDispatch(workspaceId, design.query.data?.page_id, design.query.data?.origin, Boolean(design.query.data?.can_edit && !design.query.isError), "design")
- useEffect(() => {
-  let active = true
-  if (commentKey) void loadArtifactDraft(commentKey).then(text => { if (active) setDraftState({ key: commentKey, text }) }, () => { if (active) setCommentError("Private draft could not be opened. Your stored copy is retained; reconnect and reopen.") })
-  return () => { active = false }
- }, [commentKey])
- const changeDraft = (value: string) => {
-  if (!commentKey || draftState.key !== commentKey) return
-  setDraftState({ key: commentKey, text: value })
-  void writeArtifactDraft(commentKey, value).catch(() => setCommentError("Draft storage failed. Keep this tab open."))
- }
+ const changeDraft = (value: string) => void stored.change(value).catch(() => setCommentError("Draft storage failed. Keep this tab open."))
  // One or more selected layers (#5217): Shift or Ctrl/⌘ click and a marquee add to it.
  const [selectedIds, setSelectedIds] = useState<string[]>([])
  const setSelectedId = (id: string | null) => setSelectedIds(id ? [id] : [])
@@ -171,6 +167,8 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  // A phone reviews: it may select and comment, never change the canvas (Harbor 2 v87).
  const reviewOnly = framed && phone && design.editable
  const canChange = design.editable && !reviewOnly
+ // Empty because nothing arrived yet, not because the Design has no screens.
+ const canvasLoading = canChange && !design.arrived && (design.connection === "connecting" || design.connection === "connected")
  // Read current CRDT flags at mutation time, including inherited parent flags.
  const currentEditableIds = useCallback((visibleOnly = false) => {
   const nodes = design.doc ? designNodes(design.doc) : []
@@ -185,7 +183,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const order = (move: DesignOrderMove) => { if (selected && design.doc && canEditSelected && currentEditableIds().has(selected.id)) reorderDesignNode(design.doc, selected.id, move) }
  const add = (type: DesignNodeType) => {
   if (!design.doc || !canChange) return
-  const id = crypto.randomUUID()
+  const id = randomUUIDv4()
   const frame = type !== "frame" ? selectedFrame ?? frames[0]?.id : undefined
   const count = design.nodes.filter(node => node.parentId === frame && node.type !== "frame").length
   const node: DesignNode = {
@@ -209,7 +207,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const viewport = useRef<HTMLDivElement | null>(null)
  const [viewportElement, setViewportElement] = useState<HTMLDivElement | null>(null)
  const attachViewport = useCallback((element: HTMLDivElement | null) => { viewport.current = element; setViewportElement(element) }, [])
- const [placed, setPlaced] = useState<{ fit: true } | { fit: false; view: DesignView }>(() => framed ? { fit: true } : { fit: false, view: { scale: 1, x: 0, y: 0 } })
+ const [placed, drawPlaced] = useState<{ fit: true } | { fit: false; view: DesignView }>(() => framed ? { fit: true } : { fit: false, view: { scale: 1, x: 0, y: 0 } })
  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 })
  const [focus, setFocus] = useState(0)
  const [layersOpen, setLayersOpen] = useState(false)
@@ -239,12 +237,16 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const view: DesignView = placed.fit ? fitted : placed.view
  const scale = view.scale
  const fittedNow = useRef(fitted); fittedNow.current = fitted
- const viewNow = useRef(view); viewNow.current = view
+ // What was last asked for. The browser can send several events before React draws the first, so whatever starts
+ // from the view starts from here, never from the one on the screen.
+ const placedNow = useRef(placed)
+ const setPlaced = useCallback((next: typeof placed) => { placedNow.current = next; drawPlaced(next) }, [])
+ const viewNow = useCallback((): DesignView => placedNow.current.fit ? fittedNow.current : placedNow.current.view, [])
  const setView = (next: DesignView) => setPlaced({ fit: false, view: next })
- /** Changes the view from whatever it is when React applies the change, so quick wheel events add up. */
- const changeView = useCallback((change: (view: DesignView) => DesignView) => setPlaced(previous => ({ fit: false, view: change(previous.fit ? fittedNow.current : previous.view) })), [])
+ const changeView = useCallback((change: (view: DesignView) => DesignView) => setPlaced({ fit: false, view: change(viewNow()) }), [setPlaced, viewNow])
  const center = (): Point => ({ x: viewportSize.width / 2, y: (viewportSize.height + fitOptions.top - fitOptions.bottom) / 2 })
  const step = (direction: 1 | -1) => {
+  const view = viewNow(), scale = view.scale
   const next = direction > 0 ? ZOOM_STEPS.find(value => value > scale + 0.001) : [...ZOOM_STEPS].reverse().find(value => value < scale - 0.001)
   setView(zoomAround(view, center(), next ?? (direction > 0 ? ZOOM_STEPS.at(-1)! : ZOOM_STEPS[0])))
  }
@@ -352,7 +354,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
     if ((started?.kind === "group" || started?.kind === "group-resize") && started.moved) restoreGroup(started)
     if (started?.kind === "marquee") { setMarquee(null); setSelectedIds(started.base) }
     const ids = [...touches.current.keys()].slice(-2) as [number, number]
-    gesture.current = { kind: "pinch", ids, view, from: pinchOf(touches.current.get(ids[0])!, touches.current.get(ids[1])!) }
+    gesture.current = { kind: "pinch", ids, view: viewNow(), from: pinchOf(touches.current.get(ids[0])!, touches.current.get(ids[1])!) }
     setPanning(true)
     return
    }
@@ -403,13 +405,14 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   if (intent === "select") return
   if (intent === "move" && node) gesture.current = { kind: "move", pointerId: event.pointerId, start: at, id: node.id, x: Number(node.x) || 0, y: Number(node.y) || 0, moved: false, touch: event.pointerType === "touch" }
   else if (intent === "pan") {
-   gesture.current = { kind: "pan", pointerId: event.pointerId, start: at, view, moved: false, touch: event.pointerType === "touch", button: event.button, ...(node ? { tapNode: node.id } : {}) }
+   gesture.current = { kind: "pan", pointerId: event.pointerId, start: at, view: viewNow(), moved: false, touch: event.pointerType === "touch", button: event.button, ...(node ? { tapNode: node.id } : {}) }
    setPanning(true)
   }
   capture(event)
  }
  const pressMove = (event: PointerEvent<HTMLDivElement>) => {
   const at = local(event)
+  const view = viewNow(), scale = view.scale
   design.setCursor(toCanvas(view, at))
   if (event.pointerType === "touch" && touches.current.has(event.pointerId)) touches.current.set(event.pointerId, at)
   const current = gesture.current
@@ -422,7 +425,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   if (current.pointerId !== event.pointerId) return
   const dx = at.x - current.start.x, dy = at.y - current.start.y
   if (!current.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
-  if (!current.moved && placed.fit) setView(view) // a drag holds the view still, even if the fitted area changes
+  if (!current.moved && placedNow.current.fit) setView(view) // a drag holds the view still, even if the fitted area changes
   current.moved = true
   if (current.kind === "pan") setView(panBy(current.view, dx, dy))
   else if (current.kind === "marquee") {
@@ -491,11 +494,11 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    if (event.key === "]" || event.key === "[") { const toEnd = (event.ctrlKey || event.metaKey) && !event.altKey; order(event.key === "]" ? (toEnd ? "front" : "forward") : (toEnd ? "back" : "backward")); event.preventDefault(); return }
   }
   const pan: Record<string, [number, number]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }
-  if (pan[event.key]) { setView(panBy(view, ...pan[event.key])); event.preventDefault() }
+  if (pan[event.key]) { setView(panBy(viewNow(), ...pan[event.key])); event.preventDefault() }
   else if (event.key === "+" || event.key === "=") { step(1); event.preventDefault() }
   else if (event.key === "-") { step(-1); event.preventDefault() }
   else if (event.shiftKey && (event.key === "!" || event.code === "Digit1")) { setPlaced({ fit: true }); event.preventDefault() }
-  else if (event.shiftKey && (event.key === ")" || event.code === "Digit0")) { setView(zoomAround(view, center(), 1)); event.preventDefault() }
+  else if (event.shiftKey && (event.key === ")" || event.code === "Digit0")) { setView(zoomAround(viewNow(), center(), 1)); event.preventDefault() }
  }
  // Wheel and Safari's pinch need non-passive listeners to keep the page itself still.
  useEffect(() => {
@@ -514,7 +517,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   // them as well as the touch pointers, which already pinch: ignore them there.
   let pinchStart: DesignView | null = null
   type SafariGesture = Event & { scale: number; clientX: number; clientY: number }
-  const gestureStart = (event: Event) => { event.preventDefault(); pinchStart = touches.current.size || gesture.current ? null : viewNow.current }
+  const gestureStart = (event: Event) => { event.preventDefault(); pinchStart = touches.current.size || gesture.current ? null : viewNow() }
   const gestureChange = (event: Event) => {
    event.preventDefault()
    const pinch = event as SafariGesture
@@ -531,7 +534,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    element.removeEventListener("gesturechange", gestureChange)
    element.removeEventListener("gestureend", gestureEnd)
   }
- }, [viewportElement, changeView])
+ }, [viewportElement, changeView, setPlaced, viewNow])
  // Space + drag pans with the canvas focused, or with the pointer over it while
  // nothing else has focus; a focused button, menu or text field keeps its Space.
  // Leaving the window (blur) ends any gesture where it started.
@@ -614,7 +617,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   }
  }
  const continueDesign=async()=>{
-  if(!human||!commentPageId||!design.doc||!data.can_edit||version||!continueName.trim()||continuing)return
+  if(!human||!commentPageId||!design.doc||!design.arrived||!data.can_edit||version||!continueName.trim()||continuing)return
   const epoch=++continueEpoch.current
   setContinuing(true);setContinueError("")
   try{
@@ -628,16 +631,13 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   finally{if(continueEpoch.current===epoch)setContinuing(false)}
  }
  const sendComment = async () => {
-  if (!selected || !draft.trim() || !commentKey || draftState.key !== commentKey) return
-  const submitted = { key: commentKey, text: draft, revision: artifactDraftRevision(commentKey) }
+  const submitted = stored.submitted()
+  if (!selected || !draft.trim() || !submitted) return
   setCommentError("")
   try {
    const checkpoint = design.editable ? await design.save.mutateAsync("Checkpoint before feedback") : undefined
    const posted = await design.comment.mutateAsync({ version: checkpoint?.version ?? viewedVersion, path: "design.json", selector: selected.id, quote: String(selected.text ?? selected.name ?? "").length <= 2000 ? String(selected.text ?? selected.name ?? "") : "", text: draft.trim(), send_to_agent: Boolean(data?.origin && data?.can_edit) })
-   if (currentDraft.current.key === submitted.key && currentDraft.current.text === submitted.text && artifactDraftRevision(submitted.key) === submitted.revision) {
-    void clearArtifactDraft(submitted.key, submitted.text, submitted.revision).catch(() => setCommentError("Comment saved; local draft cleanup failed."))
-    setDraftState({ key: submitted.key, text: "" })
-   }
+   void stored.settle(submitted).stored.catch(() => setCommentError("Comment saved; local draft cleanup failed."))
    if (data?.origin && data?.can_edit) {
     setDelivery(previous => ({ ...previous, [posted.id]: "Sending to agent…" }))
     const accepted = await agent.dispatch(posted)
@@ -647,12 +647,14 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  }
  const statusText = version ? `Version ${version}` : data.read_only ? design.unsynced ? "Read only · Design editing is turned off · unsent changes stay in this browser" : "Read only · Design editing is turned off" : historyFull ? "History full · changes kept in this browser" : design.unsynced && data.can_edit === false ? "Read only · unsent changes stay in this browser and come back when you can edit again" : design.connection === "connected" ? design.unsynced ? "Live · sending changes…" : !design.editable ? "Connected · read only" : design.dirty ? "Live · changes saved as you work" : "Live · up to date" : design.connection === "denied" ? "Access changed · reopen to continue" : design.connection === "rejected" ? "The server refused changes made in this browser (too large or invalid) · they will not sync" : design.connection === "connecting" ? "Connecting…" : "Offline · changes kept in this browser"
  const sendsToAgent = Boolean(data.origin && data.can_edit)
+ // This connection does not come back by itself. A refused change also ends editing here, though the person may still edit.
+ const syncStopped = Boolean(data.can_edit) && !reviewOnly && !version && (design.connection === "quota" || design.connection === "rejected")
  const banners = <>
-  {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${crypto.randomUUID().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
+  {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||!design.arrived||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${randomUUIDv4().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{!design.arrived && !version && <p role="status" className="text-xs text-muted-foreground">{canvasLoading ? "The canvas is loading. You can continue in a new Design when it is here." : design.connection === "offline" ? "The canvas is not connected, so there is nothing to copy yet. You can continue in a new Design when it is connected again." : "The connection closed before the canvas arrived, so there is nothing to copy yet. Reload the page to load it."}</p>}{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
   {continued?.scope===continueScope&&<div role="status" className="border-b px-4 py-3 text-sm"><p>A new Design contains the copied canvas. This original canvas, its history and your unsent feedback remain here.</p><a className="underline" href={`/artifacts/${encodeURIComponent(continued.page)}?workspace_id=${encodeURIComponent(workspaceId)}`} target="_blank" rel="noopener noreferrer">Open new Design</a></div>}
   {failure && !historyFull && <p role="alert" className="border-b px-4 py-2 text-sm text-destructive">{failure.message}</p>}
   {design.connection==="quota"&&!historyFull&&<p role="alert" className="border-b px-4 py-2 text-sm">Storage capacity is full. Your changes are kept in this browser and nothing was deleted. Save a version to open the recovery choices.</p>}
-  {design.conflicts.map((conflict, index) => <DesignConflictNotice key={`${conflict.id}-${index}`} conflict={conflict} canRestore={canChange && Boolean(design.doc)} onRestore={() => { if (design.doc) restoreDesignConflict(design.doc, conflict); design.dismissConflict(conflict) }} onDismiss={() => design.dismissConflict(conflict)} />)}
+  {design.conflicts.map(conflict => <DesignConflictNotice key={designConflictIdentity(conflict)} conflict={conflict} canRestore={canChange && design.synced} waiting={syncStopped ? "stopped" : !canChange || design.synced ? undefined : design.connection === "connecting" || design.connection === "connected" ? "loading" : "offline"} onRestore={() => design.restoreConflict(conflict)} onDismiss={() => design.dismissConflict(conflict)} />)}
   {addressPending && <p role="status" className="border-b px-4 py-2 text-sm">The requested version will open when your local changes are saved. Keep this canvas open while they are pending.</p>}
   {design.draftError && <p role="alert" className="border-b px-4 py-2 text-sm">Browser draft storage is unavailable or full. Keep this window open until connected and save a version.</p>}
  </>
@@ -732,10 +734,10 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const historyPanel = <>
   {!framed && <h2 className="mb-3 text-sm font-semibold">History</h2>}
   {framed && design.editable && <Button className="mb-3 w-full" variant="outline" disabled={design.save.isPending || design.connection !== "connected"} onClick={() => design.save.mutate("Saved from Design editor")}><Save className="size-4" /> Save version</Button>}
-  {Boolean(design.versions.data?.shared_version) && <a className="mb-3 inline-block text-xs underline" target="_blank" rel="noopener noreferrer" href={`/artifacts?design=1&item=${encodeURIComponent(slug)}&version=${design.versions.data!.shared_version}&workspace_id=${encodeURIComponent(workspaceId)}`}>Open shared version {design.versions.data!.shared_version}</a>}
+  {Boolean(design.versions.data?.shared_version) && <a className="mb-3 inline-block text-xs underline" target="_blank" rel="noopener noreferrer" href={`/artifacts?design=1&item=${encodeURIComponent(slug)}&version=${design.versions.data!.shared_version}&workspace_id=${encodeURIComponent(workspaceId)}`}>Open {design.versions.data?.private_audience === true ? "the version that was shared:" : "shared version"} {design.versions.data!.shared_version}</a>}
   <Button className="mb-3 w-full" variant={version ? "outline" : "secondary"} onClick={() => setVersion(undefined)}>{data.can_edit ? "Live canvas" : "Current view"}</Button>
   {design.versions.isError && <p role="alert" className="text-sm text-destructive">{design.versions.error.message}</p>}
-  {design.versions.data?.versions.map(item => <div key={item.version} className="mb-3 rounded border p-3 text-xs"><button className="w-full text-left" onClick={() => setVersion(item.version)}><span className="font-medium">Version {item.version}</span>{item.version === design.versions.data?.shared_version && <span className="ml-2 text-muted-foreground">Shared</span>}<p className="mt-1 text-muted-foreground">{item.message || "Design checkpoint"}</p>{item.created_at && <p className="mt-1 text-muted-foreground">{new Date(item.created_at).toLocaleString()}</p>}</button>{data.can_edit && <div className="mt-2 flex gap-2"><Button size="sm" variant="outline" disabled={design.restore.isPending} onClick={() => design.restore.mutate(item.version, { onSuccess: () => setVersion(undefined) })}>Restore</Button>{data.can_share === true && <Button size="sm" variant="ghost" disabled={design.share.isPending} onClick={() => design.share.mutate(item.version)}>Share</Button>}</div>}</div>)}
+  {design.versions.data?.versions.map(item => <div key={item.version} className="mb-3 rounded border p-3 text-xs"><button className="w-full text-left" onClick={() => setVersion(item.version)}><span className="font-medium">Version {item.version}</span>{item.version === design.versions.data?.shared_version && <span className="ml-2 text-muted-foreground">{sharedName(design.versions.data?.private_audience)}</span>}<p className="mt-1 text-muted-foreground">{item.message || "Design checkpoint"}</p>{item.created_at && <p className="mt-1 text-muted-foreground">{new Date(item.created_at).toLocaleString()}</p>}</button>{data.can_edit && <div className="mt-2 flex gap-2"><Button size="sm" variant="outline" disabled={design.restore.isPending} onClick={() => design.restore.mutate(item.version, { onSuccess: () => setVersion(undefined) })}>Restore</Button>{data.can_share === true && <Button size="sm" variant="ghost" disabled={design.share.isPending} onClick={() => design.share.mutate(item.version)}>Share</Button>}</div>}</div>)}
  </>
  const propertiesPanel = <>
   {!framed && <h2 className="mb-4 text-sm font-semibold">Properties</h2>}
@@ -768,15 +770,16 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
     const layers = movable.filter(id => design.nodes.find(node => node.id === id)?.type !== "frame")
     return layers.length > 0 && <Button variant="ghost" className="w-full text-destructive" onClick={() => { const doc = design.doc; if (doc) doc.transact(() => { for (const id of layers) removeDesignNode(doc, id) }, "editor"); setSelectedIds(chosen.filter(id => !layers.includes(id))) }}><Trash2 className="size-4" />Delete {layers.length} {layers.length === 1 ? "layer" : "layers"}</Button>
    })()}
-  </div> : <p className="text-sm text-muted-foreground">Select a screen or layer to see its properties.{canChange && " Add your first screen using the toolbar."}</p>}
+  </div> : <p className="text-sm text-muted-foreground">Select a screen or layer to see its properties.{canChange && !canvasLoading && " Add your first screen using the toolbar."}</p>}
  </>
- const composer = (label: string) => <div className="mb-4 space-y-2">
+ const composer = (label: string) => stored.status === "revoked" ? <CommentDraftNotice draft={stored} className="mb-4" /> : <div className="mb-4 space-y-2">
   <p className="text-xs text-muted-foreground">{selected ? `On ${selected.name || selected.type}` : "Select a layer on the canvas to leave precise feedback."}</p>
-  <textarea disabled={!commentKey || draftState.key !== commentKey} aria-label={label} className="min-h-20 w-full rounded border bg-background p-2 text-sm" placeholder="What should change?" value={draft} onChange={event => changeDraft(event.target.value)} />
+  <textarea disabled={!stored.ready} aria-label={label} className="min-h-20 w-full rounded border bg-background p-2 text-sm" placeholder="What should change?" value={draft} onChange={event => changeDraft(event.target.value)} />
   <Button size="sm" disabled={!selected || !draft.trim() || design.comment.isPending || design.save.isPending} onClick={() => { void sendComment() }}>{sendsToAgent ? "Send to agent" : "Save comment"}</Button>
+  <CommentDraftNotice draft={stored} />
   {commentError && <p role="alert" className="text-xs text-destructive">{commentError}</p>}
  </div>
- const mayComment = data.can_comment !== false && Boolean(data.can_comment || data.can_edit)
+ const mayComment = mayWriteComment
  const commentsPanel = <>
   {!framed && <h2 className="mb-3 text-sm font-semibold">Comments</h2>}
   {design.comments.isError && <p role="alert" className="mb-3 text-xs text-destructive">{design.comments.error.message}</p>}
@@ -807,7 +810,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    const next = Math.max(0, Math.min(artboards.length - 1, index))
    setFocus(next)
    const target = artboards[next] && box([artboards[next]])
-   if (target && !(phone && placed.fit)) setView(focusView(view, target, fitOptions))
+   if (target && !(phone && placedNow.current.fit)) setView(focusView(viewNow(), target, fitOptions))
   }
   return <section aria-label="Design editor" className="relative flex min-h-0 flex-1 flex-col bg-muted/40 text-foreground" data-design-connection={design.connection} data-design-review={reviewOnly ? "phone" : undefined}>
    {hasBanners && <div className={cn("relative z-[11] shrink-0 bg-background", phone ? "mt-14" : "mt-16")}>{banners}</div>}
@@ -866,7 +869,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    {layersOpen && !phone && <ArtifactSlot name="panel" label="Layers">
     <div className="flex items-center gap-2 border-b px-3 py-2 text-xs font-semibold text-muted-foreground">Layers <span className="ml-auto font-normal">{design.nodes.length}</span></div>
     <div className="flex min-h-0 flex-1 flex-col overflow-auto py-1">
-     {frames.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
+     {frames.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{canvasLoading ? "The canvas is loading." : canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
      {layerList}
     </div>
    </ArtifactSlot>}
@@ -899,7 +902,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
   <div className="flex min-h-0 flex-1 flex-col md:flex-row">
    <aside className="flex max-h-40 shrink-0 flex-col overflow-auto border-b md:max-h-none md:w-48 md:border-b-0 md:border-r" aria-label="Layers">
     <div className="flex items-center gap-2 px-3 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Screens <span className="ml-auto">{frames.length}</span></div>
-    {frames.length === 0 && <p className="px-3 pb-3 text-xs text-muted-foreground">{canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
+    {frames.length === 0 && <p className="px-3 pb-3 text-xs text-muted-foreground">{canvasLoading ? "The canvas is loading." : canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
     {layerList}
    </aside>
    <div className="relative flex min-h-96 min-w-0 flex-1 flex-col">
@@ -986,19 +989,26 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Two people changed one text from a stale canvas and only one text stayed on it. */
-function DesignConflictNotice({ conflict, canRestore, onRestore, onDismiss }: { conflict: DesignConflict; canRestore: boolean; onRestore: () => void; onDismiss: () => void }) {
+function DesignConflictNotice({ conflict, canRestore, waiting, onRestore, onDismiss }: { conflict: DesignConflict; canRestore: boolean; waiting?: "loading" | "offline" | "stopped"; onRestore: () => Promise<DesignRestore>; onDismiss: () => void }) {
+ const [restoring, setRestoring] = useState(false)
+ const [unconfirmed, setUnconfirmed] = useState(false)
+ const restoreText = () => {
+  setRestoring(true); setUnconfirmed(false)
+  void onRestore().then(result => setUnconfirmed(result === "unconfirmed"), () => setUnconfirmed(true)).finally(() => setRestoring(false))
+ }
  const [copy, setCopy] = useState<"" | "copied" | "failed">("")
- const lost = conflict.kept === "mine" ? conflict.theirs : conflict.mine
- const copyText = () => { void navigator.clipboard.writeText(lost).then(() => setCopy("copied"), () => setCopy("failed")) }
+ const lost = lostDesignText(conflict)
+ const copyText = () => { void writeClipboard(lost).then(() => setCopy("copied"), () => setCopy("failed")) }
  return <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm">
   <p><b>Edit conflict: two people changed the text of “{conflict.name}”.</b></p>
   <p>{conflict.left === undefined ? "The layer was deleted meanwhile. Its text exists only here in this browser:" : conflict.kept === "mine" ? "Your text stayed on the canvas. The other person’s text was overwritten and stays in History only if it was saved in a version. Here it is:" : "The other person’s text stayed on the canvas. Your text was not saved and exists only here in this browser:"}</p>
   <blockquote className="max-h-32 overflow-auto whitespace-pre-wrap rounded border bg-muted p-2">{lost}</blockquote>
   <div className="flex flex-wrap items-center gap-2">
-   <Button variant="outline" size="sm" disabled={!canRestore} onClick={onRestore}>Restore this text</Button>
+   <Button variant="outline" size="sm" disabled={!canRestore || restoring} onClick={restoreText}>Restore this text</Button>
    <Button variant="outline" size="sm" onClick={copyText}>Copy text</Button>
    <Button variant="ghost" size="sm" onClick={onDismiss}>Dismiss</Button>
    {copy && <span className="text-xs text-muted-foreground">{copy === "copied" ? "Text copied." : "Copy failed. Select the text by hand."}</span>}
   </div>
+  <p role="status" className="text-xs text-muted-foreground empty:hidden">{waiting === "loading" ? "The canvas is loading. You can restore this text when it is here." : waiting === "offline" ? "The canvas is not connected. You can restore this text when it is connected again." : waiting === "stopped" ? "The canvas stopped syncing. Reload the page to restore this text." : restoring ? "Restoring the text…" : unconfirmed ? "Crewship couldn’t confirm that the text is on the canvas, so it stays here. Try again." : ""}</p>
  </div>
 }

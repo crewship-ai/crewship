@@ -22,6 +22,32 @@ describe("native document client",()=>{
   client.close();await expect(client.save(request,signal())).rejects.toThrow()
   expect(calls).toHaveLength(2)
  })
+ it("tells a full memory of lost attempts from every other 409, and only for a question",async()=>{
+  let body:object={}
+  const send=vi.fn(async(input:RequestInfo|URL)=>String(input).includes("/document/")?new Response(JSON.stringify(body),{status:409}):new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  await client.open(signal())
+  for(const [answer,question,save] of [[{code:"attempt_limit"},"attempt_limit","conflict"],[{code:"conflict"},"conflict","conflict"],[{},"conflict","conflict"],[{code:"moved"},"conflict","moved"]] as const){
+   body=answer
+   await expect(client.reconcile(request,signal())).rejects.toMatchObject({reason:question})
+   await expect(client.save(request,signal())).rejects.toMatchObject({reason:save})
+  }
+  client.close()
+ })
+ it("ends its own session as the page closes: keepalive, the bearer only in its header, and nothing once closed",async()=>{
+  const calls:Array<{url:string;init?:RequestInit}>=[]
+  const send=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{calls.push({url:String(input),init});if(calls.length>1)throw new TypeError("page is gone");return new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201})})
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  expect(client.endOnExit!()).toBe(false)
+  await client.open(signal())
+  expect(client.endOnExit!()).toBe(true)
+  expect(calls[1].url).toBe("/api/v1/pages/%40page/craft/sessions/end?workspace_id=ws")
+  expect(calls[1].init).toMatchObject({method:"POST",keepalive:true})
+  expect(calls[1].init?.body).toBeUndefined()
+  expect(new Headers(calls[1].init?.headers).get("X-Craft-Session")).toBe("b".repeat(64))
+  client.close();expect(client.endOnExit!()).toBe(false)
+  expect(calls).toHaveLength(2)
+ })
  it("sends a large snapshot gzip-compressed with its declared length, a small one as it is",async()=>{
   const calls:Array<{init?:RequestInit}>=[]
   const send=vi.fn(async(_input:RequestInfo|URL,init?:RequestInit)=>{calls.push({init});return new Response(JSON.stringify(calls.length===1?{session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}:{version:"2"}),{status:calls.length===1?201:200})})
@@ -154,6 +180,40 @@ describe("native authorized metadata stream",()=>{
   await expect(client.reauthorize(signal())).rejects.toThrow()
   expect(send).toHaveBeenCalledTimes(2)
  })
+ it("says when the confirming request was sent, also to a caller who joined it",async()=>{
+  vi.useFakeTimers()
+  try{
+   let answer:(value:Response)=>void=()=>{}
+   const send=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(JSON.stringify({session_token:"a".repeat(64),session_id:"s",page_id:"page",application_id:"gridcraft"}),{status:201})).mockImplementation(()=>new Promise(resolve=>{answer=resolve}))
+   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+   expect(client.confirmedAt!()).toBe(0);const opened=Date.now();await client.open(signal());expect(client.confirmedAt!()).toBe(opened)
+   vi.advanceTimersByTime(5_000);const sent=Date.now(),first=client.reauthorize(signal())
+   await vi.advanceTimersByTimeAsync(0);expect(send).toHaveBeenCalledTimes(2);await vi.advanceTimersByTimeAsync(20_000);const joined=client.reauthorize(signal());await vi.advanceTimersByTimeAsync(4_000)
+   expect(client.confirmedAt!()).toBe(opened)
+   answer(new Response('{"renewed":false}'));await Promise.all([first,joined])
+   expect(send).toHaveBeenCalledTimes(2);expect(client.confirmedAt!()).toBe(sent)
+   const refused=client.reauthorize(signal());refused.catch(()=>{});await vi.advanceTimersByTimeAsync(0);answer(new Response('{}',{status:403}));await expect(refused).rejects.toThrow();expect(client.confirmedAt!()).toBe(sent)
+  }finally{vi.useRealTimers()}
+ })
+ it.each([[true,1],[false,2]])("takes a 503 without the server's header for silence only after that server showed it (%s)",async(named,heard)=>{
+  const opened=admission();if(named)opened.headers.set('X-Crewship-Server-Version','1.0')
+  const send=vi.fn<typeof fetch>().mockResolvedValueOnce(opened).mockResolvedValueOnce(new Response('starting',{status:503})).mockResolvedValueOnce(new Response('{}',{status:503,headers:{'X-Crewship-Server-Version':'1.0'}}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal());expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(heard)
+  // The server's own 503 always counts.
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(heard+1)
+ })
+ it("counts what arrived: a refusal, a broken answer and an event, but not a request nothing came back for",async()=>{
+  const body=new ReadableStream<Uint8Array>({start(c){c.enqueue(new TextEncoder().encode(': alive\n\nevent: lease\ndata: {}\n\n'))}})
+  const send=vi.fn<typeof fetch>().mockResolvedValueOnce(admission()).mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(new Response('{}',{status:403})).mockResolvedValueOnce(new Response('<html>')).mockResolvedValueOnce(new Response(body,{headers:{'Content-Type':'text/event-stream'}}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});expect(client.heard!()).toBe(0)
+  await client.open(signal());expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(2)
+  await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(3)
+  const stop=new AbortController(),seen=vi.fn(),stream=client.events(stop.signal,seen);stream.catch(()=>{})
+  await vi.waitFor(()=>expect(seen).toHaveBeenCalled());expect(client.heard!()).toBe(5);stop.abort()
+ })
  it("reauthorizes explicitly without creating or replacing the mounted session",async()=>{
   const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response('{"renewed":true}'))
   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal());await expect(client.reauthorize(signal())).resolves.toBe(true)
@@ -162,6 +222,17 @@ describe("native authorized metadata stream",()=>{
 })
 
 describe('native lease actions',()=>{
+ it.each([401,403,409,429,502,503,504])('classifies uncertain transfer responses (%i)',async status=>{
+  const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({session_token:'b'.repeat(64),session_id:'public-session',application_id:'wordcraft',page_id:'page'})))
+  const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
+  for(const action of ['release','handoff'] as const){
+   send.mockResolvedValueOnce(new Response('gateway',{status}))
+   const result=await client.leaseAction(action,{generation:'5',request_id:'public-request'},signal()).catch((e:unknown)=>e)
+   expect(result).toBeInstanceOf(Error)
+   expect(result instanceof TypeError).toBe(status>=500)
+  }
+  expect(send).toHaveBeenCalledTimes(3)
+ })
  it('binds every action to the current admission and keeps generations as strings',async()=>{
   const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({session_token:'b'.repeat(64),session_id:'public-session',application_id:'wordcraft',page_id:'page'}))).mockResolvedValue(new Response('{"mine":true,"generation":"9007199254740995"}'))
   const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
@@ -594,5 +665,56 @@ describe("native proposal comparison", () => {
    expect(await client.proposalBytes(id,signal())).toEqual(data)
    client.close()
   }
+ })
+})
+
+describe("a document that is already on screen",()=>{
+ const metadata={version:"3",bytes:btoa("{}"),applicationId:"wordcraft",enginePin:"e".repeat(64),editorBundle:"b".repeat(64),editorURL:`https://editor.example/b/${"b".repeat(64)}/index.html`,quota:{usedBytes:"1",limitBytes:"9",warning:false,retention:"all"}}
+ /** A session, and then what `answer` says; `held` collects what each read named. */
+ async function opened(answer:(held:string|null)=>Response|Promise<Response>){
+  const held:Array<string|null>=[]
+  const send=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+   if(String(input).includes("craft/sessions"))return new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201})
+   const name=new Headers(init?.headers).get("If-None-Match");held.push(name);return answer(name)
+  })
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send as unknown as typeof fetch});await client.open(signal())
+  return {client,held}
+ }
+ const whole=(tag:string|null='"one"')=>new Response(JSON.stringify(metadata),{headers:tag?{ETag:tag}:{}})
+ it("is confirmed without its content, and only under the name of that very snapshot",async()=>{
+  const {client,held}=await opened(name=>name==='"one"'?new Response(null,{status:304}):whole())
+  const shown=await client.read(signal())
+  await expect(client.readChanged!(shown,signal())).resolves.toBeNull()
+  // A copy is not what this client read, and a plain read is always whole.
+  expect((await client.readChanged!({...shown},signal()))?.version).toBe("3")
+  expect((await client.read(signal())).version).toBe("3")
+  expect(held).toEqual([null,'"one"',null,null])
+ })
+ it("of another session is read whole",async()=>{
+  const first=await opened(()=>whole()),shown=await first.client.read(signal())
+  const second=await opened(name=>name?new Response(null,{status:304}):whole())
+  expect((await second.client.readChanged!(shown,signal()))?.version).toBe("3");expect(second.held).toEqual([null])
+ })
+ it("is read whole from a server that does not name its answers",async()=>{
+  const {client,held}=await opened(()=>whole(null)),shown=await client.read(signal())
+  expect((await client.readChanged!(shown,signal()))?.version).toBe("3");expect(held).toEqual([null,null])
+ })
+ it("takes no 304 it did not ask for",async()=>{
+  const {client}=await opened(()=>new Response(null,{status:304}))
+  await expect(client.read(signal())).rejects.toThrow("native_document_unavailable")
+ })
+ it("counts the confirmation from when it was asked for, and an error not at all",async()=>{
+  vi.useFakeTimers()
+  try{
+   let next:()=>Response|Promise<Response>=()=>whole()
+   const {client}=await opened(()=>next()),shown=await client.read(signal())
+   vi.setSystemTime(Date.now()+10_000);const asked=Date.now()
+   next=()=>new Promise(done=>setTimeout(()=>done(new Response(null,{status:304})),61_000))
+   const late=client.readChanged!(shown,signal());await vi.advanceTimersByTimeAsync(61_000);await expect(late).resolves.toBeNull()
+   expect(client.confirmedAt!()).toBe(asked)
+   for(const status of [403,500,503]){next=()=>new Response("{}",{status});await expect(client.readChanged!(shown,signal())).rejects.toThrow()}
+   next=()=>Promise.reject(new TypeError("network"));await expect(client.readChanged!(shown,signal())).rejects.toThrow()
+   expect(client.confirmedAt!()).toBe(asked)
+  }finally{vi.useRealTimers()}
  })
 })

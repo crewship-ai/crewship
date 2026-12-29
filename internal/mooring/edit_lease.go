@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 )
 
 var (
@@ -109,6 +111,7 @@ func (s *EditLeaseStore) transaction(ctx context.Context, fn func(*sql.Tx) error
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, s.db, tx)()
 	if err = ownerFence(ctx, tx); err != nil {
 		return err
 	}

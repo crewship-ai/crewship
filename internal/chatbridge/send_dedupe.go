@@ -40,6 +40,10 @@ func dedupeEligible(opt ws.ChatMessageOption) bool {
 	return opt.ClientMessageID != "" && opt.QueuedItemID == "" && !opt.HumanResume && !opt.NetworkContinuation && opt.Rerun == nil
 }
 
+// DeduplicatesSends implements ws.SendDeduplicator: accepted ids are kept in
+// the queue store, so without one a repeat is not recognised.
+func (b *Bridge) DeduplicatesSends() bool { return b.queue != nil }
+
 // ReserveSend implements ws.SendReserver. It returns the reservation the send
 // carries, or the duplicate answer when the id is already accepted. Without
 // a queue store there is nothing to deduplicate against: no reservation, no

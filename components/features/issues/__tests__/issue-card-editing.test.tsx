@@ -8,7 +8,7 @@
 // are asserted to actually write.
 
 import { describe, it, expect, vi } from "vitest"
-import { render, screen, fireEvent, within } from "@testing-library/react"
+import { act, render, screen, fireEvent, within } from "@testing-library/react"
 
 import { IssueCardDetail } from "../issue-card-detail"
 import type { IssueCardEdit } from "../issue-card-editors"
@@ -412,4 +412,21 @@ it("gates each issue property with the viewer's concrete actions", () => {
   expect(screen.queryByRole("button", { name: "Change priority" })).toBeNull()
   expect(screen.queryByRole("button", { name: "Add relation" })).toBeNull()
   expect(screen.queryByLabelText("Description")).toBeNull()
+})
+
+it("keeps the next relation typed while adding the first", async () => {
+  let finish!: (ok: boolean) => void
+  const addRelation = vi.fn(async () => true).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  renderCard({ edit: edit({ addRelation }) })
+  const pop = openPicker(/add relation/i)
+  const input = within(pop).getByLabelText(/^issue$/i)
+  const add = () => fireEvent.click(within(pop).getByRole("button", { name: "Add relation" }))
+  fireEvent.change(input, { target: { value: "ENG-1" } })
+  add()
+  expect(addRelation).toHaveBeenCalledWith("ENG-1", "relates_to")
+  fireEvent.change(input, { target: { value: "ENG-2" } })
+  await act(async () => finish(true))
+  expect(screen.getByLabelText(/^issue$/i)).toHaveValue("ENG-2")
+  await act(async () => { add() })
+  expect(addRelation).toHaveBeenNthCalledWith(2, "ENG-2", "relates_to")
 })

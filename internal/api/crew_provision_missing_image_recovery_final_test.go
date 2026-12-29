@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 
+	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
@@ -36,6 +38,10 @@ func TestProvisionTrigger_MissingSelectedEnvironmentIs409(t *testing.T) {
 	body := rr.Body.String()
 	if !strings.Contains(body, "restore its image or explicitly rebuild") || !strings.Contains(body, ref) {
 		t.Fatalf("409 does not say what to do: %s", body)
+	}
+	// The chat asks through the same call and must recognise the refusal.
+	if _, err := h.EnqueueForCrew(t.Context(), crewID, wsID); !errors.Is(err, chatbridge.ErrEnvironmentMissing) {
+		t.Fatalf("EnqueueForCrew = %v, want ErrEnvironmentMissing", err)
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()

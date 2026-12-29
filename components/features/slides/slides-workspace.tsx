@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as React from "react"
 import type { SlideDeck } from "@/lib/slides/model"
 import { diffToPatch, type Unrepresentable } from "@/lib/slides/operations"
@@ -26,7 +27,7 @@ type Phase =
   | { name: "failed"; message: string }
   | { name: "ready"; snapshot: SlidesSnapshot; draft: SlideDeck; conflict?: SlidesSnapshot; stale?: boolean; message?: string }
 
-const randomId = () => globalThis.crypto?.randomUUID?.().replaceAll("-", "") ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+const randomId = () => randomUUIDv4().replaceAll("-", "")
 
 export interface SlidesWorkspaceProps {
   pageId: string

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -17,8 +20,8 @@ var initCmd = &cobra.Command{
 	Long: `Create the first admin user on a fresh Crewship instance.
 
 This command only works on an empty database (no existing users).
-It creates an admin user with OWNER role and returns a CLI token
-for immediate access.
+It creates an admin user with OWNER role. Use the hidden password prompt
+or --password-stdin. The legacy --password option exposes shell history.
 
 Example:
   crewship init --server http://localhost:8080 \
@@ -40,22 +43,25 @@ Example:
 			return fmt.Errorf("--name is required")
 		}
 
+		if err := checkAccountServer(cmd, serverURL); err != nil {
+			return err
+		}
 		password, _, err := resolvePasswordInput(passwordFlag, passwordStdin, cmd.InOrStdin())
 		if err != nil {
 			return err
 		}
 		if password == "" {
-			fmt.Print("Password (min 8 chars): ")
+			fmt.Fprint(cmd.ErrOrStderr(), "Password (min 8 chars): ")
 			passwordBytes, err := term.ReadPassword(int(syscall.Stdin))
 			if err != nil {
 				return fmt.Errorf("read password: %w", err)
 			}
 			password = string(passwordBytes)
-			fmt.Println()
+			fmt.Fprintln(cmd.ErrOrStderr())
 		}
 
-		if len(password) < 8 {
-			return fmt.Errorf("password must be at least 8 characters")
+		if err := checkAccountPassword(password); err != nil {
+			return err
 		}
 
 		setupFile, _ := cmd.Flags().GetString("setup-token-file")
@@ -81,10 +87,15 @@ Example:
 			"password":  password,
 		})
 		if err != nil {
-			return fmt.Errorf("bootstrap request failed: %w", err)
+			return cli.WithExitCode(errors.New("bootstrap request failed"), cli.ExitCodeFor(err))
 		}
-		if err := cli.CheckError(resp); err != nil {
-			return err
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			reason := "bootstrap request failed"
+			if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusGone {
+				reason = "instance already initialized"
+			}
+			return cli.WithExitCode(fmt.Errorf("%s (HTTP %d)", reason, resp.StatusCode), (&cli.APIError{Status: resp.StatusCode}).ExitCode())
 		}
 
 		var result struct {
@@ -93,18 +104,32 @@ Example:
 			WorkspaceID string `json:"workspace_id" yaml:"workspace_id"`
 			CLIToken    string `json:"cli_token" yaml:"cli_token"`
 		}
-		if err := cli.ReadJSON(resp, &result); err != nil {
-			return err
+		if err := cli.ReadJSON(resp, &result); err != nil || result.UserID == "" {
+			return errors.New("invalid bootstrap response")
 		}
 
+		f := resolvedFormatter(cmd)
+		if !f.RoutesToHuman() {
+			// Only the interactive instructions include the one-time token.
+			return f.Machine(struct {
+				UserID      string `json:"user_id" yaml:"user_id"`
+				Email       string `json:"email" yaml:"email"`
+				WorkspaceID string `json:"workspace_id" yaml:"workspace_id"`
+			}{result.UserID, result.Email, result.WorkspaceID})
+		}
+		if f.Format == "quiet" {
+			_, err := fmt.Fprintln(f.Writer, result.UserID)
+			return err
+		}
 		cli.PrintSuccess("Crewship initialized!")
 		fmt.Fprintf(os.Stderr, "\n")
 		fmt.Fprintf(os.Stderr, "  Admin:     %s\n", result.Email)
 		fmt.Fprintf(os.Stderr, "  Workspace: %s\n", result.WorkspaceID)
-		fmt.Fprintf(os.Stderr, "  CLI Token: %s\n", result.CLIToken)
-		fmt.Fprintf(os.Stderr, "\nTo start using the CLI:\n\n")
-		fmt.Fprintf(os.Stderr, "  crewship login --server %s --token %s\n\n", serverURL, result.CLIToken)
-
+		if term.IsTerminal(int(os.Stderr.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && result.CLIToken != "" {
+			fmt.Fprintf(os.Stderr, "  CLI Token: %s\n", result.CLIToken)
+		}
+		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+		fmt.Fprintf(os.Stderr, "\nSign in with crewship login --server %s --email %s\n", quote(serverURL), quote(email))
 		return nil
 	},
 }

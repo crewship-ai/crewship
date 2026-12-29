@@ -1,3 +1,5 @@
+import { randomUUIDv4 } from "@/lib/random-id";
+
 /** Durable message admission, client side (CH-06).
  *
  *  A send is an INTENT with a stable key. The draft is cleared only after the
@@ -58,7 +60,7 @@ export interface SendIntentOptions {
 }
 
 /** Tracks the single in-flight or unknown intent of one composer. */
-export function createSendIntent({ client, timeoutMs = 10_000, newKey = () => crypto.randomUUID() }: SendIntentOptions) {
+export function createSendIntent({ client, timeoutMs = 10_000, newKey = () => randomUUIDv4() }: SendIntentOptions) {
   let state: SendIntentState = { phase: "idle" }
   let key: string | null = null
   let bodyKey: string | null = null

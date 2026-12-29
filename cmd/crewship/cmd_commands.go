@@ -67,10 +67,11 @@ required flags. Conditional requirements remain documented in command help.
 The default (table) output is an indented human-readable tree.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		builtinsOnly, _ := cmd.Flags().GetBool("builtins-only")
 		manifest := commandsManifest{
 			Version:     version,
 			GlobalFlags: collectFlags(rootCmd.PersistentFlags()),
-			Commands:    collectCommands(rootCmd, ""),
+			Commands:    collectCommands(rootCmd, "", builtinsOnly),
 		}
 		if len(args) > 0 {
 			path := strings.Join(strings.Fields(strings.Join(args, " ")), " ")
@@ -105,10 +106,13 @@ const manifestKeep = "crewship.manifest.keep"
 // commands (unless marked manifestKeep) and cobra's auto-generated `help`
 // command. `completion` is kept — it's a real user-facing command
 // (docs/cli/completion.mdx), not plumbing an agent should be blind to.
-func collectCommands(parent *cobra.Command, prefix string) []commandManifest {
+func collectCommands(parent *cobra.Command, prefix string, builtinsOnly bool) []commandManifest {
 	children := parent.Commands()
 	out := make([]commandManifest, 0, len(children))
 	for _, c := range children {
+		if builtinsOnly && c.Annotations[slashCommandAnnotation] != "" {
+			continue
+		}
 		if (c.Hidden && c.Annotations[manifestKeep] == "") || c.Name() == "help" {
 			continue
 		}
@@ -125,7 +129,7 @@ func collectCommands(parent *cobra.Command, prefix string) []commandManifest {
 			Short:          c.Short,
 			Aliases:        c.Aliases,
 			Flags:          collectFlags(c.LocalFlags()),
-			Commands:       collectCommands(c, path),
+			Commands:       collectCommands(c, path, builtinsOnly),
 		})
 	}
 	return out
@@ -186,6 +190,7 @@ func printCommandTree(cmds []commandManifest, depth int) {
 }
 
 func init() {
+	commandsCmd.Flags().Bool("builtins-only", false, "Exclude personal slash commands from the manifest")
 	rootCmd.AddCommand(commandsCmd)
 }
 

@@ -26,6 +26,7 @@
  *     remove, is #1563 all over again: rule 1 (check ok first) and rule 3
  *     (never destroy the state a retry needs).
  */
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -38,6 +39,7 @@ import * as cards from "@/components/features/pages/page-settings"
 import {
   AccessCard,
   PanelVersionsCard,
+  SharingCard,
   pagePanelIDs,
 } from "@/components/features/pages/page-settings"
 import { toPageGrant, type WirePageDetail } from "@/hooks/use-page-grants"
@@ -522,5 +524,96 @@ describe("toPageGrant", () => {
   it("drops the inert reason once the server says the grant is live", () => {
     const g = toPageGrant({ live: true, inert_reason: "stale text from a previous read" })
     expect(g.inertReason).toBeNull()
+  })
+})
+
+describe("a form that gives access, while it is being written and after", () => {
+  function hold(method: string) {
+    let answer!: (r: Response) => void
+    const sent: unknown[] = []
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? "GET").toUpperCase() === method) {
+        sent.push(JSON.parse(String(init?.body)))
+        return new Promise<Response>((resolve) => { answer = resolve })
+      }
+      return String(input).includes("/grants") ? jsonResponse(200, GRANTS) : jsonResponse(200, { links: [] })
+    }))
+    return { sent, answer: (body: unknown) => answer(jsonResponse(200, body)) }
+  }
+  const show = (card: React.ReactNode) => render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>{card}</QueryClientProvider>,
+  )
+
+  it("does not widen the next grant to every panel", async () => {
+    const write = hold("PUT")
+    show(<AccessCard workspaceId="ws-1" slug="fleet-201" panelIDs={pagePanelIDs(CREW_OWNED)} />)
+    await waitFor(() => expect(grantRows()).toHaveLength(2))
+    fireEvent.change(screen.getByLabelText("Level"), { target: { value: "produce" } })
+    fireEvent.change(screen.getByLabelText("Panels"), { target: { value: "sluzby" } })
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "ada@example.com" } })
+    fireEvent.click(screen.getByRole("button", { name: /grant/i }))
+    await waitFor(() => expect(write.sent).toHaveLength(1))
+    for (const name of ["Subject kind", "Subject", "Level", "Panels"]) expect(screen.getByLabelText(name)).toBeDisabled()
+    write.answer(GRANTS)
+    await waitFor(() => expect(screen.getByLabelText("Subject")).toBeEnabled())
+    expect(screen.getByLabelText("Subject")).toHaveValue("")
+    expect(screen.getByLabelText("Panels")).toHaveValue("sluzby")
+  })
+
+  it.each([
+    { on: "a document", documentContent: true, chosen: "write", next: "read" },
+    { on: "a page", documentContent: false, chosen: "write", next: "write" },
+    { on: "a page", documentContent: false, chosen: "read", next: "read" },
+  ])("after $chosen on $on the next grant starts from $next", async ({ documentContent, chosen, next }) => {
+    const write = hold("PUT")
+    show(<AccessCard workspaceId="ws-1" slug="fleet-201" panelIDs={pagePanelIDs(CREW_OWNED)} documentContent={documentContent} />)
+    await waitFor(() => expect(grantRows()).toHaveLength(2))
+    fireEvent.change(screen.getByLabelText("Level"), { target: { value: chosen } })
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "ada@example.com" } })
+    fireEvent.click(screen.getByRole("button", { name: /grant/i }))
+    await waitFor(() => expect(write.sent).toHaveLength(1))
+    expect(write.sent[0]).toMatchObject({ level: chosen })
+    write.answer(GRANTS)
+    await waitFor(() => expect(screen.getByLabelText("Subject")).toHaveValue(""))
+    expect(screen.getByLabelText("Level")).toHaveValue(next)
+  })
+
+  it("starts the next public link from the defaults", async () => {
+    const write = hold("POST")
+    show(<SharingCard workspaceId="ws-1" slug="fleet-201" />)
+    const days = await screen.findByLabelText("Days until the link expires")
+    const password = screen.getByLabelText("Password for the link")
+    const provenance = screen.getByRole("checkbox", { name: /Show provenance/ })
+    fireEvent.change(days, { target: { value: "7" } })
+    fireEvent.change(password, { target: { value: "fixture" } })
+    fireEvent.click(provenance)
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }))
+    await waitFor(() => expect(write.sent).toEqual([{ expires_in_days: 7, password: "fixture", show_provenance: true }]))
+    for (const field of [days, password, provenance]) expect(field).toBeDisabled()
+    write.answer({ id: "l1", url: "https://example.com/p/1", live: true })
+    await waitFor(() => expect(days).toBeEnabled())
+    expect(days).toHaveValue("")
+    expect(password).toHaveValue("")
+    expect(provenance).not.toBeChecked()
+  })
+})
+
+describe("a link shown once", () => {
+  it.each([
+    ["the public address of the server", "https://crew.example.com", "/p/tok", "https://crew.example.com/p/tok"],
+    ["the address open now when the server has none", "", "/p/tok", `${window.location.origin}/p/tok`],
+    ["nothing when it is already whole", "https://crew.example.com", "https://out.example.com/p/tok", "https://out.example.com/p/tok"],
+    ["the public address, for a webhook", "https://crew.example.com", "/api/v1/page-webhooks/tok", "https://crew.example.com/api/v1/page-webhooks/tok"],
+  ])("is shown and copied with %s", async (_, publicUrl, url, whole) => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+    setPublicOrigin(publicUrl)
+    try {
+      render(<cards.OneTimeSecret url={url} onDone={vi.fn()} />)
+      expect(screen.getByText(whole)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }))
+      expect(writeText).toHaveBeenCalledWith(whole)
+      expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument()
+    } finally { setPublicOrigin("") }
   })
 })

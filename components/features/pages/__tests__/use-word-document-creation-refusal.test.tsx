@@ -62,3 +62,15 @@ it("says the engine is being prepared and creates the same Page again", async ()
   expect(initialize).toHaveBeenCalledTimes(2)
   expect(m.apiFetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/pages?"))).toHaveLength(1)
 })
+
+it("checks an empty Page by id after a lost delete response", async () => {
+  m.apiFetch.mockReset().mockResolvedValueOnce(Response.json({ id: "pg_9" }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+  const initialize = vi.fn().mockRejectedValueOnce(Object.assign(new Error("invalid workbook"), { beforeWrite: true }))
+  const { result } = renderHook(() => useWordDocumentCreation("w1"), { wrapper })
+  await act(async () => { await expect(result.current.create.mutateAsync({ name: "Budget", slug: "budget", format: "sheet", prepareImport: async () => initialize })).rejects.toThrow("invalid workbook") })
+  await act(async () => { await result.current.discardEmptyPage() })
+  const url = "/api/v1/pages/%40pg_9?workspace_id=w1"
+  expect(m.apiFetch.mock.calls.slice(1)).toEqual([[url, { method: "DELETE" }], [url, { method: "GET", cache: "no-store" }]])
+})

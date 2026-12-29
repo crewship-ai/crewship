@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ProvisioningCrewState, ProvisioningStatus } from "@/hooks/use-provisioning-status"
 const notices = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 vi.mock("sonner", () => ({ toast: notices }))
+const who = vi.hoisted(() => ({ role: "MANAGER" }))
+vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: who.role }) }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn() }))
 import { apiFetch } from "@/lib/api-fetch"
 import { ProvisioningBadge, ProvisioningRow, ProvisioningChecklist, ProvisioningBuildLog, RecentBuildSummary } from "../app-toolbar-provisioning"
@@ -18,7 +20,7 @@ const navigate = vi.fn()
 const rowProps = { workspaceId: "workspace & one", onNavigate: navigate }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (value: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 beforeEach(() => { vi.mocked(apiFetch).mockReset().mockResolvedValue(ok()); notices.success.mockReset(); notices.error.mockReset(); navigate.mockReset() })
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers(); who.role = "MANAGER" })
 
 describe("Provisioning toolbar controls", () => {
   it("hides an empty badge", () => {
@@ -83,11 +85,26 @@ describe("Provisioning toolbar controls", () => {
     if ("steps" in progress) expect(screen.getByText("Resolve")).toBeInTheDocument()
     else expect(screen.getByText(progress.message ?? "Building image…")).toBeInTheDocument()
   })
-  it("shows failure context and recent fallback log tails without hiding the retry", () => {
-    render(<ProvisioningRow {...rowProps} crew={crew({ status: "failed", error: "x".repeat(300), recent: { outcome: "failed", at: Date.now(), stepCount: 0, features: [], failedStep: "Install", buildLogTail: ["build error"] }, featureIds: ["ghcr.io/devcontainers/features/python:1"], resolvedFeatures: { "ghcr.io/devcontainers/features/python:1": { pinned: true, version: "1.2" } } })} />)
-    expect(screen.getByText("Install")).toBeInTheDocument()
-    expect(screen.getByText("x".repeat(240))).toBeInTheDocument()
-    expect(screen.getByText("build error")).toBeInTheDocument()
+  it.each([undefined, "Failed", "provision.failed", "unknown_action"])("omits an unknown failed step (%s)", failedStep => {
+    render(<ProvisioningRow {...rowProps} crew={crew({ status: "failed", failedStep })} />)
+    expect(screen.getByText("The workspace could not be prepared.")).toBeVisible()
+    expect(screen.queryByText(/Failed (at|while)|unknown_action/)).toBeNull()
+    expect(screen.queryByText("Details")).toBeNull()
+  })
+  it("names the failed action and keeps the full diagnostic and log behind Details", () => {
+    const error = `provision: postCreateCommand "${"x".repeat(300)}" exited with code 67`
+    render(<ProvisioningRow {...rowProps} crew={crew({
+      status: "failed",
+      recent: { outcome: "failed", at: Date.now(), stepCount: 0, features: [], failedStep: "post_create", error, buildLogTail: ["build error sk-123456789012"] },
+      featureIds: ["ghcr.io/devcontainers/features/python:1"],
+      resolvedFeatures: { "ghcr.io/devcontainers/features/python:1": { pinned: true, version: "1.2" } },
+    })} />)
+    expect(screen.getByText("Failed while running the setup command.")).toBeVisible()
+    const diagnostic = screen.getByText(/postCreateCommand/)
+    expect(diagnostic).not.toBeVisible()
+    fireEvent.click(screen.getByText("Details"))
+    expect(diagnostic).toBeVisible()
+    expect(diagnostic.textContent).toBe(error + "\nbuild error ***")
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
     expect(screen.getByTestId("feature-chip")).toHaveTextContent("python")
   })
@@ -179,4 +196,26 @@ describe("Provisioning toolbar controls", () => {
     expect(notices.success).toHaveBeenCalledWith(restarting ? "2 agents restarted in New crew" : "Building New crew…")
   })
 
+})
+
+describe("Container builds for a role that may not build", () => {
+  it.each([
+    [{ status: "needs_provision" }, "Build now"],
+    [{ status: "failed" }, "Retry"],
+    [{ status: "completed", agentsPendingRestart: 1 }, "Restart agents"],
+  ] satisfies [Partial<ProvisioningCrewState>, string][])("shows %j without its button", (state, label) => {
+    const view = render(<ProvisioningRow {...rowProps} crew={crew(state)} />)
+    expect(screen.getByRole("button", { name: label })).toBeInTheDocument()
+    who.role = "MEMBER"
+    view.rerender(<ProvisioningRow {...rowProps} crew={crew(state)} />)
+    expect(screen.getByRole("link", { name: "Quality" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: label })).toBeNull()
+  })
+  it("says who can build", () => {
+    who.role = "MEMBER"
+    render(<ProvisioningBadge workspaceId="ws" provisioning={summary({ needsProvision: 1, detail: [crew()] })} />)
+    fireEvent.click(screen.getByRole("button", { name: /Crew images/ }))
+    expect(screen.getByText("A workspace owner, admin or manager can build an image or restart its agents.")).toBeInTheDocument()
+    expect(screen.queryByText(/Build button/)).toBeNull()
+  })
 })

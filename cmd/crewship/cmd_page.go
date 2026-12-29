@@ -370,33 +370,36 @@ var pageListCmd = &cobra.Command{
 		if err := pageCheckError(resp); err != nil {
 			return err
 		}
-		body, err := io.ReadAll(resp.Body)
+		body, err := readServerDocument(resp)
 		if err != nil {
-			return fmt.Errorf("read response: %w", err)
+			return err
 		}
+		list, err := listValue(body, "", "pages", "rows")
+		if err != nil {
+			return err
+		}
+		meta := readListMeta(resp)
+		meta.Offset, _ = cmd.Flags().GetInt("offset")
 
 		f := newFormatter()
 		switch f.Format {
 		case "json", "yaml", "ndjson":
+			if meta.Known {
+				items, err := serverRows(list)
+				if err != nil {
+					return err
+				}
+				warnListRemainder(meta, len(items))
+			}
 			return pageEmitMachine(f, body, "[]")
 		}
 
 		var rows []pageListRowJSON
-		if err := json.Unmarshal(body, &rows); err != nil {
-			// A wrapped envelope ({"pages": [...]}) is the other convention in
-			// this repo; read it rather than printing nothing.
-			var wrapped struct {
-				Pages []pageListRowJSON `json:"pages" yaml:"pages"`
-				Rows  []pageListRowJSON `json:"rows" yaml:"rows"`
-			}
-			if err2 := json.Unmarshal(body, &wrapped); err2 != nil {
-				return fmt.Errorf("decode response: %w", err)
-			}
-			rows = wrapped.Pages
-			if rows == nil {
-				rows = wrapped.Rows
-			}
+		if err := json.Unmarshal(list, &rows); err != nil {
+			return fmt.Errorf("decode response: %w", err)
 		}
+		warnListRemainder(meta, len(rows))
+
 		// The empty-state prose is for a human. Under `quiet` the contract is
 		// one id per line and nothing else, so a sentence here would be piped
 		// into the next command as if it were a slug.

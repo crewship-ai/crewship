@@ -21,10 +21,7 @@ func audienceDB(t *testing.T, legacy ...bool) *sql.DB {
 	if legacyAdministrator {
 		// Reproduce a pre-invariant database, then apply the real migration below.
 		// Do not remove or disable triggers in a fully migrated fixture.
-		db = testutil.NewMemDB(t)
-		if err := database.MigrateSkipping(t.Context(), db, logger, "guest_administrator_invariant"); err != nil {
-			t.Fatal(err)
-		}
+		db = testutil.BeforeGuestAdministratorInvariant(t)
 		restrictedRole = "ADMIN"
 	} else {
 		db = testutil.MigratedDB(t).DB

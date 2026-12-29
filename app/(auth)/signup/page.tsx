@@ -98,10 +98,12 @@ export default function SignupPage() {
         <AuthCard
           icon={UserPlus}
           title="Sign-up is closed"
-          description="This Crewship server only adds people by invitation."
+          description="An administrator adds people to this Crewship server."
           banner={
             <AuthBanner tone="info">
-              Ask an administrator for an invitation. Its email has a link that brings you back here.
+              {invitationToken
+                ? "To accept your invitation, sign in with the invited address. If you have no account yet, ask the person who invited you: an administrator has to create it."
+                : "Ask an administrator to add you. They’ll give you a link to choose your password."}
             </AuthBanner>
           }
           links={
@@ -126,6 +128,8 @@ export default function SignupPage() {
           invitationToken ? (
             <CreateSurfaceNotice tone="info" icon={Info}>
               You&apos;re accepting an invitation. Use the address it was sent to.
+              {/* This page can't tell a Guest invitation from another, and signing up accepts it. */}
+              <span className="block">If it is a Guest invitation, your whole account reaches only what people share with you.</span>
             </CreateSurfaceNotice>
           ) : undefined
         }

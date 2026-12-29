@@ -80,10 +80,12 @@ type crewPolicyResponse struct {
 // move to autonomy_level=full (enforced at validation, not
 // signature).
 type crewPolicyUpdateBody struct {
-	WholeRunApproval *bool  `json:"whole_run_approval"`
-	AutonomyLevel    string `json:"autonomy_level"`
-	BehaviorMode     string `json:"behavior_mode"`
-	Reason           string `json:"reason"`
+	WholeRunApproval *bool `json:"whole_run_approval"`
+	// A value left out keeps the stored one, so that a client changing one of
+	// the two does not write back what another admin has set meanwhile.
+	AutonomyLevel *string `json:"autonomy_level"`
+	BehaviorMode  *string `json:"behavior_mode"`
+	Reason        string  `json:"reason"`
 }
 
 // Get returns the current policy for a crew, including its live whole-run opt-in.
@@ -142,14 +144,46 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	body.AutonomyLevel = strings.TrimSpace(body.AutonomyLevel)
-	body.BehaviorMode = strings.TrimSpace(body.BehaviorMode)
+	if body.AutonomyLevel == nil && body.BehaviorMode == nil {
+		replyError(w, http.StatusBadRequest, "autonomy_level or behavior_mode is required")
+		return
+	}
 	body.Reason = strings.TrimSpace(body.Reason)
+
+	// The stored values are read in the transaction that writes, so the rules
+	// below judge exactly the pair that ends up in the row: a change to full
+	// and a change to block racing each other cannot both pass.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		h.logger.Error("policy.Put: begin", "crew_id", crewID, "error", err)
+		replyError(w, http.StatusInternalServerError, "update policy")
+		return
+	}
+	defer tx.Rollback()
+	var level, mode string
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT autonomy_level, behavior_mode FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
+		crewID, workspaceID).Scan(&level, &mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		replyError(w, http.StatusNotFound, "crew not found")
+		return
+	}
+	if err != nil {
+		h.logger.Error("policy.Put: read", "crew_id", crewID, "error", err)
+		replyError(w, http.StatusInternalServerError, "update policy")
+		return
+	}
+	if body.AutonomyLevel != nil {
+		level = strings.TrimSpace(*body.AutonomyLevel)
+	}
+	if body.BehaviorMode != nil {
+		mode = strings.TrimSpace(*body.BehaviorMode)
+	}
 
 	newPolicy := policy.Policy{
 		CrewID:        crewID,
-		AutonomyLevel: policy.AutonomyLevel(body.AutonomyLevel),
-		BehaviorMode:  policy.BehaviorMode(body.BehaviorMode),
+		AutonomyLevel: policy.AutonomyLevel(level),
+		BehaviorMode:  policy.BehaviorMode(mode),
 	}
 	if err := newPolicy.Validate(); err != nil {
 		replyError(w, http.StatusBadRequest, err.Error())
@@ -158,7 +192,8 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 	// PRD §6 F2 documents: --reason required for full. Strict
 	// transitions also feel important enough to require a reason
 	// (operator likely flipping back to prod-safe defaults — record
-	// why) but not enforced here so the API stays minimal.
+	// why) but not enforced here so the API stays minimal. It holds for a
+	// crew that stays on full too, as it does when both values are sent.
 	if newPolicy.AutonomyLevel == policy.AutonomyFull && body.Reason == "" {
 		replyError(w, http.StatusBadRequest, "reason is required when setting autonomy_level=full")
 		return
@@ -175,7 +210,7 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 	// check and the write cannot slip through. RETURNING binds the opt-in
 	// response and audit value to this exact update, including omitted fields.
 	var wholeRunApproval bool
-	err := h.db.QueryRowContext(r.Context(),
+	err = tx.QueryRowContext(r.Context(),
 		`UPDATE crews
 		    SET autonomy_level = ?,
 		        behavior_mode = ?,
@@ -184,7 +219,7 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 		        autonomy_reason = ?,
 		        whole_run_approval = COALESCE(?, whole_run_approval)
 		  WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL RETURNING whole_run_approval`,
-		body.AutonomyLevel, body.BehaviorMode,
+		level, mode,
 		nullIfEmpty(userID), now, nullIfEmpty(body.Reason), body.WholeRunApproval,
 		crewID, workspaceID,
 	).Scan(&wholeRunApproval)
@@ -194,6 +229,11 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h.logger.Error("policy.Put: update", "crew_id", crewID, "error", err)
+		replyError(w, http.StatusInternalServerError, "update policy")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.Error("policy.Put: commit", "crew_id", crewID, "error", err)
 		replyError(w, http.StatusInternalServerError, "update policy")
 		return
 	}
@@ -210,12 +250,12 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 		Severity:    journal.SeverityNotice,
 		ActorType:   journal.ActorUser,
 		ActorID:     userID,
-		Summary:     "crew policy updated: " + body.AutonomyLevel + "/" + body.BehaviorMode,
+		Summary:     "crew policy updated: " + level + "/" + mode,
 		Payload: map[string]any{
 			"whole_run_approval": wholeRunApproval,
 			"crew_id":            crewID,
-			"autonomy_level":     body.AutonomyLevel,
-			"behavior_mode":      body.BehaviorMode,
+			"autonomy_level":     level,
+			"behavior_mode":      mode,
 			"reason":             body.Reason,
 		},
 		Refs: map[string]any{"crew_id": crewID},
@@ -226,8 +266,8 @@ func (h *CrewPolicyHandler) Put(w http.ResponseWriter, r *http.Request) {
 	resp := crewPolicyResponse{
 		WholeRunApproval: wholeRunApproval,
 		CrewID:           crewID,
-		AutonomyLevel:    body.AutonomyLevel,
-		BehaviorMode:     body.BehaviorMode,
+		AutonomyLevel:    level,
+		BehaviorMode:     mode,
 		SetByUserID:      userID,
 		SetAt:            now,
 		Reason:           body.Reason,

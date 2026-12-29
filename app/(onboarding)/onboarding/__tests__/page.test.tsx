@@ -98,6 +98,32 @@ it("does not advance when workspace persistence fails and allows retry", async (
   mocks.workspace.mockResolvedValueOnce({ ok: false, error: "Workspace locked" }); await open(); click("Continue")
   await waitFor(() => expect(screen.getByText("Workspace locked")).toBeVisible()); click("Continue"); await screen.findByLabelText("Claude Code CLI token")
 })
+it("rechecks an unknown runtime without diagnosing Docker or resaving a credential", async () => {
+  mocks.server.mockImplementation(async (path: string) => reply({}, path.endsWith("/runtime") ? 503 : 200))
+  await open(2); token()
+  const check = await screen.findByRole("button", { name: "Check again" })
+  expect(screen.getByTestId("onboarding-runtime-blocker")).toHaveTextContent("We couldn’t check whether this server can start agents")
+  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
+  mocks.server.mockResolvedValue(reply({ available: true, in_use: true }))
+  expect(screen.getByTestId("onboarding-blocking-reason")).toHaveTextContent("Check the runtime again")
+  mocks.server.mockClear()
+  fireEvent.click(check)
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled())
+  expect(mocks.server).toHaveBeenCalledWith("/api/v1/system/runtime", expect.anything())
+  expect(screen.queryByTestId("onboarding-runtime-blocker")).not.toBeInTheDocument()
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
+it("bounds a stalled runtime check on resume and rechecks without writing", async () => {
+  mocks.server.mockImplementation(async (path: string) => path.endsWith("/runtime") ? new Promise<Response>(() => {}) : reply({}))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  await open(2)
+  await act(async () => vi.advanceTimersByTimeAsync(10_001))
+  expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.update).not.toHaveBeenCalled()
+})
+
 it.each([false, true])("blocks absent runtime (Docker available=%s) until re-check", async (available) => {
   mocks.server.mockImplementation(async (path: string) => reply(path.endsWith("/runtime") ? { available, in_use: false } : {}))
   await open(2); token(); expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
@@ -139,7 +165,7 @@ it("records multiple applied proposals only once and submits the latest id", asy
 it.each([200, 409])("completes restored crews without creating another (HTTP %i)", async (status) => {
   mocks.api.mockImplementation(async (path: string) => reply({}, path.endsWith("/complete") ? status : 200))
   localStorage.setItem("crewship.firstAgentSlug", "old"); await open(3); click("Restore existing crews"); click("Launch")
-  await screen.findByRole("heading", { name: "Your crew is ready" })
+  await screen.findByRole("heading", { name: "Setup is complete" })
   expect(posted("/api/v1/onboarding/complete")).toEqual({ skipped: false })
   expect(mocks.api.mock.calls.some(([path]) => path.endsWith("/setup"))).toBe(false)
   expect(localStorage.getItem("crewship.firstAgentSlug")).toBeNull()
@@ -181,8 +207,28 @@ it.each(["setup", "skip"])("recovers from a network error during %s", async (act
   expect(mocks.router.push).not.toHaveBeenCalled()
   expect(screen.getByRole("button", { name: "Skip setup" })).toBeEnabled()
 })
-it("redirects when another tab completed setup first", async () => {
+it("keeps a template conflict open and retries with another name", async () => {
+  mocks.api.mockImplementation(async (path: string) => reply({ code: "crew_slug_conflict" }, path.endsWith("/setup") ? 409 : 200))
+  await template(); click("Launch")
+  const input = await screen.findByLabelText("Different crew name")
+  expect(mocks.router.push).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "Launch" })).toBeDisabled()
+  fireEvent.change(input, { target: { value: "New team" } })
+  mocks.api.mockImplementation(async () => reply({}))
+  click("Launch")
+  await screen.findByRole("heading", { name: "Your crew is ready" })
+  const requests = mocks.api.mock.calls.filter(([path]) => path.endsWith("/setup"))
+  expect(requests).toHaveLength(2)
+  expect(JSON.parse(requests[1][1].body)).toMatchObject({ crew_name: "New team" })
+})
+it("does not interpret an unknown conflict as completion", async () => {
   mocks.api.mockImplementation(async (path: string) => reply({}, path.endsWith("/setup") ? 409 : 200))
+  await template(); click("Launch")
+  await screen.findByRole("alert")
+  expect(mocks.router.push).not.toHaveBeenCalled()
+})
+it("redirects when another tab completed setup first", async () => {
+  mocks.api.mockImplementation(async (path: string) => reply({ code: "onboarding_completed" }, path.endsWith("/setup") ? 409 : 200))
   await template(); click("Launch"); await waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith("/"))
 })
 it.each(["workspace", "credential"])("disables navigation while %s is being persisted", async (kind) => {
@@ -453,4 +499,20 @@ it("a saved token reads Token saved with Replace and is never shown", async () =
   click("Replace")
   expect(screen.getByLabelText("Claude Code CLI token")).toBeEnabled()
   expect(screen.getByLabelText("Claude Code CLI token")).toHaveAttribute("placeholder", "Saved token — leave blank to reuse")
+})
+
+it("opens Chat from restored setup without promising an agent is ready", async () => {
+  await open(3); click("Restore existing crews"); click("Launch")
+  await screen.findByText(/Open Chat and choose an agent/)
+  expect(screen.queryByText(/ready to talk/)).toBeNull()
+  click("Open Chat")
+  expect(mocks.router.push).toHaveBeenCalledWith("/chat?new=1")
+})
+
+it("shows an inconclusive token check only after the credential was saved", async () => {
+  mocks.validate.mockResolvedValue({ ok: true, unconfirmed: true })
+  await open(2); token("sk-ant-oat-test-fixture"); click("Continue")
+  await screen.findByRole("button", { name: "Launch" })
+  expect(screen.getByText(/Your token was saved, but Anthropic couldn’t confirm it yet/)).toBeVisible()
+  expect(mocks.create).toHaveBeenCalledOnce()
 })

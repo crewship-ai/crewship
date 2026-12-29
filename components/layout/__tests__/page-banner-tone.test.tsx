@@ -5,6 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { AlertTriangle } from "lucide-react"
 
+import { AppBanner as KitAppBanner } from "../app-banner"
 import * as Banners from "../app-banners"
 
 // COM-03 (#3481, G09 / KIT-04): the banner had warn / ok / info only, so the
@@ -13,7 +14,7 @@ import * as Banners from "../app-banners"
 // inset, so a page uses the same look for its own state.
 type Tone = "warn" | "ok" | "info" | "bad"
 type BannerProps = { tone: Tone; icon: typeof AlertTriangle; children: React.ReactNode; action?: React.ReactNode }
-const AppBanner = Banners.AppBanner as unknown as React.ComponentType<BannerProps>
+const AppBanner = KitAppBanner as unknown as React.ComponentType<BannerProps>
 function PageBanner(props: BannerProps) {
   const C = (Banners as unknown as { PageBanner?: React.ComponentType<BannerProps> }).PageBanner
   if (!C) throw new Error("PageBanner is not exported")

@@ -1,3 +1,4 @@
+import { writeClipboard } from "@/lib/clipboard"
 import { Extension, type AnyExtension, type Editor } from "@tiptap/core"
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state"
 import { Decoration, DecorationSet } from "@tiptap/pm/view"
@@ -288,9 +289,7 @@ export function codeBlockView(base: AnyExtension, { languages }: { languages: bo
             copy.textContent = text; status.textContent = text === "Copied" ? "Code copied" : text
             clearTimeout(reset); reset = setTimeout(() => { copy.textContent = "Copy"; status.textContent = "" }, 2000)
           }
-          const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined
-          if (!clipboard?.writeText) { done("Copy unavailable"); return }
-          clipboard.writeText(codeBlockText(current)).then(() => done("Copied"), () => done("Copy failed"))
+          writeClipboard(codeBlockText(current)).then(() => done("Copied"), () => done("Copy failed"))
         })
         return {
           dom, contentDOM: code,

@@ -79,7 +79,7 @@ describe("useDirtyForm", () => {
     expect(result.current.status).toBe("saving")
 
     await act(async () => { await pending })
-    expect(save).toHaveBeenCalledWith({ name: "Ops rebrand" })
+    expect(save).toHaveBeenCalledWith({ name: "Ops rebrand" }, { name: "Ops rebrand" })
     expect(result.current.status).toBe("saved")
     // Rebased: the saved value is the new clean state, so the footer collapses
     // instead of insisting there is still something to save.

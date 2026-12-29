@@ -58,6 +58,16 @@ func TestAgentDrawsInABlankDrawing(t *testing.T) {
 	cadcrafttest.BlankDrawing(t, testEngine(t), blank)
 }
 
+func TestADimensionedLineCanBeEdited(t *testing.T) {
+	_, blank, _ := craftapps.Blank(craftapps.CAD)
+	cadcrafttest.DimensionedLine(t, testEngine(t), blank)
+}
+
+func TestARoomIsDrawnInOneCall(t *testing.T) {
+	_, blank, _ := craftapps.Blank(craftapps.CAD)
+	cadcrafttest.RoomInOneCall(t, testEngine(t), blank)
+}
+
 func TestAgentVerifiesTheDoorBeforeMoving(t *testing.T) {
 	cadcrafttest.VerifyBeforeMove(t, testEngine(t), apartment(t))
 }

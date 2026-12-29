@@ -690,7 +690,8 @@ func TestThumbnail(t *testing.T) {
 		v := uint8((x*7919 ^ y*104729) >> 3)
 		return color.NRGBA{v, v ^ 90, v ^ 200, 255}
 	}))
-	if out, err = place.Readable(t.Context(), bytes.NewReader(noise), 45<<10); err != nil && code(err) != CodeSize || len(out.Data) > 45<<10 || out.Width == 2*MaxSmall {
+	// Race instrumentation slows down every pixel of the full-size input.
+	if out, err = place.readable(t.Context(), bytes.NewReader(noise), 45<<10, noisyPictureLimit); err != nil && code(err) != CodeSize || len(out.Data) > 45<<10 || out.Width == 2*MaxSmall {
 		t.Errorf("a busy picture to read: %d wide, %d bytes, %v", out.Width, len(out.Data), err)
 	}
 	place.End()
@@ -698,4 +699,28 @@ func TestThumbnail(t *testing.T) {
 		t.Fatal(err)
 	}
 	place.End()
+}
+
+func TestThumbnailTimeoutReleasesSlot(t *testing.T) {
+	place, err := BeginBackground()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer place.End()
+	source := asPNG(t, image.NewNRGBA(image.Rect(0, 0, 16, 16)))
+	if _, err := place.readable(t.Context(), bytes.NewReader(source), 45<<10, 0); code(err) != CodeSlow {
+		t.Errorf("immediate deadline: got %v, want %s", err, CodeSlow)
+	}
+	select {
+	case slot <- struct{}{}:
+		<-slot
+	default:
+		t.Fatal("timeout held the decoder slot")
+	}
+	place.End()
+	next, err := BeginBackground()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.End()
 }

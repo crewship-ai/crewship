@@ -82,6 +82,8 @@ export interface AppAnswers {
  * a member or a client of a link. Blocks use this and never call the server.
  */
 export interface AppSource {
+  /** The shared preview already explains that answers cannot be sent. */
+  guest?: boolean
   /** The App and its reader. It stays when there is a new version. */
   place: string
   version: number

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/craftagent/pdfcraft"
 	"github.com/crewship-ai/crewship/internal/craftagent/pdfcraft/pdfcrafttest"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 )
@@ -62,4 +65,32 @@ func realEngine(t *testing.T) craftengine.Engine {
 // část dokumentu o splatnosti", a form and a page, a signed PDF.
 func TestRealEngine(t *testing.T) {
 	pdfcrafttest.RunEngineScenarios(t, realEngine(t))
+}
+
+// The font of the invoice has no č: text_replace says so and saves nothing,
+// and text_edit writes it.
+func TestReplaceNamesWhatTheRealFontLacks(t *testing.T) {
+	e := realEngine(t)
+	base, err := os.ReadFile("pdfcrafttest/testdata/invoice.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &pdfcraft.Adapter{Engine: func(context.Context, craftagent.Document) (craftengine.Engine, error) { return e, nil }}
+	doc := craftagent.Document{App: "pdfcraft", Format: "pdf", Name: "invoice", Head: 1}
+	_, err = a.Write(t.Context(), doc, craftagent.Call{Tool: "text_replace", Params: json.RawMessage(`{"find":"14 dni","replace":"52 dní, 9 Kč"}`)}, base)
+	r := craftagent.AsRefusal(err)
+	if r == nil {
+		t.Fatal("accepted")
+	}
+	if detail, _ := json.Marshal(r.Detail); !strings.Contains(string(detail), `"missing":["č"]`) {
+		t.Errorf("%s %+v", detail, r)
+	}
+	cand, err := a.Write(t.Context(), doc, craftagent.Call{Tool: "text_edit", Params: json.RawMessage(`{"page":1,"paragraph":1,"text":"9 Kč"}`)}, base)
+	if err != nil {
+		t.Fatal(craftagent.AsRefusal(err))
+	}
+	text, err := a.Read(t.Context(), doc, craftagent.Call{Tool: "text_extract", Params: json.RawMessage(`{}`)}, cand.Bytes)
+	if err != nil || !strings.Contains(string(text), "9 Kč") {
+		t.Errorf("%s %v", text, err)
+	}
 }

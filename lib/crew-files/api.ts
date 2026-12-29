@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { apiFetch } from "@/lib/api-fetch"
 
 import { fileRequestError, FileRequestError, networkFileError } from "./errors"
@@ -54,15 +55,9 @@ function actionsOf(raw: unknown): FileAction[] {
   return Array.isArray(raw) ? raw.filter((a): a is FileAction => typeof a === "string") : []
 }
 
-/** Lists one folder of the crew (storage key; "" is the crew root). */
-export async function listFolder(args: { workspaceId: string; crewId: string; folderKey: string; recursive?: boolean; signal?: AbortSignal }): Promise<FolderListing> {
-  const subdir = args.folderKey ? crewListSubdir(args.crewId, args.folderKey) : ""
-  if (subdir === null) throw new FileRequestError(400, "This folder is not part of the crew.", null)
-  const params = [q(args.workspaceId), subdir ? `subdir=${encodeURIComponent(subdir)}` : "", args.recursive ? "recursive=true" : ""].filter(Boolean).join("&")
-  const response = await send(`/api/v1/crews/${encodeURIComponent(args.crewId)}/files?${params}`, { signal: args.signal }, "read")
-  const header = response.headers.get("X-Crewship-Folder-Actions")
-  const rows = ((await response.json()) as Record<string, unknown>[] | null) ?? []
-  const items: CrewFileItem[] = rows.map(row => ({
+/** One item as the file routes list it. */
+export function toCrewFileItem(row: Record<string, unknown>): CrewFileItem {
+  return {
     id: String(row.id ?? row.path ?? ""),
     path: String(row.path ?? ""),
     name: String(row.name ?? ""),
@@ -73,7 +68,18 @@ export async function listFolder(args: { workspaceId: string; crewId: string; fo
     pending: row.pending === true,
     place: (typeof row.place === "string" ? row.place : "outside") as ServerPlace,
     actions: actionsOf(row.actions),
-  })).filter(item => item.path && item.name)
+  }
+}
+
+/** Lists one folder of the crew (storage key; "" is the crew root). */
+export async function listFolder(args: { workspaceId: string; crewId: string; folderKey: string; recursive?: boolean; signal?: AbortSignal }): Promise<FolderListing> {
+  const subdir = args.folderKey ? crewListSubdir(args.crewId, args.folderKey) : ""
+  if (subdir === null) throw new FileRequestError(400, "This folder is not part of the crew.", null)
+  const params = [q(args.workspaceId), subdir ? `subdir=${encodeURIComponent(subdir)}` : "", args.recursive ? "recursive=true" : ""].filter(Boolean).join("&")
+  const response = await send(`/api/v1/crews/${encodeURIComponent(args.crewId)}/files?${params}`, { signal: args.signal }, "read")
+  const header = response.headers.get("X-Crewship-Folder-Actions")
+  const rows = ((await response.json()) as Record<string, unknown>[] | null) ?? []
+  const items = rows.map(toCrewFileItem).filter(item => item.path && item.name)
   return { items, folderActions: header === null ? null : actionsOf(header.split(",").filter(Boolean)) }
 }
 
@@ -89,7 +95,7 @@ function jsonInit(body: unknown, extra?: Record<string, string>): RequestInit {
 
 /** A fresh key per user action: a retry after a lost answer reuses it. */
 export function idempotencyKey(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return randomUUIDv4()
 }
 
 const base = (crewId: string) => `/api/v1/crews/${encodeURIComponent(crewId)}/files`
@@ -205,4 +211,37 @@ export function cliAddress(crewId: string, key: string, crewSlug?: string | null
   const rest = key.startsWith(`${crewId}/`) ? key.slice(crewId.length + 1) : key
   const [slug, ...inner] = rest.split("/")
   return `agent:${slug}${inner.length ? `/${inner.join("/")}` : "/"}`
+}
+
+// Compare streams without buffering two entire downloads. Chunk boundaries
+// need not match, and both streams must reach the listed length.
+export async function sameFile(workspaceId: string, crewId: string, source: CrewFileItem, target: CrewFileItem): Promise<boolean> {
+  if (target.pending) throw new Error("Cannot compare a pending copy")
+  if (source.is_dir || target.is_dir || source.size !== target.size) return false
+  const controller = new AbortController()
+  const read = async (path: string) => {
+    const response = await send(`${base(crewId)}/download?${q(workspaceId)}&path=${encodeURIComponent(contentPath(crewId, path))}`,
+      { cache: "no-store", redirect: "error", signal: controller.signal }, "read")
+    if (response.status !== 200 || !response.body) throw new Error("Incomplete download")
+    return response.body.getReader()
+  }
+  try {
+    const a = await read(target.path)
+    const b = await read(source.path)
+    let left = await a.read()
+    let right = await b.read()
+    let length = 0
+    while (!left.done && !right.done) {
+      const n = Math.min(left.value.length, right.value.length)
+      for (let i = 0; i < n; i++) if (left.value[i] !== right.value[i]) return false
+      length += n
+      left = n === left.value.length ? await a.read() : { done: false, value: left.value.subarray(n) }
+      right = n === right.value.length ? await b.read() : { done: false, value: right.value.subarray(n) }
+    }
+    if (!left.done || !right.done) throw new Error("Incomplete download")
+    if (length !== source.size || length !== target.size) throw new Error("File changed during comparison")
+    return true
+  } finally {
+    controller.abort()
+  }
 }

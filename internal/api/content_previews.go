@@ -17,6 +17,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/contentpreview"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -25,8 +26,9 @@ import (
 // into the small data a card draws (internal/contentpreview), and
 // content_preview_route.go serves it.
 //
-// A preview is made when somebody first asks for it, not on every save: a Sheet
-// edited live saves versions all the time and most of them are never drawn.
+// A preview is made when somebody first asks for it or a person stops editing,
+// not on every save: a Sheet edited live saves versions all the time and most of
+// them are never drawn.
 // The request itself never prepares and never writes. It hands the digest to
 // the worker and answers "pending". The worker does one job at a time, holds no
 // transaction while it works, and records every state, so a restart continues
@@ -74,6 +76,8 @@ type contentPreviews struct {
 	logger  *slog.Logger
 	enabled bool
 	queue   chan contentPreviewSource
+	// edited are documents somebody just stopped editing.
+	edited chan editedDocument
 	// queued holds what is in the queue or being admitted, so that a gallery
 	// asking again while the worker is busy does not fill it with repeats.
 	queued sync.Map
@@ -89,6 +93,10 @@ type contentPreviewMaker struct {
 	// entries are the names a version stores the document under.
 	entries []string
 	version string // of the renderer, as "sheet/2"
+	// noLast keeps the preview of an earlier version from standing in for a new
+	// one. A PDF is redacted in its editor, which the server cannot tell from
+	// any other save, and what was removed must not come back on the screen.
+	noLast bool
 	// render needs no engine; draw does, and its previews are made again when
 	// the engine changes. One of them is set.
 	render func(context.Context, []byte) ([]byte, error)
@@ -134,11 +142,11 @@ func (p *contentPreviews) renderer(m *contentPreviewMaker) (string, craftengine.
 func newContentPreviews(db *sql.DB, logger *slog.Logger, engine func(app string) craftengine.Engine) *contentPreviews {
 	return &contentPreviews{
 		db: db, logger: logger, enabled: os.Getenv(contentPreviewsSwitch) != "0",
-		queue: make(chan contentPreviewSource, contentPreviewQueue), engine: engine,
+		queue: make(chan contentPreviewSource, contentPreviewQueue), edited: make(chan editedDocument, contentPreviewQueue), engine: engine,
 		kinds: []*contentPreviewMaker{
 			{kind: "sheet", app: craftapps.Sheet, entries: []string{"workbook.xlsx", "workbook.xlsm"}, version: contentpreview.SheetRenderer, render: contentpreview.RenderSheet, timeout: contentPreviewJobTimeout},
 			{kind: "fig", app: craftapps.Fig, entries: []string{"document.figcraft"}, version: contentpreview.FigRenderer, render: contentpreview.RenderFig, timeout: contentPreviewJobTimeout},
-			{kind: "pdf", app: craftapps.PDF, entries: []string{"document.pdf"}, version: contentpreview.PDFRenderer, draw: contentpreview.RenderPDF, timeout: contentPreviewEngineTimeout},
+			{kind: "pdf", app: craftapps.PDF, entries: []string{"document.pdf"}, version: contentpreview.PDFRenderer, noLast: true, draw: contentpreview.RenderPDF, timeout: contentPreviewEngineTimeout},
 			{kind: "word", app: craftapps.Word, entries: []string{"document.json"}, version: contentpreview.WordRenderer, draw: contentpreview.RenderWord, timeout: contentPreviewEngineTimeout},
 			{kind: "presentation", app: craftapps.Deck, entries: []string{"document.pptx"}, version: contentpreview.PresentationRenderer, draw: contentpreview.RenderPresentation, slide: contentpreview.RenderSlide, timeout: contentPreviewEngineTimeout},
 			{kind: "cad", app: craftapps.CAD, entries: []string{"document.dxf"}, version: contentpreview.CADRenderer, draw: contentpreview.RenderCAD, timeout: contentPreviewEngineTimeout},
@@ -159,6 +167,50 @@ func (p *contentPreviews) request(s contentPreviewSource) {
 	default:
 		p.queued.Delete(s)
 	}
+}
+
+// editedDocument is a document a person stopped editing.
+type editedDocument struct{ workspaceID, pageID, app string }
+
+// editingEnded has the preview of the last saved version made soon, once for
+// all the saves before, so whoever opens the document next finds it. It only
+// leaves a note for the worker: giving the edit lease back waits for nothing.
+func (p *contentPreviews) editingEnded(scope mooring.EditLeaseScope, app string) {
+	if p == nil || !p.enabled {
+		return
+	}
+	select {
+	case p.edited <- editedDocument{scope.WorkspaceID, scope.ArtifactID, app}:
+	default: // the first opening asks for it, as without this
+	}
+}
+
+// admitEdited is the worker's part of editingEnded. It decides nothing about
+// access: reading the preview does.
+func (p *contentPreviews) admitEdited(ctx context.Context, doc editedDocument) error {
+	for _, maker := range p.kinds {
+		if maker.app != doc.app {
+			continue
+		}
+		renderer, _ := p.renderer(maker)
+		if renderer == "" {
+			return nil
+		}
+		var version int64
+		err := p.db.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, doc.workspaceID, doc.pageID).Scan(&version)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		sha, err := maker.versionSHA256(ctx, p.db, doc.workspaceID, doc.pageID, version)
+		if err != nil || sha == "" {
+			return err
+		}
+		return p.admit(ctx, contentPreviewSource{workspaceID: doc.workspaceID, pageID: doc.pageID, sha256: sha, renderer: renderer})
+	}
+	return nil
 }
 
 // StartContentPreviews starts the preview worker; it ends with ctx.
@@ -190,6 +242,8 @@ func (p *contentPreviews) run(ctx context.Context) {
 			return
 		case s := <-p.queue:
 			p.pass(ctx, func(ctx context.Context) error { return p.admit(ctx, s) })
+		case doc := <-p.edited:
+			p.pass(ctx, func(ctx context.Context) error { return p.admitEdited(ctx, doc) })
 		case <-sweep.C:
 			p.pass(ctx, p.sweep)
 		case <-retry.C:

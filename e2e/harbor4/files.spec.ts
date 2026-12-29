@@ -76,11 +76,9 @@ test.describe("Harbor 4 Files explorer", () => {
     await expect(page.getByTestId("crew-files-audience-home")).toHaveText(/^Visible to /)
     await expect(page.getByTestId("crew-files-audience-shared")).toHaveText(/^Visible to /)
 
-    // This chat: Attachments and Runs in this chat, open by default.
-    await expect(tree(page).getByRole("treeitem", { name: /^Attachments/ }).first()).toHaveAttribute("aria-expanded", "true")
-    const runs = tree(page).getByRole("treeitem", { name: /^Runs in this chat/ })
-    await expect(runs).toHaveAttribute("aria-expanded", "true")
-    // A run is named by when it ran, never by its id.
+    // This chat is one folder: no list of runs and no run id, however many messages it took.
+    await expect(tree(page).getByRole("treeitem", { name: /^Runs in this chat/ })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Run records" })).toHaveCount(0)
     await expect(tree(page).getByText(/^(msg|run|sched)_[a-z0-9]+/)).toHaveCount(0)
 
     // The agent's files: Loose files always, origin groups when there is something in them.
@@ -93,7 +91,7 @@ test.describe("Harbor 4 Files explorer", () => {
       }
     }
 
-    // Upload, More and the full explorer are on the bar; Run records and Trash one step away.
+    // Upload, More and the full explorer are on the bar; Trash is one step away.
     await expect(page.getByRole("button", { name: "More file actions" })).toBeVisible()
     await page.getByRole("button", { name: "Trash" }).click()
     await expect(page.getByRole("heading", { name: "Trash" })).toBeVisible()

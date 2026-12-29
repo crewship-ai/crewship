@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -66,7 +67,11 @@ func readListMeta(resp *http.Response) listMeta {
 // how to reach the rest. Human formats only: json/yaml/ndjson consumers read
 // the array, and quiet is for scripts that count lines.
 func printListFooter(f *cli.Formatter, meta listMeta, shown int) {
-	if !meta.Known || !f.RoutesToHuman() || f.Format == "quiet" {
+	if !f.RoutesToHuman() || f.Format == "quiet" {
+		warnListRemainder(meta, shown)
+		return
+	}
+	if !meta.Known {
 		return
 	}
 	if shown >= meta.Total && meta.Offset == 0 {
@@ -87,4 +92,18 @@ func printListFooter(f *cli.Formatter, meta listMeta, shown int) {
 		return
 	}
 	fmt.Fprintf(f.Writer, "showing %d–%d of %d\n", meta.Offset+1, next, meta.Total)
+}
+
+// Keep stdout parseable for scripts even when a command returns one page.
+func warnListRemainder(meta listMeta, shown int) {
+	if !meta.Known || meta.Offset < 0 {
+		return
+	}
+	if shown == 0 && meta.Total > 0 {
+		fmt.Fprintf(os.Stderr, "empty page (%d total)\n", meta.Total)
+		return
+	}
+	if meta.Total-meta.Offset > shown {
+		fmt.Fprintf(os.Stderr, "more results: --offset %d (%d total)\n", meta.Offset+shown, meta.Total)
+	}
 }

@@ -59,10 +59,16 @@ type foundIDs struct {
 	Total int     `json:"total"`
 }
 
+const unknownMessage = "Crewship could not check whether this belongs to a main component, whose change would reach every instance. Nothing was changed."
+
 // unknown is the fail-closed refusal: the engine's answer does not say
 // whether a write would change a main component.
 func unknown(format string, args ...any) error {
-	return craftagent.Refuse(craftagent.ReasonInvalid, map[string]string{"error": "could not tell from the engine whether this changes a main component (" + fmt.Sprintf(format, args...) + "); nothing was changed"})
+	// The parameters may be right, so the agent is not asked to correct them.
+	r := craftagent.Refuse(craftagent.ReasonEngine, map[string]string{"error": "could not tell from the engine whether this changes a main component (" + fmt.Sprintf(format, args...) + "); nothing was changed"})
+	r.Message = unknownMessage
+	r.Hint = "Tell the person what you wanted to change. Do not set mainComponent to get past this check; it is only for a change of every instance the person asked for."
+	return r
 }
 
 // relationsOf asks the engine (three runs on doc's bytes) about the main
@@ -229,10 +235,11 @@ func (a *Adapter) guardMain(ctx context.Context, doc craftagent.Document, tool s
 	}
 	r, err := a.relationsOf(ctx, doc, base, false, nil)
 	if err != nil {
-		if rf := craftagent.AsRefusal(err); rf != nil && rf.Reason == craftagent.ReasonInvalid {
-			return err
+		rf := craftagent.AsRefusal(err)
+		if rf.Message == unknownMessage || rf.Reason == craftagent.ReasonBusy || rf.Reason == craftagent.ReasonTooLarge {
+			return rf
 		}
-		return unknown("%v", err)
+		return unknown("the engine did not answer")
 	}
 	for _, t := range targets {
 		mid, ok := r.inMain[t]

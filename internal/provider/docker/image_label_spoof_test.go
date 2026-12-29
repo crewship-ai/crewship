@@ -51,6 +51,8 @@ func (e *spoofEngine) handler(w http.ResponseWriter, r *http.Request) {
 	running := map[string]any{"Running": true, "Status": "running"}
 	victimRT := map[string]string{crewCrewIDLabel: spoofVictim, crewKindLabel: crewRuntimeKind, resourcelifecycle.InstanceLabel: "installation"}
 	switch {
+	case strings.HasSuffix(path, "/version"):
+		json.NewEncoder(w).Encode(map[string]any{"Components": []any{map[string]string{"Name": "Engine"}}})
 	case r.Method == http.MethodGet && strings.Contains(path, "/images/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Id": sandboxTestSpec().ImageID, "Config": map[string]any{"Labels": spoofLabels()}})
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/containers/create"):

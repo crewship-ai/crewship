@@ -5,8 +5,9 @@ import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
 import type {NativeEditorPort,NativeEditorPortOptions,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost} from '../native-craft-editor-host'
 
-const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true,arrival:undefined as ((arriving:boolean)=>void)|undefined}))
-vi.mock('@/lib/mooring/native-document-client',()=>({createNativeDocumentClient:mock.client}))
+const mock=vi.hoisted(()=>({word:vi.fn(),client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true,arrival:undefined as ((arriving:boolean)=>void)|undefined}))
+vi.mock('@/lib/mooring/native-document-client',async()=>({...await vi.importActual('@/lib/mooring/native-document-client'),createNativeDocumentClient:mock.client}))
+vi.mock('@/lib/word-download',async original=>({...await original<typeof import('@/lib/word-download')>(),downloadWord:mock.word}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:mock.port}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -17,7 +18,7 @@ vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>mock.frames,cre
 const {createNativeEditorPort}=await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port')
 const bytes=new TextEncoder().encode('{"diagnostic":"synthetic document, no user content"}')
 let client:ReturnType<typeof makeClient>
-let requests:string[],received:string[],engineReady:boolean,delay:number,stallAt:number|undefined
+let requests:string[],received:string[],engineReady:boolean,delay:number,stallAt:number|undefined,unlockDelay:number|undefined
 let closed=vi.fn<()=>void>()
 let hashes:Promise<ArrayBuffer>[]
 let stream:Parameters<NativeDocumentClient['events']>[1]|undefined
@@ -45,7 +46,7 @@ async function mount(applicationId:'wordcraft'|'gridcraft'){
 beforeEach(()=>{
  vi.useFakeTimers();vi.stubGlobal('crypto',webcrypto);hashes=[]
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{if(hangDigest)return new Promise<ArrayBuffer>(()=>{});const hash=digest(algorithm,data);hashes.push(hash);return hash})
- requests=[];received=[];closed=vi.fn<()=>void>();engineReady=true;delay=8000;stallAt=undefined;stream=undefined;adapters=[];optionsSeen=[];hangBootstrap=false;readyDelay=0;hangDigest=false;openError=undefined;exportSize=undefined;exportError=undefined;mock.journal.mockResolvedValue(journal())
+ requests=[];received=[];closed=vi.fn<()=>void>();engineReady=true;delay=8000;stallAt=undefined;unlockDelay=undefined;stream=undefined;adapters=[];optionsSeen=[];hangBootstrap=false;readyDelay=0;hangDigest=false;openError=undefined;exportSize=undefined;exportError=undefined;mock.journal.mockResolvedValue(journal())
  mock.port.mockImplementation((options:NativeEditorPortOptions)=>{
   const app=options.applicationId;optionsSeen.push(options)
   let document='welcome'
@@ -58,7 +59,7 @@ beforeEach(()=>{
     else if(request.type===`${app}:open`){document='imported';wire.onmessage?.({data:{type:`${app}:opened`,requestId:request.requestId,document,revision:'1'}})}
     else if(document==='imported'&&exportError!==undefined)wire.onmessage?.({data:{type:app==='wordcraft'?'wordcraft:snapshot-result':'gridcraft:native-exported',requestId:request.requestId,error:exportError}})
     else wire.onmessage?.({data:{type:app==='wordcraft'?'wordcraft:snapshot-result':'gridcraft:native-exported',requestId:request.requestId,document,revision:'1',bytes:document==='imported'&&exportSize!==undefined?new ArrayBuffer(exportSize):bytes.slice().buffer}})
-   },requests.length===stallAt?10001:delay)
+   },requests.length===stallAt?10001:request.type===`${app}:set-access`&&request.readOnly===false?unlockDelay??delay:delay)
   }}
   // Synthetic engine transport; real adapter, RPC deadlines, import barrier,
   // document identity verification and host lifecycle run without modification.
@@ -81,6 +82,33 @@ describe('a browser without isolated frames',()=>{
   expect(screen.queryByText('Not connected')).not.toBeInTheDocument()
   expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
  })
+ it.each(['wordcraft','gridcraft'] as const)('over plain http says that %s needs https, and opens no editor',async app=>{
+  vi.stubGlobal('crypto',{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)});await mount(app)
+  expect(screen.getByRole('alert')).toHaveTextContent('Sheets and Word documents need a secure address (https). Ask your administrator to turn on https for this server.')
+  expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
+  expect(screen.queryAllByRole('button',{name:'Download as Excel file'})).toHaveLength(app==='gridcraft'?1:0)
+ })
+ it('asks again before it gives out a file whose answer was held up while the computer slept',async()=>{
+  mock.frames=false;await mount('gridcraft')
+  let release!:(value:unknown)=>void,yes!:(value:boolean)=>void
+  const file=Object.assign(makeClient('gridcraft'),{exportXlsx:vi.fn(()=>new Promise(resolve=>{release=resolve})),reauthorize:vi.fn(()=>new Promise<boolean>(resolve=>{yes=resolve}))})
+  mock.client.mockReturnValue(file)
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan');vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Excel file'}));await tick(0)
+  vi.setSystemTime(Date.now()+10*60_000);await act(async()=>release({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'4'}));await tick(0)
+  expect(file.reauthorize).toHaveBeenCalledOnce();expect(create).not.toHaveBeenCalled()
+  await act(async()=>yes(true));await tick(0);expect(create).toHaveBeenCalledOnce()
+ })
+ it.each([[true,1],[false,0]] as const)('asks again before it gives out a Word file that was held up while the computer slept (may read: %s)',async(may,given)=>{
+  mock.frames=false;await mount('wordcraft')
+  let release!:(value:unknown)=>void;mock.word.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
+  const own=makeClient('wordcraft');if(!may)own.open.mockRejectedValue(Error('refused'));mock.client.mockReturnValue(own)
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan');vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Word file'}));await tick(0);expect(own.open).not.toHaveBeenCalled()
+  vi.setSystemTime(Date.now()+10*60_000);await act(async()=>release({blob:new Blob(['PK']),filename:'Plan.docx',version:'4',loss:[]}));await tick(0)
+  expect(own.open).toHaveBeenCalledOnce();expect(own.close).toHaveBeenCalled();expect(create).toHaveBeenCalledTimes(given)
+  expect(screen.getByText(may?'Downloaded version 4 as .docx.':'Nothing was downloaded, because your access could not be checked. Try again.')).toBeInTheDocument()
+ })
  it('still gives the Sheet as a file, over a connection of its own',async()=>{
   mock.frames=false;await mount('gridcraft');const first=client
   const file=Object.assign(makeClient('gridcraft'),{exportXlsx:vi.fn().mockResolvedValue({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'4'})})
@@ -92,9 +120,15 @@ describe('a browser without isolated frames',()=>{
   expect(create).toHaveBeenCalledOnce();expect(click).toHaveBeenCalledOnce();expect(screen.getByText('Downloaded version 4 as .xlsx.')).toBeInTheDocument()
   expect(file.open).toHaveBeenCalledOnce();expect(file.close).toHaveBeenCalled();expect(file.leaseAction).not.toHaveBeenCalled();expect(first.close).toHaveBeenCalled()
  })
- it('offers no file for Word, which has no download',async()=>{
+ it('still gives Word as a file',async()=>{
   mock.frames=false;await mount('wordcraft')
   expect(screen.queryByRole('button',{name:'Download as Excel file'})).not.toBeInTheDocument()
+  mock.word.mockResolvedValueOnce({blob:new Blob(['PK']),filename:'Plan.docx',version:'4',loss:[]})
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan')
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Word file'}));await tick(0)
+  expect(click).toHaveBeenCalledOnce();expect(screen.getByText('Downloaded version 4 as .docx.')).toBeInTheDocument()
+  expect(client.leaseAction).not.toHaveBeenCalled()
  })
 })
 
@@ -157,8 +191,12 @@ describe('authority and cancellation throughout slow initialization',()=>{
   const frame=document.querySelector('iframe')!
   expect(frame).toHaveStyle({opacity:'0'});expect(frame).toHaveAttribute('inert')
   act(()=>stream?.('session_retired',right==='read'?{draft:'purge',reason:'authority_changed'}:{draft:'retain',reason:'write_revoked'}))
-  await tick(16000)
+  await tick(900)
   expect(document.querySelector('iframe')).toBeNull();expect(client.open).toHaveBeenCalledOnce()
+  await tick(15100)
+  // Without read nothing opens again. With read, only a new opening may: the ended import never shows the document.
+  expect(client.open).toHaveBeenCalledTimes(right==='read'?1:2);expect(frame.isConnected).toBe(false)
+  if(right==='read')expect(document.querySelector('iframe')).toBeNull()
   expect(client.leaseAction).not.toHaveBeenCalled();expect(client.save).not.toHaveBeenCalled();expect(mock.journal).not.toHaveBeenCalled()
   expect(screen.queryByText(/^Saved/)).not.toBeInTheDocument()
  })
@@ -213,6 +251,29 @@ describe('authority and cancellation throughout slow initialization',()=>{
   expect(client.lease).toHaveBeenCalled();expect(screen.getByRole('alert')).toBeInTheDocument()
   expect(client.save).not.toHaveBeenCalled();expect(screen.queryByText(/^Saved/)).not.toBeInTheDocument()
  })
+ // The editor opened slowly and is still busy when it is asked to turn writable: together
+ // longer than the 60 s the take-over has, though every step kept its own limit.
+ it.each([['answers late',28000,true],['never answers',10*60_000,false]] as const)('an editor that %s to the switch to writing',async(_label,late,opens)=>{
+  delay=9900;await mount('wordcraft');await tick(29700)
+  const renewed=()=>{const proof=owned();client.lease.mockImplementation(async()=>owned());return proof}
+  client.leaseAction.mockImplementation(async()=>renewed());unlockDelay=late
+  const unlocks=()=>adapters.flatMap(port=>vi.mocked(port.setReadOnly).mock.calls).filter(([readOnly])=>readOnly===false).length
+  const serverRenews=async(ms:number)=>{for(let past=0;past<ms;past+=1000){act(()=>stream?.('lease',owned()));await tick(1000)}}
+  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+  for(let second=0;second<60&&!unlocks();second++)await serverRenews(1000)
+  expect(unlocks()).toBe(1)
+  await serverRenews(27000)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(document.querySelector('iframe')).not.toBeNull()
+  await serverRenews(5000)
+  if(opens){
+   expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(screen.getByText('Ready to edit')).toBeInTheDocument()
+  }else{
+   // Three times the 29.7 s it took to open, then it counts as dead.
+   await serverRenews(60000)
+   expect(screen.getByRole('alert')).toHaveTextContent('The connection to the editor ended');expect(screen.queryByText('Ready to edit')).not.toBeInTheDocument()
+  }
+  expect(client.save).not.toHaveBeenCalled()
+ })
  it('ignores save/change signals until import and current authority both finish',async()=>{
   await mount('wordcraft');await tick(16000)
   act(()=>{optionsSeen[0].onChanged('premature','imported');optionsSeen[0].onSaveRequest({documentId:'imported',editorRevision:'premature'})})
@@ -241,8 +302,13 @@ describe('startup limits and fail-closed admission',()=>{
  })
  it('retires a generic admission during import without reviving it on late completion',async()=>{
   await mount('wordcraft');await tick(8000)
-  act(()=>stream?.('session_retired',{draft:'retain',reason:'authority_changed'}));await tick(16000)
+  const ended=document.querySelector('iframe'),admissions=mock.client.mock.calls.length
+  act(()=>stream?.('session_retired',{draft:'retain',reason:'authority_changed'}));await tick(900)
   expect(document.querySelector('iframe')).toBeNull();expect(client.close).toHaveBeenCalled()
+  // Only a new admission may show the document again; the ended import never does.
+  await tick(15100)
+  expect(mock.client.mock.calls.length).toBe(admissions+1)
+  expect(ended).not.toBeNull();expect(ended!.isConnected).toBe(false)
   expect(screen.queryByText(/draft kept/i)).not.toBeInTheDocument();expect(client.save).not.toHaveBeenCalled()
  })
  it('retires a refused metadata stream before importing or exposing a document',async()=>{

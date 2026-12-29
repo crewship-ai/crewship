@@ -104,8 +104,10 @@ interface RoutinesExplorerProps {
   /** Routine folders. `onCreate` is absent when the role cannot create. */
   folders?: {
     list: PanelFolder[]
+    /** Present while the folders could not be read; reads them again. */
+    onRetry?: () => void
     /** A parent makes it a subfolder; resolves to a refusal message or null. */
-    onCreate?: (name: string, parentId?: string | null) => Promise<string | null>
+    onCreate?: (name: string, parentId?: string | null) => Promise<string | { id: string } | null>
     /** File routines in a folder, or out of any with null; resolves to a refusal message or null. */
     onMove?: (slugs: string[], folderId: string | null) => Promise<string | null>
     /** Rename, icon and colour, move a folder. With onCreate and onDelete it draws the folder's menu. */
@@ -443,6 +445,12 @@ function RoutinesList({
           </SidebarRow>
         </SidebarSection>
 
+        {folders?.onRetry && (
+          <p role="alert" className="px-4 py-2 text-xs text-destructive">
+            Folders could not be loaded. <button type="button" className="underline" onClick={folders.onRetry}>Retry</button>
+          </p>
+        )}
+
         {placeRows.length > 0 && (
           <SidebarSection label={placeRows[0].kind === "folder" ? "Folders" : "Crews"} count={placeRows.length}>
             <div role="group" aria-label={placeRows[0].kind === "folder" ? "Folders" : "Crews"}>
@@ -481,7 +489,7 @@ function RoutinesList({
           <p className="px-4 py-6 text-center text-xs text-muted-foreground-soft">Nothing matches these filters.</p>
         )}
       </div>
-      {folders?.onCreate && <RoutineFolderDialog open={newFolderOpen} onOpenChange={setNewFolderOpen} onCreate={(name) => folders.onCreate!(name)} />}
+      {folders?.onCreate && <RoutineFolderDialog open={newFolderOpen} onOpenChange={setNewFolderOpen} onCreate={(name, madeId) => (madeId && folders.onUpdate ? folders.onUpdate(madeId, { name }) : folders.onCreate!(name))} />}
     </div>
   )
 }

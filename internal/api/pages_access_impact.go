@@ -90,10 +90,27 @@ type pageAccessImpactSnapshot struct {
 // No per-subject query: use exactly the same live-grant and withheld projection
 // as PageAccess. Both snapshots belong to the final fenced writer transaction.
 func (h *PageHandler) catalogAccessSnapshot(ctx context.Context, wsID string, rec *pageRecord, viewer *pageViewer) (pageAccessImpactSnapshot, error) {
+	return h.catalogAccessSnapshotKnowing(ctx, wsID, rec, viewer, nil)
+}
+
+// catalogAccessSnapshotKnowing leaves out what a person has only as a member of
+// a crew that knows says no to: the answer cannot tell who is in such a crew.
+func (h *PageHandler) catalogAccessSnapshotKnowing(ctx context.Context, wsID string, rec *pageRecord, viewer *pageViewer, knows func(crewID string) bool) (pageAccessImpactSnapshot, error) {
 	var out pageAccessImpactSnapshot
 	ws, err := h.loadAccessWorkspace(ctx, wsID)
 	if err != nil {
 		return out, err
+	}
+	if knows != nil {
+		for user, crews := range ws.CrewsOf {
+			kept := []string{}
+			for _, crew := range crews {
+				if knows(crew) {
+					kept = append(kept, crew)
+				}
+			}
+			ws.CrewsOf[user] = kept
+		}
 	}
 	panels, err := h.loadPanels(ctx, wsID, rec.ID)
 	if err != nil {

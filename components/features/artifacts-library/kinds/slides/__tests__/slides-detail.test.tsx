@@ -11,13 +11,15 @@ import type { ArtifactProjectSnapshot } from "@/components/features/chat/artifac
 import { ArtifactFrame, NO_FRAME_CAPABILITIES, useArtifactFrame, type FrameLayout } from "../../../frame"
 import { ProjectVersionHistory, slideLabel, SlidesBody } from "../slides-detail"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { setArtifactDraftStore } from "@/lib/artifact-drafts"
+import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import * as projectClient from "@/components/features/chat/artifact-context/projects/client"
 
 const state = vi.hoisted(() => ({
-  projection: null as unknown,
+  me: "person", projection: null as unknown, held: null as number | null,
   snapshot: null as ArtifactProjectSnapshot | null, comment: vi.fn(), restore: vi.fn(), share: vi.fn(), download: vi.fn(), viewing: [] as (number | undefined)[],
 }))
-vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "person" } } }) }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.me } } }) }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: true, dispatch: vi.fn(async () => true) }) }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({
   useArtifactProjectSnapshot: (_workspace: string, _slug: string, version?: number) => { state.viewing.push(version); return { data: state.snapshot, error: null, refetch: vi.fn() } },
@@ -25,7 +27,7 @@ vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-proje
 }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-slides", async () => {
   const { parseArtifactSlides } = await import("@/lib/pages/artifact-slides")
-  return { useArtifactSlides: () => ({ scope: "s", enabled: true, projection: parseArtifactSlides(state.projection, "page"), error: false, downloadPDF: state.download }) }
+  return { useArtifactSlides: () => ({ scope: "s", enabled: true, projection: parseArtifactSlides(state.projection, "page"), error: false, held: state.held, downloadPDF: state.download }) }
 })
 
 function snapshot(over: Partial<ArtifactProjectSnapshot> = {}): ArtifactProjectSnapshot {
@@ -58,7 +60,7 @@ const slot = (name: string) => document.querySelector(`[data-artifact-slot="${na
 
 beforeEach(() => {
   Object.defineProperty(document, "fonts", { configurable: true, value: { load: vi.fn(async () => [{ family: "Go Regular" }]), ready: Promise.resolve() } })
-  state.snapshot = snapshot(); state.viewing = []; state.projection = fixture
+  state.me = "person"; state.snapshot = snapshot(); state.viewing = []; state.projection = fixture
   window.history.replaceState(null, "", "/artifacts/page?workspace_id=workspace")
   state.comment.mockReset(); state.restore.mockReset(); state.share.mockReset(); state.download.mockReset(); report.mockReset()
 })
@@ -161,7 +163,8 @@ describe("Slides in the artifact frame", () => {
   })
 
   it("lists a version's attached files before sharing it from History", async () => {
-    const list = vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ live: false, notPictures: [], files: [{ path: "notes.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })
+    const list = vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ source: [], live: false, notPictures: [], files: [{ path: "notes.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })
+    vi.spyOn(projectClient, "previewArtifactShare").mockResolvedValue({ endsPrivate: false, version: 2, latestVersion: 2, subjects: [], withheldCrews: false, withheldCanEdit: false, folder: "", folderAgents: "none", publicLinks: [], clientLinks: [], reviewToken: "" })
     render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
     fireEvent.click(await screen.findByRole("button", { name: "Share…" }))
     expect(screen.getByRole("button", { name: "Share v2" })).toBeDisabled()
@@ -170,6 +173,17 @@ describe("Slides in the artifact frame", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share v2" }))
     expect(state.share).toHaveBeenCalledWith({ base_version: 2, version: 2 }, expect.anything())
     list.mockRestore()
+  })
+
+  it("offers the version already marked as shared from History only while the artifact is private", async () => {
+    render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
+    expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(1)
+    cleanup()
+    state.snapshot = { ...state.snapshot!, private_audience: true }
+    render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
+    expect(await screen.findAllByRole("button", { name: "Share…" })).toHaveLength(2)
+    expect(screen.getByText("Was shared")).toBeInTheDocument()
+    expect(screen.queryByText("Shared")).toBeNull()
   })
 
   it("says an unsupported deck is unsupported", async () => {
@@ -450,4 +464,137 @@ describe("Presenter view in its own window (#5151)", () => {
 it("names a slide by its first text", () => {
   expect(slideLabel({ id: "a", notes: "", elements: [{ id: "t", type: "text", x: 0, y: 0, width: 1, height: 1, text: { value: "Revenue\nmore", font_family: "Go Regular", font_size: 1, color: "#000", align: "left" } }] }, 0)).toBe("Revenue")
   expect(slideLabel({ id: "a", notes: "", elements: [] }, 2)).toBe("Slide 3")
+})
+
+describe("a stored comment that is slow to read", () => {
+  const mine = JSON.stringify(["person", "artifact-viewer-comment", "workspace", "page"])
+  const disk = new Map<string, string>()
+  let slow = true
+  beforeEach(() => {
+    vi.useFakeTimers(); slow = true; disk.clear(); disk.set(mine, "Stored comment")
+    setArtifactDraftStore({
+      capture: async () => [], removeCaptured: async () => {},
+      get: async row => { if (slow) throw new Error("too slow"); return disk.get(JSON.stringify(row)) },
+      put: async (row, text) => { disk.set(JSON.stringify(row), text) },
+      delete: async row => { disk.delete(JSON.stringify(row)) }, purge: async () => { disk.clear() },
+    })
+  })
+  afterEach(() => { cleanup(); setArtifactDraftStore(undefined); vi.useRealTimers() })
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const open = async () => { await mount(); fireEvent.click(screen.getByRole("button", { name: "Comments" })); await wait(0) }
+  const box = () => screen.getByRole("textbox", { name: "Comment on the slide" })
+
+  it("stays locked, so typing never replaces it, and appears once read", async () => {
+    await open()
+    expect(box()).toBeDisabled()
+    fireEvent.change(box(), { target: { value: "Typed over it" } })
+    await wait(3_000)
+    expect(disk.get(mine)).toBe("Stored comment")
+    expect(screen.queryByRole("alert")).toBeNull()
+    slow = false
+    await wait(5_000)
+    expect(box()).toHaveValue("Stored comment")
+    expect(box()).toBeEnabled()
+  })
+
+  it("says why after half a minute and reads again only when asked", async () => {
+    await open()
+    await wait(31_000)
+    expect(box()).toBeDisabled()
+    expect(screen.getByRole("alert")).toHaveTextContent("You can't write a comment here yet")
+    slow = false
+    await wait(60_000)
+    expect(box()).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    await wait(0)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(box()).toHaveValue("Stored comment")
+  })
+
+  it("can be left alone: a comment written without saving never touches it", async () => {
+    await open()
+    await wait(31_000)
+    fireEvent.click(screen.getByRole("button", { name: "Write without saving here" }))
+    expect(box()).toBeEnabled()
+    fireEvent.change(box(), { target: { value: "Written anyway" } })
+    expect(box()).toHaveValue("Written anyway")
+    expect(screen.getByText(/this text is gone when you close or leave this page/)).toBeInTheDocument()
+    slow = false
+    await wait(60_000)
+    expect(box()).toHaveValue("Written anyway")
+    expect([...disk]).toEqual([[mine, "Stored comment"]])
+  })
+
+  it("tells removed read access apart: no field, no old text and no further try", async () => {
+    let asked = 0
+    setArtifactDraftStore({ capture: async () => { asked++; throw new LocalDraftReadRevoked("removed") }, removeCaptured: async () => {}, get: async () => undefined, put: async () => {}, delete: async () => {}, purge: async () => {} })
+    await open(); await wait(0)
+    expect(screen.getByRole("alert")).toHaveTextContent("Page read access was removed.")
+    expect(screen.queryByRole("textbox", { name: "Comment on the slide" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Save comment" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+    const once = asked
+    await wait(60_000)
+    expect(asked).toBe(once)
+  })
+
+  it("coming back to a deck before the other one was read locks the field again", async () => {
+    slow = false
+    const view = await mount(); fireEvent.click(screen.getByRole("button", { name: "Comments" })); await wait(0)
+    expect(box()).toHaveValue("Stored comment")
+    const show = async (page: string) => {
+      state.snapshot = snapshot({ page_id: page })
+      view.rerender(<ArtifactFrame name="Q4 board update" kind={{ kind: "slides" }} caps={{ ...NO_FRAME_CAPABILITIES, agent: { ask: { chatHref: () => "/chat" } } }} onHome={vi.fn()} layout="desktop"><SlidesBody workspaceId="workspace" slug="q4" onFrame={report} /></ArtifactFrame>)
+      await wait(0)
+    }
+    slow = true
+    await show("other"); await show("page")
+    expect(box()).toBeDisabled()
+    expect(box()).toHaveValue("")
+    slow = false
+    await wait(2_000)
+    expect(box()).toHaveValue("Stored comment")
+  })
+
+  it("is not read for a person who cannot comment", async () => {
+    const get = vi.fn(async () => undefined)
+    setArtifactDraftStore({ capture: async () => [], removeCaptured: async () => {}, get, put: async () => {}, delete: async () => {}, purge: async () => {} })
+    state.snapshot = snapshot({ can_write: false, can_comment: false })
+    await mount(); await wait(60_000)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it("is never shown to another person on the same computer", async () => {
+    slow = false; state.me = "someone-else"
+    await open(); await wait(1_000)
+    expect(box()).toBeEnabled()
+    expect(box()).toHaveValue("")
+    expect(disk.get(mine)).toBe("Stored comment")
+  })
+})
+
+describe("another version of the deck", () => {
+  it("keeps the slide on screen where it now stands, and the presentation running", async () => {
+    state.projection = fixture; state.held = null; state.snapshot = snapshot()
+    const tree = () => <ArtifactFrame name="Q4" kind={{ kind: "slides" }} caps={NO_FRAME_CAPABILITIES} onHome={vi.fn()} layout="desktop"><SlidesBody workspaceId="workspace" slug="q4" onFrame={report} /></ArtifactFrame>
+    const view = render(tree()); await act(async () => {})
+    fireEvent.click(screen.getByRole("button", { name: "Slide 2" }))
+    fireEvent.click(screen.getByRole("button", { name: "Present" }))
+    const dialog = screen.getByRole("dialog", { name: "Present slides" })
+    expect(within(dialog).getByText("2 / 2")).toBeInTheDocument()
+    state.held = 2; state.snapshot = snapshot({ latest_version: 3, manifest: { ...snapshot().manifest, version: 3 } })
+    view.rerender(tree()); await act(async () => {})
+    // Readers are offered the version on screen, not the one still loading.
+    expect(report.mock.lastCall![0].share).toEqual({ latest: 3, shared: 1, shown: 2, waiting: true })
+    expect(screen.getByRole("dialog", { name: "Present slides" })).toBe(dialog)
+    const moved = structuredClone(fixture); moved.deck.slide_order.reverse(); moved.deck.slides.reverse()
+    state.held = null; state.projection = moved
+    view.rerender(tree()); await act(async () => {})
+    expect(report.mock.lastCall![0].share).toEqual({ latest: 3, shared: 1, shown: 3 })
+    expect(screen.getByRole("dialog", { name: "Present slides" })).toBe(dialog)
+    expect(within(dialog).getByText("1 / 2")).toBeInTheDocument()
+    expect(within(dialog).getByText("North")).toBeInTheDocument()
+    fireEvent.keyDown(dialog, { key: "Escape" })
+    expect(screen.getByRole("button", { name: "Slide 1" })).toHaveAttribute("aria-current", "true")
+  })
 })

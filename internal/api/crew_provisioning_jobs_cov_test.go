@@ -275,8 +275,11 @@ func TestEnqueueForCrew_AlreadyRunningFastPath(t *testing.T) {
 	}
 }
 
-func TestEnqueueForCrew_RateLimited(t *testing.T) {
+func TestEnqueueForCrew_ExistingImageRateLimited(t *testing.T) {
 	h, wsID, crewID := covProvRig(t, &covCommitClient{}, `{"image":"ubuntu:22.04"}`)
+	if _, err := h.db.Exec(`UPDATE crews SET cached_image='previous' WHERE id=?`, crewID); err != nil {
+		t.Fatal(err)
+	}
 	h.rateLimiter.running[wsID] = ratelimitcfg.Int(ratelimitcfg.KeyProvMaxConcurrentWS)
 	_, err := h.EnqueueForCrew(context.Background(), crewID, wsID)
 	if !errors.Is(err, ErrRateLimited) {

@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { formatRoutineTime } from "@/lib/routine-time"
 
 import { useEffect, useMemo, useState } from "react"
@@ -16,6 +17,7 @@ import { EmptyState } from "@/components/layout/empty-state"
 import { StatusPill } from "@/components/ui/status-pill"
 import { RoutineWebhookEditorDialog } from "./routine-webhook-editor-dialog"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { fullLink } from "@/lib/public-address"
 
 // RoutineWebhooksTab — event-driven trigger CRUD restyled for the
 // dashboard. Token + signing secret are revealed once on create
@@ -40,7 +42,7 @@ export function RoutineWebhooksTab({ workspaceId, pipelineId, slug, addRequest =
   const [editing, setEditing] = useState<PipelineWebhook | null>(null)
   const [editSaving, setEditSaving] = useState(false)
   const saveEdit = async (body: WebhookUpdateBody) => {
-    if (!editing) return
+    if (!editing) return false
     setEditSaving(true)
     try {
       const updated = await update(editing.id, body)
@@ -55,9 +57,10 @@ export function RoutineWebhooksTab({ workspaceId, pipelineId, slug, addRequest =
       } else {
         toast.success("Webhook updated")
       }
-      setEditing(null)
+      return true
     } catch (e) {
       toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setEditSaving(false)
     }
@@ -356,13 +359,13 @@ export function CreatedReveal({
   const [copied, setCopied] = useState<string | null>(null)
   const [showSecret, setShowSecret] = useState(false)
 
-  const url = `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/${webhook.token}${webhook.ingress_profile === "github" ? "/github-pull-request" : ""}`
+  const url = fullLink(`/api/v1/webhooks/${webhook.token}${webhook.ingress_profile === "github" ? "/github-pull-request" : ""}`)
 
   const copy = (val: string, key: string) => {
-    navigator.clipboard.writeText(val).then(() => {
+    writeClipboard(val).then(() => {
       setCopied(key)
       setTimeout(() => setCopied(null), 1500)
-    })
+    }, () => toast.error("Couldn’t copy. Select the text and copy it by hand."))
   }
 
   return (

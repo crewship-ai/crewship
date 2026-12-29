@@ -1,0 +1,1 @@
+- **A Sheet that is being calculated no longer says that you cannot edit it.** Outside a chat, as on a phone, a click or a key showed *You can view this Sheet but not edit it* beside *You can edit it when that is done*. If you typed meanwhile, Crewship now says that it was not entered. Whoever really may not edit is still told so.

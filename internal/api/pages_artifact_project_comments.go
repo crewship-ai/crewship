@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -372,6 +374,11 @@ func (h *PageHandler) CreateArtifactProjectComment(w http.ResponseWriter, r *htt
 		artifactProjectError(w, artifacts.ErrVersionInvalid)
 		return
 	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) > 1 || len(keys) == 1 && !validIdempotencyKey(keys[0]) {
+		replyError(w, http.StatusBadRequest, "Invalid Idempotency-Key")
+		return
+	}
 	out := artifactProjectComment{ID: generateCUID(), Version: p.Version, Path: p.Path, Selector: p.Selector, Quote: p.Quote, Text: p.Text, Replies: []artifactProjectReply{}, CreatedAt: tsformat.Format(h.clock.Now()), Status: "comment"}
 	err := h.artifactProjectCommentTxAuthorized(r, k, h.artifactProjectCommentAuthority(r, k), func(ctx context.Context, tx *sql.Tx, actor string) error {
 		// A Comment grant is feedback only. Queuing an agent task needs Edit in
@@ -390,6 +397,31 @@ func (h *PageHandler) CreateArtifactProjectComment(w http.ResponseWriter, r *htt
 		}
 		if head != p.Version {
 			return artifacts.ErrVersionConflict
+		}
+		// The writer fence serializes matching submissions. Check current
+		// authority and version before returning any previous task.
+		if key := r.Header.Get("Idempotency-Key"); key != "" && p.SendToAgent {
+			scope, _ := json.Marshal([]string{k.WorkspaceID, k.PageID, actor, key})
+			digest := sha256.Sum256(scope)
+			out.ID = "c" + hex.EncodeToString(digest[:16])
+			var stored artifactProjectComment
+			err := tx.QueryRowContext(ctx, `SELECT c.version,c.path,c.selector,c.quote,c.text,c.created_at,c.task_id,t.status
+ FROM artifact_project_comments c JOIN artifact_project_comment_tasks t
+ ON t.id=c.task_id AND t.comment_id=c.id AND t.workspace_id=c.workspace_id AND t.page_id=c.page_id
+ WHERE c.workspace_id=? AND c.page_id=? AND c.id=? AND c.author=?`, k.WorkspaceID, k.PageID, out.ID, actor).Scan(
+				&stored.Version, &stored.Path, &stored.Selector, &stored.Quote, &stored.Text, &stored.CreatedAt, &stored.TaskID, &stored.Status)
+			if err == nil {
+				if stored.Version != p.Version || stored.Path != p.Path || stored.Selector != p.Selector || stored.Quote != p.Quote || stored.Text != p.Text {
+					return artifacts.ErrVersionConflict
+				}
+				out.Author = actor
+				out.AuthorKind = artifactProjectAuthorKind(actor)
+				out.CreatedAt, out.TaskID, out.Status = stored.CreatedAt, stored.TaskID, stored.Status
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 		var manifest struct {
 			Files map[string]struct {

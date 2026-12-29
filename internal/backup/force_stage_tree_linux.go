@@ -55,6 +55,10 @@ func openForceNode(path string, mount uint64) (*os.File, unix.Stat_t, error) {
 	return f, opened, nil
 }
 
+// forceSkipDir is the top-level directory a recovery copy leaves out: compiled Craft engines
+// (craftengine), hundreds of megabytes that the server makes again when it needs them.
+const forceSkipDir = "craft-compile-cache"
+
 // forceCopy collects what a clone leaves out. root is the source's top.
 type forceCopy struct {
 	root    string
@@ -64,6 +68,9 @@ type forceCopy struct {
 func cloneForceNode(ctx context.Context, src, dst string, mount uint64, fc *forceCopy) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if src == filepath.Join(fc.root, forceSkipDir) {
+		return nil
 	}
 	if fc.root != src {
 		// A socket belongs to a process, not to the data: after a crash the
@@ -184,6 +191,9 @@ func scanForceTree(ctx context.Context, root string, mount uint64) error {
 			return err
 		}
 		for _, e := range entries {
+			if path == root && e.Name() == forceSkipDir {
+				continue
+			}
 			if err := walk(filepath.Join(path, e.Name())); err != nil {
 				return err
 			}

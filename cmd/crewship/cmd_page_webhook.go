@@ -214,11 +214,14 @@ it" is the question an incident asks, and a deleted row cannot answer it.`,
 		if err := pageCheckError(resp); err != nil {
 			return err
 		}
-		raw, err := io.ReadAll(resp.Body)
+		raw, err := readServerDocument(resp)
 		if err != nil {
 			return fmt.Errorf("read response: %w", err)
 		}
 
+		if _, err := listValue(raw, "webhooks"); err != nil {
+			return err
+		}
 		f := newFormatter()
 		switch f.Format {
 		case "json", "yaml", "ndjson":

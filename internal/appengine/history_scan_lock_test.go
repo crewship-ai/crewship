@@ -20,24 +20,34 @@ func TestPrescanDoesNotHoldTheWriteLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var blocked error
-	var waited time.Duration
+	// Reserve the second connection before the scan. SQLite must allow an
+	// immediate write, irrespective of how quickly the runner schedules us.
+	probe, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if _, err := probe.ExecContext(t.Context(), "PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	scanned := false
 	s.windowScanned = func(writer bool, _ int64) {
 		if writer {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		scanned = true
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 		defer cancel()
-		start := time.Now()
-		_, blocked = db.ExecContext(ctx, `UPDATE gridcraft_writer_fence SET seq=seq WHERE id=1`)
-		waited = time.Since(start)
+		if _, err := probe.ExecContext(ctx, `UPDATE gridcraft_writer_fence SET seq=seq WHERE id=1`); err != nil {
+			t.Fatalf("unrelated write during prescan: %v", err)
+		}
 	}
 	late := Request{MutationID: "s2:1", MandateID: "human-import", SessionID: "s2", BaseRev: 1, Generation: 1, Command: Command{Kind: "cell.set", Sheet: "Sheet1", Cell: "Z9", Input: "1"}}
 	if _, err := s.Execute(t.Context(), k, late, a, e); err != nil {
 		t.Fatalf("stale edit: %v", err)
 	}
-	if blocked != nil || waited > time.Second {
-		t.Fatalf("unrelated write during prescan: err=%v waited=%v", blocked, waited)
+	if !scanned {
+		t.Fatal("stale edit did not exercise the prescan")
 	}
 }
 

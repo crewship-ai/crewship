@@ -20,7 +20,11 @@ func artifactProjectFixture(t *testing.T) (*PageHandler, string, string, func(st
 	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
 	token := mintTokenFor(t, h.db, owner, "artifact-project-owner")
 	tokens := map[string]string{owner: token}
-	call := func(user, method, path, body string) *httptest.ResponseRecorder {
+	var call func(user, method, path, body string) *httptest.ResponseRecorder
+	call = func(user, method, path, body string) *httptest.ResponseRecorder {
+		if method == "POST" && strings.HasSuffix(path, "/artifact/share") {
+			body = readArtifactShare(body, func(ask string) *httptest.ResponseRecorder { return call(user, method, path, ask) })
+		}
 		req := httptest.NewRequest(method, "/api/v1/pages/"+path, strings.NewReader(body))
 		tok := tokens[user]
 		if tok == "" {

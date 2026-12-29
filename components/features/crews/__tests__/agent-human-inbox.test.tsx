@@ -101,6 +101,44 @@ it("never renders an old in-flight source after an audience invalidation", async
   await act(async () => { oldResolve(ok({ items: [{ id: "hidden", kind: "chat_message", content: "REVOKED PRIVATE BYTES", href: "/chat/worker?session=old", state: "running", read_at: null }] })); await Promise.resolve() })
   expect(screen.queryByText("REVOKED PRIVATE BYTES")).not.toBeInTheDocument()
 })
+it("keeps the form, its text and the focus while the list loads again, without the old messages", async () => {
+  const entry = { id: "m1", kind: "chat_message", content: "EARLIER MESSAGE", href: "/chat/worker", state: "running", read_at: null }
+  api.mockResolvedValueOnce(ok({ items: [entry] }))
+  mount()
+  fireEvent.click(await screen.findByRole("button", { name: "Assign task" }))
+  const text = screen.getByRole("textbox", { name: "Task instructions" })
+  fireEvent.change(text, { target: { value: "Half a sentence" } })
+  text.focus()
+  let respond: (value: unknown) => void = () => {}
+  api.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+  act(() => events.get("inbox.updated")?.())
+  expect(await screen.findByText("Loading human messages…")).toBeVisible()
+  expect(screen.queryByText("EARLIER MESSAGE")).not.toBeInTheDocument()
+  expect(text).toBeInTheDocument()
+  expect(text).toHaveFocus()
+  await act(async () => { respond(ok({ items: [{ ...entry, content: "LATER MESSAGE" }] })) })
+  expect(await screen.findByText("LATER MESSAGE")).toBeVisible()
+  expect(text).toHaveFocus()
+  expect(text).toHaveValue("Half a sentence")
+
+  // Switched off meanwhile: now it goes.
+  api.mockResolvedValueOnce({ ok: false, status: 404 })
+  act(() => events.get("inbox.updated")?.())
+  await waitFor(() => expect(screen.queryByTestId("agent-human-inbox")).not.toBeInTheDocument())
+})
+it("keeps the messages on screen while the regular check runs", async () => {
+  vi.useFakeTimers()
+  try {
+    api.mockResolvedValueOnce(ok({ items: [{ id: "m1", kind: "chat_message", content: "STEADY MESSAGE", href: "/chat/worker", state: "running", read_at: null }] }))
+    mount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(screen.getByText("STEADY MESSAGE")).toBeVisible()
+    api.mockImplementation(() => new Promise(() => {}))
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(screen.getByText("STEADY MESSAGE")).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
 it("clears visible source bytes when the account becomes restricted", async () => {
   api.mockResolvedValue(ok({ items: [{ id: "old", kind: "chat_message", content: "PRIOR TRUSTED SOURCE", href: "/chat/worker", state: "running", read_at: null }] }))
   const view = mount()
@@ -141,4 +179,73 @@ it("never masks revoked start authority with an issue readback", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Requester revoked")
   expect(api.mock.calls.some(([path]) => path.includes("/issues/DEV-3?"))).toBe(false)
   expect(screen.queryByRole("status")).not.toBeInTheDocument()
+})
+
+describe("text written while sending", () => {
+  const posts = () => api.mock.calls.filter(([, options]) => options?.method === "POST").map(([path, options]) => ({ path: path as string, key: options.headers["Idempotency-Key"] as string, body: JSON.parse(options.body) }))
+  const unreadable = { ok: true, status: 201, json: async () => { throw new SyntaxError("cut off") } }
+  /** The first POST waits for the returned function; the others are answered at once. */
+  function holdFirst(first: unknown, issue = "DEV-7") {
+    let respond: () => void = () => {}, held = false
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path.includes("/conversations?")) return ok({ conversations: [{ id: "channel1", kind: "channel", title: "Existing channel" }] })
+      if (options?.method !== "POST") return ok({ items: [] })
+      if (!held) { held = true; await new Promise<void>(resolve => { respond = resolve }); return first }
+      return ok(path.includes("/issues?") ? { identifier: issue } : {})
+    })
+    return async () => { await act(async () => { respond() }) }
+  }
+  const box = (name: string) => screen.getByRole("textbox", { name })
+
+  it.each([["", ok({})], [" when its answer cannot be read", unreadable]])("a message keeps it%s", async (_name, first) => {
+    const respond = holdFirst(first)
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: "Send message" }))
+    await screen.findByRole("option", { name: "Existing channel" })
+    fireEvent.change(screen.getByRole("combobox", { name: "Workspace channel" }), { target: { value: "channel1" } })
+    fireEvent.change(box("Message"), { target: { value: "First" } })
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }))
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    fireEvent.change(box("Message"), { target: { value: "First and more" } })
+    await respond()
+    expect(await screen.findByRole("status")).toHaveTextContent("What you wrote meanwhile is still here and not sent yet.")
+    expect(box("Message")).toHaveValue("First and more")
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }))
+    await waitFor(() => expect(posts()).toHaveLength(2))
+    expect(posts()[1].body.content).toBe("First and more")
+    expect(posts()[1].key).not.toBe(posts()[0].key)
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Message" })).not.toBeInTheDocument())
+  })
+
+  async function assign() {
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: "Assign task" }))
+    fireEvent.change(box("Task title"), { target: { value: "Build" } })
+    fireEvent.change(box("Task instructions"), { target: { value: "Analyse" } })
+    fireEvent.click(screen.getByRole("button", { name: "Create and start" }))
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    fireEvent.change(box("Task instructions"), { target: { value: "Analyse and fix" } })
+  }
+
+  it("a task keeps it and says that the issue does not have it", async () => {
+    const respond = holdFirst(ok({ identifier: "DEV-7" }))
+    await assign()
+    await respond()
+    expect(await screen.findByRole("status")).toHaveTextContent("Issue DEV-7 was created without what you wrote meanwhile.")
+    expect(box("Task instructions")).toHaveValue("Analyse and fix")
+    expect(box("Task instructions")).toBeEnabled()
+  })
+
+  it("a task whose answer cannot be read keeps it, and trying again repeats the same create", async () => {
+    const respond = holdFirst(unreadable)
+    await assign()
+    await respond()
+    expect(await screen.findByRole("alert")).toHaveTextContent("it won’t be created twice")
+    fireEvent.click(screen.getByRole("button", { name: "Create and start" }))
+    await waitFor(() => expect(posts()).toHaveLength(3))
+    expect(posts()[1]).toEqual(posts()[0])
+    expect(posts()[2].path).toContain("/issues/DEV-7/start?")
+    expect(await screen.findByRole("status")).toHaveTextContent("Issue DEV-7 was created without what you wrote meanwhile.")
+    expect(box("Task instructions")).toHaveValue("Analyse and fix")
+  })
 })

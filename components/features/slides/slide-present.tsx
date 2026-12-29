@@ -23,6 +23,15 @@ interface PresentProps {
   onFullscreen?: () => void
 }
 
+/** Another version of the deck keeps the slide on screen, wherever it now stands. */
+export function useSameSlide(order: readonly string[], index: number, setIndex: (index: number) => void) {
+  const [seen, setSeen] = React.useState(order)
+  if (seen === order) return
+  setSeen(order)
+  const at = order.indexOf(seen[Math.min(index, seen.length - 1)])
+  if (at >= 0 && at !== index) setIndex(at)
+}
+
 export function SlidePresent({ deck, ...props }: PresentProps & { deck: unknown }) {
   if (!isRenderableSlideDeck(deck) || !deck.slide_order.includes(props.initialSlideId)) return <p role="alert">This presentation format or target is unavailable.</p>
   return <NativePresentation deck={deck} {...props} />
@@ -30,6 +39,7 @@ export function SlidePresent({ deck, ...props }: PresentProps & { deck: unknown 
 
 function NativePresentation({ deck, initialSlideId, onClose, onSlideChange, follow, onFullscreen, fontAliases, previewTheme }: PresentProps & { deck: SlideDeck }) {
   const [index, setIndex] = React.useState(Math.max(0, deck.slide_order.indexOf(initialSlideId)))
+  useSameSlide(deck.slide_order, index, setIndex)
   // Only a move made after this presentation opened; an older one never moves it.
   const seen = React.useRef(follow?.seq)
   React.useEffect(() => {

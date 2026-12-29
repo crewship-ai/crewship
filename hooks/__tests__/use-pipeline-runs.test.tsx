@@ -25,8 +25,15 @@ describe("workspace run feed", () => {
     fetchMock.mockResolvedValue(response(null))
     const { result } = renderHook(() => usePipelineRuns("ws"))
     await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(result.current.runs).toEqual([])
+    expect(result.current).toMatchObject({ runs: [], error: null })
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/workspaces/ws/pipeline-runs?limit=100")
+  })
+  it.each([{}, null, { rows: {} }, { rows: "none" }])("reports %j as an error, not as no runs, and keeps the known ones", async (body) => {
+    fetchMock.mockResolvedValueOnce(response()).mockResolvedValueOnce(new Response(JSON.stringify(body)))
+    const { result } = renderHook(() => usePipelineRuns("ws"))
+    await waitFor(() => expect(result.current.runs).toEqual([row]))
+    await act(async () => result.current.refresh())
+    expect(result.current).toMatchObject({ runs: [row], error: "runs: unexpected response", loading: false })
   })
   it("does not query without a workspace", () => {
     const { result } = renderHook(() => usePipelineRuns(null))

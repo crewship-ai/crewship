@@ -6001,6 +6001,10 @@
             },
             "type": "array"
           },
+          "preview": {
+            "$ref": "#/components/schemas/ArtifactShareOpening",
+            "description": "With code stale_review: the new list, with its own review_token."
+          },
           "problems": {
             "description": "With code app_invalid: what is wrong in app.json. At most 20 entries.",
             "items": {
@@ -6392,6 +6396,48 @@
         ],
         "type": "object"
       },
+      "ArtifactProjectShareRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "base_version": {
+            "description": "Latest version for compare-and-swap; a share may not race a newer save.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "confirm": {
+            "description": "Confirm exactly the list that `review_token` was returned with. Required for a private artifact.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "description": "Write nothing and return who can open the artifact once it is shared.",
+            "type": "boolean"
+          },
+          "keep_client_links": {
+            "description": "Leave it out, like `keep_public_links`.",
+            "type": "boolean"
+          },
+          "keep_public_links": {
+            "description": "Leave it out. A share that ends privacy keeps no links from before: true returns 400 `share_keeps_no_links` and nothing is shared.",
+            "type": "boolean"
+          },
+          "review_token": {
+            "description": "From the dry run. It covers the versions, everyone who would get access and the listed links.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Retained version to pin as the shared version.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base_version",
+          "version"
+        ],
+        "type": "object"
+      },
       "ArtifactProjectShareResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6502,6 +6548,11 @@
           "page_id": {
             "type": "string"
           },
+          "private_audience": {
+            "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "quota": {
             "$ref": "#/components/schemas/ArtifactProjectQuota"
           },
@@ -6536,6 +6587,7 @@
           "can_comment",
           "latest_version",
           "shared_version",
+          "private_audience",
           "manifest",
           "versions",
           "attached_files",
@@ -6588,13 +6640,13 @@
         "additionalProperties": false,
         "properties": {
           "base_version": {
-            "description": "Latest version for compare-and-swap; neither restore nor share may race a newer save.",
+            "description": "Latest version for compare-and-swap; a restore may not race a newer save.",
             "format": "int64",
             "minimum": 1,
             "type": "integer"
           },
           "version": {
-            "description": "Retained version to restore as a new version, or pin as the shared version.",
+            "description": "Retained version to restore as a new version.",
             "format": "int64",
             "minimum": 1,
             "type": "integer"
@@ -6870,6 +6922,162 @@
         },
         "required": [
           "shown"
+        ],
+        "type": "object"
+      },
+      "ArtifactShareOpening": {
+        "additionalProperties": false,
+        "properties": {
+          "client_links": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": null,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "ends_private": {
+            "description": "The artifact is private and sharing ends that. When false there is nothing to review.",
+            "type": "boolean"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "folder_agents": {
+            "description": "The folder's rule for the agents of its crew.",
+            "enum": [
+              "none",
+              "read",
+              "propose"
+            ],
+            "type": "string"
+          },
+          "latest_version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "public_links": {
+            "description": "Links that the share revokes.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": null,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "review_token": {
+            "type": "string"
+          },
+          "subjects": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "can_comment": {
+                  "type": "boolean"
+                },
+                "can_edit": {
+                  "type": "boolean"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "sees": {
+                  "description": "Which version a person reads. Omitted for a crew and an agent. name is used for workbooks only: through this grant they see that it exists, not its contents.",
+                  "enum": [
+                    "shared",
+                    "latest",
+                    "name"
+                  ],
+                  "type": "string"
+                },
+                "subject_type": {
+                  "enum": [
+                    "user",
+                    "crew",
+                    "agent"
+                  ],
+                  "type": "string"
+                },
+                "via_folder": {
+                  "description": "Only the folder lets them in; otherwise something on the artifact does.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "subject_type",
+                "label",
+                "can_edit",
+                "can_comment",
+                "via_folder"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "warnings": {
+            "description": "Findings about the App made of blocks (app.json). Omitted when there are none.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "path": {
+                  "description": "Place in app.json, such as screens[0].blocks[3].type; empty for the whole file.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "withheld_can_edit": {
+            "description": "One of those crews can edit.",
+            "type": "boolean"
+          },
+          "withheld_crews": {
+            "description": "Crews the caller may not see get access too. Nobody is listed, or listed with more rights, for being in one.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ends_private",
+          "version",
+          "latest_version",
+          "subjects",
+          "withheld_crews",
+          "withheld_can_edit",
+          "folder_agents",
+          "public_links",
+          "client_links"
         ],
         "type": "object"
       },
@@ -9575,7 +9783,7 @@
       "ChatStartRequest": {
         "properties": {
           "client_message_id": {
-            "description": "The sender's own id for this message (send_message.client_message_id); defaults to client_request_id. The server accepts an id at most once per chat and sender and remembers it for seven days: a repeat answers the original (duplicate true) and sends nothing.",
+            "description": "The sender's own id for this message (send_message.client_message_id); defaults to client_request_id. The server accepts an id at most once per chat and sender and remembers it for at least 30 days: a repeat answers the original (duplicate true) and sends nothing.",
             "pattern": "^[A-Za-z0-9._:-]{1,128}$",
             "type": "string"
           },
@@ -9955,6 +10163,27 @@
           "kind": {
             "description": "What the page is: sheet, word, pdf, cad, fig, app, dashboard or other. New kinds may be added.",
             "type": "string"
+          },
+          "last": {
+            "properties": {
+              "body": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ContentPreviewSheet"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ContentPreviewPicture"
+                  }
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "version"
+            ],
+            "type": "object"
           },
           "renderer": {
             "description": "What prepared the body, with its version, such as sheet/1.",
@@ -10537,6 +10766,49 @@
           "description": {
             "nullable": true,
             "type": "string"
+          },
+          "expected": {
+            "additionalProperties": false,
+            "description": "Starting values of the fields this request changes, never the secret value. If one changed since, nothing is saved and the answer is 409 with code changed_elsewhere and the differing fields in current.",
+            "properties": {
+              "crew_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "nullable": true,
+                "type": "array"
+              },
+              "description": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "scope": {
+                "nullable": true,
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "nullable": true,
+                "type": "array"
+              },
+              "token_expires_at": {
+                "nullable": true,
+                "type": "string"
+              },
+              "username": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "name": {
             "nullable": true,
@@ -11266,6 +11538,38 @@
           "pages_theme": {
             "additionalProperties": false,
             "description": "Workspace colors for custom Pages. Omitted keys inherit SDK defaults; an empty object resets the palette.",
+            "properties": {
+              "accent": {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              "background": {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              "border": {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              "muted": {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              "surface": {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              "text": {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "pages_theme_changes": {
+            "additionalProperties": false,
+            "description": "Sets only the colors it names and keeps the stored rest. Not together with pages_theme, which replaces the whole palette.",
+            "minProperties": 1,
             "properties": {
               "accent": {
                 "pattern": "^#[0-9a-fA-F]{6}$",
@@ -13862,6 +14166,11 @@
           "page_id": {
             "type": "string"
           },
+          "private_audience": {
+            "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "read_only": {
             "description": "Design is off for this workspace: the document, versions and comments can be read and nothing can be changed. The rights above are then all false.",
             "type": "boolean"
@@ -13891,6 +14200,7 @@
           "version",
           "latest_version",
           "shared_version",
+          "private_audience",
           "actor"
         ],
         "type": "object"
@@ -13939,6 +14249,11 @@
             "minimum": 1,
             "type": "integer"
           },
+          "private_audience": {
+            "description": "Whether the page is private now, read together with shared_version. True after a return to private even while shared_version still names a version: only the owner and workspace administrators can open it.",
+            "readOnly": true,
+            "type": "boolean"
+          },
           "shared_version": {
             "description": "Version pinned by the owner for read-only callers; 0 while nothing is shared.",
             "format": "int64",
@@ -13955,7 +14270,8 @@
         "required": [
           "versions",
           "latest_version",
-          "shared_version"
+          "shared_version",
+          "private_audience"
         ],
         "type": "object"
       },
@@ -16927,10 +17243,14 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "workspace_id"
         ],
         "type": "object"
       },
@@ -21104,7 +21424,7 @@
             "type": "boolean"
           },
           "detail": {
-            "description": "A finer code for the caller, who may read the Sheet: workspace_flag_off, chat_not_private, not_a_sheet, not_owner, not_in_personal_space, no_write_access, agent_unavailable, agents_app_disabled, or an application status reason. New codes may be added.",
+            "description": "A finer code for the caller, who may read the Sheet: workspace_flag_off, chat_not_private, not_a_sheet, not_owner, not_in_personal_space, needs_edit_in_share, no_write_access, agent_unavailable, agents_app_disabled, or an application status reason. New codes may be added.",
             "type": "string"
           },
           "edits_on": {
@@ -21470,6 +21790,9 @@
             ],
             "type": "string"
           },
+          "editor_code": {
+            "type": "string"
+          },
           "editor_state": {
             "description": "Present while this server cannot open the document's editor: preparing while the server installs it, failed when an administrator has to finish the installation, off when an administrator turned the application off. The document itself is unchanged; ask again later. The cause is only in the instance administration.",
             "enum": [
@@ -21483,6 +21806,14 @@
             "type": "boolean"
           },
           "preview_enabled": {
+            "type": "boolean"
+          },
+          "server_failed": {
+            "description": "Present and true when Word and Sheet could not start on this server although they run on its operating system; an administrator sees the cause in the applications list. enabled is then false.",
+            "type": "boolean"
+          },
+          "server_unsupported": {
+            "description": "Present and true when Word and Sheet cannot run on this server's operating system at all; enabled is then false and asking again later does not help.",
             "type": "boolean"
           }
         },
@@ -21714,6 +22045,10 @@
           },
           "display_name": {
             "type": "string"
+          },
+          "ended": {
+            "description": "Only when the holder is the caller in another editor session that ended by its own signal (sessions/end). The lease is not free; acquire decides again.",
+            "type": "boolean"
           },
           "kind": {
             "enum": [
@@ -22668,6 +23003,17 @@
           "page_id": {
             "type": "string"
           },
+          "read_only_reason": {
+            "description": "Present when realtime_sheet is true and can_write is false. results and unconfirmed can pass: a new session may allow editing.",
+            "enum": [
+              "results",
+              "unconfirmed",
+              "preview_only",
+              "app_off",
+              "no_access"
+            ],
+            "type": "string"
+          },
           "realtime_sheet": {
             "type": "boolean"
           },
@@ -22687,6 +23033,17 @@
           "page_id",
           "realtime_sheet",
           "can_write"
+        ],
+        "type": "object"
+      },
+      "NativeCraftSessionEnd": {
+        "properties": {
+          "ended": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ended"
         ],
         "type": "object"
       },
@@ -23656,6 +24013,271 @@
         "required": [
           "artifacts",
           "artifacts_partial"
+        ],
+        "type": "object"
+      },
+      "NativeSheetActionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "baseVersion": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "baseVersion",
+          "contentHash",
+          "operationId"
+        ],
+        "type": "object"
+      },
+      "NativeSheetActionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "insert_rows",
+              "delete_rows",
+              "insert_columns",
+              "delete_columns",
+              "sort",
+              "undo"
+            ],
+            "type": "string"
+          },
+          "attemptId": {
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "type": "string"
+          },
+          "baseVersion": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          },
+          "by": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "column": {
+                  "type": "string"
+                },
+                "order": {
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "column",
+                "order"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
+          "count": {
+            "description": "Insert only. Defaults to one.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "enginePin": {
+            "type": "string"
+          },
+          "header": {
+            "description": "Sort only. Keep the first row in place.",
+            "type": "boolean"
+          },
+          "language": {
+            "enum": [
+              "cs",
+              "sk",
+              "en"
+            ],
+            "type": "string"
+          },
+          "range": {
+            "description": "The row or column to insert before, or the inclusive range to delete, such as 3:5 or B:D. For sort, supply the whole list such as A1:D20.",
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "sheet": {
+            "type": "string"
+          },
+          "undoOf": {
+            "description": "Undo only. The operationId of your own action at the current head.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "enginePin",
+          "baseVersion",
+          "attemptId",
+          "action"
+        ],
+        "type": "object"
+      },
+      "NativeSheetActions": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "additionalProperties": false,
+            "properties": {
+              "delete_columns": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "delete_rows": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "insert_columns": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "insert_rows": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "sort": {
+                "additionalProperties": false,
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "insert_rows",
+              "delete_rows",
+              "insert_columns",
+              "delete_columns",
+              "sort"
+            ],
+            "type": "object"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sortHints": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "header": {
+                  "description": "True only when the first row looks like headings.",
+                  "type": "boolean"
+                },
+                "headings": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "range": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "range",
+                "header"
+              ],
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "sheets",
+          "actions"
         ],
         "type": "object"
       },
@@ -25269,6 +25891,115 @@
         },
         "type": "object"
       },
+      "RemainingAgentChatFilesV1": {
+        "properties": {
+          "files": {
+            "items": {
+              "properties": {
+                "actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "etag": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "mod_time": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "place": {
+                  "type": "string"
+                },
+                "rel_path": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer"
+                },
+                "versions": {
+                  "items": {
+                    "properties": {
+                      "actions": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "etag": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "mod_time": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "place": {
+                        "type": "string"
+                      },
+                      "rel_path": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "path",
+                      "rel_path",
+                      "name",
+                      "size",
+                      "mod_time",
+                      "place",
+                      "actions"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "path",
+                "rel_path",
+                "name",
+                "size",
+                "mod_time",
+                "place",
+                "actions",
+                "versions"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "RemainingAgentCreatedV1": {
         "$ref": "#/components/schemas/Agent"
       },
@@ -26388,9 +27119,13 @@
       "RemainingCrewPolicyRequestV1": {
         "properties": {
           "autonomy_level": {
+            "description": "Left out or null keeps the stored value. At least one of autonomy_level and behavior_mode is required.",
+            "nullable": true,
             "type": "string"
           },
           "behavior_mode": {
+            "description": "Left out or null keeps the stored value. At least one of autonomy_level and behavior_mode is required.",
+            "nullable": true,
             "type": "string"
           },
           "reason": {
@@ -26402,10 +27137,6 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "autonomy_level",
-          "behavior_mode"
-        ],
         "type": "object"
       },
       "RemainingCrewPolicyUpdatedV1": {
@@ -32065,6 +32796,22 @@
           "description": {
             "type": "string"
           },
+          "expected": {
+            "additionalProperties": false,
+            "description": "What the edit started from. If a listed field changed since, nothing is saved and the answer is 409 with code changed_elsewhere and the differing fields in current.",
+            "properties": {
+              "definition_hash": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "last_test_run_at": {
             "type": "string"
           },
@@ -33280,6 +34027,10 @@
       "WorkspaceConversationCreateRequest": {
         "additionalProperties": false,
         "properties": {
+          "client_id": {
+            "description": "Optional stable retry identity of one creator in this workspace, at most 128 UTF-8 bytes, spaces included. Repeating a creation with the same value and the same set of people (the creator included, in any order) returns the room it made (200); another kind or visibility is refused (409); both return 404 when the creator can no longer open that room. A different set of people names another creation. A blank value is ignored.",
+            "type": "string"
+          },
           "kind": {
             "enum": [
               "channel",
@@ -68690,6 +69441,24 @@
             },
             "description": "Conflict"
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -69746,6 +70515,183 @@
           "agents"
         ],
         "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/{chatId}/files": {
+      "get": {
+        "description": "List agent chat files (GET /api/v1/agents/{agentId}/chats/{chatId}/files).",
+        "operationId": "get_api_v1_agents_agentId_chats_chatId_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hidden",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemainingAgentChatFilesV1"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List agent chat files",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": true
       }
     },
     "/api/v1/agents/{agentId}/chats/{chatId}/memory-saves": {
@@ -91798,6 +92744,16 @@
           }
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceConversation"
+                }
+              }
+            },
+            "description": "OK"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -91807,6 +92763,24 @@
               }
             },
             "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -91843,6 +92817,42 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           }
         },
         "security": [
@@ -95805,6 +96815,66 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "changed_elsewhere when a field named in expected changed since. Nothing was saved.",
+                      "type": "string"
+                    },
+                    "current": {
+                      "additionalProperties": false,
+                      "description": "With changed_elsewhere: what the fields that differ hold now.",
+                      "properties": {
+                        "crew_ids": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "provider": {
+                          "type": "string"
+                        },
+                        "scope": {
+                          "type": "string"
+                        },
+                        "tags": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "token_expires_at": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -95945,6 +97015,66 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "changed_elsewhere when a field named in expected changed since. Nothing was saved.",
+                      "type": "string"
+                    },
+                    "current": {
+                      "additionalProperties": false,
+                      "description": "With changed_elsewhere: what the fields that differ hold now.",
+                      "properties": {
+                        "crew_ids": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "provider": {
+                          "type": "string"
+                        },
+                        "scope": {
+                          "type": "string"
+                        },
+                        "tags": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "token_expires_at": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -150059,6 +151189,36 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -152540,6 +153700,27 @@
             }
           },
           {
+            "description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+            "in": "query",
+            "name": "recipient_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+            "in": "query",
+            "name": "recipient_options",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -152634,6 +153815,10 @@
                       },
                       "type": "array"
                     },
+                    "conditional_writes": {
+                      "description": "The server checks sharing preconditions in the write transaction.",
+                      "type": "boolean"
+                    },
                     "entry": {
                       "properties": {
                         "can_read": {
@@ -152686,6 +153871,20 @@
                     },
                     "folder": {
                       "type": "string"
+                    },
+                    "recipient_levels": {
+                      "additionalProperties": {
+                        "items": {
+                          "enum": [
+                            "read",
+                            "write"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+                      "type": "object"
                     }
                   },
                   "required": [
@@ -152817,6 +154016,16 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Apply this entry change only at this folder ACL version.",
+            "in": "query",
+            "name": "acl_version",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -153176,6 +154385,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Apply this entry change only at this folder ACL version.",
+            "in": "query",
+            "name": "acl_version",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -153264,6 +154483,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -156167,6 +157404,11 @@
                       },
                       "type": "array"
                     },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
+                    },
                     "publication_version": {
                       "type": "integer"
                     },
@@ -156507,6 +157749,11 @@
                         ]
                       },
                       "type": "array"
+                    },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
                     },
                     "publication_version": {
                       "type": "integer"
@@ -157950,6 +159197,11 @@
                       },
                       "type": "array"
                     },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
+                    },
                     "publication_version": {
                       "type": "integer"
                     },
@@ -158290,6 +159542,11 @@
                         ]
                       },
                       "type": "array"
+                    },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
                     },
                     "publication_version": {
                       "type": "integer"
@@ -159076,6 +160333,11 @@
                       },
                       "type": "array"
                     },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
+                    },
                     "publication_version": {
                       "type": "integer"
                     },
@@ -159707,6 +160969,11 @@
                         ]
                       },
                       "type": "array"
+                    },
+                    "private_audience": {
+                      "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                      "readOnly": true,
+                      "type": "boolean"
                     },
                     "publication_version": {
                       "type": "integer"
@@ -169838,7 +171105,7 @@
     },
     "/api/v1/pages/{slug}/artifact/share": {
       "post": {
-        "description": "Pin `version` as the shared version that workspace readers see and record an audit entry. `base_version` must equal the current latest version, otherwise 409 `artifact_version_conflict`. An App that shows files not attached to the version returns 409 `app_files_missing` with `missing`. An App whose `app.json` does not pass the check of a save returns 400 `app_invalid` with `problems`. Owner only; an Edit grant or an agent run cannot change the shared version.",
+        "description": "Pin `version` as the shared version that readers see and record an audit entry. Sharing a private artifact ends its privacy: first send `dry_run` to read who can open it then, and confirm that list with `confirm` and its `review_token`. Without it the answer is 409 `review_required`; when the list changed meanwhile, 409 `stale_review` with the new one in `preview`, and nothing is shared. Returning an artifact to private already revokes its public and client links, and sharing again does not automatically reactivate them. Links in the list are revoked too. `base_version` must equal the current latest version, otherwise 409 `artifact_version_conflict`. An App that shows files not attached to the version returns 409 `app_files_missing` with `missing`. An App whose `app.json` does not pass the check of a save returns 400 `app_invalid` with `problems`. Owner only; an Edit grant or an agent run cannot change the shared version.",
         "operationId": "post_api_v1_pages_slug_artifact_share",
         "parameters": [
           {
@@ -169854,7 +171121,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ArtifactProjectVersionRequest"
+                "$ref": "#/components/schemas/ArtifactProjectShareRequest"
               }
             }
           },
@@ -169865,7 +171132,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ArtifactProjectShareResponse"
+                  "description": "With dry_run: who can open the artifact once it is shared. Otherwise the shared version.",
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ArtifactProjectShareResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
+                    }
+                  ]
                 }
               }
             },
@@ -170936,6 +172211,15 @@
               "pattern": "^[a-f0-9]{64}$",
               "type": "string"
             }
+          },
+          {
+            "description": "The ETag of the answer the caller still shows. When the same request would get exactly that answer again, metadata included, it gets 304 without content. Access is checked and an administrator's read is audited as for the whole answer.",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -170955,6 +172239,9 @@
               }
             },
             "description": "OK"
+          },
+          "304": {
+            "description": "The caller may still read this and already has exactly this answer"
           },
           "400": {
             "content": {
@@ -171081,6 +172368,464 @@
           "pages"
         ],
         "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/pages/{slug}/craft/document/action": {
+      "get": {
+        "description": "List available row and column actions and editable sheets for this human editor. Supply attemptId to look up this session's committed action. A missing receipt does not rule out an in-flight write.",
+        "operationId": "get_api_v1_pages_slug_craft_document_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attemptId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission.",
+            "in": "header",
+            "name": "X-Craft-Generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NativeSheetActions"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NativeSheetActionReceipt"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get Sheet actions or receipt",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Insert or delete rows or columns of a workbook created in Crewship. Supply sheet and range, or use undo with undoOf at the unchanged head. Requires a writable editor session. Returns 201 for a new version, 200 for a matching retry and 409 for a changed base or reused attempt with different input.",
+        "operationId": "post_api_v1_pages_slug_craft_document_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission.",
+            "in": "header",
+            "name": "X-Craft-Generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeSheetActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeSheetActionReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeSheetActionReceipt"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Apply a Sheet action",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
       }
     },
     "/api/v1/pages/{slug}/craft/document/calculation": {
@@ -171386,6 +173131,250 @@
           "pages"
         ],
         "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/document/export.docx": {
+      "get": {
+        "description": "Download a native Word document as one Word file (.docx) written by the Word engine: the confirmed head, or with `version` a saved version. Text that is not saved yet is not in it. Same private `X-Craft-Session` admission, Edit-or-administrator authority and workspace OWNER/ADMIN read audit as Read Craft document; whoever that read refuses gets the same answer and nothing is converted. Each export is audited as `artifact.word_exported` with the version, size and digest prefix, never text. The file is named after the Page (Content-Disposition), X-Craft-Version names the exported version and X-Craft-Import-Loss what the import of the original file left out. A Sheet answers 422, a document over the export limit 413, a busy server 503 with Retry-After.",
+        "operationId": "get_api_v1_pages_slug_craft_document_export.docx",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version.",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-Craft-Import-Loss": {
+                "description": "What the import of the original file left out, so this file does not have it either: a comma-separated list of table-changes (tracked changes that insert, delete or merge table rows or cells), extension (extension markup) and unchecked (table changes could not be checked), or unknown when that could not be found out. Absent when nothing was left out.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Export Word document as docx",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
       }
     },
     "/api/v1/pages/{slug}/craft/document/export.xlsx": {
@@ -176414,6 +178403,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The ETag of the answer the caller still shows. When the same request would get exactly that answer again, metadata included, it gets 304 without content. Access is checked and an administrator's read is audited as for the whole answer.",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -176433,6 +178431,9 @@
               }
             },
             "description": "OK"
+          },
+          "304": {
+            "description": "The caller may still read this and already has exactly this answer"
           },
           "400": {
             "content": {
@@ -177433,6 +179434,132 @@
           }
         ],
         "summary": "Create page craft sessions",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/sessions/end": {
+      "post": {
+        "description": "Submit page craft sessions end (POST /api/v1/pages/{slug}/craft/sessions/end).",
+        "operationId": "post_api_v1_pages_slug_craft_sessions_end",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private admission issued for this mounted original human credential and Page.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftSessionEnd"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit page craft sessions end",
         "tags": [
           "pages"
         ],
@@ -187899,6 +190026,27 @@
             }
           },
           {
+            "description": "Limit sharing choices to this workspace user ID. Requires recipient_options=1.",
+            "in": "query",
+            "name": "recipient_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to request sharing choices. Without recipient_id, only callers allowed to view member access receive the directory-wide list.",
+            "in": "query",
+            "name": "recipient_options",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -187921,6 +190069,10 @@
                     "changed": {
                       "description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded.",
                       "type": "integer"
+                    },
+                    "conditional_writes": {
+                      "description": "The server checks sharing preconditions in the write transaction.",
+                      "type": "boolean"
                     },
                     "creator_agent": {
                       "description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
@@ -187996,6 +190148,21 @@
                     },
                     "page": {
                       "type": "string"
+                    },
+                    "recipient_levels": {
+                      "additionalProperties": {
+                        "items": {
+                          "enum": [
+                            "read",
+                            "comment",
+                            "write"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Available sharing levels by user ID. An empty array means no level is available. The map is omitted when no options were requested, visible or found.",
+                      "type": "object"
                     }
                   },
                   "type": "object"
@@ -188057,6 +190224,24 @@
               }
             },
             "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         },
         "security": [
@@ -188094,6 +190279,21 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "expected_levels": {
+                    "description": "Add only if these direct levels still match. An empty set requires no direct non-producer access. Exclusive with replace_levels.",
+                    "items": {
+                      "enum": [
+                        "read",
+                        "comment",
+                        "propose",
+                        "write"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "level": {
                     "enum": [
                       "read",
@@ -188110,6 +190310,22 @@
                       "type": "string"
                     },
                     "type": "array"
+                  },
+                  "replace_levels": {
+                    "description": "Replace this exact set of direct levels in one transaction. Producer grants are preserved. Omit for an additive grant.",
+                    "items": {
+                      "enum": [
+                        "read",
+                        "comment",
+                        "propose",
+                        "write"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 3,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "subject": {
                     "type": "string"
@@ -191002,7 +193218,7 @@
     },
     "/api/v1/pages/{slug}/preview": {
       "get": {
-        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
+        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. With last=1 a pending answer also has the newest earlier preview in last, if there is one, the workspace shows version history and the caller may read the whole document; never for a PDF, whose new version may be a redacted one. held names the version whose preview the caller already has: when last is that one, it comes without body. A caller that gets no last drops what it held. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
         "operationId": "get_api_v1_pages_slug_preview",
         "parameters": [
           {
@@ -191761,6 +193977,15 @@
             "name": "slug",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reuse the same key as the same caller to retrieve the retained job for this page. A different revision with that key returns 409.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "pattern": "^[!-~]{1,128}$",
               "type": "string"
             }
           }
@@ -196933,6 +199158,11 @@
                           },
                           "type": "array"
                         },
+                        "private_audience": {
+                          "description": "Whether the page is private now. Always present. A page returned to private is true even while artifact_shared_version still names a version: other members cannot open it until a version is shared again, apart from the audited access of a workspace OWNER or ADMIN. A reader of a shared page gets false.",
+                          "readOnly": true,
+                          "type": "boolean"
+                        },
                         "publication_version": {
                           "type": "integer"
                         },
@@ -199210,13 +201440,25 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "confirm": {
+                    "description": "Confirm exactly the list that review_token was returned with. Required with publish for a private workbook",
+                    "type": "boolean"
+                  },
+                  "dry_run": {
+                    "description": "Write nothing and return who can open the workbook once it is shared, the editor included",
+                    "type": "boolean"
+                  },
                   "editor": {
                     "description": "Workspace member email or user ID",
                     "type": "string"
                   },
                   "publish": {
-                    "description": "Required to end a private audience; publication is one-way and shares only the current head",
+                    "description": "Required to end a private audience; it shares only the current head and revokes every earlier public and client link",
                     "type": "boolean"
+                  },
+                  "review_token": {
+                    "description": "From the dry run. It covers the editor, the head revision, everyone who would get access and the links that end",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -199233,36 +201475,44 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "editor": {
-                      "type": "string"
+                  "description": "With dry_run: who can open the workbook once it is shared. Otherwise the named editor.",
+                  "oneOf": [
+                    {
+                      "properties": {
+                        "editor": {
+                          "type": "string"
+                        },
+                        "editor_user_id": {
+                          "type": "string"
+                        },
+                        "page": {
+                          "type": "string"
+                        },
+                        "published": {
+                          "type": "boolean"
+                        },
+                        "published_rev": {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "revoked_mandates": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "page",
+                        "editor",
+                        "editor_user_id",
+                        "published",
+                        "revoked_mandates"
+                      ],
+                      "type": "object"
                     },
-                    "editor_user_id": {
-                      "type": "string"
-                    },
-                    "page": {
-                      "type": "string"
-                    },
-                    "published": {
-                      "type": "boolean"
-                    },
-                    "published_rev": {
-                      "minimum": 1,
-                      "type": "integer"
-                    },
-                    "revoked_mandates": {
-                      "minimum": 0,
-                      "type": "integer"
+                    {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
-                  },
-                  "required": [
-                    "page",
-                    "editor",
-                    "editor_user_id",
-                    "published",
-                    "revoked_mandates"
-                  ],
-                  "type": "object"
+                  ]
                 }
               }
             },
@@ -199283,8 +201533,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199301,8 +201558,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199319,8 +201583,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199337,8 +201608,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199355,8 +201633,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199373,8 +201658,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199391,8 +201683,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -199409,8 +201708,15 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "code": {
+                      "description": "publication_required, review_required or stale_review",
+                      "type": "string"
+                    },
                     "error": {
                       "type": "string"
+                    },
+                    "preview": {
+                      "$ref": "#/components/schemas/ArtifactShareOpening"
                     }
                   },
                   "required": [
@@ -211245,6 +213551,24 @@
               }
             },
             "description": "OK"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [],
@@ -225853,6 +228177,24 @@
             },
             "description": "Forbidden"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -230800,7 +233142,7 @@
           }
         },
         "responses": {
-          "200": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -230808,7 +233150,25 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -230845,6 +233205,98 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "changed_elsewhere when a field named in expected changed since. Nothing was saved.",
+                      "type": "string"
+                    },
+                    "current": {
+                      "additionalProperties": false,
+                      "description": "With changed_elsewhere: what the fields that differ hold now.",
+                      "properties": {
+                        "definition_hash": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         },
         "security": [

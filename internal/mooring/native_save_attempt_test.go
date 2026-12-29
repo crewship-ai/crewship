@@ -191,6 +191,55 @@ func TestNativeRetirementIsCappedPerPage(t *testing.T) {
 	}
 }
 
+// Beyond the cap the page sends the same attempt again. Its first request may arrive
+// at that very moment: both answer the one version that was stored.
+func TestNativeAttemptBeyondTheCapIsStoredOnceHoweverOftenItArrives(t *testing.T) {
+	s, _, _, _, scope, p := nativeStoreFixture(t)
+	l, _, err := s.Initialize(t.Context(), scope, p, []byte(`{"v":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"v":"typed in the outage"}`)
+	for i := 0; i <= nativeRetiredAttemptsPerPage; i++ {
+		_, err = s.ReconcileAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), fmt.Sprintf("attempt-lost-%04d", i))
+	}
+	if !errors.Is(err, ErrNativeRetirementLimit) {
+		t.Fatalf("the ninth lost attempt: %v", err)
+	}
+	id := fmt.Sprintf("attempt-lost-%04d", nativeRetiredAttemptsPerPage)
+	type answer struct {
+		receipt NativeSaveReceipt
+		err     error
+	}
+	answers := make(chan answer, 4)
+	for range cap(answers) {
+		go func() {
+			r, err := s.SaveAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), raw, id)
+			answers <- answer{r, err}
+		}()
+	}
+	stored := 0
+	for range cap(answers) {
+		switch a := <-answers; {
+		case a.err == nil && a.receipt.Version == "2":
+			stored++
+		case a.err != nil && !errors.Is(a.err, artifacts.ErrStorageBusy):
+			t.Errorf("a repeat of the same attempt: %+v %v", a.receipt, a.err)
+		case a.err == nil:
+			t.Errorf("a second version: %+v", a.receipt)
+		}
+	}
+	if stored == 0 {
+		t.Fatal("no request was told of the stored version")
+	}
+	if r, err := s.ReconcileAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), id); err != nil || r.Version != "2" {
+		t.Fatalf("the question afterwards: %+v %v", r, err)
+	}
+	if m := measureNativeSaves(t, s, scope); m.versions != 2 {
+		t.Fatalf("versions %d, want 2", m.versions)
+	}
+}
+
 // Only the current live holder retires. Without a live lease nothing is
 // recorded; rows of a lease that lapsed (admission gone, release, takeover)
 // are pruned by the next retirement anywhere.
@@ -245,6 +294,59 @@ func TestNativeRetirementNeedsTheLiveLeaseAndPrunesLapsedLeases(t *testing.T) {
 	}
 	if _, err = s.SaveAttempt(t.Context(), l, 1, "r", nativeReceiptHash(raw), raw, "attempt-old-0001"); !errors.Is(err, ErrEditLeaseStale) {
 		t.Fatalf("lapsed generation saved: %v", err)
+	}
+}
+
+// The editor drops a save whose lease ended when reconcile can't tell its outcome,
+// and saves again under the new generation on the same base. Whether the dropped
+// save was stored or not, nothing is replaced and nothing is stored twice.
+func TestNativeSaveAfterADroppedAttemptOfALapsedLease(t *testing.T) {
+	for _, stored := range []bool{true, false} {
+		for _, same := range []bool{true, false} {
+			t.Run(fmt.Sprintf("stored=%v same bytes=%v", stored, same), func(t *testing.T) {
+				s, leases, db, clock, scope, p := nativeStoreFixture(t)
+				l, _, err := s.Initialize(t.Context(), scope, p, []byte(`{"v":1}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				lost := []byte(`{"v":"lost"}`)
+				if stored {
+					if _, err = s.SaveAttempt(t.Context(), l, 1, "r1", nativeReceiptHash(lost), lost, "attempt-lost-1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clock.advance(5 * time.Second)
+				next, err := leases.Acquire(t.Context(), scope, p)
+				if err != nil || next.Generation == l.Generation {
+					t.Fatalf("take again: %+v %v", next, err)
+				}
+				raw := []byte(`{"v":"next"}`)
+				if same {
+					raw = lost
+				}
+				got, err := s.SaveAttempt(t.Context(), next, 1, "r2", nativeReceiptHash(raw), raw, "attempt-next-1")
+				if stored && (!errors.Is(err, artifacts.ErrVersionConflict) || got.Version != "") {
+					t.Fatalf("save over the stored attempt: %+v %v", got, err)
+				}
+				if !stored && (err != nil || got.Version != "2") {
+					t.Fatalf("save after a lost attempt: %+v %v", got, err)
+				}
+				// The dropped request arrives only now: its generation is over.
+				late, err := s.SaveAttempt(t.Context(), l, 1, "r1", nativeReceiptHash(lost), lost, "attempt-lost-1")
+				if err == nil || late.Version != "" {
+					t.Fatalf("late dropped save: %+v %v", late, err)
+				}
+				// Exactly one new version, and a stored attempt stays provable as version 2.
+				var head int
+				if err = db.QueryRowContext(t.Context(), `SELECT latest_version FROM artifact_version_heads WHERE page_id=?`, scope.ArtifactID).Scan(&head); err != nil || head != 2 {
+					t.Fatalf("head %d: %v", head, err)
+				}
+				proof, err := s.ReconcileAttempt(t.Context(), l, 1, "r1", nativeReceiptHash(lost), "attempt-lost-1")
+				if stored && (err != nil || proof.Version != "2") || !stored && !errors.Is(err, ErrNativeUnconfirmed) {
+					t.Fatalf("reconcile of the dropped save: %+v %v", proof, err)
+				}
+			})
+		}
 	}
 }
 

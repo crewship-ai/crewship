@@ -14,6 +14,7 @@
  * advice that now produces a webhook with a secret the operator never saw and
  * a sender that cannot sign. These tests pin the corrected sentences.
  */
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { render, screen, cleanup, fireEvent } from "@testing-library/react"
 
@@ -30,7 +31,7 @@ vi.mock("@/hooks/use-pipeline-webhooks", () => ({
   }),
 }))
 
-import { RoutineWebhooksTab } from "../routine-webhooks-tab"
+import { CreatedReveal, RoutineWebhooksTab } from "../routine-webhooks-tab"
 
 afterEach(cleanup)
 
@@ -68,4 +69,13 @@ describe("the webhook signing-secret copy", () => {
     expect(baseElement.textContent).toContain("Every endpoint is HMAC-signed")
     expect(baseElement.textContent).toContain("shown once at creation")
   })
+})
+
+it("shows the webhook address with the server's public one", () => {
+  setPublicOrigin("https://crew.example.com")
+  try {
+    const { baseElement } = render(<CreatedReveal webhook={{ id: "w1", token: "tok_1", ingress_profile: "github" } as unknown as React.ComponentProps<typeof CreatedReveal>["webhook"]} onDismiss={vi.fn()} />)
+    const shown = baseElement.textContent + Array.from(baseElement.querySelectorAll("input"), field => field.value).join(" ")
+    expect(shown).toContain("https://crew.example.com/api/v1/webhooks/tok_1/github-pull-request")
+  } finally { setPublicOrigin("") }
 })

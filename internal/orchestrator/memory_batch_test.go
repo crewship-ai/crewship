@@ -235,7 +235,12 @@ func TestMemoryBatchBuildsTheSamePrompt(t *testing.T) {
 				}
 			}
 		}
-		t.Run(tc.name, func(t *testing.T) { synctest.Test(t, compare) })
+		t.Run(tc.name, func(t *testing.T) {
+			// Each case owns its directory, shell and clock. Keep both prompt
+			// builds in the same bubble, with parallelism outside it.
+			t.Parallel()
+			synctest.Test(t, compare)
+		})
 	}
 }
 

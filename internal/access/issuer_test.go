@@ -26,11 +26,7 @@ func TestGrantIssuerMustRetainLiveWorkspaceAuthority(t *testing.T) {
 			if legacy {
 				// This administrator/Guest combination can only predate the
 				// invariant. Upgrade the genuine legacy state before assertions.
-				db := testutil.NewMemDB(t)
-				if err := database.MigrateSkipping(t.Context(), db, logger, "guest_administrator_invariant"); err != nil {
-					t.Fatal(err)
-				}
-				s = fixture(t, db)
+				s = fixture(t, testutil.BeforeGuestAdministratorInvariant(t))
 			} else {
 				s = fixture(t)
 			}

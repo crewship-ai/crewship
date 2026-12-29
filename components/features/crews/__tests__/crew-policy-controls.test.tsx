@@ -77,7 +77,7 @@ describe("Crew policy and ephemeral quota controls", () => {
     render(<CrewPolicyControls {...props} />); await screen.findByTestId("autonomy-guided"); setPolicy(); if (both) setQuota("20"); save()
     await waitFor(() => expect(mocks.success).toHaveBeenCalledWith(both ? "Policy + quota updated" : "Policy updated"))
     expect(writes().map(([, init]) => init?.method)).toEqual(both ? ["PUT", "PATCH"] : ["PUT"])
-    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ autonomy_level: "trusted", behavior_mode: "warn", reason: "Approved change" })
+    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ autonomy_level: "trusted", reason: "Approved change" })
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
   })
   it.each(["http", "network", "unknown", "json"])("shows policy load failure %s", async failure => {

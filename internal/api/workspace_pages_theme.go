@@ -26,3 +26,32 @@ func validateWorkspacePagesTheme(raw json.RawMessage) error {
 	}
 	return nil
 }
+
+// The changed colours alone, by the same rules. An empty object names no
+// change; resetting is what `pages_theme: {}` is for.
+func validateWorkspacePagesThemeChanges(raw json.RawMessage) error {
+	if err := validateWorkspacePagesTheme(raw); err != nil {
+		return fmt.Errorf("pages_theme_changes: %w", err)
+	}
+	var values map[string]string
+	if err := json.Unmarshal(raw, &values); err != nil || len(values) == 0 {
+		return fmt.Errorf("pages_theme_changes must name at least one color")
+	}
+	return nil
+}
+
+// mergeWorkspacePagesTheme lays the changed colours over the stored ones. A
+// stored value that does not validate counts as unset, as it does on read.
+func mergeWorkspacePagesTheme(stored, changes json.RawMessage) (string, error) {
+	theme := map[string]string{}
+	if validateWorkspacePagesTheme(stored) == nil {
+		if err := json.Unmarshal(stored, &theme); err != nil {
+			return "", err
+		}
+	}
+	if err := json.Unmarshal(changes, &theme); err != nil {
+		return "", err
+	}
+	merged, err := json.Marshal(theme)
+	return string(merged), err
+}

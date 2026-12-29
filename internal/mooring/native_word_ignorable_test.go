@@ -40,21 +40,21 @@ const (
 // declared in the written one; durable ids and an unused prefix are no loss.
 func TestWordIgnoredMarkupFollowsTheEnginesRule(t *testing.T) {
 	source := docxOf(t, map[string]string{"word/document.xml": ignorableBody, "word/styles.xml": keptBody, "[Content_Types].xml": "<Types/>"})
-	got := wordIgnoredMarkup(source, docxOf(t, map[string]string{"word/document.xml": keptBody}))
+	got := wordIgnoredMarkup(t.Context(), source, docxOf(t, map[string]string{"word/document.xml": keptBody}))
 	if len(got) != 1 || got[0].Part != "word/document.xml" || strings.Join(got[0].Namespaces, ",") != "urn:x-zz" {
 		t.Fatalf("lost %+v", got)
 	}
 	keeps := strings.Replace(keptBody, `<w:document `, `<w:document xmlns:zz="urn:x-zz" `, 1)
-	if got := wordIgnoredMarkup(source, docxOf(t, map[string]string{"word/document.xml": keeps})); got != nil {
+	if got := wordIgnoredMarkup(t.Context(), source, docxOf(t, map[string]string{"word/document.xml": keeps})); got != nil {
 		t.Fatalf("a written part declaring it lost nothing: %+v", got)
 	}
-	if got := wordIgnoredMarkup(source, nil); len(got) != 1 {
+	if got := wordIgnoredMarkup(t.Context(), source, nil); len(got) != 1 {
 		t.Fatalf("nothing written: all at risk is lost, got %+v", got)
 	}
-	if got := wordIgnoredMarkup(docxOf(t, map[string]string{"word/document.xml": keptBody}), nil); got != nil {
+	if got := wordIgnoredMarkup(t.Context(), docxOf(t, map[string]string{"word/document.xml": keptBody}), nil); got != nil {
 		t.Fatalf("a clean file: %+v", got)
 	}
-	if got := wordIgnoredMarkup([]byte("not a zip"), nil); got != nil {
+	if got := wordIgnoredMarkup(t.Context(), []byte("not a zip"), nil); got != nil {
 		t.Fatalf("not a package: %+v", got)
 	}
 }

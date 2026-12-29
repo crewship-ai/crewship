@@ -59,6 +59,8 @@ type ListKey = "provider" | "mode" | "owner"
 
 export interface ProvidersPanelProps {
   filters: LoginFilters
+  /** For the element around the search field (hooks/use-typed-text). */
+  searchField?: React.ComponentPropsWithRef<"div">
   onFiltersChange: (next: LoginFilters) => void
   viewCounts: ProviderViewCounts
   providers: LoginFacetOption[]
@@ -77,6 +79,7 @@ export interface ProvidersPanelProps {
 export function ProvidersPanel({
   filters,
   onFiltersChange,
+  searchField,
   viewCounts,
   providers,
   modes,
@@ -110,7 +113,7 @@ export function ProvidersPanel({
       {/* The panel's root level (Harbor 4); the open credential is the level below it. */}
       <PanelLevelHeader icon={KeyRound} title="Vault" />
       <SidebarToolbar>
-        <div className="min-w-0 flex-1">
+        <div {...searchField} className="min-w-0 flex-1">
           <SidebarSearch
             value={filters.search}
             onValueChange={(v) => set({ search: v })}

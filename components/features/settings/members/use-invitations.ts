@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import { z } from "zod"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { fullLink } from "@/lib/public-address"
 
 /** What the server says about an invitation (`status` of GET …/invitations):
  *  still open, past its expiry, or withdrawn. */
@@ -45,7 +46,7 @@ export function useInvitations(workspaceId: string | null, enabled: boolean) {
 
 /** The link a person joins with (the same shape the invite dialog hands out). */
 export function invitationLink(token: string): string {
-  return `${window.location.origin}/join#invitation_token=${encodeURIComponent(token)}`
+  return fullLink(`/join#invitation_token=${encodeURIComponent(token)}`)
 }
 
 async function refusal(res: Response, fallback: string): Promise<Error> {

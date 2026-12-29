@@ -2,6 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { afterEach, expect, it, vi } from "vitest"
+import * as api from "@/lib/api-fetch"
 import { createArtifactMockServer } from "../projects/mock-server"
 import { useArtifactProjectMutations, useArtifactProjectsAvailable, useArtifactProjectSnapshot } from "../projects/use-artifact-project-data"
 
@@ -50,4 +51,27 @@ it("a snapshot failure surfaces the typed error without retrying", async () => {
   const { result } = renderHook(() => useArtifactProjectSnapshot("w", "other"), { wrapper: wrap })
   await waitFor(() => expect(result.current.error?.code).toBe("not_found"))
   expect(mock.state.requests).toEqual(["GET /api/v1/pages/other/artifact"])
+})
+
+it.each([401, 403, 404].flatMap(status => [undefined, 1].map(version => ({ status, version }))))("discards a denied version across a later outage ($status, $version)", async ({ status, version }) => {
+  serve()
+  const spy = vi.spyOn(api, "apiFetch")
+  const { result } = renderHook(() => {
+    const { data, error, refetch } = useArtifactProjectSnapshot("w", "deck", version)
+    return { data, error, refetch }
+  }, { wrapper: wrap })
+  await waitFor(() => expect(result.current.data?.manifest.version).toBe(1))
+  const fail = async (code: number) => {
+    spy.mockResolvedValueOnce(Response.json({}, { status: code }))
+    await act(async () => { await result.current.refetch() })
+    await waitFor(() => expect(result.current.error?.status).toBe(code))
+  }
+  await fail(503)
+  expect(result.current.data?.manifest.version).toBe(1)
+  await fail(status)
+  expect(result.current.data).toBeUndefined()
+  await fail(503)
+  expect(result.current.data).toBeUndefined()
+  await act(async () => { await result.current.refetch() })
+  await waitFor(() => expect(result.current.data?.manifest.version).toBe(1))
 })

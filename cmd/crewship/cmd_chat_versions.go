@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -126,30 +127,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		chatID := args[0]
-		agentID, err := resolveChatAgent(cmd, client, chatID)
-		if err != nil {
-			return err
-		}
-		head, err := readChatHead(client, chatID)
-		if err != nil {
-			return err
-		}
-		turn := answerAgainTurn(head.Messages)
-		if turn == "" {
-			return fmt.Errorf("chat %s has no message to answer again", chatID)
-		}
-		body := map[string]any{"turn_id": turn}
-		if head.Revision != nil {
-			body["expected_revision"] = *head.Revision
-		}
-		key, _ := cmd.Flags().GetString("idempotency-key")
-		var out rerunAccepted
-		if err := postJSON(client.WithHeader("Idempotency-Key", newCLIIdempotencyKey(key)),
-			"/api/v1/agents/"+url.PathEscape(agentID)+"/chats/"+url.PathEscape(chatID)+"/answer-again", body, &out); err != nil {
-			return err
-		}
-		return printRerunAccepted(chatID, out)
+		return runVersionedChat(cmd, client, args[0], "")
 	},
 }
 
@@ -174,30 +152,7 @@ Examples:
 		if err != nil {
 			return err
 		}
-		chatID := args[0]
-		agentID, err := resolveChatAgent(cmd, client, chatID)
-		if err != nil {
-			return err
-		}
-		head, err := readChatHead(client, chatID)
-		if err != nil {
-			return err
-		}
-		messageID := lastUserMessageID(head.Messages)
-		if messageID == "" {
-			return fmt.Errorf("chat %s has no message to edit", chatID)
-		}
-		body := map[string]any{"message_id": messageID, "content": text}
-		if head.Revision != nil {
-			body["expected_revision"] = *head.Revision
-		}
-		key, _ := cmd.Flags().GetString("idempotency-key")
-		var out rerunAccepted
-		if err := postJSON(client.WithHeader("Idempotency-Key", newCLIIdempotencyKey(key)),
-			"/api/v1/agents/"+url.PathEscape(agentID)+"/chats/"+url.PathEscape(chatID)+"/edit-last", body, &out); err != nil {
-			return err
-		}
-		return printRerunAccepted(chatID, out)
+		return runVersionedChat(cmd, client, args[0], text)
 	},
 }
 
@@ -446,31 +401,46 @@ Examples:
 		given, _ := cmd.Flags().GetString("request-id")
 		requestID := newCLIIdempotencyKey(given)
 		queueIfBusy, _ := cmd.Flags().GetBool("queue-if-busy")
+		client = client.WithoutPostReplay()
 		var out chatStartResult
+		var resp *http.Response
 		if len(files) == 0 {
 			body := map[string]any{"client_request_id": requestID, "content": text, "send": true}
 			if queueIfBusy {
 				body["queue_if_busy"] = true
 			}
-			if err := postJSON(client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", body, &out); err != nil {
-				return err
-			}
+			resp, err = client.Post("/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", body)
 		} else {
-			form, contentType, err := chatStartForm(requestID, text, files, queueIfBusy)
-			if err != nil {
-				return err
+			form, contentType, formErr := chatStartForm(requestID, text, files, queueIfBusy)
+			if formErr != nil {
+				return formErr
 			}
 			defer form.cleanup()
-			resp, err := postMultipart(cmd.Context(), client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", contentType, form)
-			if err != nil {
-				return err
+			resp, err = postMultipart(cmd.Context(), client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", contentType, form)
+		}
+		if err != nil || uncertainStartResponse(resp) {
+			if resp != nil {
+				resp.Body.Close()
 			}
-			if err := cli.CheckError(resp); err != nil {
-				return err
+			return unconfirmedStart("Chat start", "--request-id", requestID, resp, err)
+		}
+		if err := cli.CheckError(resp); err != nil {
+			if api, ok := err.(*cli.APIError); ok {
+				code, _ := api.Extensions["code"].(string)
+				chat, _ := api.Extensions["chat_id"].(string)
+				if api.Status == http.StatusConflict && code == "in_progress" || api.Status == http.StatusTooManyRequests && chat != "" {
+					message := "The first message is still being sent."
+					if api.Status == http.StatusTooManyRequests {
+						message = "The chat was created but the server is busy."
+						code = "server_capacity"
+					}
+					return api.Redacted(message+" Check the chat and retry with the same arguments and --request-id "+shellArg(requestID)+".", map[string]any{"code": code, "request_id": requestID})
+				}
 			}
-			if err := cli.ReadJSON(resp, &out); err != nil {
-				return err
-			}
+			return err
+		}
+		if err := cli.ReadJSON(resp, &out); err != nil || out.ChatID == "" || out.State == "" {
+			return unconfirmedStart("Chat start", "--request-id", requestID, resp, err)
 		}
 		f := newFormatter()
 		if !f.RoutesToHuman() {
@@ -503,7 +473,8 @@ func init() {
 		c.Flags().String("agent", "", "Override the auto-resolved agent slug or ID")
 	}
 	for _, c := range []*cobra.Command{chatAnswerAgainCmd, chatEditLastCmd} {
-		c.Flags().String("idempotency-key", "", "Repeat an earlier attempt without running it twice")
+		c.Long += "\n\nAfter an uncertain result, repeat the same command on this machine within 24 hours. The CLI keeps the original target and revision, without storing message text. Use a different explicit --idempotency-key only for a new attempt."
+		c.Flags().String("idempotency-key", "", "Reuse the original target and revision for this key within 24 hours")
 	}
 	chatEditLastCmd.Flags().StringP("text", "t", "", "Replacement message text (required)")
 	chatStartCmd.Flags().StringP("text", "t", "", "The first message")

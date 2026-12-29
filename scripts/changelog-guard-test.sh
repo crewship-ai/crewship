@@ -69,7 +69,7 @@ fi
 # a tree is absent. This loop names them, so dropping one fails with the name.
 echo "watched trees:"
 for tree in internal/api cmd/crewship app components lib hooks stores; do
-  if printf '%s\n' "$GUARD_SRC" | grep -qF "'$tree'"; then
+  if grep -qF "'$tree'" <<< "$GUARD_SRC"; then
     pass "'$tree' is on the pathspec list"
   else
     fail "'$tree' is NOT on the pathspec list — a change confined to it ships unchronicled"
@@ -155,9 +155,15 @@ touch_file() { echo "changed $RANDOM" >> "$FIXTURE/$1"; }
 remove_file() { git -C "$FIXTURE" rm -q "$1"; }
 commit_pr() { git -C "$FIXTURE" add -A; git -C "$FIXTURE" commit -qm "pr"; }
 
+# BSD and GNU sed disagree on the argument after -i. Keep temporary
+# output out of the fixture commits and stop if a setup edit fails.
+edit_changelog() {
+  sed "$1" "$2" > "$2.tmp" && mv "$2.tmp" "$2" || exit 1
+}
+
 # A real release note: a bullet added under `## [Unreleased]`.
 add_unreleased_entry() {
-  sed -i '/^### Fixed$/a\
+  edit_changelog '/^### Fixed$/a\
 \
 - **A new unreleased entry.** What changed and why.' "$FIXTURE/CHANGELOG.md"
 }
@@ -166,7 +172,7 @@ add_unreleased_entry() {
 # entries is a coincidence, and a fixture that relies on one proves less than it
 # looks like it does.
 add_someone_elses_entry() {
-  sed -i '/^### Fixed$/a\
+  edit_changelog '/^### Fixed$/a\
 \
 - **An entry from a PR that merged while this one was open.** Not ours.' "$FIXTURE/CHANGELOG.md"
 }
@@ -177,7 +183,7 @@ edit_released_section() { echo "- **Another shipped entry.** Details." >> "$FIXT
 append_blank_line() { printf '\n' >> "$FIXTURE/CHANGELOG.md"; }
 # Remove the heading the guard reads.
 break_unreleased_heading() {
-  sed -i 's/^## \[Unreleased\]$/## [0.2.0] — 2026-02-02/' "$FIXTURE/CHANGELOG.md"
+  edit_changelog 's/^## \[Unreleased\]$/## [0.2.0] — 2026-02-02/' "$FIXTURE/CHANGELOG.md"
 }
 
 # A release note written as its own fragment file (#4751). A fragment holds the
@@ -269,7 +275,7 @@ expect "the label still clears a CHANGELOG edit outside ## [Unreleased]" 0 main 
 # verdict it never reached — the same rule as the broken base ref below.
 scenario; touch_file components/thing.tsx; break_unreleased_heading; commit_pr
 expect "a missing ## [Unreleased] heading fails loudly" 1 main someone false
-if ! printf '%s\n' "$GUARD_OUT" | grep -q "no '## \[Unreleased\]' heading"; then
+if ! grep -q "no '## \[Unreleased\]' heading" <<< "$GUARD_OUT"; then
   fail "…and it must name the missing heading rather than blaming the author for a missing entry"
 else
   pass "…and it names the missing heading rather than blaming the author"
@@ -305,7 +311,7 @@ expect "a user-visible PR with a new changelog.d fragment passes" 0 main someone
 scenario; touch_file components/thing.tsx
 add_fragment changelog.d/4751-empty.md ""; commit_pr
 expect "an empty fragment is not a release note" 1 main someone false
-if printf '%s\n' "$GUARD_OUT" | grep -q "changelog.d/4751-empty.md"; then
+if grep -q "changelog.d/4751-empty.md" <<< "$GUARD_OUT"; then
   pass "…and the error names the empty fragment"
 else
   fail "…and the error must name the empty fragment rather than claim nothing was written"
@@ -356,7 +362,7 @@ echo "fail-closed:"
 # exited 0 — a skip wearing a verdict's green tick.
 scenario; touch_file components/thing.tsx; commit_pr
 expect "a broken base ref fails the step" nonzero nonexistent-branch someone false
-if [ "$GUARD_RC" -eq 0 ] && printf '%s\n' "$GUARD_OUT" | grep -q "nothing to chronicle"; then
+if [ "$GUARD_RC" -eq 0 ] && grep -q "nothing to chronicle" <<< "$GUARD_OUT"; then
   echo "       ^ this is the fail-open: a dead 'git diff' read as an empty diff." >&2
 fi
 
@@ -441,7 +447,7 @@ expect "renaming an existing fragment is not a new release note" 1 main someone 
 scenario; touch_file components/thing.tsx; remove_file changelog.d/4700-someone-else.md
 add_fragment changelog.d/4751-fragment.md "$FRAGMENT_TEXT"; commit_pr
 expect "a new fragment does not count while the PR deletes another" 1 main someone false
-if printf '%s\n' "$GUARD_OUT" | grep -q "changelog.d/4700-someone-else.md"; then
+if grep -q "changelog.d/4700-someone-else.md" <<< "$GUARD_OUT"; then
   pass "…and the error names the deleted fragment"
 else
   fail "…and the error must name the deleted fragment"
@@ -558,7 +564,7 @@ else
   fail "an empty fragment makes collect refuse, changing nothing"
 fi
 
-collect_fixture; sed -i 's/^## \[Unreleased\]$/## [0.2.0]/' "$CROOT/CHANGELOG.md"
+collect_fixture; edit_changelog 's/^## \[Unreleased\]$/## [0.2.0]/' "$CROOT/CHANGELOG.md"
 if python3 -I "$COLLECT" --root "$CROOT" >/dev/null 2>&1; then
   fail "a CHANGELOG.md without ## [Unreleased] makes collect refuse"
 elif [ -e "$CROOT/changelog.d/90-older.md" ]; then
@@ -575,7 +581,7 @@ collect_refuses() {
   out="$(python3 -I "$COLLECT" --root "$CROOT" 2>&1)"; rc=$?
   if [ "$rc" -eq 0 ]; then
     fail "$1 (collect exited 0)"
-  elif printf '%s\n' "$out" | grep -q "Traceback"; then
+  elif grep -q "Traceback" <<< "$out"; then
     fail "$1 (collect crashed with a traceback)"; printf '%s\n' "$out" | sed 's/^/       | /'
   elif [ "$(cat "$CROOT/CHANGELOG.md")" != "$before" ] || [ ! -e "$CROOT/changelog.d/90-older.md" ]; then
     fail "$1 (collect changed files before refusing)"
@@ -733,8 +739,8 @@ python3 -I -c "$INTERRUPT_HARNESS" "$COLLECT" "$CROOT" unlink >/dev/null 2>&1
 printf -- '\n- **Hand edit.**\n' >> "$CROOT/CHANGELOG.md"
 before="$(cat "$CROOT/CHANGELOG.md")"
 out="$(python3 -I "$COLLECT" --root "$CROOT" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && ! printf '%s\n' "$out" | grep -q Traceback \
-   && printf '%s\n' "$out" | grep -q 'collect-journal' \
+if [ "$rc" -ne 0 ] && ! grep -q Traceback <<< "$out" \
+   && grep -q 'collect-journal' <<< "$out" \
    && [ "$(cat "$CROOT/CHANGELOG.md")" = "$before" ] && [ -e "$CROOT/changelog.d/90-older.md" ]; then
   pass "a CHANGELOG.md edited after an interrupted collect makes the rerun refuse, changing nothing"
 else
@@ -750,8 +756,8 @@ python3 -I -c "$INTERRUPT_HARNESS" "$COLLECT" "$CROOT" unlink >/dev/null 2>&1
 printf -- '- **Older fix (#90), reworded.** Details.\n' > "$CROOT/changelog.d/90-older.md"
 before="$(cat "$CROOT/CHANGELOG.md")"
 out="$(python3 -I "$COLLECT" --root "$CROOT" 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && ! printf '%s\n' "$out" | grep -q Traceback \
-   && printf '%s\n' "$out" | grep -q '90-older.md' \
+if [ "$rc" -ne 0 ] && ! grep -q Traceback <<< "$out" \
+   && grep -q '90-older.md' <<< "$out" \
    && [ "$(cat "$CROOT/CHANGELOG.md")" = "$before" ] \
    && grep -qF 'reworded' "$CROOT/changelog.d/90-older.md" 2>/dev/null; then
   pass "a fragment edited after an interrupted collect makes the rerun refuse, keeping it"

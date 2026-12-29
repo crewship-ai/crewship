@@ -30,7 +30,14 @@ var missionCreateCmd = &cobra.Command{
 			return fmt.Errorf("--crew is required")
 		}
 
-		client := newAPIClient()
+		client := newAPIClient().WithContext(cmd.Context())
+		templateID, _ := cmd.Flags().GetString("template")
+		if cmd.Flags().Changed("template") {
+			// Mission creation stores the supplied ID verbatim. Check the workspace first.
+			if _, err := readMissionTemplate(client, templateID); err != nil {
+				return err
+			}
+		}
 		crewID, err := resolveCrewID(client, crewSlug)
 		if err != nil {
 			return err
@@ -52,6 +59,9 @@ var missionCreateCmd = &cobra.Command{
 		body := map[string]interface{}{
 			"title":         title,
 			"lead_agent_id": leadAgentID,
+		}
+		if templateID != "" {
+			body["workflow_template"] = templateID
 		}
 		if description != "" {
 			body["description"] = description

@@ -35,11 +35,18 @@ type craftNativeAvailabilityResponse struct {
 	// "app_disabled", the reason lease/acquire answers with). can_edit is
 	// then false.
 	EditRefusal craftapps.Reason `json:"edit_refusal,omitempty"`
+	// ServerUnsupported says that Word and Sheet cannot run on this server's
+	// operating system at all, so asking again later does not help.
+	ServerUnsupported bool `json:"server_unsupported,omitempty"`
+	// ServerFailed says that Word and Sheet could not start on this server,
+	// though they run on its operating system. Only an administrator is told why.
+	ServerFailed bool `json:"server_failed,omitempty"`
 	// EditorState is set while this server cannot open the document's editor:
 	// "preparing" (it is being installed), "failed" (an administrator has to
 	// finish the installation) or "off" (turned off). Ask again to learn that
 	// it is ready; the reason itself is only in Admin.
 	EditorState string `json:"editor_state,omitempty"`
+	EditorCode  string `json:"editor_code,omitempty"`
 }
 type craftNativeRenewalResponse struct {
 	Renewed bool `json:"renewed"`
@@ -56,6 +63,10 @@ type craftNativeHolderResponse struct {
 	// proof the session ended; its lease lapses at expires_at unless it
 	// reconnects, and lease/acquire takes it then.
 	Live *bool `json:"live,omitempty"`
+	// Ended is set, to the same caller only, when that session ended by its own
+	// signal: nothing of it is left to wait for. It grants nothing; acquire
+	// decides again.
+	Ended bool `json:"ended,omitempty"`
 }
 type craftNativeRequestResponse struct {
 	RequestID   string `json:"request_id"`
@@ -107,7 +118,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	agentsRefusal := ""
 	application := ""
 	var refusal craftapps.Reason
-	editorState := ""
+	editorState, editorCode := "", ""
 	apps := m.apps
 	if m.enabled && m.pages != nil {
 		source, err := craftNativeHuman(r.Context())
@@ -141,6 +152,9 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 						canEdit = false
 						refusal = apps.reason(r.Context(), application)
 					}
+					if enabled && proof.privateRead && canEdit && editorState == "" && m.editorCode != nil && (application == craftapps.Sheet || application == craftapps.Word) {
+						editorCode = m.editorCode(application, proof.pin)
+					}
 					agentsEnabled = enabled && canEdit && m.agents != nil && m.agents.runtimeReady()
 					if agentsEnabled && m.agents.documents != nil {
 						if profile, ok := m.agents.documents.application(application); ok && profile.Store.Format == mooring.NativeFormatWorkbook {
@@ -162,7 +176,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, EditorState: editorState})
+	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal, ServerUnsupported: m.unsupported, ServerFailed: m.clockFailed, EditorState: editorState, EditorCode: editorCode})
 }
 
 // CraftLeaseChanged is the sentence of the 409 for a lease somebody else holds
@@ -205,6 +219,7 @@ func (m *craftNativeHTTP) leaseView(r *http.Request, entry *craftNativeSession, 
 			if l.Holder.ActorID == "user:"+entry.source.UserID && l.Holder.SessionID != entry.id {
 				live := m.sessionConnected(l.Holder)
 				holder.Live = &live
+				holder.Ended = m.sessionEnded(l.Holder.SessionID)
 			}
 		}
 	}
@@ -451,6 +466,9 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		m.leaseAges.held(l)
 		// Who edits changed: every open editor of the document shows it now.
 		m.agentVersions.signal(entry.scope)
+	}
+	if operation == "release" && m.released != nil {
+		m.released(entry.scope, entry.application)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, m.leaseView(r, entry, l))

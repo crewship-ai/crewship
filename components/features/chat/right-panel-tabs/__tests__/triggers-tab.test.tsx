@@ -1,3 +1,4 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { TriggersTab } from "../triggers-tab"
@@ -139,4 +140,18 @@ it("says why webhook runs reach no artifacts and confirms the same secret", asyn
   fireEvent.click(screen.getByRole("button", { name: "Confirm secret" }))
   await waitFor(() => expect(screen.queryByText(/reach no artifacts/)).toBeNull())
   expect(apiFetch).toHaveBeenCalledWith("/api/v1/agents/agent-1/webhook-secret/confirm?workspace_id=ws-1", { method: "POST" })
+})
+
+it("shows and copies the whole webhook address, with the server's public one first", async () => {
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    mockRoutes()
+    render(<TriggersTab agentId="a1" workspaceId="ws1" />)
+    const address = "https://crew.example.com/api/v1/webhooks/crew-1/a1/trigger"
+    expect(await screen.findByText(address)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Copy webhook URL" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(address))
+  } finally { setPublicOrigin("") }
 })

@@ -155,7 +155,7 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 				}
 			}
 			streamStart.Do(func() { run = h.BeginSessionRun(chatID) })
-			if ev.Type == "error" {
+			if ev.ReportsFailure() {
 				mu.Lock()
 				streamedError = true
 				mu.Unlock()

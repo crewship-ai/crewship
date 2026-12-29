@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/craftagent"
 )
 
 // Native tools of every Craft application through one compact surface
@@ -21,13 +23,13 @@ const craftAgentToolsBodyLimit = 272 << 10
 var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	{
 		Name:        "craft_documents",
-		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. Never work on a copy of such a file with another tool.",
+		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. When a line has start (content, tool names, schemas), make your change from it without looking things up, all of it in one call. If the document the person means is not listed, tell them to open it in Artifacts, choose Share and give you Edit. Never work on a copy of such a file with another tool.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 	},
 	{
 		Name:        "craft_create",
-		Description: "Create a new document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft, pdf or presentation (.pptx). It is private to them and a card in the chat opens it; change it with craft_call. Pass its page_id as doc and the version from the result as base_version. name is the title people see. Make your first craft_call from start in the result (content, tool names, schemas) without looking things up. Leave source out for an empty document, or give the full path of a file you made in /output/<your agent>/ or /crew/shared/ to start from it. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
-		InputSchema: json.RawMessage(`{"type":"object","required":["app","name","request_id"],"properties":{"app":{"type":"string","maxLength":32},"name":{"type":"string","minLength":1,"maxLength":120},"source":{"type":"string","maxLength":1024},"request_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`),
+		Description: "New document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft, pdf or presentation (.pptx). It is private to them and a card in the chat opens it; change it with craft_call. Pass its page_id as doc and the version as base_version. name is the title. Make your first craft_call from start in the result. Leave source out for an empty document, or give the path of a file you made in /output/<your agent>/ or /crew/shared/. For a designed PDF (invoice, offer, certificate) write a word document first, then create the pdf with from_doc. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
+		InputSchema: json.RawMessage(`{"type":"object","required":["app","name","request_id"],"properties":{"app":{"type":"string","maxLength":32},"name":{"type":"string","minLength":1,"maxLength":120},"source":{"type":"string","maxLength":1024},"from_doc":{"type":"string","minLength":1,"maxLength":128,"description":"with app pdf: page_id of a Word document of this chat; its last saved version becomes the PDF"},"request_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`),
 	},
 	{
 		Name:        "craft_tools",
@@ -36,7 +38,7 @@ var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	},
 	{
 		Name:        "craft_call",
-		Description: "Call one native tool of a Craft document. Reads need only tool and params. A change needs base_version (the version you last read) and a new request_id; the result names the new version and what changed, and the person's open editor shows it. On a refusal follow refusal.hint: version_moved means read again; outcome_uncertain means repeat the exact call with the same request_id; holder_human or refused_by_consent means tell the person and stop. Do not ask or wait for approval yourself. When a call answers needs_confirmation, the chat asks the person and Crewship makes the change itself once they confirm: do not wait or repeat the call; craft_documents lists the answers in confirmations.",
+		Description: "Call one tool craft_tools lists for a document. Reads need only tool and params. A change needs base_version (the version you last read) and a new request_id; the result names the new version and what changed, and the person's open editor shows it. On a refusal follow refusal.hint: version_moved means read again; outcome_uncertain means repeat the exact call with the same request_id; holder_human or refused_by_consent means tell the person and stop. Do not ask or wait for approval yourself. When a call answers needs_confirmation, the chat asks the person and Crewship makes the change itself once they confirm: do not wait or repeat the call; craft_documents lists the answers in confirmations.",
 		InputSchema: json.RawMessage(`{"type":"object","required":["tool"],"properties":{"doc":{"type":"string","maxLength":128},"tool":{"type":"string","maxLength":64},"params":{"type":"object"},"base_version":{"type":"integer","minimum":1},"request_id":{"type":"string","maxLength":128},"confirmation_id":{"type":"string","maxLength":64},"copy_as":{"type":"string","minLength":1,"maxLength":120,"description":"After lost_fidelity in a presentation: a name for a new document that takes the result, made from the last saved version. The original stays; losses says what the copy lacks. After a refusal and edits allowed again use a new request_id; the old one repeats the refusal."}},"additionalProperties":false}`),
 	},
 	{
@@ -62,7 +64,7 @@ func craftAgentPacket(op string, args json.RawMessage) ([]byte, bool) {
 	}
 	allowed, known := map[string][]string{
 		"documents": {},
-		"create":    {"app", "name", "source", "request_id"},
+		"create":    {"app", "name", "source", "from_doc", "request_id"},
 		"tools":     {"doc", "query", "tool", "limit", "offset", "withheld"},
 		"call":      {"doc", "tool", "params", "base_version", "request_id", "confirmation_id", "copy_as"},
 		"undo":      {"doc", "version", "request_id"},
@@ -146,7 +148,7 @@ func (s *Server) respondCraftAgentMCPToolCall(w http.ResponseWriter, r *http.Req
 		return true
 	}
 	if !ok {
-		s.writeRoutinesMCPToolResult(w, req, http.StatusNotFound, mustJSON(map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "retry": "never"}}))
+		s.writeRoutinesMCPToolResult(w, req, http.StatusNotFound, mustJSON(map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "hint": craftagent.NotBoundHint, "retry": "never"}}))
 		return true
 	}
 	packet, ok := craftAgentPacket(op, args)
@@ -174,7 +176,7 @@ func (s *Server) handleCraftAgentTools(w http.ResponseWriter, r *http.Request) {
 	}
 	slug, ok := s.craftAgentRun(r)
 	if !ok {
-		writeJSONResponse(w, http.StatusNotFound, map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "retry": "never"}})
+		writeJSONResponse(w, http.StatusNotFound, map[string]any{"status": "refused", "refusal": map[string]string{"reason": "not_bound", "message": "No such document is available to this run.", "hint": craftagent.NotBoundHint, "retry": "never"}})
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, craftAgentToolsBodyLimit))

@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { FileSpreadsheet } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
-import { apiFetch } from "@/lib/api-fetch"
+import { deleteResult } from "@/lib/delete-result"
 import { pagesKeys, usePage } from "@/hooks/use-pages"
 import { clearUnfinishedImport, unfinishedImports } from "@/components/features/chat/artifact-context/sheet/unfinished-imports"
 
@@ -17,19 +17,20 @@ function UnfinishedImport({ workspaceId, userId, pageId, onGone }: { workspaceId
   // The keyboard goes to the safe choice when asked, and back to Delete when the person keeps it.
   const keepRef = useRef<HTMLButtonElement>(null), deleteRef = useRef<HTMLButtonElement>(null), answered = useRef(false)
   useEffect(() => { if (asking) keepRef.current?.focus(); else if (answered.current) deleteRef.current?.focus() }, [asking])
-  const [state, setState] = useState<"idle" | "deleting" | "failed">("idle")
+  const [state, setState] = useState<"idle" | "deleting" | "failed" | "unknown">("idle")
   const filled = Boolean(page && (page.hasWorkbook || page.nativeCraftApplication || page.artifactKind || page.hasDocument))
   useEffect(() => { if (!loading && (notFound || filled)) { clearUnfinishedImport({ userId, workspaceId }, pageId); onGone() } }, [loading, notFound, filled]) // eslint-disable-line react-hooks/exhaustive-deps -- once the server answered
   if (!page || filled) return null
   const remove = async () => {
     setState("deleting")
     try {
-      const response = await apiFetch(`/api/v1/pages/${encodeURIComponent("@" + pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "DELETE" })
-      if (!response.ok) throw Error("delete_refused")
+      const result = await deleteResult(`/api/v1/pages/${encodeURIComponent("@" + pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`)
+      if (result.kind === "unknown") return setState("unknown")
+      if (result.kind === "refused") return setState("failed")
       clearUnfinishedImport({ userId, workspaceId }, pageId)
       await client.invalidateQueries({ queryKey: pagesKeys.all(workspaceId) })
       onGone()
-    } catch { setState("failed") }
+    } catch { setState("unknown") }
   }
   const name = page.name || "Sheet"
   return <li role="group" aria-label={name} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
@@ -43,6 +44,7 @@ function UnfinishedImport({ workspaceId, userId, pageId, onGone }: { workspaceId
         <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" disabled={state === "deleting"} ref={keepRef} onClick={() => { answered.current = true; setAsking(false); setState("idle") }}>Keep</Button>
       </>
       : <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" ref={deleteRef} aria-label={`Delete ${name}`} onClick={() => setAsking(true)}>Delete</Button>}
+    {state === "unknown" && <p role="alert" className="basis-full text-xs">Deletion not confirmed. Check the library.</p>}
     {state === "failed" && <p role="alert" className="basis-full text-xs text-destructive">The empty Sheet could not be deleted. It stays in the library.</p>}
   </li>
 }

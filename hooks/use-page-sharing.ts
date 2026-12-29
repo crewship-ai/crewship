@@ -32,6 +32,7 @@
 import { useQuery } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api-fetch"
+import { listAnswer } from "@/lib/list-answer"
 import { PagesRequestError } from "@/hooks/use-pages"
 import {
   type UseApiMutationResult,
@@ -138,11 +139,13 @@ export function usePagePublicLinks(
   const query = useQuery({
     queryKey: pageSharingKeys.links(workspaceId, slug ?? ""),
     enabled,
-    queryFn: ({ signal }) =>
-      fetchJSON<WirePublicLinks>(
+    queryFn: async ({ signal }) => {
+      const body = await fetchJSON<WirePublicLinks>(
         `/api/v1/pages/${encodeURIComponent(slug ?? "")}/public${pageQueryString(workspaceId)}`,
         signal,
-      ),
+      )
+      return { ...body, tokens: listAnswer<WirePublicLink>(body, "public links", "tokens") }
+    },
   })
   return { links: query.data?.tokens ?? [], ...gateOf(query.error, query.isPending, enabled) }
 }
@@ -160,11 +163,13 @@ export function usePageWebhooks(
   const query = useQuery({
     queryKey: pageSharingKeys.webhooks(workspaceId, slug ?? ""),
     enabled,
-    queryFn: ({ signal }) =>
-      fetchJSON<WireWebhooks>(
+    queryFn: async ({ signal }) => {
+      const body = await fetchJSON<WireWebhooks>(
         `/api/v1/pages/${encodeURIComponent(slug ?? "")}/webhooks${pageQueryString(workspaceId)}`,
         signal,
-      ),
+      )
+      return { ...body, webhooks: listAnswer<WireWebhook>(body, "webhooks", "webhooks") }
+    },
   })
   return { webhooks: query.data?.webhooks ?? [], ...gateOf(query.error, query.isPending, enabled) }
 }

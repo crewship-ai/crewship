@@ -7,14 +7,17 @@
 // something off asks first.
 
 import * as React from "react"
+import { toast } from "sonner"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react"
 
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: () => {} }))
 vi.mock("@/hooks/use-pipelines", () => ({ usePipelines: () => ({ pipelines: [], loading: false }) }))
+const auto = vi.hoisted(() => ({ failed: false }))
 vi.mock("@/hooks/use-automations", () => ({
   useAutomations: () => ({
-    automations: [{
+    failed: auto.failed,
+    automations: auto.failed ? [] : [{
       id: "au1", workspace_id: "ws1", name: "Send the invoice reminder", enabled: true,
       event_type: "mission.status_change", matcher: {}, action_kind: "pipeline", action: {},
       debounce_seconds: 0, max_per_hour: 0, created_at: "", updated_at: "",
@@ -53,11 +56,12 @@ let patches: Record<string, unknown>[] = []
 
 beforeEach(() => {
   patches = []
+  auto.failed = false
   global.fetch = vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
     if (init?.method === "PATCH") {
       patches.push(JSON.parse(String(init.body)))
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as unknown as Response)
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(ISSUE) } as unknown as Response)
     }
     if (/\/issues\/QUA-1\?/.test(u)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(ISSUE) } as unknown as Response)
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]), headers: new Headers() } as unknown as Response)
@@ -147,6 +151,14 @@ describe("issue edits on the page Save bar", () => {
     await waitFor(() => expect(patches).toEqual([{ status: "DONE" }]))
   })
 
+  it("warns that automations may start when their list could not be read", async () => {
+    auto.failed = true
+    await show()
+    pick("Change status", "Done")
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Automations could not be loaded; this change may start some")
+  })
+
   it("cancelling the question keeps the draft", async () => {
     await show()
     pick("Change status", "Done")
@@ -186,4 +198,37 @@ describe("issue edits on the page Save bar", () => {
     expect(bar()).toBeNull()
     expect(screen.getByRole("button", { name: "Change priority" })).toHaveTextContent("Medium")
   })
+})
+
+it.each([
+  ["confirmed", "Later"],
+  ["confirmed", ISSUE.description],
+  ["broken", "Later"],
+  ["broken", "First"],
+  ["wrong record", "Later"],
+])("keeps the description after a %s PATCH when the field now says %s", async (answer, later) => {
+  await show()
+  vi.mocked(toast.error).mockClear()
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { finish = resolve })
+  const fetch = global.fetch
+  const writes: unknown[] = []
+  global.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      writes.push(JSON.parse(String(init.body)))
+      if (writes.length === 1) return pending
+    }
+    return fetch(input, init)
+  })
+  const type = (value: string) => fireEvent.change(screen.getByLabelText("Description"), { target: { value } })
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  type("First")
+  save()
+  await waitFor(() => expect(writes).toEqual([{ description: "First" }]))
+  type(later)
+  await act(async () => finish(new Response(answer === "broken" ? "{" : answer === "wrong record" ? '{"id":"other"}' : JSON.stringify({ ...ISSUE, description: "First" }))))
+  expect(bar()).toHaveTextContent("1 unsaved change")
+  if (answer !== "confirmed") expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/confirm changes/), expect.anything())
+  save()
+  await waitFor(() => expect(writes[1]).toEqual({ description: later }))
 })

@@ -8,8 +8,8 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void } & Record<string, unknown>) => { m.report = props.onStatus ?? (() => {}); m.props = props; return <div data-testid="editor" /> },
 }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: undefined }) }))
-const ask = vi.hoisted(() => ({ confirm: vi.fn<() => Promise<boolean>>(), share: vi.fn<(message: string) => Promise<boolean>>(), guard: undefined as undefined | (() => Promise<boolean>), guarded: false }))
-vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => ask.confirm(), confirmShareUncalculated: ask.share }))
+const ask = vi.hoisted(() => ({ confirm: vi.fn<(what?: string, unconfirmed?: boolean) => Promise<boolean>>(), share: vi.fn<(message: string) => Promise<boolean>>(), guard: undefined as undefined | (() => Promise<boolean>), guarded: false }))
+vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: (what?: string, unconfirmed?: boolean) => ask.confirm(what, unconfirmed), confirmShareUncalculated: ask.share }))
 // Leaving the chat goes through the navigation guard: what it is asked is kept here.
 vi.mock("@/hooks/use-unsaved-navigation-guard", () => ({ useUnsavedNavigationGuard: (enabled: boolean, _message: string, prepare?: () => Promise<boolean>) => { ask.guarded = enabled; ask.guard = prepare } }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), shareChatDocument: m.share }))
@@ -71,6 +71,29 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saving…$/)
   })
 
+  it("says Not saved while this browser refuses to keep the work, also between two edits", () => {
+    renderPanel()
+    act(() => m.report(status({ dirty: true, phase: "dirty", savedVersion: undefined, notKept: true })))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Not saved$/)
+  })
+
+  it("keeps the badge short while there is no copy in this browser, and says why in its hint and to a screen reader", async () => {
+    renderPanel()
+    const why = "This browser has no room for a copy. Keep this page open until your changes are saved.", reader = screen.getByTestId("sheet-panel-no-copy")
+    expect(reader).toBeEmptyDOMElement()
+    act(() => m.report(status({ dirty: true, phase: "dirty", savedVersion: undefined, noCopy: true })))
+    const badge = screen.getByTestId("sheet-panel-state")
+    expect(badge).toHaveTextContent(/^Not saved yet$/)
+    expect(screen.getByTestId("sheet-panel-no-copy"), "the same element, so its change is announced").toBe(reader)
+    expect(reader).toHaveAttribute("role", "status")
+    expect(reader).toHaveTextContent(why)
+    act(() => badge.focus())
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(why)
+    act(() => m.report(status()))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saved$/)
+    expect(reader).toBeEmptyDOMElement()
+  })
+
   it("says Opening… while it is read but its editing is still starting, never a passing Read only (J)", () => {
     vi.useFakeTimers()
     try {
@@ -86,16 +109,20 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     } finally { vi.useRealTimers() }
   })
 
-  it("tells the editor while the agent runs a turn that was given this Sheet", () => {
+  it("keeps the progress line active while the agent runs a turn that was given this Sheet", () => {
     cleanup()
     render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={() => {}}
       realtimeChatId="chat-1" chatFile={file} agentName="Riley" agentRunning />)
-    expect(m.props.agentActive).toBe(true)
     expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "true")
   })
 
   it("says what a lost network means for the change, as the host words it", () => {
     renderPanel()
+    // At once, also in a Sheet nothing was changed in: typing has stopped already.
+    act(() => m.report(status({ ready: false, editing: false, dirty: false, offlineText: "Offline. Typing is paused." })))
+    const paused = screen.getByTestId("sheet-panel-state")
+    expect(paused).toHaveTextContent(/^Offline\. Typing is paused\.$/); expect(paused).toHaveAttribute("data-quiet", "false")
+    expect(paused, "the editor reads it out itself").not.toHaveAttribute("role", "status")
     act(() => m.report(status({ ready: false, editing: false, dirty: true, offlineText: "Offline · your changes are kept in this browser" })))
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Offline · your changes are kept in this browser$/)
     expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-tone", "warn")
@@ -116,6 +143,55 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     expect(ask.confirm).not.toHaveBeenCalled()
   })
 
+  it("says when closing begins, and takes Close again only while something waits to open", async () => {
+    const onClose = vi.fn(), onClosing = vi.fn(), onCancelNext = vi.fn()
+    const panel = (opensNext: boolean) => <SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={onClose}
+      onClosing={onClosing} opensNext={opensNext} onCancelNext={onCancelNext} realtimeChatId="chat-1" chatFile={file} agentName="Riley" />
+    const { rerender } = render(panel(false))
+    act(() => m.report(status({ dirty: true, phase: "dirty" })))
+    let confirm!: (saved: boolean) => void
+    hostLeave(new Promise<boolean>(resolve => { confirm = resolve }))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    expect(onClosing.mock.calls).toEqual([[true]])
+    rerender(panel(true))
+    expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Opening…$/)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    expect(onCancelNext).toHaveBeenCalledOnce()
+    rerender(panel(false))
+    expect(screen.getByRole("button", { name: "Close Sheet" })).toBeDisabled()
+    await act(async () => { confirm(true) })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(onClosing).toHaveBeenCalledOnce()
+  })
+
+  it("says that the person stayed after all", async () => {
+    const onClosing = vi.fn(), onClose = vi.fn()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={onClose} onClosing={onClosing} realtimeChatId="chat-1" chatFile={file} agentName="Riley" />)
+    act(() => m.report(status({ dirty: true, phase: "draft" })))
+    hostLeave(false)
+    ask.confirm.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await waitFor(() => expect(onClosing.mock.calls).toEqual([[true], [false]]))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("Close asks an editor that reported no change: it saves the last key, or the person is asked", async () => {
+    const onClose = vi.fn()
+    renderPanel(vi.fn(), onClose)
+    act(() => m.report(status()))
+    const refused = hostLeave(false)
+    ask.confirm.mockResolvedValue(false)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
+    await waitFor(() => expect(ask.confirm).toHaveBeenCalledOnce())
+    expect(refused).toHaveBeenCalledOnce()
+    expect(onClose).not.toHaveBeenCalled()
+    const saves = hostLeave(true)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close Sheet" })) })
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(saves).toHaveBeenCalledOnce()
+    expect(ask.confirm).toHaveBeenCalledOnce()
+  })
+
   it("Close with a change that can't be saved asks Leave without saving or Keep editing", async () => {
     const onClose = vi.fn()
     renderPanel(vi.fn(), onClose)
@@ -128,6 +204,36 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     ask.confirm.mockResolvedValueOnce(true)
     fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+
+  it.each(["Close", "leaving the chat"])("%s: a save that never ends is not called unsaved, and its late end closes nothing", async way => {
+    const onClose = vi.fn(), leaves = vi.fn()
+    let staying: AbortSignal | undefined, finish!: (saved: boolean) => void
+    renderPanel(vi.fn(), onClose)
+    act(() => m.report(status({ dirty: true, phase: "saving" })));
+    (m.props.prepareLeaveRef as { current: unknown }).current = (_kept: unknown, signal: AbortSignal) => { staying = signal; return new Promise<boolean>(resolve => { finish = resolve }) }
+    ask.confirm.mockResolvedValue(false)
+    vi.useFakeTimers()
+    try {
+      if (way === "Close") fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+      else act(() => { void ask.guard!().then(leaves) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(89_000) })
+      expect(ask.confirm).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(ask.confirm.mock.calls).toEqual([["Sheet", true]])
+      expect(staying!.aborted).toBe(true)
+      await act(async () => { finish(true); await vi.advanceTimersByTimeAsync(1_000) })
+      expect(onClose).not.toHaveBeenCalled()
+      expect(leaves.mock.calls).toEqual(way === "Close" ? [] : [[false]])
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each([["saving", true], ["uncertain", true], ["draft", false]] as const)("Close of an editor that can't be asked goes by what it last said of its save (%s)", async (phase, unconfirmed) => {
+    renderPanel()
+    act(() => m.report(status({ dirty: true, phase })))
+    ask.confirm.mockResolvedValue(false)
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    await waitFor(() => expect(ask.confirm).toHaveBeenCalledWith("Sheet", unconfirmed))
   })
 
   it("leaving the chat with a change not saved yet saves it first, and asks only when it can't be saved", async () => {

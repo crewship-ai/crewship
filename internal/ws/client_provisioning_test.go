@@ -145,6 +145,17 @@ func TestHandleSendMessage_ProvisioningSentinel(t *testing.T) {
 			wantLogContains:   []string{"chat message error", `"level":"ERROR"`},
 		},
 		{
+			// Symptom prevented: a refused build already names the reason on
+			// its card; the generic error under it also hid "Send again".
+			name: "refused build card is not followed by the generic error",
+			err:  fmt.Errorf("auto-provision enqueue failed for crew %q: %w", "cli-test", fmt.Errorf("image missing")),
+			events: []ChatEvent{
+				{Type: "crew_provisioning", Content: "This crew's environment is missing from the server.", Metadata: map[string]any{"status": "failed", "reason": "environment_missing"}},
+			},
+			wantTypes:       []string{"crew_provisioning", "done"},
+			wantLogContains: []string{"chat message error", `"level":"ERROR"`},
+		},
+		{
 			// Symptom prevented (#1386's original bug, re-pinned here): a
 			// handler that already streamed its OWN classified error must not
 			// have the generic fallback stacked under it — the double red box.

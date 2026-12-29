@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,33 +222,38 @@ points elsewhere.`,
 		if dest == "" {
 			dest = filepath.Base(path)
 		}
-		// Refuse to clobber an existing file unless --force — the bundle
-		// is the only authoritative copy of a workspace at a given
-		// point in time, and silently overwriting one is destructive.
-		force, _ := cmd.Flags().GetBool("force")
-		if !force {
-			if _, err := os.Stat(dest); err == nil {
-				return fmt.Errorf("%s already exists; pass --force to overwrite", dest)
-			}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("unexpected backup download HTTP %d", resp.StatusCode)
 		}
-		f, err := os.Create(dest)
+		force, _ := cmd.Flags().GetBool("force")
+		file, err := cli.NewAtomicFile(dest)
 		if err != nil {
 			return fmt.Errorf("create output: %w", err)
 		}
-		n, err := io.Copy(f, resp.Body)
+		defer file.Close()
+		n, err := io.Copy(file, resp.Body)
 		if err != nil {
-			f.Close()
-			// Leave nothing partial behind: a half-written bundle is
-			// worse than no file — restore would silently truncate.
-			_ = os.Remove(dest)
 			return fmt.Errorf("write bundle: %w", err)
 		}
-		if cerr := f.Close(); cerr != nil {
-			_ = os.Remove(dest)
-			return fmt.Errorf("close bundle: %w", cerr)
+		if n == 0 || resp.ContentLength >= 0 && n != resp.ContentLength {
+			return fmt.Errorf("incomplete backup bundle")
 		}
-		cli.PrintSuccess(fmt.Sprintf("Downloaded %s (%s)", dest, formatBytes(n)))
-		return nil
+		if force {
+			err = file.Commit()
+		} else {
+			err = file.CommitIfAbsent()
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("%s already exists; pass --force to overwrite", dest)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		f := resolvedFormatter(cmd)
+		f.Writer = cmd.OutOrStdout()
+		return f.AutoHuman(map[string]any{"path": dest, "bytes": n}, func() {
+			cli.PrintSuccess(fmt.Sprintf("Downloaded %s (%s)", dest, formatBytes(n)))
+		})
 	},
 }
 

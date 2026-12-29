@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { createContext, useCallback, useContext, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
 import { Camera } from "lucide-react"
@@ -367,7 +368,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         queued.push({
           file: f,
           att: {
-            id: offerIds.get(f)?.shift() ?? crypto.randomUUID(),
+            id: offerIds.get(f)?.shift() ?? randomUUIDv4(),
             name: f.name,
             size: f.size,
             type: f.type || "application/octet-stream",

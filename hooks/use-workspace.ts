@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react"
 
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
-import { setWorkspaceRequestAvailability, setWorkspaceRequestSession } from "@/lib/workspace-availability"
+import { onWorkspaceRefused, setWorkspaceRequestAvailability, setWorkspaceRequestSession } from "@/lib/workspace-availability"
 import { apiFetch } from "@/lib/api-fetch"
 
 export interface WorkspaceData {
@@ -47,7 +47,8 @@ interface UseWorkspaceReturn {
    *  unknown. `useAccessMode` reads this as "still loading" (fail closed). */
   error: boolean
   setWorkspaceId: (id: string | null) => void
-  refresh: () => Promise<void>
+  /** Reads the list again. `automatic`: nobody asked for it, so while no list is held it keeps to the server's Retry-After. */
+  refresh: (why?: { automatic?: boolean }) => Promise<void>
 }
 
 const STORAGE_KEY = "crewship.workspaceId"
@@ -63,7 +64,7 @@ const INITIAL: Snapshot = { workspaces: [], currentId: null, loading: true, erro
 let snapshot: Snapshot = INITIAL
 let fetched = false
 let directoryLoaded = false
-let inflight: Promise<void> | null = null
+let inflight: Promise<boolean> | null = null
 
 const ssrSnapshot: Snapshot = INITIAL
 
@@ -103,15 +104,75 @@ function persistId(id: string | null) {
   }
 }
 
+/** One bad answer while the page opens is asked about again this soon. After these, useAccessModeWatcher asks each minute. */
+const FIRST_LOAD_RETRY_MS = [2_000, 5_000, 15_000]
+let firstLoadRetries = 0
+let firstLoadRetry: ReturnType<typeof setTimeout> | undefined
+/** A longer Retry-After counts as this long: without the list the app cannot be used, and a wrong date must not lock it. */
+const LONGEST_WAIT_MS = 10 * 60_000
+/** Before this moment nothing asks for a list that is still missing, except a person. */
+let askAgainAt = 0
+
+function cancelFirstLoadRetry() {
+  clearTimeout(firstLoadRetry)
+  firstLoadRetry = undefined
+}
+
+function resetFirstLoadRetry() {
+  cancelFirstLoadRetry()
+  firstLoadRetries = 0
+  askAgainAt = 0
+}
+
+/** The server asked for time and no list is held. A held list is always read again: its access may have changed. */
+function mustWait(): boolean {
+  const left = askAgainAt - Date.now()
+  // More than the longest wait means that the computer's clock was moved.
+  return snapshot.error && left > 0 && left <= LONGEST_WAIT_MS
+}
+
+/** Waits at least `askedMs`, the time the server asked for. */
+function retryFirstLoad(askedMs: number) {
+  if (firstLoadRetries >= FIRST_LOAD_RETRY_MS.length) return
+  const own = FIRST_LOAD_RETRY_MS[firstLoadRetries]
+  // Up to a quarter later, so a server that is back is not asked by every open page at once.
+  const wait = Math.max(own, askedMs) + own * Math.random() / 4
+  firstLoadRetry = setTimeout(() => {
+    firstLoadRetry = undefined
+    // With no page left to show the list, nobody needs it.
+    if (listeners.size === 0) return
+    firstLoadRetries++
+    void loadWorkspaces()
+  }, wait)
+}
+
+/** Retry-After, a number of seconds or a date, in milliseconds from now, at most the longest wait; 0 when there is none. */
+function retryAfterMs(res: Response): number {
+  const value = res.headers?.get("Retry-After")?.trim()
+  if (!value) return 0
+  const wait = /^\d+$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now()
+  return wait > 0 ? Math.min(wait, LONGEST_WAIT_MS) : 0
+}
+
+/** A refusal is the server's own answer, and asking early again would not change it. */
+function isRefusal({ status }: Response): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
 // A failed re-read keeps the list it already has: the session is the same
 // session, and wiping the list would read as "no memberships" (and so as a
 // trusted session) on a single 5xx. Only a cold load with nothing to keep
 // settles on an empty, errored snapshot.
-function failLoad() {
+function failLoad(res?: Response) {
   if (snapshot.workspaces.length > 0) {
     if (snapshot.loading) setSnapshot({ ...snapshot, loading: false })
     return
   }
+  const asked = res ? retryAfterMs(res) : 0
+  askAgainAt = asked ? Date.now() + asked : 0
+  // An attempt planned after an earlier answer no longer counts.
+  cancelFirstLoadRetry()
+  if (!res || !isRefusal(res)) retryFirstLoad(asked)
   setSnapshot({ workspaces: [], currentId: snapshot.currentId ?? readPersistedId(), loading: false, error: true })
 }
 
@@ -124,6 +185,7 @@ export function bindWorkspaceSession(userId: string | null) {
   sessionIdentity = userId
   directoryLoaded = false
   storeGeneration++
+  resetFirstLoadRetry()
   inflight = null
   fetched = false
   setWorkspaceRequestSession(userId)
@@ -131,7 +193,7 @@ export function bindWorkspaceSession(userId: string | null) {
   if (userId) void loadWorkspaces()
 }
 
-function loadWorkspaces(): Promise<void> {
+function loadWorkspaces(): Promise<boolean> {
   if (inflight) return inflight
   // Background settings refresh must not unmount active Pages/forms.
   if (snapshot.workspaces.length === 0 && snapshot.currentId === null) setSnapshot({ ...snapshot, loading: true })
@@ -139,14 +201,25 @@ function loadWorkspaces(): Promise<void> {
   inflight = (async () => {
     try {
       const res = await apiFetch("/api/v1/workspaces")
-      if (generation !== storeGeneration) return
+      if (generation !== storeGeneration) return false
       if (!res.ok) {
-        failLoad()
-        return
+        failLoad(res)
+        return false
       }
       const data = (await res.json()) as WorkspaceData[]
-      if (generation !== storeGeneration) return
-      const list = Array.isArray(data) ? data : []
+      if (generation !== storeGeneration) return false
+      // An answer that is not a list says nothing about memberships.
+      if (!Array.isArray(data)) {
+        failLoad()
+        return false
+      }
+      let list = data
+      // A guest's list says when it had to leave a workspace out. That is no
+      // removal: keep the row already held for the one on the screen.
+      if (res.headers?.get("X-Workspace-Directory-Complete") === "false" && !list.some(w => w.id === snapshot.currentId)) {
+        const held = snapshot.workspaces.find(w => w.id === snapshot.currentId)
+        if (held) list = [...list, held]
+      }
       const persisted = readPersistedId()
       // A partial directory cannot distinguish outage from removal. Preserve
       // an explicit choice; absence requires retry or a guarded user selection.
@@ -162,6 +235,7 @@ function loadWorkspaces(): Promise<void> {
         ? list[0]?.id ?? null
         : selected ?? list[0]?.id ?? null
       directoryLoaded = true
+      resetFirstLoadRetry()
       if (next && next !== persisted) persistId(next)
       if (legacy && next === legacy) {
         try { window.localStorage.removeItem(STORAGE_KEY) } catch { /* unavailable storage */ }
@@ -176,10 +250,12 @@ function loadWorkspaces(): Promise<void> {
         !snapshot.error &&
         snapshot.currentId === next &&
         JSON.stringify(snapshot.workspaces) === JSON.stringify(list)
-      ) return
+      ) return true
       setSnapshot({ workspaces: list, currentId: next, loading: false, error: false })
+      return true
     } catch {
       if (generation === storeGeneration) failLoad()
+      return false
     } finally {
       if (generation === storeGeneration) {
         fetched = true
@@ -189,6 +265,18 @@ function loadWorkspaces(): Promise<void> {
   })()
   return inflight
 }
+
+let membershipCheck: Promise<void> | null = null
+// A page refused as "not a member" asks for the list once, however many requests were refused together.
+// Once the workspace is gone from it, nothing more is sent for it, so this cannot repeat itself.
+onWorkspaceRefused(() => {
+  if (membershipCheck) return
+  membershipCheck = (async () => {
+    // A read already under way may have started before the removal.
+    if (inflight) await inflight
+    if (!mustWait()) await loadWorkspaces()
+  })().finally(() => { membershipCheck = null })
+})
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -246,6 +334,36 @@ function moveAddressTo(id: string | null) {
   window.history.replaceState(state, "", url)
 }
 
+function setWorkspaceId(id: string | null) {
+  if (id !== null && !snapshot.workspaces.some((w) => w.id === id)) return
+  if (snapshot.currentId === id) return
+  // A surface holding unsaved work refuses here and asks the person itself,
+  // then calls this again once they agree. Switching workspaces is not a
+  // navigation and does not reload, so without this the editor was simply
+  // re-keyed and typed edits vanished with no prompt.
+  if (!navigationAllowed(() => setWorkspaceId(id))) return
+  persistId(id)
+  moveAddressTo(id)
+  setSnapshot({ ...snapshot, currentId: id })
+}
+
+/** Use only the freshly loaded directory to identify a workspace after acceptance. */
+export async function selectInvitedWorkspace(userId: string, id: string): Promise<WorkspaceData | null> {
+  const alreadyBound = sessionIdentity === userId
+  bindWorkspaceSession(userId)
+  const generation = storeGeneration
+  // A read already in flight for this account may predate the invitation.
+  // Binding a new account starts its first read after acceptance.
+  if (alreadyBound && inflight) await inflight
+  if (generation !== storeGeneration) return null
+  const loaded = await loadWorkspaces()
+  if (!loaded || generation !== storeGeneration) return null
+  const workspace = snapshot.workspaces.find(row => row.id === id)
+  if (!workspace || snapshot.error) return null
+  setWorkspaceId(id)
+  return snapshot.currentId === id ? workspace : null
+}
+
 export function useWorkspace(): UseWorkspaceReturn {
   const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 
@@ -255,22 +373,10 @@ export function useWorkspace(): UseWorkspaceReturn {
     }
   }, [])
 
-  const setWorkspaceId = useCallback(function setWorkspaceId(id: string | null) {
-    if (id !== null && !snapshot.workspaces.some((w) => w.id === id)) return
-    if (snapshot.currentId === id) return
-    // A surface holding unsaved work refuses here and asks the person itself,
-    // then calls this again once they agree. Switching workspaces is not a
-    // navigation and does not reload, so without this the editor was simply
-    // re-keyed and typed edits vanished with no prompt.
-    if (!navigationAllowed(() => setWorkspaceId(id))) return
-    persistId(id)
-    moveAddressTo(id)
-    setSnapshot({ ...snapshot, currentId: id })
-  }, [])
-
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async (why?: { automatic?: boolean }) => {
+    if (why?.automatic && mustWait()) return
     fetched = false
-    return loadWorkspaces()
+    await loadWorkspaces()
   }, [])
 
   const workspace = state.workspaces.find((w) => w.id === state.currentId) ?? null
@@ -293,6 +399,7 @@ export function _resetWorkspaceStoreForTests() {
   sessionIdentity = undefined
   directoryLoaded = false
   storeGeneration++
+  resetFirstLoadRetry()
   setWorkspaceRequestSession(null)
   setWorkspaceRequestAvailability(null, true)
   snapshot = INITIAL
@@ -300,6 +407,7 @@ export function _resetWorkspaceStoreForTests() {
   inflight = null
   settingsRefresh = null
   settingsRefreshWanted = false
+  membershipCheck = null
   listeners.clear()
 }
 
@@ -320,7 +428,7 @@ export function refreshWorkspaceSettings(): Promise<void> {
     // Coalesce bursts while guaranteeing a read after the latest invalidation.
     while (settingsRefreshWanted) {
       settingsRefreshWanted = false
-      await loadWorkspaces()
+      if (!mustWait()) await loadWorkspaces()
     }
   })().finally(() => { settingsRefresh = null })
   return settingsRefresh

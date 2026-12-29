@@ -110,13 +110,7 @@ func TestDocumentProposalSchemaFiveRealEngineCLI(t *testing.T) {
 	if err := os.WriteFile(config, []byte(fmt.Sprintf("server: %s\ntoken: %s\nworkspace: proposal-five\nformat: json\n", host.URL, humanToken)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(dir, "crewship")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
-	build.Dir = root
-	build.Env = nestedGoBuildEnv(t)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("CLI build: %s %v", output, err)
-	}
+	binary := apiCLIBinary(t)
 	cli := func(input string, args ...string) ([]byte, error) {
 		command := exec.CommandContext(t.Context(), binary, args...)
 		command.Stdin = strings.NewReader(input)

@@ -466,7 +466,7 @@ func main() {
 	var commandsFile string
 	var strict bool
 	flag.StringVar(&openAPIFile, "openapi", openAPIPath, "generated OpenAPI document")
-	flag.StringVar(&commandsFile, "commands", "", "CLI command manifest JSON; empty runs crewship commands --format json")
+	flag.StringVar(&commandsFile, "commands", "", "CLI command manifest JSON; empty runs crewship commands --builtins-only --format json")
 	flag.BoolVar(&strict, "strict", false, "exit non-zero when any documentation gap is present (CI gate)")
 	flag.Parse()
 
@@ -1059,7 +1059,7 @@ func readCommands(name string) (commandManifest, error) {
 	if name != "" {
 		data, err = os.ReadFile(name)
 	} else {
-		cmd := exec.Command("go", "run", "./cmd/crewship", "commands", "--format", "json")
+		cmd := exec.Command("go", "run", "./cmd/crewship", "commands", "--builtins-only", "--format", "json")
 		data, err = cmd.Output()
 		if err != nil {
 			var exitErr *exec.ExitError

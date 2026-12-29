@@ -2,7 +2,7 @@
 // anything but its content: a refusal, a "not shared yet", an endless wait, a
 // broken picture or an empty canvas. See README.md.
 import { writeFile } from "node:fs/promises"
-import { test as base, expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test"
+import { test as base, errors, expect, type APIRequestContext, type BrowserContext, type Locator, type Page } from "@playwright/test"
 import { apiAs, loginStorageState, provisionMember } from "../acceptance/prd/auth"
 import { samples, type Kind } from "./catalog"
 
@@ -51,13 +51,25 @@ function watch(page: Page) {
   return seen
 }
 
+// A busy editor can miss the stable frames needed for a locator screenshot.
+// Leave the next measurement to the existing opening deadline.
+async function sampleArea(area: Locator) {
+  try {
+    return (await area.screenshot({ animations: "disabled" })).toString("base64")
+  } catch (error) {
+    if (error instanceof errors.TimeoutError) return undefined
+    throw error
+  }
+}
+
 /**
  * How much of the area stands out from its background, in percent. Read from a
  * real screenshot, so it also sees inside the editors' frames. Colours alone do
  * not tell: the grid of an empty drawing has nine of them.
  */
 async function ink(page: Page, area: Locator, crop: number[]): Promise<number> {
-  const png = (await area.screenshot({ animations: "disabled" })).toString("base64")
+  const png = await sampleArea(area)
+  if (!png) return 0
   return page.evaluate(async ([data, part]) => {
     const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
     const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }))
@@ -87,7 +99,8 @@ async function drawn(page: Page, area: Locator, what: string, crop = WHOLE, leas
  * shows the design. The design's tab, after the room for the house, is then lit against the bar.
  */
 async function designOpen(page: Page, frame: Locator): Promise<boolean> {
-  const png = (await frame.screenshot({ animations: "disabled" })).toString("base64")
+  const png = await sampleArea(frame)
+  if (!png) return false
   return page.evaluate(async data => {
     const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: "image/png" }))
     const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext("2d")!
@@ -97,9 +110,38 @@ async function designOpen(page: Page, frame: Locator): Promise<boolean> {
   }, png)
 }
 
+base("drawing checks survive a missing frame and still reject a blank editor", async ({ page }) => {
+  const frame = page.locator("iframe")
+  page.setDefaultTimeout(100)
+  expect(await ink(page, frame, CANVAS)).toBe(0)
+  expect(await designOpen(page, frame)).toBe(false)
+
+  page.setDefaultTimeout(15_000)
+  await page.setContent('<iframe style="border:0;width:400px;height:300px"></iframe>')
+  expect(await ink(page, frame, CANVAS)).toBe(0)
+  expect(await designOpen(page, frame)).toBe(false)
+
+  await page.frameLocator("iframe").locator("body").evaluate(body => {
+    body.style.cssText = "margin:0;height:100vh;background:linear-gradient(to right,black 45%,white 45%)"
+  })
+  await drawn(page, frame, "the document", CANVAS)
+  expect(await designOpen(page, frame)).toBe(true)
+})
+
 async function pictures(area: Locator, what: string) {
   await expect.poll(() => area.locator("img").evaluateAll(all => (all as HTMLImageElement[]).filter(img => img.loading !== "lazy" && !(img.complete && img.naturalWidth > 0)).length),
     { message: `${what}: every picture loads`, timeout: 30_000 }).toBe(0)
+}
+
+// IntersectionObserver can set aria-busy after the first commit. A model
+// outside the App's scrollport loads lazily and may never draw.
+function pendingModels(screen: Locator) {
+  return screen.locator('.app-model:not([data-state="ready"])').evaluateAll(models => models
+    .filter(model => {
+      const view = model.closest(".app-kit-scroll")!.getBoundingClientRect()
+      const box = model.getBoundingClientRect()
+      return box.bottom > view.top && box.top < view.bottom && box.right > view.left && box.left < view.right
+    }).map(model => model.getAttribute("data-state")))
 }
 
 async function opened(page: Page, kind: Kind) {
@@ -114,10 +156,16 @@ async function opened(page: Page, kind: Kind) {
     await settle(app)
     const tabs = app.locator(".app-nav button"), count = await tabs.count()
     for (let i = 0; i < Math.max(count, 1); i++) {
-      if (count) await tabs.nth(i).click()
-      const screen = app.locator(".app-kit-screen"), name = count ? await tabs.nth(i).innerText() : "the screen"
-      await expect.poll(async () => (await screen.innerText()).trim().length, { message: `${name} has content`, timeout: 30_000 }).toBeGreaterThan(20)
+      const tab = count ? tabs.nth(i) : null
+      // The first screen is usually open already. Clicking its current tab
+      // waits for stable animation frames while software 3D is starting.
+      if (tab && await tab.getAttribute("aria-current") !== "page") await tab.click()
+      if (tab) await expect(tab).toHaveAttribute("aria-current", "page")
+      const screen = app.locator(".app-kit-screen"), name = tab ? await tab.innerText() : "the screen"
+      if (tab) await expect(app.locator(".app-kit-scroll")).toHaveAttribute("aria-label", name)
+      await expect(screen, `${name} has content`).toHaveText(/\S[\s\S]{19,}\S/, { useInnerText: true, timeout: 30_000 })
       await expect(screen.locator('[aria-busy="true"], [data-slot="skeleton"]').filter({ visible: true }), `${name} finishes loading`).toHaveCount(0, { timeout: 30_000 })
+      await expect.poll(() => pendingModels(screen), { message: `${name}: visible 3D models are drawn`, timeout: OPEN_MS }).toEqual([])
       await pictures(screen, name)
       if (await refused.isVisible()) throw new Error(`${name}: a person sees: ${(await refused.innerText()).slice(0, 200)}`)
       await drawn(page, screen, name, WHOLE, 0.1)
@@ -164,6 +212,7 @@ test("every demo page shows its data", async ({ shared }, info) => {
   expect(pages.length, "the seed creates pages with panels").toBeGreaterThan(0)
   const context = await shared.people.owner(), outsider = (await shared.people.member()).request
   for (const item of pages) await test.step(item.name, async () => {
+    const priorErrors = info.errors.length
     // These pages belong to crews, and the member is in none of them.
     expect.soft((await outsider.get(`/api/v1/pages/${item.slug}?workspace_id=${encodeURIComponent(WORKSPACE)}`)).status(), `${item.name} stays inside its crew`).toBe(404)
     const page = await context.newPage(), broken = watch(page)
@@ -175,7 +224,12 @@ test("every demo page shows its data", async ({ shared }, info) => {
       expect.soft(await main.getByText(REFUSED).filter({ visible: true }).allInnerTexts(), `${item.name}: nothing is refused or waiting`).toEqual([])
       expect.soft(await main.locator('[data-slot="status-item"] > span').evaluateAll(all => all.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent)), `${item.name}: no text runs over its neighbour`).toEqual([])
       expect.soft(broken.errors, `${item.name}: no script error and no failed request`).toEqual([])
-      await writeFile(info.outputPath(`${item.slug}.png`), await page.screenshot())
+      const image = await page.screenshot()
+      await writeFile(info.outputPath(`${item.slug}.png`), image)
+      if (info.errors.length > priorErrors) await writeFile(info.outputPath("seen.png"), image)
+    } catch (error) {
+      await page.screenshot({ path: info.outputPath("seen.png") }).catch(() => {})
+      throw error
     } finally { await page.close() }
   })
 })
@@ -203,6 +257,9 @@ test("switching the workspace on a linked page shows the other library", async (
     await expect(page.getByRole("heading", { name: "No artifacts yet" }), "the other library is shown, not a loading page").toBeVisible({ timeout: 20_000 })
     await choose(/Demo walk switch/, named(home))
     await expect(card, "and back").toBeVisible({ timeout: 20_000 })
+  } catch (error) {
+    await page.screenshot({ path: test.info().outputPath("seen.png") }).catch(() => {})
+    throw error
   } finally { await page.close() }
 })
 
@@ -216,5 +273,8 @@ test("the card of a page with panels shows them", async ({ shared }, info) => {
       await expect(card.locator("[data-panels-preview]").or(card.locator("..").locator("[data-panels-preview]")).first(), `${name}: its card shows its panels`).toBeVisible({ timeout: 20_000 })
       await writeFile(info.outputPath("cards.png"), await page.screenshot())
     }
+  } catch (error) {
+    await page.screenshot({ path: test.info().outputPath("seen.png") }).catch(() => {})
+    throw error
   } finally { await page.close() }
 })

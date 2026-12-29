@@ -10,6 +10,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
 
@@ -37,6 +38,7 @@ func (s *BatchStore) transaction(ctx context.Context, fn func(*sql.Tx) error) er
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, s.db, tx)()
 	if err = ownerFence(ctx, tx); err != nil {
 		return err
 	}

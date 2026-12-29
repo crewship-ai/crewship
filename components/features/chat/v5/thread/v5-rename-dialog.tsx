@@ -1,5 +1,6 @@
 "use client"
 
+import { writeResponse } from "@/lib/uncertain-write"
 import { useEffect, useState } from "react"
 import { Pencil } from "lucide-react"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader, CreateSurfaceTitleInput } from "@/components/layout/create-surface"
@@ -37,11 +38,21 @@ export function V5RenameDialog({ open, onOpenChange, agentId, sessionId, workspa
     setError(null)
     try {
       const query = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""
-      const res = await apiFetch(`/api/v1/agents/${agentId}/chats/${encodeURIComponent(sessionId)}${query}`, {
+      const res = await writeResponse(apiFetch(`/api/v1/agents/${agentId}/chats/${encodeURIComponent(sessionId)}${query}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: next }),
-      })
+      }))
+      if (!res) {
+        setError("We couldn’t confirm the name. Check the session list before trying again.")
+        const chats = await apiFetch(`/api/v1/agents/${agentId}/chats${query}`, { cache: "no-store" })
+          .then(r => r.ok ? r.json() : null).catch(() => null)
+        if (Array.isArray(chats) && chats.some(chat => chat?.id === sessionId && chat.title === next)) {
+          onRenamed?.(next)
+          onOpenChange(false)
+        }
+        return
+      }
       if (!res.ok) throw new Error(String(res.status))
       onRenamed?.(next)
       onOpenChange(false)

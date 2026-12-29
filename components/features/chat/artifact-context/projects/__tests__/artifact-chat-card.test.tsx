@@ -55,6 +55,21 @@ it("shows Shared with its version when the latest version is the shared one", ()
   expect(screen.queryByText("Draft")).toBeNull()
 })
 
+it("a card on screen follows the snapshot from private to shared and back, and asks nothing of its own", () => {
+  const card = () => <ArtifactViewerProvider workspaceId="ws-1"><ArtifactChatCard slug="onboarding" /></ArtifactViewerProvider>
+  h.result = query({ data: snapshot({ shared_version: 2, private_audience: true }) })
+  const view = render(card())
+  expect(screen.getByText("Was shared v2").closest("[data-slot=status-pill]")!.getAttribute("data-tone")).toBe("muted")
+  expect(screen.queryByText("Shared v2")).toBeNull()
+  h.result = query({ data: snapshot({ shared_version: 2, private_audience: false }) })
+  view.rerender(card())
+  expect(screen.getByText("Shared v2")).toBeInTheDocument()
+  expect(screen.queryByText("Was shared v2")).toBeNull()
+  h.result = query({ data: snapshot({ shared_version: 2, private_audience: true }) })
+  view.rerender(card())
+  expect(screen.getByText("Was shared v2")).toBeInTheDocument()
+})
+
 it("draws the kind in its registry colour, with the same drawing as the library", () => {
   h.result = query({ data: snapshot() })
   const { container } = renderCard(<ArtifactChatCard slug="onboarding" />)

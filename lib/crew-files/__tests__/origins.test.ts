@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { strToU8, zipSync } from "fflate"
 import { readDocxBlocks } from "../docx-text"
 
-import { chatAttachmentHref, craftAppOf, groupOrigins, looseAttachmentFiles, runLabels, runPill, toChatAttachment, toOriginChat, toOriginRun, whenLabel, type OriginChat, type OriginRun } from "../origins"
+import { chatAttachmentHref, craftAppOf, groupOrigins, looseAttachmentFiles, toChatAttachment, toOriginChat, toOriginRun, whenLabel, type OriginChat, type OriginRun } from "../origins"
 
 const chat = (id: string, o: Partial<OriginChat> = {}): OriginChat => ({ id, title: id, kind: "direct", origin: "UI", startedAt: "2026-12-10T09:00:00Z", lastAt: "2026-12-10T09:00:00Z", source: null, ...o })
 const run = (id: string, chatId: string, o: Partial<OriginRun> = {}): OriginRun => ({ id, chatId, status: "COMPLETED", startedAt: "2026-12-10T09:00:00Z", ...o })
@@ -45,17 +45,6 @@ describe("run names", () => {
     expect(whenLabel(new Date(2026, 11, 8, 7, 0).toISOString(), now)).toBe("8 Dec 07:00")
     expect(whenLabel(new Date(2025, 0, 3, 7, 0).toISOString(), now)).toBe("3 Jan 2025 07:00")
     expect(whenLabel("nonsense", now)).toBe("Run")
-  })
-  it("tells two runs of the same minute apart", () => {
-    const at = new Date(2026, 11, 16, 9, 14).toISOString()
-    const labels = runLabels([run("a", "c", { startedAt: at }), run("b", "c", { startedAt: at })], now)
-    expect([labels.get("a"), labels.get("b")].sort()).toEqual(["Today 09:14", "Today 09:14 (2)"])
-  })
-  it("gives a pill only to runs that need attention", () => {
-    expect(runPill("COMPLETED")).toBeNull()
-    expect(runPill("RUNNING")).toEqual({ label: "Running", tone: "live" })
-    expect(runPill("FAILED")?.tone).toBe("bad")
-    expect(runPill("CANCELLED")?.tone).toBe("muted")
   })
   it("tags only the files a craft app opens from the explorer today", () => {
     expect(craftAppOf("Overdue loans.xlsx")).toBe("GridCraft")

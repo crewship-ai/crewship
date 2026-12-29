@@ -140,3 +140,14 @@ it("opens nothing by itself from history or over unsaved work", async () => {
   await screen.findByRole("button", { name: "Open offer.docx" })
   expect(m.send.mock.calls.every(([url]) => !String(url).includes("download"))).toBe(true)
 })
+
+it("rechecks the panel after the asynchronous copy before opening a result", async () => {
+  noteLiveRun("run1")
+  m.send.mockResolvedValueOnce(list("offer.docx")).mockResolvedValueOnce(new Response("x")).mockResolvedValueOnce(stored())
+  const empty = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+  const opened = beside(empty)
+  await waitFor(() => expect(m.send).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(empty).toHaveBeenCalledTimes(2))
+  expect(opened).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "Open offer.docx" })).toBeEnabled()
+})

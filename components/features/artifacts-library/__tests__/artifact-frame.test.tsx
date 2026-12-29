@@ -1,8 +1,9 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { History } from "lucide-react"
 import {
-  ArtifactAgentMode, ArtifactAgentNote, ArtifactDrawerSection, ArtifactFrame, ArtifactSlot, craftFrameStatus, NO_FRAME_CAPABILITIES,
+  ArtifactAgentMode, ArtifactAgentNote, ArtifactDrawerSection, ArtifactFrame, ArtifactSlot, craftFrameStatus, NO_FRAME_CAPABILITIES, statusInfo,
   type CraftHostState, type FrameCapabilities, type FrameLayout,
 } from "../frame"
 
@@ -255,15 +256,31 @@ describe("craftFrameStatus", () => {
   const base: CraftHostState = { ready: true, dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 }
   it.each<[string, Partial<CraftHostState>, string | null]>([
     ["nothing before the editor opens", { ready: false }, null],
+    ["offline with only an older copy in this browser", { ready: true, dirty: true, offlineText: "Offline · a copy is in this browser. Recent changes may be missing." }, "offline"],
     ["offline before a kept draft, also once the session ended", { ready: false, recoveredDrafts: 1, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
+    ["typing paused by a lost connection, with work kept", { ready: false, dirty: true, offlineText: "Offline. Typing is paused. Your earlier changes are kept in this browser." }, "offline"],
+    ["the way back after it", { ready: false, dirty: true, offlineText: "Reconnecting…" }, "refreshing"],
     ["editing being taken again", { ready: false, editing: false, resuming: true }, "refreshing"],
     ["Saving… while the save is in flight", { phase: "saving", dirty: true }, "saving"],
     ["never Saved before the server acknowledged a version", { phase: "saved", savedVersion: undefined, dirty: true }, "unconfirmed"],
     ["Saved once acknowledged", { phase: "saved", savedVersion: "4" }, "saved"],
     ["held by another person", { editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } }, "held"],
     ["an agent at work", { editing: false, holderIsMe: false, holder: { kind: "agent", name: "Scout" } }, "agent"],
-    ["a proposal first", { openProposals: 1, phase: "saving" }, "proposal"],
+    ["the save in flight before a proposal", { openProposals: 1, phase: "saving" }, "saving"],
+    ["a save without an answer before a proposal", { openProposals: 1, dirty: true, phase: "uncertain" }, "unconfirmed"],
+    ["a proposal before a recovered draft", { openProposals: 1, recoveredDrafts: 1 }, "proposal"],
+    ["a proposal when only the browser's copy is left to remove", { openProposals: 1, dirty: true, phase: "draft", unretired: true }, "proposal"],
+    ["a proposal for who does not edit", { openProposals: 1, dirty: true, editing: false }, "proposal"],
+    ["the lost connection before a proposal", { openProposals: 1, dirty: true, offlineText: "Offline · not saved yet" }, "offline"],
     ["a recovered draft", { recoveredDrafts: 1 }, "draft"],
+    ["unsaved work before a recovered draft", { recoveredDrafts: 1, dirty: true, phase: "draft" }, "unconfirmed"],
+    ["its save before a recovered draft", { recoveredDrafts: 1, dirty: true, phase: "saving" }, "saving"],
+    ["a recovered draft again once that is saved", { recoveredDrafts: 1, phase: "saved", savedVersion: "4" }, "draft"],
+    ["a recovered draft when only the browser's copy is left to remove", { recoveredDrafts: 1, dirty: true, phase: "draft", unretired: true }, "draft"],
+    ["Saved when only the browser's copy is left to remove", { dirty: true, phase: "draft", unretired: true }, "saved"],
+    ["the lost connection before that", { recoveredDrafts: 1, dirty: true, phase: "draft", unretired: true, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
+    ["a save without an answer before a recovered draft", { recoveredDrafts: 1, dirty: true, phase: "uncertain" }, "unconfirmed"],
+    ["a recovered draft for who does not edit", { recoveredDrafts: 1, dirty: true, editing: false }, "draft"],
     ["read-only", { editing: false, canEdit: false }, "readonly"],
     ["free to take", { editing: false }, "free"],
     ["a Sheet being calculated", { editing: false, canEdit: false, calculation: { state: "calculating" } }, "refreshing"],
@@ -275,7 +292,34 @@ describe("craftFrameStatus", () => {
   it("keeps a small mark on a Sheet edited anyway", () => {
     expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · check totals", detail: "Why", warn: true })
   })
+  it("calls work typed beside a recovered draft unsaved", () => {
+    expect(craftFrameStatus({ ...base, recoveredDrafts: 1, dirty: true })?.label).toBe("Unsaved changes")
+    // Before the connection, which is closed as well then.
+    expect(craftFrameStatus({ ...base, ready: false, offlineText: "Not connected", accessRemoved: true })).toMatchObject({ key: "error", label: "Access removed" })
+  })
+  it("follows the person's work while a proposal arrives, and shows the proposal once the work is saved", () => {
+    const chip = (over: Partial<CraftHostState>) => { const status = craftFrameStatus({ ...base, ...over })!; return statusInfo(status).label }
+    expect(chip({ dirty: true, phase: "draft" })).toBe("Not confirmed yet")
+    expect(chip({ dirty: true, phase: "draft", openProposals: 1 })).toBe("Unsaved changes")
+    expect(chip({ dirty: true, phase: "saving", openProposals: 1 })).toBe("Saving…")
+    expect(chip({ phase: "saved", savedVersion: "4", openProposals: 1 })).toBe("Proposal waiting")
+  })
+  it("claims no copy on this device for unsaved work: the browser may have refused one", () => {
+    expect(statusInfo({ key: "unconfirmed" }).detail).not.toMatch(/device|browser/)
+  })
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")
   })
+})
+
+it("copies the link with the server's public address", async () => {
+  vi.mocked(copyToClipboard).mockClear().mockResolvedValue(true)
+  setPublicOrigin("https://crew.example.com")
+  try {
+    frame()
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    await act(async () => { fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" })) })
+    expect(copyToClipboard).toHaveBeenCalledWith("https://crew.example.com/artifacts/page-1")
+  } finally { setPublicOrigin("") }
 })

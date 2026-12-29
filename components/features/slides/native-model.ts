@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { canonicalSlideDeck, SLIDES_MAX_TABLE_CELLS, SLIDES_MAX_TABLE_CELLS_PER_SLIDE, SLIDES_RICH_SCHEMA_VERSION, type Slide, type SlideDeck, type SlideElement } from "@/lib/slides/model"
 import { richFontAllowed, slideIconNodes, SLIDES_LETTER_SPACING, SLIDES_LINE_HEIGHT, SLIDES_MAX_FONT_SIZE, SLIDES_MAX_GRADIENT_STOPS, SLIDES_MAX_RICH_FONT_SIZE, SLIDES_RICH_FONTS } from "@/lib/slides/rich"
 
@@ -104,7 +105,7 @@ export function orderedSlides(deck: SlideDeck): Slide[] {
 export function freshSlideId(deck: SlideDeck): string {
   const used = new Set(deck.slides.flatMap(slide => [slide.id, ...slide.elements.map(element => element.id)]))
   let next: string
-  do { next = `s_${crypto.randomUUID().replaceAll("-", "")}` } while (used.has(next))
+  do { next = `s_${randomUUIDv4().replaceAll("-", "")}` } while (used.has(next))
   return next
 }
 

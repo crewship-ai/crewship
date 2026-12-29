@@ -35,7 +35,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: ["pr-contract.spec.ts", "shared-issue-search-retry.spec.ts", "known-project-manage.spec.ts", "resource-presets.spec.ts", ...HARBOR2_PR_SPECS, ...CHAT_V5_PR_SPECS],
+  testMatch: ["pr-contract.spec.ts", "acceptance/plain-http.acceptance.ts", "shared-issue-search-retry.spec.ts", "known-project-manage.spec.ts", "resource-presets.spec.ts", ...HARBOR2_PR_SPECS, ...CHAT_V5_PR_SPECS],
   globalSetup: "./e2e/global-setup.ts",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
@@ -43,7 +43,7 @@ export default defineConfig({
   // useful failure into a misleading NextAuth rate-limit failure.
   retries: 0,
   workers: 1,
-  reporter: process.env.CI ? [["github"], ["json", { outputFile: "playwright-pr-report.json" }]] : "list",
+  reporter: process.env.CI ? [["github"], ["json", { outputFile: "playwright-pr-report.json" }], ["./e2e/pr-timing-reporter.ts"]] : "list",
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:8080",
     storageState: storageFilePath(),
@@ -59,5 +59,6 @@ export default defineConfig({
     /PR browser contract subset|explicit preset consent and stale recovery/,
     new RegExp(`(^|\\s)(${HARBOR2_PR_SPECS.map(escape).join("|")})(\\s|$)`),
     /Chat v5 browser contract/,
+    /plain HTTP browser contract/,
   ],
 })

@@ -30,7 +30,7 @@ function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
   const data = state.snapshot!
   return {
     data, previewKind: "design-system", canWrite: data.can_write === true, canComment: true, maySend: false,
-    version: { latest: data.latest_version, shared: data.shared_version, shown: data.manifest.version, viewingOld: false, pick: vi.fn() },
+    version: { latest: data.latest_version, shared: data.shared_version, shown: data.manifest.version, kept: null, viewingOld: false, pick: vi.fn() },
     screens: ["index.html"], screen: "index.html", labelOf: path => path, setScreen: vi.fn(),
     select: { on: false, available: false, toggle: vi.fn(), hint: null },
     preview: <p>legacy design-system preview</p>, staticPreview: null, pinCard: null, canvasRef: { current: null },

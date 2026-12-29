@@ -47,6 +47,10 @@ type ChatMessageOption struct {
 	// Rerun marks an "Answer again" or edit-last run started over HTTP
 	// (chat_rerun.go). Server-owned.
 	Rerun *RerunRequest `json:"-"`
+	// AcceptDocument is private to the sending socket. Its presence means a
+	// one-message document choice cannot fall back to a plain queued turn.
+	// A resend has no second user_message, so the bridge signals admission.
+	AcceptDocument func() `json:"-"`
 	// QueueIfBusy asks the handler to queue the message when the chat already
 	// has a live run (send_message.queue_if_busy, Chat v5 B4) instead of
 	// refusing it. QueuedItemID marks a server-started run of a queued message.
@@ -191,6 +195,17 @@ type ChatEvent struct {
 	// (busy agent, missing credential, ...). Never sent on the wire; it lets
 	// SubmitChatMessage answer "not run" instead of "sent".
 	KeptNotRun bool `json:"-"`
+}
+
+// ReportsFailure reports whether the event already tells the user why the
+// message did not run: an error, or the card of an environment build that was
+// refused. The generic fallback error must not be stacked under either.
+func (ev ChatEvent) ReportsFailure() bool {
+	if ev.Type == "error" {
+		return true
+	}
+	md, ok := ev.Metadata.(map[string]any)
+	return ok && ev.Type == CrewProvisioningEventType && md["status"] == "failed"
 }
 
 // Hub manages WebSocket connections, channel subscriptions, and message
@@ -353,10 +368,18 @@ type ChannelMessage struct {
 var (
 	pingMessageBytes = mustMarshalServerMessage("ping")
 	pongMessageBytes = mustMarshalServerMessage("pong")
+	// pongDedupeMessageBytes also tells the client that it may repeat an
+	// unconfirmed send by itself. A server that ignores client_message_id
+	// (an older version after a rollback) answers a null payload.
+	pongDedupeMessageBytes = mustMarshalServerPayload("pong", map[string]bool{"client_message_id_dedupe": true})
 )
 
 func mustMarshalServerMessage(typ string) []byte {
-	b, err := json.Marshal(ServerMessage{Type: typ, Payload: nil})
+	return mustMarshalServerPayload(typ, nil)
+}
+
+func mustMarshalServerPayload(typ string, payload any) []byte {
+	b, err := json.Marshal(ServerMessage{Type: typ, Payload: payload})
 	if err != nil {
 		panic("ws: marshal " + typ + " message: " + err.Error())
 	}

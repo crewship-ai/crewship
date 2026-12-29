@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -89,6 +90,7 @@ func (m *craftNativeAgentManager) taskStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(r.Context(), m.human.pages.db, tx)()
 	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
 	workspace := WorkspaceIDFromContext(ctx)
 	page, err := m.human.pages.loadPageForRead(ctx, workspace, r.PathValue("slug"))

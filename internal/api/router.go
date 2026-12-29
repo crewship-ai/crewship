@@ -236,6 +236,7 @@ type Router struct {
 	attachmentHandler                *AttachmentHandler
 	pageProjectsPath                 string
 	pageBuildImage                   string
+	stopBuildResults                 context.CancelFunc
 	pageBuildImageLookup             func(context.Context) ([]string, error)
 	pageRuntimeOrigin                string
 	pageRuntimeDerived               bool
@@ -1149,6 +1150,9 @@ const craftEnginesShutdownTimeout = 5 * time.Second
 // limiter sweeps. The server calls it after the HTTP listener stops accepting
 // connections. It is safe on a partially constructed router and on repeat calls.
 func (r *Router) Shutdown() {
+	if r.stopBuildResults != nil {
+		r.stopBuildResults()
+	}
 	// Reset links and signup notices are sent after their request has
 	// answered. Give the in-flight ones a bounded chance to go out.
 	if r.recoveryHandler != nil {

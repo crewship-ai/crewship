@@ -1,4 +1,6 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { isSignOutRow, pendingSignOutRoots, signOutRowKey } from "./document-draft-sign-out"
+import { noAnswer } from "./draft-storage-wait"
 import { isSealedLocalDraft, MAX_SEALED_WORKBOOK } from "./local-draft-seal"
 
 /** Private, browser-local recovery journal. It never grants replay authority. */
@@ -12,19 +14,27 @@ export interface DocumentDraft {
   workbook?: Blob
   /** Authenticated attachment length when only listing protected rows. */
   workbookSize?: number
+  /** Read only: set by `prove`, for this very write of the row. Writing the row again starts without it. False:
+   * something followed this write. */
+  proven?: boolean
   baselineRev?: number
   request?: { id: string; update: string; schema: number; epoch: string; kind: string; page_id?: string }
 }
 export interface DocumentDraftStore {
   load(options?: { row?: Pick<DocumentDraft, "schema" | "epoch" | "id">; metadataOnly?: boolean }): Promise<DocumentDraft[]>
   /** `final`: the editor's last capture as it retires, not a new edit. */
-  put(draft: DocumentDraft, options?: { final?: boolean }): Promise<void>
+  /** Answers the number of this write, which no other write has. */
+  put(draft: DocumentDraft, options?: { final?: boolean }): Promise<string | void>
+  /** Marks the row in one transaction, only while it is still the write `revision`. False: it is not. */
+  prove?(id: string, revision: string, proven: boolean): Promise<boolean>
   remove(id: string): Promise<void>
   close(): void
   /** True when this tab holds the Page's journal lock, so every row in it is an orphan. */
   exclusive: boolean
 }
 export class DocumentStorageError extends Error {}
+/** The browser has no room for the draft; every other failure stays a DocumentStorageError. */
+export class DocumentStorageFull extends DocumentStorageError { override name = "QuotaExceededError" }
 /** Another tab of this browser is the active writer of this Page's journal. */
 export class DocumentStorageBusy extends DocumentStorageError {}
 /** A browser that never answers an open (blocked profile, stuck upgrade) must not stall the editor. */
@@ -36,12 +46,12 @@ const message = "Private document storage is unavailable. Changes are unsaved; r
  * Abort the actual transaction before releasing a privacy barrier: a rejected
  * promise alone would still permit a late write after the final purge. */
 function boundDraftTransaction(tx: IDBTransaction, complete: () => void, reject: (cause: Error) => void): () => void {
-  let settled = false
+  let settled = false, full = false
   const finish = (ok: boolean) => {
     if (settled) return
     settled = true; clearTimeout(timer)
     if (ok) complete()
-    else reject(new DocumentStorageError(message))
+    else reject(full || tx.error?.name === "QuotaExceededError" ? new DocumentStorageFull(message) : new DocumentStorageError(message))
   }
   const abort = () => {
     if (settled) return
@@ -52,7 +62,7 @@ function boundDraftTransaction(tx: IDBTransaction, complete: () => void, reject:
   const timer = setTimeout(abort, STORAGE_OPEN_TIMEOUT_MS)
   tx.oncomplete = () => finish(true)
   tx.onabort = () => finish(false)
-  tx.onerror = abort
+  tx.onerror = event => { full = (event?.target as IDBRequest | null)?.error?.name === "QuotaExceededError"; abort() }
   return abort
 }
 
@@ -152,9 +162,10 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
       try {
         const range = row ? IDBKeyRange.only([owner, JSON.stringify([row.schema, row.epoch, row.id])]) : IDBKeyRange.bound([owner, ""], [owner, "\uffff"])
         const rows = await Promise.race([transaction("readonly", store => store.getAll(range)), expired])
-        return rows.map((row: { key: [string,string]; draft: DocumentDraft }) => {
+        return rows.map((row: { key: [string,string]; draft: DocumentDraft; proven?: unknown }) => {
           keys.set(row.draft.id,row.key)
-          return row.draft
+          const { proven: _claimed, ...draft } = row.draft
+          return typeof row.proven === "boolean" ? { ...draft, proven: row.proven } : draft
         })
       } finally { clearTimeout(timer) }
     },
@@ -164,7 +175,7 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
       const serialized = JSON.stringify(draft)
       if (serialized.length > maxDraftBytes || (options?.maxDraftBytes !== undefined && new TextEncoder().encode(serialized).byteLength > maxDraftBytes)) throw new DocumentStorageError(message)
       const key: [string,string] = [owner,JSON.stringify([draft.schema,draft.epoch,draft.id])]
-      const revision = crypto.randomUUID(), row = JSON.stringify(key)
+      const revision = randomUUIDv4(), row = JSON.stringify(key)
       if (!how?.final) {
         ownRoots.set(row, revision)
         await transaction("readwrite", store => store.put({ key, draft, revision }))
@@ -180,6 +191,22 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
         return intent
       })
       keys.set(draft.id,key)
+      return revision
+    },
+    async prove(id, revision, proven) {
+      const key = keys.get(id)
+      if (!key) return false
+      let same = false
+      await transaction("readwrite", store => {
+        const stored = store.get(key)
+        stored.onsuccess = () => {
+          const row = stored.result
+          same = row?.revision === revision
+          if (same && row.proven !== proven) store.put({ ...row, proven })
+        }
+        return stored
+      })
+      return same
     },
     async remove(id) {
       const key = keys.get(id)
@@ -282,9 +309,10 @@ export function purgeOtherDocumentDrafts(userId: string | null): Promise<void> {
 // first; what this tab last wrote there still names the root.
 const ownRoots = new Map<string, string>()
 
-/** Preserve rows on expiry/account replacement. Editors capture before journals close. */
+/** Preserve rows on expiry/account replacement. Editors capture before journals close.
+ * `answerMs`: how long the storage may take to answer. */
 let suspensionInFlight: Promise<void> | undefined
-export function suspendOtherDocumentDrafts(userId: string | null): Promise<void> {
+export function suspendOtherDocumentDrafts(userId: string | null, answerMs?: number): Promise<void> {
   const previous = journalHuman
   journalHuman = userId
   const perform = () => {
@@ -321,7 +349,7 @@ export function suspendOtherDocumentDrafts(userId: string | null): Promise<void>
           if ((!userId || human !== userId) && !sealed) row.delete()
           row.continue()
         }
-      })
+      }, answerMs)
     })
   }
   // Start the first retirement synchronously. Later transitions select again
@@ -332,12 +360,13 @@ export function suspendOtherDocumentDrafts(userId: string | null): Promise<void>
   return work
 }
 export interface CapturedDocumentDraft { key: [string, string]; revision: string | null; /** The chain this revision belongs to. */ root?: string; draft?: string }
-async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore, done: (value: T) => void) => void): Promise<T> {
+async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore, done: (value: T) => void) => void, answerMs = STORAGE_OPEN_TIMEOUT_MS): Promise<T> {
   if (typeof indexedDB === "undefined") throw new DocumentStorageError(message)
   return new Promise<T>((resolve, reject) => {
     let settled = false, db: IDBDatabase | undefined, transaction: IDBTransaction | undefined, value: T
-    const fail = () => { if (settled) return; settled = true; clearTimeout(timer); try { transaction?.abort() } catch { /* Already completed. */ }; db?.close(); reject(new DocumentStorageError(message)) }
-    const timer = setTimeout(fail, STORAGE_OPEN_TIMEOUT_MS)
+    const end = (error: Error) => { if (settled) return; settled = true; clearTimeout(timer); try { transaction?.abort() } catch { /* Already completed. */ }; db?.close(); reject(error) }
+    const fail = () => end(new DocumentStorageError(message))
+    const timer = setTimeout(() => end(noAnswer(new DocumentStorageError(message))), answerMs)
     const request = indexedDB.open("crewship-document-drafts", 1)
     request.onupgradeneeded = () => request.result.createObjectStore("drafts", { keyPath: "key" })
     request.onerror = request.onblocked = fail
@@ -353,7 +382,7 @@ async function withDraftRows<T>(mode: IDBTransactionMode, action: (store: IDBObj
     }
   })
 }
-export function captureDocumentDrafts(human: string, workspace?: string, page?: string): Promise<CapturedDocumentDraft[]> {
+export function captureDocumentDrafts(human: string, workspace?: string, page?: string, answerMs?: number): Promise<CapturedDocumentDraft[]> {
   if (typeof indexedDB === "undefined") return Promise.resolve([])
   return withDraftRows("readwrite", (store, done) => {
     const rows: CapturedDocumentDraft[] = []; done(rows)
@@ -364,14 +393,14 @@ export function captureDocumentDrafts(human: string, workspace?: string, page?: 
       try {
         const owner = JSON.parse(value.key[0])
         if (owner[0] === human && (!workspace || owner[1] === workspace) && (!page || owner[2] === page) && value.draft) {
-          const revision = typeof value.revision === "string" ? value.revision : crypto.randomUUID()
+          const revision = typeof value.revision === "string" ? value.revision : randomUUIDv4()
           if (!value.revision) row.update({...value, revision})
           rows.push({key:value.key, revision, root: value.finalRoot ?? revision})
         }
       } catch { /* Unknown legacy rows are preserved. */ }
       row.continue()
     }
-  })
+  }, answerMs)
 }
 /** Deletes exactly one journal row by its full key, for a journal handle that
  * is already closed (#4348). It needs no Page lock: the key names one mount's

@@ -133,6 +133,7 @@ func TestNoRawFileWritesOutsideDurableHelper(t *testing.T) {
 		`../../cmd/crewship/cmd_audit_export_keyring.go|file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)`:         "cmd_audit_export_keyring.go: operator-requested plaintext export of the audit keyring for a downgrade, to a new path the operator names. O_EXCL never replaces an existing file (the durable replacement helper would); the file is fsynced and closed, and removed on any write/sync error. It is a reproducible export, never the live keyring.",
 		`../../cmd/crewship/cmd_agent_attachment.go|tmp, err := os.CreateTemp(filepath.Dir(target), ".crewship-attachment-*")`:              "cmd_agent_attachment.go: `crewship agent attachment save`, run inside an agent run, writes a copy of a chat attachment to a path the agent names. A sibling 0600 temp is streamed, checked against the size and SHA-256 recorded at upload, fsynced and closed, then hard-linked into place without replacing anything (rename only with an explicit --force). The durable replacement helper takes a []byte and replaces existing files; a crash can lose only a re-fetchable copy, never memory or user content. Covered by TestAcceptance_AgentAttachmentSave and TestAcceptance_AgentAttachmentSave_ConcurrentSavesNeverReplace.",
 		`../../cmd/crewship/cmd_page_artifact_files.go|tmp, err := os.CreateTemp(filepath.Dir(out), ".crewship-file-*")`:                    "cmd_page_artifact_files.go: `crewship page artifact files get --out` writes a copy of an attached file to a path the operator names. A sibling 0600 temp is streamed, checked against the recorded size and SHA-256, fsynced and closed, then renamed into place; any failure removes it. The server keeps the original.",
+		`../../cmd/crewship/cmd_routine_compare.go|f, err := os.CreateTemp(dir.Name(), ".compare-*")`:                                       "Routine comparison must never replace a competing initial checkpoint. WriteFileDurable always replaces the target. save syncs and closes a 0600 sibling, publishes with a no-clobber hard link on creation or an atomic rename on update, then syncs the open parent directory before paid dispatch. See TestRoutineCompareFirstSave and TestRoutineCompareSyncFailure.",
 		`../../cmd/crewship/cmd_ai.go|f, err := os.CreateTemp(directory, ".crewship-export-*")`:                                             "cmd_ai.go: operator-requested export of an embedded guide or a local diagnostics preview. Writes a sibling 0600 temp, fsyncs and closes it, then hard-links it into place without replacing any existing file. The durable replacement helper would violate this no-clobber contract; a crash can lose only a reproducible export, never existing user content.",
 		`../backup/instance_recover.go|file, err := os.OpenFile(path, os.O_RDWR, 0)`:                                                        "instance_recover.go: reopening an extracted quota image solely for fsync, not writing its contents. Images and their parent directory are synced before committing the recovered database; streaming extraction avoids buffering multi-GB disks.",
 		`../backup/instance_service_landing.go|file, err := os.CreateTemp(filepath.Join(dataDir, RecoveredServicesDir), ".landing-*.json")`: "instance_service_landing.go: private pending recovery plan, explicitly synced and closed before the database commit, then renamed and directory-synced after commit. Publishing it through the ordinary durable helper before the transaction commits would expose an uncommitted fence epoch. Failure removes the pending file.",
@@ -295,7 +296,16 @@ func TestNoRawFileWritesOutsideDurableHelper(t *testing.T) {
 	// memory content left that the append+fsync shape is right for, so
 	// the next O_APPEND to appear here should be argued for rather than
 	// inherited.
-	appendLines := map[string]string{}
+	appendLines := map[string]string{
+		`../conversation/torn_tail.go|f, err := root.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)`: "torn_tail.go: keepIncomplete adds the cut-off end of a transcript to its .incomplete file and fsyncs the file and its directory before the transcript is shortened.",
+	}
+
+	// appendDelegatedLines opens the file for a helper that does every write
+	// and fsyncs it. The value names that helper: it must be called with the
+	// handle in the opening function and must itself contain the f.Sync().
+	appendDelegatedLines := map[string]string{
+		`../conversation/torn_tail.go|f, err := root.OpenFile("conversations/"+sessionID+".jsonl", os.O_APPEND|os.O_RDWR, 0)`: "settleTail",
+	}
 
 	// appendStreamLines is the third recognised shape, added by #1999
 	// when this guard was widened past the memory packages.
@@ -409,6 +419,12 @@ func TestNoRawFileWritesOutsideDurableHelper(t *testing.T) {
 						}
 						continue
 					}
+					if helper, ok := appendDelegatedLines[key]; ok {
+						if !delegatesToSyncingHelper(lines, i, helper) {
+							t.Errorf("%s:%d: O_APPEND write %q is allowlisted as written by %s, but that helper is not called with the handle or has no f.Sync()", f, i+1, line, helper)
+						}
+						continue
+					}
 					if reason, ok := appendStreamLines[key]; ok {
 						_ = reason
 						// The stream-log shape trades the per-record
@@ -469,6 +485,21 @@ func closeSyncsFile(lines []string) bool {
 			if strings.Contains(lines[j], ".Sync()") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// delegatesToSyncingHelper reports whether the function that opened f hands it
+// to helper, and helper, in the same file, fsyncs it.
+func delegatesToSyncingHelper(lines []string, openIdx int, helper string) bool {
+	called := false
+	for i := openIdx + 1; i < len(lines) && !strings.HasPrefix(lines[i], "func "); i++ {
+		called = called || (strings.Contains(lines[i], "."+helper+"(") && strings.Contains(lines[i], ", f)"))
+	}
+	for i, line := range lines {
+		if called && strings.HasPrefix(line, "func ") && strings.Contains(line, ") "+helper+"(") {
+			return enclosingFuncSyncsFile(lines, i)
 		}
 	}
 	return false

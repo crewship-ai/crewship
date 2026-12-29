@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
+import { setPublicOrigin } from "@/lib/public-address"
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest"
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { InviteMemberDialog } from "../invite-member-dialog"
@@ -21,8 +22,8 @@ let writeText: ReturnType<typeof vi.fn>
 
 const SETUP_URL = "https://crewship.example.com/reset-password?token=abc123"
 
-async function submit(email = "new@example.com") {
-  render(<InviteMemberDialog workspaceId="ws1" onInvited={vi.fn()} />)
+async function submit(email = "new@example.com", onInvited = vi.fn()) {
+  render(<InviteMemberDialog workspaceId="ws1" onInvited={onInvited} />)
   fireEvent.click(screen.getByRole("button", { name: /add member|invite/i }))
   fireEvent.change(await screen.findByLabelText(/email/i), { target: { value: email } })
   fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
@@ -36,6 +37,7 @@ describe("InviteMemberDialog", () => {
     toastError.mockReset()
     // navigator.clipboard is getter-only in happy-dom, so it has to be
     // redefined rather than assigned.
+    vi.stubGlobal("isSecureContext", true)
     writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText }, configurable: true, writable: true,
@@ -85,6 +87,73 @@ describe("InviteMemberDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /copy/i }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SETUP_URL))
+  })
+
+  describe("the check mark after copying", () => {
+    beforeEach(() => { apiFetch.mockResolvedValue(jsonResponse({ setup_url: SETUP_URL, created_user: true, email: "new@example.com" }, 201)) })
+    afterEach(() => { vi.useRealTimers() })
+    const copy = async () => { fireEvent.click(screen.getByRole("button", { name: /cop/i })); await act(async () => { await vi.advanceTimersByTimeAsync(0) }) }
+    const checked = () => screen.getByRole("button", { name: /cop/i }).querySelector(".lucide-check") !== null
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+    it("leaves no timer behind when the page closes first", async () => {
+      await submit()
+      await screen.findByDisplayValue(SETUP_URL)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      await copy()
+      expect(checked()).toBe(true)
+      cleanup()
+      // The dialog's own short timers for giving the focus back.
+      await vi.advanceTimersByTimeAsync(100)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it("leaves none either when the browser answers only after the page closed", async () => {
+      let answer!: () => void
+      writeText.mockReturnValue(new Promise<void>((resolve) => { answer = resolve }))
+      await submit()
+      await screen.findByDisplayValue(SETUP_URL)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      await copy()
+      cleanup()
+      await vi.advanceTimersByTimeAsync(100)
+      answer()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it("stays its full time after the last copy", async () => {
+      await submit()
+      await screen.findByDisplayValue(SETUP_URL)
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      await copy()
+      await pass(1000)
+      await copy()
+      await pass(1000)
+      expect(checked()).toBe(true)
+      await pass(600)
+      expect(checked()).toBe(false)
+    })
+  })
+
+  // Over plain http the browser has no clipboard API; the only link the person gets must still leave the dialog.
+  it("copies the link on a server that runs over http, and says so when the browser refuses", async () => {
+    vi.stubGlobal("isSecureContext", false)
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true, writable: true })
+    const execCommand = vi.fn().mockReturnValue(false)
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true, writable: true })
+    try {
+      apiFetch.mockResolvedValue(jsonResponse({ setup_url: SETUP_URL, created_user: true, email: "new@example.com" }, 201))
+      await submit()
+      const field = await screen.findByDisplayValue<HTMLInputElement>(SETUP_URL)
+      fireEvent.click(screen.getByRole("button", { name: /copy/i }))
+      expect(await screen.findByText("Couldn’t copy the link. Select it and copy it by hand.")).toBeVisible()
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, SETUP_URL.length])
+      execCommand.mockReturnValue(true)
+      fireEvent.click(screen.getByRole("button", { name: /copy/i }))
+      await waitFor(() => expect(screen.queryByText(/Couldn’t copy the link/)).toBeNull())
+      expect(execCommand).toHaveBeenLastCalledWith("copy")
+    } finally { vi.unstubAllGlobals(); Reflect.deleteProperty(document, "execCommand") }
   })
 
   // `created_user` and `setup_url` answer different questions, and this
@@ -272,6 +341,12 @@ describe("InviteMemberDialog — abilities", () => {
     expect(apiFetch).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps the setup link visible when the preset response is uncertain", async () => {
+    await addWith("Builder", 502)
+    expect(await screen.findByText(/couldn’t confirm the preset/i)).toBeTruthy()
+    expect(screen.getByDisplayValue(SETUP_URL)).toBeTruthy()
+  })
+
   it("says so when the preset could not be applied, and still shows the link", async () => {
     await addWith("Builder", 403)
     expect(await screen.findByText(/preset could not be applied/)).toBeTruthy()
@@ -340,5 +415,116 @@ describe("InviteMemberDialog — the page's words", () => {
     expect(within(group).getByRole("radio", { name: "Manager" })).toBeInTheDocument()
     if (offered) expect(screen.queryByText("Only an Owner can add an Admin.")).toBeNull()
     else expect(screen.getByText("Only an Owner can add an Admin.")).toBeInTheDocument()
+  })
+})
+
+it("leaves membership unconfirmed after losing the response", async () => {
+  apiFetch.mockRejectedValue(new TypeError("offline"))
+  const refresh = vi.fn()
+  await submit("new@example.com", refresh)
+  expect(await screen.findByText(/couldn’t confirm.*Members/i)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(refresh).toHaveBeenCalledTimes(1)
+})
+
+describe("the next person typed while one is being added", () => {
+  let answer: (v: unknown) => void
+  beforeEach(async () => {
+    cleanup()
+    apiFetch.mockReset()
+    apiFetch.mockReturnValue(new Promise((r) => { answer = r }))
+    await submit("first@example.com")
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: "second@example.com" } })
+  })
+  const added = async () => {
+    answer(jsonResponse({ setup_url: SETUP_URL, created_user: true, email: "first@example.com" }, 201))
+    await screen.findByDisplayValue(SETUP_URL)
+  }
+
+  it("is still in the form after Add another", async () => {
+    await added()
+    fireEvent.click(screen.getByRole("button", { name: "Add another" }))
+    expect(await screen.findByLabelText(/email/i)).toHaveValue("second@example.com")
+  })
+
+  it("is not thrown away by Done without asking", async () => {
+    await added()
+    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+    expect(await screen.findByText(/You typed somebody else/)).toBeInTheDocument()
+  })
+
+  it("is not sent by Enter before the first one is answered", async () => {
+    fireEvent.submit(screen.getByLabelText(/email/i).closest("form")!)
+    await added()
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+it("gives a Guest a link with the server's public address", async () => {
+  apiFetch.mockReset()
+  apiFetch.mockImplementation(async (_: string, init?: RequestInit) => init?.method === "POST"
+    ? jsonResponse({ token: "test-token", email: "guest@example.test" }, 201)
+    : jsonResponse([]))
+  setPublicOrigin("https://crew.example.com")
+  try {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" onInvited={vi.fn()} /></QueryClientProvider>)
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+    fireEvent.change(await screen.findByLabelText(/Email address/), { target: { value: "guest@example.test" } })
+    fireEvent.click(screen.getByLabelText("Guest access"))
+    fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
+    expect(await screen.findByDisplayValue("https://crew.example.com/join#invitation_token=test-token")).toBeInTheDocument()
+  } finally { setPublicOrigin("") }
+})
+
+it("does not ask for a Guest's name, which the invitation would drop", () => {
+  cleanup(); apiFetch.mockReset(); apiFetch.mockResolvedValue(jsonResponse([]))
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" /></QueryClientProvider>); fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Ada" } })
+  fireEvent.click(screen.getByLabelText("Guest access"))
+  expect(screen.queryByLabelText(/^Name/)).toBeNull()
+  fireEvent.click(screen.getByLabelText("Guest access"))
+  expect(screen.getByLabelText(/^Name/)).toHaveValue("Ada")
+})
+
+describe("what the person who invites should know", () => {
+  const guestForm = async (setup: unknown) => {
+    cleanup(); apiFetch.mockReset()
+    apiFetch.mockImplementation(async (url: string) => jsonResponse(url.includes("/system/setup-status") ? setup : []))
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" /></QueryClientProvider>)
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+    const asked = () => apiFetch.mock.calls.some(([url]) => String(url).includes("/system/setup-status"))
+    expect(asked()).toBe(false)
+    fireEvent.click(await screen.findByLabelText("Guest access"))
+    await waitFor(() => expect(asked()).toBe(true))
+  }
+
+  it("warns that a new Guest can't sign up where sign-up is closed", async () => {
+    await guestForm({ needs_bootstrap: false, allow_signup: false })
+    expect(await screen.findByText(/Sign-up is closed on this server/)).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText("Guest access"))
+    expect(screen.queryByText(/Sign-up is closed on this server/)).toBeNull()
+  })
+
+  it.each([[{ needs_bootstrap: false, allow_signup: true }], [[]]])("says nothing when sign-up is open or unknown (%j)", async (setup) => {
+    await guestForm(setup)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText(/Sign-up is closed/)).toBeNull()
+  })
+
+  it.each([
+    ["https://crew.example.com", false],
+    ["http://crew.example.com:8080", true],
+    ["http://192.168.1.5:8080", true],
+    ["http://localhost:8080", false],
+    ["http://127.0.0.1:8080", false],
+  ])("says who issues a new link, and what http means, for %s: %s", async (origin, warns) => {
+    cleanup(); apiFetch.mockReset()
+    const link = `${origin}/reset-password?token=abc123`
+    apiFetch.mockResolvedValue(jsonResponse({ setup_url: link, created_user: true, email: "new@example.com" }, 201))
+    await submit()
+    // The link itself is never rewritten.
+    expect(await screen.findByDisplayValue(link)).toBeInTheDocument()
+    expect(screen.getByText(/a server administrator can issue a new one in Admin, People & workspaces/)).toBeInTheDocument()
+    expect(screen.queryByText(/This link starts with http/) !== null).toBe(warns)
   })
 })

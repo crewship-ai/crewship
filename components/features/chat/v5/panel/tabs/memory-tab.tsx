@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useRef, useState, type FormEvent } from "react"
 import { Plus, Sparkles } from "lucide-react"
 
@@ -23,7 +24,7 @@ export type V5MemoryEntry = { scope: "agent" | "crew"; file: string; entry: stri
 
 function newOperationId(): string {
   try {
-    return `panel-${crypto.randomUUID()}`
+    return `panel-${randomUUIDv4()}`
   } catch {
     return `panel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   }

@@ -463,7 +463,8 @@ workspace, since they need not belong to one; anyone else still needs
 `instance_admin_source` (`env` or `role`),
 `suspended_at`, `suspended_reason` and `setup_link_expires_at` per person, and
 `owners` per workspace. `GET /api/auth/session` returns `is_instance_admin`
-for the signed-in user.
+for the signed-in user, and `public_url`: the origin of
+`CREWSHIP_PUBLIC_URL`, or an empty string when it is not set.
 
 Every write below adds a row to the instance audit (`instance.*` actions). It
 has no workspace of its own, so the record of a deleted workspace or erased
@@ -1216,7 +1217,9 @@ which only the server configuration turns on: `state` is `disabled`, `ready`, or
 
 Reasons: `app_disabled`, `app_draining`, `component_not_installed`,
 `component_installing`, `component_install_failed`, `component_missing`,
-`component_integrity`, `clock_unsupported`, `engine_start_failed`,
+`component_integrity`, `clock_unsupported` (Word and Sheet do not run on this
+operating system), `clock_unreadable` (they do, but this server could not read
+its clock; `detail` says why), `engine_start_failed`,
 `engine_selftest_failed`, `editor_isolation_failed`, `agents_need_application`; for `mooring`,
 `live_runtime_missing`.
 
@@ -1323,6 +1326,8 @@ as `application/octet-stream`. **Response:** the same object as `GET`.
 The maximum number of pages a workspace may hold, for instance administrators.
 The default is 100. Every page-creating path (pages, Designs, artifact projects,
 Documents, Workbooks, imports) checks this one setting. Archived pages count.
+Documents opened from chats and not shared as an artifact do not; a workspace
+may hold ten times this limit of them (`chat_documents_limit`).
 
 **Auth:** instance administrator. **Request:** no body. **Response:**
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
@@ -114,6 +115,7 @@ func (m *craftNativeAgentManager) retireStoppedLease(ctx context.Context, p *cra
 		return err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	if err = m.checkStoppedProof(ctx, tx, p); err != nil {
 		return err
 	}

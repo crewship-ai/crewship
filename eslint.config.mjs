@@ -132,6 +132,46 @@ export default [
     },
   },
   {
+    // Browsers leave these out of a page served over plain http, except on
+    // localhost, so nobody sees it while developing: one direct call broke every
+    // page after sign-in on a server opened at http://<its address>.
+    files: ["{app,components,hooks,lib,stores}/**/*.{ts,tsx}"],
+    ignores: ["**/__tests__/**", "**/*.test.{ts,tsx}", "lib/random-id.ts", "lib/clipboard.ts"],
+    rules: {
+      "no-restricted-properties": ["error", {
+        property: "randomUUID",
+        message: "Missing on a server opened over plain http. Use randomUUIDv4 (@/lib/random-id).",
+      }, {
+        object: "navigator",
+        property: "clipboard",
+        message: "Missing on a server opened over plain http. Use writeClipboard or copyToClipboard (@/lib/clipboard).",
+      }, {
+        object: "crypto",
+        property: "subtle",
+        message: "Missing on a server opened over plain http. Compare content with contentHash (@/lib/content-hash); for encryption say that https is needed (@/lib/secure-address).",
+      }],
+    },
+  },
+  {
+    // These run only after the page said that https is needed, or handle its absence themselves.
+    files: [
+      "lib/mooring/**/*.ts", "lib/content-hash.ts", "lib/secure-address.ts", "lib/local-draft-seal.ts", "lib/routine-attempts.ts",
+      "components/features/admin/backups/age-key.ts",
+      "components/features/pages/{native,file}-craft-editor-host.tsx",
+    ],
+    ignores: ["**/__tests__/**", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": ["error", {
+        property: "randomUUID",
+        message: "Missing on a server opened over plain http. Use randomUUIDv4 (@/lib/random-id).",
+      }, {
+        object: "navigator",
+        property: "clipboard",
+        message: "Missing on a server opened over plain http. Use writeClipboard or copyToClipboard (@/lib/clipboard).",
+      }],
+    },
+  },
+  {
     // Palette-token guardrail: ban raw Tailwind palette classes in the UI so
     // the theme tokens can't decay back to theme-blind colours. Re-declares
     // no-restricted-syntax for these files, so it re-includes fetchRestrictions

@@ -589,6 +589,7 @@ class GuardTests(unittest.TestCase):
 
     def test_workflow_privilege_boundary_never_checks_out_pr_or_installs_dependencies(self):
         workflow = (ROOT / '.github/workflows/ci-inventory.yml').read_text()
+        self.assertIn('runs-on: ubuntu-slim', workflow)
         self.assertIn('pull_request_target:', workflow)
         self.assertIn('ref: refs/heads/main', workflow)
         self.assertIn('GUARD_TRUSTED_SHA="$(git rev-parse HEAD)"', workflow)

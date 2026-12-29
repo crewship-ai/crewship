@@ -38,6 +38,38 @@ describe("UnfinishedImportsNotice", () => {
     await waitFor(() => expect(unfinishedImports(scope)).toEqual([]))
   })
 
+  it("clears a missing Sheet after losing the delete receipt", async () => {
+    h.pages.pg_9 = { id: "pg_9", name: "Budget" }
+    noteUnfinishedImport(scope, "pg_9")
+    h.apiFetch.mockRejectedValueOnce(new TypeError("lost")).mockResolvedValueOnce(new Response(null, { status: 404 }))
+    show()
+    fireEvent.click(screen.getByRole("button", { name: "Delete Budget" }))
+    expect(h.apiFetch).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Delete the empty Sheet" })) })
+    expect(h.apiFetch).toHaveBeenCalledWith("/api/v1/pages/%40pg_9?workspace_id=ws1", { method: "DELETE" })
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(unfinishedImports(scope)).toEqual([]))
+  })
+
+  it("clears the notice when a manual retry returns 404 after both replies were lost", async () => {
+    h.pages.pg_9 = { id: "pg_9", name: "Budget" }
+    noteUnfinishedImport(scope, "pg_9")
+    h.apiFetch.mockRejectedValueOnce(new TypeError("lost DELETE"))
+      .mockRejectedValueOnce(new TypeError("lost GET"))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    show()
+    fireEvent.click(screen.getByRole("button", { name: "Delete Budget" }))
+    const remove = screen.getByRole("button", { name: "Delete the empty Sheet" })
+    await act(async () => { fireEvent.click(remove) })
+    expect(screen.getByRole("alert")).toHaveTextContent("Deletion not confirmed")
+    expect(unfinishedImports(scope)).toEqual(["pg_9"])
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    await act(async () => { fireEvent.click(remove) })
+    expect(h.apiFetch.mock.calls.map(([, init]) => init.method)).toEqual(["DELETE", "GET", "DELETE"])
+    expect(unfinishedImports(scope)).toEqual([])
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
   it("keeps the label and says so when the delete was refused", async () => {
     h.pages.pg_9 = { id: "pg_9", name: "Budget" }
     noteUnfinishedImport(scope, "pg_9")

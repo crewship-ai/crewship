@@ -21,6 +21,12 @@ export const nativeAppLabel = (application: unknown): string | null => typeof ap
 /** What the editor says while an administrator has the application draining or off. */
 export const appOffText = (label: string) => `An administrator turned ${label} off on this server. You can read this document; editing is not available.`
 
+/** What a document says on a server whose operating system cannot run Word and Sheet (`server_unsupported`). */
+export const SERVER_CANNOT_RUN = "Word and Sheet do not run on this server’s operating system yet. The document is kept unchanged."
+
+/** What a document says when Word and Sheet could not start on a server that can run them (`server_failed`). */
+export const SERVER_FAILED = "Word and Sheet cannot open on this server right now. The document is kept unchanged. An administrator can see the cause."
+
 /** A 503 refusal body from a Craft route, as an error; null for any other answer. */
 export async function nativeAppOffFrom(response: Response, fallbackApplication?: string): Promise<NativeAppOffError | null> {
   if (response.status !== 503) return null

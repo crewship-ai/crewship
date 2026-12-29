@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs"
 import { expect, type Page } from "@playwright/test"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write, type AgentRun } from "./agent-run"
-import { createDocument, holdSaves, marker, restoreFromHistory, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { restoreFromHistory } from "./version-history"
+import { createDocument, holdSaves, marker, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 type Point = [number, number]
 type Line = [Point, Point]
@@ -233,7 +234,7 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   const reopened = await head()
   expect(lines(reopened.raw), "the sample's lines, the person's and the one the agent moved").toEqual(plus(lines(sample), first, moved, third))
   expect(texts(reopened.raw)).toEqual([{ text: label, at: first[1] }])
-  const restored = await restoreFromHistory(api, again, ref, "cadcraft", original)
+  const restored = await restoreFromHistory(api, again, ref, "dxf", original)
   await reopenedEditor.ready(restored.version)
   await reopenedEditor.stop()
   await again.context().close()

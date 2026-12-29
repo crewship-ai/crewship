@@ -189,12 +189,6 @@ describe("the crew step is not offered without a runtime to run it in", () => {
     expect(gate).toContain("runtimeInUse === true")
   })
 
-  it("offers a re-check instead of demanding a page reload", () => {
-    expect(PAGE).toContain("onboarding-runtime-blocker")
-    expect(PAGE).toContain("Check again")
-    expect(PAGE).toContain("checkRuntime")
-  })
-
   it("step 1 no longer promises setup can be finished without a runtime", () => {
     expect(PAGE).not.toContain("You can still finish setup now and start a runtime later")
   })

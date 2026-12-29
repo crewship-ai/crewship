@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Check, Pencil, Plus, Trash2, X } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
 import {
@@ -11,6 +11,7 @@ import {
 } from "@/components/layout/create-surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { changedSince, rebase } from "@/hooks/use-late-edits"
 import { cn } from "@/lib/utils"
 import { isImeComposing } from "@/lib/ime"
 import { LABEL_PRESET_COLORS } from "@/lib/colors"
@@ -47,6 +48,20 @@ export function LabelsDialog({
   const [editName, setEditName] = useState("")
   const [editColor, setEditColor] = useState("")
   const [saving, setSaving] = useState(false)
+  // The label as the server is known to hold it: only what differs is sent.
+  const edit = { name: editName, color: editColor }
+  const now = useRef({ id: editingId, edit })
+  now.current = { id: editingId, edit }
+  const base = useRef(edit)
+  const listed = labels.find((l) => l.id === editingId)
+  useEffect(() => {
+    if (!listed) return
+    const next = { name: listed.name, color: listed.color }
+    const merged = rebase(base.current, now.current.edit, next)
+    base.current = next
+    setEditName(merged.name)
+    setEditColor(merged.color)
+  }, [listed?.id, listed?.name, listed?.color]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
@@ -77,8 +92,9 @@ export function LabelsDialog({
         return
       }
       toast.success("Label created")
-      setNewName("")
-      setNewGroup("")
+      // The next label may already be typed: clear only what this one carried.
+      setNewName((now) => (now === newName ? "" : now))
+      setNewGroup((now) => (now === newGroup ? "" : now))
       onLabelsChanged()
     } catch (err) {
       console.error("Failed to create label:", err)
@@ -94,6 +110,10 @@ export function LabelsDialog({
       toast.error("Label name is required")
       return
     }
+    const before = base.current
+    const sent = { ...edit, name: editName.trim() }
+    const body = Object.fromEntries(changedSince(before, sent).map((k) => [k, sent[k]]))
+    if (Object.keys(body).length === 0) return setEditingId(null)
     setSaving(true)
     try {
       const res = await apiFetch(
@@ -101,10 +121,7 @@ export function LabelsDialog({
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: editName.trim(),
-            color: editColor,
-          }),
+          body: JSON.stringify(body),
         },
       )
       if (!res.ok) {
@@ -113,7 +130,12 @@ export function LabelsDialog({
         return
       }
       toast.success("Label updated")
-      setEditingId(null)
+      // Typed on, or already on another label: that edit stays open.
+      if (now.current.id === id) {
+        base.current = rebase(before, base.current, sent)
+        const left = { ...now.current.edit, name: now.current.edit.name.trim() }
+        if (changedSince(base.current, left).length === 0) setEditingId(null)
+      }
       onLabelsChanged()
     } catch (err) {
       console.error("Failed to update label:", err)
@@ -153,6 +175,7 @@ export function LabelsDialog({
     setEditingId(label.id)
     setEditName(label.name)
     setEditColor(label.color)
+    base.current = { name: label.name, color: label.color }
   }
 
   return (

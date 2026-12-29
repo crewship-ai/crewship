@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/sheetedit"
 )
 
 // CraftNativeHTTPConfig is trusted startup policy for the separate native profile.
@@ -29,6 +31,8 @@ type CraftNativeHTTPConfig struct {
 	// GridCraftMCPStructural opens the hosted worker with the structural profile (variant C2)
 	// for an engine module that carries it, else nil: no structural tool is then offered.
 	GridCraftMCPStructural func(CraftNativeDocumentProfile) *craftsession.Manager
+	// SheetEdit is the engine that changes a whole workbook in one run, or nil.
+	SheetEdit              func(CraftNativeDocumentProfile) sheetedit.Engine
 	GridCraftMCPPilot      func(context.Context, string, string) bool
 	GridCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
 	// CraftAgents holds the craftagent adapters of the applications other
@@ -81,6 +85,7 @@ func WithCraftNativeHTTP(c CraftNativeHTTPConfig) RouterOption {
 func (r *Router) registerCraftNativeRoutes() {
 	var clock mooring.OwnerClock
 	var applications map[string]craftNativeApplication
+	unsupported, clockFailed := false, false
 	if r.craftNativeHTTPConfig.Enabled {
 		var err error
 		applications, r.craftNativeHTTPConfig.Profiles, err = r.qualifyStartupProfiles()
@@ -98,17 +103,24 @@ func (r *Router) registerCraftNativeRoutes() {
 			return
 		}
 		if err != nil {
-			// Release components on a system without a suspend-aware clock:
-			// the server starts, Word and Sheet are unavailable and say why.
-			r.logger.Warn("Word and Sheet are unavailable: no suspend-aware clock for edit locks", "error", err)
+			// Release components without a suspend-aware clock: the server
+			// starts, Word and Sheet are unavailable and say why. A system
+			// Crewship knows no clock for differs from one that failed here.
+			unavailable := craftapps.Component{Reason: craftapps.ReasonClockUnsupported}
+			if unsupported = errors.Is(err, mooring.ErrOwnerClockUnsupported); !unsupported {
+				clockFailed = true
+				unavailable = craftapps.Component{Reason: craftapps.ReasonClockUnreadable, Detail: err.Error()}
+			}
+			r.logger.Warn("Word and Sheet are unavailable: no suspend-aware clock for edit locks", "reason", unavailable.Reason, "error", err)
 			for app := range r.craftNativeHTTPConfig.Components {
-				r.craftNativeHTTPConfig.Components[app] = craftapps.Component{Reason: craftapps.ReasonClockUnsupported}
+				r.craftNativeHTTPConfig.Components[app] = unavailable
 			}
 			r.craftNativeHTTPConfig.Enabled, r.craftNativeHTTPConfig.AgentsEnabled, r.craftNativeHTTPConfig.Install = false, false, nil
 			r.craftNativeHTTPConfig.Profiles, applications, clock = map[string]CraftNativeDocumentProfile{}, nil, nil
 		}
 	}
 	m := newCraftNativeHTTP(r.pages, r.craftNativeHTTPConfig.Enabled, clock)
+	m.unsupported, m.clockFailed = unsupported, clockFailed
 	if r.pages != nil {
 		m.apps = newCraftAppsGate(r.craftNativeHTTPConfig.Policy, r.pages.db)
 	}
@@ -141,7 +153,7 @@ func (r *Router) registerCraftNativeRoutes() {
 		app := apps["wordcraft"]
 		d.retainedWord[app.documentPin()] = qualifiedNativeDocumentProfile{application: app, profile: profiles["wordcraft"]}
 	}
-	d.warmEngines()
+	d.warmEngines(r.db, r.logger)
 	r.craftNativeDocuments = d
 	m.editorState = r.craftEditorState
 	m.agents = newCraftNativeAgentManager(m, d, r.craftNativeHTTPConfig)
@@ -176,6 +188,9 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/tasks/cancel", roleSelf, m.agents.cancelTask)
 	// openapi: responses 200,400,401,403,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/sessions/reauthorize", roleSelf, m.reauthorize)
+	// A closing page ends its own editor session (craft_native_end.go).
+	// openapi: responses 200,401,403,409,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/sessions/end", roleSelf, m.endSession)
 	// openapi: responses 200,401,403
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/lease", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(m.lease)))))
 	// openapi: responses 200,401,403,409,503
@@ -237,7 +252,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	// openapi: query pdf:string; responses 200,206,304,401,403,404,416,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/view", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.view)))))
 	// openapi: responses 200,400,401,403,409,422,500,503
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, m.whileWriting(d.shareSnapshot))
 	// openapi: responses 200,401,403,409,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.readSnapshot)))))
 	// Whether the formula results in the Sheet's current file can be used, and
@@ -245,9 +260,13 @@ func (r *Router) registerCraftNativeRoutes() {
 	// openapi: responses 200,401,403,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/calculation", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.calculation)))))
 	// openapi: responses 200,400,401,403,404,409,503
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/calculation", roleSelf, d.decideCalculation)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/calculation", roleSelf, m.whileWriting(d.decideCalculation))
+	// openapi: query attemptId:string; responses 200,400,401,403,404,409,422,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/action", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.sheetAction)))))
+	// openapi: responses 200,201,400,401,403,404,409,413,422,503,507
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/action", roleSelf, m.whileWriting(d.sheetAction))
 	// openapi: responses 200,401,403,409,413,422,500,503,507
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/migrate-workbook", roleSelf, d.migrateWorkbook)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/migrate-workbook", roleSelf, m.whileWriting(d.migrateWorkbook))
 	// openapi: responses 200,401,403,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/original-workbook", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.downloadLegacyWorkbook)))))
 	// Read-only version history, same admission and private read authority as
@@ -255,7 +274,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	// openapi: responses 200,401,403,404,409,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/versions", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.listVersions)))))
 	// openapi: responses 200,201,400,401,403,404,409,413,422,503,507
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/undo", roleSelf, d.undoOperation)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/undo", roleSelf, m.whileWriting(d.undoOperation))
 	// openapi: query operation_id:string!; responses 200,400,401,403,404,409,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/undo", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.readUndoReceipt)))))
 	// openapi: responses 200,400,401,403,404,409,413,503
@@ -266,23 +285,26 @@ func (r *Router) registerCraftNativeRoutes() {
 	// The Sheet as an xlsx download: the document read's authority, audited (craft_native_export.go).
 	// openapi: responses 200,400,401,403,404,409,413,422,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/export.xlsx", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.exportXLSX)))))
+	// The Word document as a docx download, under the same rules (craft_native_word_export.go).
+	// openapi: responses 200,400,401,403,404,409,413,422,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/export.docx", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.exportDOCX)))))
 	// openapi: responses 200,400,401,403,409,413,422,503,507
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/save", roleSelf, d.saveSnapshot)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/save", roleSelf, m.whileWriting(d.saveSnapshot))
 	// openapi: responses 200,400,401,403,409,413,422,503,507
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/import", roleSelf, d.importSnapshot)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/import", roleSelf, m.whileWriting(d.importSnapshot))
 	// openapi: responses 200,400,401,403,409,413,422,503,507
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/restore", roleSelf, d.restoreSnapshot)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/restore", roleSelf, m.whileWriting(d.restoreSnapshot))
 	// openapi: responses 200,400,401,403,409,410,422,503
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/reconcile", roleSelf, d.reconcileSnapshot)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/reconcile", roleSelf, m.whileWriting(d.reconcileSnapshot))
 	// Agent proposals prepared while a human holds the lease (#4480).
 	// openapi: responses 200,401,403,409,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/proposals", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.listProposals)))))
 	// openapi: responses 200,401,403,404,409,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/proposals/{proposalID}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.proposalDocument)))))
 	// openapi: responses 200,400,401,403,404,409,413,422,503,507
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/proposals/{proposalID}/accept", roleSelf, d.acceptProposal)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/proposals/{proposalID}/accept", roleSelf, m.whileWriting(d.acceptProposal))
 	// openapi: responses 200,400,401,403,404,409,503
-	r.authedMut("POST", "/api/v1/pages/{slug}/craft/proposals/{proposalID}/reject", roleSelf, d.rejectProposal)
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/proposals/{proposalID}/reject", roleSelf, m.whileWriting(d.rejectProposal))
 
 }
 

@@ -1,11 +1,13 @@
 "use client"
 
-import { useCallback, useRef, useState, type MutableRefObject, type ReactNode } from "react"
+import { useCallback, useContext, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { DocumentCloser } from "@/hooks/use-navigation-guard"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
-import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
+import { askEditorToLeave, keepTyping, mayHoldWork, saveUnknown, useLeaving } from "./ask-editor-to-leave"
+import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeave } from "./native-craft-editor-host"
 
-export type LeaveRoutine = () => Promise<NativeLeaveOutcome>
+export type LeaveRoutine = NativeLeave
 type LeaveRef = MutableRefObject<LeaveRoutine | null>
 
 /**
@@ -14,33 +16,54 @@ type LeaveRef = MutableRefObject<LeaveRoutine | null>
  * so the browser's own question never comes. The editor's leave routine runs
  * first (Word and Sheet save and give the edit access back); when work would
  * still be lost, the person is asked and stays unless they choose to leave.
+ * It runs whenever the document can be typed in, not only once the editor has
+ * reported a change: with nothing new it saves and asks nothing.
  *
  * `off`: the surface around the editor guards leaving itself (the Sheet panel
  * beside a chat).
  */
-export function DocumentLeaveGuard({ leaveRef, off = false, children }: {
+export function DocumentLeaveGuard({ leaveRef, off = false, onStayed, onAsk, children }: {
   leaveRef?: LeaveRef
   off?: boolean
+  /** Asked whether to leave, the person chose to stay: the document has to be seen, also where something covered it. */
+  onStayed?: () => void
+  /**
+   * Asks in place of the question here, where the document can go out of sight under it: the surface shows it and keeps
+   * it shown. `unconfirmed`: how its last save ended is not known. Null once the question was withdrawn: nobody leaves
+   * then, and nobody chose to stay either.
+   */
+  onAsk?: (unconfirmed: boolean) => Promise<boolean | null>
   children: (guard: { leaveRef: LeaveRef; onStatus: (status: NativeCraftHostStatus) => void }) => ReactNode
 }) {
   const own = useRef<LeaveRoutine | null>(null)
+  // Only where the surface around it closes the document through this same routine.
+  const closer = useContext(DocumentCloser)
   const routine = leaveRef ?? own
-  const [unsaved, setUnsaved] = useState(false)
-  const onStatus = useCallback((status: NativeCraftHostStatus) => setUnsaved(status.dirty || status.phase === "saving"), [])
-  return <>
-    {children({ leaveRef: routine, onStatus })}
-    {unsaved && !off && <SaveOrAsk leaveRef={routine} />}
-  </>
-}
-
-function SaveOrAsk({ leaveRef }: { leaveRef: LeaveRef }) {
-  const prepare = useCallback(async () => {
-    const outcome = await leaveRef.current?.().catch(() => null)
-    if (outcome && nativeLeaveCloses(outcome)) return true
-    return confirmLeaveUnsavedSheet("document", outcome?.state === "unsaved" && outcome.reason === "save-unconfirmed")
-  }, [leaveRef])
-  useUnsavedNavigationGuard(true, "", prepare)
-  return null
+  const [guarded, setGuarded] = useState(false)
+  const stayed = useRef(onStayed)
+  stayed.current = onStayed
+  const asks = useRef(onAsk)
+  asks.current = onAsk
+  const latest = useRef<NativeCraftHostStatus | undefined>(undefined)
+  const onStatus = useCallback((status: NativeCraftHostStatus) => {
+    latest.current = status
+    setGuarded(mayHoldWork(status))
+  }, [])
+  const [saveOrAsk, leaving] = useLeaving(useCallback(async () => {
+    const editor = routine.current
+    const outcome = await askEditorToLeave((kept, staying) => routine.current?.(kept, staying), () => latest.current, answer => !answer || !nativeLeaveCloses(answer), editor)
+    if (outcome === "kept") return { leaves: true, ask: async () => true }
+    return { leaves: Boolean(outcome && outcome !== "late" && nativeLeaveCloses(outcome)),
+      ask: async () => {
+        const unconfirmed = saveUnknown(editor, outcome, latest.current)
+        const leaves = await (asks.current ? asks.current(unconfirmed) : confirmLeaveUnsavedSheet("document", unconfirmed))
+        if (leaves === null) return false
+        if (!leaves) { stayed.current?.(); keepTyping(routine.current?.focusEditor) }
+        return leaves
+      } }
+  }, [routine]))
+  useUnsavedNavigationGuard((guarded || leaving) && !off, "", saveOrAsk, { closer: leaveRef && closer })
+  return <>{children({ leaveRef: routine, onStatus })}</>
 }
 
 /** The same question for an editor that cannot be asked to save. Render it only while work would be lost. */

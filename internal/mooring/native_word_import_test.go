@@ -57,7 +57,7 @@ const wordImportPretty = "{\n  \"body\": [\n    {\n      \"kind\": \"para\",\n  
 // The engine's own convert turns the .docx into the native model, which comes
 // back compact; the engine saw the file byte for byte under its own root.
 func TestImportWordDocumentRunsTheEnginesConvert(t *testing.T) {
-	docx := []byte("PK\x03\x04 a word document")
+	docx := docxOf(t, map[string]string{"word/document.xml": keptBody})
 	e := &wordImportEngine{app: "wordcraft", output: wordImportPretty}
 	native, err := ImportWordDocument(t.Context(), e, docx, "DOCX")
 	if err != nil {
@@ -182,5 +182,23 @@ func TestExportWordDocumentRunsTheEnginesConvert(t *testing.T) {
 		if ran := c.engine.args != nil; ran != c.ran {
 			t.Errorf("%s: engine ran=%v", name, ran)
 		}
+	}
+}
+
+// largeExportEngine writes a .docx one byte over the export limit.
+type largeExportEngine struct{ wordImportEngine }
+
+func (e *largeExportEngine) Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error {
+	if err := e.wordImportEngine.Run(ctx, dir, args, stdout, stderr); err != nil {
+		return err
+	}
+	return os.Truncate(filepath.Join(dir, "document.docx"), MaxWordExportBytes+1)
+}
+
+func TestExportWordDocumentSaysItIsTooLarge(t *testing.T) {
+	engine := &largeExportEngine{wordImportEngine{app: "wordcraft", output: "PK\x03\x04"}}
+	out, err := ExportWordDocument(t.Context(), engine, []byte(`{"body":[]}`))
+	if !errors.Is(err, ErrWordExportTooLarge) || !errors.Is(err, ErrWordExport) || out != nil {
+		t.Fatalf("%v, %d bytes", err, len(out))
 	}
 }

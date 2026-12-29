@@ -31,6 +31,6 @@ export function ArtifactDetailRoute() {
     if (atId) router.replace(`/artifacts/${encodeURIComponent(atId)}${params?.toString() ? `?${params.toString()}` : ""}`)
   }, [atId]) // eslint-disable-line react-hooks/exhaustive-deps
   if (id === null || atId) return <Skeleton className="m-6 h-12" />
-  const library = <ArtifactsRoute item={id !== "_" ? id : null} />
-  return mayBeAddress(id) ? <ArtifactAddressPage key={id} name={id} fallback={library} /> : library
+  // One tree for both kinds of address: an older /artifacts/<slug> becomes /artifacts/<id> while its artifact is open.
+  return <ArtifactAddressPage name={mayBeAddress(id) ? id : null} fallback={<ArtifactsRoute item={id !== "_" ? id : null} />} />
 }

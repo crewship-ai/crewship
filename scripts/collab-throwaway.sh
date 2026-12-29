@@ -2,7 +2,7 @@
 # collab-throwaway.sh — run the two-identity collaboration acceptance (#5144)
 # on a disposable server, never on a shared slot.
 #
-#   scripts/collab-throwaway.sh [--binary PATH] [--name NAME] [-- PLAYWRIGHT_ARGS...]
+#   scripts/collab-throwaway.sh [--binary PATH] [--name NAME] [--four-people docs|native|all] [-- PLAYWRIGHT_ARGS...]
 #
 # 1. scripts/throwaway-server.sh run NAME --documents: own data dir, port,
 #    container prefix and private Docs sockets; torn down when this ends.
@@ -24,7 +24,7 @@ die() { echo "collab-throwaway: $*" >&2; exit 2; }
 
 if [[ "${1:-}" == "--inner" ]]; then
   shift
-  name=$1 binary=$2; shift 2
+  name=$1 binary=$2 suite=$3; shift 3
   manifest=${CREWSHIP_THROWAWAY_MANIFEST:?run through throwaway-server.sh}
   field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$manifest" "$1"; }
   service_socket=$(field documents_service_socket)
@@ -45,9 +45,21 @@ if [[ "${1:-}" == "--inner" ]]; then
   for _ in $(seq 1 60); do [[ -S "$service_socket" ]] && break; sleep 0.5; done
   [[ -S "$service_socket" ]] || die "Docs engine did not open its socket"
   E2E_CREWSHIP_DATA_DIR=$(field data_dir)
+  if [[ "$suite" != pair ]]; then
+    export TEST_EXPECTED_ORIGIN
+    TEST_EXPECTED_ORIGIN="http://127.0.0.1:$(field port)"
+    [[ "$CREWSHIP_SERVER" == "$TEST_EXPECTED_ORIGIN" && "$(field state)" == running ]] || die "unexpected throwaway target"
+  fi
+  seed_collab_workspace() {
+    CREWSHIP_HOME="$E2E_CREWSHIP_DATA_DIR" CREWSHIP_DATA_DIR="$E2E_CREWSHIP_DATA_DIR" \
+      "$binary" seed --offline-demo --with-users --skip-issues --server "$CREWSHIP_SERVER" "$@"
+  }
   for attempt in 1 2 3; do
-    if CREWSHIP_HOME="$E2E_CREWSHIP_DATA_DIR" CREWSHIP_DATA_DIR="$E2E_CREWSHIP_DATA_DIR" \
-      "$binary" seed --offline-demo --with-users --skip-issues --server "$CREWSHIP_SERVER"; then break; fi
+    if [[ "$suite" == pair ]]; then
+      if seed_collab_workspace; then break; fi
+    elif seed_collab_workspace --password-stdin <<<"$COLLAB_OWNER_PASSWORD"; then
+      break
+    fi
     [[ $attempt -lt 3 ]] || die "seed failed"
     sleep 5
   done
@@ -58,15 +70,35 @@ if [[ "${1:-}" == "--inner" ]]; then
   export PLAYWRIGHT_BASE_URL=$CREWSHIP_SERVER CREWSHIP_BIN=$binary COLLAB_THROWAWAY_NAME=$name E2E_CREWSHIP_DATA_DIR
   cd "$ROOT"
   status=0
-  pnpm exec playwright test --config=playwright.collab.config.ts "$@" || status=$?
+  if [[ "$suite" == pair ]]; then
+    pnpm exec playwright test --config=playwright.collab.config.ts "$@" || status=$?
+  else
+    export COLLAB_FOUR_TEST=1 COLLAB_WORKSPACE_ID=$ws
+    TEST_EXPECTED_WORKSPACE_SLUG=$("$binary" whoami --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["workspace"]["slug"])')
+    export TEST_EXPECTED_WORKSPACE_SLUG
+    case "$suite" in
+      docs) match='Docs shares' ;;
+      native) match='(Word|Sheet) passes' ;;
+      all) match='.' ;;
+      *) die "unknown four-person selection" ;;
+    esac
+    pnpm exec playwright test --config=playwright.four-people.config.ts --grep "$match" "$@" || status=$?
+  fi
   exit "$status"
 fi
 
-binary="$ROOT/crewship" name="collab-$$"
+binary="$ROOT/crewship" name="collab-$$" suite=pair
 while [[ $# -gt 0 ]]; do
   case $1 in
     --binary) [[ $# -ge 2 ]] || die "--binary needs a path"; binary=$2; shift 2 ;;
     --name) [[ $# -ge 2 ]] || die "--name needs a value"; name=$2; shift 2 ;;
+    --four-people)
+      [[ "${2:-}" =~ ^(docs|native|all)$ ]] || die "--four-people needs docs, native or all"
+      suite=$2; shift 2
+      for key in COLLAB_{OWNER,EDITOR1,EDITOR2,EDITOR3}_{EMAIL,PASSWORD} TEST_LEDGER_DIR; do
+        [[ -n "${!key:-}" ]] || die "missing $key"
+      done
+      ;;
     --) shift; break ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -76,9 +108,9 @@ done
 # Unix socket paths are limited to ~100 bytes: keep the state root short.
 export CREWSHIP_THROWAWAY_STATE=${CREWSHIP_THROWAWAY_STATE:-/tmp/crewship-collab-$(id -u)}
 # A predictable default must be ours alone: create it private, refuse anything else.
-mkdir -p -m 700 "$CREWSHIP_THROWAWAY_STATE"
+(umask 077 && mkdir -p "$CREWSHIP_THROWAWAY_STATE")
 [[ -O "$CREWSHIP_THROWAWAY_STATE" && ! -L "$CREWSHIP_THROWAWAY_STATE" ]] || die "$CREWSHIP_THROWAWAY_STATE is not a private directory owned by $(id -un)"
 chmod 700 "$CREWSHIP_THROWAWAY_STATE"
 binary=$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")
 exec "$ROOT/scripts/throwaway-server.sh" run "$name" --binary "$binary" --documents --env CREWSHIP_SKIP_SIDECAR=1 \
-  -- bash "$ROOT/scripts/collab-throwaway.sh" --inner "$name" "$binary" "$@"
+  -- bash "$ROOT/scripts/collab-throwaway.sh" --inner "$name" "$binary" "$suite" "$@"

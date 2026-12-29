@@ -71,6 +71,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,10 +128,12 @@ type pageFolderACLWire struct {
 // the change and the fence a move will carry, so the client that just
 // changed the sharing has the number it needs to move a page next.
 type pageFolderACLDocument struct {
-	Folder     string              `json:"folder"`
-	ACL        []pageFolderACLWire `json:"acl"`
-	ACLVersion int64               `json:"acl_version"`
-	Entry      *pageFolderACLWire  `json:"entry,omitempty"`
+	ConditionalWrites bool                `json:"conditional_writes,omitempty"`
+	RecipientLevels   map[string][]string `json:"recipient_levels,omitempty"`
+	Folder            string              `json:"folder"`
+	ACL               []pageFolderACLWire `json:"acl"`
+	ACLVersion        int64               `json:"acl_version"`
+	Entry             *pageFolderACLWire  `json:"entry,omitempty"`
 	// AgentAccess is the folder's setting for the agents of its owning crew
 	// (none, read or propose; #5317 D2, pages_folder_agent_access.go).
 	AgentAccess string `json:"agent_access"`
@@ -434,10 +437,29 @@ func (h *PageHandler) GetFolderACL(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, h.folderACLDocument(r.Context(), wsID, f, acl, nil))
+	out := h.folderACLDocument(r.Context(), wsID, f, acl, nil)
+	out.ConditionalWrites = true
+	if r.URL.Query().Get("recipient_options") == "1" {
+		levels, err := h.recipientOptions(r.Context(), h.db, wsID, nil, r.URL.Query().Get("recipient_id"))
+		if err != nil {
+			replyInternalError(w, h.logger, "load folder sharing choices", err)
+			return
+		}
+		out.RecipientLevels = levels
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ── 2. Set — PUT /api/v1/page-folders/{slug}/acl ───────────────────────────
+
+// Compare with the version read inside the mutation transaction.
+func matchesFolderACLVersion(r *http.Request, version int64) bool {
+	values, ok := r.URL.Query()["acl_version"]
+	if !ok {
+		return true
+	}
+	return len(values) == 1 && values[0] == strconv.FormatInt(version, 10)
+}
 
 // PutFolderACL sets one entry: can view, or can view and edit. PUT because
 // the row is identified by (folder, subject) and re-running the same command
@@ -501,16 +523,20 @@ func (h *PageHandler) PutFolderACL(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "authorize folder permission mutation", err)
 		return
 	}
+	if !matchesFolderACLVersion(r, f.ACLVersion) {
+		replyError(w, http.StatusConflict, "Folder access changed. Reopen settings and review the current entries.")
+		return
+	}
 	// A folder entry never reaches a Guest: they are given Read on a single
 	// artifact by name. Refuse the entry rather than store one that does nothing.
 	if req.SubjectType == pageSubjectUser {
-		var guest bool
-		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')`, subjectID).Scan(&guest); err != nil {
-			replyInternalError(w, h.logger, "resolve guest folder subject", err)
+		allowed, err := h.recipientCanReceive(r.Context(), tx, wsID, nil, subjectID, pageGrantRead)
+		if err != nil {
+			replyInternalError(w, h.logger, "check folder sharing choice", err)
 			return
 		}
-		if guest {
-			replyError(w, http.StatusConflict, "folder access cannot be given to a Guest; share an artifact with them by name with Read access instead")
+		if !allowed {
+			replyError(w, http.StatusConflict, "This person cannot open folders. Share an individual item with them instead.")
 			return
 		}
 	}
@@ -625,6 +651,10 @@ func (h *PageHandler) DeleteFolderACL(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize folder permission mutation", err)
+		return
+	}
+	if !matchesFolderACLVersion(r, f.ACLVersion) {
+		replyError(w, http.StatusConflict, "Folder access changed. Reopen settings and review the current entries.")
 		return
 	}
 	var live *pageFolderACLRecord

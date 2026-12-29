@@ -35,16 +35,32 @@ export interface NativeRef {
   initVersion: string
 }
 
+// Activation starts background compilation. Only this explicit refusal proves
+// nothing was stored. A lost response must never replay the write.
+async function initialize(api: APIRequestContext, url: string, app: string, bytes: Buffer) {
+  const data = { application_id: app, bytes: bytes.toString("base64") }
+  const deadline = performance.now() + 120_000
+  for (;;) {
+    const timeout = Math.floor(deadline - performance.now())
+    if (timeout <= 0) throw new Error(`${app} engine is still preparing`)
+    const response = await api.post(url, { data, timeout })
+    if (response.status() !== 503 || (await response.json().catch(() => null))?.code !== "craft_engine_preparing") return response
+    const delay = Number(response.headers()["retry-after"] ?? 2) * 1000
+    if (!Number.isFinite(delay) || delay <= 0 || performance.now() + delay >= deadline) return response
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+}
+
 /** Creates an empty page and initializes it as a native document; releases the init lease. */
 export async function createNative(api: APIRequestContext, ws: string, app: NativeApp, name: string, initialBytes?: Uint8Array): Promise<NativeRef>
-export async function createNative(api: APIRequestContext, ws: string, app: "cadcraft" | "figcraft", name: string, initialBytes: Uint8Array): Promise<NativeRef>
-export async function createNative(api: APIRequestContext, ws: string, app: NativeApp | "cadcraft" | "figcraft", name: string, initialBytes?: Uint8Array): Promise<NativeRef> {
+export async function createNative(api: APIRequestContext, ws: string, app: "cadcraft" | "figcraft" | "pdfcraft", name: string, initialBytes: Uint8Array): Promise<NativeRef>
+export async function createNative(api: APIRequestContext, ws: string, app: NativeApp | "cadcraft" | "figcraft" | "pdfcraft", name: string, initialBytes?: Uint8Array): Promise<NativeRef> {
   const slug = `prd-outage-${app}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
   const c = await api.post(`/api/v1/pages${q(ws)}`, { data: { name, slug, panels: [], allow_empty: true, created_by_test: true } })
   expect(c.status(), `create page: ${(await c.text()).slice(0, 300)}`).toBe(201)
   const page = (await c.json()) as { id: string }
   const bytes = Buffer.from(initialBytes ?? (app === "wordcraft" ? createEmptyNativeWord() : emptyGridCraftNativeDocument()))
-  const init = await api.post(craft(page.id, ws, "initialize"), { data: { application_id: app, bytes: bytes.toString("base64") }, timeout: 120_000 })
+  const init = await initialize(api, craft(page.id, ws, "initialize"), app, bytes)
   expect(init.status(), `initialize ${app}: ${(await init.text()).slice(0, 300)}`).toBe(201)
   const i = (await init.json()) as { generation: string; session_token: string; version: string }
   const rel = await api.post(craft(page.id, ws, "lease/release"), { data: { generation: i.generation }, headers: { "X-Craft-Session": i.session_token } })
@@ -62,7 +78,7 @@ export async function nativeEnabled(api: APIRequestContext, ws: string): Promise
   if (c.status() !== 201) return { enabled: false, detail: `create page ${c.status()}` }
   const id = ((await c.json()) as { id: string }).id
   const bytes = Buffer.from(createEmptyNativeWord())
-  const init = await api.post(craft(id, ws, "initialize"), { data: { application_id: "wordcraft", bytes: bytes.toString("base64") }, timeout: 120_000 })
+  const init = await initialize(api, craft(id, ws, "initialize"), "wordcraft", bytes)
   if (init.status() !== 201) return { enabled: false, detail: `initialize ${init.status()} ${(await init.text()).slice(0, 120)}` }
   const i = (await init.json()) as { generation: string; session_token: string }
   await api.post(craft(id, ws, "lease/release"), { data: { generation: i.generation }, headers: { "X-Craft-Session": i.session_token } })
@@ -207,11 +223,33 @@ async function barrier(page: Page, app: NativeApp) {
   await f.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
 }
 
+// Match only the host's fixed messages. Never copy a document name, server body or arbitrary
+// console text into a failure. Other alerts (for example a storage warning) can accompany success.
+const acquireRefusals = [
+  /^The editor did not connect safely\.(?: The draft was not marked as saved\. Reload the page to try again\.)?/,
+  /^The document cannot be opened safely\.(?: (?:Opening|The connection) timed out; reload the page to try again\.)?/,
+  /^The connection to the editor ended\.(?: The last changes are not confirmed; the original editor stays locked\.)?/,
+  /^(?:Taking over editing did not finish|The draft storage in this browser could not be opened, so editing did not start)\.(?: The document is free again; try Edit again\.| Editing could not be released with confirmation; use Stop editing, or reload the page\.)?/,
+  /^This (?:document|workbook) took too long to open in the editor\./,
+  /^The editor is only available at/,
+  /^The workbook exceeds the editor’s size limit\./,
+  /^This (?:workbook|document) is larger than the 32 MiB (?:a Sheet|a document) can hold once opened, so it cannot be opened in the editor\./,
+  /^An administrator turned (?:Word|Sheet|WordCraft|GridCraft) off on this server\./,
+  /^(?:Couldn’t confirm changes|Editor access was not confirmed|Access to the (?:Sheet|document) could not be confirmed)\./,
+]
+const refusedEditing = new RegExp(acquireRefusals.map(pattern => pattern.source).join("|"))
+
 /** Takes the edit lease through the UI and focuses the document. */
 export async function acquire(page: Page, app: NativeApp): Promise<Frame> {
   await lockControls(page)
   await page.getByRole("button", { name: "Edit", exact: true }).click({ timeout: 60_000 })
-  await documentStatuses(page).filter({ hasText: "Ready to edit" }).first().waitFor()
+  const ready = documentStatuses(page).filter({ hasText: "Ready to edit" })
+  const refused = page.getByRole("region", { name: /^(WordCraft document|GridCraft workbook)$/ })
+    .getByRole("alert").filter({ hasText: refusedEditing })
+  const result = ready.or(refused).filter({ visible: true }).first()
+  const reason = await result.evaluate((node, source) =>
+    node.textContent?.trim().match(new RegExp(source))?.[0], refusedEditing.source)
+  if (reason) throw new Error(reason)
   const f = await frameOf(page, app)
   await pause(800)
   await f.locator("canvas").first().click({ position: CLICK[app] })
@@ -300,7 +338,7 @@ export async function waitSaved(page: Page, timeout = 30_000, after?: string): P
 }
 
 export async function uiState(page: Page) {
-  const recoveries = await page.getByText(/^Local draft · version/).allInnerTexts().catch(() => [] as string[])
+  const recoveries = await page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/).allInnerTexts().catch(() => [] as string[])
   const al = (await page.getByRole("alert").allInnerTexts().catch(() => [] as string[])).map((s) => s.trim()).filter(Boolean)
   return { status: await status(page), alerts: al, recoveries, verify: (await page.getByRole("button", { name: "Check the result", exact: true }).count()) > 0, at: new Date().toISOString() }
 }
@@ -314,7 +352,7 @@ export interface Comparison {
 
 /** Opens "Compare" for every recovery row and records what the comparison shows. */
 export async function compareRecoveries(page: Page, markers: Record<string, string>): Promise<Comparison[]> {
-  const rows = page.getByText(/^Local draft · version/)
+  const rows = page.getByText(/^(Local draft|Incomplete copy|Copy) .*· version/)
   const out: Comparison[] = []
   const n = await rows.count()
   for (let i = 0; i < n; i++) {

@@ -562,6 +562,7 @@ func TestRenderModelList_TableRendersBareIDRows(t *testing.T) {
 
 var (
 	modelBinOnce sync.Once
+	modelBinDir  string // removed by TestMain
 	modelBinPath string
 	modelBinErr  error
 )
@@ -580,6 +581,7 @@ func buildCrewshipBinary(t *testing.T) string {
 			modelBinErr = err
 			return
 		}
+		modelBinDir = buildDir
 		out := filepath.Join(buildDir, "crewship")
 		args := []string{"build", "-o", out}
 		// Only the dedicated subprocess race lane opts in. The ordinary
@@ -837,4 +839,12 @@ func TestAcceptance_ModelList_JSONErrorEnvelope(t *testing.T) {
 	if env.Error.ExitCode != cli.ExitNotFound {
 		t.Errorf("envelope exit_code = %d, want %d", env.Error.ExitCode, cli.ExitNotFound)
 	}
+}
+
+// parallelCLIStub is for tests with a private server, config and child
+// process. Finish the shared build before any command deadlines start.
+func parallelCLIStub(t *testing.T) {
+	t.Helper()
+	buildCrewshipBinary(t)
+	t.Parallel()
 }

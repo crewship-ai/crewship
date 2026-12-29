@@ -15,7 +15,7 @@ vi.mock("../workbook-editor-host", () => ({ editorFrameSupported: () => m.suppor
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 
-const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="figcraft" />)
+const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="figcraft" />)
 beforeEach(() => { vi.useFakeTimers(); m.supported = true; m.refused = false; m.created.mockClear() })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
@@ -25,6 +25,15 @@ describe("opening a Craft file", () => {
     show()
     expect(screen.getByRole("alert")).toHaveTextContent("FigCraft documents open in Chrome or Edge on a computer. Open this page there.")
     expect(m.created).not.toHaveBeenCalled()
+  })
+
+  it("over plain http says that the file needs https instead of connecting forever", () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    try {
+      show()
+      expect(screen.getByRole("alert")).toHaveTextContent("FigCraft documents need a secure address (https). Ask your administrator to turn on https for this server.")
+      expect(m.created).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
   })
 
   it("says what a slow opening waits for, then offers a reload", () => {

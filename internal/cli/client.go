@@ -18,6 +18,7 @@ import (
 
 // Client is the HTTP client for the crewship API, used by the CLI.
 type Client struct {
+	postOnce    bool
 	BaseURL     string
 	Token       string
 	WorkspaceID string
@@ -43,6 +44,7 @@ type Client struct {
 	// Set via WithHeader — per-call metadata like Idempotency-Key that
 	// the JSON body deliberately doesn't carry.
 	extraHeaders http.Header
+	noPostReplay bool
 	// wsResolve is the workspace-resolution memo, shared by pointer with
 	// every clone WithTimeout/WithHeader/WithContext hands out. See
 	// wsResolveState for why it is a pointer and not an inline struct.
@@ -163,6 +165,15 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 	hc := *c.HTTPClient
 	hc.Timeout = d
 	clone.HTTPClient = &hc
+	return &clone
+}
+
+// WithoutPostReplay keeps a submitted POST body from being replayed by the
+// transport on a stale connection or by a 307/308 redirect. A caller can
+// decide whether to retry with the same request ID.
+func (c *Client) WithoutPostReplay() *Client {
+	clone := *c
+	clone.noPostReplay = true
 	return &clone
 }
 
@@ -288,7 +299,18 @@ func (c *Client) Do(method, path string, body interface{}) (*http.Response, erro
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.HTTPClient.Do(req)
+	transport := c.HTTPClient
+	if (c.noPostReplay || c.postOnce) && method == http.MethodPost {
+		// In particular, Go can otherwise replay an Idempotency-Key POST
+		// on a reused connection, or follow a 307/308 with its body.
+		req.GetBody = nil
+		if c.postOnce {
+			once := *transport
+			once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			transport = &once
+		}
+	}
+	resp, err := transport.Do(req)
 	if err != nil {
 		return nil, &ConnectionError{Err: err}
 	}
@@ -520,6 +542,13 @@ func (c *Client) resolveWorkspaceSlug(ctx context.Context, slug string) (string,
 // Get sends an HTTP GET request to the given API path.
 func (c *Client) Get(path string) (*http.Response, error) {
 	return c.Do("GET", path, nil)
+}
+
+// WithSinglePost disables redirects and body replay for JSON mutations.
+func (c *Client) WithSinglePost() *Client {
+	clone := *c
+	clone.postOnce = true
+	return &clone
 }
 
 // Post sends an HTTP POST request to the given API path with a JSON body.

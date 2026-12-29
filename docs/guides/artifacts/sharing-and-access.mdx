@@ -23,6 +23,24 @@ unset: it replaces the server with an in-browser demo, and nothing you change
 under it reaches anyone else.
 </Note>
 
+## Which version will someone see?
+
+Suppose you own an App. You shared version 3 with your team, approved a
+client release based on that version, and then saved version 4. You added
+an internal notes field in version 4.
+
+| Who opens the App | What they see |
+|---|---|
+| A teammate with Read or Comment only | The published (shared) version 3. Saving version 4 does not move the shared version. |
+| A teammate with Edit | The latest version 4, including the new field. Edit lets them change the App. The owner chooses which version to share. |
+| A client with a personal link | The approved client release, limited to its selected fields, forms and files. The link gives no workspace role or Edit access. |
+
+To give readers the new layout, share version 4. To change the client
+release, review the client choices separately and approve the new release.
+Leave internal notes out of the selected fields. The version controls the
+layout. Records in visible collections can still change as people add
+or edit entries.
+
 ## How access works
 
 An artifact has one owner, the person who created it. Who else can open it
@@ -49,14 +67,16 @@ How a private artifact opens depends on its type:
 |---|---|
 | Project, slides, dashboard | The first time you share a version (see [Share a version](#share-a-version)). |
 | Workbook | Naming its first editor with `crewship workbook share --publish`. |
-| Native Word or Sheet | Nothing yet. Sharing a version moves the shared version but the document stays private, so only its owner and workspace owners and admins can read it. |
+| Craft document (Word, Sheet, PDF, CAD, FigCraft, presentation) | Nothing yet. Sharing a version moves the shared version but the document stays private, so only its owner and workspace owners and admins can read it. |
 
-While it is private, the **Share** dialog refuses to add a person, a crew or the
-workspace and shows:
-*private artifact audience requires explicit publication; ordinary grants cannot
-widen it*. A Craft document (Word, Sheet, CAD, FigCraft, PDF, presentation) is the
+While it is private, **Share** offers no person and not the workspace, and says
+why. The CLI and the API refuse them, and a crew, with *private artifact audience
+requires explicit publication; ordinary grants cannot widen it*. A Craft document (Word, Sheet, CAD, FigCraft, PDF, presentation) is the
 one exception: its owner can add a named agent (see
-[Let an agent work with your document](#let-an-agent-work-with-your-document)). In the list, a private artifact carries a **Private** pill.
+[Let an agent work with your document](#let-an-agent-work-with-your-document)).
+For a private Craft document, **Share** therefore offers its owner only agents
+and says that it can't be shared with people yet. For a private project it says
+that a version has to be shared first. In the list, a private artifact carries a **Private** pill.
 
 ### Workspace owners and admins
 
@@ -156,7 +176,8 @@ Some limits always apply, whatever the level:
   Only the owner can share a version. Other people opening the Access tab see
   *Only people who can share this artifact see its access list.*
 - Sharing works only inside the workspace. There is no expiry. The Share
-  dialog says *Only people in this workspace. No public links.*
+  dialog says *Only people in this workspace. No public links.*, or *Private. No
+  public links.* for a private artifact.
 - A **Guest** (a member invited with Guest access) can be given **Read**
   only, and only by name: a grant to everyone in the workspace, a crew or a
   folder never reaches a Guest. The Guest opens the shared version of a
@@ -173,6 +194,7 @@ The shared version is the one everyone except you and your editors sees.
 The steps below are for project artifacts. In a native Word or Sheet document,
 the owner uses **…** › **Publish preview** while editing; the button is not
 offered to anyone else, and `crewship craft connect` refuses `share` for them.
+Publishing a preview doesn't change who can open the document: a private one stays private.
 In a Design, the **Share** button in **History** appears only for its owner.
 
 <Steps>
@@ -189,9 +211,20 @@ Otherwise you are looking at the latest version.
 </Step>
 <Step title="Share it">
 Click **Share** (the link icon) in the viewer toolbar. A short confirmation
-appears: *People with access will see v2. Later versions stay private until
-you share them.* Click **Share vN** for the version selected (for example,
+appears: *v2 becomes the version that readers see.* People who can edit always
+see the latest version. Click **Share vN** for the version selected (for example,
 **Share v2**).
+
+While the artifact is private, the confirmation says that it stops being
+private and lists who can open it then: people and crews, what each may do, and
+the agents that the folder's rule lets in. Crews you are not in and that get in
+through the folder are mentioned without names. If the list changes before you
+confirm, nothing is shared and the new list appears.
+
+Making an artifact private revokes its public and client links. Sharing it
+again does not automatically reactivate them; create new ones. A link listed in
+the confirmation is turned off too. If you made a shared artifact
+private again, **Share** is offered for the shared version too.
 </Step>
 <Step title="Check the result">
 If you shared the latest version, the header changes to **Shared**. If you
@@ -206,7 +239,16 @@ way. When you are viewing the shared version and a newer one exists, a banner
 offers **Share v&lt;latest&gt;** directly.
 
 From the CLI, `crewship page artifact share <slug> --base-version <latest>
---version <n>` does the same. An agent run cannot share a version.
+--version <n>` does the same: it prints the files and asks. When sharing ends
+the artifact's privacy, it also prints who can open it then. An agent run cannot
+share a version.
+
+<Note>
+Readers can download the entire source of the shared version, including files
+the app never opens. Code can contain data too. Remove data they should not have
+from the source, and share the new version. The same holds when you give someone
+access to an artifact that is shared already.
+</Note>
 
 ## Give an App a short address
 
@@ -354,7 +396,7 @@ shared versions of the artifacts filed there, now and later.
   change who a folder shares with.
 - Folder access does not open a private artifact. A project, slides or a
   dashboard opens when you share a version, and a workbook when you name an
-  editor with publication. A private native Word or Sheet does not open, see
+  editor with publication. A private Craft document does not open, see
   [Private until you share a version](#private-until-you-share-a-version).
 
 ### Change who a folder shares with
@@ -492,9 +534,10 @@ When every change succeeded, the dialog closes. Otherwise it stays open and
 lists each artifact that was not changed with the reason, and those artifacts
 stay selected.
 
-The preview does not check whether an artifact is private. A private artifact
-can be listed as *will be shared*, but the actual share is refused. Before you share several at once, check that none of them shows the
-**Private** or **Not shared** pill, and share a version of each one that does.
+**Share…** skips a private artifact and says why: *Private. Share a version of it
+first.* for a project, *Private. It can't be shared with people yet.* for a
+Craft document. For a workbook it names the command that opens it. An artifact with the **Not shared** pill can be shared, but people
+can't open it until a version is shared.
 You can act on at most 200 artifacts at a time. Archiving hides an artifact
 and never deletes it. Restore it from the **Archive** view.
 

@@ -45,7 +45,7 @@ func TestCrewNetworkIsolationIntegration(t *testing.T) {
 	shared := networkTestID("crewnet-it")
 	p, err := New(ctx, Config{
 		ContainerPrefix:   shared,
-		RuntimeImage:      "alpine:3",
+		RuntimeImage:      alpineTestImage(),
 		DefaultRuntime:    "runc",
 		Network:           shared,
 		OutputBasePath:    tmp,
@@ -66,7 +66,7 @@ func TestCrewNetworkIsolationIntegration(t *testing.T) {
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), shared, client.NetworkRemoveOptions{}) }()
 
 	svc := func(tag string) []provider.CrewService {
-		return []provider.CrewService{{Name: "pg", Image: "alpine:3", Command: []string{"nc", "-lk", "-p", "5432", "-e", "echo", tag}}}
+		return []provider.CrewService{{Name: "pg", Image: "alpine:3", ResolvedImage: alpineTestID(), Command: []string{"nc", "-lk", "-p", "5432", "-e", "echo", tag}}}
 	}
 	crews := []provider.CrewConfig{
 		{ID: "crewnet-a-001", Slug: "net-a", MemoryMB: 128, CPUs: 0.25, Services: svc("crew-a")},
@@ -165,7 +165,7 @@ func crewNetExec(ctx context.Context, t *testing.T, p *Provider, cid string, det
 func TestCleanupRuntimeCrewNetworkIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	p, err := New(ctx, Config{ContainerPrefix: networkTestID("crewnet-rm"), RuntimeImage: "alpine:3", Network: "", InstanceID: "inst-it", CrewNetworkCrews: []string{"rm-crew"}, CrewNetworkPool: "10.239.249.0/24"}, nil)
+	p, err := New(ctx, Config{ContainerPrefix: networkTestID("crewnet-rm"), RuntimeImage: alpineTestImage(), Network: "", InstanceID: "inst-it", CrewNetworkCrews: []string{"rm-crew"}, CrewNetworkPool: "10.239.249.0/24"}, nil)
 	if err != nil {
 		// SKIP-WAIVER(#2240): needs a live Docker daemon to create and remove
 		// real bridges; same guard as TestResilienceNetworkRecreate.
@@ -179,7 +179,7 @@ func TestCleanupRuntimeCrewNetworkIntegration(t *testing.T) {
 	}
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), name, client.NetworkRemoveOptions{}) }()
 	created, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:     &container.Config{Image: "alpine:3", Cmd: []string{"sleep", "60"}},
+		Config:     &container.Config{Image: alpineTestImage(), Cmd: []string{"sleep", "60"}},
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(name)},
 	})
 	if err != nil {
@@ -243,7 +243,7 @@ func TestCrewNetworkMovesExistingServiceWithRuntimeIntegration(t *testing.T) {
 	}
 	shared := networkTestID("crewnet-mv")
 	base := Config{
-		ContainerPrefix: shared, RuntimeImage: "alpine:3", DefaultRuntime: "runc", Network: shared, OutputBasePath: tmp,
+		ContainerPrefix: shared, RuntimeImage: alpineTestImage(), DefaultRuntime: "runc", Network: shared, OutputBasePath: tmp,
 		SidecarBinaryPath: sidecarPath, EntrypointPath: entrypointPath, CrewNetworkPool: "10.239.250.0/24",
 	}
 	p, err := New(ctx, base, nil)
@@ -256,7 +256,7 @@ func TestCrewNetworkMovesExistingServiceWithRuntimeIntegration(t *testing.T) {
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), shared, client.NetworkRemoveOptions{}) }()
 	pullAlpineForTest(ctx, t, p)
 	crew := provider.CrewConfig{ID: "crewnet-mv-001", Slug: "mover", MemoryMB: 128, CPUs: 0.25,
-		Services: []provider.CrewService{{Name: "pg", Image: "alpine:3", Command: []string{"nc", "-lk", "-p", "5432", "-e", "echo", "mine"}}}}
+		Services: []provider.CrewService{{Name: "pg", Image: "alpine:3", ResolvedImage: alpineTestID(), Command: []string{"nc", "-lk", "-p", "5432", "-e", "echo", "mine"}}}}
 	defer func() {
 		bg := context.Background()
 		_ = p.RemoveCrewServices(bg, crew.ID, crew.Slug)
@@ -380,7 +380,7 @@ func TestCrewNetworkInheritsInternalIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	shared := networkTestID("crewnet-int")
-	p, err := New(ctx, Config{ContainerPrefix: shared, RuntimeImage: "alpine:3", Network: "", InstanceID: "inst-int", CrewNetworkCrews: []string{"int-crew"}, CrewNetworkPool: "10.239.251.0/24"}, nil)
+	p, err := New(ctx, Config{ContainerPrefix: shared, RuntimeImage: alpineTestImage(), Network: "", InstanceID: "inst-int", CrewNetworkCrews: []string{"int-crew"}, CrewNetworkPool: "10.239.251.0/24"}, nil)
 	if err != nil {
 		// SKIP-WAIVER(#2240): needs a live Docker daemon to create real
 		// bridges.
@@ -412,12 +412,30 @@ func networkTestID(prefix string) string {
 	return prefix + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
-// pullAlpineForTest pulls alpine:3 for the real-Docker tests of this package.
-// The Go test runners start without it, so each test reaches Docker Hub, and
-// one TLS handshake timeout there failed a whole shard (run 47205287085). A
-// failed pull is retried with backoff inside the test's own deadline.
+func alpineTestID() string {
+	return os.Getenv("CREWSHIP_TEST_ALPINE_ID")
+}
+
+func alpineTestImage() string {
+	if id := alpineTestID(); id != "" {
+		return id
+	}
+	return "alpine:3"
+}
+
+// Hosted Linux shards prepare the pinned image once. Local runs can pull it on demand.
 func pullAlpineForTest(ctx context.Context, t *testing.T, p *Provider) {
 	t.Helper()
+	if expected := alpineTestID(); expected != "" {
+		image, err := p.client.ImageInspect(ctx, "alpine:3")
+		if err != nil {
+			t.Fatalf("inspect preloaded Alpine: %v", err)
+		}
+		if image.ID != expected {
+			t.Fatalf("preloaded Alpine changed: got %s, want %s", image.ID, expected)
+		}
+		return
+	}
 	const attempts = 4
 	wait := 2 * time.Second
 	var err error

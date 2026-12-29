@@ -74,7 +74,7 @@ var crewListCmd = &cobra.Command{
 				Members int `json:"members" yaml:"members"`
 			} `json:"_count" yaml:"_count"`
 		}
-		if err := cli.ReadJSON(resp, &crews); err != nil {
+		if err := readListJSON(resp, &crews); err != nil {
 			return err
 		}
 

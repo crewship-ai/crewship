@@ -2,8 +2,9 @@
 // page's floating save bar, and one Save sends one PATCH with what changed.
 // A status or lead picked by accident is a click on Discard, not a write.
 
+import { toast } from "sonner"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { render, screen, fireEvent, within, waitFor, cleanup } from "@testing-library/react"
+import { act, render, screen, fireEvent, within, waitFor, cleanup } from "@testing-library/react"
 
 const h = vi.hoisted(() => ({ api: vi.fn(), push: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...a: unknown[]) => h.api(...a) }))
@@ -35,7 +36,7 @@ function pick(trigger: RegExp, option: RegExp) {
 beforeEach(() => {
   h.api.mockReset()
   h.api.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (init?.method === "PATCH") return new Response("{}", { status: 200 })
+    if (init?.method === "PATCH") return Response.json(PROJECT)
     if (String(url).includes("/members")) return new Response(JSON.stringify([{ user_id: "u-jana", user: { full_name: "Jana Nováková" } }]), { status: 200 })
     if (String(url).includes("/agents")) return new Response(JSON.stringify([{ id: "agent-robin", name: "Robin", slug: "robin" }]), { status: 200 })
     return new Response("{}", { status: 200 })
@@ -105,4 +106,36 @@ describe("ProjectDetailSurface on the page save bar", () => {
     expect(patches()).toHaveLength(0)
     expect(bar()).toHaveTextContent("1 unsaved change")
   })
+})
+
+it.each([
+  ["confirmed", "Later"],
+  ["confirmed", PROJECT.name],
+  ["broken", "Later"],
+  ["broken", "First"],
+  ["wrong record", "Later"],
+])("keeps the project name after a %s PATCH when it now says %s", async (answer, later) => {
+  render(<ProjectDetailSurface workspaceId="ws1" project={PROJECT} issues={[]} tab="settings" />)
+  const rename = (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /edit project name/i }))
+    const box = screen.getByRole("textbox", { name: /project name/i })
+    fireEvent.change(box, { target: { value } })
+    fireEvent.blur(box)
+  }
+  vi.mocked(toast.error).mockClear()
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { finish = resolve })
+  const previous = h.api.getMockImplementation()!
+  h.api.mockImplementation((url, init) => init?.method === "PATCH" && patches().length === 1 ? pending : previous(url, init))
+  rename("First")
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(patches()).toHaveLength(1))
+  rename(later)
+  await act(async () => finish(new Response(answer === "broken" ? "{" : answer === "wrong record" ? '{"id":"other"}' : JSON.stringify({ ...PROJECT, name: "First" }))))
+  expect(bar()).toHaveTextContent("1 unsaved change")
+  if (answer !== "confirmed") expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/confirm changes/), expect.anything())
+  expect(screen.getByRole("heading", { name: later })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(patches()).toHaveLength(2))
+  expect(JSON.parse(patches()[1][1].body)).toEqual({ name: later })
 })

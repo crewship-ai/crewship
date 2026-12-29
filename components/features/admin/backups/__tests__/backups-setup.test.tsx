@@ -101,6 +101,17 @@ describe("Set up backups", () => {
     expect(changed).toHaveBeenCalledTimes(2)
   })
 
+  it("over plain http says why no key can be made here, and still takes a pasted one", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    try {
+      render(<BackupsSetup open onOpenChange={vi.fn()} keys={[]} plans={[]} demo={false} onChanged={vi.fn()} onOpenRuns={vi.fn()} />)
+      const make = await screen.findByRole("radio", { name: /Make one here/ })
+      expect(make).toBeDisabled()
+      expect(make).toHaveTextContent("Needs a secure address (https)")
+      expect(screen.getByRole("radio", { name: /I have one/ })).toBeEnabled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it("takes a pasted public key, and skips what is already there", async () => {
     const ws = { id: "p-ws", enabled: true, scope: "workspaces", preset: "workspace", workspace_ids: ["ws1"] }
     render(<BackupsSetup open onOpenChange={() => {}} keys={[]} plans={[ws, INSTANCE] as never} demo={false} onChanged={() => {}} onOpenRuns={() => {}} />)

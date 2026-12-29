@@ -402,6 +402,9 @@ const (
 	// errCodeVersionHistoryOff tells a workspace without the
 	// CraftVersionHistoryFlag from every other 404 of a document's versions.
 	errCodeVersionHistoryOff = "version_history_off"
+	// errCodeNotWorkspaceMember tells "you are not in this workspace" from
+	// every other 403, so an open page can check its membership at once.
+	errCodeNotWorkspaceMember = "not_workspace_member"
 )
 
 // replyJSONBodyError answers a failed request-body read or decode: 413 with

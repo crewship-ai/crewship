@@ -203,6 +203,12 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 			// Observe a later admission while the damaged chat remains paused.
 			sentinel := addChat("sentinel")
 			assertStart(sentinel.ChatID)
+			// CreateRun reports admission before the bridge releases the agent.
+			// Repairing the request while the sentinel still owns it would
+			// count retries for a busy agent as retries of the repaired request.
+			wakeUntil("sentinel to release the agent", func() bool {
+				return !bridge.AgentRunLock().InFlight(agent)
+			})
 			if claims() != before {
 				t.Fatal("paused continuation was retried")
 			}

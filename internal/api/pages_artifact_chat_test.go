@@ -328,7 +328,10 @@ func TestArtifactProjectOwnerExplicitHandoffOfSharedComment(t *testing.T) {
 	if w := human(create, "task-project", f.pages.CreateArtifactProject); w.Code != 201 {
 		t.Fatalf("project %d %s", w.Code, w.Body)
 	}
-	if w := human(`{"base_version":1,"version":1}`, "task-project", f.pages.ShareArtifactProject); w.Code != 200 {
+	share := func(body string) *httptest.ResponseRecorder {
+		return human(body, "task-project", f.pages.ShareArtifactProject)
+	}
+	if w := share(readArtifactShare(`{"base_version":1,"version":1}`, share)); w.Code != 200 {
 		t.Fatalf("share %d %s", w.Code, w.Body)
 	}
 	// A non-owner human with Edit leaves the feedback task.

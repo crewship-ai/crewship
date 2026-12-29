@@ -15,6 +15,18 @@ var ErrSandboxUnsupported = errors.New("sandbox capability unavailable")
 var ErrSandboxDenied = errors.New("sandbox request denied")
 var ErrSandboxOutputLimit = errors.New("sandbox output limit exceeded")
 
+// SandboxError carries fixed diagnostic labels separately from potentially
+// sensitive daemon errors. Never populate Phase or Field from daemon output.
+type SandboxError struct {
+	Phase, Field string
+	Err          error
+}
+
+func (e *SandboxError) Error() string {
+	return "sandbox " + e.Phase + ": " + e.Field
+}
+func (e *SandboxError) Unwrap() error { return e.Err }
+
 // SandboxRuntime owns individual instances independently of legacy crew
 // containers. Callers supply trusted server intent, never a public request
 // deserialized directly into SandboxSpec. Credentials belong to a separate

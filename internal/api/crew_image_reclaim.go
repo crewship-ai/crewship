@@ -24,12 +24,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/diskusage"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/moby/moby/client"
 )
 
@@ -87,17 +88,6 @@ func imageReclaimFloor(total uint64) (floor uint64, invalid bool) {
 	return minFree, invalid
 }
 
-func (h *ProvisioningHandler) measureImageStorage(ctx context.Context) (diskusage.Stats, error) {
-	if h.imageStorageUsage != nil {
-		return h.imageStorageUsage(ctx)
-	}
-	root, err := h.imageStorageRoot(ctx)
-	if err != nil {
-		return diskusage.Stats{}, err
-	}
-	return diskusage.Usage(root)
-}
-
 // WakeImageCollection asks the collector for a pass now, for instance right
 // after a crew was deleted. It never blocks.
 func (h *ProvisioningHandler) WakeImageCollection() {
@@ -123,7 +113,11 @@ func (h *ProvisioningHandler) reclaimImageStorage(ctx context.Context) imageRecl
 	defer h.reclaimMu.Unlock()
 	before, err := h.measureImageStorage(ctx)
 	if err != nil {
-		h.logger.Debug("image reclaim: image storage not measurable", "error", err)
+		if errors.Is(err, errPodmanCapacity) {
+			h.warnStorageUnknown(err)
+		} else {
+			h.logger.Debug("image reclaim: image storage not measurable", "error", err)
+		}
 		return imageReclaimResult{}
 	}
 	floor, invalid := imageReclaimFloor(before.TotalBytes)
@@ -147,13 +141,19 @@ func (h *ProvisioningHandler) reclaimImageStorage(ctx context.Context) imageRecl
 	}
 	if pruner, ok := h.gcClient.(buildCachePruner); ok {
 		pruneCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		res, err := pruner.BuildCachePrune(pruneCtx, client.BuildCachePruneOptions{All: true, ReservedSpace: buildCacheReserve})
-		cancel()
-		if err != nil {
-			h.logger.Info("image reclaim: build cache not trimmed", "error", err)
-		} else {
-			h.logger.Info("image reclaim: build cache trimmed", "freed_gib", gib(res.Report.SpaceReclaimed))
+		// Only a confirmed non-Podman engine may trim the global cache.
+		podman, detectErr := dockerutil.DetectPodman(pruneCtx, h.gcClient)
+		if detectErr != nil {
+			h.logger.Info("image reclaim: skipping build cache for unknown engine", "error", detectErr)
+		} else if !podman {
+			res, err := pruner.BuildCachePrune(pruneCtx, client.BuildCachePruneOptions{All: true, ReservedSpace: buildCacheReserve})
+			if err != nil {
+				h.logger.Info("image reclaim: build cache not trimmed", "error", err)
+			} else {
+				h.logger.Info("image reclaim: build cache trimmed", "freed_gib", gib(res.Report.SpaceReclaimed))
+			}
 		}
+		cancel()
 	}
 
 	result := imageReclaimResult{Ran: true, FreeBytes: before.FreeBytes}

@@ -192,3 +192,57 @@ it("refuses a valid JSON response beyond the aggregate 16 MiB wire limit without
   await screen.findByText("Slides exceeds the preview data limit.")
   expect(screen.queryByRole("region", { name: "Slides" })).toBeNull()
 })
+
+const deckOf = (title: string, order = ["intro", "details"]) => { const next = structuredClone(fixture); const text = next.deck.slides[0].elements[0]; if ("text" in text && text.text) text.text.value = title; next.deck.slide_order = order; next.deck.slides.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); return next }
+function versions() {
+  const gates: Record<number, (response: Response) => void> = {}
+  mock.send.mockImplementation(url => { const version = Number(/version=(\d+)/.exec(String(url))![1]); return version === 2 ? Promise.resolve(new Response(JSON.stringify(fixture))) : new Promise(resolve => { gates[version] = resolve }) })
+  return gates
+}
+
+it("keeps the deck, and a running presentation, on screen while the next version loads", async () => {
+  const gates = versions(), view = mount()
+  const region = await screen.findByRole("region", { name: "Slides" })
+  fireEvent.click(within(region).getByRole("button", { name: "Present" }))
+  view.rerender(view.tree({ codeVersion: 3 })); await waitFor(() => expect(gates[3]).toBeTypeOf("function"))
+  expect(screen.queryByText("Loading Slides…")).toBeNull()
+  expect(screen.getByRole("region", { name: "Slides" })).toBe(region)
+  expect(within(screen.getByRole("dialog", { name: "Present slides" })).getByText("Revenue")).toBeInTheDocument()
+  await act(async () => gates[3](new Response(JSON.stringify(deckOf("Income", ["details", "intro"])))))
+  expect(screen.getByRole("region", { name: "Slides" })).toBe(region)
+  expect(await within(screen.getByRole("dialog", { name: "Present slides" })).findByText("Income")).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "Slides" })).toBe(region)
+})
+
+it("takes no selection and no PDF from the deck of the version before", async () => {
+  const gates = versions(), view = mount()
+  const region = await screen.findByRole("region", { name: "Slides" })
+  view.rerender(view.tree({ codeVersion: 3 })); await waitFor(() => expect(gates[3]).toBeTypeOf("function"))
+  expect(within(region).queryByRole("button", { name: "text 1" })).toBeNull()
+  expect(within(region).getByRole("button", { name: "Download PDF" })).toBeDisabled()
+  await act(async () => gates[3](new Response(JSON.stringify(deckOf("Income")))))
+  fireEvent.pointerDown(await within(region).findByRole("button", { name: "text 1" }))
+  expect(props.onSelect).toHaveBeenCalledTimes(1)
+  expect(within(region).getByRole("button", { name: "Download PDF" })).toBeEnabled()
+})
+
+it.each([403, 500])("shows nothing of the version before when the next one is answered with %s", async status => {
+  const gates = versions(), view = mount(); await screen.findByRole("region", { name: "Slides" })
+  view.rerender(view.tree({ codeVersion: 3 })); await waitFor(() => expect(gates[3]).toBeTypeOf("function"))
+  await act(async () => gates[3](new Response("{}", { status })))
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Slides" })).toBeNull())
+  view.rerender(view.tree({ codeVersion: 4 })); await act(async () => {})
+  expect(screen.queryByRole("region", { name: "Slides" })).toBeNull()
+})
+
+it("shows nothing of the version before after signing out or to another reader", async () => {
+  versions(); const view = mount(); await screen.findByRole("region", { name: "Slides" })
+  view.rerender(view.tree({ codeVersion: 3 })); await act(async () => {})
+  expect(screen.getByRole("region", { name: "Slides" })).toBeInTheDocument()
+  mock.user = "another-reader"; view.rerender(view.tree({ codeVersion: 3 }))
+  expect(screen.queryByRole("region", { name: "Slides" })).toBeNull()
+  mock.user = "reader"; view.rerender(view.tree({ codeVersion: 2 })); await screen.findByRole("region", { name: "Slides" })
+  view.rerender(view.tree({ codeVersion: 3 })); await act(async () => {})
+  act(() => window.dispatchEvent(new Event("auth:session-expired")))
+  expect(screen.queryByRole("region", { name: "Slides" })).toBeNull()
+})

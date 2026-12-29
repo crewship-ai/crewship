@@ -35,6 +35,8 @@ CANDIDATE_OUTPUT = ROOT / 'build/craft-candidate'
 PREVIEW = RECIPE / 'preview'
 PREVIEW_OUTPUT = ROOT / 'build/craft-preview'
 OUTPUT = ROOT / 'build/craft-components/dist'
+# One directory per release application built on its own (--application, --assemble).
+PARTS = ROOT / 'build/craft-parts'
 # The pins this recipe is expected to produce. A build that produces others
 # fails: the recipe changed without its pins, or the build is not
 # reproducible. Reviewers see a pin change in the diff.
@@ -253,24 +255,33 @@ def build_engine(c, source, fonts, cargo, env, target_dir, artifacts):
     return raw
 
 
-def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, temp, rustc_version, bindgen_version, artifacts):
+def editor_options(c):
+    profile = {'profile': 'release'}
+    if c['application'] == 'wordcraft':
+        # Keep the full document engine within the editor origin budget.
+        profile['rust_opt_level'] = 'z'
+    if web_profile(c) != 'release':
+        profile['cargo_profile'] = web_profile(c)
+    return profile
+
+
+def compile_editor(c, source, fonts, cargo, env, target_dir, artifacts):
     app, package = c['application'], c['web_package']
     env = remap(env, source, fonts, target_dir, app)
-    env.update(CARGO_TARGET_DIR=str(target_dir), CRAFT_FONTS_DIR=str(fonts))
-    profile = {'profile': 'release'}
-    if app == 'wordcraft':
-        # WordCraft links the full document engine into the browser. Keep its
-        # decoded editor bundle within the existing editor-origin budget.
-        env['CARGO_PROFILE_RELEASE_OPT_LEVEL'] = 'z'
-        profile['rust_opt_level'] = 'z'
-    # The editor reports the same build identity as the engine (gridcraft:ready build).
-    env.update(CRAFT_SOURCE_COMMIT=c['commit'], CRAFT_PATCH_SHA256=c['patch_sha256'])
+    env.update(CARGO_TARGET_DIR=str(target_dir), CRAFT_FONTS_DIR=str(fonts),
+               CRAFT_SOURCE_COMMIT=c['commit'], CRAFT_PATCH_SHA256=c['patch_sha256'])
+    profile = editor_options(c)
+    if 'rust_opt_level' in profile:
+        env['CARGO_PROFILE_RELEASE_OPT_LEVEL'] = profile['rust_opt_level']
     cargo_profile = web_profile(c)
-    if cargo_profile != 'release':
-        profile['cargo_profile'] = cargo_profile
     cargo_build(cargo, source, env, target_dir, 'wasm32-unknown-unknown', package, artifacts, cargo_profile)
+    return target_dir / 'wasm32-unknown-unknown' / cargo_profile / (package + '.wasm')
+
+
+def build_editor(c, source, fonts, raw_wasm, bindgen, binaryen, temp, rustc_version, bindgen_version):
+    app, package = c['application'], c['web_package']
+    profile = editor_options(c)
     out = temp / (app + '-web')
-    raw_wasm = target_dir / 'wasm32-unknown-unknown' / cargo_profile / (package + '.wasm')
     print(f'{app}: Rust editor WASM {raw_wasm.stat().st_size} bytes', flush=True)
     run([bindgen / 'wasm-bindgen', raw_wasm,
          '--target', 'web', '--weak-refs', '--no-typescript', '--out-name', package, '--out-dir', out])
@@ -679,7 +690,120 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
     check_expected(catalog, update_expected)
 
 
-def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
+def one_application(recipe, app):
+    selected = [c for c in recipe['components'] if c['application'] == app]
+    if len(selected) != 1:
+        raise ValueError('unknown application: ' + app)
+    return dict(recipe, components=selected)
+
+
+SPLIT_APPS = ('pdfcraft', 'wordcraft')
+# Serial archives from the queue and main at 3eb8acb39d. Each reference
+# applies only to its original manifest, never to a later package revision.
+SERIAL_ARCHIVES = {
+    'a9c720de4a112e0756179b0597e604d2715f78c59f9cc0dfbb28c9885b62a21a':
+        '667edb35cca425846dfe71fbea0eacb46155d80bec5eb463885f16ce0ce158fd',
+    '3b6fff65ff11aa9cbcad9faf03e31b19e0d83f1583874c91d06f3e69549bcf17':
+        '60f3755bd9cb085dcc278a82b33e64b247d1609e5413e1dea38e1b6dfb7aa54d',
+}
+WASM_TARGETS = ('wasm32-wasip1', 'wasm32-unknown-unknown')
+WASM_PARTS = ROOT / 'build/craft-wasm'
+
+
+def part_inputs(c, source, fonts, rustc_version):
+    return {'application': c['application'], 'commit': c['commit'], 'patch': c['patch_sha256'],
+            'lock': sha256_bytes((source / 'Cargo.lock').read_bytes()), 'fonts': fonts_commit(fonts),
+            'rustc': rustc_version, 'editor': editor_options(c)}
+
+
+def compile_part(rust_bin, app, target):
+    recipe = one_application(load_recipe(), app)
+    c, = recipe['components']
+    cargo, env, rustc = rust_env(rust_bin, recipe['rust_version'], recipe['targets'])
+    root = mooring.confined(ROOT / 'build/craft-components')
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='craft-', dir=root) as temp:
+        source = fetch_source(c, Path(temp))
+        fonts = fetch_fonts(recipe, Path(temp), component_fonts_commit(recipe, c))
+        artifacts = {} if app == 'wordcraft' else None
+        args = (c, source, fonts, cargo, env, root / ('target-' + app), artifacts)
+        out = mooring.confined(WASM_PARTS / target)
+        out.mkdir(parents=True)
+        module = out / 'module.wasm'
+        if target == 'wasm32-wasip1':
+            module.write_bytes(build_engine(*args))
+        else:
+            shutil.copyfile(compile_editor(*args), module)
+        # Cargo path package IDs include the temporary checkout's absolute URI.
+        ids = sorted(pid.replace(source.as_uri(), '{source}') for pid in artifacts[target]) if artifacts else []
+        meta = {'inputs': part_inputs(c, source, fonts, rustc), 'target': target,
+                'sha256': mooring.digest(module), 'packages': ids}
+        (out / 'part.json').write_text(json.dumps(meta, sort_keys=True))
+
+
+def read_parts(root, inputs, source, artifacts):
+    modules = []
+    for target in WASM_TARGETS:
+        folder = root / target
+        module = folder / 'module.wasm'
+        if not module.is_file() or not (folder / 'part.json').is_file():
+            raise ValueError(f'{target}: missing compilation output')
+        meta = json.loads((folder / 'part.json').read_text())
+        if meta['inputs'] != inputs or meta['target'] != target or mooring.digest(module) != meta['sha256']:
+            raise ValueError(f'{target}: mismatched compilation output')
+        if artifacts is not None:
+            if not meta['packages']:
+                raise ValueError(f'{target}: missing Cargo evidence')
+            artifacts[target] = {pid.replace('{source}', source.as_uri()) for pid in meta['packages']}
+        modules.append(module)
+    return modules
+
+
+def build_application(rust_bin, app, parts=None):
+    """One application of the release recipe, checked against its own pin."""
+    # The build root stays the release one, so the package is byte for byte the one a full build writes.
+    catalog = build_packages(rust_bin, None, None, PARTS / app, one_application(load_recipe(), app), RECIPE, parts=parts)
+    if catalog.strip() not in EXPECTED.read_text().strip().split(','):
+        raise SystemExit(f'{app}: the build produced a pin that {EXPECTED} does not hold:\n  built: {catalog.strip()}')
+    if parts is not None:
+        digest = mooring.digest(PARTS / app / asset_name(app))
+        print(f'{app}: joined archive SHA256 {digest}', flush=True)
+        reference = SERIAL_ARCHIVES.get(catalog.strip().split('=')[-1])
+        if reference and reference != digest:
+            raise ValueError(f'{app}: archive differs from serial build')
+
+
+def part_name(app, source_sha):
+    """The directory and CI artifact that carry one application to the assembly of a Crewship commit."""
+    return f'craft-package-{app}-{source_sha}'
+
+
+def assemble(parts, source_sha, out=None):
+    """Join the applications built on their own into the release set. It takes exactly one part per
+    application, each handed over under source_sha, so parts of two runs never mix. What a package
+    holds is proved by the recipe and the committed pins, not by that name: a cached one may come
+    from an earlier commit with the same recipe."""
+    if not HEX40.fullmatch(source_sha):
+        raise ValueError('--source-sha must be a full commit id')
+    recipe = load_recipe()
+    names = {part_name(c['application'], source_sha): c['application'] for c in recipe['components']}
+    found = {p.name for p in parts.iterdir()}
+    if found != names.keys():
+        raise ValueError(f'parts do not match the recipe: missing {sorted(names.keys() - found)}, unexpected {sorted(found - names.keys())}')
+    for name, app in names.items():
+        package_manifests(parts / name, one_application(recipe, app))
+    out = Path(out).resolve() if out else mooring.confined(OUTPUT)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for name, app in names.items():
+        shutil.copyfile(parts / name / asset_name(app), out / asset_name(app))
+    catalog = write_catalog(out, recipe, package_manifests(out, recipe))
+    check_expected(catalog)
+    return catalog
+
+
+def build_packages(rust_bin, keep, build_dir, out, recipe, directory, *, parts=None):
     config = json.loads((ROOT / 'mooring/build-tools.json').read_text())
     cargo, env, rustc_version = rust_env(rust_bin, recipe['rust_version'], recipe['targets'])
     build_root = Path(build_dir).resolve() if build_dir else mooring.confined(ROOT / 'build/craft-components')
@@ -703,9 +827,18 @@ def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
             # CadCraft's workspace metadata includes native TLS roots. Like
             # WordCraft, inventory both actual WASM builds and verify their roots.
             artifacts = {} if app in ('wordcraft', 'cadcraft') else None
-            engine = add_file(stage, f'{app}/engine.wasm', build_engine(c, source, fonts, cargo, component_env, target_dir, artifacts))
-            editor_dir, editor_digest = build_editor(c, source, fonts, cargo, component_env, target_dir, bindgen, binaryen, temp,
-                                                     rustc_version, config['tools']['wasm-bindgen']['version'], artifacts)
+            if parts is None:
+                args = (c, source, fonts, cargo, component_env, target_dir, artifacts)
+                engine = add_file(stage, f'{app}/engine.wasm', build_engine(*args))
+                raw_web = compile_editor(*args)
+            else:
+                inputs = part_inputs(c, source, fonts, rustc_version)
+                wasi, web = read_parts(parts, inputs, source, artifacts)
+                raw_web = temp / (c['web_package'] + '.wasm')
+                shutil.copyfile(web, raw_web)
+                engine = add_file(stage, f'{app}/engine.wasm', wasi.read_bytes())
+            editor_dir, editor_digest = build_editor(c, source, fonts, raw_web, bindgen, binaryen, temp,
+                                                     rustc_version, config['tools']['wasm-bindgen']['version'])
             editor_files = [add_file(stage, f'{app}/editor/{editor_digest}/{p.relative_to(editor_dir)}', p.read_bytes())
                             for p in sorted(editor_dir.rglob('*')) if p.is_file()]
             notices = [add_file(stage, f'{app}/licenses/{name}', (source / name).read_bytes()) for name in c['notices']]
@@ -745,21 +878,12 @@ def candidate_recipe():
 
 
 def build_candidate(rust_bin, app):
-    recipe = candidate_recipe()
-    selected = [c for c in recipe['components'] if c['application'] == app]
-    if len(selected) != 1:
-        raise ValueError('unknown candidate application')
     # Preserve the release build root so remapped source paths stay identical.
-    build_packages(rust_bin, None, None, CANDIDATE_OUTPUT / app,
-                   dict(recipe, components=selected), CANDIDATE)
+    build_packages(rust_bin, None, None, CANDIDATE_OUTPUT / app, one_application(candidate_recipe(), app), CANDIDATE)
 
 
 def build_preview(rust_bin, app):
-    recipe = load_recipe(PREVIEW)
-    selected = [c for c in recipe['components'] if c['application'] == app]
-    if len(selected) != 1:
-        raise ValueError('unknown preview application')
-    build_packages(rust_bin, None, None, PREVIEW_OUTPUT / app, dict(recipe, components=selected), PREVIEW)
+    build_packages(rust_bin, None, None, PREVIEW_OUTPUT / app, one_application(load_recipe(PREVIEW), app), PREVIEW)
 
 
 def package_manifests(directory, recipe, metadata=()):
@@ -816,11 +940,26 @@ if __name__ == '__main__':
     parser.add_argument('--out', help='package directory (default build/craft-components/dist)')
     parser.add_argument('--update-catalog', action='store_true', help='write the produced pins to ' + str(EXPECTED.relative_to(ROOT)))
     candidates = parser.add_mutually_exclusive_group()
+    candidates.add_argument('--application', choices=APPLICATIONS, help='build one application of the release recipe into ' + str(PARTS.relative_to(ROOT)))
+    candidates.add_argument('--assemble', type=Path, metavar='PARTS', help='join the applications built with --application into the release set')
     candidates.add_argument('--candidate-app', choices=APPLICATIONS)
     candidates.add_argument('--preview-app', choices=PREVIEW_APPLICATIONS)
     candidates.add_argument('--assemble-candidate', action='store_true')
     candidates.add_argument('--verify-packages', type=Path, help='verify both catalogs and all package manifests before installation')
+    parser.add_argument('--source-sha', help='with --assemble: the commit every part must be handed over under')
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument('--compile-target', choices=WASM_TARGETS)
+    split.add_argument('--join-targets', action='store_true')
     args = parser.parse_args()
+    if (args.compile_target or args.join_targets) and args.application not in SPLIT_APPS:
+        parser.error('split compilation requires --application pdfcraft or wordcraft')
+    if bool(args.assemble) != bool(args.source_sha):
+        parser.error('--assemble and --source-sha belong together')
+    if args.assemble:
+        if args.update_catalog or args.out or args.keep or args.build_dir or args.rust_bin:
+            parser.error('assembly takes only the parts and their commit')
+        print('catalog: ' + assemble(args.assemble, args.source_sha).strip())
+        raise SystemExit(0)
     if args.verify_packages:
         if args.update_catalog or args.out or args.keep or args.build_dir or args.rust_bin:
             parser.error('package verification takes only the package directory')
@@ -828,10 +967,15 @@ if __name__ == '__main__':
         raise SystemExit(0)
     if not args.assemble_candidate and not args.rust_bin:
         parser.error('--rust-bin is required to build packages')
-    if args.candidate_app or args.assemble_candidate or args.preview_app:
+    if args.application or args.candidate_app or args.assemble_candidate or args.preview_app:
         if args.update_catalog or args.out or args.keep or args.build_dir:
-            parser.error('candidate and preview packages use a separate fixed output directory')
-        if args.assemble_candidate:
+            parser.error('single applications, candidate and preview packages use a separate fixed output directory')
+        if args.application:
+            if args.compile_target:
+                compile_part(args.rust_bin, args.application, args.compile_target)
+            else:
+                build_application(args.rust_bin, args.application, WASM_PARTS if args.join_targets else None)
+        elif args.assemble_candidate:
             print(assemble_candidate(CANDIDATE_OUTPUT / 'dist').strip())
         elif args.preview_app:
             build_preview(args.rust_bin, args.preview_app)

@@ -86,6 +86,11 @@ const viewChangedFrom = async (page: Page, before: { scale: number; x: number; y
  await expect.poll(async () => JSON.stringify(await viewOf(page)), { timeout: 5_000 }).not.toBe(JSON.stringify(before))
  return viewOf(page)
 }
+// A pointermove is drawn later too: waits for the view it has to lead to, so no half-drawn one is read.
+const viewAt = async (page: Page, x: number, scale?: number) => {
+ await expect.poll(async () => { const view = await viewOf(page); return Math.abs(view.x - x) < 0.5 && (scale === undefined || Math.abs(view.scale - scale) < 0.001) }, { timeout: 5_000, message: `the view at ${x}` }).toBe(true)
+ return viewOf(page)
+}
 const nodes = (page: Page) => page.evaluate(() => (window as unknown as { nodesJSON: () => string }).nodesJSON())
 const updates = (page: Page) => page.evaluate(() => (window as unknown as { designUpdates: number }).designUpdates)
 const cta = async (page: Page) => (await page.locator('[data-design-node="cta"] rect').first().boundingBox())!
@@ -572,6 +577,20 @@ describe.skipIf(!ready)("Design canvas viewport in Chromium", () => {
   await page.context().close()
  }, 60_000)
 
+ it.each<[string, [string, number, number][]]>([
+  ["a second pan", [["pointerdown", 12, 0], ["pointermove", 12, 5], ["pointermove", 12, 10], ["pointerup", 12, 10], ["pointerdown", 10, 0], ["pointermove", 10, 10], ["pointermove", 10, 30], ["pointerup", 10, 30]]],
+  ["a second finger", [["pointerdown", 10, 0], ["pointermove", 10, 5], ["pointermove", 10, 40], ["pointerdown", 11, 140], ["pointermove", 10, 40], ["pointerup", 11, 140], ["pointerup", 10, 40]]],
+ ])("starts %s from where the first pan got to, also before that is drawn", async (_, events) => {
+  const page = await open(true)
+  const bg = await background(page)
+  const start = await viewOf(page)
+  await page.getByLabel("Design canvas viewport").evaluate((element, { events, bg }) => {
+   for (const [type, id, x] of events) element.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: id !== 11, clientX: bg.x + 200 + x, clientY: bg.y, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, bubbles: true, cancelable: true }))
+  }, { events, bg })
+  await viewAt(page, start.x + 40, start.scale)
+  await page.context().close()
+ }, 60_000)
+
  it("ends a pinch when a finger lifts or on Escape, and the fingers left start nothing; the next touch works again", async () => {
   const page = await open(true)
   // Explicit touch pointer events: CDP cannot lift one finger of two.
@@ -581,10 +600,14 @@ describe.skipIf(!ready)("Design canvas viewport in Chromium", () => {
   }, { type, id, x, y })
   const bg = await background(page)
   const ax = bg.x + 200, bx = bg.x + 300, y = bg.y
+  const viewportX = (await page.getByLabel("Design canvas viewport").boundingBox())!.x
+  const start = await viewOf(page)
+  // Both fingers moved apart by the same distance: the point between them stays where it was.
+  const pinchedTo = (from: { scale: number; x: number }, by: number) => { const middle = ax + 50 - viewportX, factor = (100 + 2 * by) / 100; return [middle - (middle - from.x) * factor, from.scale * factor] as const }
   // Lift one finger of a pinch: the other one moving changes nothing.
   await finger("pointerdown", 10, ax, y); await finger("pointerdown", 11, bx, y)
   await finger("pointermove", 10, ax - 20, y); await finger("pointermove", 11, bx + 20, y)
-  const pinched = await viewOf(page)
+  const pinched = await viewAt(page, ...pinchedTo(start, 20))
   await finger("pointerup", 10, ax - 20, y)
   await finger("pointermove", 11, bx + 120, y + 40)
   expect(await viewOf(page)).toEqual(pinched)
@@ -593,8 +616,9 @@ describe.skipIf(!ready)("Design canvas viewport in Chromium", () => {
   await page.getByLabel("Design canvas viewport").focus()
   await finger("pointerdown", 10, ax, y); await finger("pointerdown", 11, bx, y)
   await finger("pointermove", 10, ax - 40, y); await finger("pointermove", 11, bx + 40, y)
-  expect(await viewOf(page)).not.toEqual(pinched)
+  await viewAt(page, ...pinchedTo(pinched, 40))
   await page.keyboard.press("Escape")
+  await viewAt(page, pinched.x, pinched.scale)
   expect(await viewOf(page)).toEqual(pinched)
   await finger("pointermove", 10, ax + 60, y); await finger("pointermove", 11, bx + 60, y)
   expect(await viewOf(page)).toEqual(pinched)
@@ -602,12 +626,12 @@ describe.skipIf(!ready)("Design canvas viewport in Chromium", () => {
   // A one-finger pan whose pointerup was lost (it stays behind) does not block the next touch.
   await finger("pointerdown", 12, ax, y)
   for (let i = 1; i <= 2; i++) await finger("pointermove", 12, ax + i * 5, y)
-  const stuck = await viewOf(page)
+  const stuck = await viewAt(page, pinched.x + 10)
   // A fresh one-finger pan works.
   await finger("pointerdown", 10, ax, y)
   for (let i = 1; i <= 3; i++) await finger("pointermove", 10, ax + i * 10, y)
   await finger("pointerup", 10, ax + 30, y)
-  expect((await viewOf(page)).x - stuck.x).toBeCloseTo(30, 0)
+  await viewAt(page, stuck.x + 30)
   await page.context().close()
  }, 60_000)
 

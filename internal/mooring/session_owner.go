@@ -10,6 +10,8 @@ import (
 	"errors"
 	"math"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 )
 
 var (
@@ -17,6 +19,11 @@ var (
 	ErrOwnerBusy     = errors.New("Mooring session already owned")
 	ErrOwnerStale    = errors.New("stale_owner")
 )
+
+// ErrOwnerClockUnsupported: Crewship knows no suspend-aware clock for this
+// operating system. Any other error of NewBootOwnerClock is a failure to read
+// the clock of a system it does know.
+var ErrOwnerClockUnsupported = errors.New("Mooring owner leases require Linux or macOS")
 
 // OwnerClock must identify the OS boot and measure elapsed time including suspend.
 // An enabled owner store requires this trusted clock; wall time is not a fallback.
@@ -88,6 +95,7 @@ func (s *OwnerStore) transaction(ctx context.Context, fn func(*sql.Tx, string, i
 		return e
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, s.db, tx)()
 	if e = ownerFence(ctx, tx); e != nil {
 		return e
 	}

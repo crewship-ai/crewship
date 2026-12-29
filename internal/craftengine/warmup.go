@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -19,7 +20,9 @@ import (
 // needs an engine before its preparation finished moves it ahead of the engines
 // nobody waits for (one already running is left to finish), waits for that same
 // preparation (never a second compile) for a short while, and is otherwise told
-// that the engine is still being prepared.
+// that the engine is still being prepared. A preparation that starts while a
+// request waits for it compiles with more workers when its module is not too
+// large (waitedCompileWorkers, workersFor).
 
 // PrepareBudget is how long one background preparation is expected to take at
 // most. Past it the preparation keeps running (a compile cannot be interrupted)
@@ -39,6 +42,23 @@ type preparation struct {
 	started bool
 	// wanted is set once a request waits for it.
 	wanted bool
+}
+
+// waitedKey marks the preparation of an engine a request waits for.
+type waitedKey struct{}
+
+// waitedCompileWorkers is how many compile workers a preparation gets that a
+// request waits for: at most four and never more than half of the processors,
+// so other requests keep the rest. A large module still gets one (workersFor).
+func waitedCompileWorkers() int { return max(1, min(4, runtime.GOMAXPROCS(0)/2)) }
+
+// compileWorkers is the number of compile workers for a preparation under ctx.
+// Nobody waits for most of them, and those stay at one.
+func compileWorkers(ctx context.Context) int {
+	if ctx.Value(waitedKey{}) == nil {
+		return 1
+	}
+	return waitedCompileWorkers()
 }
 
 type warmer struct {
@@ -101,21 +121,26 @@ func (w *warmer) work() {
 		p := (*from)[0]
 		*from = slices.Delete(*from, 0, 1)
 		p.started = true
+		wanted := p.wanted
 		w.mu.Unlock()
-		w.run(p)
+		w.run(p, wanted)
 	}
 }
 
-func (w *warmer) run(p *preparation) {
+func (w *warmer) run(p *preparation, wanted bool) {
 	defer close(p.done)
 	e, started := p.engine, time.Now()
 	log, budget := w.logger(), w.budget
-	attrs := []any{"application", e.Application(), "runtime", e.Runtime(), "engine_sha256", short(e.SHA256())}
+	attrs := []any{"application", e.Application(), "runtime", e.Runtime(), "engine_sha256", short(e.SHA256()), "waited_for", wanted}
 	log.Info("Craft engine preparation started", attrs...)
 	late := time.AfterFunc(budget, func() {
 		log.Warn("Craft engine preparation is taking longer than expected", append(slices.Clone(attrs), "budget", budget)...)
 	})
-	err := e.(Preparer).Prepare(context.Background())
+	ctx := context.Background()
+	if wanted {
+		ctx = context.WithValue(ctx, waitedKey{}, true)
+	}
+	err := e.(Preparer).Prepare(ctx)
 	late.Stop()
 	result := append(slices.Clone(attrs), "duration", time.Since(started).Round(time.Millisecond))
 	switch {

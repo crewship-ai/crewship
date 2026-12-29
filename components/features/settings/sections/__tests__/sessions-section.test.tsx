@@ -233,3 +233,25 @@ describe("SessionsSection — restricted session", () => {
     expect(JSON.parse(String(request[1]?.body))).toEqual({ name: "Client CLI" })
   })
 })
+
+// The token is shown once. "Copied" over an unchanged clipboard loses it for good, and a server
+// opened over plain http has no clipboard API at all.
+describe("SessionsSection — copying a new token", () => {
+  it.each([[true, "Copied"], [false, "Copy"]])("says Copied only after the browser copied it (%s)", async (copied, label) => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
+    Object.defineProperty(document, "execCommand", { value: () => copied, configurable: true })
+    try {
+      apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") return jsonResponse({ token: "crewship_cli_synthetic", name: "Laptop", tier: "STANDARD" })
+        return jsonResponse(url.includes("/cli-tokens") ? { data: [] } : [])
+      })
+      render(<SessionsSection restricted />)
+      fireEvent.click(await screen.findByRole("button", { name: /new token/i }))
+      fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "Laptop" } })
+      fireEvent.click(screen.getByRole("button", { name: "Create token" }))
+      fireEvent.click(await screen.findByRole("button", { name: "Copy" }))
+      if (!copied) await waitFor(() => expect(toastError.mock.calls[0]?.[0]).toBe("Couldn’t copy the token. Show it and copy it by hand."))
+      expect(await screen.findByRole("button", { name: label })).toBeInTheDocument()
+    } finally { vi.unstubAllGlobals(); Reflect.deleteProperty(document, "execCommand") }
+  })
+})

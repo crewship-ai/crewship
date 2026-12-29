@@ -8,6 +8,9 @@ import * as native from "../acceptance/prd/outage-lostack/native"
 const origin = process.env.CRAFT_GATE_ORIGIN!
 const workspace = process.env.CRAFT_GATE_WORKSPACE!
 const account = { email: process.env.CRAFT_GATE_EMAIL!, password: process.env.CRAFT_GATE_PASSWORD! }
+// Room for one copy of this small workbook, also with software rendering. Together the waits stay well inside the
+// ten idle seconds after which the Sheet saves by itself.
+const COPY_SETTLED_MS = 750
 const query = new URLSearchParams({ workspace_id: workspace })
 
 function workbookSave(req: Request) {
@@ -166,25 +169,30 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
   try {
     const { name, craft, url, ref } = await fixture(context.request)
     await watchEditor(page)
+    const isSave = (request: Request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/craft/document/save")
     let saves = 0
+    page.on("request", request => { if (isSave(request)) saves++ })
+    await page.goto(url)
+    const open = page.getByRole("button", { name: `Open ${name}`, exact: true })
+    await open.click()
+    const frame = await openEditor(page)
+    // Playwright routing disables HTTP caching. Intercept only the first
+    // save (fetch or XHR), keeping the passive counter across both opens.
     let lostVersion: string | undefined
     let lostAttempt: Record<string, string> | undefined
-    await page.route("**/craft/document/save?**", async route => {
-      saves++
-      if (saves > 1) { await route.continue(); return }
+    const saveRoute = "**/craft/document/save?**"
+    await page.route(saveRoute, async route => {
       lostAttempt = workbookSave(route.request()).metadata
       const reply = await route.fetch()
       expect(reply.ok(), "the server committed before the browser lost the reply").toBe(true)
       lostVersion = (await reply.json() as { version: string }).version
       await route.abort()
-    })
-    await page.goto(url)
-    await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    const frame = await openEditor(page)
-    await editCell(page, frame, "lost acknowledgement cell", "B2")
+    }, { times: 1 })
     const reconcile = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/craft/document/reconcile"))
+    await editCell(page, frame, "lost acknowledgement cell", "B2")
     await page.keyboard.press("Control+s")
     const reconciled = await reconcile
+    await page.unroute(saveRoute)
     expect(reconciled.ok()).toBe(true)
     expect(reconciled.request().headers().accept).toBe(WORKBOOK_MEDIA)
     expect(reconciled.request().headers()["content-type"]).toBe("application/json")
@@ -199,8 +207,41 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     expect(saves, "the browser asks about the original save without sending it again").toBe(1)
 
     await panel.getByRole("button", { name: "Close Sheet" }).click()
-    await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
-    await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!)
+    await open.evaluate(button => button.addEventListener("click", () => {
+      performance.clearResourceTimings()
+      performance.mark("sheet-reopen")
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="sheet-panel-state"][data-version]')) return
+        performance.mark("sheet-badge")
+        observer.disconnect()
+      })
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-version"] })
+    }, { once: true, capture: true }))
+    await open.click()
+    try {
+      // The panel exposes a version only after the host verifies the reopened
+      // document. Check the first ready version instead of polling for a match.
+      await expect(panel).toHaveAttribute("data-version", /.+/, { timeout: 30_000 })
+      expect(await panel.getAttribute("data-version")).toBe(lostVersion)
+      expect(await panel.getByTestId("sheet-panel-state").getAttribute("data-version")).toBe(lostVersion)
+    } finally {
+      // Consecutive milliseconds from click to snapshot response end, ready,
+      // opened and the version badge. Missing intervals are -1. No URLs or data.
+      const durations = await page.evaluate(() => {
+        const start = performance.getEntriesByName("sheet-reopen", "mark")[0]?.startTime
+        const snapshot = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+          .find(entry => entry.startTime >= start && new URL(entry.name).pathname.endsWith("/craft/document"))?.responseEnd
+        const marks = ["gridcraft:ready", "gridcraft:opened", "sheet-badge"].map(name =>
+          performance.getEntriesByName(name, "mark").find(mark => mark.startTime >= start)?.startTime)
+        const times = [start, snapshot, ...marks]
+        return times.slice(1).map((end, i) => {
+          const begin = times[i]
+          return begin === undefined || end === undefined ? -1 : Math.round(end - begin)
+        })
+      })
+      console.log(durations.join(" "))
+    }
+    expect(saves, "reopening must not submit another save").toBe(1)
     const head = await readWorkbook(context.request, craft)
     expect(head.version).toBe(lostVersion)
     expect(hasValue(head.bytes, "lost acknowledgement cell")).toBe(true)
@@ -227,6 +268,7 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", lostVersion!, { timeout: 30_000 })
     await openEditor(page)
     await verifyHistory()
+    expect(saves, "reload must not submit another save").toBe(1)
   } finally {
     const events = await page.evaluate(() => window.sheetTestEvents).catch(() => [])
     await info.attach("editor revisions", { body: JSON.stringify(events ?? [], null, 2), contentType: "application/json" })
@@ -267,6 +309,8 @@ declare global {
   interface Window {
     sheetTestEvents: EditorEvent[]
     sheetTestFiles: Array<{ document?: string; revision?: string; bytes: number[] }>
+    /** The copies kept in the browser: the editor gives them out beside its saves, without a save ticket. */
+    sheetTestCopies: Array<{ document?: string; revision?: string; bytes: number[] }>
     sheetTestHoldPaint: boolean
     sheetTestReleasePaint(): void
     sheetTestHasDeferredPaint(): boolean
@@ -278,12 +322,15 @@ async function watchEditor(page: Page) {
     if (window !== window.top) return
     window.sheetTestEvents = []
     window.sheetTestFiles = []
+    window.sheetTestCopies = []
     const channel = window.MessageChannel, outgoing = MessagePort.prototype.postMessage
     const remember = (message: EditorEvent & { bytes?: ArrayBuffer | Uint8Array }) => {
+      if (message?.type === "gridcraft:ready" || message?.type === "gridcraft:opened") performance.mark(message.type)
       if (/^gridcraft:(ready|execute|executed|opened|changed|save-ack|adopt-merged|merged-adopted)$/.test(message?.type)) window.sheetTestEvents.push(message)
-      if (message?.type === "gridcraft:save" && message.bytes) {
+      if ((message?.type === "gridcraft:save" || message?.type === "gridcraft:copy") && message.bytes) {
         const bytes = message.bytes instanceof Uint8Array ? message.bytes : new Uint8Array(message.bytes)
-        window.sheetTestFiles.push({ document: message.document, revision: message.revision, bytes: Array.from(bytes) })
+        const files = message.type === "gridcraft:save" ? window.sheetTestFiles : window.sheetTestCopies
+        files.push({ document: message.document, revision: message.revision, bytes: Array.from(bytes) })
       }
     }
     window.MessageChannel = class extends channel {
@@ -395,7 +442,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       })
       const busyAttempts: ReturnType<typeof workbookSave>[] = []
       let reconciles = 0
-      let capturesBeforeBusy = 0
+      let savesBeforeBusy = 0
       if (busy) {
         page.on("request", request => {
           if (new URL(request.url()).pathname.endsWith("/craft/document/reconcile")) reconciles++
@@ -451,18 +498,39 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       })
 
       if (race === "after local captures" || busy) {
-        await editCell(page, frame, "draft before the agent starts", "B2")
-        const captures = () => page.evaluate(() => window.sheetTestFiles.length)
-        const before = await captures()
-        for (let capture = 1; capture <= 4; capture++) {
-          await page.evaluate(() => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
-            document.dispatchEvent(new Event("visibilitychange"))
-            Reflect.deleteProperty(document, "visibilityState")
-          })
-          await expect.poll(captures).toBe(before + capture)
+        const saves = () => page.evaluate(() => window.sheetTestFiles.length)
+        const copies = () => page.evaluate(() => window.sheetTestCopies.length)
+        const hide = () => page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+          document.dispatchEvent(new Event("visibilitychange"))
+          Reflect.deleteProperty(document, "visibilityState")
+        })
+        const copied = async () => {
+          const bytes = await page.evaluate(() => window.sheetTestCopies.at(-1)?.bytes)
+          return bytes && (await workbookCell(page, Buffer.from(bytes), "Data", "B2")).value
         }
-        capturesBeforeBusy = await captures()
+        const savesBefore = await saves()
+        // More local captures than the editor can hold export tickets (four), each of new work.
+        for (let capture = 1; capture <= 5; capture++) {
+          const draft = `draft ${capture} before the agent starts`
+          const before = await copies()
+          await editCell(page, frame, draft, "B2")
+          await hide()
+          await expect.poll(copied, { message: `the copy holds edit ${capture}` }).toBe(draft)
+          expect(await copies()).toBeGreaterThan(before)
+        }
+        // Work that is copied already is not exported again, however often the tab is hidden. The first hide makes
+        // at once any copy that is still due, so that none of it is counted against the ones after it.
+        await hide()
+        await page.waitForTimeout(COPY_SETTLED_MS)
+        const kept = await copies()
+        for (let again = 1; again <= 3; again++) {
+          await hide()
+          await page.waitForTimeout(COPY_SETTLED_MS)
+        }
+        expect(await copies(), "hiding the tab without a new edit makes no copy").toBe(kept)
+        expect(await saves(), "a local copy takes no save ticket").toBe(savesBefore)
+        savesBeforeBusy = await saves()
       }
       if (race === "late head-only edit") {
         await send(base + 1, operation)
@@ -549,12 +617,13 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
           expect(retry.bytes.equals(busyAttempts[0].bytes), "identical workbook bytes on retry").toBe(true)
         }
         expect(reconciles).toBe(0)
-        if (!lateEdit) expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(capturesBeforeBusy + 1)
+        // One save, sent six times: a busy server never makes the editor export it again.
+        if (!lateEdit) expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(savesBeforeBusy + 1)
       }
       if (headOnly || race === "after local captures" || busy || slowSave) {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
         await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
-        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)
+        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion, { timeout: 30_000 })
         const reopened = await readWorkbook(context.request, craft)
         expect((await workbookCell(page, reopened.bytes, "Data", "B2")).value).toBe(expectedHuman)
         expect((await workbookCell(page, reopened.bytes, "Data", "C2")).value).toBe("agent")
@@ -597,9 +666,15 @@ for (const transition of ["switch chat", "narrow window"] as const) {
         await conversation(title).click({ timeout: 30_000 })
         await expect(page).toHaveURL(new RegExp(`session=${chat}`))
       } else {
+        // The open Sheet stays at every width, in the same editor: nothing of the chat is mounted again.
         await page.setViewportSize({ width: 600, height: 1000 })
-        await expect(panel).toBeHidden()
+        await expect(page.getByTestId("v5-step-thread")).toBeVisible()
+        await expect(panel).toBeVisible()
+        expect(frame.isDetached(), "the editor stays when the window gets narrow").toBe(false)
         await page.setViewportSize(native.VIEWPORT)
+        await expect(page.getByTestId("v5-step-thread")).toHaveCount(0)
+        await expect(panel).toBeVisible()
+        expect(frame.isDetached(), "the editor stays when the window gets wide again").toBe(false)
       }
 
       // The edit made inside the autosave wait is saved, not left behind as a local draft (P2a): leaving the
@@ -612,7 +687,7 @@ for (const transition of ["switch chat", "narrow window"] as const) {
       await expect(panel.filter({ visible: true }).or(open.filter({ visible: true })).first()).toBeVisible({ timeout: 30_000 })
       if (await open.isVisible()) await open.click({ timeout: 30_000 })
       await openEditor(page)
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion)
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion, { timeout: 30_000 })
     } finally {
       await context.close()
     }

@@ -650,20 +650,22 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 		artifactProjectError(w, err)
 		return
 	}
-	var p struct {
-		BaseVersion *int64 `json:"base_version"`
-		Version     int64  `json:"version"`
-	}
+	var p artifactShareRequest
 	if !artifactProjectDecode(w, r, &p) {
 		return
 	}
-	if p.BaseVersion == nil || p.Version < 1 {
+	if p.keepsLinks() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Links cannot be kept when an artifact is shared. Nothing was shared. Leave out keep_public_links and keep_client_links, and create new links after sharing.", "code": "share_keeps_no_links"})
+		return
+	}
+	if !p.valid() {
 		artifactProjectError(w, artifacts.ErrVersionInvalid)
 		return
 	}
 	auth := h.artifactProjectAuthority(r, k, true, true)
 	sharedOnce := false
-	var notify func()
+	var opening *artifactShareOpening
+	var notify []func()
 	var warnings []appkit.Problem
 	err := h.artifactProjectStore(r.Context()).Share(r.Context(), k, *p.BaseVersion, p.Version, func(ctx context.Context, tx *sql.Tx) (string, error) {
 		actor, e := auth(ctx, tx)
@@ -673,25 +675,66 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 		if sharedOnce {
 			return actor, nil
 		}
+		if opening != nil {
+			// The store checked the version and the right to share once more: a dry run ends here.
+			return "", errArtifactShareReviewed
+		}
+		reviewed, e := h.artifactShareReview(ctx, tx, k, p, actor)
+		if e != nil {
+			return "", e
+		}
 		if warnings, e = checkAppKitShare(ctx, tx, k, *p.BaseVersion, p.Version); e != nil {
 			return "", e
 		}
+		if !p.DryRun {
+			if reviewed.EndsPrivate && !p.Confirm {
+				return "", errArtifactShareReviewRequired
+			}
+			if p.Confirm && !validPageReviewToken(p.ReviewToken, reviewed.ReviewToken) {
+				opening = reviewed
+				return "", errArtifactShareReviewStale
+			}
+		}
+		if p.DryRun {
+			opening = reviewed
+			return actor, nil
+		}
 		stamp := tsformat.Format(h.clock.Now())
-		if notify, e = h.auditProjectShared(ctx, tx, k, actor, p.Version, stamp); e != nil {
+		if reviewed.EndsPrivate {
+			if notify, e = h.artifactShareEndLinks(ctx, tx, k, actor, stamp); e != nil {
+				return "", e
+			}
+		}
+		shared, e := h.auditProjectShared(ctx, tx, k, actor, p.Version, stamp)
+		if e != nil {
 			return "", e
 		}
+		notify = append(notify, shared)
 		_, e = tx.ExecContext(ctx, `UPDATE pages SET private_audience=0,updated_at=? WHERE id=? AND workspace_id=?`, stamp, k.PageID, k.WorkspaceID)
 		if e == nil {
 			sharedOnce = true
 		}
 		return actor, e
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, errArtifactShareReviewed):
+		opening.Warnings = warnings
+		writeJSON(w, 200, opening)
+		return
+	case errors.Is(err, errArtifactShareReviewStale):
+		writeJSON(w, 409, map[string]any{"error": "Who can open this artifact changed. Nothing was shared. Check the list and share again.", "code": "stale_review", "preview": opening})
+		return
+	case errors.Is(err, errArtifactShareReviewRequired):
+		replyCode(w, 409, "review_required", "Sharing ends the privacy of this artifact. Read who can open it (dry_run), then confirm with that review_token.")
+		return
+	case err != nil:
 		artifactProjectError(w, err)
 		return
 	}
-	if notify != nil {
-		notify()
+	for _, publish := range notify {
+		if publish != nil {
+			publish()
+		}
 	}
 	writeJSON(w, 200, artifactProjectShareResponse{SharedVersion: p.Version, URL: artifactProjectURL(k.PageID, k.WorkspaceID, p.Version), Warnings: warnings})
 }
@@ -725,6 +768,7 @@ func artifactProjectManifest(m artifacts.VersionManifest) map[string]any {
 // artifactProjectReader is what artifactProjectView learned about the caller.
 type artifactProjectReader struct {
 	owner, canWrite, editor, adminRead, guest bool
+	private                                   bool
 	origin                                    any
 	name, slug                                string
 }
@@ -754,6 +798,7 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			if loadErr != nil {
 				return "", artifacts.VersionSelection{}, loadErr
 			}
+			out.private = rec.PrivateAudience
 			if out.editor, e = h.unattendedOwnerWriteGrant(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec); e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
@@ -790,6 +835,7 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 		if loadErr != nil {
 			return "", artifacts.VersionSelection{}, loadErr
 		}
+		out.private = rec.PrivateAudience
 		scopedRun := h.artifactRunModesRun(context.WithValue(ctx, pageAuthReaderKey{}, tx))
 		var viewer *pageViewer
 		var viewerErr error
@@ -913,7 +959,7 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 			delete(v, "actor")
 		}
 	}
-	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: reader.name, Slug: reader.slug, Origin: reader.origin, Enabled: true, CanWrite: reader.canWrite, CanShare: reader.owner && reader.canWrite, CanRestore: reader.owner && reader.canWrite, CanSendToAgent: reader.owner && reader.canWrite && reader.origin != nil, CanComment: !unattended && !reader.guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, AttachedFiles: artifactFileEntries(view.Attached, false), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
+	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: reader.name, Slug: reader.slug, Origin: reader.origin, Enabled: true, CanWrite: reader.canWrite, CanShare: reader.owner && reader.canWrite, CanRestore: reader.owner && reader.canWrite, CanSendToAgent: reader.owner && reader.canWrite && reader.origin != nil, CanComment: !unattended && !reader.guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, PrivateAudience: reader.private, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, AttachedFiles: artifactFileEntries(view.Attached, false), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
 }
 
 func (h *PageHandler) artifactProjectAttached(ctx context.Context, page string) (bool, error) {

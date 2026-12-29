@@ -20,6 +20,8 @@ describe("who sees an attached file", () => {
     expect(screen.getByTestId("attachment-audience")).toHaveAttribute("data-audience", "chat")
     expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach here aren't shared with Finance. The agent keeps them in its workspace")
     expect(attachmentShare("a1", { crewName: "Finance" })).toBe("chat")
+    // With little room: fewer words, the same truth.
+    expect(screen.getByText("Not shared, but crew agents can still open these files")).toBeInTheDocument()
     // The choice is per agent.
     expect(attachmentShare("a2", { crewName: "Finance" })).toBe("crew")
   })

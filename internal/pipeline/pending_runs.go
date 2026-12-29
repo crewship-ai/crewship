@@ -410,6 +410,19 @@ WHERE id = ? AND status = 'pending'`, runID, id)
 	return n > 0, nil
 }
 
+// MatchesPendingRun checks the durable run against the expected dispatcher
+// input. A shared reservation alone proves neither ownership nor origin.
+func (s *PendingRunStore) MatchesPendingRun(ctx context.Context, pr PendingRun, runID string) (bool, error) {
+	via, by := effectivePendingTrigger(pr)
+	var matches bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM pipeline_runs WHERE id=? AND workspace_id=? AND pipeline_id=?
+ AND COALESCE(invoking_user_id,'')=? AND COALESCE(invoking_agent_id,'')=''
+ AND triggered_via=? AND COALESCE(triggered_by_id,'')=?)`,
+		runID, pr.WorkspaceID, pr.PipelineID, pr.InvokingUserID, via, by).Scan(&matches)
+	return matches, err
+}
+
 // SetFiredRunID backfills the dispatched run id after a claim (which
 // stamps status='fired' with an empty run id). The occurrence and attempt
 // guard prevent a late worker from overwriting a newly rearmed start.

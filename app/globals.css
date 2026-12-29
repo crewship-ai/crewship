@@ -91,15 +91,26 @@
  * phone (data-typing, components/layout/phone-keyboard) the tab bar steps
  * aside, so it never sits between the field and the keyboard; the save bars
  * then ride on the keyboard (--keyboard-inset). Toasts sit above whatever
- * is docked at the bottom: tab bar, keyboard, save bar (--toast-lift). */
+ * is docked at the bottom: tab bar, keyboard, save bar, the chat's message
+ * box (--composer-h, V5Composer) (--toast-lift). */
 :root { --toast-lift: 0px; }
 @media (max-width: 767px) {
   :root[data-typing] { --mobile-tab-bar-h: 0px; }
   :root[data-typing] [data-slot="mobile-tab-bar"] { display: none; }
-  :root { --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px)); }
+  /* The page ends where the keyboard begins, so what is docked at its bottom
+     (the chat's message box with Send) is not behind the keyboard. */
+  [data-slot="app-content"] { margin-bottom: var(--keyboard-inset, 0px); }
+  :root { --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px) + min(var(--composer-h, 0px), 50dvh)); }
   :root:has([data-slot="page-save-bar"], [data-slot="save-footer"]) {
     --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px) + 64px);
   }
+}
+/* On a desktop the save bar floats in its pane, above whatever is docked under
+ * it; it measures how far it reaches up from the window's bottom edge
+ * (--save-bar-reach, PageSaveBar). 24px of that is the toasts' own offset, so
+ * they end 12px above the bar. */
+@media (min-width: 768px) {
+  :root:has([data-slot="page-save-bar"]) { --toast-lift: calc(var(--save-bar-reach, 64px) - 12px); }
 }
 
 /* Reduced motion, covered once rather than per component.
@@ -2046,8 +2057,9 @@ body {
 
   /* Inline text links inside the form still need a tappable box without
      turning into buttons — padding, not min-height, so the line box is
-     unaffected. */
-  .touch-form a {
+     unaffected. A link drawn as a flex box (a button, AuthLink) already
+     has its height, and inline-block would break its centering. */
+  .touch-form a:not(.inline-flex, .flex) {
     display: inline-block;
     padding-block: 6px;
   }

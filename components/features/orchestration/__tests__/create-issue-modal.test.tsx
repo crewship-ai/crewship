@@ -20,6 +20,8 @@ import { resolveRoutineIcon } from "@/lib/routine-identity"
 // genuinely absent node still fails.
 configure({ asyncUtilTimeout: 5000 })
 
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "author" } } }) }))
+
 // Mock sonner toast
 vi.mock("sonner", () => ({
   toast: {
@@ -100,6 +102,32 @@ describe("CreateIssueModal", () => {
   it("shows Backlog status pill (read-only)", () => {
     render(<CreateIssueModal {...defaultProps} />)
     expect(screen.getByText("Backlog")).toBeInTheDocument()
+  })
+
+  it("retries the same issue after a lost response and starts a fresh request after confirmation", async () => {
+    const headers: Headers[] = []
+    const created = vi.fn()
+    global.fetch = vi.fn(async (_url, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json([])
+      headers.push(new Headers(init.headers))
+      if (headers.length === 1) throw new TypeError("response lost")
+      return Response.json({ id: "issue-1", identifier: "ENG-1" }, { status: 201 })
+    })
+    render(<CreateIssueModal {...defaultProps} onCreated={created} />)
+    const typeTitle = () => fireEvent.change(screen.getByPlaceholderText("Issue title"), { target: { value: "One task" } })
+    typeTitle()
+    fireEvent.click(screen.getByText("Create"))
+    await waitFor(() => expect(screen.getByText("Create").closest("button")).toBeEnabled())
+    fireEvent.click(screen.getByText("Create"))
+    await waitFor(() => expect(created).toHaveBeenCalledTimes(1))
+    const key = headers[0].get("Idempotency-Key")
+    expect(key).toBeTruthy()
+    expect(headers[1].get("Idempotency-Key")).toBe(key)
+    expect(headers.every(h => h.get("X-Crewship-Issue-Form") === "1")).toBe(true)
+    typeTitle()
+    fireEvent.click(screen.getByText("Create"))
+    await waitFor(() => expect(created).toHaveBeenCalledTimes(2))
+    expect(headers[2].get("Idempotency-Key")).not.toBe(key)
   })
 
   it("starts in the status it was opened from and sends it", async () => {
@@ -1095,4 +1123,50 @@ describe("CreateIssueModal — owner and delegate", () => {
     await screen.findByText("Morgan")
     expect(screen.queryByText("Ada Lovelace")).toBeNull()
   })
+})
+
+it("retains the first issue key across a rejected edit", async () => {
+  const keys: (string | null)[] = []
+  const created = vi.fn()
+  global.fetch = vi.fn(async (_url, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json([])
+    keys.push(new Headers(init.headers).get("Idempotency-Key"))
+    if (keys.length === 1) throw new TypeError("receipt lost")
+    if (keys.length === 2) return Response.json({ detail: "Denied" }, { status: 403 })
+    return Response.json({ id: "issue-1", identifier: "ENG-1" })
+  })
+  render(<CreateIssueModal {...defaultProps} onCreated={created} />)
+  for (const [index, value] of ["First", "Edited", "First"].entries()) {
+    fireEvent.change(screen.getByPlaceholderText("Issue title"), { target: { value } })
+    fireEvent.click(screen.getByText("Create"))
+    if (index < 2) await waitFor(() => expect(screen.getByText("Create").closest("button")).toBeEnabled())
+  }
+  await waitFor(() => expect(created).toHaveBeenCalledTimes(1))
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).not.toBe(keys[0])
+  expect(keys[2]).toBe(keys[0])
+})
+
+it("links a replayed issue and only creates another on explicit request", async () => {
+  const writes: Headers[] = []
+  global.fetch = vi.fn(async (_url, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") return Response.json([])
+    writes.push(new Headers(init.headers))
+    return writes.length === 1
+      ? Response.json({ id: "old", identifier: "ENG-12" }, { status: 201, headers: { "Idempotency-Replayed": "true" } })
+      : Response.json({ id: "new", identifier: "ENG-13" }, { status: 201 })
+  })
+  const created = vi.fn()
+  render(<CreateIssueModal {...defaultProps} onCreated={created} />)
+  fireEvent.change(screen.getByPlaceholderText("Issue title"), { target: { value: "Review" } })
+  fireEvent.click(screen.getByRole("checkbox", { name: /Require my acceptance/ }))
+  fireEvent.click(screen.getByRole("button", { name: "Create and start" }))
+  expect(await screen.findByRole("link", { name: "ENG-12" })).toHaveAttribute("href", "/issues?issue=ENG-12")
+  expect(screen.getByText(/was already created/)).toBeVisible()
+  expect(created).not.toHaveBeenCalled()
+  expect(writes).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: "Create another" }))
+  await waitFor(() => expect(created).toHaveBeenCalledOnce())
+  expect(writes[1].get("Idempotency-Key")).toBeTruthy()
+  expect(writes[1].get("Idempotency-Key")).not.toBe(writes[0].get("Idempotency-Key"))
 })

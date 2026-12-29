@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -100,6 +101,9 @@ func (d *craftNativeDocumentsHTTP) shareChatDocument(ctx context.Context, scope 
 		return err
 	}
 	defer tx.Rollback()
+	// Shared, the document counts as a page of the library from now on. Read before the update, which
+	// already counts it; a document that is shared already needs no room.
+	full := pages.CheckCap(ctx, tx, scope.WorkspaceID)
 	res, err := tx.ExecContext(ctx, `UPDATE chat_attachment_documents SET shared_at = ? WHERE page_id = ? AND workspace_id = ? AND shared_at IS NULL`,
 		tsformat.Format(time.Now()), scope.ArtifactID, scope.WorkspaceID)
 	if err != nil {
@@ -107,6 +111,9 @@ func (d *craftNativeDocumentsHTTP) shareChatDocument(ctx context.Context, scope 
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
+	}
+	if full != nil {
+		return full
 	}
 	var notify func()
 	if sheet {

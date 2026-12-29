@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { createLocalDraftCipher, LocalDraftProtectionError, LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import { openProtectedDocumentDrafts as openDocumentDrafts } from "@/lib/protected-document-drafts"
 
@@ -178,7 +179,7 @@ export function usePageDocument(workspace: string, slug: string, pageId: string,
     const local = (update: Uint8Array, origin: unknown) => {
       if (origin === "remote") return
       if (!queue.coalesce(last => { last.update = encodeUpdate(Y.mergeUpdates([decodeUpdate(last.update), update])) }))
-        queue.enqueue({ id: crypto.randomUUID(), update: encodeUpdate(update), attempted: false, schema, epoch: epoch ?? "", snapshot: "" })
+        queue.enqueue({ id: randomUUIDv4(), update: encodeUpdate(update), attempted: false, schema, epoch: epoch ?? "", snapshot: "" })
       dispatch({ type: "edit", pending: total() }); setStatus("Saving…")
     }
     purgeJournal.current = () => {

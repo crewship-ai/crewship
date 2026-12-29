@@ -369,6 +369,23 @@ describe("New folder", () => {
 })
 
 describe("Rename and Delete", () => {
+  it("checks the folder list after an uncertain rename", async () => {
+    const { writes, calls } = mount({
+      answer: (c) => (c.method === "PATCH" ? json(502, {}) : null),
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "Actions for folder Ops" })).toBeTruthy())
+    fireEvent.keyDown(screen.getByRole("button", { name: "Actions for folder Ops" }), { key: "ArrowDown" })
+    fireEvent.click(screen.getByRole("menuitem", { name: /rename or change icon/i }))
+    const dialog = await screen.findByRole("dialog")
+    const name = within(dialog).getByLabelText(/^Name/) as HTMLInputElement
+    expect(name.value).toBe("Ops")
+    fireEvent.change(name, { target: { value: "Operations" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+    expect(await within(dialog).findByText(/couldn’t confirm/i)).toBeTruthy()
+    expect(writes()).toHaveLength(1)
+    expect(calls.filter(c => c.method === "GET" && c.url.includes("/page-folders?")).length).toBeGreaterThan(1)
+  })
+
   it("renames through PATCH with only what changed", async () => {
     const { writes } = mount({
       answer: (c) => (c.method === "PATCH" ? json(200, { ...OPS, name: "Operations" }) : null),

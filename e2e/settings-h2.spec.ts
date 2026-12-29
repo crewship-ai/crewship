@@ -239,9 +239,17 @@ test.describe("desktop", () => {
     await page.getByRole("option", { name: /^Last 30 days/ }).click()
     await expect(page).toHaveURL(/audit_range=30d/)
     const row = page.locator("[data-audit-weight] [data-slot=quiet-row] > button").first()
-    test.skip((await row.count()) === 0, "environment prerequisite: no audit events in the last 30 days")
+    await expect(row.or(page.getByText("No activity yet"))).toBeVisible()
+    test.skip(await page.getByText("No activity yet").isVisible(), "environment prerequisite: no audit events in the last 30 days")
     await row.click()
-    await expect(page.locator("[data-audit-weight] [data-slot=quiet-row-detail]").first()).toContainText("This record is immutable.")
+    const detail = page.locator("[data-audit-weight] [data-slot=quiet-row-detail]").first()
+    await expect(detail).toBeVisible()
+    // The same event repeated is one row ("pages ×56") that opens to its records.
+    const record = detail.locator("[data-slot=quiet-row] > button").first()
+    if (await record.count()) {
+      await record.click()
+      await expect(detail.locator("[data-slot=quiet-row-detail]")).toContainText("This record is immutable.")
+    } else await expect(detail).toContainText("This record is immutable.")
   })
 
   test("SET-04 T09 ?card= marks the card with a 2 px outline that follows its corners", async ({ page }) => {

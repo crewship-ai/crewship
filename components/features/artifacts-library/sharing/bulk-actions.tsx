@@ -8,7 +8,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import {
   CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader, type SurfaceIcon,
 } from "@/components/layout/create-surface"
-import type { LibraryItem } from "../library-items"
+import { opensAsProject, type LibraryItem } from "../library-items"
 import { LevelSelect, SELECT, SubjectSelect, useSubjects, type Subject } from "./share-controls"
 import {
   ACCESS_LEVEL_LABEL, BULK_LIMIT, guardedSharingApi, SESSION_CHANGED, SharingError, useSharingApi, useSharingHuman, useSharingMutation,
@@ -136,7 +136,10 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
     const slugs = new Set(ok.map(r => r.slug))
     // The preview rows go with the confirmation: the server confirms what was reviewed, nothing else.
     apply.mutate({ ...base, items: items.filter(i => slugs.has(i.slug)), dryRun: false, reviewed: ok }, {
-      onSuccess: result => {
+      onSuccess: applied => {
+        const result = action === "share" && preview
+          ? { ...applied, items: preview.items.map(row => applied.items.find(item => item.slug === row.slug) ?? row) }
+          : applied
         onDone?.(result)
         if (result.items.every(r => r.ok)) onOpenChange(false)
         else setApplied(result)
@@ -162,6 +165,7 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
       <div className="flex flex-col gap-3 text-xs">
         {/* In the body, not the header: the header's description is one truncated line, and this is what the person decides on. */}
         <p className="text-muted-foreground">{description}</p>
+        {action === "share" && !done && items.some(opensAsProject) && <p data-slot="bulk-source" className="text-warn">Access to an HTML artifact, App or presentation includes the entire source of its shared version, including files the app never opens.</p>}
         {tooMany ? <p role="alert" className="text-destructive">{items.length} selected. At most {BULK_LIMIT} artifacts at once; select fewer.</p>
           : applied ? <Outcome action={action} result={applied} nameOf={nameOf} />
           : <>
@@ -223,9 +227,10 @@ function ImpactLines({ action, gains, loses, note }: { action: BulkAction; gains
 
 function Outcome({ action, result, nameOf }: { action: BulkAction; result: BulkResult; nameOf: (slug: string) => string }) {
   const failed = result.items.filter(r => !r.ok)
+  const uncertain = failed.filter(r => r.unconfirmed).length
   return <>
-    <p role="status" className="font-medium">{result.items.length - failed.length} {DID[action]}, {failed.length} not</p>
-    <ul aria-label="Not applied" className="flex flex-col divide-y divide-border/40 rounded-md border border-border/50">
+    <p role="status" className="font-medium">{result.items.length - failed.length} {DID[action]}, {failed.length - uncertain} not{uncertain ? `, ${uncertain} unconfirmed` : ""}</p>
+    <ul aria-label={uncertain ? "Refused or unconfirmed" : "Not applied"} className="flex flex-col divide-y divide-border/40 rounded-md border border-border/50">
       {failed.map(r => <li key={r.slug} className="flex items-center gap-2 px-2.5 py-1.5">
         <span className="min-w-0 flex-1 truncate">{nameOf(r.slug)}</span>
         <span className="text-muted-foreground">{r.reason ?? "Not allowed."}</span>

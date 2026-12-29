@@ -63,7 +63,18 @@ func newCraftNativeDocumentsHTTP(h *craftNativeHTTP, applications map[string]cra
 	for app, p := range applications {
 		profiles[app] = p
 	}
-	return &craftNativeDocumentsHTTP{human: h, applications: profiles, profiles: map[string]CraftNativeDocumentProfile{}, retainedWord: map[craftNativeDocumentPin]qualifiedNativeDocumentProfile{}}
+	d := &craftNativeDocumentsHTTP{human: h, applications: profiles, profiles: map[string]CraftNativeDocumentProfile{}, retainedWord: map[craftNativeDocumentPin]qualifiedNativeDocumentProfile{}}
+	if h != nil {
+		h.editorCode = func(app string, pin craftNativeDocumentPin) string {
+			profile, ok := d.resolveDocument(app, pin)
+			if !ok {
+				return ""
+			}
+			return profile.application.EditorCode
+		}
+		h.released = func(scope mooring.EditLeaseScope, app string) { d.previews.editingEnded(scope, app) }
+	}
+	return d
 }
 
 func (d *craftNativeDocumentsHTTP) application(app string) (craftNativeApplication, bool) {
@@ -178,15 +189,56 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 
 // engineOrder is the order engines are prepared in after a start: people open
 // Word and Sheet first. The earlier Word versions, which existing documents
-// may need, follow those two.
+// may need, follow the first two. Applications this server has documents of go
+// first, the most recently changed one leading (recentApplications).
 var engineOrder = []string{craftapps.Word, craftapps.Sheet, "", craftapps.Deck, craftapps.PDF, craftapps.Fig, craftapps.CAD}
 
+// recentApplicationsLimit bounds the one read a start makes to order the
+// engines; without its answer the order is engineOrder.
+const recentApplicationsLimit = 200 * time.Millisecond
+
+// recentApplications lists the applications of this server's documents, the
+// one whose document was saved last first.
+func recentApplications(ctx context.Context, db *sql.DB) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, recentApplicationsLimit)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, `SELECT d.application_id FROM craft_native_documents d
+ JOIN artifact_version_heads h ON h.workspace_id=d.workspace_id AND h.page_id=d.page_id
+ JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=h.latest_version
+ GROUP BY d.application_id ORDER BY MAX(julianday(v.created_at)) DESC, d.application_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var apps []string
+	for rows.Next() {
+		var app string
+		if err := rows.Scan(&app); err != nil {
+			return nil, err
+		}
+		apps = append(apps, app)
+	}
+	return apps, rows.Err()
+}
+
+// orderedApplications is engineOrder with the recent applications moved to the
+// front. The earlier Word versions ("") keep their place after the first two.
+func orderedApplications(recent []string) []string {
+	var order []string
+	for _, app := range slices.Concat(recent, engineOrder) {
+		if app != "" && slices.Contains(engineOrder, app) && !slices.Contains(order, app) {
+			order = append(order, app)
+		}
+	}
+	return slices.Insert(order, slices.Index(engineOrder, ""), "")
+}
+
 // startupEngines returns the engines of every profile in the order to prepare.
-func (d *craftNativeDocumentsHTTP) startupEngines() []craftengine.Engine {
+func (d *craftNativeDocumentsHTTP) startupEngines(recent []string) []craftengine.Engine {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	var list []craftengine.Engine
-	for _, app := range engineOrder {
+	for _, app := range orderedApplications(recent) {
 		if app != "" {
 			if p, ok := d.profiles[app]; ok {
 				list = append(list, p.Engine)
@@ -213,8 +265,15 @@ func (d *craftNativeDocumentsHTTP) startupEngines() []craftengine.Engine {
 // warmEngines prepares every engine in the background, one at a time.
 // Readiness does not wait: a request that needs an engine sooner moves it
 // ahead, and waits briefly for it or is told it is being prepared.
-func (d *craftNativeDocumentsHTTP) warmEngines() {
-	for _, engine := range d.startupEngines() {
+func (d *craftNativeDocumentsHTTP) warmEngines(db *sql.DB, logger *slog.Logger) {
+	var recent []string
+	if db != nil && len(d.profiles) > 1 {
+		var err error
+		if recent, err = recentApplications(context.Background(), db); err != nil {
+			logger.Warn("Craft engines are prepared in the default order", "error", err)
+		}
+	}
+	for _, engine := range d.startupEngines(recent) {
 		craftengine.Warm(engine)
 	}
 }
@@ -355,7 +414,11 @@ func craftNativeDocumentError(w http.ResponseWriter, err error) {
 		replyError(w, 413, "native history quota reached; existing versions retained")
 	case errors.Is(err, mooring.ErrNativeAttemptAbsent):
 		replyError(w, 410, "native save attempt did not commit and never will; save the current draft again")
-	case errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired), errors.Is(err, mooring.ErrNativeRetirementLimit):
+	case errors.Is(err, mooring.ErrNativeRetirementLimit):
+		// Only a reconcile answers this. The attempt was not retired: it may still commit, and the same
+		// attempt sent again is stored at most once.
+		replyCode(w, 409, "attempt_limit", "this save is not stored so far, and after too many lost saves it cannot be ruled out; send the same attempt again")
+	case errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired):
 		replyCode(w, 409, "conflict", "native document or lease changed; keep the local draft")
 	case errors.Is(err, mooring.ErrNativeFileTooLarge), errors.Is(err, mooring.ErrNativeFileUnpacks):
 		replyCode(w, 413, "too_large", "The file is too large for this application.")
@@ -462,7 +525,11 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 	w.Header().Set("Cache-Control", "no-store")
 	out := craftNativeDocumentMetadata{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}}
 	w.Header().Add("Vary", "Accept")
-	if s.Workbook() && wantsWorkbookBinary(r) {
+	binary := s.Workbook() && wantsWorkbookBinary(r)
+	if craftReadUnchanged(w, r, craftReadDocument, entry.scope, binary, out, file.Content) {
+		return
+	}
+	if binary {
 		writeWorkbookBinary(w, out, file.Content)
 		return
 	}

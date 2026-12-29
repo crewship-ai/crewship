@@ -159,8 +159,8 @@ func TestCatalogIsPolicyCutToEngineAndSavable(t *testing.T) {
 		withheld[tl.Name] = tl.Withheld
 	}
 	// insert_chart is declared (variant C2) and offered when the engine lists it and the
-	// adapter can save it; format_range stays blocked in the policy.
-	if !offered["set_cell"] || !offered["replace_in_range"] || !offered["insert_chart"] || offered["format_range"] || withheld["format_range"] != craftagent.WithheldBlocked {
+	// adapter can save it; format_range stays blocked in the policy and names the tool that does its work.
+	if !offered["set_cell"] || !offered["replace_in_range"] || !offered["insert_chart"] || offered["format_range"] || withheld["format_range"] != craftagent.WithheldUse+"edit_workbook" {
 		t.Fatalf("offered %v withheld %v", offered, withheld)
 	}
 	// Read-only binding: no write tool offered.
@@ -623,7 +623,7 @@ func TestCraftToolPages(t *testing.T) {
 		for _, write := range []bool{false, true} {
 			q := craftagent.Query{Text: query, Limit: 50, Withheld: true}
 			all, err := svc.Tools(context.Background(), a, binding(write), q)
-			if err != nil || all.NextOffset != 0 || len(all.Tools) != all.Total || all.Total == 0 || all.Withheld[craftagent.WithheldBlocked] == 0 {
+			if err != nil || all.NextOffset != 0 || len(all.Tools) != all.Total || all.Total == 0 || all.Withheld[craftagent.WithheldBlocked]+all.Withheld[craftagent.WithheldUse+"edit_workbook"] == 0 {
 				t.Fatalf("all: %+v %v", all, err)
 			}
 			q.Limit = 1
@@ -682,5 +682,45 @@ func TestInvalidParamsCarryTheSchema(t *testing.T) {
 		if tc.schema != "" && !strings.Contains(out.Refusal.Hint, "new request_id") || tc.schema == "" && strings.Contains(out.Refusal.Hint, "given here") {
 			t.Errorf("%s: hint %q", tc.name, out.Refusal.Hint)
 		}
+	}
+}
+
+// refusing answers every change with one error of the adapter.
+type refusing struct {
+	textAdapter
+	err error
+}
+
+func (a refusing) Write(context.Context, craftagent.Document, craftagent.Call, []byte) (craftagent.Candidate, error) {
+	return craftagent.Candidate{}, a.err
+}
+
+// What an adapter writes for the agent reaches it; the cause of a failure it did not explain stays inside.
+func TestAnAdaptersOwnAdviceReachesTheAgent(t *testing.T) {
+	own := func(reason string) error {
+		r := craftagent.Refuse(reason, map[string]string{"error": "/tmp/x: failed"})
+		r.Message, r.Hint = "What happened.", "What to do."
+		return r
+	}
+	for name, tc := range map[string]struct {
+		err     error
+		message string
+		hint    string
+		detail  bool
+	}{
+		"parameters":          {own(craftagent.ReasonInvalid), "What happened.", "What to do.", true},
+		"engine":              {own(craftagent.ReasonEngine), "What happened.", "What to do.", false},
+		"engine, unexplained": {craftagent.Refuse(craftagent.ReasonEngine, "/tmp/x: failed"), craftagent.Refuse(craftagent.ReasonEngine, nil).Message, craftagent.Refuse(craftagent.ReasonEngine, nil).Hint, false},
+		"any other error":     {errors.New("/tmp/x: failed"), craftagent.Refuse(craftagent.ReasonEngine, nil).Message, craftagent.Refuse(craftagent.ReasonEngine, nil).Hint, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, st, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+			out := svc.Call(t.Context(), refusing{textAdapter{engine: engineAll(), savable: true}, tc.err}, binding(true),
+				craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`), BaseVersion: 1, RequestID: "r"})
+			r := out.Refusal
+			if r == nil || r.Message != tc.message || r.Hint != tc.hint || (r.Detail != nil) != tc.detail || len(st.Versions) != 1 {
+				t.Fatalf("%+v", r)
+			}
+		})
 	}
 }

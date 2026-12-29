@@ -18,8 +18,8 @@ function Host({refreshKey="1"}:{refreshKey?:string}){
  return <TooltipProvider><SheetCalculationMark state={calculation.state}/><SheetCalculationNotice state={calculation.state} busy={calculation.busy} failed={calculation.failed} onDecide={calculation.decide} onDownload={onDownload}/></TooltipProvider>
 }
 const wait=(ms=0)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms)})
-beforeEach(()=>{vi.useFakeTimers();onReady.mockReset();source={read:vi.fn<SheetCalculationSource["read"]>(),decide:vi.fn<SheetCalculationSource["decide"]>()}})
-afterEach(()=>{cleanup();vi.useRealTimers()})
+beforeEach(()=>{vi.useFakeTimers();vi.spyOn(Math,'random').mockReturnValue(0);onReady.mockReset();source={read:vi.fn<SheetCalculationSource["read"]>(),decide:vi.fn<SheetCalculationSource["decide"]>()}})
+afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks()})
 
 it("says nothing about a Sheet that can be edited, and asks once",async()=>{
  source.read.mockResolvedValue(at({}))
@@ -108,8 +108,24 @@ it("waits for the check of a file nobody checked, and leaves the one on screen o
  expect(screen.queryByRole("status")).toBeNull();expect(onReady).not.toHaveBeenCalled()
  await wait(20000);expect(source.read).toHaveBeenCalledTimes(2)
 })
+it("asks again, less and less often, when nobody answers, and gives up in the end",async()=>{
+ source.read.mockRejectedValue(new Error("busy"))
+ render(<Host/>);await wait(5999);expect(source.read).toHaveBeenCalledTimes(2)
+ await wait(1);expect(source.read).toHaveBeenCalledTimes(3)
+ await wait(6000);expect(source.read).toHaveBeenCalledTimes(4)
+ await wait(12_000);expect(source.read).toHaveBeenCalledTimes(5)
+ await wait(24_000);expect(source.read).toHaveBeenCalledTimes(6)
+ await wait(300_000);expect(source.read).toHaveBeenCalledTimes(6);expect(onReady).not.toHaveBeenCalled()
+})
 it("does not keep asking about a Sheet that is being edited",async()=>{
  source.read.mockResolvedValue(at({state:"unchecked"}))
  render(<Host/>);await wait(20000)
  expect(screen.queryByRole("status")).toBeNull();expect(source.read).toHaveBeenCalledTimes(1)
+})
+it("spreads the repeated questions, so many Sheets do not ask a returning server at once",async()=>{
+ vi.spyOn(Math,'random').mockReturnValue(.8)
+ source.read.mockRejectedValue(new Error('503'))
+ render(<Host/>);await wait()
+ await wait(3500);expect(source.read).toHaveBeenCalledTimes(1)
+ await wait(200);expect(source.read).toHaveBeenCalledTimes(2)
 })

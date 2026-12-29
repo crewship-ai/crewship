@@ -15,7 +15,7 @@ function mount() {
   return { client, ...render(<QueryClientProvider client={client}><textarea aria-label="Comment draft" defaultValue="Keep this draft" /><ArtifactDashboardPreview {...props} /></QueryClientProvider>) }
 }
 beforeEach(() => { mock.send.mockReset().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(data())))); props.onSelect.mockReset() })
-afterEach(() => vi.unstubAllEnvs())
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 it("keeps the same physical opaque frame and comment draft across a data-only update", async () => {
   const view = mount(), frame = await screen.findByTitle("Dashboard") as HTMLIFrameElement, source = frame.srcdoc
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts"); expect(frame.hasAttribute("credentialless")).toBe(true)
@@ -63,4 +63,53 @@ it("rejects two individually valid collections above the aggregate wire budget w
   await screen.findByText("The app’s data exceeds the preview limit")
   expect(screen.queryByTitle("Dashboard")).toBeNull()
   expect(mock.send).toHaveBeenCalledTimes(2)
+})
+
+const versioned = () => {
+  paints = []; vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => paints.push(run)); vi.stubGlobal("cancelAnimationFrame", (id: number) => { paints[id - 1] = () => {} })
+  const gates: Record<number, (response: Response) => void> = {}
+  mock.send.mockImplementation(url => { const version = Number(/version=(\d+)/.exec(String(url))![1]); return version === 2 ? Promise.resolve(new Response(JSON.stringify(data()))) : new Promise(resolve => { gates[version] = resolve }) })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  const tree = (codeVersion: number, patch = {}) => <QueryClientProvider client={client}><ArtifactDashboardPreview {...props} {...patch} codeVersion={codeVersion} /></QueryClientProvider>
+  return { client, gates, tree, ...render(tree(2)) }
+}
+const frames = () => screen.queryAllByTitle("Dashboard") as HTMLIFrameElement[]
+const seen = () => frames().filter(frame => frame.style.opacity === "1")
+// A frame is drawn when the test says so: jsdom loads frames, and paints, on its own.
+let paints: FrameRequestCallback[] = []
+const paint = () => act(async () => { for (let i = 0; i < 2; i++) { const due = paints; paints = []; due.forEach(run => run(0)) } })
+async function drawn(frame: HTMLIFrameElement) { fireEvent.load(frame); await paint() }
+
+it("keeps the version on screen, with its newest rows, until the next one is drawn with its data", async () => {
+  const view = versioned(); const old = await screen.findByTitle("Dashboard") as HTMLIFrameElement
+  await drawn(old)
+  mock.send.mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify(data(24)))))
+  await act(async () => { await view.client.invalidateQueries() })
+  const post = vi.spyOn(old.contentWindow!, "postMessage")
+  view.rerender(view.tree(3)); await act(async () => {})
+  expect(screen.queryByText("Loading the app’s data…")).toBeNull()
+  expect(seen()).toEqual([old]); expect(old.inert).toBe(true)
+  expect(post.mock.calls.every(([message]) => message.collections[0].documents[0].value.revenue === 24)).toBe(true)
+  await waitFor(() => expect(view.gates[3]).toBeTypeOf("function"))
+  await act(async () => { view.gates[3](new Response(JSON.stringify(data(36, 3)))) })
+  await waitFor(() => expect(frames()).toHaveLength(2))
+  expect(seen()).toEqual([old]); expect(frames()[0]).toBe(old)
+  const next = frames()[1]
+  await drawn(next)
+  expect(frames()).toEqual([next]); expect(seen()).toEqual([next]); expect(next.inert).toBe(false)
+})
+
+it.each([403, 500])("shows nothing of the version before when the next one is answered with %s", async status => {
+  const view = versioned(); await drawn(await screen.findByTitle("Dashboard") as HTMLIFrameElement)
+  view.rerender(view.tree(3)); await waitFor(() => expect(view.gates[3]).toBeTypeOf("function"))
+  await act(async () => { view.gates[3](new Response("{}", { status })) })
+  await waitFor(() => expect(frames()).toHaveLength(0))
+  view.rerender(view.tree(4)); await act(async () => {})
+  expect(frames()).toHaveLength(0)
+})
+
+it("does not keep another screen of the App in view", async () => {
+  const view = versioned(); await drawn(await screen.findByTitle("Dashboard") as HTMLIFrameElement)
+  view.rerender(view.tree(3, { path: "other.html" })); await act(async () => {})
+  expect(frames()).toHaveLength(0)
 })

@@ -116,7 +116,7 @@ export function RoutineReachCard({
 }
 
 function AgentRow({ workspaceId, agent }: { workspaceId: string; agent: WorkspaceAgentIdentity }) {
-  const { toolkits, channels, loading } = useAgentReach(workspaceId, agent.id)
+  const { toolkits, channels, loading, error, refresh } = useAgentReach(workspaceId, agent.id)
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -124,7 +124,7 @@ function AgentRow({ workspaceId, agent }: { workspaceId: string; agent: Workspac
 
       {loading ? (
         <Skeleton className="h-4 w-24 rounded" />
-      ) : toolkits.length === 0 && channels.length === 0 ? (
+      ) : toolkits.length === 0 && channels.length === 0 && !error ? (
         <span className="text-[11px] text-muted-foreground">
           — reaches nothing outside Crewship
         </span>
@@ -158,6 +158,7 @@ function AgentRow({ workspaceId, agent }: { workspaceId: string; agent: Workspac
               <span className="capitalize">{c.provider || c.type}</span>
             </span>
           ))}
+          {error && <p role="alert" className="text-label text-destructive">{error} <button type="button" className="underline" onClick={() => void refresh()}>Retry</button></p>}
         </>
       )}
     </div>

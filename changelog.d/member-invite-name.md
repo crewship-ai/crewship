@@ -1,0 +1,1 @@
+- **CLI invitations omitted the member’s name and user ID.** Use `workspace member invite --full-name` to name a new account and read `user_id` from the JSON response to set its permissions.

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 const api = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: vi.fn() }))
-import { pageGrantDefaultLevel, normalizePageGrants, normalizePageGrantsDocument, pageGrantLevelsFor, normalizePageVersions, toPageOwner, pagePanelCount, usePageGrants, usePageVersions, usePageGrantWrite, usePageGrantRevoke, usePageRollback, pageWriteFailureMessage, type WirePageDetail } from "@/hooks/use-page-grants"
+import { pageGrantDefaultLevel, normalizePageGrants, normalizePageGrantsDocument, pageGrantLevelsFor, pageGrantNextLevel, normalizePageVersions, toPageOwner, pagePanelCount, usePageGrants, usePageVersions, usePageGrantWrite, usePageGrantRevoke, usePageRollback, pageWriteFailureMessage, type WirePageDetail } from "@/hooks/use-page-grants"
 
 const clients: QueryClient[] = []
 function setup() {
@@ -196,4 +196,13 @@ it("offers Propose to agents only and starts an agent on a Document at Propose",
 it("keeps a listed agent propose grant", () => {
   const out = normalizePageGrants({ page: "doc", grants: [{ subject_type: "agent", subject: "writer", subject_id: "a1", level: "propose", granted_by: "o@example.test", granted_by_user_id: "u1", granted_at: "2026-11-09T00:00:00Z", live: true }] })
   expect(out.map((g) => g.level)).toEqual(["propose"])
+})
+
+it("falls back to the default level only when the chosen one includes it", () => {
+  expect(pageGrantNextLevel("write", "read")).toBe("read")
+  expect(pageGrantNextLevel("write", "propose")).toBe("propose")
+  expect(pageGrantNextLevel("read", "propose")).toBe("read")
+  expect(pageGrantNextLevel("read", "produce")).toBe("read")
+  expect(pageGrantNextLevel("write", "produce")).toBe("write")
+  expect(pageGrantNextLevel("produce", "produce")).toBe("produce")
 })

@@ -54,6 +54,9 @@ test.describe("desktop shell", () => {
     await seed(page, PINNED)
     await page.goto("/issues")
     const header = page.locator("header").first()
+    // The global header renders before the workspace and crew data. Wait for
+    // the Issues page to mount its actions in that header.
+    await header.getByRole("group", { name: "Issues", exact: true }).waitFor()
     await expect(header.getByRole("button", { name: /new issue/i })).toBeVisible()
     expect(await header.locator("button.bg-primary-strong, a.bg-primary-strong").count()).toBeLessThanOrEqual(1)
   })

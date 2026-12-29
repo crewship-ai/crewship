@@ -9,6 +9,7 @@
 // read, tested and published like any other change (the old Copy posted to
 // /pipelines/save and put an untested copy live).
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Copy, Download, Link2, MoreHorizontal, Power, PowerOff, SquareTerminal, Trash2 } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -33,12 +34,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { deleteResult } from "@/lib/delete-result"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { extractProblemDetail } from "@/lib/problem-details"
 import { routinePermissions } from "@/lib/routine-governance"
 import { saveRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
 import { SLUG_RE, slugFromName } from "@/lib/routine-wizard"
+import { fullLink } from "@/lib/public-address"
 import type { RoutineDetail } from "./routines-detail-panel"
 
 async function problemMessage(res: Response, fallback: string): Promise<string> {
@@ -173,22 +176,28 @@ export function RoutineActionsMenu({
   }
 
   const copy = (text: string, done: string) => {
-    void navigator.clipboard?.writeText(text).then(
+    void writeClipboard(text).then(
       () => toast.success(done),
       () => toast.error("Could not copy"),
     )
   }
 
   const remove = async () => {
-    const res = await apiFetch(
+    const result = await deleteResult(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(routine.slug)}`,
-      { method: "DELETE" },
     )
-    if (!res.ok) {
+    if (result.kind === "unknown") {
+      toast.info("Deletion not confirmed. Check the routine list.")
+      onChanged()
+      return
+    }
+    if (result.kind === "refused") {
+      const res = result.response
       toast.error("Could not delete the routine", { description: await problemMessage(res, `The server refused (${res.status}).`) })
       throw new Error("delete refused")
     }
-    toast.success(`${displayName} deleted`, { description: "Its run history stays readable in Activity." })
+    if (result.kind === "unavailable") toast.info("This routine is no longer available.")
+    else toast.success(`${displayName} deleted`, { description: "Its run history stays readable in Activity." })
     onChanged()
     onDeleted?.()
   }
@@ -220,7 +229,7 @@ export function RoutineActionsMenu({
             Copy CLI command
           </DropdownMenuItem>
           <DropdownMenuItem
-            onSelect={() => copy(`${window.location.origin}/routines?${new URLSearchParams({ slug: routine.slug })}`, "Link copied")}
+            onSelect={() => copy(fullLink(`/routines?${new URLSearchParams({ slug: routine.slug })}`), "Link copied")}
           >
             <Link2 className="h-3.5 w-3.5" />
             Copy link

@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -102,7 +103,9 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	if err != nil {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonFeatureOff, nil)
 	}
-	adapter = craftagent.EngineScoped{Adapter: adapter, Engine: engine}
+	var author string
+	_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM agents WHERE id=? AND workspace_id=?`, a.AgentID, a.WorkspaceID).Scan(&author)
+	adapter = craftagent.EngineScoped{Adapter: adapter, Engine: engine, Author: author}
 	host := &craftAgentHost{m: m, e: e, store: store}
 	svc := &craftagent.Service{Flags: craftagent.DBFlags{DB: m.human.pages.db}, Store: host, Leases: host, Ledger: &craftAgentDBLedger{m: m}, Auditor: host, Notifier: host, Confirmations: &craftAgentConfirmations{m: m}, Copies: host}
 	if e.chat == nil {
@@ -141,6 +144,8 @@ type craftAgentHost struct {
 	m     *craftNativeAgentManager
 	e     *craftNativeAgentEntry
 	store *mooring.NativeStore
+	// pictures are the files the call reads, or nil.
+	pictures *craftRunPictures
 }
 
 func (h *craftAgentHost) authorised(ctx context.Context) error {
@@ -219,6 +224,9 @@ func (h *craftAgentHost) Save(ctx context.Context, b craftagent.Binding, lease c
 	// at all (mooring.NativeRecord runs on the saving transaction).
 	receipt, err := h.store.SaveRecorded(ctx, l, base, candidate, func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, _ []byte) error {
 		rec.Version = r.Version
+		if err := h.pictures.allowed(ctx, tx, b, b.Document.PageID, rec.RequestID, rec.ParamsSHA256); err != nil {
+			return err
+		}
 		var e error
 		if notify, auditID, e = h.m.appendCraftAgentTool(ctx, tx, h.e, rec); e != nil {
 			return e
@@ -297,6 +305,7 @@ func (m *craftNativeAgentManager) recordCraftAgentTool(ctx context.Context, e *c
 		return "", err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	notify, id, err := m.appendCraftAgentTool(ctx, tx, e, rec)
 	if err != nil {
 		return "", err

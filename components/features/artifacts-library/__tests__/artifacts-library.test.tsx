@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { useEffect, useImperativeHandle, useState } from "react"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
@@ -35,6 +36,7 @@ vi.mock("@/components/features/chat/artifact-context/viewer/artifact-viewer-pane
     select: { on: false, available: false, toggle: () => {}, hint: null }, canvasRef: { current: null }, waiting: 0,
   })}</div>,
 }))
+vi.mock("@/hooks/use-layout-breakpoint", async original => ({ ...await original<object>(), useLayoutBreakpoint: () => state.mobile ? "phone" : "desktop" }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => state.mobile }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
@@ -87,8 +89,11 @@ vi.mock("@/components/features/pages/artifact-project", async () => {
     return <div data-testid="project-view" data-slug={slug} data-version={initialVersion ?? ""} data-read-only={String(host?.readOnly)} data-shared-href={host?.versionHref(2)} />
   } }
 })
-vi.mock("../edit/frame-page-editor", () => ({ FramePageEditor: ({ pageId, onLeave }: { pageId: string; onLeave: (reason: "done" | "deleted") => void }) =>
-  <div data-testid="page-editor" data-page={pageId}><button type="button" onClick={() => onLeave("done")}>Back to view</button></div> }))
+const requestDone = vi.hoisted(() => vi.fn())
+vi.mock("../edit/frame-page-editor", () => ({ FramePageEditor: ({ pageId, onLeave, doneRef }: { pageId: string; onLeave: (reason: "done" | "deleted") => void; doneRef: React.Ref<() => void> }) => {
+  useImperativeHandle(doneRef, () => () => { if (requestDone() !== false) onLeave("done") })
+  return <div data-testid="page-editor" data-page={pageId}><button type="button" onClick={() => onLeave("done")}>Back to view</button></div>
+} }))
 vi.mock("../kinds/legacy/legacy-views", () => ({
   LegacyDeckBody: ({ pageId }: { pageId: string }) => <div data-testid="legacy-deck" data-page={pageId} />,
   LegacyWorkbookBody: ({ pageId }: { pageId: string }) => <div data-testid="legacy-workbook" data-page={pageId} />,
@@ -106,16 +111,19 @@ vi.mock("../sharing/bulk-actions", () => ({
 }))
 
 // A test may put a part whose code has not arrived in place of the real one.
-const parts = vi.hoisted(() => ({ detail: null as React.ComponentType<object> | null, dialog: null as React.ComponentType<object> | null }))
+const parts = vi.hoisted(() => ({ detail: null as React.ComponentType<object> | null, dialog: null as React.ComponentType<object> | null, share: null as React.ComponentType<object> | null, folder: null as React.ComponentType<object> | null }))
 vi.mock("../later", async importOriginal => {
   const real = await importOriginal<typeof import("../later")>()
-  const either = (name: "detail" | "dialog", Real: React.ComponentType<object>) => (props: object) => { const Part = parts[name] ?? Real; return <Part {...props} /> }
-  return { ...real, LaterArtifactDetail: either("detail", real.LaterArtifactDetail as unknown as React.ComponentType<object>), LaterNewArtifactDialog: either("dialog", real.LaterNewArtifactDialog as unknown as React.ComponentType<object>) }
+  const either = (name: keyof typeof parts, Real: React.ComponentType<object>) => (props: object) => { const Part = parts[name] ?? Real; return <Part {...props} /> }
+  return { ...real, LaterArtifactDetail: either("detail", real.LaterArtifactDetail as unknown as React.ComponentType<object>), LaterNewArtifactDialog: either("dialog", real.LaterNewArtifactDialog as unknown as React.ComponentType<object>),
+    LaterShareDialog: either("share", real.LaterShareDialog as unknown as React.ComponentType<object>), LaterFolderSettingsDialog: either("folder", real.LaterFolderSettingsDialog as unknown as React.ComponentType<object>) }
 })
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { filtersFromParams, filtersToParams, type LibraryFilters } from "../library-filter"
 import { fetchLater, later } from "../later"
+import { toast } from "@/lib/toast"
 
 // Here already, as after a moment on the library; later.test.tsx covers the wait.
 beforeAll(async () => { await fetchLater() })
@@ -154,6 +162,23 @@ const openNewMenu = () => { fireEvent.click(screen.getByRole("button", { name: "
 const newFrom = (name: string) => fireEvent.click(within(openNewMenu()).getByRole("button", { name }))
 const openAll = () => fireEvent.click(screen.getByRole("tab", { name: /All artifacts/ }))
 
+it("says who can open a private item, and claims nothing about a Word shared with a crew", () => {
+  state.pages = [
+    wire({ slug: "back", name: "Returned", artifact_kind: "project", artifact_shared_version: 3, private_audience: true }),
+    wire({ slug: "own", name: "Own notes", artifact_kind: "word", private_audience: true }),
+    wire({ slug: "crew", name: "Crew plan", artifact_kind: "word", private_audience: false }),
+  ]
+  renderLibrary()
+  openAll()
+  fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
+  const card = (name: string) => shelfCards().find(entry => within(entry).queryByRole("heading", { name }))!
+  const onlyThey = "Private: only the owner and workspace administrators can open it"
+  expect(within(card("Returned")).getByText("Was shared v3")).toHaveAttribute("title", onlyThey)
+  expect(within(card("Own notes")).getByText("Not shared")).toHaveAttribute("title", onlyThey)
+  expect(within(card("Crew plan")).queryByText(/shared/i)).toBeNull()
+  expect(card("Crew plan").querySelector("[title*='shared']")).toBeNull()
+})
+
 it("lists every kind with something in it, a panel Page as an App, and keeps empty items in their own view", () => {
   renderLibrary()
   openAll()
@@ -164,7 +189,8 @@ it("lists every kind with something in it, a panel Page as an App, and keeps emp
   expect(screen.getAllByRole("list", { name: "Artifacts" })).toHaveLength(1)
   expect(within(cards[0]).getByText("App")).toBeTruthy()
   expect(within(cards[0]).getByText("Shared v2")).toBeTruthy()
-  expect(within(cards[1]).getByText("Not shared")).toBeTruthy()
+  // People may open it through a crew or a folder without any shared version, so nothing is claimed.
+  expect(within(cards[1]).queryByText(/shared/i)).toBeNull()
   expect(within(cards[2]).queryByText(/shared/i)).toBeNull()
   // A Page of data panels is an App in the UI's words: neither "Page" nor "Dashboard" is a label.
   expect(within(cards[3]).getByText("App")).toBeTruthy()
@@ -366,6 +392,7 @@ it("does not offer New artifact to a member who cannot create Pages, whatever th
   renderLibrary()
   expect(screen.getByText("No artifacts yet")).toBeTruthy()
   expect(screen.queryByRole("button", { name: "New artifact" })).toBeNull()
+  expect(screen.getByText("Ask an agent in Chat to make an app or a document.")).toBeTruthy()
 })
 
 it("offers New artifact in the bar, on Home and in the empty state to a member who can create", () => {
@@ -527,6 +554,23 @@ it.each([true, false])("?edit=1 opens the App source editor inside the frame (pr
   expect(screen.queryByTestId("viewer-panel")).toBeNull()
 })
 
+it.each([false, true])("Done editing respects the Page editor's decision to stay (mobile %s)", async mobile => {
+  state.mobile = mobile
+  requestDone.mockReset().mockReturnValueOnce(false)
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(mobile ? 390 : 1200)
+  const onEdit = vi.fn()
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-weekly" onSelect={state.select} edit onEditChange={onEdit} />))
+  width.mockRestore()
+  const frame = document.querySelector("[data-artifact-frame]")
+  expect(frame).toHaveAttribute("data-layout", mobile ? "phone" : "desktop")
+  expect(frame).toHaveAttribute("data-header-room", mobile ? "least" : "full")
+  await openTitleMenu("Weekly report")
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Done editing/ }))
+  expect(requestDone).toHaveBeenCalled()
+  expect(onEdit).not.toHaveBeenCalled()
+  expect(screen.getByTestId("page-editor")).toBeInTheDocument()
+})
+
 it("?edit=1 opens the panel editor inside the frame, and Done editing returns to the view", async () => {
   const onEdit = vi.fn()
   render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-weekly" onSelect={state.select} edit onEditChange={onEdit} />))
@@ -629,6 +673,35 @@ it.each([
   expect(screen.getByRole("heading", { name: heading })).toBeTruthy()
   fireEvent.click(screen.getAllByRole("button", { name: /Back to Artifacts|All artifacts/ })[0])
   expect(state.select).toHaveBeenCalledWith(null)
+})
+
+it.each([
+  ["signedout", "Sign in to open this artifact"],
+  ["denied", "You don’t have access"],
+  ["missing", "This artifact doesn’t exist"],
+])("an open artifact shows the %s gate also when the server refuses the whole catalog", (access, heading) => {
+  state.item = "page-brief"
+  const view = renderLibrary()
+  // Taken out of the workspace while it is open: the next read of the catalog is refused.
+  state.pages = []; state.error = "Not a member of this workspace"; state.access = "loading"
+  view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
+  expect(screen.getByLabelText("Loading artifact")).toBeTruthy()
+  expect(screen.queryByText("Artifacts could not be loaded")).toBeNull()
+  state.access = access
+  view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
+  expect(screen.getByRole("heading", { name: heading })).toBeTruthy()
+  expect(screen.queryByText("Artifacts could not be loaded")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+})
+
+it.each(["ok", "unknown"])("a catalog that failed offers Try again when the artifact's own answer is %s", access => {
+  state.pages = []; state.error = "pages: 503"; state.access = access; state.item = "page-brief"
+  const asked = ["artifact-access", "ws1", "@page-brief"]
+  client.setQueryData(asked, { status: 200, chatFile: false })
+  renderLibrary()
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+  expect(state.refresh).toHaveBeenCalled()
+  expect(client.getQueryState(asked)?.isInvalidated).toBe(true)
 })
 
 it("an open artifact is a level of the panel: ‹ the list it came from, its name, and that list to move along", () => {
@@ -1046,6 +1119,33 @@ it("says that a New dialog is loading while its code is on its way", () => {
   } finally { parts.dialog = null }
 })
 
+it.each(["share", "folder"] as const)("says that the %s dialog is loading and when it did not arrive, keeps the focus on its button, and opens it the next time", async name => {
+  let fail!: (error: Error) => void
+  const Dialog = () => <div role="dialog" />
+  const load = vi.fn<() => Promise<React.ComponentType>>().mockImplementationOnce(() => new Promise((_, no) => { fail = no })).mockResolvedValue(Dialog)
+  parts[name] = later(load)
+  const said = vi.spyOn(toast, "error").mockImplementation(() => "")
+  try {
+    if (name === "folder") {
+      state.folders = [{ id: "f1", slug: "sales", name: "Sales", pageCount: 1 }]
+      state.pages = [wire({ slug: "site", id: "page-site", name: "Pricing site", artifact_kind: "project", folder: "sales" } as Partial<WirePage>)]
+    }
+    renderLibrary()
+    if (name === "folder") fireEvent.click(screen.getByRole("button", { name: /^Sales/ }))
+    else { asList(); fireEvent.click(screen.getByRole("button", { name: /^Pricing site/ })) }
+    const button = screen.getByRole("button", { name: name === "folder" ? "Folder settings" : "Share" })
+    button.focus()
+    fireEvent.click(button)
+    expect(screen.getByText("Loading…").getAttribute("role")).toBe("status")
+    await act(async () => fail(new Error("offline")))
+    expect(screen.queryByText("Loading…")).toBeNull()
+    expect(said).toHaveBeenCalledWith(`${name === "folder" ? "Folder settings" : "Share"} could not be opened. Reload the page and try again.`)
+    expect(document.activeElement).toBe(button)
+    fireEvent.click(button)
+    expect(await screen.findByRole("dialog")).toBeTruthy()
+  } finally { parts[name] = null; said.mockRestore() }
+})
+
 it("marks what an agent created, an App or a Craft file, and filters it in the panel", () => {
   state.pages = [
     wire({ slug: "site", id: "page-site", name: "Pricing site", artifact_kind: "project", created_by_agent: true }),
@@ -1060,4 +1160,71 @@ it("marks what an agent created, an App or a Craft file, and filters it in the p
   fireEvent.click(within(screen.getByRole("group", { name: "Origin" })).getByText("Created by an agent"))
   expect(screen.queryByRole("button", { name: "Open Calculator" })).toBeNull()
   expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
+})
+
+it("keeps the open artifact on the screen while its older address becomes the ID", () => {
+  let mounted = 0
+  parts.detail = function Detail() { useEffect(() => { mounted++ }, []); return <p>THE ARTIFACT</p> }
+  try {
+    const view = render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="site" onSelect={state.select} onCanonical={() => {}} />))
+    const shown = screen.getByText("THE ARTIFACT")
+    view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-site" onSelect={state.select} onCanonical={() => {}} />))
+    expect(screen.getByText("THE ARTIFACT")).toBe(shown)
+    expect(mounted).toBe(1)
+  } finally { parts.detail = null }
+})
+
+it("does not draw an artifact from /artifacts?item=<slug> that the move to its ID would throw away", () => {
+  parts.detail = () => <p>THE ARTIFACT</p>
+  try {
+    const canonical = vi.fn()
+    render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="site" bySlug onSelect={state.select} onCanonical={canonical} />))
+    expect(canonical).toHaveBeenCalledWith("page-site")
+    expect(screen.queryByText("THE ARTIFACT")).toBeNull()
+    expect(screen.getByLabelText("Loading artifact")).toBeInTheDocument()
+  } finally { parts.detail = null }
+})
+
+// The route keeps the filters in the address, which answers after the key press.
+it("keeps what is typed in the search while the address answers late, and follows Back and Clear", () => {
+  const answers: (() => void)[] = []
+  let arrive = (_: string) => {}
+  function Late() {
+    const [address, setAddress] = useState("")
+    arrive = setAddress
+    return <ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={filtersFromParams(new URLSearchParams(address))}
+      onFiltersChange={(next: LibraryFilters) => { answers.push(() => setAddress(filtersToParams(next).toString())) }} />
+  }
+  render(withQuery(<Late />))
+  const search = screen.getByLabelText("Search artifacts")
+  act(() => search.focus())
+  const type = (value: string) => fireEvent.change(search, { target: { value } })
+  type("P")
+  expect(search).toHaveValue("P")
+  type("")
+  type("Př")
+  for (const answer of answers) {
+    act(answer)
+    expect(search).toHaveValue("Př")
+  }
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate")) })
+  act(() => arrive(""))
+  expect(search).toHaveValue("")
+  type("nothing has this name")
+  act(answers[3])
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+  expect(search).toHaveValue("")
+})
+
+it("keeps the search typed a moment ago when a kind is chosen before the address answers", () => {
+  const asked: LibraryFilters[] = []
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={filtersFromParams(new URLSearchParams())} onFiltersChange={next => { asked.push(next) }} />))
+  const search = screen.getByLabelText("Search artifacts")
+  act(() => search.focus())
+  fireEvent.change(search, { target: { value: "p" } })
+  const kinds = screen.getByRole("group", { name: "Show kind" })
+  fireEvent.click(within(kinds).getAllByRole("button")[1])
+  expect(asked[1].kinds).toHaveLength(1)
+  expect(asked[1].q).toBe("p")
+  expect(search).toHaveValue("p")
 })

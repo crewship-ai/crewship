@@ -38,7 +38,7 @@ func coreResourceRequestSchemaCatalogV2() (map[string]DomainSchema, map[string]a
 		"name": str(), "slug": str(), "preferred_language": nullable(str()),
 	}, "name", "slug"))
 	request("CoreWorkspaceUpdateRequestV2", object(map[string]any{
-		"name": nullable(str()), "slug": nullable(str()), "preferred_language": nullable(str()), "pages_theme": pagesThemeSchema(), "appearance_default": appearanceDefaultSchema(),
+		"name": nullable(str()), "slug": nullable(str()), "preferred_language": nullable(str()), "pages_theme": pagesThemeSchema(), "pages_theme_changes": pagesThemeChangesSchema(), "appearance_default": appearanceDefaultSchema(),
 		"allow_privileged_credentials": nullable(boolean()), "run_retention_days": nullable(integer()),
 		"credential_audit_retention_days": nullable(integer()), "audit_log_retention_days": nullable(integer()),
 		// #2233 — approvals_queue sweep window; 0 is keep-forever, as for
@@ -130,6 +130,14 @@ func coreResourceRequestSchemaCatalogV2() (map[string]DomainSchema, map[string]a
 	}, "name", "value"))
 	request("CoreCredentialUpdateRequestV2", object(map[string]any{
 		"name": nullable(str()), "description": nullable(str()), "type": nullable(str()), "provider": nullable(str()), "scope": nullable(str()), "crew_id": nullable(str()), "crew_ids": nullable(stringArray), "account_label": nullable(str()), "account_email": nullable(str()), "token_expires_at": nullable(str()), "security_level": nullable(integer()), "username": nullable(str()),
+		"expected": map[string]any{
+			"type": "object", "additionalProperties": false,
+			"description": "Starting values of the fields this request changes, never the secret value. If one changed since, nothing is saved and the answer is 409 with code changed_elsewhere and the differing fields in current.",
+			"properties": map[string]any{
+				"name": str(), "description": nullable(str()), "provider": str(), "tags": nullable(stringArray), "token_expires_at": nullable(str()),
+				"username": nullable(str()), "scope": nullable(str()), "crew_ids": nullable(stringArray),
+			},
+		},
 	}))
 	request("CoreCredentialFieldRequestV2", object(map[string]any{"key": str(), "value": str(), "is_secret": nullable(boolean()), "ordinal": nullable(integer())}, "value"))
 	request("CoreCredentialBindingRequestV2", object(map[string]any{"credential_id": str(), "scope": str(), "crew_id": nullable(str()), "agent_id": nullable(str()), "slot": str()}, "credential_id", "scope", "slot"))
@@ -165,5 +173,13 @@ func coreResourceRequestSchemaCatalogV2() (map[string]DomainSchema, map[string]a
 	add("POST", "/api/v1/credentials/bindings", "CoreCredentialBindingRequestV2")
 	add("POST", "/api/v1/credentials/{credentialId}/rotate", "CoreCredentialRotationRequestV2")
 	add("POST", "/api/v1/agents/{agentId}/credentials", "CoreAgentCredentialRequestV2")
+	for _, method := range []string{"PATCH", "PUT"} {
+		route := routes[method+" /api/v1/credentials/{credentialId}"]
+		route.StatusResponses = changedElsewhereResponse(map[string]any{
+			"name": str(), "description": str(), "provider": str(), "tags": stringArray, "token_expires_at": nullable(str()),
+			"username": str(), "scope": str(), "crew_ids": stringArray,
+		})
+		routes[method+" /api/v1/credentials/{credentialId}"] = route
+	}
 	return routes, components
 }

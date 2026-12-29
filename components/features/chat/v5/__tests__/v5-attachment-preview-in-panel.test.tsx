@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -19,6 +20,9 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
 }))
 
 import { V5RightPanel } from "../panel/v5-right-panel"
+import { V5TopDocument } from "../panel/top-document"
+import { useTopDocument } from "../panel/use-top-document"
+import type { V5PanelTab } from "../panel/types"
 import { forgetOpenedChatDocuments } from "@/lib/crew-files/chat-document"
 
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
@@ -63,12 +67,19 @@ beforeEach(() => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 })
 })
 
+/** The panel with the document the chat keeps on top of it, as ChatPanel wires them. */
+function Panel() {
+  const [tab, setTab] = useState<V5PanelTab>("files")
+  const { target, opener, show, closed } = useTopDocument("chat1")
+  return <V5RightPanel sessionId="chat1" agentId="a1" agentName="Scout" crewName="Operations" executionProfile="trusted" open onOpenChange={vi.fn()} workspaceId="ws"
+    activeTab={tab} onTabChange={setTab} onCloseDocument={vi.fn()} onAddFileToMessage={vi.fn()} runActive={false}
+    onOpenAttachment={(att, from) => show({ craft: att, path: att.path, name: att.filename, contentType: att.contentType, src: "" }, from)}
+    openDocument={target && { id: `attachment:${target.craft?.id}`, title: target.name, opener, content: <V5TopDocument target={target} workspaceId="ws" agentId="a1" onClose={closed} /> }} />
+}
+
 function renderPanel() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}>
-    <V5RightPanel sessionId="chat1" agentId="a1" agentName="Scout" crewName="Operations" executionProfile="trusted" open onOpenChange={vi.fn()} workspaceId="ws"
-      activeTab="files" onTabChange={vi.fn()} openDocument={null} onCloseDocument={vi.fn()} onAddFileToMessage={vi.fn()} runActive={false} />
-  </QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><Panel /></QueryClientProvider>)
 }
 
 const documentPosts = () => api.fetch.mock.calls.filter(([u, init]) => /\/attachments\/[^/]+\/document\?/.test(String(u)) && (init as RequestInit | undefined)?.method === "POST")
@@ -96,6 +107,21 @@ describe("a chat attachment clicked in Files", () => {
     expect(await within(await screen.findByTestId("chat-attachment-craft")).findByTestId("craft-editor")).toHaveAttribute("data-page", "page-at1")
     expect(documentPosts()).toHaveLength(1)
     expect(artifactWrites()).toEqual([])
+  })
+
+  it("keeps the same editor through Work and back, and hides it there", async () => {
+    attachments = [{ id: "at2", filename: "Brief.docx" }]
+    application = "wordcraft"
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Brief\.docx/ }))
+    const editor = await screen.findByTestId("craft-editor")
+    for (const tab of ["work", "memory", "artifacts", "files"]) {
+      fireEvent.click(screen.getByTestId(`v5-rail-${tab}`))
+      expect(screen.getByTestId("craft-editor")).toBe(editor)
+      if (tab === "work" || tab === "memory") expect(editor).not.toBeVisible()
+      else expect(editor).toBeVisible()
+    }
+    expect(documentPosts()).toHaveLength(1)
   })
 
   it("shows the read-only preview and says why when Sheet isn't turned on", async () => {

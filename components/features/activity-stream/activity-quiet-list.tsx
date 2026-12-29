@@ -11,6 +11,7 @@
 // (runs, agent work), changes (journal records) and stories (several updates
 // to one object on one day).
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import Link from "next/link"
 import { ChevronRight, CircleDot, ExternalLink, Hand, Link2, RotateCcw, Square, Workflow } from "lucide-react"
@@ -39,6 +40,7 @@ import { formatDurationMs } from "@/lib/activity-stream"
 import { apiFetch } from "@/lib/api-fetch"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
+import { fullLink } from "@/lib/public-address"
 
 import { CHANGE_ICON, SOURCE_ICON, type AgentResolver } from "./activity-feed-table"
 
@@ -256,8 +258,8 @@ function TextLink({ onClick, children }: { onClick: () => void; children: React.
 
 function copyLink(param: string, id: string) {
   if (typeof window === "undefined") return
-  const url = `${window.location.origin}/activity?${param}=${encodeURIComponent(id)}`
-  void navigator.clipboard?.writeText(url).then(
+  const url = fullLink(`/activity?${param}=${encodeURIComponent(id)}`)
+  void writeClipboard(url).then(
     () => toast.success("Link copied"),
     () => toast.error("Could not copy the link"),
   )

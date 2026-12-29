@@ -83,7 +83,7 @@ func TestInitRunE_HappyPathBootstrap(t *testing.T) {
 		t.Fatalf("bootstrap calls = %d", len(calls))
 	}
 	body := string(calls[0].Body)
-	if !strings.Contains(body, `"setup_token":"`+code+`"`) || strings.Contains(stderr, code) {
+	if !strings.Contains(body, `"setup_token":"`+code+`"`) || strings.Contains(stderr, code) || strings.Contains(stderr, "crewship_cli_tok") || strings.Contains(stderr, "--token") || strings.Contains(stderr, "--password-stdin") {
 		t.Fatal("init must submit the setup code privately in the JSON body")
 	}
 	for _, want := range []string{`"email":"admin@example.com"`, `"full_name":"Admin User"`, `"password":"password123"`} {
@@ -91,7 +91,7 @@ func TestInitRunE_HappyPathBootstrap(t *testing.T) {
 			t.Errorf("bootstrap body missing %s: %s", want, body)
 		}
 	}
-	for _, want := range []string{"Crewship initialized!", "admin@example.com", "ws-1", "crewship_cli_tok", "crewship login --server " + s.URL()} {
+	for _, want := range []string{"Crewship initialized!", "admin@example.com", "ws-1", "crewship login --server '" + s.URL() + "' --email 'admin@example.com'"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("init output missing %q:\n%s", want, stderr)
 		}

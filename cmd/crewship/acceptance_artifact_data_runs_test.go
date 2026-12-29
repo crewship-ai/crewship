@@ -85,7 +85,7 @@ func TestAcceptance_DashboardDataRunsBinary(t *testing.T) {
 	if out, err := run("owner", manifest, "create", "runs-board", "--name", "Runs", "--file", "-"); err != nil {
 		t.Fatalf("create: %v %s", err, out)
 	}
-	if out, err := run("owner", "", "share", "runs-board", "--base-version", "1", "--version", "1"); err != nil {
+	if out, err := run("owner", "", "share", "runs-board", "--base-version", "1", "--version", "1", "--yes"); err != nil {
 		t.Fatalf("share: %v %s", err, out)
 	}
 	if _, err := db.Exec(`INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user','runs-reader','read','runs-owner' FROM pages WHERE workspace_id=? AND slug='runs-board'`, workspace); err != nil {

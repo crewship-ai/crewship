@@ -96,7 +96,10 @@ func (m *craftNativeAgentManager) craftConfirmations(ctx context.Context, now ti
 			return nil, err
 		}
 		v.State, v.ExpiresAt = q.stored, time.Unix(q.expires, 0).UTC().Format(time.RFC3339)
-		q.call.Tool, q.call.Params, q.call.BaseVersion, q.call.ConfirmationID = v.Tool, json.RawMessage(params), v.BaseVersion, v.ID
+		q.call.Tool, q.call.BaseVersion, q.call.ConfirmationID = v.Tool, v.BaseVersion, v.ID
+		if err := restoreCraftConfirmationCall(&q.call, params); err != nil {
+			return nil, err
+		}
 		out = append(out, q)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -296,6 +299,8 @@ func craftConfirmedMessage(reason string) string {
 		return "Nothing was changed: the agent is not allowed to edit this document."
 	case craftagent.ReasonNotBound:
 		return "Nothing was changed: the agent no longer has access to this document. Send it a new message to try again."
+	case craftagent.ReasonSource:
+		return "Nothing was changed: a file can no longer be used, or more people can open the document now. Ask the agent to try again."
 	case craftagent.ReasonLostFidelity, craftagent.ReasonNotSavable:
 		return "Nothing was changed: saving would have lost part of the document."
 	case craftagent.ReasonBusy, craftagent.ReasonInFlight, craftagent.ReasonUncertain, craftagent.ReasonCalculating:

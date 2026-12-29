@@ -117,17 +117,9 @@ var routineWebhooksListCmd = &cobra.Command{
 		client := newAPIClient()
 		ws := client.GetWorkspaceID()
 		slugFilter, _ := cmd.Flags().GetString("slug")
-		resp, err := client.Get(fmt.Sprintf("/api/v1/workspaces/%s/pipeline-webhooks", ws))
+		rows, truncated, err := fetchListPages[WebhookRow](client, fmt.Sprintf("/api/v1/workspaces/%s/pipeline-webhooks", ws))
 		if err != nil {
 			return err
-		}
-		defer resp.Body.Close()
-		if err := cli.CheckError(resp); err != nil {
-			return err
-		}
-		var rows []WebhookRow
-		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
-			return fmt.Errorf("decode response: %w", err)
 		}
 		if slugFilter != "" {
 			out := rows[:0]
@@ -159,14 +151,17 @@ var routineWebhooksListCmd = &cobra.Command{
 			}
 			switch {
 			case f.Format == "yaml":
-				return f.YAML(redacted)
+				return finishList(truncated, f.YAML(redacted))
 			case f.Format == "ndjson":
-				return f.NDJSON(redacted)
+				return finishList(truncated, f.NDJSON(redacted))
 			default:
-				return f.JSON(redacted)
+				return finishList(truncated, f.JSON(redacted))
 			}
 		}
 		if len(rows) == 0 {
+			if truncated {
+				return finishList(true, nil)
+			}
 			fmt.Println("No webhooks in this workspace.")
 			fmt.Println("Create one: crewship routine webhooks create --slug <routine>")
 			return nil
@@ -195,7 +190,7 @@ var routineWebhooksListCmd = &cobra.Command{
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%d\t%s\n",
 				shortID(h.ID), h.Name, routineCell(h.TargetPipelineSlug, h.TargetPipelineVersion), profile, hmac, h.FireCount, lastStatus, h.RateLimitPerMin, enabled)
 		}
-		return w.Flush()
+		return finishList(truncated, w.Flush())
 	},
 }
 
@@ -515,7 +510,7 @@ var routineWebhooksUrlCmd = &cobra.Command{
 			return err
 		}
 		var rows []WebhookRow
-		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+		if err := readListJSON(resp, &rows); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
 		for _, w := range rows {

@@ -56,6 +56,7 @@ func TestMain(m *testing.M) {
 	stopPrefetch := testutil.PrefetchMigratedDBs(2, 4)
 	code := m.Run()
 	stopPrefetch()
+	cleanupAPICLI()
 	cleanupHome()
 	os.Exit(code)
 }

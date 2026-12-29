@@ -59,7 +59,30 @@ func (c *recordingContainer) Exec(ctx context.Context, cfg provider.ExecConfig) 
 	return c.inbandAsgProvider.Exec(ctx, cfg)
 }
 
-var mcpConfigWrite = regexp.MustCompile(`([A-Za-z0-9+/=]{16,})[^\n]*base64 -d > [^\n]*\.mcp\.json`)
+const (
+	mcpConfigPath   = ".mcp.json"
+	codexConfigPath = ".codex/config.toml"
+)
+
+var configPayload = regexp.MustCompile(`[A-Za-z0-9+/=]{16,}`)
+
+// Check the destination first. Running a greedy payload-and-path regexp
+// over every setup command is expensive under -race, especially when
+// looking for a Claude write in a script containing a large Codex config.
+func configWritePayload(script, path string) string {
+	for line := range strings.Lines(script) {
+		end := strings.LastIndex(line, path)
+		if end < 0 {
+			continue
+		}
+		if pipe := strings.LastIndex(line[:end], "base64 -d > "); pipe >= 0 {
+			if payload := configPayload.FindString(line[:pipe]); payload != "" {
+				return payload
+			}
+		}
+	}
+	return ""
+}
 
 // serverEnv returns the environment the named MCP server starts with: the
 // variables of its config entry, with ${NAME} expanded from the environment of
@@ -74,18 +97,18 @@ func (c *recordingContainer) serverEnv(t *testing.T, server string) map[string]s
 		agentEnv[name] = value
 	}
 	for _, script := range c.scripts {
-		if m := codexConfigWrite.FindStringSubmatch(script); m != nil {
-			raw, err := base64.StdEncoding.DecodeString(m[1])
+		if payload := configWritePayload(script, codexConfigPath); payload != "" {
+			raw, err := base64.StdEncoding.DecodeString(payload)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return codexServerEnv(t, string(raw), server, agentEnv)
 		}
-		m := mcpConfigWrite.FindStringSubmatch(script)
-		if m == nil {
+		payload := configWritePayload(script, mcpConfigPath)
+		if payload == "" {
 			continue
 		}
-		raw, err := base64.StdEncoding.DecodeString(m[1])
+		raw, err := base64.StdEncoding.DecodeString(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,8 +140,6 @@ func (c *recordingContainer) serverEnv(t *testing.T, server string) map[string]s
 	t.Fatal("the run wrote no MCP config")
 	return nil
 }
-
-var codexConfigWrite = regexp.MustCompile(`([A-Za-z0-9+/=]{16,})[^\n]*base64 -d > [^\n]*\.codex/config\.toml`)
 
 // codexServerEnv starts the named server the way Codex 0.177.4 does, which
 // passes on the variables listed in env_vars and those in env, and returns the
@@ -451,9 +472,9 @@ func (c *recordingContainer) mcpConfig(t *testing.T) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, script := range c.scripts {
-		for _, write := range []*regexp.Regexp{mcpConfigWrite, codexConfigWrite} {
-			if m := write.FindStringSubmatch(script); m != nil {
-				raw, err := base64.StdEncoding.DecodeString(m[1])
+		for _, path := range []string{mcpConfigPath, codexConfigPath} {
+			if payload := configWritePayload(script, path); payload != "" {
+				raw, err := base64.StdEncoding.DecodeString(payload)
 				if err != nil {
 					t.Fatal(err)
 				}

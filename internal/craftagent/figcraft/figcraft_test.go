@@ -234,7 +234,20 @@ func TestTheMainComponentGuardFailsClosed(t *testing.T) {
 	doc := craftagent.Document{App: App, Format: Format}
 	err := a.guardMain(context.Background(), doc, "node.set", json.RawMessage(`{"ids":[101],"props":{"fill":"#2563EB"}}`), read(t, "testdata/button-component.figcraft"))
 	r := craftagent.AsRefusal(err)
-	if r == nil || r.Reason != craftagent.ReasonInvalid || !strings.Contains(string(mustJSON(r.Detail)), "could not tell") {
+	if r == nil || r.Reason != craftagent.ReasonEngine || r.Retry != craftagent.RetryNever || !strings.Contains(string(mustJSON(r.Detail)), "could not tell") ||
+		!strings.Contains(r.Message, "Nothing was changed") || !strings.Contains(r.Hint, "Tell the person") {
+		t.Fatalf("%+v", r)
+	}
+	// The cause stays inside.
+	if strings.Contains(string(mustJSON(r)), "engine down") {
+		t.Fatalf("%+v", r)
+	}
+	// A busy engine is not a verdict: the same call may be sent again.
+	busy := &Adapter{Engine: func(context.Context, craftagent.Document) (craftengine.Engine, error) {
+		return nil, craftagent.Refuse(craftagent.ReasonBusy, nil)
+	}}
+	err = busy.guardMain(context.Background(), doc, "node.set", json.RawMessage(`{"ids":[101],"props":{"fill":"#2563EB"}}`), read(t, "testdata/button-component.figcraft"))
+	if r := craftagent.AsRefusal(err); r == nil || r.Reason != craftagent.ReasonBusy || r.Retry != craftagent.RetrySameRequest {
 		t.Fatalf("%v", err)
 	}
 	if err := a.guardMain(context.Background(), doc, "node.create", json.RawMessage(`{"type":"frame"}`), nil); err != nil {
@@ -296,5 +309,27 @@ func TestBatchDiscoveryAtomicOptions(t *testing.T) {
 	}
 	if !strings.Contains(describe("command.batch", "", ""), "new request_id") {
 		t.Fatal("missing retry guidance")
+	}
+}
+
+// The start of a new document has to show command.batch and node.create, whatever is
+// added to its schema.
+func TestBatchFitsTheStart(t *testing.T) {
+	var cmds []engineCommand
+	if err := json.Unmarshal(read(t, "testdata/commands.json"), &cmds); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, c := range cmds {
+		if c.ID != "command.batch" && c.ID != "node.create" {
+			continue
+		}
+		seen++
+		if !craftagent.StartFits(App, craftagent.EngineTool{Name: c.ID, Description: describe(c.ID, c.Label, c.Params), InputSchema: inputSchema(c)}) {
+			t.Errorf("the schema leaves %s out", c.ID)
+		}
+	}
+	if seen != 2 {
+		t.Errorf("%d of the tools are in the engine's list", seen)
 	}
 }

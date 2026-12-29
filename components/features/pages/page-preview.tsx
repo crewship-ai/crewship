@@ -17,6 +17,7 @@
 
 import { supportsPageApplications, pageBrowserRequirement } from "@/lib/pages/runtime-support"
 
+import { useLongWait } from "@/hooks/use-long-wait"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspacePagesTheme, refreshWorkspaceSettings } from "@/hooks/use-workspace"
 import { normalizePageTheme } from "@/lib/pages/theme"
@@ -25,7 +26,7 @@ import type { PreviewArtifact } from "@/hooks/use-page-preview"
 import type { WirePage } from "@/hooks/use-pages"
 import { validatePreview, previewSnapshot, PreviewSnapshotChannel, type PageRequestHandler } from "@/lib/pages/preview-runtime"
 
-export function PagePreviewFrame({ workspaceId, artifact, page, runtimeURL, developmentSameOrigin = false, onRequest, title = "Application preview" }: { workspaceId?: string; artifact: PreviewArtifact; page: WirePage; runtimeURL: string; developmentSameOrigin?: boolean; onRequest?: PageRequestHandler; title?: string }) {
+export function PagePreviewFrame({ longOpening = false, workspaceId, artifact, page, runtimeURL, developmentSameOrigin = false, onRequest, title = "Application preview" }: { longOpening?: boolean; workspaceId?: string; artifact: PreviewArtifact; page: WirePage; runtimeURL: string; developmentSameOrigin?: boolean; onRequest?: PageRequestHandler; title?: string }) {
   const theme = useWorkspacePagesTheme(workspaceId)
   useRealtimeEventSafe("workspace.updated", refreshWorkspaceSettings)
   useRealtimeEventSafe("realtime.reconnected", refreshWorkspaceSettings)
@@ -41,6 +42,7 @@ export function PagePreviewFrame({ workspaceId, artifact, page, runtimeURL, deve
   const latest = useRef(page)
   const delivery = useRef<PreviewSnapshotChannel | null>(null)
   const [ready, setReady] = useState(false)
+  const longFrameWait = useLongWait(!ready && !longOpening)
   useEffect(() => {
     if (ready) return
     let timeout: ReturnType<typeof setTimeout> | undefined
@@ -69,7 +71,7 @@ export function PagePreviewFrame({ workspaceId, artifact, page, runtimeURL, deve
   if (error || invalid) return <p role="alert" className="text-sm text-destructive">{error ?? invalid}</p>
   return <div className="relative h-full min-h-0 w-full overflow-hidden rounded-md border" style={{ backgroundColor: latestTheme.current.background }} aria-busy={!ready}>
     {developmentSameOrigin && <p role="note" className="absolute right-2 top-2 z-10 rounded border bg-background px-2 py-1 text-xs">Development preview: browser process isolation is not guaranteed.</p>}
-    {!ready && <div role="status" className="absolute inset-0 flex items-center justify-center text-sm" style={{ color: latestTheme.current.muted }}>Loading application…</div>}
+    {!ready && <div role="status" className="absolute inset-0 flex items-center justify-center text-sm" style={{ color: latestTheme.current.muted }}><span className={longOpening || longFrameWait ? undefined : "sr-only"}>Loading application…</span></div>}
     <iframe ref={frame} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" className="block h-full w-full border-0 transition-opacity duration-300 ease-out motion-reduce:transition-none" style={{ opacity: ready ? 1 : 0, backgroundColor: latestTheme.current.background, pointerEvents: ready ? "auto" : "none" }} tabIndex={ready ? 0 : -1} aria-hidden={!ready} src={runtimeURL} onLoad={() => {
     delivery.current?.close()
     channel.current?.port1.close()

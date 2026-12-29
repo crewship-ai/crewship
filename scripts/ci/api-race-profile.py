@@ -74,13 +74,13 @@ def hash_file(path, maximum=512 << 20):
 
 
 def profile(index, bootstrap, output, allocations=False):
-    if type(index) is not int or not 0 <= index <= 5 or type(allocations) is not bool:
+    if type(index) is not int or not 0 <= index < runner.API_RACE_SHARDS or type(allocations) is not bool:
         raise ValueError('invalid diagnostic selection')
     identity = guarded_identity()
     runner.validate_bootstrap(bootstrap)
     output = Path(output).absolute()
     output.mkdir(mode=0o700)  # Exclusive: never overwrite an older profile.
-    receipt = {'identity': identity, 'shard_index': index, 'shard_count': 6, 'allocations': allocations,
+    receipt = {'identity': identity, 'shard_index': index, 'shard_count': runner.API_RACE_SHARDS, 'allocations': allocations,
                'diagnostic_only': True, 'budget_baseline': False, 'status': 'incomplete',
                'before': telemetry(), 'hashes': {},
                'race_gcflags': runner.RACE_GCFLAGS, 'count': 1, 'test_timeout_seconds': 4600,
@@ -94,7 +94,7 @@ def profile(index, bootstrap, output, allocations=False):
         receipt['cache_restore_hit'] = 'UNKNOWN: existing setup-go-embed does not expose cache-hit output'
         receipt['cache_scope'] = 'existing pinned setup-go module/build cache; no cache flush or cold-page-cache claim'
         receipt['source_hashes'] = {name: hash_file(ROOT / name) for name in ('go.mod', 'go.sum', 'scripts/ci/api-race-shard.py', 'scripts/ci/go-test.sh')}
-        code = runner.run(index, 6, 4600, bootstrap, profile_directory=output, allocations=allocations)
+        code = runner.run(index, runner.API_RACE_SHARDS, 4600, bootstrap, profile_directory=output, allocations=allocations)
         receipt['native_exit'] = code
         if code:
             return code
@@ -149,7 +149,7 @@ def profile(index, bootstrap, output, allocations=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--shard', required=True, choices=[str(i) for i in range(6)])
+    parser.add_argument('--shard', required=True, choices=[str(i) for i in range(runner.API_RACE_SHARDS)])
     parser.add_argument('--allocations', required=True, choices=['true', 'false'])
     parser.add_argument('--bootstrap', required=True)
     parser.add_argument('--output', required=True)

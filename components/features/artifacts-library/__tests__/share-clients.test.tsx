@@ -567,3 +567,20 @@ describe("what clients sent, for people without Share", () => {
     expect(screen.queryByText("Jana")).toBeNull()
   })
 })
+
+it("warns before replacing a client link after a gateway failure", async () => {
+  server["POST client-links"] = [502, {}]
+  show()
+  fireEvent.change(await screen.findByLabelText("E-mail of client 1"), { target: { value: "client@example.com" } })
+  click("Send links")
+  expect((await screen.findByRole("alert")).textContent).toMatch(/couldn’t confirm.*invalidate the previous link/i)
+})
+
+it("warns that renewing again replaces the previous link", async () => {
+  server["GET client-links"] = [200, { email_configured: true, clients: [JANA] }]
+  server["POST client-links/c1/renew"] = [502, {}]
+  show()
+  fireEvent.click(await screen.findByRole("button", { name: "New link: Jana" }))
+  click("Send new link")
+  expect((await screen.findByRole("alert")).textContent).toMatch(/couldn’t confirm.*invalidate the previous link/i)
+})

@@ -218,8 +218,8 @@ describe("Files (P9, D4)", () => {
     expect(await screen.findByText("notes.md")).toBeTruthy()
     expect(await screen.findByText("team.csv")).toBeTruthy()
     expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["chat", "home", "shared"])
-    expect(await screen.findByText("Files sent in this chat show up here.")).toBeTruthy()
-    expect(screen.getByRole("treeitem", { name: /Runs in this chat/ })).toBeTruthy()
+    expect(await screen.findByText("Files sent in this chat, and the ones the agent makes, show up here.")).toBeTruthy()
+    expect(screen.queryByRole("treeitem", { name: /Runs/ })).toBeNull()
   })
 
   it("keeps attachments, runs and dot-folders out of the agent's files; a click selects, and the card below adds or opens the file", async () => {
@@ -392,9 +392,9 @@ describe("Files (P9, D4)", () => {
     expect(JSON.parse(String((posts()[0][1] as RequestInit).body))).toEqual({ path: "c1/sam/reports" })
   })
 
-  it("Run records and Trash wait in the footer, each with a way back", async () => {
+  it("without a chat, Run records and Trash wait in the footer, each with a way back", async () => {
     server()
-    render(<V5FilesTab agentId="a1" workspaceId="ws" chatId="chat1" onAddFileToMessage={vi.fn()} />)
+    render(<V5FilesTab agentId="a1" workspaceId="ws" onAddFileToMessage={vi.fn()} />)
     await screen.findByText("notes.md")
     fireEvent.click(screen.getByRole("button", { name: "Run records" }))
     expect(screen.getByRole("heading", { name: "Run records" })).toBeTruthy()

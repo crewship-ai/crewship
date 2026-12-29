@@ -232,11 +232,134 @@ func TestOnlyTargetDimensionCanReplaceItsGeneratedBlock(t *testing.T) {
 		{"dimedit", `{"handles":["132"]}`, true},
 		{"dimtedit", `{"handles":["132"]}`, true},
 		{"dimedit", `{"handles":["133"]}`, false},
-		{"move", `{"handles":["132"]}`, false},
+		{"move", `{"handles":["132"]}`, true},
+		{"move", `{"handles":["133"]}`, false},
+		{"textedit", `{"handle":"132"}`, true},
+		{"line", `{"points":[[0,0],[1,1]]}`, false},
 	} {
 		err := verify(tc.tool, json.RawMessage(tc.params), base, updated)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s %s: %v", tc.tool, tc.params, err)
+		}
+	}
+}
+
+// dimension.dxf holds line 11DF, dimension 11E0 that measures it and is linked
+// to it, and dimension 222F on its own. The engine draws a dimension anew with
+// the object it measures: every move of a dimensioned wall was refused.
+func TestADimensionFollowsTheObjectItMeasures(t *testing.T) {
+	base := fixture(t, "dimension.dxf")
+	redrawn := []byte(strings.ReplaceAll(string(base), "*D1", "*D3"))
+	longer := edited(t, redrawn, "AcDbLine\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1000.0", "AcDbLine\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1200.0")
+	both := []byte(strings.ReplaceAll(string(longer), "*D2", "*D4"))
+	alone := []byte(strings.ReplaceAll(string(base), "*D2", "*D4"))
+	coloured := edited(t, redrawn, "100\nAcDbLine\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1000.0", " 62\n1\n100\nAcDbLine\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1000.0")
+	line, dim := fixture(t, "dimension-line-erased.dxf"), fixture(t, "dimension-erased.dxf")
+	for name, tc := range map[string]struct {
+		tool, params string
+		result       []byte
+		ok           bool
+	}{
+		"the measured line moves":           {"move", `{"handles":["11DF"]}`, longer, true},
+		"the measured line by number":       {"move", `{"handle":4575}`, longer, true},
+		"the measured line stays":           {"move", `{"handles":["11DF"]}`, redrawn, false},
+		"the measured line changes colour":  {"properties.set", `{"handles":["11DF"]}`, coloured, false},
+		"the dimension moves":               {"move", `{"handles":["11E0"]}`, redrawn, true},
+		"another dimension moves":           {"move", `{"handles":["222F"]}`, longer, false},
+		"one more is drawn anew":            {"move", `{"handles":["11DF"]}`, both, false},
+		"a line is stretched":               {"stretch", `{"window":[[1190,-5],[1300,5]]}`, longer, true},
+		"a stretch elsewhere":               {"stretch", `{"window":[[5000,5000],[6000,6000]]}`, redrawn, false},
+		"a stretch of the other dimension":  {"stretch", `{"window":[[650,850],[750,950]]}`, redrawn, false},
+		"a dimension without a link":        {"stretch", `{"window":[[650,850],[750,950]]}`, alone, true},
+		"the same, points as text":          {"stretch", `{"window":["650,850","750,950"]}`, alone, true},
+		"the same by a fence":               {"stretch", `{"fence":[[300,800],[300,1000]]}`, alone, true},
+		"a fence next to it":                {"stretch", `{"fence":[[650,850],[750,950]]}`, alone, false},
+		"a dimension the stretch misses":    {"stretch", `{"window":[[5000,5000],[6000,6000]]}`, alone, false},
+		"a stretch that also draws another": {"stretch", `{"window":[[5000,5000],[6000,6000]]}`, both, false},
+		"dimedit names the line":            {"dimedit", `{"handles":["11DF"]}`, longer, false},
+		"the measured line erased":          {"erase", `{"handles":["11DF"]}`, line, true},
+		"the dimension erased":              {"erase", `{"handles":["11E0"]}`, dim, true},
+		"erased, another one named":         {"erase", `{"handles":["222F"]}`, dim, false},
+		"a line lost by a move":             {"move", `{"handles":["11DF"]}`, line, false},
+		"a dimension lost by a move":        {"move", `{"handles":["11E0"]}`, dim, false},
+	} {
+		if err := verify(tc.tool, json.RawMessage(tc.params), base, tc.result); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, craftagent.AsRefusal(err))
+		}
+	}
+}
+
+// edited is raw with one piece of it replaced.
+func edited(t *testing.T, raw []byte, from, to string) []byte {
+	t.Helper()
+	if n := strings.Count(string(raw), from); n != 1 {
+		t.Fatalf("%q is %d times in the fixture", from, n)
+	}
+	return []byte(strings.Replace(string(raw), from, to, 1))
+}
+
+// Erasing a dimensioned object takes the dimension's own link records with
+// it. A dictionary or class of anything else lost in the same save is a loss.
+func TestOnlyTheDimensionsOwnRecordsGoWithIt(t *testing.T) {
+	const another = "  0\nDICTIONARY\n  5\nF001\n330\n222F\n100\nAcDbDictionary\n  3\nACME_DATA\n350\n222F\n"
+	const link = "  0\nDICTIONARY\n  5\n3238\n"
+	const class = "  0\nCLASS\n  1\nACME\n  2\nAcmeDoorTag\n  3\nACME\n 90\n0\n280\n0\n281\n0\n"
+	const classes = "  2\nCLASSES\n"
+	const objects = "  2\nOBJECTS\n"
+	plain := fixture(t, "dimension.dxf")
+	withDictionary := edited(t, plain, objects, objects+another)
+	withClass := edited(t, plain, classes, classes+class)
+	shared := edited(t, plain, "  3\nACAD_DIMASSOC\n", "  3\nACME_DATA\n350\n222F\n  3\nACAD_DIMASSOC\n")
+	if !strings.Contains(string(plain), link) {
+		t.Fatal("the fixture lacks the dimension's dictionary")
+	}
+	// The line is gone and the dimension's own records stay: nothing else may
+	// go in their place.
+	linked := edited(t, plain, "\n  0\nLINE\n  5\n11DF\n", "\n  0\nPOINT\n  5\nF00F\n")
+	linked = []byte(strings.NewReplacer("331\n11DF\n", "331\n222F\n", "1005\n11DF\n", "1005\n222F\n").Replace(string(linked)))
+	erase := json.RawMessage(`{"handles":["11DF"]}`)
+	if err := verify("erase", erase, plain, linked); err != nil {
+		t.Errorf("the line erased, the link kept: %v", craftagent.AsRefusal(err))
+	}
+	if err := verify("erase", erase, withDictionary, linked); err == nil {
+		t.Error("another dictionary went in place of the dimension's own")
+	}
+	unlinked := edited(t, fixture(t, "dimension-line-erased.dxf"), classes, classes+strings.NewReplacer("ACME", "DIMASSOC", "AcmeDoorTag", "AcDbDimAssoc").Replace(class))
+	if err := verify("erase", erase, plain, unlinked); err != nil {
+		t.Errorf("the class kept: %v", craftagent.AsRefusal(err))
+	}
+	if err := verify("erase", erase, withClass, unlinked); err == nil {
+		t.Error("another class went in place of the links' own")
+	}
+	for name, erased := range map[string]struct{ handle, file string }{"line": {"11DF", "dimension-line-erased.dxf"}, "dimension": {"11E0", "dimension-erased.dxf"}} {
+		saved := fixture(t, erased.file)
+		params := json.RawMessage(`{"handles":["` + erased.handle + `"]}`)
+		for what, tc := range map[string]struct {
+			base, result []byte
+			want         string
+		}{
+			"own records":                {plain, saved, ""},
+			"another dictionary kept":    {withDictionary, edited(t, saved, objects, objects+another), ""},
+			"another dictionary lost":    {withDictionary, saved, "records OBJECTS/DICTIONARY"},
+			"another class kept":         {withClass, edited(t, saved, classes, classes+class), ""},
+			"another class lost":         {withClass, saved, "records CLASSES/CLASS"},
+			"more in its own dictionary": {shared, saved, "records OBJECTS/DICTIONARY"},
+		} {
+			err := verify("erase", params, tc.base, tc.result)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("%s, %s: %v", name, what, craftagent.AsRefusal(err))
+				}
+				continue
+			}
+			if err == nil {
+				t.Errorf("%s, %s: accepted", name, what)
+				continue
+			}
+			parts, _ := craftagent.AsRefusal(err).Detail.(map[string]any)["parts"].([]string)
+			if len(parts) != 1 || !strings.HasPrefix(parts[0], tc.want) {
+				t.Errorf("%s, %s: %v", name, what, parts)
+			}
 		}
 	}
 }

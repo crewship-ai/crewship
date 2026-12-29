@@ -61,6 +61,10 @@ func wantCapRefusal(t *testing.T, w *httptest.ResponseRecorder, limit int) {
 	if got.Error != got.Message || !strings.Contains(got.Error, "reached its page limit") || !strings.Contains(got.Error, fmt.Sprintf("limit is %d", limit)) {
 		t.Fatalf("message %q", got.Error)
 	}
+	// fillPages archives half of the pages: archiving one makes no room, so it must not be offered.
+	if strings.Contains(got.Error, "or archive") || !strings.Contains(got.Error, "archived pages count too") {
+		t.Fatalf("advice that does not help: %q", got.Error)
+	}
 	if strings.Contains(got.Error, "quota") || strings.Contains(got.Error, "capacity") || strings.Contains(got.Error, "history") {
 		t.Fatalf("storage wording leaked into the page limit message: %q", got.Error)
 	}

@@ -922,8 +922,8 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		if idemTTL <= 0 {
 			idemTTL = DefaultIdempotencyTTL
 		}
-		resolvedID, isNew, idemErr := e.idempotency.LookupOrReserve(
-			ctx, in.WorkspaceID, in.IdempotencyKey, preallocRunID, p.ID, idemTTL,
+		resolvedID, isNew, idemErr := e.idempotency.lookupOrReserve(
+			ctx, in.WorkspaceID, in.IdempotencyKey, preallocRunID, p.ID, idemTTL, in.BindScheduleTarget,
 		)
 		if idemErr != nil {
 			return nil, fmt.Errorf("executor: idempotency: %w", idemErr)
@@ -1065,8 +1065,8 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	// "unexpected shutdown."
 	if res != nil && runWasCancelled(ctx, e.runs, preallocRunID) {
 		res.Status = "CANCELLED"
-		if res.ErrorMessage == "" {
-			res.ErrorMessage = "run cancelled"
+		if res.ErrorMessage == "" || errors.Is(context.Cause(ctx), ErrSyncClientDisconnected) {
+			res.ErrorMessage = cancellationReason(ctx, res.ErrorMessage, res.FailedAtStep)
 		}
 	}
 	if in.startPrepared && !bodyEntered {
@@ -1155,6 +1155,8 @@ type RunInput struct {
 	// (workspace_id, key) within the TTL returns the original run id
 	// with Status="DEDUPED" instead of executing again.
 	IdempotencyKey string
+	// BindScheduleTarget is set only for a server-keyed manual schedule fire.
+	BindScheduleTarget bool `json:"-" yaml:"-"`
 	// IdempotencyKeyTTL bounds how long the dedupe key is honored. Zero
 	// uses DefaultIdempotencyTTL (24h). Lets a caller scope dedup tightly
 	// (e.g. "same key only collides within 5 min").
@@ -1398,6 +1400,17 @@ func runWasCancelled(ctx context.Context, runs *RunRegistry, runID string) bool 
 	return errors.Is(ctx.Err(), context.Canceled)
 }
 
+// ErrSyncClientDisconnected identifies a synchronous request that ended
+// before the first human wait. Keep lifecycle and operator cancels distinct.
+var ErrSyncClientDisconnected = errors.New("synchronous client disconnected")
+
+func cancellationReason(ctx context.Context, current, step string) string {
+	if errors.Is(context.Cause(ctx), ErrSyncClientDisconnected) {
+		return cancelledRunMessage("", step) + " because the client disconnected before the routine paused for approval. Completed steps may still have taken effect. For future long runs use --async --wait --idempotency-key <unique-key>."
+	}
+	return cancelledRunMessage(current, step)
+}
+
 // cancelledRunMessage keeps a real reason and replaces a non-reason.
 //
 // "context canceled" is the Go sentinel, not an explanation: a run detail
@@ -1585,7 +1598,7 @@ func (e *Executor) runDSL(ctx context.Context, in RunInput, depth int) (result *
 				return
 			}
 			result.Status = "CANCELLED"
-			result.ErrorMessage = cancelledRunMessage(result.ErrorMessage, result.FailedAtStep)
+			result.ErrorMessage = cancellationReason(ctx, result.ErrorMessage, result.FailedAtStep)
 		}()
 	}
 

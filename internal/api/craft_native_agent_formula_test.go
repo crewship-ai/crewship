@@ -38,7 +38,7 @@ func TestNativeAgentEngineFormulaAllowlist(t *testing.T) {
 	}
 	bad := []string{
 		`=WEBSERVICE("http://example.invalid")`, `=HYPERLINK("http://example.invalid","x")`, `=INDIRECT("A"&1)`,
-		`=OFFSET(A1,1,1)`, `=NOW()`, `=RAND()`, `=CELL("filename")`, `=INFO("directory")`, `=FORMULATEXT(A1)`,
+		`=OFFSET(A1,1,1)`, `=NOW()`, `=RAND()`, `=CELL("filename")`, `=INFO("directory")`, `=FORMULATEXT(A1)`, `=DATEVALUE("5.6.2026")`,
 		`=DDE("excel","book","A1")`, `=CALL("user32","MessageBoxA")`, `=REGISTER.ID("x")`, `=_xlfn.XLOOKUP(A1,B:B,C:C)`,
 		`=SUM(A1)+WEBSERVICE("x")`, `=SUM (A1)+EVIL (1)`, `=[1]Sheet1!A1`, `='[book.xlsx]Sheet1'!A1`,
 		`=A1|Sheet1!A1`, `=A1#`, `={1,2}`, `=Table1[Col]`, `=@A1`, `=SUM(A1`, `="open`, `='open`, "=SUM(A1)\n+1", `=STDEV.S(A1:A3)`,

@@ -1,14 +1,15 @@
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, fireEvent, cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
-const m = vi.hoisted(() => ({ answer: (_: unknown) => {}, fail: () => {}, status: (_: unknown) => {}, early: undefined as unknown, take: vi.fn(), discard: vi.fn(), start: vi.fn(), preview: { state: "none" } as unknown }))
+const m = vi.hoisted(() => ({ answer: (_: unknown) => {}, fail: () => {}, status: (_: unknown) => {}, early: undefined as unknown, take: vi.fn(), discard: vi.fn(), start: vi.fn(), asked: 0, hosted: 0, realtime: new Map<string, (event: { payload: Record<string, unknown> }) => void>(), preview: { state: "none" } as unknown }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "human" } } }), useIsInstanceAdmin: () => false }))
-vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => new Promise((resolve, reject) => { m.answer = value => resolve(new Response(JSON.stringify(value))); m.fail = () => reject(new TypeError("Failed to fetch")) }) }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => new Promise((resolve, reject) => { m.asked++; m.answer = value => resolve(new Response(JSON.stringify(value))); m.fail = () => reject(new TypeError("Failed to fetch")) }) }))
+vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: (type: string, tell: (event: { payload: Record<string, unknown> }) => void) => { m.realtime.set(type, tell) } }))
 vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: () => Promise.resolve(false) }))
 vi.mock("@/components/features/pages/native-early-open", () => ({ startEarlyOpen: (target: unknown) => { m.start(target); return { take: m.take, discard: m.discard } } }))
 vi.mock("@/hooks/use-content-preview", () => ({ useContentPreview: () => m.preview }))
-const host = (props: { onStatus: (status: unknown) => void; earlyOpen: unknown }) => { m.status = props.onStatus; m.early = props.earlyOpen; return <div>host</div> }
+const host = (props: { onStatus: (status: unknown) => void; earlyOpen: unknown }) => { m.hosted++; m.status = props.onStatus; m.early = props.earlyOpen; return <div>host</div> }
 vi.mock("@/components/features/pages/native-craft-editor-host", () => ({ NativeCraftEditorHost: (props: Parameters<typeof host>[0]) => host(props) }))
 vi.mock("@/components/features/pages/file-craft-editor-host", () => ({ FileCraftEditorHost: (props: Parameters<typeof host>[0]) => host(props) }))
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div>shared preview</div> }))
@@ -20,7 +21,7 @@ const status = (part: Partial<NativeCraftHostStatus>) => act(() => m.status({ re
 const answer = (value: unknown) => act(async () => { m.answer(value); await vi.advanceTimersByTimeAsync(0) })
 const drawn = () => document.querySelector("[data-opening-preview]")
 const show = (props = {}) => render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={<p>saved text</p>} {...props} />)
-beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); m.preview = picture })
+beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); m.asked = 0; m.hosted = 0; m.preview = picture })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
 it("shows the last preview from the click until the editor has drawn, on one surface", async () => {
@@ -37,6 +38,17 @@ it("shows the last preview from the click until the editor has drawn, on one sur
   expect(screen.queryByTestId("opening-surface")).toBeNull()
   // A later wait of the open editor is its own; the old preview does not come back over it.
   status({ opening: true })
+  expect(drawn()).toBeNull()
+})
+
+it("keeps the look before the last save on the screen while its own picture is still being made", async () => {
+  m.preview = { state: "pending", retryAfterMs: 2000, last: picture }
+  show()
+  expect(drawn()?.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA")
+  await answer({ enabled: true, can_edit: true })
+  status({ opening: true })
+  expect(drawn()).not.toBeNull()
+  status({ ready: true })
   expect(drawn()).toBeNull()
 })
 
@@ -122,4 +134,140 @@ it("reads nothing for an editor that is still being prepared, and drops what was
   expect(m.start).not.toHaveBeenCalled()
   await answer({ enabled: true, can_edit: true })
   expect(screen.getByText("host")).toBeInTheDocument()
+})
+
+it("keeps the opening message off the top of a drawn preview", () => {
+  show()
+  fireEvent.load(drawn()!.querySelector("img")!)
+  act(() => vi.advanceTimersByTime(400))
+  expect(screen.getByRole("status")).toHaveClass("bottom-3")
+  expect(screen.getByRole("status")).toHaveTextContent("Opening…")
+})
+
+const codePath = (digest: string) => `/_editor/b/${digest.repeat(64)}/editor.wasm`
+const credentiallessMissing = !("credentialless" in HTMLIFrameElement.prototype)
+function watchCode() {
+  if (credentiallessMissing) Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", { configurable: true, value: false })
+  const fetchCode = vi.fn(async () => new Response("code"))
+  vi.stubGlobal("fetch", fetchCode)
+  return fetchCode
+}
+afterEach(() => {
+  vi.unstubAllGlobals()
+  if (credentiallessMissing) delete (HTMLIFrameElement.prototype as { credentialless?: boolean }).credentialless
+})
+
+it.each(["gridcraft", "wordcraft"])("prepares %s once after permission while the early open is pending", async application => {
+  const fetchCode = watchCode()
+  const path = codePath(application === "gridcraft" ? "a" : "b")
+  const allowed = { enabled: true, can_edit: true, application, editor_code: path }
+  show()
+  expect(m.start).toHaveBeenCalledOnce()
+  expect(fetchCode).not.toHaveBeenCalled()
+  await answer(allowed)
+  expect(fetchCode).toHaveBeenCalledWith(path, expect.objectContaining({ credentials: "omit" }))
+  cleanup()
+  show()
+  await answer(allowed)
+  expect(fetchCode).toHaveBeenCalledOnce()
+  expect(m.start).toHaveBeenCalledTimes(2)
+  cleanup()
+  show()
+  await answer({ ...allowed, editor_code: codePath(application === "gridcraft" ? "c" : "d") })
+  expect(fetchCode).toHaveBeenCalledTimes(2)
+})
+
+it("ignores denied, waiting, malformed and stale editor hints", async () => {
+  const fetchCode = watchCode()
+  const allowed = { enabled: true, can_edit: true, application: "gridcraft", editor_code: codePath("e") }
+  for (const change of [{ enabled: false }, { can_edit: false }, { editor_state: "preparing" }, { editor_code: "/editor.wasm" }]) {
+    show()
+    await answer({ ...allowed, ...change })
+    cleanup()
+  }
+  show()
+  cleanup()
+  await answer(allowed)
+  expect(fetchCode).not.toHaveBeenCalled()
+})
+
+const announce = (type: string, payload: Record<string, unknown> = {}) => act(async () => { m.realtime.get(type)!({ payload }) })
+const YES = { enabled: true, can_edit: true, application: "pdfcraft" }, NO = { enabled: false }
+
+it.each([["page.access_recheck", { page_id: "p" }], ["page.access_recheck", {}], ["realtime.reconnected", {}]])("opens no editor with an answer from before %s %j", async (type, payload) => {
+  show()
+  const old = m.answer
+  await announce(type, payload)
+  expect(m.asked).toBe(2)
+  await act(async () => { old(YES); await vi.advanceTimersByTimeAsync(0) })
+  expect(screen.queryByText("host")).toBeNull()
+  await answer(NO)
+  expect(screen.queryByText("host")).toBeNull()
+  expect(screen.getByText("saved text")).toBeInTheDocument()
+})
+
+it("does not use an answer that comes in the same moment as the change of access", async () => {
+  show()
+  await act(async () => { m.realtime.get("page.access_recheck")!({ payload: { page_id: "p" } }); m.answer(YES); for (let i = 0; i < 20; i++) await Promise.resolve() })
+  // Not even for the one render before the new question.
+  expect(m.hosted).toBe(0)
+})
+
+it("asks again while the editor is being prepared, and leaves the waiting screen", async () => {
+  show()
+  await answer({ ...YES, editor_state: "preparing" })
+  await announce("page.access_recheck", { page_id: "p" })
+  expect(m.asked).toBe(2)
+  expect(screen.queryByTestId("opening-surface")).toBeNull()
+  await answer(NO)
+  expect(screen.getByText("saved text")).toBeInTheDocument()
+})
+
+it("keeps what is read during the new question, and opens no editor with the earlier yes", async () => {
+  const props = { workspaceId: "w", pageId: "p", fallback: <p>saved text</p> }
+  const view = render(<ArtifactNativeEditor {...props} readFirst={<p>reader</p>} />)
+  await answer(YES)
+  await announce("page.access_recheck", { page_id: "p" })
+  expect(m.asked).toBe(2)
+  expect(screen.getByText("reader")).toBeInTheDocument()
+  // Edit, before the new answer.
+  view.rerender(<ArtifactNativeEditor {...props} />)
+  expect(screen.queryByText("host")).toBeNull()
+  await answer(YES)
+  expect(screen.getByText("host")).toBeInTheDocument()
+})
+
+it("takes the document away from a reader the new answer refuses", async () => {
+  show({ readFirst: <p>reader</p> })
+  await answer(YES)
+  await announce("page.access_recheck", { page_id: "p" })
+  await answer(NO)
+  expect(screen.queryByText("reader")).toBeNull()
+})
+
+it("leaves an open editor and its unsaved work alone, and another page's change too", async () => {
+  show()
+  await announce("page.access_recheck", { page_id: "other" })
+  expect(m.asked).toBe(1)
+  await answer(YES)
+  await announce("page.access_recheck", { page_id: "p" })
+  await announce("realtime.reconnected")
+  expect(m.asked).toBe(1)
+  expect(screen.getByText("host")).toBeInTheDocument()
+})
+
+it("keeps what is read when the new question fails, and asks once more on Edit", async () => {
+  const props = { workspaceId: "w", pageId: "p", fallback: <p>saved text</p> }
+  const view = render(<ArtifactNativeEditor {...props} readFirst={<p>reader</p>} />)
+  await answer(YES)
+  await announce("realtime.reconnected")
+  await act(async () => { m.fail(); await vi.advanceTimersByTimeAsync(0) })
+  expect(screen.getByText("reader")).toBeInTheDocument()
+  view.rerender(<ArtifactNativeEditor {...props} />)
+  await act(async () => {})
+  expect(m.asked).toBe(3)
+  expect(screen.queryByText("host")).toBeNull()
+  await answer(NO)
+  expect(screen.queryByText("host")).toBeNull()
+  expect(screen.getByText("saved text")).toBeInTheDocument()
 })

@@ -115,10 +115,17 @@ type collaborationHTTPConnection struct {
 	retirements              map[string]*collaborationRetiredGate
 	// The socket is going away: start no reopen and send it nothing further.
 	tearingDown atomic.Bool
+	// Only the serial DATA worker waits. Teardown can wake it without mu.
+	savedWake         atomic.Pointer[chan struct{}]
+	lastDeliveryNonce string // protected by mu
 }
 
 func newCollaborationHTTPManager(pages *PageHandler, c MooringHTTPConfig) (*collaborationHTTPManager, error) {
 	if !c.Enabled || pages == nil || pages.db == nil || c.Binary == "" || len(c.BinarySHA256) != 64 {
+		return nil, errCollaborationHTTP
+	}
+	// A clock is not enough: the runtime itself runs only on Linux.
+	if !mooring.RuntimeSupported {
 		return nil, errCollaborationHTTP
 	}
 	if c.DeliveryTTL == 0 {

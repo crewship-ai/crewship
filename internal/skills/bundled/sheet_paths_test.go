@@ -42,6 +42,10 @@ func TestSheetSkillsFollowEachHostPath(t *testing.T) {
 				t.Errorf("%s: no section %q", slug, heading)
 				continue
 			}
+			// An agent that sorts by itself rewrites the list in the wrong order.
+			if heading == "Attached in chat: GridCraft tools" && !strings.Contains(text, "Never use `write_range` to sort rows") {
+				t.Errorf("%s, %s: does not send a sort to edit_workbook", slug, heading)
+			}
 			if problems := paths[heading].Check(text); len(problems) > 0 {
 				t.Errorf("%s, %s:\n%s", slug, heading, strings.Join(problems, "\n"))
 			}

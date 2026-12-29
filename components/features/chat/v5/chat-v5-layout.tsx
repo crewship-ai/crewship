@@ -37,6 +37,9 @@ export interface ChatV5LayoutProps {
   path?: BreadcrumbItem[]
 }
 
+/** Pressing Back leaves the focus in an open document: a person asked about unsaved text may stay and type on. */
+const keepFocus = (event: React.MouseEvent) => event.preventDefault()
+
 /**
  * The Chat v5 page (PRD V1, ch. 5): a sub-bar with the primary New chat
  * (⇧⌘O), the list on the left (foldable), and the conversation. On a phone the
@@ -72,42 +75,39 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
         path={phone ? undefined : path}
         description={path && path.length > 0 ? undefined : description}
         ariaLabel="Chat"
-        leading={phoneThread ? <SubBarBack label="Back to conversations" onClick={() => onStepChange("list")} /> : undefined}
+        leading={phoneThread ? <span className="contents" onMouseDown={keepFocus}><SubBarBack label="Back to conversations" onClick={() => onStepChange("list")} /></span> : undefined}
         actions={newChatButton}
       />
-      {compact ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {step === "list" ? (
-            <div className="h-full overflow-hidden" data-testid="v5-step-list">{list}</div>
-          ) : (
-            <div className="surface-pane flex h-full min-h-0 flex-col overflow-hidden" data-testid="v5-step-thread">
-              {!phone && <div className="flex shrink-0 items-center gap-1 border-b px-1 py-0.5">
-                <button
-                  type="button"
-                  onClick={() => onStepChange("list")}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-2.5 text-label coarse:min-h-[44px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                  aria-label="Back to conversations"
-                >
-                  <ChevronLeft className="size-4" aria-hidden="true" />
-                  <span>Chats</span>
-                </button>
-                {threadTitle && <span className="min-w-0 truncate text-label text-muted-foreground">{threadTitle}</span>}
-              </div>}
-              <div className="min-h-0 flex-1 overflow-hidden">{conversation}</div>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Like Issues, Inbox and Activity: the list is the section's SecondaryPanel, docked in the
-              layout's panel column, so it runs from the top of the page with its own 48 px toolbar
-              (search, filter, collapse) and the bar above spans the conversation only. */}
-          <SecondaryPanel kind="list" id="chat" label="Conversations" collapsed={collapsed} onCollapsedChange={onCollapsedChange}>
-            {list}
-          </SecondaryPanel>
-          <div className="surface-pane min-h-0 min-w-0 flex-1 overflow-hidden">{conversation}</div>
-        </div>
-      )}
+      {/* One place for the conversation at every width: a tablet turned over the compact breakpoint keeps
+          its open document, and the text typed into it, because nothing of the chat is mounted again. */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Like Issues, Inbox and Activity: the list is the section's SecondaryPanel, docked in the
+            layout's panel column, so it runs from the top of the page with its own 48 px toolbar
+            (search, filter, collapse) and the bar above spans the conversation only. */}
+        {!compact && <SecondaryPanel kind="list" id="chat" label="Conversations" collapsed={collapsed} onCollapsedChange={onCollapsedChange}>
+          {list}
+        </SecondaryPanel>}
+        {compact && step === "list" ? (
+          <div key="list" className="min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="v5-step-list">{list}</div>
+        ) : (
+          <div key="thread" className="surface-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid={compact ? "v5-step-thread" : undefined}>
+            {compact && !phone && <div className="flex shrink-0 items-center gap-1 border-b px-1 py-0.5">
+              <button
+                type="button"
+                onMouseDown={keepFocus}
+                onClick={() => onStepChange("list")}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-2.5 text-label coarse:min-h-[44px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                aria-label="Back to conversations"
+              >
+                <ChevronLeft className="size-4" aria-hidden="true" />
+                <span>Chats</span>
+              </button>
+              {threadTitle && <span className="min-w-0 truncate text-label text-muted-foreground">{threadTitle}</span>}
+            </div>}
+            <div className="min-h-0 flex-1 overflow-hidden">{conversation}</div>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

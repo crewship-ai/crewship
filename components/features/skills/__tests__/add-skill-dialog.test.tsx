@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
 import { cleanup, act, fireEvent, render, screen } from "@testing-library/react"
 import { AddSkillDialog, foundFromDryRun, normalizeRepoInput, pastedSkillName } from "@/components/features/skills/add-skill-dialog"
+import { createdUnseen } from "@/lib/uncertain-write"
 import type { SkillsAgent, SkillsCrew } from "@/components/features/skills/skills-model"
 
 type Req = { gitUrl: string; dryRun?: boolean; paths?: string[]; allowUnsafeLicense?: boolean }
-const h = vi.hoisted(() => ({ bulk: [] as Req[], assign: [] as string[] }))
+const h = vi.hoisted(() => ({ bulk: [] as Req[], assign: [] as string[], paste: vi.fn(async () => ({ skill_id: "p1", slug: "x", name: "x", created: true })) }))
 vi.mock("@/hooks/use-skills", () => ({
   useBulkImportSkills: () => ({
     mutateAsync: async (r: Req) => {
@@ -21,7 +22,7 @@ vi.mock("@/hooks/use-skills", () => ({
       return { source: r.gitUrl, total_found: 2, total_imported: 2, imported: r.paths!.map((p, i) => ({ skill_id: `id${i}`, slug: p, created: true })), skipped: [] }
     },
   }),
-  useImportSkill: () => ({ mutateAsync: vi.fn(async () => ({ skill_id: "p1", slug: "x", name: "x", created: true })) }),
+  useImportSkill: () => ({ mutateAsync: h.paste }),
   useSetSkillAssignment: () => ({ mutateAsync: async (p: { agentId: string; skillId: string }) => void h.assign.push(`${p.agentId}:${p.skillId}`) }),
 }))
 
@@ -86,6 +87,20 @@ describe("AddSkillDialog", () => {
     const q = renderDialog()
     fireEvent.click(screen.getByRole("button", { name: /Write it/ }))
     expect(q.onEditor).toHaveBeenCalledWith("write")
+  })
+
+  it("adds a pasted skill no second time when nobody knows how the first ended", async () => {
+    h.paste.mockRejectedValueOnce(createdUnseen("skill", "the Skills page"))
+    const p = renderDialog()
+    fireEvent.click(screen.getByRole("button", { name: /Paste SKILL\.md/ }))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "---\nname: my-skill\ndescription: x\n---\nbody" } })
+    const next = () => screen.getAllByRole("button").at(-1)!
+    for (let i = 0; i < 3; i++) await act(async () => { fireEvent.click(next()) })
+    expect(await screen.findByText(/Check the Skills page before creating it again/)).toBeInTheDocument()
+    expect(next()).toBeDisabled()
+    expect(h.paste).toHaveBeenCalledTimes(1)
+    expect(p.onAdded).not.toHaveBeenCalled()
+    expect(p.onOpenChange).not.toHaveBeenCalled()
   })
 
   it("no skills.sh, upload or Follow/Pin", () => {

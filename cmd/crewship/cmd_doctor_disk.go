@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/diskusage"
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider/docker"
 )
 
@@ -43,9 +44,19 @@ var daemonStorage = func(ctx context.Context) (docker.DaemonStorageInfo, error) 
 // stores images out of reach of statfs here, so that row is left out rather
 // than guessed.
 func runCheckDiskSpace(ctx context.Context) []checkResult {
-	rows := []checkResult{checkDiskAt("disk space (data)", doctorDataPath())}
+	dataDir := doctorDataPath()
+	rows := []checkResult{checkDiskAt("disk space (data)", dataDir)}
 	if s, err := daemonStorage(ctx); err == nil && s.RootDir != "" && s.ClassicImageStore() {
-		if _, statErr := os.Stat(s.RootDir); statErr == nil || errors.Is(statErr, fs.ErrPermission) {
+		_, statErr := os.Stat(s.RootDir)
+		if s.PodmanSocket != "" && (errors.Is(statErr, fs.ErrPermission) || errors.Is(statErr, fs.ErrNotExist)) {
+			const name = "disk space (images)"
+			st, err := dockerutil.PodmanDisk(ctx, s.PodmanSocket, s.RootDir, dataDir)
+			if err != nil {
+				return append(rows, checkResult{name: name, status: "WARN", detail: "Podman storage unknown: " + err.Error()})
+			}
+			return append(rows, diskResult(name, s.RootDir, st))
+		}
+		if statErr == nil || errors.Is(statErr, fs.ErrPermission) {
 			rows = append(rows, checkDiskAt("disk space (images)", s.RootDir))
 		}
 	}
@@ -85,6 +96,10 @@ func checkDiskAt(name, path string) checkResult {
 	if err != nil {
 		return checkResult{name: name, status: "INFO", detail: fmt.Sprintf("could not measure %s: %v", path, err)}
 	}
+	return diskResult(name, path, s)
+}
+
+func diskResult(name, path string, s diskusage.Stats) checkResult {
 	detail := fmt.Sprintf("%s free of %s (%.0f%% used) — %s", humanBytes(int64(s.FreeBytes)), humanBytes(int64(s.TotalBytes)), s.UsedPct, path)
 	switch {
 	case s.FreeBytes < diskFailFreeBytes || s.UsedPct >= diskFailUsedPct:

@@ -13,6 +13,27 @@ import (
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
+// Recreate the schema from MigrateSkipping on an empty private template
+// copy. No chats have been inserted yet, so there is no data backfill to
+// reverse. Recovery still runs the production migration on the seeded rows.
+func unclassifiedArtifactDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db := testutil.MigratedDBAt(t, path).DB
+	if _, err := db.Exec(`DROP TRIGGER chat_private_artifact_context_immutable;
+ DROP TRIGGER document_consent_seals_private_context;
+ DROP TRIGGER document_creation_seals_private_context_insert;
+ DROP TRIGGER document_creation_seals_private_context_update;
+ ALTER TABLE chats DROP COLUMN private_artifact_author_user_id;`); err != nil {
+		t.Fatal(err)
+	}
+	var version int64
+	if err := db.QueryRow(`DELETE FROM _migrations WHERE version=20261019120100
+ AND name='private_artifact_conversation_context' RETURNING version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
 func TestPrivateArtifactMarkerUserReconciliation(t *testing.T) {
 	for _, marker := range []any{"source-user", "", nil} {
 		t.Run(map[bool]string{true: "known", false: "unknown"}[marker == "source-user"]+strings.Repeat("_", map[bool]int{true: 1, false: 0}[marker == nil]), func(t *testing.T) {
@@ -84,12 +105,11 @@ func TestPrivateArtifactPortableRestorePreflight(t *testing.T) {
 			if kind == "pre artifacts ordinary" {
 				delete(dump.Tables, "document_creations")
 			}
-			target := openMigratedDBCov(t)
+			var target *sql.DB
 			if kind == "new protected into old target" {
-				target = testutil.NewMemDB(t)
-				if err := database.MigrateSkipping(t.Context(), target, slog.New(slog.NewTextHandler(io.Discard, nil)), "private_artifact_conversation_context"); err != nil {
-					t.Fatal(err)
-				}
+				target = unclassifiedArtifactDB(t, filepath.Join(t.TempDir(), "old.db"))
+			} else {
+				target = openMigratedDBCov(t)
 			}
 			touched := false
 			hooks := &RestoreDumpHooks{PreInsert: func(context.Context, *sql.Tx) error { touched = true; return nil }}
@@ -123,19 +143,9 @@ func TestPrivateArtifactPortableRestorePreflight(t *testing.T) {
 func TestPrivateArtifactNoKitRecoveryPreservesUnbackfilledProof(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", "")
 	dir := t.TempDir()
-	db, err := database.Open("file:" + filepath.Join(dir, "crewship.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := unclassifiedArtifactDB(t, filepath.Join(dir, "crewship.db"))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err = database.MigrateSkipping(t.Context(), db.DB, logger, "private_artifact_conversation_context")
-	if err != nil && strings.Contains(err.Error(), "no migration is named") {
-		err = database.Migrate(t.Context(), db.DB, logger)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	ws, _ := seedCovWorkspace(t, db.DB, "no-kit-private")
+	ws, _ := seedCovWorkspace(t, db, "no-kit-private")
 	for _, q := range []string{
 		`INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('old-private-chat','ws_cov_no-kit-private','a_cov_no-kit-private','u_cov_no-kit-private','private')`,
 		`INSERT INTO conversation_messages(id,session_id,agent_id,role,content,author_user_id,ts) VALUES('old-private-message','old-private-chat','a_cov_no-kit-private','user','Create private output','u_cov_no-kit-private','2026-10-19T00:00:00Z')`,
@@ -167,10 +177,7 @@ func TestPrivateArtifactNoKitRecoveryPreservesUnbackfilledProof(t *testing.T) {
 // Its applied source registry, not table presence, distinguishes it from a
 // pre-artifact bundle. No transcript/provider inference can recover the seal.
 func TestPrivateArtifactCrewRestoreRequiresRetainedClassification(t *testing.T) {
-	source := testutil.NewMemDB(t)
-	if err := database.MigrateSkipping(t.Context(), source, slog.New(slog.NewTextHandler(io.Discard, nil)), "private_artifact_conversation_context"); err != nil {
-		t.Fatal(err)
-	}
+	source := unclassifiedArtifactDB(t, filepath.Join(t.TempDir(), "old.db"))
 	ws, crew := seedCovWorkspace(t, source, "old-crew-private")
 	for _, query := range []string{
 		`INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility,title) VALUES('crew-private-chat','ws_cov_old-crew-private','a_cov_old-crew-private','u_cov_old-crew-private','private','private-draft-marker')`,

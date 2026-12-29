@@ -142,7 +142,7 @@ export function useIssuesList(
   /** Fetches one page and returns whether it succeeded (false on error, or
    *  on being superseded by a newer request before it resolved). */
   const fetchPage = useCallback(
-    async (nextOffset: number, append: boolean): Promise<boolean> => {
+    async (nextOffset: number, append: boolean, again = false): Promise<boolean> => {
       if (!workspaceId) return false
       const seq = ++requestSeq.current
       fetchingRef.current = true
@@ -155,16 +155,22 @@ export function useIssuesList(
           }`,
         )
         if (seq !== requestSeq.current) return false
-        if (!res.ok) {
-          const kind = classify(res.status)
-          setError({ kind, status: res.status, message: messageFor(kind, res.status) })
-          if (!append) {
+        const body: unknown = res.ok ? await res.json() : null
+        if (seq !== requestSeq.current) return false
+        // A 200 without a list is a failed read too, not a board to draw.
+        const shapeless = body !== null && !Array.isArray(body)
+        if (!res.ok || shapeless) {
+          const kind = shapeless ? "unknown" : classify(res.status)
+          const status = shapeless ? null : res.status
+          setError({ kind, status, message: messageFor(kind, status) })
+          // The same question asked again: a malformed answer takes no rows away.
+          if (!append && !(again && shapeless)) {
             issuesRef.current = []
             setIssues([])
           }
           return false
         }
-        const page = (await res.json()) as Mission[]
+        const page = (body ?? []) as Mission[]
         const totalHeader = res.headers.get("X-Total-Count")
         const nextTotal = totalHeader !== null && totalHeader !== "" ? Number(totalHeader) : null
         const merged = append ? [...issuesRef.current, ...page] : page
@@ -195,7 +201,7 @@ export function useIssuesList(
 
   const refetch = useCallback(async () => {
     const priorCount = issuesRef.current.length
-    const ok = await fetchPage(0, false)
+    const ok = await fetchPage(0, false, true)
     if (!ok) return
     // Restore any pages beyond the first that were loaded via loadMore
     // before this refetch. Each page's correct offset is simply how many

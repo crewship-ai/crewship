@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "../random-id"
 import { openProtectedDocumentDrafts as openDocumentDrafts } from "../protected-document-drafts"
 import { sheetRanges, SHEET_MERGE_RANGE_LIMIT, type SheetRange } from "./sheet-realtime"
 import { GRIDCRAFT_DRAFT_FILE, GRIDCRAFT_MAX_FILE_BYTES } from "./gridcraft-draft-file"
@@ -16,6 +17,9 @@ export interface NativeDraft {
   /** The file of a save the editor refused for fidelity_loss, lacking these parts. Offered only for
    * download, never compared, copied into an editor or saved). */
   lossy?: Array<{ code: string; count: number }>
+  /** The editor itself said that typed input was still missing when it made this copy: some of the latest changes
+   * may be missing. Said before it is restored, and never put over the server's version without being asked for. */
+  incomplete?: true
   /** A workbook Sheet: the cells the person changed since `touchedBase` (or `baseVersion`), as the
    * editor named them, or unknown. Kept with the draft, so a draft opened again in a new editor (which
    * starts with nothing changed) is still saved as exactly these changes (D11). Addresses only. */
@@ -24,7 +28,7 @@ export interface NativeDraft {
   touchedBase?: string
 }
 export type NativeFileFormat = "xlsx" | "xlsm"
-export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Exact journal row for reading or discarding this recovery. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[]; /** When this browser kept it (ms since the epoch); absent for rows kept before it was recorded. */ savedAt?: number }
+export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Exact journal row for reading or discarding this recovery. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[]; /** When the copy was asked for from the editor (ms since the epoch); absent for rows kept before it was recorded. Nothing typed later is promised to be in it. */ savedAt?: number; /** True: the editor said that it holds everything, and nothing was typed or changed between that moment and the end of its write. False: something was typed or changed after it. Absent: nobody knows. */ proven?: boolean }
 /** File contents stay sealed until an action selects this exact stored row. */
 export type NativeRecoveryEntry = NativeRecovery | (Omit<NativeRecovery, "draft" | "source"> & {
   draft: Omit<NativeDraft, "bytes">
@@ -32,14 +36,19 @@ export type NativeRecoveryEntry = NativeRecovery | (Omit<NativeRecovery, "draft"
   workbookHash: string
 })
 export interface NativeDraftJournal {
-  /** `final`: the capture of a retiring editor. It may repeat what is stored. */
-  persist(draft: NativeDraft, final?: boolean): Promise<void>
+  /** `final`: the capture of a retiring editor. It may repeat what is stored. `capturedAt`: when the editor was
+   * asked for it. The copy counts as incomplete until `prove`; answers its number for that. */
+  persist(draft: NativeDraft, final?: boolean, capturedAt?: number): Promise<string | void>
+  /** This very copy holds everything, if it is still the stored one and `stands` when its turn comes. */
+  prove?(copy: string, stands?: () => boolean): Promise<boolean>
+  /** Something followed this copy: it is known to lack that. */
+  disprove?(copy: string): Promise<void>
   confirm: (draft: NativeDraft) => Promise<void>
   /** Eager compatibility path for the experimental SDK. The editor uses the index. */
   recovery(): Promise<NativeRecovery[]>
   recoveryIndex?(): Promise<NativeRecoveryEntry[]>
   readRecovery?(entry: NativeRecoveryEntry): Promise<NativeDraft>
-  archiveConflict?(draft: NativeDraft, overlap: SheetRange[]): Promise<NativeRecoveryEntry>
+  archiveConflict?(draft: NativeDraft, overlap: SheetRange[], capturedAt?: number): Promise<NativeRecoveryEntry>
   /** Removes the exact stored row a recovery was read from (an earlier mount's
    * draft). `confirm` only retires this mount's own row. */
   discardRecovered(recovery: NativeRecoveryEntry): Promise<void>
@@ -64,6 +73,7 @@ const DRAFT_FILES: Record<string, DraftFileAdapter> = { gridcraft: GRIDCRAFT_DRA
 export const draftFileAdapter = (applicationId: string): DraftFileAdapter | undefined => Object.prototype.hasOwnProperty.call(DRAFT_FILES, applicationId) ? DRAFT_FILES[applicationId] : undefined
 // Legacy encoded rows remain readable. Workbook files now use a separate sealed Blob in the same row.
 const MAX_ENCODED_BYTES = 96 * 1024 * 1024
+const MAX_MARKED_ROW = 4 * 1024 * 1024
 export const validWorkbookFormat = (format: unknown): format is NativeFileFormat => format === "xlsx" || format === "xlsm"
 const fail = () => new DocumentStorageError("Private native draft storage is unavailable; keep a recovery copy.")
 const identifier = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= 256 && !s.includes("\0")
@@ -76,6 +86,7 @@ function validDraftMetadata(d: Omit<NativeDraft, "bytes">): boolean {
     && validNativeVersion(d.generation) && d.generation !== "0"
     && identifier(d.editorRevision)
     && (d.lossy === undefined || validLossy(d))
+    && (d.incomplete === undefined || d.incomplete === true)
     && (d.touched === undefined || d.format !== undefined && validTouched(d.touched))
     && (d.touchedBase === undefined || d.touched !== undefined && validNativeVersion(d.touchedBase) && d.touchedBase !== "0" && BigInt(d.touchedBase) < BigInt(d.baseVersion))
 }
@@ -122,6 +133,7 @@ function encode(draft: NativeDraft, overlap?: SheetRange[]): string {
     baseVersion: draft.baseVersion, generation: draft.generation, sessionId: draft.sessionId, editorRevision: draft.editorRevision,
     ...(draft.format ? { format: draft.format } : { nativeBase64: btoa(binary) }),
     ...(draft.lossy ? { lossy: draft.lossy.map(p => ({ code: p.code, count: p.count })) } : {}),
+    ...(draft.incomplete ? { incomplete: true } : {}),
     touched: draft.touched, touchedBase: draft.touchedBase, overlap,
   })
 }
@@ -134,8 +146,8 @@ export async function nativeDraftDigest(bytes: Uint8Array) {
 }
 // A row is retired by its content: which cells a save named (Keep mine names them all) is no part of it.
 const content = (draft: NativeDraft): NativeDraft => { const { touched: _touched, touchedBase: _base, ...rest } = draft; return rest }
-// The time a row was kept, added to its stored form only: `confirm` compares the row without it.
-const stamped = (encoded: string) => `${encoded.slice(0, -1)},"savedAt":${Date.now()}}`
+// The time of a row's capture, added to its stored form only: `confirm` compares the row without it.
+const stamped = (encoded: string, at: number) => `${encoded.slice(0, -1)},"savedAt":${at}}`
 // A stored list that is no longer valid never costs the draft itself: its changes are then unknown.
 function touchedOf(value: { touched?: unknown; touchedBase?: unknown; baseVersion?: unknown; format?: unknown }): Pick<NativeDraft, "touched" | "touchedBase"> {
   if (value.touched === undefined || value.format === undefined) return {}
@@ -151,7 +163,7 @@ function decodeMetadata(snapshot: string) {
     applicationId: value.applicationId, enginePin: value.enginePin, sessionId: value.sessionId,
     baseVersion: value.baseVersion, generation: value.generation, editorRevision: value.editorRevision,
     ...(value.format !== undefined ? { format: value.format } : {}),
-    ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), ...touchedOf(value),
+    ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), ...(value.incomplete !== undefined ? { incomplete: value.incomplete } : {}), ...touchedOf(value),
   }
   const overlap = value.overlap === undefined ? undefined : sheetRanges(value.overlap, SHEET_MERGE_RANGE_LIMIT)
   if (!validDraftMetadata(draft) || (value.overlap !== undefined && (!overlap?.length || draft.applicationId !== "gridcraft" || !draft.format))) throw fail()
@@ -188,7 +200,7 @@ export function recoveryIndex(journal: NativeDraftJournal) {
 export async function openNativeDraftJournal(scope: { human: string; workspace: string; page: string; applicationId: string }, options?: { signal?: AbortSignal }): Promise<NativeDraftJournal> {
   scope = { ...scope }
   if (![scope.human, scope.workspace, scope.page, scope.applicationId].every(identifier)) throw fail()
-  const id = `native:${crypto.randomUUID()}`
+  const id = `native:${randomUUIDv4()}`
   let active = true, closed = false, closing = false, revoking = false
   // `current`: this mount's row as stored (with its time); `currentDraft`: the same row without it, as `confirm` encodes it.
   let current: string | undefined, currentDraft: string | undefined
@@ -239,12 +251,12 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
       if (row.id === id || row.schema !== 1 || row.epoch !== "native-v1") continue
       const source = { id: row.id, snapshot: row.snapshot }
       const entry = row.workbookSize !== undefined ? workbookEntry(source, row.workbookSize) : await decode(source, row.workbook)
-      if (entry?.draft.applicationId === scope.applicationId) recovered.push(entry)
+      if (entry?.draft.applicationId === scope.applicationId) recovered.push(row.proven === undefined || entry.draft.incomplete ? entry : { ...entry, proven: row.proven })
     }
     return recovered
   }
   return {
-    persist(draft, final) {
+    persist(draft, final, capturedAt = Date.now()) {
       if (!active || draft.applicationId !== scope.applicationId) return Promise.reject(fail())
       const encoded = encode(draft)
       const plain = draft.touched === undefined ? encoded : encode(content(draft))
@@ -252,11 +264,16 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
       const digest = workbook && nativeDraftDigest(draft.bytes)
       return enqueue(async () => {
         const hash = await digest
-        const snapshot = stamped(withDigest(encoded, hash))
-        await journal.put({ id, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot, workbook }, { final })
+        const snapshot = stamped(withDigest(encoded, hash), capturedAt)
+        const copy = await journal.put({ id, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot, workbook }, { final })
         current = snapshot; currentDraft = withDigest(plain, hash)
+        return copy
       })
     },
+    prove: (copy, stands = () => true) => enqueue(async () => current !== undefined && stands() && await journal.prove?.(id, copy, true) === true),
+    // A Word document is text in its row: writing a large one again for a mark would hold up the typing. A workbook is
+    // a file beside its row. Every offer warns of later typing whatever the mark says, and no mark starts a restore.
+    disprove: copy => enqueue(async () => { if (current !== undefined && current.length <= MAX_MARKED_ROW) await journal.prove?.(id, copy, false) }),
     confirm: (draft) => {
       if (!active) return Promise.reject(fail())
       const encoded = encode(content(draft))
@@ -269,15 +286,15 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
         }
       })
     },
-    archiveConflict(draft, ranges) {
+    archiveConflict(draft, ranges, capturedAt = Date.now()) {
       const overlap = sheetRanges(ranges, SHEET_MERGE_RANGE_LIMIT)
       if (!active || draft.applicationId !== scope.applicationId || draft.applicationId !== "gridcraft" || !draft.format || !overlap?.length) return Promise.reject(fail())
-      const archiveId = `native:conflict:${crypto.randomUUID()}`
+      const archiveId = `native:conflict:${randomUUIDv4()}`
       const encoded = encode(draft, overlap)
       const workbook = new Blob([draft.bytes as BlobPart])
       const digest = nativeDraftDigest(draft.bytes)
       return enqueue(async () => {
-        const snapshot = stamped(withDigest(encoded, await digest))
+        const snapshot = stamped(withDigest(encoded, await digest), capturedAt)
         await journal.put({ id: archiveId, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot, workbook })
         archives.add(archiveId)
         return workbookEntry({ id: archiveId, snapshot }, workbook.size)

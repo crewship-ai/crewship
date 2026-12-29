@@ -30,3 +30,20 @@ describe("Proposed by agents", () => {
     expect(visibleViews(canManageSkills("OWNER"))).toContain("proposed")
   })
 })
+
+it("does not say that nothing is proposed while it loads or after it failed", () => {
+  const onRetry = vi.fn()
+  const view = (over: Partial<Parameters<typeof ProposedView>[0]>) => <ProposedView proposed={[]} crews={[]} busy={false} onReview={vi.fn()} {...over} />
+  const { rerender } = render(view({ loading: true }))
+  expect(screen.queryByText("Nothing proposed")).toBeNull()
+  rerender(view({ onRetry }))
+  expect(screen.queryByText("Nothing proposed")).toBeNull()
+  expect(screen.getByRole("alert")).toHaveTextContent("Proposed skills could not be loaded")
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(onRetry).toHaveBeenCalledOnce()
+  rerender(view({ onRetry, proposed: [p] }))
+  expect(screen.getByRole("alert")).toHaveTextContent("may be missing some")
+  expect(screen.getByRole("button", { name: "Approve and add" })).toBeInTheDocument()
+  rerender(view({}))
+  expect(screen.getByText("Nothing proposed")).toBeInTheDocument()
+})

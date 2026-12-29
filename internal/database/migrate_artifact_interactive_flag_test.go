@@ -3,7 +3,6 @@ package database
 import (
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/featureflags"
@@ -32,33 +31,9 @@ func TestArtifactInteractiveFlagAppliesOnMigratedDatabase(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "flags.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
+			db := openBeforeMigration(t, artifactInteractiveFlagVersion)
 			ctx := t.Context()
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			if err = ensureMigrationsTable(ctx, db.DB); err != nil {
-				t.Fatal(err)
-			}
-			var found bool
-			var baseline []migration
-			for _, m := range migrations {
-				if m.version == artifactInteractiveFlagVersion {
-					found = true
-					continue
-				}
-				if m.version < artifactInteractiveFlagVersion {
-					baseline = append(baseline, m)
-				}
-			}
-			if !found {
-				t.Fatalf("migration v%d not in registry", artifactInteractiveFlagVersion)
-			}
-			if err = applyRegistry(ctx, db.DB, baseline, logger); err != nil {
-				t.Fatal(err)
-			}
 			exec := func(q string) {
 				t.Helper()
 				if _, err := db.ExecContext(ctx, q); err != nil {
@@ -70,11 +45,11 @@ func TestArtifactInteractiveFlagAppliesOnMigratedDatabase(t *testing.T) {
 			if tc.before != "" {
 				exec(tc.before)
 			}
-			if err = applyRegistry(ctx, db.DB, migrations, logger); err != nil {
+			if err := applyRegistry(ctx, db.DB, migrations, logger); err != nil {
 				t.Fatal(err)
 			}
 			var applied int
-			if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM _migrations WHERE version = ?`, artifactInteractiveFlagVersion).Scan(&applied); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM _migrations WHERE version = ?`, artifactInteractiveFlagVersion).Scan(&applied); err != nil {
 				t.Fatal(err)
 			}
 			if applied != 1 {
@@ -86,7 +61,7 @@ func TestArtifactInteractiveFlagAppliesOnMigratedDatabase(t *testing.T) {
 				}
 			}
 			var rows int
-			if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM feature_flags WHERE key='artifact_interactive'`).Scan(&rows); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM feature_flags WHERE key='artifact_interactive'`).Scan(&rows); err != nil {
 				t.Fatal(err)
 			}
 			if rows != 1 {

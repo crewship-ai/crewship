@@ -22,8 +22,9 @@ build`) trusts no package. The server's operator can replace the pins with
 `CREWSHIP_CRAFT_COMPONENT_PINS`, in a release binary too (logged at every start;
 the components report `development: true`), and name a mirror with
 `CREWSHIP_CRAFT_COMPONENT_URL`, which does not change what is trusted.
-On a system without a suspend-aware clock (today: not Linux) the server starts
-and both applications report `clock_unsupported`. Whether people may use an application is the instance
+On a system without a suspend-aware clock (today: neither Linux nor macOS) the server starts
+and both applications report `clock_unsupported`; when the clock of a known
+system cannot be read, they report `clock_unreadable` with the cause. Whether people may use an application is the instance
 administrator's setting (`craft_application_settings`, Admin › Artifacts ›
 Applications, `crewship admin instance applications`). Every application this
 build trusts a package of starts **on** until an administrator chooses; that
@@ -78,8 +79,9 @@ turned off on this server by an administrator instead of not available.
 An operator can still configure a native development profile
 (`craft_native.enabled: true` or `CREWSHIP_CRAFT_NATIVE_ENABLED=true` with the
 profile variables below). It replaces the downloaded component of that
-application, runs only on Linux, and fixes the setting (`server_config`). It
-requires a Linux boot-aware clock. A qualified Word profile is advertised as `wordcraft_native` by the authenticated
+application and fixes the setting (`server_config`). It runs only on Linux,
+because its engine is started as a native program; the clock for edit locks is
+not the reason, macOS has one too. A qualified Word profile is advertised as `wordcraft_native` by the authenticated
 workspace document status endpoint. New Doc then creates a fresh empty personal
 Page, initializes its native Word model and releases the initial lease before
 opening the full editor. An ambiguous initialization is never blindly replayed. Native format metadata on
@@ -158,6 +160,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | PUT | `/api/v1/pages/{slug}/craft/agent-access` | `{chat_id, allowed: boolean}`; no Craft admission. | `{created_by_agent: true, edits_on: boolean}`, 200. `allowed: true` takes the browser sign-in; a CLI token gets 403 `browser_only`. Only the owner, for a document the agent of that private chat created there; an agent run is refused (403), any other document is 404 `not_created_here`. Every save of a run reads the choice in its own transaction, so off also stops a change already under way. |
 | POST | `/api/v1/pages/{slug}/craft/sessions` | `{}` or `{chat_id}` for a workbook attached to the caller's private chat. | `session_token`, public `session_id`, `application_id`, `page_id`, `realtime_sheet`, `can_write` and a `generation` for a writable chat workbook, 201. |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Separately refreshed original authentication; no body consumed. | `{renewed: boolean}`, 200. |
+| POST | `/api/v1/pages/{slug}/craft/sessions/end` | Craft admission header; no body. A closing page with unsaved work ends exactly this session, its event stream and its renewals. It does not release the lease or restore anything. | `{ended: true}`, 200. 409 `write_under_way` while a write of this session runs, 409 `realtime_session` for a chat workbook, 403 for a session that already ended. |
 | POST | `/api/v1/pages/{slug}/craft/presence` | `{client: "tab-00000001"}`, optionally `leave: true`; no admission, canonical Page read on every heartbeat. | `{peers, color, editing, version?, shared_version?, ttl_ms, interval_ms}`, 200. |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Craft admission header; Page read or Edit. | Lease status described below, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease` | `{}`; acquire when free. | Lease status, 200. |
@@ -175,9 +178,12 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
+| GET | `/api/v1/pages/{slug}/craft/document/action` | With the human session and generation, list available actions and visible editable sheets. Optional `sortHints` suggest an editable range only for a clear list with headings. At most one sheet gets a suggestion (the saved active sheet if several qualify), with up to 4096 bytes of JSON heading labels. No suggestion is required for a manual sort. With `?attemptId=`, return the committed receipt for this session. A 404 may mean the write is still in progress. |
+| POST | `/api/v1/pages/{slug}/craft/document/action` | Requires `X-Craft-Session` and `X-Craft-Generation` for a current edit lease or writable chat admission. Supply sessionId, enginePin, baseVersion, attemptId and one action. For insert_rows or insert_columns give sheet, range (one row or column to insert before) and optional count. For delete_rows or delete_columns give sheet and an inclusive range. For sort, give sheet, the full rectangular range without totals, header (boolean), language (cs, sk or en) and by (one to five distinct column letters paired with order asc or desc). Only Crewship-created workbooks qualify. The server verifies the planned change before publication. Undo takes action `undo` and undoOf naming the author's own operation still at the head. All actions append a version. A different head or mismatched retry returns 409. |
 | POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/undo?operation_id=` | Current human credential and private workbook history read. Available with version history disabled. | Saved receipt for this operation with version and restored and skipped cell counts, 200. A missing receipt is 404. |
 | GET | `/api/v1/pages/{slug}/craft/document/export.xlsx` | Craft admission and private read. Optional historical `version` requires version history. | Saved workbook bytes as an attachment, 200. `X-Craft-Calculation` is the state of its formula results. |
+| GET | `/api/v1/pages/{slug}/craft/document/export.docx` | Craft admission and private read. Optional historical `version` requires version history. | The saved Word version converted to `.docx` as an attachment, 200. `X-Craft-Import-Loss` names what the import left out. |
 | POST | `/api/v1/pages/{slug}/craft/document/import` | Same whole snapshot contract; existing explicit native Page only. | Exact committed snapshot receipt, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/reconcile` | Exact original snapshot binding and hash, plus the attempt's `attemptId`; no blind retry. Current write rights and the original admission; the original lease may have expired or moved. | Original pinned commit receipt,200; never an arbitrary latest head. 410 when base+1 is not this attempt: the attempt is retired and can never commit. |
 | POST | `/api/v1/pages/{slug}/craft/document/restore` | Current binding and targetVersion. | New committed version and node durability, 200. A restored Sheet file is checked again; while it has to be calculated nobody can save, and the lease is released. 409 `calculating` while the current file is being calculated. |
@@ -1031,6 +1037,58 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   The agent keeps changing it in later messages of the same chat, with no
   consent version, until the owner turns its edits off (`edits_off_at`); a newer
   version by the person still answers `version_moved`.
+  With `from_doc` a new PDF is drawn by the Word engine from the head version of
+  a Word document of the run (`from_doc` excludes `source`). The right to read it
+  is checked before it is read and in the transaction that stores the PDF; every
+  failure answers the same `not_bound`. `made_from` names the page and version in
+  the answer, in `craft_documents` and in the audit row of version 1, and the
+  PDF's description names the version without the document's name. The export
+  shows the final text without comments, and `stored` says so when there are any.
+  Each paragraph and table cell of the body, and the page header and footer when
+  the document has only one of each, is looked for in the PDF's text whole
+  (`craftagent.FindPDFText`); `stored` names what was compared and what was not.
+  A paragraph is looked for in parts where a tab, a line break, a field or a
+  picture divides it; a part without a letter or digit is left out, and a search
+  that ran out of its budget counts as not compared.
+  The counts are kept in the audit row of version 1 (`made_from_check`), so a
+  repeated request gets them again; comments, tracked changes and an open editor
+  are not kept and only the first answer tells them. A repeat answers
+  `not_bound` once the run may not read the PDF or the Word document any more.
+  `GET /api/v1/audit` leaves `made_from_*` out for a reader who would not see the
+  Word document's own rows, and `craft_documents` for a run without it. Of the engine's own message only the
+  code points it can't draw, and that a picture is missing, are passed on.
+- **Pictures**: a call names a picture as `attachment:<id>` or as a file of the
+  run's crew in the agent's output folder or `/crew/shared/` (`craftRunPictures`,
+  the rule of `craft_create`; links are refused). `files` in the answer names
+  what was read. An attachment is read by the
+  rule of every attachment read (`chatqueue.RunFileAudience`); one of another
+  chat answers like one that does not exist. The right is checked before the
+  file is read and again in the transaction that saves. That transaction also
+  refuses an attachment when the document has a reader the chat doesn't
+  (`craftWiderThanChat`: `documentReader` against `chataudience`; a public or
+  client link always counts as wider). A workspace
+  administrator (OWNER or ADMIN) may read the person's private document but not
+  the chat. When nobody else is wider, the document is private and it is the
+  person's own, the call answers `needs_confirmation`: the question names the
+  files with their whole names, says whether they go into the original or a
+  new copy, and who else will see them; names that don't fit are refused
+  (`question_too_long`). The confirmation
+  holds for that call only; the saving transaction works the question out again
+  and saves nothing unless it is still the confirmed one. The answer is the
+  person's own decision, so it also counts after the run was stopped, with every
+  right checked again. The check does not follow a file
+  the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
+  leaves out `files` the run may no longer read, and then `warnings`.
+  `craftagent.ReadPictures`
+  accepts PNG and JPEG files up to 10 MiB each and 64,000,000 pixels per call.
+  The 24 MiB total applies independently to source files and prepared copies.
+  Location and camera data are removed. JPEG copies keep only image data,
+  JFIF without thumbnails, Adobe color information and ICC profiles. PNG copies
+  keep only critical chunks and supported rendering information (transparency,
+  color, background and pixel dimensions).
+  Only JPEGs requiring an EXIF transform are re-encoded (quality 92, then 80
+  if necessary). The ICC profile is preserved. WordCraft compares the embedded
+  file byte for byte with the prepared copy. Source files are unchanged.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

@@ -321,6 +321,7 @@ func TestInstanceSuspend(t *testing.T) {
 }
 
 func TestInstanceSetupLinks(t *testing.T) {
+	t.Setenv("CREWSHIP_PUBLIC_URL", "")
 	f := newInstanceFixture(t)
 	rr := f.do(f.boss, "POST", "/api/v1/admin/instance/people", `{"email":"pending@ex.com"}`)
 	wantCode(t, rr, http.StatusCreated, "create")
@@ -329,8 +330,13 @@ func TestInstanceSetupLinks(t *testing.T) {
 
 	rr = f.do(f.boss, "POST", "/api/v1/admin/instance/people/"+p.UserID+"/setup-link", "")
 	wantCode(t, rr, http.StatusOK, "reissue")
-	if !strings.Contains(rr.Body.String(), "setup_url") || strings.Contains(rr.Body.String(), p.SetupURL) {
-		t.Error("reissue must return a new link, not the old one")
+	var renewed createPersonResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &renewed); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "https://example.com/reset-password?token="
+	if !strings.HasPrefix(p.SetupURL, prefix) || !strings.HasPrefix(renewed.SetupURL, prefix) || renewed.SetupURL == p.SetupURL {
+		t.Error("creation and reissue must return distinct HTTPS setup links on a public host")
 	}
 	wantCode(t, f.do(f.boss, "DELETE", "/api/v1/admin/instance/people/"+p.UserID+"/setup-link", ""), http.StatusNoContent, "revoke")
 	wantCode(t, f.do(f.boss, "DELETE", "/api/v1/admin/instance/people/"+p.UserID+"/setup-link", ""), http.StatusNotFound, "revoke again")

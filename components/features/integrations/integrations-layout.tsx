@@ -200,7 +200,7 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
   // ---- data ----------------------------------------------------------------
   const includeEveryone = filters.whose === "everyone" && canManageWorkspace
   const { channels, loading: channelsLoading, error: channelsError, refresh: refreshChannels, create, remove, sendTest, sendDraftTest, patch } = useNotificationChannels(workspaceId, { includeEveryone })
-  const { providers } = useNotificationProviders(workspaceId)
+  const { providers, error: providersError, refresh: refreshProviders } = useNotificationProviders(workspaceId)
   const { deliveries, loading: deliveriesLoading, error: deliveriesError, forbidden: deliveriesForbidden, refresh: refreshDeliveries } = useNotificationDeliveries(workspaceId, { limit: DELIVERY_LIMIT })
   const canSeeDeliveries = !deliveriesForbidden
   const incoming = useIncomingEndpoints(workspaceId, true)
@@ -679,6 +679,8 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
         mode={addMode}
         onClose={() => setAddMode(null)}
         providers={providers}
+        providersError={providersError}
+        onRetryProviders={() => void refreshProviders()}
         canCreateWorkspace={canManageWorkspace}
         create={create}
         sendDraftTest={sendDraftTest}

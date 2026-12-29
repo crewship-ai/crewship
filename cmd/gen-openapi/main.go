@@ -382,7 +382,7 @@ func buildDocument(routes []route) map[string]any {
 		schemas[name] = schema
 	}
 	artifactCore := artifactProjectCoreComponents()
-	for _, name := range []string{"ArtifactProjectCreateRequest", "ArtifactProjectFileInput", "ArtifactProjectCreateResponse", "ArtifactProjectAvailability", "ArtifactStorageUsage", "ArtifactProjectError", "ArtifactProjectFile", "ArtifactProjectManifest", "ArtifactProjectVersion", "ArtifactProjectQuota", "ArtifactProjectPublishRequest", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "ArtifactProjectShareResponse", "ArtifactAddress", "ArtifactAddressRequest", "ArtifactAddressTarget", "ArtifactContentAccess", "ArtifactContentAccessRequest", "ArtifactContentRequest", "ArtifactContentRequestAnswer"} {
+	for _, name := range []string{"ArtifactProjectCreateRequest", "ArtifactProjectFileInput", "ArtifactProjectCreateResponse", "ArtifactProjectAvailability", "ArtifactStorageUsage", "ArtifactProjectError", "ArtifactProjectFile", "ArtifactProjectManifest", "ArtifactProjectVersion", "ArtifactProjectQuota", "ArtifactProjectPublishRequest", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "ArtifactProjectShareRequest", "ArtifactShareOpening", "ArtifactProjectShareResponse", "ArtifactAddress", "ArtifactAddressRequest", "ArtifactAddressTarget", "ArtifactContentAccess", "ArtifactContentAccessRequest", "ArtifactContentRequest", "ArtifactContentRequestAnswer"} {
 		schemas[name] = artifactCore[name]
 	}
 	_, kindGuideComponents := artifactKindGuideSchemaCatalog()

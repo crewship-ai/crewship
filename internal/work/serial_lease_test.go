@@ -2,14 +2,13 @@ package work
 
 import (
 	"errors"
-	"log/slog"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // The external process survives reopening both database clients. Only the
@@ -57,7 +56,10 @@ func TestSerialLeaseRecovery(t *testing.T) {
 func exerciseSerialLease(t *testing.T, first, phase string) {
 	t.Helper()
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "serial.db")
+	// Each scenario owns one migrated file. Both clients and their
+	// replacements open that same file with production durability.
+	db := testutil.MigratedDBWithFullSync(t)
+	path := db.Path()
 	clock := newClock()
 	open := func() *Store {
 		t.Helper()
@@ -68,10 +70,7 @@ func exerciseSerialLease(t *testing.T, first, phase string) {
 		t.Cleanup(func() { _ = db.Close() })
 		return NewStore(db.DB).WithClock(clock.Now)
 	}
-	a := open()
-	if err := database.Migrate(ctx, a.db, slog.Default()); err != nil {
-		t.Fatal(err)
-	}
+	a := NewStore(db.DB).WithClock(clock.Now)
 	b := open()
 	chat := hostChatRequest("serial-chat")
 	bg := accept(t, a, a.db, backgroundReq(chat.AgentID))

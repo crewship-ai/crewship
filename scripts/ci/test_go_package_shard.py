@@ -114,7 +114,7 @@ class GoPackageShardTests(unittest.TestCase):
                 scripts = root / 'scripts/ci'
                 scripts.mkdir(parents=True)
                 (scripts / 'go-platform-costs.json').write_text(json.dumps({
-                    'default_seconds': 1, 'platforms': {'linux-arm64': {cli: 50}},
+                    'default_seconds': 1, 'platforms': {'linux-arm64': {API: 100, cli: 50}},
                 }))
                 output = root / '.ci-results'
                 output.mkdir()
@@ -138,7 +138,7 @@ class GoPackageShardTests(unittest.TestCase):
                         patch.object(SHARD.subprocess, 'check_output', side_effect=['linux\narm64', 'reviewed', '\n'.join(packages)]), \
                         patch.object(SHARD.subprocess, 'run', side_effect=run):
                     if result == 'success':
-                        self.assertEqual(SHARD.run_platform('linux-arm64', 0, 3), 0)
+                        self.assertEqual(SHARD.run_platform('linux-arm64', 1, 3), 0)
                         proof = json.loads(receipt.read_text())
                         self.assertTrue(proof['cli_build'])
                         self.assertNotIn('api', proof)
@@ -146,14 +146,19 @@ class GoPackageShardTests(unittest.TestCase):
                         self.assertEqual(proof['run_id'], '123')
                     else:
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                            SHARD.run_platform('linux-arm64', 0, 3)
+                            SHARD.run_platform('linux-arm64', 1, 3)
                         self.assertFalse(receipt.exists())
 
     def test_native_macos_splits_only_api_and_merges_timings(self):
+        for platform, goos in [('macos-arm64', 'darwin'), ('linux-arm64', 'linux')]:
+            with self.subTest(platform=platform):
+                self.check_native_parts(platform, goos)
+
+    def check_native_parts(self, platform, goos):
         cli = P + 'cmd/crewship'
         packages = [cli, API, DB, *[P + f'internal/package{i}' for i in range(200)]]
         costs = json.loads(Path(__file__).with_name('go-platform-costs.json').read_text())
-        groups, _ = SHARD.partition(packages, 3, costs['platforms']['macos-arm64'], costs['default_seconds'])
+        groups, _ = SHARD.partition(packages, 3, costs['platforms'][platform], costs['default_seconds'])
         names, listing = api_inventory()
         flags = ['-count=1', '-timeout', '30m']
         for index, fault in [(0, ''), (1, ''), (2, ''), (0, 'missing'), (2, 'skipped'), (2, 'failure')]:
@@ -165,7 +170,7 @@ class GoPackageShardTests(unittest.TestCase):
                 receipt = output / 'platform-shard.json'
                 receipt.write_text('{}')
                 assigned = [package for package in groups[index] if package != API]
-                calls = ['darwin\narm64', 'reviewed', '\n'.join(packages)]
+                calls = [goos + '\narm64', 'reviewed', '\n'.join(packages)]
                 if index != 1:
                     calls.append(listing)
 
@@ -209,10 +214,10 @@ class GoPackageShardTests(unittest.TestCase):
                         SHARD, 'run_partitions', side_effect=launch) as split:
                     if fault:
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                            SHARD.run_platform('macos-arm64', index, 3)
+                            SHARD.run_platform(platform, index, 3)
                         self.assertFalse(receipt.exists())
                         continue
-                    self.assertEqual(SHARD.run_platform('macos-arm64', index, 3), 0)
+                    self.assertEqual(SHARD.run_platform(platform, index, 3), 0)
                     proof = json.loads(receipt.read_text())
                     self.assertEqual(proof['selected'], assigned)
                     self.assertEqual(proof['completed'], assigned)
@@ -227,6 +232,7 @@ class GoPackageShardTests(unittest.TestCase):
                     split.assert_called_once()
                     selected = sorted(names)[:len(names)//2] if index == 0 else sorted(names)[len(names)//2:]
                     self.assertEqual(proof['api']['selected'], selected)
+                    self.assertEqual(proof['api']['platform'], platform)
                     self.assertEqual(proof['api']['index'], index // 2)
                     self.assertEqual(proof['api']['skipped'], selected[:1])
                     self.assertEqual(proof['api']['attempt'], 2)
@@ -255,11 +261,16 @@ class GoPackageShardTests(unittest.TestCase):
         weights, default = self.weights()
         packages = sorted(set(weights) | {DB} | {P + f"new/pkg{i}" for i in range(3)})
         tests, inventory = api_inventory()
+        starts = json.loads(Path(SHARD.__file__).with_name("api-test-cost-boundaries.json").read_text())["upper_starts"]
+        tests.extend(starts)
+        inventory += "\n".join(starts) + "\n"
         for count in (1, 2, 3, 5, 6):
             with self.subTest(count=count):
                 groups, totals, names, slices = SHARD.split_plan(packages, inventory, count, weights, default)
                 self.assertEqual(len(groups), count)
                 self.assertEqual(len(slices), count)
+                if count == 6:
+                    self.assertEqual([part[0] for part in slices[1:]], starts)
                 # Every other package exactly once. Both split packages run separately.
                 flat = [p for g in groups for p in g]
                 self.assertEqual(sorted(flat), sorted(set(packages) - {API, DB}))
@@ -340,6 +351,7 @@ if args == ["list", "./..."]:
     print(*(prefix + str(i) for i in range(90)), prefix + "api", prefix + "database")
     sys.exit(0)
 api = ["TestAPI%d" % i for i in range(12)]
+api += json.loads(Path("scripts/ci/api-test-cost-boundaries.json").read_text())["upper_starts"]
 db = json.loads(os.environ["NAMES"])
 if args == ["test", "./internal/api", "-list", "."]:
     print(*api, sep="\n")
@@ -395,6 +407,10 @@ sys.exit(8 if fail == kind else 0)
                                             timeout=15, env=dict(env, INDEX=str(worker), FAIL=failure, BARRIER=str(barrier)))
                     expected = {"": 0, "list": 1, "api": 8, "database": 8, "packages": 7}
                     self.assertEqual(result.returncode, expected[failure], result.stderr + result.stdout)
+                    api_proof = root / "api/api-shard.json"
+                    self.assertEqual(api_proof.exists(), not failure)
+                    if not failure:
+                        self.assertEqual(json.loads(api_proof.read_text())["index"], worker)
                     if failure == "list":
                         self.assertEqual({p.name for p in barrier.iterdir()}, {"listed-api", "listed-database"})
                         self.assertNotIn("GO_TEST_STARTED", result.stdout)
@@ -426,7 +442,8 @@ sys.exit(8 if fail == kind else 0)
             race = SHARD._api_race_shard()
             self.events(directory, passed + subtest + result)
             self.assertEqual(race.completed_seconds(Path(directory), selected), 12.5)
-            for bad in (passed[1:] + result,                     # a selected test never ran
+            for bad in ([dict(event, Action="skip") for event in passed] + subtest + result,
+                        passed[1:] + result,                     # a selected test never ran
                         passed + passed[:1] + result,
                         passed + [dict(subtest[0], Action="fail")] + result,
                         passed + [dict(passed[0], Test="TestZ")] + result,  # an unselected one did

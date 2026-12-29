@@ -12,6 +12,7 @@
 // issue, the ⋯ menu and ✕ (v67 I-FULL, issues.js:182-187). The issue itself
 // is IssueDetailSurface, the same component the peek's full page renders.
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useAccessMode } from "@/hooks/use-access-mode"
 import { RestrictedIssues } from "@/components/features/issues/restricted-issues"
 import { useCallback, useMemo, useState } from "react"
@@ -53,7 +54,7 @@ export function IssuePageClient() {
   // The issue's edits wait for one Save bar; Back asks while any wait. Another
   // issue starts afresh: what was loaded for the last one never answers for it.
   return (
-    <PageSaveProvider key={identifier ?? ""}>
+    <PageSaveProvider key={identifier ?? ""} placeKeys={[]}>
       <IssuePage />
     </PageSaveProvider>
   )
@@ -134,8 +135,7 @@ function IssuePage() {
   const outside = origin && !origin.href.startsWith("/issues") ? origin : null
 
   const copyLink = useCallback(() => {
-    navigator.clipboard
-      .writeText(window.location.href)
+    writeClipboard(window.location.href)
       .then(() => toast.success("Link copied"))
       .catch(() => toast.error("Could not copy the link"))
   }, [])
@@ -172,7 +172,7 @@ function IssuePage() {
                 workspaceId={workspaceId}
                 onChanged={() => setReloadKey((n) => n + 1)}
                 onDeleted={() => router.push(origin?.href.startsWith("/issues") ? origin.href : "/issues")}
-                onDuplicated={(next) => router.push(`/issues/${encodeURIComponent(next)}`)}
+                onDuplicated={(next) => go(`/issues/${encodeURIComponent(next)}`)}
               />
             )}
             {!isMobile && <SubBarIconButton icon={X} onClick={toList} aria-label="Back to list" title="Back to list" />}

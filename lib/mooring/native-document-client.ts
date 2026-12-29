@@ -1,3 +1,4 @@
+import {laterConfirmation} from "./read-limit"
 import { workbookUploadLimitBytes } from "../upload-limit"
 import { documentBytes, readCraftResponse, workbookHeaders, WORKBOOK_MEDIA } from "./workbook-wire"
 import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
@@ -11,6 +12,7 @@ import {getAuthMode} from "../server-base"
 import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileFormat} from "./native-draft"
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
 import {uploadWithProgress,type NativeUpload} from "./native-upload"
+import {namesItself,serverNotReached} from "../server-back"
 import {nativeAppOffFrom} from "./native-app-off"
 import {parseSheetCalculation,sheetNotCalculatedFrom,sheetShareRefusedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
@@ -58,15 +60,29 @@ export class WordProfileUnavailableError extends Error {
 export class LegacyWorkbookError extends Error {
  constructor(readonly code?: string) { super("legacy_workbook_unavailable") }
 }
-export type NativeDocumentAdmission = {sessionId:string;applicationId:string;realtime?:{canWrite:boolean;generation?:string}}
+/** Why a Sheet beside its chat opened only to view. `results` and `unconfirmed` can pass by the next opening. */
+export type SheetReadOnlyReason="results"|"unconfirmed"|"preview_only"|"app_off"|"no_access"
+const sheetReadOnlyReason=(v:unknown):v is SheetReadOnlyReason=>v==="results"||v==="unconfirmed"||v==="preview_only"||v==="app_off"||v==="no_access"
+export type NativeDocumentAdmission = {sessionId:string;applicationId:string;realtime?:{canWrite:boolean;generation?:string;readOnlyReason?:SheetReadOnlyReason}}
 export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_presence" | "sheet_agent_presence_snapshot" | "presence_disconnected" | "agent_version" | "agent_waiting_for_lease"
 
 export interface NativeDocumentClient {
  open(signal: AbortSignal): Promise<NativeDocumentAdmission>
  read(signal:AbortSignal):Promise<NativeDocumentSnapshot>
+ /** The same read and the same proof of access, for an editor that shows `shown`: null when the server confirms that
+  * it would answer with exactly that, without sending it again. Only for a snapshot this client read; another one,
+  * or an older server, gets a whole answer. */
+ readChanged?(shown:NativeDocumentSnapshot,signal:AbortSignal):Promise<NativeDocumentSnapshot|null>
  originalWorkbook?(signal:AbortSignal):Promise<Uint8Array>
  events(signal:AbortSignal,onEvent:(event:NativeDocumentEvent,value:Record<string,unknown>)=>void):Promise<void>
  reauthorize(signal:AbortSignal):Promise<boolean>
+ /** When the latest request that confirmed read was SENT (0: none yet). An answer only says what held after its
+  * request left, however late it arrives and whoever shares it; a stream event counts from its stream's request. */
+ confirmedAt?():number
+ /** How many answers of any kind (a refusal and a broken one too) and stream events have ARRIVED so far. Unchanged
+  * since a request left means that nothing was heard, whatever the clock says. A proxy that says it did not reach
+  * the server is not an answer, once this client has seen how the server marks its own. */
+ heard?():number
  lease(signal:AbortSignal):Promise<unknown>
  leaseAction(action:"acquire"|"renew"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** renew only: why this editor keeps the lease an agent waits for */agent_answer?:CraftAgentLeaseKept;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
@@ -74,6 +90,7 @@ export interface NativeDocumentClient {
  calculation?(signal:AbortSignal):Promise<SheetCalculation>
  decideCalculation?(action:SheetCalculationAction,version:string,signal:AbortSignal):Promise<SheetCalculation>
  /** Undo of an agent's change under this session and its lease generation: the server's response as it is. */
+ sheetAction?(generation:string,signal:AbortSignal,request?:Record<string,unknown>|string):Promise<Response>
  undo(operationId:string,generation:string,signal:AbortSignal):Promise<Response>
  proposals(signal:AbortSignal):Promise<NativeProposal[]>
  proposalBytes(id:string,signal:AbortSignal):Promise<Uint8Array>
@@ -94,6 +111,10 @@ export interface NativeDocumentClient {
   * `generation`, never awaited and never retried. The caller sends it only when nothing is unsaved; the lease
   * expires by itself if it never arrives. False when nothing was sent. */
  releaseOnExit(generation:string):boolean
+ /** Best effort while the page closes with unsaved work: this editor session is over, so the same person's next
+  * window need not wait for its lease to lapse. Keepalive, never awaited, never retried; it releases nothing and
+  * restores nothing. False when nothing was sent. */
+ endOnExit?():boolean
  close(): void
 }
 export interface NativeExport {blob:Blob;filename:string;version:string;/** Its formula results are missing, may be wrong, or are not known. */uncalculated?:boolean}
@@ -181,7 +202,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
  const transport:typeof fetch=options.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
  // A native mutation has one attempt. Redirects and automatic auth replay
  // would cross the private admission boundary or repeat an unknown commit.
- const send:typeof fetch=(input,init)=>transport(input,{...init,redirect:"error"})
+ let heard=0,serverNamed=false
+ const hear=(response:Response)=>{
+  if(response.ok&&namesItself(response))serverNamed=true
+  if(!serverNamed||!serverNotReached(response))heard++
+  return response
+ }
+ const send:typeof fetch=async(input,init)=>{const response=await transport(input,{...init,redirect:"error"});return hear(response)}
  const upload:NativeUpload|undefined=options.upload??(options.fetch||typeof XMLHttpRequest==="undefined"?undefined:uploadWithProgress)
  const base=`/api/v1/pages/${encodeURIComponent("@"+options.pageId)}/craft/`
  const query=new URLSearchParams({workspace_id:options.workspaceId}).toString()
@@ -189,6 +216,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
  let active=true,token:string|undefined,sessionId:string|undefined,applicationId:string|undefined
  let opening:Promise<NativeDocumentAdmission>|undefined,reauthorizing:Promise<boolean>|undefined,reauthorizeAbort:AbortController|undefined
  const refresh=options.refresh??(options.fetch?undefined:tryRefresh),bearer=options.bearer??(()=>getAuthMode()==='bearer')
+ let confirmed=0
+ const confirm=(sent:number)=>{confirmed=laterConfirmation(confirmed,sent)}
  let cookieRefreshedAt:number|undefined,rotation=0,eventRunning=false,eventRecovering=false,eventAbort:AbortController|undefined
  const rotationReason=new Error('native_credential_rotated')
  async function freshCookie(signal:AbortSignal){
@@ -246,13 +275,14 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   const requestStarted=performance.now()
   const url=`${base}document/${operation}?${query}`
   const uploaded=progress&&trace?(sent:number,total:number)=>{if(total>0&&sent>=total&&trace.trace.uploadMs===undefined)trace.trace.uploadMs=Math.round((performance.now()-requestStarted)*10)/10;progress?.(sent,total)}:progress
-  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
+  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded).then(hear):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
   if(trace)trace.trace.requestMs=Math.round((performance.now()-requestStarted)*10)/10
   ready()
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
   if(operation==="reconcile"&&response.status===410)throw new NativeSaveError("absent")
   // Refused because the Sheet has a newer version: told apart, so the editor can replay it.
-  if(response.status===409)throw new NativeSaveError(operation==="save"&&await refusalCode(response)==="moved"?"moved":"conflict")
+  // A question answered with attempt_limit: the server can't give up any more attempts, so this one may still be stored.
+  if(response.status===409){const code=await refusalCode(response);throw new NativeSaveError(operation==="save"&&code==="moved"?"moved":operation==="reconcile"&&code==="attempt_limit"?"attempt_limit":"conflict")}
   // The file itself was refused: not a workbook, encrypted, or another format.
   if(response.status===415)throw new NativeSaveError("unsupported")
   // The file would lose or change macros, signatures or customXml; nothing was stored.
@@ -287,12 +317,61 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   const value:unknown=request.format?await readCraftResponse(response):await response.json();ready();return value
  }
  const continued=options.previous&&lastAdmissions.get(options.previous)
+ // What the server named each snapshot. Kept with this admission: another session or person starts without any.
+ const tags=new WeakMap<NativeDocumentSnapshot,string>()
+ /** `held`: the tag of what is on screen. Null: the server confirmed it, which is only asked with a tag. */
+ async function readDocument(signal:AbortSignal,held?:string):Promise<NativeDocumentSnapshot|null>{
+  ready()
+  let sent=0
+  const read=()=>{sent=Date.now();return send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA,...(held?{"If-None-Match":held}:{})}})}
+  let response=await read().catch(error=>{
+   if(signal.aborted||!(error instanceof TypeError))throw error
+   throw new NativeMetadataTransportError("native_document_transport")
+  })
+  ready()
+  if(applicationId==="gridcraft"&&response.status===409){
+   const reason=await response.json().catch(()=>null)
+   if(reason?.code==="legacy_workbook"){
+    ready()
+    const result=await send(`${base}document/migrate-workbook?${query}`,{method:"POST",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
+    ready()
+    if(!result.ok){
+     const refused=await result.json().catch(()=>null)
+     throw new LegacyWorkbookError(typeof refused?.code==="string"?refused.code:result.status===403?"legacy_workbook_needs_editor":undefined)
+    }
+    response=await read()
+    ready()
+   }
+  }
+  if(applicationId==="wordcraft"&&response.status===503){
+   const reason=await response.json().catch(()=>null)
+   if(reason?.code==="word_profile_unavailable")throw new WordProfileUnavailableError()
+  }
+  if(held&&response.status===304){confirm(sent);return null}
+  // The admission stays valid: 403 here means no private read, not read loss.
+  if(response.status===403)throw new Error("native_private_read_refused")
+  if(!response.ok)throw new Error("native_document_unavailable")
+  const value:unknown=await readCraftResponse(response);ready();confirm(sent)
+  if(!value||typeof value!=="object")throw new Error("invalid_native_document")
+  const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
+  if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
+  const fileApp=isCraftFileApp(applicationId)
+  if(v.format!==undefined&&(fileApp?!craftApp(applicationId)!.files.some(k=>k.extension===v.format):applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
+  let bytes:Uint8Array
+  try {bytes=documentBytes(v)}catch{throw new Error("invalid_native_document")}
+  if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
+  const importDropped=applicationId==="wordcraft"?wordDroppedList(v.importDropped):[]
+  const snapshot:NativeDocumentSnapshot={version:v.version,bytes,...(importDropped.length?{importDropped}:{}),...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
+  const tag=response.headers.get("ETag");if(tag)tags.set(snapshot,tag)
+  return snapshot
+ }
  const client:NativeDocumentClient={
   open(signal){
    if(!active)return Promise.reject(new Error("native_client_unavailable"))
    if(!opening)opening=(async()=>{
     await freshCookie(signal)
     if(!active||signal.aborted)throw new Error('native_client_unavailable')
+    const sent=Date.now()
     const response=await send(`${base}sessions?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json",...(continued?{"X-Craft-Session":continued}:{})},body:options.chatId ? JSON.stringify({chat_id:options.chatId}) : "{}"})
     if(!active||!response.ok)throw new Error("native_session_unavailable")
     const value:unknown=await response.json()
@@ -300,12 +379,24 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     const v=value as Record<string,unknown>
     if(typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!identifier(v.session_id)||v.page_id!==options.pageId||!isCraftApp(v.application_id))throw new Error("invalid_native_session")
     token=v.session_token;sessionId=v.session_id;applicationId=v.application_id
-    lastAdmissions.set(client,token)
+    lastAdmissions.set(client,token);confirm(sent)
     realtime=Boolean(options.chatId)&&v.realtime_sheet===true&&applicationId==="gridcraft"
     const generation=validNativeVersion(v.generation)&&v.generation!=="0"?v.generation:undefined
-    return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation}}:{})}
+    return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation,...(sheetReadOnlyReason(v.read_only_reason)?{readOnlyReason:v.read_only_reason}:{})}}:{})}
    })()
    return opening
+  },
+  async sheetAction(generation,signal,request){
+   ready()
+   if(applicationId!=='gridcraft'||!validNativeVersion(generation))throw Error('invalid_sheet_action')
+   const lookup=typeof request==='string'?'&attemptId='+encodeURIComponent(request):''
+   const write=typeof request==='object'
+   const response=await send(`${base}document/action?${query}${lookup}`,{
+    method:write?'POST':'GET',cache:'no-store',signal,
+    headers:{'Content-Type':'application/json','X-Craft-Session':token!,'X-Craft-Generation':generation},
+    ...(write?{body:JSON.stringify({...request,sessionId})}:{}),
+   })
+   ready();return response
   },
   async undo(operationId,generation,signal){
    ready()
@@ -339,9 +430,9 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const value:unknown=await response.json();ready();return parseSheetCalculation(value)
   },
   async lease(signal){
-   ready();const response=await send(`${base}lease?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
+   ready();const sent=Date.now(),response=await send(`${base}lease?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
    ready();if(!response.ok)throw new Error("native_lease_unavailable")
-   const value:unknown=await response.json();ready();return value
+   const value:unknown=await response.json();ready();confirm(sent);return value
   },
   async leaseAction(action,body,signal){
    ready()
@@ -353,6 +444,9 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const uncalculated=await sheetNotCalculatedFrom(response);ready();if(uncalculated)throw uncalculated
    if(response.status===409)throw new NativeSaveError("conflict")
    if(response.status===401||response.status===403)throw new NativeSaveError("write_revoked")
+   // An intermediary may have lost the upstream reply after the commit.
+   // Preserve explicit application refusals above, including a draining app.
+   if((action==="release"||action==="handoff")&&[502,503,504].includes(response.status))throw new TypeError("native_lease_unconfirmed")
    if(!response.ok)throw new Error("native_lease_unconfirmed")
    const value:unknown=await response.json();ready();return value
   },
@@ -368,6 +462,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const operation=(async()=>{
    ready();await freshCookie(signal);ready()
    let response:Response
+   const sent=Date.now()
    try{response=await send(`${base}sessions/reauthorize?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:"{}"})}
    catch(error){if(signal.aborted)throw error;throw new NativeMetadataTransportError("native_session_unavailable")}
    ready()
@@ -376,6 +471,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const value:unknown=await response.json();ready()
    if(!value||typeof value!=="object"||typeof (value as Record<string,unknown>).renewed!=="boolean")throw new Error("invalid_native_session")
    const renewed=(value as {renewed:boolean}).renewed
+   confirm(sent)
    if(renewed){
     // The HTTP middleware correctly retains the old request's JWT horizon.
     // Replace ONLY that GET after fresh same-identity admission renewal.
@@ -414,6 +510,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
      signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort()
      try{
       let response:Response
+      const sent=Date.now()
       try{response=await send(`${base}events?${query}`,{method:'GET',cache:'no-store',signal:controller.signal,headers:{Accept:'text/event-stream','X-Craft-Session':token!}})}
       catch(error){if(controller.signal.aborted)throw error;throw new NativeMetadataTransportError('native_stream_unavailable')}
       ready();if(controller.signal.aborted)throw controller.signal.reason
@@ -439,6 +536,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
         while((boundary=buffer.indexOf('\n\n'))>=0){
          const block=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2)
          if(!block||block.startsWith(':'))continue
+         heard++
          let event='',data=''
          for(const line of block.split('\n')){
           if(line.startsWith(':'))continue
@@ -453,7 +551,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
          if(event==='session_retired'&&(record.delivery!=='stopped'||!['purge','retain'].includes(String(record.draft))||typeof record.reason!=='string'))throw new Error('invalid_native_stream')
          // Craft agent events go to the page's editor buses (craft-agent-tools.ts) as well.
          if(event==='agent_version'||event==='agent_waiting_for_lease'){ready();routeCraftAgentStreamEvent(options.pageId,event,record);onEvent(event,record);continue}
-         ready();if(event==='lease'||event==='sheet_agent_presence_snapshot')verifiedLease=true;onEvent(event as NativeDocumentEvent,record)
+         ready();if(event==='lease'||event==='sheet_agent_presence_snapshot'){verifiedLease=true;confirm(sent)}onEvent(event as NativeDocumentEvent,record)
          if(event==='session_retired')return
         }
         if(done){if(buffer.trim())throw new Error('invalid_native_stream');throw new NativeMetadataTransportError('native_stream_disconnected')}
@@ -471,7 +569,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
       eventRecovering=true
       let authorized=false
       while(!authorized){
-       if(networkRetries>=8)throw new Error('native_stream_unavailable')
+       if(networkRetries>=8)throw new NativeMetadataTransportError('native_stream_unavailable')
        await reconnectPause(controller.signal,Math.min(100*2**networkRetries++,5000))
        ready()
        // The response is already cancelled; eventRecovering suppresses only
@@ -485,47 +583,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
     ready();throw new Error('native_stream_aborted')
    }finally{eventRunning=false}
   },
-  async read(signal){
-   ready()
-   const read=()=>send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA}})
-   let response=await read().catch(error=>{
-    if(signal.aborted||!(error instanceof TypeError))throw error
-    throw new NativeMetadataTransportError("native_document_transport")
-   })
-   ready()
-   if(applicationId==="gridcraft"&&response.status===409){
-    const reason=await response.json().catch(()=>null)
-    if(reason?.code==="legacy_workbook"){
-     ready()
-     const result=await send(`${base}document/migrate-workbook?${query}`,{method:"POST",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
-     ready()
-     if(!result.ok){
-      const refused=await result.json().catch(()=>null)
-      throw new LegacyWorkbookError(typeof refused?.code==="string"?refused.code:result.status===403?"legacy_workbook_needs_editor":undefined)
-     }
-     response=await read()
-     ready()
-    }
-   }
-   if(applicationId==="wordcraft"&&response.status===503){
-    const reason=await response.json().catch(()=>null)
-    if(reason?.code==="word_profile_unavailable")throw new WordProfileUnavailableError()
-   }
-   // The admission stays valid: 403 here means no private read, not read loss.
-   if(response.status===403)throw new Error("native_private_read_refused")
-   if(!response.ok)throw new Error("native_document_unavailable")
-   const value:unknown=await readCraftResponse(response);ready()
-   if(!value||typeof value!=="object")throw new Error("invalid_native_document")
-   const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
-   if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
-   const fileApp=isCraftFileApp(applicationId)
-   if(v.format!==undefined&&(fileApp?!craftApp(applicationId)!.files.some(k=>k.extension===v.format):applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
-   let bytes:Uint8Array
-   try {bytes=documentBytes(v)}catch{throw new Error("invalid_native_document")}
-   if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
-   const importDropped=applicationId==="wordcraft"?wordDroppedList(v.importDropped):[]
-   return {version:v.version,bytes,...(importDropped.length?{importDropped}:{}),...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
-  },
+  async read(signal){return (await readDocument(signal))!},
+  async readChanged(shown,signal){return readDocument(signal,tags.get(shown))},
   async originalWorkbook(signal){
    ready()
    const response=await send(`${base}document/original-workbook?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
@@ -628,6 +687,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    try{void send(`${base}lease/release?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"Content-Type":"application/json","X-Craft-Session":token},body:JSON.stringify({generation})}).catch(()=>undefined)}catch{return false}
    return true
   },
+  endOnExit(){
+   if(!active||!token)return false
+   try{void send(`${base}sessions/end?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"X-Craft-Session":token}}).catch(()=>undefined)}catch{return false}
+   return true
+  },
+  confirmedAt:()=>confirmed,
+  heard:()=>heard,
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
  // Until this one is admitted, the editor is still known by the admission before it.

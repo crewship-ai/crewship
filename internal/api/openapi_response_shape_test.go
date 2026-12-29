@@ -56,6 +56,9 @@ var responseShapeContracts = []struct {
 	value any
 }{
 	{name: "ChatAttachmentDocument", pointer: "/components/schemas/ChatAttachmentDocument", value: chatAttachmentDocumentResponse{}},
+	{name: "ChatFiles", pointer: "/components/schemas/RemainingAgentChatFilesV1", value: chatFilesResponse{}},
+	{name: "ChatFileItem", pointer: "/components/schemas/RemainingAgentChatFilesV1/properties/files/items", value: chatFileItem{}},
+	{name: "ChatFileVersion", pointer: "/components/schemas/RemainingAgentChatFilesV1/properties/files/items/properties/versions/items", value: chatFileVersion{}},
 	{name: "CraftAgentConfirmation", pointer: "/components/schemas/CraftAgentConfirmation", value: craftAgentConfirmationView{}},
 	{name: "CraftDocumentView", pointer: "/components/schemas/CraftDocumentView", value: craftNativeViewResponse{}},
 	{name: "CrewMiseLockProposal", pointer: "/components/schemas/CrewMiseLockProposal", value: devcontainer.MiseResolution{}},
@@ -166,6 +169,7 @@ var responseShapeContracts = []struct {
 	{name: "ContentPreviewSheet", pointer: "/components/schemas/ContentPreviewSheet", value: contentpreview.Sheet{}},
 	{name: "ContentPreviewPicture", pointer: "/components/schemas/ContentPreviewPicture", value: contentpreview.Picture{}},
 	{name: "NativeCraftRenewal", pointer: "/components/schemas/NativeCraftRenewal", value: craftNativeRenewalResponse{}},
+	{name: "NativeCraftSessionEnd", pointer: "/components/schemas/NativeCraftSessionEnd", value: craftNativeEndResponse{}},
 	{name: "NativeCraftLease", pointer: "/components/schemas/NativeCraftLease", value: craftNativeLeaseResponse{}},
 	{name: "NativeCraftHolder", pointer: "/components/schemas/NativeCraftHolder", value: craftNativeHolderResponse{}},
 	{name: "NativeCraftPresence", pointer: "/components/schemas/NativeCraftPresence", value: craftPresenceResponse{}},
@@ -176,6 +180,8 @@ var responseShapeContracts = []struct {
 	{name: "NativeCraftWorkbookImportStatus", pointer: "/components/schemas/NativeCraftWorkbookImportStatus", value: craftNativeImportStatusResponse{}},
 	{name: "NativeCraftOperations", pointer: "/components/schemas/NativeCraftOperations", value: craftOperationsResponse{}},
 	{name: "NativeCraftSheetCalculation", pointer: "/components/schemas/NativeCraftSheetCalculation", value: craftSheetCalculationResponse{}},
+	{name: "NativeSheetActions", pointer: "/components/schemas/NativeSheetActions", value: sheetActionOffer{}},
+	{name: "NativeSheetActionReceipt", pointer: "/components/schemas/NativeSheetActionReceipt", value: sheetActionReceipt{}},
 	{name: "NativeCraftUndoReceipt", pointer: "/components/schemas/NativeCraftUndoReceipt", value: craftUndoReceipt{}},
 	{name: "NativeCraftVersionDocument", pointer: "/components/schemas/NativeCraftVersionDocument", value: craftNativeVersionDocumentResponse{}},
 	{name: "NativeCraftVersion", pointer: "/components/schemas/NativeCraftVersion", value: craftNativeVersionResponse{}},

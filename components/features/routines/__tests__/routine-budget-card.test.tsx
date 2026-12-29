@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 import { RoutineBudgetCard } from "../routine-budget-card"
 import type { RoutineBudget } from "@/hooks/use-routine-budget"
@@ -98,4 +98,41 @@ describe("RoutineBudgetCard", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(h.setBudget).not.toHaveBeenCalled()
   })
+})
+
+it("keeps the next amount typed while a budget is being saved", async () => {
+  const budget = { slug: "my-routine", has_budget: false, monthly_budget_usd: 0, month: "2026-07", spent_usd: 0 }
+  h.budget = budget
+  let finish!: (budget: RoutineBudget) => void
+  h.setBudget.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  render(<RoutineBudgetCard workspaceId="ws1" slug="my-routine" />)
+  fireEvent.click(screen.getByText("Set one"))
+  const input = screen.getByPlaceholderText("0 = no cap")
+  fireEvent.change(input, { target: { value: "20" } })
+  fireEvent.click(screen.getByText("Save"))
+  expect(h.setBudget).toHaveBeenCalledWith(20)
+  fireEvent.change(input, { target: { value: "30" } })
+  await act(async () => finish({ ...budget, has_budget: true, monthly_budget_usd: 20 }))
+  expect(screen.getByPlaceholderText("0 = no cap")).toHaveValue(30)
+  h.setBudget.mockResolvedValue({ ...budget, has_budget: true, monthly_budget_usd: 30 })
+  fireEvent.click(screen.getByText("Save"))
+  await waitFor(() => expect(h.setBudget).toHaveBeenNthCalledWith(2, 30))
+})
+
+it("leaves a pending edit with the routine it belongs to", async () => {
+  const budget = { slug: "first", has_budget: false, monthly_budget_usd: 0, month: "2026-07", spent_usd: 0 }
+  h.budget = budget
+  let finish!: (budget: RoutineBudget) => void
+  h.setBudget.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = render(<RoutineBudgetCard workspaceId="ws1" slug="first" />)
+  fireEvent.click(screen.getByText("Set one"))
+  fireEvent.change(screen.getByPlaceholderText("0 = no cap"), { target: { value: "20" } })
+  fireEvent.click(screen.getByText("Save"))
+  h.budget = { ...budget, slug: "second" }
+  view.rerender(<RoutineBudgetCard workspaceId="ws1" slug="second" />)
+  expect(screen.queryByPlaceholderText("0 = no cap")).toBeNull()
+  fireEvent.click(screen.getByText("Set one"))
+  fireEvent.change(screen.getByPlaceholderText("0 = no cap"), { target: { value: "30" } })
+  await act(async () => finish({ ...budget, has_budget: true, monthly_budget_usd: 20 }))
+  expect(screen.getByPlaceholderText("0 = no cap")).toHaveValue(30)
 })

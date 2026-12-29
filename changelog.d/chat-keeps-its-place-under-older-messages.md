@@ -1,0 +1,1 @@
+- **Older messages no longer move the chat under you.** If a chat's history could not be loaded at first and arrived later, the messages you were reading moved down out of view. They now stay where they are.

@@ -25,17 +25,19 @@ func TestRetainedWordPackagePinsKeepEveryEarlierRelease(t *testing.T) {
 	old, prev := parse(previousWordPackagePins[0]), parse(previousWordPackagePins[1])
 	// What the last signed release wrote documents with.
 	rc5 := parse("wordcraft=0.20.2+683cf4f8c89b=b350b87b1606dddd6f4247fa8ca826fee15efee478052a32873b876ab2451eee")
+	// The first Word 0.21.0, pinned on main before this one.
+	first021 := parse("wordcraft=0.21.0+261c6192c03d=3b6fff65ff11aa9cbcad9faf03e31b19e0d83f1583874c91d06f3e69549bcf17")
 	newer := parse("wordcraft=9.9.9+683cf4f8c89b=" + strings.Repeat("ab", 32))
 	release := craftassets.Catalog{Pins: map[string]craftassets.Pin{"wordcraft": newer}}
 
 	got, err := retainedWordPackagePins("", release)
-	if err != nil || len(got) != 3 || got[0] != old || got[1] != prev || got[2] != rc5 {
-		t.Fatalf("release defaults = %v, %v; want 0.11.0, 0.18.1 and 0.20.2", got, err)
+	if err != nil || len(got) != 4 || got[0] != old || got[1] != prev || got[2] != rc5 || got[3] != first021 {
+		t.Fatalf("release defaults = %v, %v; want 0.11.0, 0.18.1, 0.20.2 and the first 0.21.0", got, err)
 	}
 	// The package that is current is never retained as well.
 	got, err = retainedWordPackagePins("", craftassets.Catalog{Pins: map[string]craftassets.Pin{"wordcraft": rc5}})
-	if err != nil || len(got) != 2 || got[0] != old || got[1] != prev {
-		t.Fatalf("with 0.20.2 current = %v, %v; want 0.11.0 and 0.18.1", got, err)
+	if err != nil || len(got) != 3 || got[0] != old || got[1] != prev || got[2] != first021 {
+		t.Fatalf("with 0.20.2 current = %v, %v; want 0.11.0, 0.18.1 and the first 0.21.0", got, err)
 	}
 	if got, err = retainedWordPackagePins("off", release); err != nil || got != nil {
 		t.Fatalf("off = %v, %v", got, err)
@@ -62,6 +64,7 @@ var releasedWordPackages = []struct{ pin, archive string }{
 	{pin: "wordcraft=0.20.2+683cf4f8c89b=b350b87b1606dddd6f4247fa8ca826fee15efee478052a32873b876ab2451eee",
 		archive: "be2aeac75b45ddf80393fd3a572a0b9baa5c9e1017a1b332a88c2df457aa049e"},
 	{pin: "wordcraft=0.21.0+261c6192c03d=3b6fff65ff11aa9cbcad9faf03e31b19e0d83f1583874c91d06f3e69549bcf17"},
+	{pin: "wordcraft=0.21.0+261c6192c03d=f832292d24ef785464b4f7d309e89bf3cb487e3da253e0dc2dcf8902702a8911"},
 }
 
 // A Word document opens only with the package that wrote it. When the catalog

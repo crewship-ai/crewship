@@ -15,6 +15,7 @@ import { AnimatedNumber } from "@/components/ui/animated-number"
 import { Button } from "@/components/ui/button"
 import { LANGUAGES } from "@/lib/languages"
 import { apiFetch } from "@/lib/api-fetch"
+import { UnconfirmedWrite, readAnswer, savedUnseen, uncertainWrite } from "@/lib/uncertain-write"
 import { isAdminTier, isOwner } from "@/lib/permissions/tiers"
 import { SettingsCard, SettingsCounts, SettingsRow, SettingsDangerCard, settingsControl, settingsPickerButton } from "@/components/features/settings/shared"
 import { PagesAppearanceCard } from "./pages-appearance-card"
@@ -82,27 +83,31 @@ export function GeneralSection({
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   function handleSave() {
-    void form.submit(async (draft) => {
+    void form.submit(async (_draft, changed) => {
       const res = await apiFetch(`/api/v1/workspaces/${workspaceId}?workspace_id=${workspaceId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        // One write for the whole identity triple. The endpoint reads "" as
-        // "clear the language", which is what a null draft means here.
+        // One write, with the changed fields only: another admin may have
+        // renamed the workspace since this page was loaded. The endpoint reads
+        // "" as "clear the language", which is what a null draft means here.
         body: JSON.stringify({
-          name: draft.name,
-          slug: draft.slug,
-          preferred_language: draft.language ?? "",
+          name: changed.name,
+          slug: changed.slug,
+          preferred_language: "language" in changed ? changed.language ?? "" : undefined,
         }),
-      })
+      }).catch(() => { throw savedUnseen() })
       if (!res.ok) {
         const body = await res.json().catch(() => null)
         // Thrown, not swallowed: useDirtyForm turns the message into the
         // footer's error state and keeps the draft for a retry.
-        throw new Error(typeof body?.error === "string" ? body.error : "Failed to save")
+        const reason = typeof body?.error === "string" ? body.error : "Failed to save"
+        throw uncertainWrite(res) ? new UnconfirmedWrite(reason) : new Error(reason)
       }
-      // The server normalizes (slugification); it reaches the inputs via the
-      // parent's props, which the clean form adopts as its new baseline.
-      onUpdated(await res.json())
+      const saved = await readAnswer<{ name: string; slug: string; preferred_language: string | null }>(res)
+      if (!saved) throw savedUnseen()
+      onUpdated(saved)
+      // What the server holds now, also what somebody else saved meanwhile.
+      return { name: saved.name, slug: saved.slug, language: saved.preferred_language }
     })
   }
 

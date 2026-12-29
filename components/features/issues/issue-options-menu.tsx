@@ -10,9 +10,11 @@
 // properties already carry Routine and Parent), Take over and Hand off
 // (Work & control carries them, with their revision contract).
 
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import { Archive, Copy, FolderKanban, Link2, MoreHorizontal, Trash2 } from "lucide-react"
 
+import { deleteResult } from "@/lib/delete-result"
 import { apiFetch } from "@/lib/api-fetch"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
@@ -30,6 +32,7 @@ import { SubBarIconButton } from "@/components/layout/sub-bar"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
 import type { IssueAction } from "@/lib/chat-entity-cards"
 import type { Mission, Project } from "@/lib/types/mission"
+import { fullLink } from "@/lib/public-address"
 
 /** The server deletes only BACKLOG and CANCELLED issues (issue_handler_update.go). */
 const DELETABLE = new Set(["BACKLOG", "CANCELLED"])
@@ -70,8 +73,8 @@ export function IssueOptionsMenu({
   const showDelete = can("delete") || (!deletable && can("edit_fields"))
 
   const copyLink = () => {
-    const link = `${window.location.origin}/issues/${encodeURIComponent(id)}`
-    navigator.clipboard?.writeText(link).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
+    const link = fullLink(`/issues/${encodeURIComponent(id)}`)
+    writeClipboard(link).then(() => toast.success("Link copied"), () => toast.error("Could not copy the link"))
   }
 
   const patch = async (body: Record<string, unknown>, done: string) => {
@@ -182,12 +185,18 @@ export function IssueOptionsMenu({
           confirmLabel="Delete issue"
           onConfirm={async () => {
             setDialog(null)
-            const res = await apiFetch(url, { method: "DELETE" })
-            if (!res.ok) {
-              toast.error(await problem(res, "The issue was not deleted."))
+            const result = await deleteResult(url)
+            if (result.kind === "unknown") {
+              toast.info("Deletion not confirmed. Check the issue list.")
+              onChanged()
               return
             }
-            toast.success(`${id} deleted`)
+            if (result.kind === "refused") {
+              toast.error(await problem(result.response, "The issue was not deleted."))
+              return
+            }
+            if (result.kind === "unavailable") toast.info(`${id} is no longer available.`)
+            else toast.success(`${id} deleted`)
             onDeleted()
           }}
         />

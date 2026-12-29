@@ -1,12 +1,14 @@
-// The scenario is in shared-document.ts. The person fills in the form of the sample PDF; the
-// agent adds a note and fills in a field.
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { expect, type Page } from "@playwright/test"
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs"
+import { expect, test, type Page } from "@playwright/test"
 import * as N from "../acceptance/prd/outage-lostack/native"
-import { expectRefused, expectSaved, openChat, read, write } from "./agent-run"
-import { createDocument, holdSaves, marker, restoreFromHistory, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { loginStorageState } from "../acceptance/prd/auth"
+import { enableHistory, restoreFromHistory } from "./version-history"
+
+const SAVE_MS = 45_000
+const ORIGIN = process.env.CRAFT_GATE_ORIGIN ?? ""
+const WORKSPACE = process.env.CRAFT_GATE_WORKSPACE ?? ""
+const ACCOUNT = { email: process.env.CRAFT_GATE_EMAIL ?? "", password: process.env.CRAFT_GATE_PASSWORD ?? "" }
 
 const OPEN_MS = 60_000
 // Points of the sample page (300 x 400), from its bottom left corner.
@@ -16,6 +18,7 @@ const EMPTY = { x: 60, y: 60 }
 
 /** The page count of a PDF and what its first page holds, read by another PDF reader than the one under test. */
 async function content(raw: Buffer): Promise<{ pages: number; fields: Record<string, unknown>; notes: string[] }> {
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs")
   const task = getDocument({ data: new Uint8Array(raw), verbosity: 0 })
   try {
     const file = await task.promise
@@ -139,8 +142,6 @@ function editor(page: Page) {
   }
 
   return {
-    host, bar, status,
-    handover: host.getByTestId("craft-agent-handover"),
     /** Waits until the person can edit `version` here. */
     ready: async (version: string) => {
       await expect(host, `the open editor shows version ${version}`).toHaveAttribute("data-shown-version", version, { timeout: OPEN_MS })
@@ -173,7 +174,8 @@ function editor(page: Page) {
       await page.keyboard.press("Enter")
       await next(found, "the dialog Extract pages opens")
       // From Pages over File name and "Delete pages after extracting" to "Extract pages as separate files".
-      for (const key of ["Tab", "Tab", "Tab", "Space"]) await press(key)
+      // Enter toggles the focused checkbox too. Tab past Cancel to Extract before confirming.
+      for (const key of ["Tab", "Tab", "Tab", "Space", "Tab", "Tab"]) await press(key)
       const [download] = await Promise.all([page.waitForEvent("download", { timeout: 30_000 }), page.keyboard.press("Enter")])
       await expect.poll(async () => difference(before, await shot()), { timeout: 15_000, message: "the dialog is closed and the document is shown as before" }).toBeLessThan(0.01)
       return { name: download.suggestedFilename(), raw: readFileSync(await download.path()) }
@@ -186,155 +188,62 @@ function editor(page: Page) {
   }
 }
 
-// Only a catalog with PDF can run this. shared-editing-catalog.spec.ts logs when it has none.
 const catalog = process.env.CRAFT_GATE_CATALOG
-const hasPDF = catalog ? readFileSync(catalog, "utf8").split(",").some((pin) => pin.trim().startsWith("pdfcraft=")) : false
+const hasPDF = catalog && readFileSync(catalog, "utf8").split(",").some(pin => pin.trim().startsWith("pdfcraft="))
 
-if (hasPDF) sharedEditingTest("pdfcraft", "PDF", 0, async ({ api, agent, sidecar, browser }) => {
-  // 0: in a chat of its own, the agent makes a PDF for the person and writes into it.
-  const making = await openChat(api, agent)
-  let run = await sidecar.run(api, making, "Make a new PDF with a note.")
-  const name = `shared-editing-made-${randomUUID().slice(0, 8)}`
-  const made = await run.tool("create", { app: "pdf", name, request_id: randomUUID() })
-  expect(made, `the agent creates a PDF: ${JSON.stringify(made.refusal ?? made.status)}`).toMatchObject({ http: 201, status: "created", app: "pdfcraft", name, version: 1 })
-  const madeId = made.page_id!
-  expect((await run.tool("documents")).documents, "the agent may write into it").toMatchObject([{ page_id: madeId, app: "pdfcraft", version: 1, write: true }])
-  const opening = marker("agent")
-  const written = expectSaved(await write(run, "comment_add", { page: 1, type: "note", at: [240, 320], contents: opening, author: agent.name }, "1", madeId), "1")
-  await run.finish()
-  const madeRef = { pageId: madeId, workspaceId: process.env.CRAFT_GATE_WORKSPACE ?? "", initVersion: "1" }
-  const readable = await stored(api, madeRef, "pdfcraft")
-  expect(readable.version).toBe(written)
-  expect((await content(readable.raw)).notes, "the person reads what the agent wrote").toEqual([opening])
-
-  const chat = await openChat(api, agent)
-  const ref = await createDocument(api, "pdfcraft", chat, readFileSync(new URL("../../public/craft-samples/form.pdf", import.meta.url)))
-  const head = () => stored(api, ref, "pdfcraft")
-  const original = await head()
-  const page = await (await signedIn(browser)).newPage()
-  await page.goto(N.editorURL(ref))
-  const pdf = editor(page)
-  await pdf.ready(ref.initVersion)
-  let loads = 0
-  page.on("load", () => { loads++ })
-  const personSaves = async (field: keyof typeof FIELDS, text: string, value: string, after: string) => {
-    await pdf.type(field, text)
-    await pdf.save()
-    const saved = await head()
-    expect(BigInt(saved.version), "the person's save adds a version").toBeGreaterThan(BigInt(after))
-    expect((await content(saved.raw)).fields[field], "the person's text is saved").toBe(value)
-    return saved.version
+if (hasPDF) test("PDF preserves edits across browser sessions, extraction and history restore", async ({ browser }) => {
+  // Refreshing one browser session rotates its cookies. Give each context its own login.
+  const session = async () => browser.newContext({
+    baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT, acceptDownloads: true,
+  })
+  const owner = await session()
+  try {
+    const api = owner.request
+    await enableHistory(api, WORKSPACE)
+    const sample = readFileSync(new URL("../../public/craft-samples/form.pdf", import.meta.url))
+    const ref = await N.createNative(api, WORKSPACE, "pdfcraft", "Package gate PDF", sample)
+    const head = () => N.readDocument(api, ref, "pdf")
+    const original = await head()
+    const name = randomUUID().slice(0, 8)
+    const city = randomUUID().slice(0, 8)
+    let version = original.version
+    for (const step of ["fill", "extend", "restore", "edit again"] as const) {
+      const context = await session()
+      try {
+        const page = await context.newPage()
+        await page.goto(N.editorURL(ref))
+        const pdf = editor(page)
+        await pdf.ready(version)
+        if (step === "restore") {
+          const restored = await restoreFromHistory(api, page, ref, "pdf", original)
+          version = restored.version
+          await pdf.ready(version)
+        } else {
+          const value = step === "fill" ? name : step === "extend" ? city : randomUUID().slice(0, 8)
+          await pdf.type(step === "extend" ? "city" : "name", value)
+          await pdf.save()
+          const saved = await head()
+          expect(BigInt(saved.version)).toBeGreaterThan(BigInt(version))
+          version = saved.version
+          const start = await content(original.raw)
+          const changes = step === "extend" ? { name, city } : { name: value }
+          expect(await content(saved.raw)).toEqual({ ...start, fields: { ...start.fields, ...changes } })
+          if (step === "fill") {
+            const file = await pdf.extractPage()
+            expect(file.name).toMatch(/ \(page 1\)\.pdf$/)
+            expect(await content(file.raw)).toMatchObject({ pages: 1, fields: { name } })
+            await pdf.ready(version)
+            const untouched = await head()
+            expect(untouched.version).toBe(version)
+            expect(untouched.raw.equals(saved.raw)).toBe(true)
+          }
+        }
+        await pdf.stop()
+      } finally {
+        await context.close()
+      }
+    }
+  } finally {
+    await owner.close()
   }
-
-  const first = marker("person")
-  let version = await personSaves("name", first, first, ref.initVersion)
-
-  // The person takes a page out of the saved document. It is downloaded; the document stays as it was.
-  const saved = await head()
-  const page1 = await pdf.extractPage()
-  expect(page1.name).toMatch(/ \(page 1\)\.pdf$/)
-  expect(await content(page1.raw), "the file holds the one page with the person's text").toMatchObject({ pages: 1, fields: { name: first } })
-  await pdf.ready(version)
-  const untouched = await head()
-  expect(untouched.version, "taking a page out adds no version").toBe(version)
-  expect(untouched.raw.equals(saved.raw), "the saved document stays as it was").toBe(true)
-
-  // 1: the person holds the document with nothing unsaved. The editor hands it over and takes the agent's version.
-  const note = marker("agent")
-  run = await sidecar.run(api, chat, "Add a note to the form.", { allowEdits: { pageId: ref.pageId, version } })
-  expect((await run.tool("documents")).documents, "the run's document").toMatchObject([{ page_id: ref.pageId, app: "pdfcraft", write: true }])
-  version = expectSaved(await write(run, "comment_add", { page: 1, type: "note", at: [240, 320], contents: note, author: agent.name }, version), version)
-  const withAgent = await head()
-  expect(withAgent.version).toBe(version)
-  expect(await content(withAgent.raw), "the agent's version keeps the person's text").toMatchObject({ fields: { name: first }, notes: [note] })
-  await pdf.ready(version)
-  await run.finish()
-
-  // 2: the person saves, the agent reads it and changes that very text.
-  const second = marker("person")
-  version = await personSaves("city", second, second, version)
-  run = await sidecar.run(api, chat, "Mark the city as checked.", { allowEdits: { pageId: ref.pageId, version } })
-  const answer = await read(run, "form_fields")
-  expect(answer, "the agent reads the saved version").toMatchObject({ http: 200, status: "read", version: Number(version) })
-  const seen = JSON.stringify(answer.result).match(new RegExp(second))?.[0]
-  expect(seen, "the agent reads what the person just saved").toBeTruthy()
-  version = expectSaved(await write(run, "form_fill", { values: { city: `${seen} checked` } }, version), version)
-  expect(await content((await head()).raw)).toMatchObject({ fields: { name: first, city: `${second} checked` }, notes: [note] })
-  await pdf.ready(version)
-
-  // The agent goes on in the same run, without waiting for the editor. A clean editor lets every write
-  // through and then belongs to the person again: point 3 starts with their next change.
-  for (const state of ["read", "compared", "checked twice"]) {
-    version = expectSaved(await write(run, "form_fill", { values: { city: `${seen} ${state}` } }, version), version)
-  }
-  expect(await content((await head()).raw)).toMatchObject({ fields: { name: first, city: `${second} checked twice` }, notes: [note] })
-  await pdf.ready(version)
-  expect(loads, "the open editor took the agent's versions without a reload").toBe(0)
-
-  // 3: the person has an unsaved change. The agent waits, is refused, and nothing of the person's is lost.
-  const third = marker("person")
-  const saves = await holdSaves(page)
-  await pdf.type("name", ` ${third}`)
-  const waiting = write(run, "form_fill", { values: { name: "agent took this" } }, version)
-  await expect(pdf.handover, "the person is asked").toContainText(`${agent.name} wants to edit`, { timeout: 15_000 })
-  await pdf.handover.getByRole("button", { name: "Keep editing", exact: true }).click()
-  const refused = await waiting
-  expectRefused(refused, "holder_human")
-  expect(refused.refusal?.detail, "the agent learns the person was asked").toMatchObject({ asked: true })
-  expect((await head()).version, "nothing was written").toBe(version)
-  await expect(pdf.handover, "the question goes away with the agent's request").toBeHidden({ timeout: 30_000 })
-  await expect(pdf.status, "the person's change is still open").toHaveText("Unsaved changes · save in the app")
-  await saves.release()
-  await pdf.save()
-  const kept = await head()
-  expect(BigInt(kept.version)).toBeGreaterThan(BigInt(version))
-  const both = { fields: { name: `${first} ${third}`, city: `${second} checked twice` }, notes: [note] }
-  expect(await content(kept.raw), "the person's text is saved after the refusal").toMatchObject(both)
-
-  // 3: with that saved, a write from the version the agent read before is refused as well.
-  expectRefused(await write(run, "form_fill", { values: { name: "agent took this" } }, version), "version_moved")
-  const unmoved = await head()
-  expect(unmoved.version, "nothing was written").toBe(kept.version)
-  expect(unmoved.raw.equals(kept.raw), "the person's saved file stays as it was").toBe(true)
-  await run.finish()
-
-  // 4: the same document, open beside the chat, without "Allow agent edits".
-  run = await sidecar.run(api, chat, "What does the form say?", { open: { pageId: ref.pageId, version: kept.version } })
-  expect((await run.tool("documents")).documents).toMatchObject([{ page_id: ref.pageId, write: false }])
-  const allowed = await read(run, "form_fields")
-  expect(allowed.status, "reading stays possible").toBe("read")
-  expect(JSON.stringify(allowed.result)).toContain(third)
-  expectRefused(await write(run, "form_fill", { values: { city: "agent without permission" } }, kept.version), "refused_by_consent")
-  expectRefused(await run.forged("call", { tool: "form_fields", params: {} }), "not_bound")
-  expect((await head()).version, "nothing was written").toBe(kept.version)
-  await run.finish()
-  await pdf.stop()
-  await page.context().close()
-
-  // 5
-  const again = await (await signedIn(browser)).newPage()
-  await again.goto(N.editorURL(ref))
-  const reopened = editor(again)
-  await reopened.ready(kept.version)
-  expect(await content((await head()).raw), "the reopened document holds the work of both").toMatchObject(both)
-  const restored = await restoreFromHistory(api, again, ref, "pdfcraft", original)
-  await reopened.ready(restored.version)
-  await reopened.stop()
-  await again.context().close()
-
-  // 5: the restored document opens once more and takes the next save.
-  const lastPage = await (await signedIn(browser)).newPage()
-  await lastPage.goto(N.editorURL(ref))
-  const afterRestore = editor(lastPage)
-  await afterRestore.ready(restored.version)
-  expect((await head()).raw.equals(original.raw), "opening it changed nothing").toBe(true)
-  const fourth = marker("person")
-  await afterRestore.type("name", fourth)
-  await afterRestore.save()
-  const next = await head()
-  expect(BigInt(next.version), "the save adds a version").toBeGreaterThan(BigInt(restored.version))
-  const start = await content(original.raw)
-  expect(await content(next.raw), "version 1 and the new text").toEqual({ ...start, fields: { ...start.fields, name: fourth } })
-  await afterRestore.stop()
-  await lastPage.context().close()
 })

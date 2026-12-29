@@ -1,5 +1,6 @@
 import { apiFetch } from "./api-fetch"
 import { extractProblemDetail } from "./problem-details"
+import { UnconfirmedWrite } from "./uncertain-write"
 
 export class RoutineDraftError extends Error {
   constructor(message: string, readonly status: number) {
@@ -54,7 +55,7 @@ async function readDraftResponse(response: Response, fallback: string): Promise<
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new RoutineDraftError(body?.error || extractProblemDetail(body) || fallback, response.status)
   if (!body || typeof body.revision !== "number" || !body.document)
-    throw new Error("The server did not return a draft revision.")
+    throw new UnconfirmedWrite("The server did not return a draft revision.")
   return body
 }
 

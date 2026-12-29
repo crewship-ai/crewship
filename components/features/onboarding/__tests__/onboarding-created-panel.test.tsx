@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, cleanup } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
@@ -130,7 +130,7 @@ it("reads wrapped lists, tolerates malformed rows and falls back to slugs and co
   expect(await screen.findByText("solo")).toBeVisible()
   expect(screen.getByText("1 agent")).toBeVisible(); expect(screen.getByText("1 panel")).toBeVisible()
   expect(screen.getByText("empty-page")).toBeVisible(); expect(screen.getByText("timer")).toBeVisible()
-  expect(apiFetch).toHaveBeenCalledWith("/api/v1/workspaces/ws%2Fspace/pipelines?workspace_id=ws%2Fspace")
+  expect(apiFetch).toHaveBeenCalledWith("/api/v1/workspaces/ws%2Fspace/pipelines?workspace_id=ws%2Fspace", expect.objectContaining({ signal: expect.any(AbortSignal) }))
 })
 it.each(["network", "http", "json", "shape"])("retains known inventory and count after a %s poll failure", async (kind) => {
   vi.useFakeTimers()
@@ -173,4 +173,20 @@ it("does not overlap slow polls or publish after unmount", async () => {
   await act(async () => { finish(jsonOk([{ slug: "late" }])); await vi.advanceTimersByTimeAsync(8000) })
   expect(report).not.toHaveBeenCalled(); expect(apiFetch).toHaveBeenCalledTimes(3)
   vi.useRealTimers()
+})
+
+it("retries the crew list without waiting for pages and routines or reporting a false zero", async () => {
+  const count = vi.fn()
+  let reads = 0
+  apiFetch.mockImplementation(async path => {
+    if (!String(path).startsWith("/api/v1/crews?")) return new Promise<Response>(() => {})
+    if (++reads === 1) throw Error("offline")
+    return jsonOk([{ id: "c", slug: "saved" }])
+  })
+  render(<OnboardingCreatedPanel workspaceId="ws" onCrewsFound={count} />)
+  const retry = await screen.findByRole("button", { name: "Try again" })
+  expect(count).not.toHaveBeenCalledWith(0)
+  fireEvent.click(retry)
+  await waitFor(() => expect(count).toHaveBeenCalledWith(1))
+  expect(reads).toBe(2)
 })

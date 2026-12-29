@@ -156,17 +156,23 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
 
     def test_native_chat_requires_a_non_root_linux_run(self):
         name = 'TestNativeChatJournalDocker'
+        self.assertEqual(managed.RESTART_TEST, 'TestRestartCrewAgents_RealDocker')
+        self.assertIn((managed.PREFIX + 'internal/api', managed.RESTART_TEST), managed.REQUIRED)
         key = (managed.PREFIX + 'internal/api', name)
         self.assertIn(key, managed.REQUIRED)
         self.assertEqual(managed.chat_command('/toolchain/go'), [
             'env', 'CGO_ENABLED=0', '/toolchain/go', 'test', '-tags', 'artifact_project_browser,native_chat',
-            '-p', '1', '-count=1', '-timeout=3m', '-json', '-run', '^' + name + '$', './internal/api'])
+            '-p', '1', '-count=1', '-timeout=3m', '-json', '-run', '^(' + name + '|' + managed.RESTART_TEST + ')$', './internal/api'])
         others = [e for e in self.passing() if (e['Package'], e['Test']) != key]
         for actions in ((), ('run',), ('run', 'skip'), ('run', 'fail')):
             events = others + [dict(Package=key[0], Test=name, Action=a) for a in actions]
             self.assertTrue(any(name in error for error in managed.failures(events, 0)))
 
     def test_chat_receipt_must_come_from_its_own_process_in_order(self):
+        for target in (managed.CHAT_TEST, managed.RESTART_TEST):
+            self.check_managed_api_receipt(target)
+
+    def check_managed_api_receipt(self, target):
         binary = '/toolchain/go'
         chat = managed.chat_command(binary)
         legacy = managed.commands(binary)[0]
@@ -181,8 +187,9 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
                 if cleanup in suite:
                     return [e for e in self.passing() if e['Test'] == managed.CLEANUP_TEST], False, 0
                 if chat in suite:
-                    return [dict(Package=managed.PREFIX + 'internal/api', Test=managed.CHAT_TEST,
-                                 Action=a) for a in actions], False, 0
+                    return [dict(Package=managed.PREFIX + 'internal/api', Test=name, Action=a)
+                            for name in (managed.CHAT_TEST, managed.RESTART_TEST)
+                            for a in (actions if name == target else ('run', 'pass'))], False, 0
                 return [], False, 0
 
             with self.subTest(actions=actions), mock.patch.object(
@@ -219,7 +226,7 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
                               or (e['Package'] != package and (e['Package'], e['Test']) != cleanup_key
                                   and args == legacy)]
                     if args == managed.chat_command('/toolchain/go'):
-                        events = [e for e in self.passing() if e['Test'] == managed.CHAT_TEST]
+                        events = [e for e in self.passing() if e['Test'] in (managed.CHAT_TEST, managed.RESTART_TEST)]
                     child = mock.MagicMock()
                     child.__enter__.return_value.stdout = [json.dumps(e) for e in events]
                     child.__enter__.return_value.wait.return_value = 0
@@ -378,7 +385,7 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
                     else:
                         self.assertNotIn('CREWSHIP_TEST_DISPOSABLE_DOCKER', ' '.join(args))
                         if args == managed.chat_command('/toolchain/go'):
-                            events = [e for e in self.passing() if e['Test'] == managed.CHAT_TEST]
+                            events = [e for e in self.passing() if e['Test'] in (managed.CHAT_TEST, managed.RESTART_TEST)]
                         if args == legacy:
                             events = others + [dict(Package='wrong', Test=name, Action='pass')]
                             # Even a matching event in another process cannot complete the pair.

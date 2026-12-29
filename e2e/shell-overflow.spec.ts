@@ -179,6 +179,208 @@ test.describe("short chat viewport", () => {
     await expect(newest).toBeInViewport({ ratio: 0.5 })
     await expect(editor).toBeInViewport({ ratio: 0.5 })
   })
+  // A chat that began empty keeps the plain thread, without the list above. A chat opened again has the list.
+  // The tab bar goes at the tap and the keyboard comes a moment later (after), which is not the same as both at once.
+  const phone = { viewport: { width: 390, height: 844 }, keyboard: 336 }
+  for (const { where, thread, viewport, messages, keyboard, after } of [
+    { where: "above a phone's keyboard", thread: "plain thread", ...phone, messages: 2, after: 0 },
+    ...["plain thread", "list"].flatMap(thread => [0, 300].map(after => ({ where: `above a phone's keyboard, ${after} ms after the tap, in a long chat`, thread, ...phone, messages: 20, after }))),
+  ]) test(`the ${thread} shows its newest reply whole while a message is written ${where}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    // The keyboard covers the lower part of the visual viewport; the page keeps its own height.
+    await page.addInitScript(() => {
+      const own = Object.getOwnPropertyDescriptor(VisualViewport.prototype, "height")!.get!
+      Object.defineProperty(window.visualViewport!, "height", { get() { return own.call(this) - Number(document.documentElement?.dataset.testKeyboard ?? 0) } })
+    })
+    await page.addInitScript(on => window.localStorage.setItem("crewship.virtualChat", on), thread === "list" ? "1" : "0")
+    await page.route("**/api/v1/system/runtime", route => route.fulfill({ json: { available: true } }))
+    // The seeded agent has no model account; without this answer no notice says so.
+    await page.route("**/api/v1/chats/*/run-preflight?*", route => route.fulfill({ status: 404, json: { error: "test" } }))
+    const roster = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === "/api/v1/agents" && url.searchParams.has("workspace_id") && response.ok()
+    })
+    await page.goto("/chat/jordan")
+    const agents = await roster
+    const workspace = new URL(agents.url()).searchParams.get("workspace_id")!
+    const jordan = (await agents.json() as { id: string; slug: string }[]).find(agent => agent.slug === "jordan")
+    expect(jordan).toBeDefined()
+    const session = randomUUID()
+    const created = await page.request.post(`/api/v1/agents/${jordan!.id}/chats?workspace_id=${workspace}`, {
+      data: { session_id: session, origin: "UI" },
+    })
+    expect(created.ok()).toBe(true)
+    await page.route("**/api/v1/chats/*/messages?workspace_id=*", route => route.fulfill({
+      json: {
+        messages: Array.from({ length: messages }, (_, i) => ({
+          id: `plain-chat-message-${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: i === messages - 1 ? "Newest reply in the plain thread" : `Earlier chat message ${i + 1}`,
+          ts: new Date(Date.UTC(2026, 10, 24, 9, i)).toISOString(),
+        })),
+      },
+    }))
+    await page.goto(`/chat/jordan?session=${session}`)
+    await expect(page.getByText("Docker is not running.", { exact: true })).toHaveCount(0)
+    await expect(page.getByText("Jordan can’t run yet", { exact: true })).toHaveCount(0)
+    await expect(page.locator('[data-slot="chat-transcript"]').getByTestId("virtuoso-scroller")).toHaveCount(thread === "list" ? 1 : 0)
+    // The chat opened at its end; what follows is about staying there.
+    await expect(page.getByText("Newest reply in the plain thread", { exact: true })).toBeInViewport({ ratio: 0.95 })
+    // While somebody writes, the tab bar is gone and the thread has its smallest height.
+    const editor = page.locator("textarea[data-slot=input-group-control]")
+    await editor.focus()
+    if (after) await page.waitForTimeout(after)
+    await page.evaluate((height) => {
+      document.documentElement.dataset.testKeyboard = String(height)
+      window.visualViewport!.dispatchEvent(new Event("resize"))
+    }, keyboard)
+    await expect(page.locator('[data-slot="mobile-tab-bar"]')).toBeHidden()
+    await expect(page.getByText("Newest reply in the plain thread", { exact: true })).toBeInViewport({ ratio: 0.95 })
+    await expect(editor).toBeInViewport({ ratio: 0.5 })
+  })
+
+  // With little room two notices share one line: a low window opens with it closed, a phone closes it once somebody writes.
+  test("a phone held sideways leaves room for the newest reply", async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.route("**/api/v1/system/runtime", route => route.fulfill({ json: { available: true } }))
+    await page.route("**/api/v1/chats/*/run-preflight?*", route => route.fulfill({ status: 404, json: { error: "test" } }))
+    const roster = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === "/api/v1/agents" && url.searchParams.has("workspace_id") && response.ok()
+    })
+    await page.goto("/chat/jordan")
+    const agents = await roster
+    const workspace = new URL(agents.url()).searchParams.get("workspace_id")!
+    const jordan = (await agents.json() as { id: string; slug: string }[]).find(agent => agent.slug === "jordan")
+    expect(jordan).toBeDefined()
+    const session = randomUUID()
+    const created = await page.request.post(`/api/v1/agents/${jordan!.id}/chats?workspace_id=${workspace}`, {
+      data: { session_id: session, origin: "UI" },
+    })
+    expect(created.ok()).toBe(true)
+    await page.route("**/api/v1/chats/*/messages?workspace_id=*", route => route.fulfill({
+      json: {
+        messages: Array.from({ length: 20 }, (_, i) => ({
+          id: `sideways-message-${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: i === 19 ? "Newest reply on a phone held sideways" : `Earlier chat message ${i + 1}`,
+          ts: new Date(Date.UTC(2026, 10, 24, 9, i)).toISOString(),
+        })),
+      },
+    }))
+    await page.goto(`/chat/jordan?session=${session}`)
+    await expect(page.getByText("Newest reply on a phone held sideways", { exact: true })).toBeInViewport({ ratio: 0.95 })
+    // The box with the messages is in view as a whole: 48 of its 82 px were, before the lines around it took less.
+    await expect(page.locator('[data-slot="chat-transcript"]')).toBeInViewport({ ratio: 0.99 })
+  })
+  test.describe("by touch", () => {
+    test.use({ hasTouch: true, isMobile: true })
+    for (const { where, viewport, typing } of [
+      { where: "held sideways", viewport: { width: 844, height: 390 }, typing: false },
+      { where: "narrow, while typing", viewport: { width: 360, height: 740 }, typing: true },
+    ]) test(`a phone ${where} says in full who can open attached files`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await page.route("**/api/v1/system/runtime", route => route.fulfill({ json: { available: true } }))
+      const crew = "International Customer Operations and Finance Reporting"
+      await page.route(url => url.pathname === "/api/v1/agents", async route => {
+        const response = await route.fetch()
+        const agents = await response.json() as { slug: string; crew?: { name: string } | null }[]
+        await route.fulfill({ response, json: agents.map(agent => agent.slug === "jordan" && agent.crew ? { ...agent, crew: { ...agent.crew, name: crew } } : agent) })
+      })
+      await page.goto("/chat/jordan")
+      const line = page.getByTestId("attachment-audience")
+      await expect(line).toContainText(crew)
+      if (typing) {
+        await page.locator("textarea[data-slot=input-group-control]").focus()
+        await expect(page.locator('[data-slot="mobile-tab-bar"]')).toBeHidden()
+      }
+      // In view as a whole, not cut by the line or left to screen readers only.
+      const whole = async (text: string) => {
+        const said = line.getByText(text, { exact: true })
+        await expect(said).toBeInViewport({ ratio: 0.99 })
+        const box = await said.evaluate(el => ({ width: el.getBoundingClientRect().width, cut: el.scrollWidth > el.clientWidth + 1 }))
+        expect(box.width).toBeGreaterThan(60)
+        expect(box.cut).toBe(false)
+      }
+      // A finger 21 px above or below the middle still hits the button.
+      const reach = async (name: string) => {
+        const button = line.getByRole("button", { name })
+        await expect(button).toBeInViewport({ ratio: 0.99 })
+        expect(await button.evaluate(el => {
+          const { left, top, width, height } = el.getBoundingClientRect()
+          return [-21, 0, 21].map(by => el.contains(document.elementFromPoint(left + width / 2, top + height / 2 + by)))
+        })).toEqual([true, true, true])
+        return button
+      }
+      await whole("Files shared with crew")
+      await (await reach("Keep in this chat")).tap()
+      await expect(line).toHaveAttribute("data-audience", "chat")
+      await whole("Not shared, but crew agents can still open these files")
+      await reach("Share with crew")
+    })
+  })
+  for (const { where, viewport, messages, keyboard } of [
+    { where: "in a short window", viewport: { width: 667, height: 575 }, messages: 20, keyboard: 0 },
+    { where: "above a phone's keyboard", viewport: { width: 390, height: 844 }, messages: 2, keyboard: 336 },
+  ]) test(`two notices share one line while a message is written ${where}`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    // The keyboard covers the lower part of the visual viewport; the page keeps its own height.
+    await page.addInitScript(() => {
+      const own = Object.getOwnPropertyDescriptor(VisualViewport.prototype, "height")!.get!
+      Object.defineProperty(window.visualViewport!, "height", { get() { return own.call(this) - Number(document.documentElement?.dataset.testKeyboard ?? 0) } })
+    })
+    await page.addInitScript(() => window.localStorage.setItem("crewship.virtualChat", "0"))
+    await page.route("**/api/v1/system/runtime", route => route.fulfill({ json: { available: false } }))
+    const roster = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === "/api/v1/agents" && url.searchParams.has("workspace_id") && response.ok()
+    })
+    await page.goto("/chat/jordan")
+    const agents = await roster
+    const workspace = new URL(agents.url()).searchParams.get("workspace_id")!
+    const jordan = (await agents.json() as { id: string; slug: string }[]).find(agent => agent.slug === "jordan")
+    expect(jordan).toBeDefined()
+    const session = randomUUID()
+    const created = await page.request.post(`/api/v1/agents/${jordan!.id}/chats?workspace_id=${workspace}`, {
+      data: { session_id: session, origin: "UI" },
+    })
+    expect(created.ok()).toBe(true)
+    await page.route("**/api/v1/chats/*/messages?workspace_id=*", route => route.fulfill({
+      json: {
+        messages: Array.from({ length: messages }, (_, i) => ({
+          id: `plain-chat-message-${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: i === messages - 1 ? "Newest reply" : `Earlier chat message ${i + 1}`,
+          ts: new Date(Date.UTC(2026, 10, 24, 9, i)).toISOString(),
+        })),
+      },
+    }))
+    await page.goto(`/chat/jordan?session=${session}`)
+    await expect(page.getByText("Docker is not running.", { exact: true })).toHaveCount(1)
+    // With little room two notices share one line; its button names the one left out.
+    const more = page.getByRole("button", { name: "2 notices: Jordan can’t run yet", exact: true })
+    // A low window opens with the line closed; a phone has room for both until somebody writes.
+    if (keyboard === 0) await expect(more).toHaveAttribute("aria-expanded", "false")
+    else await expect(page.getByTestId("v5-missing-credential")).toHaveCount(1)
+    // While somebody writes, the tab bar is gone and the thread has its smallest height.
+    const editor = page.locator("textarea[data-slot=input-group-control]")
+    await editor.focus()
+    await page.evaluate((height) => {
+      document.documentElement.dataset.testKeyboard = String(height)
+      window.visualViewport!.dispatchEvent(new Event("resize"))
+    }, keyboard)
+    await expect(page.locator('[data-slot="mobile-tab-bar"]')).toBeHidden()
+    await editor.fill("Hello")
+    await expect(more).toHaveAttribute("aria-expanded", "false")
+    await expect(editor).toBeInViewport({ ratio: 0.5 })
+    // Nothing is lost: the button opens both notices in full, from the keyboard too.
+    await more.focus()
+    await page.keyboard.press("Enter")
+    await expect(more).toHaveAttribute("aria-expanded", "true")
+    await expect(more).toBeFocused()
+    await expect(page.getByRole("link", { name: "How to fix", exact: true })).toBeVisible()
+    await expect(page.getByTestId("v5-missing-credential")).toBeVisible()
+  })
 
 })
 
@@ -283,7 +485,9 @@ for (const viewport of [VIEWPORT, { width: 390, height: 844 }]) {
       const runtime = page.waitForResponse("**/api/v1/system/runtime")
       await page.goto("/crews")
       await runtime
-      await expect(page.getByRole("textbox", { name: /Search crews and agents/ })).toBeVisible()
+      await expect(page.getByTestId("crews-root-list")).toBeVisible()
+      // The panel with the search is beside the list; a phone opens it as a sheet.
+      if (viewport.width > 640) await expect(page.getByRole("textbox", { name: /Search crews and agents/ })).toBeVisible()
       const banner = page.getByText("Docker is not running.", { exact: true })
       if (available) {
         await expect(banner).toBeHidden()

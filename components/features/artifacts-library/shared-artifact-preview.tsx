@@ -77,11 +77,11 @@ function PreviewUnavailable() {
 function SharedApp({ manifest, pageId, versionFiles, full }: { manifest: ArtifactManifest; pageId: string; versionFiles: VersionFilesSource; full: boolean }) {
   const check = useMemo(() => checkApp(manifest.files), [manifest])
   const [screen, setScreen] = useState("")
-  const app = <AppKitView check={check} pageId={pageId} files={manifest.files} source={versionFiles} screen={screen} onScreen={setScreen} />
-  if (full) return <div className="relative h-full overflow-hidden">{app}</div>
-  return <div className="grid min-w-0 gap-2">
+  const app = <AppKitView guest check={check} pageId={pageId} files={manifest.files} source={versionFiles} screen={screen} onScreen={setScreen} />
+  return <div className={full ? "flex h-full min-w-0 flex-col gap-2 p-2" : "grid min-w-0 gap-2"}>
     <span className="text-sm text-muted-foreground">Read only · Version {manifest.version}</span>
-    <div className="relative h-[70dvh] min-h-60 overflow-hidden rounded-card border">{app}</div>
+    <p className="text-sm">You can view this App. You can’t submit answers here.</p>
+    <div className={full ? "relative min-h-0 flex-1 overflow-hidden" : "relative h-[70dvh] min-h-60 overflow-hidden rounded-card border"}>{app}</div>
   </div>
 }
 

@@ -40,6 +40,7 @@ export const LEASE_LABELS = {
   stopAgent: (name: string) => `Stop ${name}`,
 } as const
 /** The person's own earlier editor session lost its connection; its lease lapses within seconds. */
+export const OPENING_TO_EDIT = "Opening the editor…"
 export const EARLIER_SESSION_ENDING = "Your earlier session ends in a moment"
 export type NativeCraftLeaseAction = "acquire" | "release" | "request-handoff" | "handoff"
 type ActionBody = { generation?: string; request_id?: string }
@@ -50,6 +51,8 @@ export interface NativeLeaseStatusInput {
   pending?: boolean
   /** Server-confirmed request for this holder and generation. */
   requested?: boolean
+  /** Editing was asked for; the editor that can be written in is not open yet. */
+  opening?: boolean
   onStopAgent?(): void
   onAction(action: NativeCraftLeaseAction, body: ActionBody): void
   /** The signed-in person's user id. */
@@ -67,7 +70,7 @@ export interface NativeLeaseStatus {
 /** The lock's state and actions for the Craft status bar. Advisory only: every
  * action is still authorized and fenced by the server; the status never
  * contains the private admission bearer. */
-export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested = false, onAction, onStopAgent, self }: NativeLeaseStatusInput): NativeLeaseStatus {
+export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested = false, opening = false, onAction, onStopAgent, self }: NativeLeaseStatusInput): NativeLeaseStatus {
   // The same person in another editor session: typically the tab this one
   // replaced by a reload. Its lease is renewed only while that editor is
   // connected, so a closed tab frees it within the TTL; say so instead of
@@ -82,11 +85,12 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   const generation = validNativeVersion(view.generation) && view.generation !== "0" ? view.generation : undefined
   const mine = mayEdit && view.mine && view.can_write && generation !== undefined
   const name = view.holder?.display_name.trim() || (view.holder?.kind === "agent" ? "Agent" : "Someone")
-  const holderText = ended ? EARLIER_SESSION_ENDING : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? "You are editing" : `${name} is editing` : null
+  const holderText = ended ? EARLIER_SESSION_ENDING : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? opening ? OPENING_TO_EDIT : "You are editing" : `${name} is editing` : null
   const since = view.acquired_at && Number.isFinite(Date.parse(view.acquired_at)) ? new Date(view.acquired_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : null
 
   const [tone, text]: [CraftStatusTone, string] = ended ? ["off", `View only · ${EARLIER_SESSION_ENDING.toLowerCase()}`]
     : otherSession ? ["other", "You are editing in another tab or window"]
+    : opening && mayEdit && (view.mine ? view.can_write : !view.holder) ? ["other", OPENING_TO_EDIT]
     : mayEdit && view.mine && !view.can_write ? ["other", "Read-only · local draft kept"]
       : view.mine && mayEdit ? ["editing", "Editing"]
         : view.holder && !view.mine ? ["other", `${name} is editing · view only`]
@@ -102,25 +106,39 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   }
 
   const note = <>
+    {mayEdit && view.holder?.kind === "agent" && !view.mine && !ended && !requested && (
+      <span className="text-xs">An agent is editing. When it finishes, choose Edit if available.</span>
+    )}
     {otherSession && !ended && !connected && <span role="status">{releaseIn !== null && releaseIn > 0 ? `If you closed or reloaded it, editing is released within ${releaseIn} s.` : "Waiting for the other tab to release editing…"}</span>}
     {mayEdit && view.holder && !view.mine && !ended && <span data-slot="handoff-request-status" aria-live="polite" aria-atomic="true" role={requested ? "status" : undefined}>{requested ? view.holder.kind === "agent" ? "Request recorded. An agent does not hand over editing by itself." : "Waiting for the handover." : ""}</span>}
   </>
   return { tone, text, note, actions, holderText, since }
 }
 
+interface InlineAccess {
+  verified: boolean
+  retainedBuffer: boolean
+  calculationBlocked: boolean
+  disconnected: boolean
+  appOff: boolean
+}
+
 /** The lock controls. "bar": the Craft status bar above the editor. "popover": inside a status popover (the Artifacts frame), not a row above the editor. "inline": one line in the bar of the panel beside the chat. */
-export function NativeCraftLeaseBar({ variant = "bar", editElsewhere = false, ...input }: NativeLeaseStatusInput & { variant?: "bar" | "popover" | "inline"; /** The host shows Edit itself (`LeaseEdit`), so it is not repeated here. */ editElsewhere?: boolean }) {
+export function NativeCraftLeaseBar({ variant = "bar", editElsewhere = false, inlineAccess, ...input }: NativeLeaseStatusInput & { variant?: "bar" | "popover" | "inline"; /** The host shows Edit itself (`LeaseEdit`), so it is not repeated here. */ editElsewhere?: boolean; inlineAccess?: InlineAccess }) {
+  const missingPermission = inlineAccess?.verified && input.view.can_edit === false &&
+    !inlineAccess.retainedBuffer && !inlineAccess.calculationBlocked && !inlineAccess.disconnected && !inlineAccess.appOff
   const status = useNativeLeaseStatus(input)
   const pending = input.pending ?? false
   if (variant === "bar") return <CraftStatusBar tone={status.tone} text={status.text} note={status.note} actions={status.actions} busy={pending} />
   const buttons = status.actions.filter(action => !(editElsewhere && action.key === "acquire")).map(action => <CraftStatusActionButton key={action.key ?? action.label} action={action} />)
-  return <div role="toolbar" aria-label="Document editing" aria-busy={pending} className={variant === "popover" ? "flex w-full flex-wrap items-center gap-1.5 text-sm" : "flex min-w-0 items-center gap-1.5 text-xs"}>
+  return <div role="toolbar" aria-label="Document editing" aria-busy={pending} className={variant === "popover" ? "flex w-full flex-wrap items-center gap-1.5 text-sm" : "flex min-w-0 flex-wrap items-center gap-1.5 text-xs"}>
     {variant === "inline"
-      // The panel beside the chat: nothing while nobody edits; who edits as an icon, named in full on hover and for every reader.
+      // Name the holder for screen readers even when the panel has room only for the icon.
       ? input.view.holder && status.holderText && <span className="inline-flex shrink-0 items-center text-muted-foreground" title={status.holderText}>
         {input.view.holder.kind === "agent" ? <Bot className="size-4" aria-hidden /> : <UserRound className="size-4" aria-hidden />}<span className="sr-only">{status.holderText}</span>
       </span>
       : <span className="flex w-full items-center gap-2 font-medium"><span aria-hidden data-slot="craft-status-dot" data-tone={status.tone} className={`size-2 shrink-0 rounded-full ${status.tone === "editing" ? "bg-success" : status.tone === "other" ? "bg-warn" : "bg-muted-foreground/50"}`} />{status.text}{status.since ? ` · since ${status.since}` : ""}</span>}
+    {variant === "inline" && missingPermission && <span>View only. Ask the owner for edit access.</span>}
     {variant === "popover" ? <span className="text-muted-foreground">{status.note}</span> : status.note}
     {buttons}
   </div>

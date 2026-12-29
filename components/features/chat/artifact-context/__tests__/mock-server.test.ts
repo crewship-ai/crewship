@@ -108,9 +108,12 @@ describe("artifact mock server", () => {
     expect(mock.handle("/api/v1/pages/deck/artifact/share", post({ base_version: 1, version: 1 }))!.status).toBe(403)
   })
 
-  it("craft routes 404 until enabled, then need the admission header and record a handoff request", async () => {
+  it("craft availability says no and the other craft routes 404 until enabled, then need the admission header and record a handoff request", async () => {
     const mock = createArtifactMockServer({ slug: "deck", files: [] })
-    expect(mock.handle("/api/v1/pages/deck/craft/availability")!.status).toBe(404)
+    const off = mock.handle("/api/v1/pages/deck/craft/availability")!
+    expect(off.status).toBe(200)
+    expect(await off.json()).toEqual({ enabled: false })
+    expect(mock.handle("/api/v1/pages/deck/craft/lease")!.status).toBe(404)
     mock.state.craftEnabled = true
     mock.setLease({ holder: { actor_id: "user:ada", display_name: "Ada", kind: "human" }, mine: false, generation: "2", can_write: true, requests: [] })
     expect(mock.handle("/api/v1/pages/deck/craft/lease")!.status).toBe(403)

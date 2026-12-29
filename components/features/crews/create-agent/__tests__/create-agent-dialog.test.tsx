@@ -325,7 +325,7 @@ describe("CreateAgentDialog", () => {
     expect(body.crew_id).toBe("c1") // resolved from defaultCrewSlug "engineering"
     expect(body.agent_role).toBe("AGENT")
     expect(body.lead_mode).toBeNull() // not LEAD → null
-    expect(props.onCreated).toHaveBeenCalledWith("filip")
+    await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith("filip"))
     expect(props.onOpenChange).toHaveBeenCalledWith(false)
   })
 

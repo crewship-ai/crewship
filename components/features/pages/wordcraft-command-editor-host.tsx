@@ -8,6 +8,7 @@ import { COMMAND_INPUT_BYTES, COMMAND_MESSAGE_BYTES, exactCommandKeys } from "@/
 import { commandRequest, createCommandSession, type CommandState } from "@/lib/mooring/wordcraft-command-session"
 import { editorFrameSrc } from "@/lib/workbooks/editor-client"
 import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
+import { needsSecureAddress, secureAddressMissing } from "@/lib/secure-address"
 
 const labels: Record<CommandState, string> = { connecting: "Connecting…", ready: "No unsaved changes", reader: "Read only", pending: "Saving…", saved: "Saved", unknown: "Not confirmed · input paused", stopped: "Editor unavailable" }
 
@@ -74,6 +75,7 @@ export function WordCraftCommandEditorHost({ workspaceId, pageId, name, unavaila
     setState("connecting"); setError(undefined)
     void (async () => {
       try {
+        if (secureAddressMissing()) { stop(needsSecureAddress("Word documents")); return }
         if (!editorFrameSupported()) { stop("This browser is not supported yet"); return }
         if (!human || unavailableRef.current) { stop(); return }
         let write = true, opened

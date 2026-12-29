@@ -124,7 +124,19 @@ func (j *journey) want(what string, got journeyReply, code int) string {
 // asOwner is a request of the owner signed in to the web.
 func (j *journey) asOwner(what, method, slug, path, body string, code int) string {
 	j.t.Helper()
-	return j.want(what, j.call(j.owner, method, "/api/v1/pages/"+slug+"/artifact/"+path, body, map[string]string{"Origin": journeyHost, "X-Workspace-ID": j.f.a.WorkspaceID}), code)
+	send := func(body string) journeyReply {
+		return j.call(j.owner, method, "/api/v1/pages/"+slug+"/artifact/"+path, body, map[string]string{"Origin": journeyHost, "X-Workspace-ID": j.f.a.WorkspaceID})
+	}
+	if path == "share" {
+		// The first share of a private page: read who gets in, then confirm that list.
+		body = readArtifactShare(body, func(ask string) *httptest.ResponseRecorder {
+			got, w := send(ask), httptest.NewRecorder()
+			w.WriteHeader(got.code)
+			_, _ = w.WriteString(got.body)
+			return w
+		})
+	}
+	return j.want(what, send(body), code)
 }
 
 // message starts the agent's run for one message of the owner.

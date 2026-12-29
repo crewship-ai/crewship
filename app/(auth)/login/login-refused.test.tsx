@@ -9,7 +9,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams("error=signin"),
 }))
 vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ signIn: vi.fn(), session: null, status: "unauthenticated" }) }))
-vi.mock("@/lib/server-base", () => ({ serverFetch: vi.fn(async () => ({ ok: false, json: async () => ({}) })) }))
+vi.mock("@/lib/server-base", () => ({ serverFetch: vi.fn(async () => ({ ok: true, json: async () => ({ needs_bootstrap: false, allow_signup: true }) })) }))
 
 import LoginPage from "./page"
 

@@ -7,9 +7,10 @@ vi.mock("@/lib/mooring/editor-code", () => ({ prepareEditorCode: prepare }))
 import { useEditorCodeAhead } from "../use-editor-code-ahead"
 
 const code = { wordcraft: "/word.wasm", cadcraft: "/cad.wasm" }
-const added = !("credentialless" in HTMLIFrameElement.prototype)
-beforeEach(() => { prepare.mockClear(); if (added) Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", { value: false, configurable: true, writable: true }) })
-afterEach(() => { if (added) delete (HTMLIFrameElement.prototype as { credentialless?: boolean }).credentialless })
+// vitest.setup.ts declares the frames of Chromium; a test of another browser takes them away and gives them back.
+const kept = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "credentialless")!
+beforeEach(() => { prepare.mockClear() })
+afterEach(() => { Object.defineProperty(HTMLIFrameElement.prototype, "credentialless", kept) })
 
 it("downloads what the list needs, then only the opened document's editor", () => {
   const { result, rerender } = renderHook(({ apps }: { apps: CraftApplicationId[] | null }) => useEditorCodeAhead(code, apps), { initialProps: { apps: ["wordcraft", "cadcraft"] as CraftApplicationId[] | null } })
@@ -24,8 +25,8 @@ it("downloads what the list needs, then only the opened document's editor", () =
 })
 
 it("downloads nothing in a browser that cannot show an editor", () => {
-  if (!added) return
   delete (HTMLIFrameElement.prototype as { credentialless?: boolean }).credentialless
+  expect("credentialless" in HTMLIFrameElement.prototype).toBe(false)
   const { result } = renderHook(() => useEditorCodeAhead(code, ["wordcraft"]))
   result.current("wordcraft")
   expect(prepare).not.toHaveBeenCalled()

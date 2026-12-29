@@ -1,0 +1,1 @@
+- If a deletion reply is lost, the app checks whether the issue, routine or empty page is still available. Archive lists unconfirmed deletions separately.

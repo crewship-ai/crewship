@@ -63,7 +63,10 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
     if (ref) next.set("ref", ref)
     if (params?.get("edit") === "1") next.set("edit", "1")
     if (params?.get("clients") === "1") next.set("clients", "1")
-    router.replace(artifactHref(id, next))
+    // From /artifacts/<slug> only the address changes: a navigation would draw the open artifact
+    // anew and lose a click or a place in it. The router still learns the new address.
+    if (bySlug) router.replace(artifactHref(id, next))
+    else window.history.replaceState(null, "", artifactHref(id, next))
   }
   // A filter change replaces the entry: typing a search is not a trail of Back steps.
   const filter = (nextFilters: typeof filters) => {

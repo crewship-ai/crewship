@@ -20,7 +20,7 @@ import * as sync from 'y-protocols/sync';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 const person=localStorage.getItem('person')||'alice';
-const f=window.designTabs={design:null,silent:false,deny:false};
+const f=window.designTabs={design:null,silent:false,deny:false,held:localStorage.getItem("hold")?[]:null};
 const seeded=localStorage.getItem('room');
 const room=new Y.Doc();
 if(seeded)Y.applyUpdate(room,Uint8Array.from(atob(seeded),c=>c.charCodeAt(0)));
@@ -31,7 +31,7 @@ window.WebSocket=class{static OPEN=1;readyState=0;binaryType='';
  deliver(bytes){this.onmessage?.({data:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)})}
  close(){}
  send(bytes){if(f.silent)return;const d=decoding.createDecoder(new Uint8Array(bytes));if(decoding.readVarUint(d)!==0)return;const sub=decoding.readVarUint(d);
-  if(sub===sync.messageYjsSyncStep1){const reply=frame(e=>sync.readSyncStep1(d,e,room));setTimeout(()=>this.deliver(reply),0)}
+  if(sub===sync.messageYjsSyncStep1){const reply=frame(e=>sync.readSyncStep1(d,e,room));const deliver=()=>this.deliver(reply);if(f.held)f.held.push(deliver);else setTimeout(deliver,0)}
   else Y.applyUpdate(room,decoding.readVarUint8Array(d))}
 };
 f.remote=id=>{const before=Y.encodeStateVector(room);upsertDesignNode(room,{id,type:'text',text:id,x:0,y:0,width:100,height:40});f.socket.deliver(frame(e=>sync.writeUpdate(e,Y.encodeStateAsUpdate(room,before))))};
@@ -58,6 +58,10 @@ f.edit=id=>upsertDesignNode(f.design.doc,{id,type:'text',text:id,x:0,y:0,width:1
 f.stored=()=>artifactDraftStorageState(artifactDraftKey('design-tabs','alice','w','page'))==='durable';
 f.ids=()=>f.design.nodes.map(node=>node.id).sort();
 f.text=(id,text)=>upsertDesignNode(f.design.doc,{id,type:'text',text,x:0,y:0,width:100,height:40});
+f.noteLoss=conflict=>writeArtifactDraft(artifactDraftKey('design-conflict','alice','w','page'),JSON.stringify([conflict]));
+f.release=()=>{const held=f.held;f.held=null;held.forEach(deliver=>deliver())};
+f.restore=()=>f.design.restoreConflict(f.design.conflicts[0]);
+f.roomText=id=>room.getMap('nodes').get(id)?.get('text');
 f.lost=()=>f.design.conflicts.map(conflict=>({left:conflict.left,restored:conflict.restore.text}));
 f.shown=id=>f.design.nodes.find(node=>node.id===id)?.text;
 f.readOwner=()=>loadArtifactDraft(artifactDraftKey('design-tabs','alice','w','page'));
@@ -233,3 +237,24 @@ it_("refuses a canvas past the limit, says so and stores nothing", () => withTab
  await tab.waitForFunction(() => (window as unknown as { designTabs: { design: { draftError: boolean } } }).designTabs.design.draftError)
  expect(await storedRows(tab)).toEqual([])
 }), 30_000)
+
+it_("does not lose a text restored while the canvas is still on its way", () => withTabs(async open => {
+ const room = new Y.Doc()
+ upsertDesignNode(room, { id: "title", type: "text", name: "Title", text: "Theirs", x: 0, y: 0, width: 100, height: 40 })
+ const first = await open(room)
+ await first.evaluate(async () => {
+  localStorage.setItem("hold", "1")
+  await (window as unknown as { designTabs: Slow }).designTabs.noteLoss({ id: "title", name: "Title", mine: "Mine", theirs: "Theirs", kept: "theirs", left: "Theirs", restore: { id: "title", type: "text", name: "Title", text: "Mine", x: 0, y: 0, width: 100, height: 40 } })
+ })
+ await first.close({ runBeforeUnload: false })
+ const page = await open(room)
+ await page.waitForFunction(() => { const f = (window as unknown as { designTabs: Slow }).designTabs; return f.lost().length === 1 && f.design.connection === "connected" && f.held!.length > 0 })
+ // Connected, but the canvas has not arrived.
+ expect(await page.evaluate(async () => { const f = (window as unknown as { designTabs: Slow }).designTabs; return { synced: f.design.synced, result: await f.restore(), ids: f.ids(), lost: f.lost().length } })).toEqual({ synced: false, result: "waiting", ids: [], lost: 1 })
+ await page.evaluate(() => (window as unknown as { designTabs: Slow }).designTabs.release())
+ await page.waitForFunction(() => (window as unknown as { designTabs: Slow }).designTabs.design.synced)
+ expect(await page.evaluate(() => (window as unknown as { designTabs: Slow }).designTabs.restore())).toBe("restored")
+ await page.waitForFunction(() => (window as unknown as { designTabs: Slow }).designTabs.lost().length === 0)
+ expect(await page.evaluate(() => { const f = (window as unknown as { designTabs: Slow }).designTabs; return { room: f.roomText("title"), shown: f.shown("title"), ids: f.ids() } })).toEqual({ room: "Mine", shown: "Mine", ids: ["title"] })
+}), 30_000)
+type Slow = { design: { synced: boolean; connection: string }; held: unknown[] | null; noteLoss(conflict: unknown): Promise<unknown>; release(): void; restore(): Promise<string>; roomText(id: string): string; shown(id: string): string; ids(): string[]; lost(): unknown[] }

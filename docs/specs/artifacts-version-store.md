@@ -252,7 +252,7 @@ scope; reads require `pages:read`.
 | `GET /api/v1/pages/{slug}/artifact/versions` | Same as above | Same response as the read; the version list is complete for the owner and for workspace owners and admins through the audited administrative read path. |
 | `POST /api/v1/pages/{slug}/artifact/versions` | Owner, editors, admitted agent runs | Body: `base_version`, `entrypoint`, `files` (`path`, `content`, `media_type`), `message`. |
 | `POST /api/v1/pages/{slug}/artifact/restore` | Owner, the owner's agent run | Body: `base_version`, `version`. |
-| `POST /api/v1/pages/{slug}/artifact/share` | Owner | Body: `base_version`, `version`. Returns `shared_version` and a link. |
+| `POST /api/v1/pages/{slug}/artifact/share` | Owner | Body: `base_version`, `version`; for a private artifact also `confirm` and the `review_token` read with `dry_run`. Returns `shared_version` and a link. |
 
 A Page that does not exist, is not an artifact, or is not visible to the caller
 answers `404`. A reader who can see the shared version but tries to write gets

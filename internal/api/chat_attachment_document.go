@@ -256,7 +256,7 @@ func (d *craftNativeDocumentsHTTP) createChatAttachmentPage(ctx context.Context,
 		return "", err
 	}
 	defer tx.Rollback()
-	if err = pages.CheckCap(ctx, tx, ws); err != nil {
+	if err = pages.CheckChatDocumentCap(ctx, tx, ws); err != nil {
 		return "", err
 	}
 	var caps sql.NullString
@@ -372,6 +372,10 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocumentShare(w http.ResponseWr
 	}
 	if err = d.shareChatDocument(r.Context(), mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: out.PageID}, out.Application, source.UserID, anyway); err != nil {
 		if replyChatSheetShare(w, err) {
+			return
+		}
+		if limit, ok := pagesLimitFrom(err); ok {
+			writePagesLimit(w, limit)
 			return
 		}
 		replyInternalError(w, d.sharedFiles.logger, "share chat attachment document", err)

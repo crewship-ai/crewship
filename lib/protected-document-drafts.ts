@@ -1,3 +1,4 @@
+import { randomUUIDv4 } from "@/lib/random-id"
 import { MAX_DRAFT_STORE_BYTES, openDocumentDrafts, purgeDocumentDrafts, captureDocumentDrafts, removeCapturedDocumentDrafts, type DocumentDraft, type DocumentDraftStore } from "./document-queue"
 import { createLocalDraftCipher, isSealedLocalDraft, LocalDraftProtectionError, LocalDraftReadRevoked, sealedWorkbookSize } from "./local-draft-seal"
 
@@ -26,8 +27,8 @@ export async function openProtectedDocumentDrafts(human: string, workspace: stri
   const purpose = (draft: DocumentDraft) => JSON.stringify(["document", draft.id, draft.schema, draft.epoch])
   const close = () => { cipher.close(); closeRaw() }
   const protect = async (draft: DocumentDraft) => {
-    const { workbook, workbookSize: _size, ...metadata } = draft
-    const attachment = workbook ? { id: crypto.randomUUID(), size: workbook.size } : undefined
+    const { workbook, workbookSize: _size, proven: _proven, ...metadata } = draft
+    const attachment = workbook ? { id: randomUUIDv4(), size: workbook.size } : undefined
     const text = JSON.stringify({ ...metadata, attachment })
     if (new TextEncoder().encode(text).length > limit) throw new LocalDraftProtectionError("Private draft exceeds its storage limit.")
     return { id: draft.id, schema: draft.schema, epoch: draft.epoch, attempted: false, update: "", snapshot: await cipher.seal(text, purpose(draft)),
@@ -40,13 +41,15 @@ export async function openProtectedDocumentDrafts(human: string, workspace: stri
         for (const row of rows) {
           if (isSealedLocalDraft(row.snapshot)) {
             const { attachment, ...draft }: DocumentDraft & { attachment?: { id: string; size: number } } = JSON.parse(await cipher.open(row.snapshot, purpose(row)))
+            // What the sealed text says about itself is no proof.
+            delete draft.proven
             if (!draft || draft.id !== row.id || draft.schema !== row.schema || draft.epoch !== row.epoch) throw new LocalDraftProtectionError("Draft scope changed.")
             if (attachment || row.workbook) {
               if (!attachment || typeof attachment.id !== "string" || !(row.workbook instanceof Blob) || row.epoch !== "native-v1" || row.workbook.size !== sealedWorkbookSize(attachment.size)) throw new LocalDraftProtectionError("Incomplete workbook draft.")
               if (options?.metadataOnly) draft.workbookSize = attachment.size
               else draft.workbook = await cipher.openWorkbook(row.workbook, attachment.id, JSON.parse(row.snapshot).envelope, attachment.size)
             }
-            drafts.push(draft)
+            drafts.push(row.proven === undefined ? draft : { ...draft, proven: row.proven })
           } else {
             // A legacy row is exposed only after current server admission and
             // after its encrypted replacement has durably overwritten it.
@@ -59,7 +62,8 @@ export async function openProtectedDocumentDrafts(human: string, workspace: stri
         throw error
       }
     },
-    async put(draft, options) { await raw.put(await protect(draft), options) },
+    async put(draft, options) { return raw.put(await protect(draft), options) },
+    prove: async (id, revision, proven) => raw.prove ? raw.prove(id, revision, proven) : false,
     remove: id => raw.remove(id),
     close,
     exclusive: raw.exclusive,

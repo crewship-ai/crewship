@@ -46,6 +46,7 @@ type showcaseKnobs struct {
 	dataStatus             int            // data batch POST; 0 = 200
 	filesStatus            int            // attaching files; 0 = 200
 	shareStatus            int            // artifact share; 0 = 200
+	shareOpens             bool           // the share would let somebody in
 	grantStatus            int            // Read for the workspace; 0 = 200
 	fileApps               bool           // documents/status craft_files: PDF, CAD and FigCraft installed
 	deck                   bool           // with fileApps: DeckCraft installed too
@@ -322,8 +323,11 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				reply(200, map[string]any{"latest_version": p.version, "can_write": true, "attached_files": make([]map[string]any, len(p.files)), "manifest": map[string]any{"files": p.sources}})
 			case r.Method == "POST" && tail == "artifact/share":
 				var share struct {
-					Base    int `json:"base_version"`
-					Version int `json:"version"`
+					Base    int    `json:"base_version"`
+					Version int    `json:"version"`
+					DryRun  bool   `json:"dry_run"`
+					Confirm bool   `json:"confirm"`
+					Token   string `json:"review_token"`
 				}
 				if k.shareStatus != 0 {
 					refuse(k.shareStatus)
@@ -331,6 +335,13 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				}
 				if json.Unmarshal(raw, &share) != nil || share.Base != p.version || share.Version != p.version {
 					t.Errorf("share of %s at version %d: %s", slug, p.version, raw)
+				}
+				if share.DryRun {
+					reply(200, map[string]any{"ends_private": true, "version": share.Version, "subjects": []any{}, "folder_agents": "none", "withheld_crews": k.shareOpens, "review_token": "read-" + slug})
+					return
+				}
+				if !share.Confirm || share.Token != "read-"+slug || k.shareOpens {
+					t.Errorf("share of %s without its list: %s", slug, raw)
 				}
 				p.shared = share.Version
 				reply(200, map[string]any{"shared_version": share.Version})
@@ -815,11 +826,14 @@ func TestSeedShowcase_SharesOnlyWhatItMade(t *testing.T) {
 			t.Errorf("%s: version %d, shared %d, readers %s", a.Slug, p.version, p.shared, p.readers)
 		}
 	}
-	s = newShowcaseServer(showcaseKnobs{shareStatus: 403})
-	out := run(s)
-	for _, a := range seeddata.ShowcaseApps {
-		if p := s.pages[a.Slug]; p.shared != 0 || p.readers != "" || !strings.Contains(out, a.Slug+": created, but not shared with the workspace") {
-			t.Errorf("%s: %+v\n%s", a.Slug, p, out)
+	// Refused, or it would let in somebody the seed did not choose.
+	for _, knobs := range []showcaseKnobs{{shareStatus: 403}, {shareOpens: true}} {
+		s = newShowcaseServer(knobs)
+		out := run(s)
+		for _, a := range seeddata.ShowcaseApps {
+			if p := s.pages[a.Slug]; p.shared != 0 || p.readers != "" || !strings.Contains(out, a.Slug+": created, but not shared with the workspace") {
+				t.Errorf("%s: %+v\n%s", a.Slug, p, out)
+			}
 		}
 	}
 }

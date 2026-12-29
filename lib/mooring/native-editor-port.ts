@@ -1,3 +1,5 @@
+import { drawnTimeout } from "./drawn-timeout"
+import { randomUUIDv4 } from "../random-id"
 import type { MergedSheetSave, SheetPresence, SheetRealtimeCapability } from "./sheet-realtime"
 import { verifyEditorHello, transferEditorPort, record, type CapabilityWindow, type WindowEnvelope } from "./channel"
 import { validNativeDraft, validNativeVersion, type NativeDraft } from "./native-draft"
@@ -30,7 +32,13 @@ export interface NativeEditorPortOptions {
   onEditAttempt?(kind: NativeEditAttempt): void
   /** Keys typed while the write was being taken over were thrown away; the host tells the person why. */
   onHeldInputDropped?(reason: NativeHeldInputDropped): void
+  /** Typed input waits to go into the document (a Sheet that counts it), or none does any more. */
+  onInput?(waiting: boolean): void
+  /** Typed text that could not be written after a lock (gridcraft only). */
+  onUnwritten?(text: string): void
   timeoutMs?: number
+  /** Whether the browser draws the editor now: no deadline runs while it does not. */
+  drawn?(): boolean
 }
 export type NativeEditAttempt = "pointer" | "key"
 export const NATIVE_HELD_INPUT_DROPPED = ["refused", "timeout", "limit", "pointer", "document", "draft"] as const
@@ -42,6 +50,10 @@ export interface NativeEditorPort {
    * document's import, recalculation and first export take longer than an edit. Later requests keep the port's. */
   bootstrap(bytes: Uint8Array, signal: AbortSignal, timeoutMs?: number): Promise<NativeEditorSnapshot>
   snapshot(signal: AbortSignal, manualRequestId?: string): Promise<NativeEditorSnapshot>
+  /** The editor gives out copies between saves, also of a document that typed input is still going into. */
+  readonly copies?: boolean
+  /** Only for a local copy, never a save: nothing to acknowledge. `complete`: no typed input is missing in it. */
+  copy?(signal: AbortSignal): Promise<NativeEditorSnapshot & { complete: boolean }>
   validate(draft: NativeDraft, signal: AbortSignal): Promise<void>
   adoptMerged?(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
   /** GridCraft: adopt the next saved version (an agent's structural change) under the person's unsaved cells. */
@@ -49,7 +61,22 @@ export interface NativeEditorPort {
   setPresence?(actors: SheetPresence[], reducedMotion: boolean, truncated?: boolean): void
   ack(receipt: NativeSaveReceipt, captureId?: string): Promise<boolean>
   saveFailed(requestId: string, error: string): boolean
+  /** Locking keeps the port's deadline. Unlocking has `writeAccessMs`: see `nativeWriteAccessMs`. */
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
+  /** Only for an editor known to answer this (see wordcraft-keyboard-builds): true once the document is unlocked, has the
+   *  focus, and the browser sends the keys to its text input. It does not prove that a key was typed. False when no answer
+   *  came in time, or a later question replaced this one. */
+  confirmKeyboard?(signal: AbortSignal, timeoutMs: number): Promise<boolean>
+  /** Only for an editor known to answer this: from now on it says at once that a key, a paste or a composition reached
+   *  it, and later that it has dealt with it. That is no change yet: a change is still only what `onChanged` says. */
+  watchInput?(): void
+  /** Something reached the editor and it has not said yet whether that changed the document. */
+  readonly inputPending?: boolean
+  /** Resolves once the editor has dealt with everything that reached it; a change among it was reported by then.
+   *  `unclear` when it does not say so in time or closes: the work has to be protected as if it had changed. */
+  settleInput?(signal: AbortSignal, timeoutMs: number): Promise<"settled" | "unclear">
+  /** How long the editor has to turn writable before it counts as dead; set once the document is open. */
+  readonly writeAccessMs?: number
   /** Binds a clean, read-only editor to the lease generation the server just granted to this same session, so
    * its later saves are acknowledged without opening a new frame. It unlocks nothing: only `setReadOnly(false)`
    * does. False, with nothing changed, unless the editor is bound, idle, confirmed read-only and clean, the
@@ -98,6 +125,13 @@ interface PendingRPC { kind: "snapshot" | "validate" | "open" | "access" | "exec
 // The server's limit for one native document (craftsession, 32 MiB): a larger export could not be saved.
 const MAX_NATIVE_BYTES = 32 * 1024 * 1024
 const MAX_BOOTSTRAP_DEADLINE_MS = 120_000
+const MAX_WRITE_ACCESS_MS = 180_000
+/** The editor turns writable right after its document is first drawn, and on a slow computer it is then still busy.
+ * It gets what opening the document may take, and more where opening took long. An editor that answers nothing in
+ * that time is dead: the port closes, nothing was unlocked and the document stays protected. */
+export function nativeWriteAccessMs(openingMs: number, openedInMs: number): number {
+  return Math.min(MAX_WRITE_ACCESS_MS, Math.max(openingMs, 3 * openedInMs))
+}
 const text = (value: unknown, limit = 256): value is string => typeof value === "string" && value.length > 0 && value.length <= limit && !value.includes("\0")
 const requestID = (value: unknown): value is string => text(value, 128) && new TextEncoder().encode(value).length <= 128
 const exact = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => key in value)
@@ -122,7 +156,13 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
   let port: NativeStructuredPort | undefined, closed = false, loads = 0, latestWord: SnapshotProof | undefined
   let observedDocument: string | undefined, boundDocument: string | undefined, bootstrapTarget: string | undefined, bootstrapping = false, observedClosed = false
   let lastAcknowledged = BigInt(options.scope.baseVersion)
-  let accessReady = false
+  let keyboard: { id: string; answer(ready: boolean): void } | undefined
+  // Input the editor announced, and up to which one it has dealt with. The numbers only grow, so a late answer to an
+  // older input never settles a newer one. They belong to this frame and its session: another port starts anew.
+  let watching = false, lastInput = 0, settledInput = 0
+  const inputWaiters = new Set<(outcome: "settled" | "unclear") => void>()
+  const answerWaiters = (outcome: "settled" | "unclear") => { for (const answer of [...inputWaiters]) answer(outcome) }
+  let accessReady = false, writeAccessMs = timeoutMs
   // A private-port editor boots read-only; afterwards only an applied access reply changes this.
   let confirmedReadOnly = true, observedDirty = false, acknowledging = 0
   const observe = (callback: () => void) => { try { callback() } catch { /* Observers cannot become persistence authority. */ } }
@@ -131,6 +171,8 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     if (closed) return
     closed = true
     if (port) { port.onmessage = null; port.close() }
+    keyboard?.answer(false)
+    if (inputWaiters.size) answerWaiters(lastInput > settledInput ? "unclear" : "settled")
     for (const request of [...pending.values()]) { request.finish(); request.reject(new Error(reason ?? "native_port_closed")) }
     proofs.clear(); tickets.clear(); wireHashes.clear(); latestWord = undefined
     if (reason) observe(() => options.onError(reason))
@@ -139,12 +181,12 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     if (closed || !port) return false
     try { port.postMessage(value, transfer); return true } catch { close("native_port_send"); return false }
   }
-  function rpc(kind: PendingRPC["kind"], signal: AbortSignal, id: string = crypto.randomUUID(), bytes?: Uint8Array, readOnly?: boolean, execute?: Record<string, unknown>, deadline = timeoutMs): Promise<unknown> {
+  function rpc(kind: PendingRPC["kind"], signal: AbortSignal, id: string = randomUUIDv4(), bytes?: Uint8Array, readOnly?: boolean, execute?: Record<string, unknown>, deadline = timeoutMs): Promise<unknown> {
     if (closed || !port || signal.aborted || !requestID(id) || pending.has(id) || finished.has(id) || pending.size >= 8 || app === "wordcraft" && [...pending.values()].some(value => value.kind === "snapshot")) return Promise.reject(new Error("native_port_unavailable"))
     return new Promise((resolve, reject) => {
       const abort = () => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_aborted")) } }
-      const timer = setTimeout(() => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_timeout")) } }, deadline)
-      const request: PendingRPC = { kind, readOnly, resolve, reject, finish() { clearTimeout(timer); signal.removeEventListener("abort", abort); pending.delete(id); rememberFinished(id) } }
+      const cancel = drawnTimeout(() => { if (kind === "access") close("native_access_unconfirmed"); else { request.finish(); reject(new Error("native_request_timeout")) } }, deadline, options.drawn)
+      const request: PendingRPC = { kind, readOnly, resolve, reject, finish() { cancel(); signal.removeEventListener("abort", abort); pending.delete(id); rememberFinished(id) } }
       pending.set(id, request); signal.addEventListener("abort", abort, { once: true })
       if (signal.aborted) { abort(); return }
       if (kind === "execute") post({ type: "gridcraft:execute", requestId: id, ...execute })
@@ -206,6 +248,12 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (raw.readOnly !== request.readOnly) { close("native_access_mismatch"); return }
       request.finish(); request.resolve(raw.readOnly); return
     }
+    if (raw.type === "wordcraft:keyboard" && app === "wordcraft") {
+      if (!requestID(raw.requestId) || !exact(raw, ["type", "requestId"])) { close("native_port_protocol"); return }
+      // A late answer to an earlier question says nothing about this one, however long ago that was.
+      if (raw.requestId === keyboard?.id) keyboard.answer(true)
+      return
+    }
     if (raw.type === "gridcraft:executed" && app === "gridcraft") {
       if (!requestID(raw.requestId)) { close("native_port_protocol"); return }
       const request = pending.get(raw.requestId)
@@ -255,6 +303,20 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (boundDocument !== undefined) observe(() => options.onChanged(app === "wordcraft" ? raw.revision as string : `${document}:${raw.revision}`, document))
       return
     }
+    if (app === "wordcraft" && watching && (raw.type === "wordcraft:input" || raw.type === "wordcraft:input-done")) {
+      const sequence = raw.sequence
+      if (!exact(raw, ["type", "document", "sequence"]) || !gridDocument(raw.document) || typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence < 1) { close("native_port_protocol"); return }
+      if (raw.document !== boundDocument) { close("native_document_changed"); return }
+      if (raw.type === "wordcraft:input") {
+        if (sequence <= lastInput) { close("native_port_protocol"); return }
+        lastInput = sequence
+        return
+      }
+      if (sequence > lastInput) { close("native_port_protocol"); return }
+      settledInput = Math.max(settledInput, sequence)
+      if (settledInput === lastInput) answerWaiters("settled")
+      return
+    }
     if (raw.type === `${app}:save-request`) {
       if (app === "wordcraft") {
         if (!(exact(raw, ["type", "requestId", "document", "revision"]) || exact(raw, ["type", "requestId", "document", "revision", "saveAs"])) || !requestID(raw.requestId) || !gridDocument(raw.document) || !text(raw.revision) || "saveAs" in raw && typeof raw.saveAs !== "boolean") { close("native_port_protocol"); return }
@@ -293,6 +355,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
     close("native_port_protocol")
   }
   return {
+    get writeAccessMs() { return writeAccessMs },
     loaded() { if (++loads > 1) close("native_editor_reloaded") },
     handleWindowMessage(event) {
       if (closed) return false
@@ -312,6 +375,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (options.requireAccessProtocol && !accessReady) throw new Error("native_access_not_ready")
       const copy = nativeBytes(bytes); if (!copy) throw new Error("invalid_native_bootstrap")
       bootstrapping = true
+      const started = Date.now()
       try {
         let before = observedDocument
         if (before === undefined && !observedClosed) before = (await rpc("snapshot", signal, undefined, undefined, undefined, undefined, deadline) as NativeEditorSnapshot).documentId
@@ -322,6 +386,8 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
         const result = await rpc("snapshot", signal, undefined, undefined, undefined, undefined, deadline) as NativeEditorSnapshot
         if (closed || signal.aborted || result.documentId !== document) throw new Error("native_bootstrap_identity")
         boundDocument = document; observedDocument = document; bootstrapTarget = undefined
+        // Opening is three requests, each with this deadline.
+        writeAccessMs = nativeWriteAccessMs(3 * deadline, Date.now() - started)
         for (const [id, proof] of proofs) if (proof.document !== document) proofs.delete(id)
         return result
       } finally { bootstrapping = false }
@@ -330,6 +396,39 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       if (boundDocument === undefined) throw new Error("native_bootstrap_required")
       if (manualRequestId !== undefined && (app !== "wordcraft" || !tickets.has(manualRequestId))) throw new Error("unknown_native_save_ticket")
       return await rpc("snapshot", signal, manualRequestId) as NativeEditorSnapshot
+    },
+    confirmKeyboard(signal, timeoutMs) {
+      keyboard?.answer(false)
+      if (app !== "wordcraft" || closed || !port || boundDocument === undefined || confirmedReadOnly || signal.aborted) return Promise.resolve(false)
+      return new Promise(resolve => {
+        const id = randomUUIDv4(), refuse = () => answer(false), limit = setTimeout(refuse, timeoutMs)
+        const answer = (ready: boolean) => {
+          clearTimeout(limit); signal.removeEventListener("abort", refuse)
+          if (keyboard?.id === id) keyboard = undefined
+          if (!ready) post({ type: "wordcraft:cancel-keyboard", requestId: id })
+          resolve(ready)
+        }
+        keyboard = { id, answer }
+        signal.addEventListener("abort", refuse, { once: true })
+        post({ type: "wordcraft:confirm-keyboard", requestId: id })
+      })
+    },
+    watchInput() {
+      if (app !== "wordcraft" || closed || !port || boundDocument === undefined || watching) return
+      watching = post({ type: "wordcraft:watch-input" })
+    },
+    get inputPending() { return lastInput > settledInput },
+    settleInput(signal, timeoutMs) {
+      if (lastInput === settledInput) return Promise.resolve("settled")
+      if (closed || signal.aborted) return Promise.resolve("unclear")
+      return new Promise(resolve => {
+        const giveUp = () => answer("unclear"), limit = setTimeout(giveUp, timeoutMs)
+        const answer = (outcome: "settled" | "unclear") => {
+          clearTimeout(limit); signal.removeEventListener("abort", giveUp); inputWaiters.delete(answer); resolve(outcome)
+        }
+        inputWaiters.add(answer)
+        signal.addEventListener("abort", giveUp, { once: true })
+      })
     },
     async validate(draft, signal) {
       if (closed || !port || boundDocument === undefined || signal.aborted || !validNativeDraft(draft) || draft.applicationId !== app || draft.enginePin !== options.enginePin) throw new Error("native_validation_unavailable")
@@ -374,9 +473,10 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
       return sent
     },
     async setReadOnly(readOnly, signal) {
+      if (readOnly) keyboard?.answer(false)
       if (closed || !port || !accessReady || signal.aborted || typeof readOnly !== "boolean" || [...pending.values()].some(request => request.kind === "access")) throw new Error("native_access_unavailable")
       if (!readOnly && boundDocument === undefined) throw new Error("native_bootstrap_required")
-      const applied = await rpc("access", signal, undefined, undefined, readOnly) as boolean
+      const applied = await rpc("access", signal, undefined, undefined, readOnly, undefined, readOnly ? timeoutMs : writeAccessMs) as boolean
       confirmedReadOnly = applied
       return applied
     },

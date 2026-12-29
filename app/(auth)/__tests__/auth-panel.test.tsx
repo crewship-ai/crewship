@@ -156,6 +156,28 @@ describe("sign up", () => {
   })
 })
 
+describe("sign-up is closed", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    vi.mocked(serverFetch).mockImplementation(async () => Response.json({ needs_bootstrap: false, allow_signup: false }))
+  })
+  afterEach(() => { window.sessionStorage.clear(); window.history.replaceState({}, "", "/") })
+
+  it("says who adds people and promises no email", async () => {
+    render(<SignupPage />)
+    expect(await screen.findByText(/Ask an administrator to add you/)).toBeVisible()
+    expect(screen.queryByText(/email has a link/)).not.toBeInTheDocument()
+  })
+
+  it("does not tell a person who holds an invitation to get one", async () => {
+    window.history.replaceState({}, "", "/signup?invitation_token=synthetic-proof")
+    render(<SignupPage />)
+    expect(await screen.findByText(/sign in with the invited address/)).toBeVisible()
+    expect(screen.queryByText(/Ask an administrator to add you/)).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login?redirect=%2Fjoin")
+  })
+})
+
 describe("field errors take focus", () => {
   it("sign up: a mismatch moves focus to Confirm password", async () => {
     render(<SignupPage />)
@@ -200,7 +222,7 @@ describe("reset without a token", () => {
   it("says the link is incomplete before asking for a password", () => {
     nav.query = ""
     render(<ResetPasswordPage />)
-    expect(screen.getByText("This reset link is incomplete")).toBeVisible()
+    expect(screen.getByText("This link is incomplete")).toBeVisible()
     expect(screen.queryByLabelText("New password")).not.toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Request a new link" })).toHaveAttribute("href", "/forgot-password")
   })

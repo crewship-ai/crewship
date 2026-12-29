@@ -244,7 +244,14 @@ type Store struct {
 	files    map[string]*os.File
 	// A failed sync keeps the original descriptor for retry, never for a new append.
 	pendingClose map[string]bool
-	db           *sql.DB
+	// unsavedFrom marks where a record begins that was reported as not saved
+	// but could not be taken back; settleTail removes it.
+	unsavedFrom map[string]int64
+	db          *sql.DB
+	// write appends one record; tests replace it to fill the disk mid-write.
+	write func(*os.File, []byte) (int, error)
+	// truncate takes a failed record back; tests make it fail.
+	truncate func(*os.File, int64) error
 
 	// indexes caches each transcript's revision and supersede rows
 	// (transcript_index.go), extended by the bytes appended since.
@@ -276,6 +283,8 @@ func NewStore(basePath string, logger *slog.Logger, opts ...Option) *Store {
 		basePath: basePath,
 		logger:   logger,
 		files:    make(map[string]*os.File),
+		write:    (*os.File).Write,
+		truncate: (*os.File).Truncate,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -423,15 +432,33 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 			return fmt.Errorf("open conversation file: %w", err)
 		}
 		s.files[sessionID] = f
+		if err := s.settleTail(root, sessionID, f); err != nil {
+			return errors.Join(err, s.syncAndCloseSession(sessionID))
+		}
 	}
 
 	// A short earlier write may have left even a valid JSON object without
 	// its line terminator. Appending here would silently join two records.
-	if _, err := completeJSONLSize(f); err != nil {
+	size, err := completeJSONLSize(f)
+	if err != nil {
 		return errors.Join(err, s.syncAndCloseSession(sessionID))
 	}
-	if _, err := f.Write(data); err != nil {
-		return errors.Join(fmt.Errorf("write message: %w", err), s.syncAndCloseSession(sessionID))
+	if n, err := s.write(f, data); err != nil {
+		err = fmt.Errorf("write message: %w", err)
+		if n > 0 {
+			// A disk that filled up mid-record: take the fragment back, or the
+			// check above refuses every later message of this chat, also once
+			// there is room again. The caller reports this one as not saved.
+			// If even that fails, the next open sets it aside.
+			if terr := s.truncate(f, size); terr != nil {
+				if s.unsavedFrom == nil {
+					s.unsavedFrom = make(map[string]int64)
+				}
+				s.unsavedFrom[sessionID] = size
+				err = errors.Join(err, fmt.Errorf("remove incomplete message: %w", terr))
+			}
+		}
+		return errors.Join(err, s.syncAndCloseSession(sessionID))
 	}
 	return nil
 }
@@ -531,7 +558,17 @@ func (s *Store) ReadTranscript(ctx context.Context, sessionID string) ([]Message
 
 // ReadTranscriptForRecovery requires a complete JSONL snapshot before a caller
 // can confirm a saved message or treat its absence as grounds for replay.
+// A last record cut short by a crash is settled first (settleTail).
 func (s *Store) ReadTranscriptForRecovery(ctx context.Context, sessionID string) ([]Message, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateID(sessionID); err != nil {
+		return nil, fmt.Errorf("invalid session ID: %w", err)
+	}
+	if err := s.settleClosedTail(sessionID); err != nil {
+		return nil, err
+	}
 	return s.read(ctx, sessionID, 0, 0, recoveryRead)
 }
 
@@ -778,5 +815,6 @@ func (s *Store) LockTranscripts(ctx context.Context) (func(), error) {
 		s.mu.Unlock()
 		return nil, closeErr
 	}
+	s.unsavedFrom = nil // The files may be replaced; the offsets are of the old ones.
 	return s.mu.Unlock, nil
 }

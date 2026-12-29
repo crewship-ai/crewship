@@ -1,0 +1,1 @@
+- **A link to a message in a chat lands on that message.** In a chat with a long reply or many messages it could stay at the end, or say it could not find the message.

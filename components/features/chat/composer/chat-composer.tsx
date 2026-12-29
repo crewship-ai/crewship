@@ -1,7 +1,9 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
+import { noteComposerSends, noteOpenComposer } from "@/lib/open-composers"
 import { ARTIFACT_CREW_NOT_ALLOWED, ARTIFACT_CREW_NOT_ALLOWED_MESSAGE, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED, SHEET_SEND_UNCONFIRMED_MESSAGE } from "@/lib/artifact-refusal"
-import { useCallback, useContext, useEffect, useId, useRef, useState } from "react"
+import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowUp, Square, X } from "lucide-react"
 import { NewArtifactMenu } from "../artifact-context/new-artifact/new-artifact-menu"
 import { availableArtifactKinds } from "../artifact-context/new-artifact/new-artifact-kinds"
@@ -52,7 +54,8 @@ interface ChatComposerProps {
   /** A send the server refused for a typed reason. A new `id` restores the last
    *  typed message and shows the specific reason instead of a generic failure. */
   /** A send the server refused without saving it: the code, and the server's words for it. */
-  sendRefusal?: { id: number; code: string; message?: string } | null
+  /** `returned`: the refused words are already back in the box; the last thing sent from here was something else. */
+  sendRefusal?: { id: number; code: string; message?: string; returned?: boolean } | null
   /** "desktop" wraps the input in AttachmentZone + mention autocomplete +
    *  attachment button; "mobile" renders the bare input, matching the two
    *  historical branches of ChatPanel. */
@@ -95,6 +98,8 @@ interface ChatComposerProps {
    *  one-parameter function here either way, so a narrower prop type would
    *  typecheck a caller that silently drops the envelope — which is exactly
    *  the failure this feature is fixing, one layer up. */
+  /** Snapshot this draft so an unconfirmed document send can settle after a timeout. */
+  documentDraftRef?: React.Ref<() => () => boolean>
   sendMessage: (text: string, metadata?: Record<string, unknown>) => void | boolean | Promise<boolean>
   onSend?: (sessionId: string, text: string) => void
   /** Called after a message actually went out (size guard passed) — the
@@ -129,6 +134,12 @@ interface ChatComposerProps {
 /** Stable empty list for sessions with nothing attached. */
 const NO_ATTACHMENTS: ComposerAttachment[] = []
 
+/** How long a message waits for the first connection before the person has to send it again. */
+const SEND_ON_CONNECT_MS = 30_000
+
+/** Enter or Send pressed before the chat was connected; `auto` while it goes out by itself. */
+interface UnsentAttempt { auto: boolean; scope: string; text: string; attached: string }
+
 /**
  * The chat input, extracted from ChatPanel so per-keystroke state updates
  * re-render ONLY this component — previously the `input` state lived in the
@@ -143,6 +154,11 @@ const NO_ATTACHMENTS: ComposerAttachment[] = []
  * so the form reaches it by its data-slot instead of drawing a second box.
  */
 /** At most two names, then a count: a long list would bury the instruction. */
+/** The server's reasons come with and without a full stop; more words follow. */
+function sentence(text: string): string {
+  return /[.!?…]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`
+}
+
 function summarizeNames(names: string[]): string {
   if (names.length <= 2) return names.join(", ")
   return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
@@ -173,6 +189,7 @@ export function ChatComposer({
   stopping = false,
   ensureSession,
   ensureSessionForUpload,
+  documentDraftRef,
   sendMessage,
   onSend,
   onSent,
@@ -223,23 +240,39 @@ export function ChatComposer({
   const latestInput = useRef({ scope: inputScope, text: input })
   latestInput.current = { scope: inputScope, text: input }
   const editRevision = useRef(0)
+  useEffect(() => () => { editRevision.current++ }, [inputScope])
   const setInput = useCallback((text: string) => {
     editRevision.current++
     latestInput.current = { scope: inputScope, text }
     setInputState(latestInput.current)
   }, [inputScope])
+  // This box, in this chat: what it sent is its own to give back while it is here.
+  const composerToken = useMemo(() => ({ inputScope }), [inputScope])
+  useLayoutEffect(() => noteOpenComposer(composerToken, draftKey), [composerToken, draftKey])
   const setDraft = useComposerStore((s) => s.setDraft)
   const updateInput = useCallback((text: string) => {
     setInput(text)
     if (draftKey) setDraft(draftKey, text)
   }, [draftKey, setDraft, setInput])
+  // The same chat open in another tab: what is typed or sent there shows here
+  // too, unless this box holds something of its own. Without it a message sent
+  // from the other tab still stood here, one Enter away from going out twice.
+  useEffect(() => {
+    if (!draftKey) return
+    return useComposerStore.subscribe((next, previous) => {
+      const was = previous.drafts[draftKey] ?? ""
+      const now = next.drafts[draftKey] ?? ""
+      if (now !== was && latestInput.current.scope === inputScope && latestInput.current.text === was) setInput(now)
+    })
+  }, [draftKey, inputScope, setInput])
   // A typed refusal arrives after the optimistic clear: hand the message back
   // (unless the person has already started something new) and say why.
   useEffect(() => {
     if (!sendRefusal || sendRefusal.id === handledRefusal.current) return
     handledRefusal.current = sendRefusal.id
     if (sendRefusal.code !== ARTIFACT_CREW_NOT_ALLOWED && sendRefusal.code !== SEND_REFUSED_BUSY && sendRefusal.code !== SEND_REFUSED && sendRefusal.code !== SHEET_CONSENT_STALE && sendRefusal.code !== SHEET_SEND_UNCONFIRMED) return
-    const sent = lastSent.current
+    const sent = sendRefusal.returned ? null : lastSent.current
+    if (sent) lastSent.current = null // Given back once.
     if (sent && sent.scope === inputScope && !input.trim()) updateInput(sent.text)
     // The files that went with it come back too, unless the person already added others.
     const files = sent?.scope === inputScope ? sent.attachments : undefined
@@ -250,7 +283,7 @@ export function ChatComposer({
     if (sendRefusal.code === SHEET_SEND_UNCONFIRMED) { setRefusalNotice(SHEET_SEND_UNCONFIRMED_MESSAGE); return }
     if (sendRefusal.code === SHEET_CONSENT_STALE) { setRefusalNotice(null); return }
     if (sendRefusal.code === SEND_REFUSED_BUSY) { setRefusalNotice(BUSY_NOT_SENT_MESSAGE); return }
-    if (sendRefusal.code === SEND_REFUSED) { setRefusalNotice(`Not sent: ${sendRefusal.message ?? "the server did not accept it."} Your message is back here.`); return }
+    if (sendRefusal.code === SEND_REFUSED) { setRefusalNotice(`Not sent: ${sentence(sendRefusal.message ?? "the server did not accept it")} Your message is back here.`); return }
     setCreationSelection(null)
     creationPacket.current = null
     setRefusalNotice(ARTIFACT_CREW_NOT_ALLOWED_MESSAGE)
@@ -400,6 +433,22 @@ export function ChatComposer({
     onSent?.()
   }, [clearAttachments, attachmentKey, sessionAttachments, onSent])
 
+  useImperativeHandle(documentDraftRef, () => () => {
+    const revision = editRevision.current
+    const text = latestInput.current.text
+    return () => {
+      const store = useComposerStore.getState()
+      const saved = draftKey ? store.drafts[draftKey] : undefined
+      if (revision !== editRevision.current || latestInput.current.scope !== inputScope ||
+        latestInput.current.text !== text || (saved !== undefined && saved !== text) ||
+        (store.attachments[attachmentKey] ?? NO_ATTACHMENTS) !== sessionAttachments) return false
+      setInput("")
+      if (draftKey) clearDraft(draftKey)
+      handleSent()
+      return true
+    }
+  }, [inputScope, attachmentKey, sessionAttachments, draftKey, setInput, clearDraft, handleSent])
+
   const handleSubmit = useMessageSubmit({
     sessionId,
     isStreaming: isStreaming && !queueWhileStreaming,
@@ -409,6 +458,52 @@ export function ChatComposer({
     onSend,
     onSent: handleSent,
   })
+
+  // Enter before the chat is connected is answered at once. On the first
+  // connection the message then goes out by itself, but only the one the person
+  // sent, unchanged, from the window they are still in: the same draft may be
+  // open in another window. After a drop, or a long wait, they press Enter again.
+  const canSend = connectionStatus === "connected" || draftSendable
+  const connectedIn = useRef<string | null>(null)
+  useEffect(() => { if (canSend) connectedIn.current = inputScope }, [canSend, inputScope])
+  const [unsent, setUnsent] = useState<UnsentAttempt | null>(null)
+  // Which files go with it, not how far each one is: an upload may finish, or a workbook open as a Sheet, meanwhile.
+  const attachedIds = sessionAttachments.map((a) => a.id).join(" ")
+  // Only when there is one to drop. This runs for every typed character, and a state update from here, even to the
+  // same value, renders once more: typed without a gap, those renders pile up until React stops with an error (#185)
+  // and the character it stopped at is lost.
+  const hasUnsent = useRef(false)
+  hasUnsent.current = unsent !== null
+  useEffect(() => { if (hasUnsent.current) setUnsent(null) }, [input, inputScope, attachedIds, createDocument, createArtifact])
+  const goesByItself = unsent?.auto === true
+  const uploading = hasPendingUploads(sessionAttachments)
+  useEffect(() => {
+    if (!goesByItself) return
+    const keep = () => setUnsent((now) => now && { ...now, auto: false })
+    const timer = setTimeout(keep, SEND_ON_CONNECT_MS)
+    window.addEventListener("blur", keep)
+    return () => { clearTimeout(timer); window.removeEventListener("blur", keep) }
+  }, [goesByItself])
+  useEffect(() => {
+    // A file still uploading is part of the message: it goes once that is done too, within the same time.
+    if (!unsent?.auto || !canSend || uploading) return
+    if (isStreaming || unsent.scope !== inputScope || unsent.text !== input || unsent.attached !== attachedIds) {
+      setUnsent({ ...unsent, auto: false })
+      return
+    }
+    setUnsent(null)
+    mentionTextareaRef.current?.form?.requestSubmit()
+  }, [unsent, canSend, uploading, isStreaming, inputScope, input, attachedIds])
+  const unsentText = !unsent ? null
+    : unsent.auto ? `${canSend ? "Uploading…" : "Connecting…"} Your message will be sent once ${canSend ? "" : "the chat is connected"}${uploading ? `${canSend ? "" : " and "}the upload is finished` : ""}. To stop it, change the text.`
+    : canSend && uploading ? "Your message was not sent yet. Press Enter once the upload is finished."
+    : canSend ? "Connected. Your message was not sent yet. Press Enter to send it."
+    : "Not connected. Your message was not sent and stays here. Press Enter again once the chat is connected."
+  useEffect(() => {
+    if (!unsentText) return
+    setAnnouncement(unsentText)
+    return () => setAnnouncement("")
+  }, [unsentText])
 
   /** The textarea's own submit — and the only thing allowed to empty it.
    *
@@ -434,19 +529,30 @@ export function ChatComposer({
         announceBlocked()
         throw new Error("send blocked: attachment not attached")
       }
+      if (!canSend && !isStreaming) {
+        const auto = connectedIn.current !== inputScope && (connectionStatus === "connecting" || connectionStatus === "disconnected")
+        setUnsent({ auto, scope: inputScope, text: latestInput.current.text, attached: attachedIds })
+        throw new Error("send blocked: not connected")
+      }
+      setUnsent(null)
       const revision = editRevision.current
       let outgoing = message
       if (createDocument || createArtifact) {
         const content = composeMessageWithAttachments(message.text, sessionAttachments)
         if (creationPacket.current?.scope !== creationScope || creationPacket.current.content !== content) {
-          creationPacket.current = { scope: creationScope, content, submissionId: crypto.randomUUID() }
+          creationPacket.current = { scope: creationScope, content, submissionId: randomUUIDv4() }
         }
         const intent = createArtifact
           ? { artifact_project_intent: { submission_id: creationPacket.current.submissionId } }
           : { document_creation_intent: { submission_id: creationPacket.current.submissionId, drafting: true } }
         outgoing = { ...message, metadata: { ...message.metadata, ...intent } }
       }
-      await handleSubmit(outgoing)
+      const handedOver = draftKey ? noteComposerSends(draftKey, composerToken) : undefined
+      try {
+        await handleSubmit(outgoing)
+      } finally {
+        handedOver?.()
+      }
       if (!sentRef.current) return
       lastSent.current = { scope: inputScope, text: message.text, attachments: sentAttachments.current }
       setRefusalNotice(null)
@@ -459,7 +565,7 @@ export function ChatComposer({
         if (draftKey) clearDraft(draftKey)
       }
     },
-    [handleSubmit, clearDraft, draftKey, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked],
+    [handleSubmit, clearDraft, draftKey, composerToken, inputScope, setInput, createDocument, createArtifact, creationScope, sessionAttachments, sendBlocked, announceBlocked, canSend, isStreaming, connectionStatus, attachedIds],
   )
 
   /** Submitting a form is submitting a message. Same hook, same guards, same
@@ -509,7 +615,6 @@ export function ChatComposer({
   // breakpoint — that is the point at which the page hands this composer the
   // "mobile" variant, so the variant is the signal rather than a third
   // media query that could disagree with it.
-  const canSend = connectionStatus === "connected" || draftSendable
   const askSheet = renderAskTemplate ? (
     <AskFormSheet
       form={askForm ?? null}
@@ -572,7 +677,8 @@ export function ChatComposer({
   // identity, which would otherwise disable it silently).
   // Same when the only content is a failed or cancelled chip with no caption:
   // `sendBlocked` keeps the button aria-disabled and focusable, with the reason.
-  const submitDisabled = !buttonStreaming && !sendBlocked && (!hasContent || !canSend)
+  // Before the chat is connected Send stays live too: pressing it says what happens to the message.
+  const submitDisabled = !buttonStreaming && !sendBlocked && (!hasContent || (!canSend && isStreaming))
   const blockReason = (
     <>
       {sendBlocked && (
@@ -586,6 +692,7 @@ export function ChatComposer({
       <div role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>
+      {unsentText && <p data-testid="composer-unsent" className="px-1 pt-1 text-xs text-muted-foreground">{unsentText}</p>}
     </>
   )
   const submitBlockProps = sendBlocked
@@ -666,6 +773,7 @@ export function ChatComposer({
         </div>
         <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips} chipsBeforeInput chipListClassName="max-h-[16dvh] overflow-y-auto">
           <MentionAutocomplete
+            key={inputScope}
             text={input}
             textareaRef={mentionTextareaRef}
             members={mentionMembers ?? []}
@@ -699,9 +807,10 @@ export function ChatComposer({
     <EnsureChatSessionProvider ensureSession={ensureSessionForUpload ?? ensureSession}>
     {askSheet}
     {/* A short window draws the chips and the reason above the box, capped, so Send keeps its place at the end. */}
-    <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col p-3 md:px-6">
+    <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col p-3 md:px-6 [@media(max-height:520px)]:py-1 max-md:in-data-typing:py-1">
       <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips} chipListClassName="[@media(max-height:640px)]:order-first [@media(max-height:640px)]:max-h-[16dvh] [@media(max-height:640px)]:overflow-y-auto">
         <MentionAutocomplete
+          key={inputScope}
           text={input}
           textareaRef={mentionTextareaRef}
           members={mentionMembers ?? []}
@@ -714,7 +823,7 @@ export function ChatComposer({
             onChange={(e) => updateInput(e.target.value)}
             placeholder={placeholder}
             data-chat-composer-input=""
-            className="min-h-[44px] [@media(max-height:640px)]:max-h-[18dvh]"
+            className="min-h-[44px] [@media(max-height:640px)]:max-h-[18dvh] max-md:in-data-typing:max-h-[18dvh]"
           />
           <PromptInputFooter className="justify-between p-2 gap-2">
             <div className="flex min-w-0 items-center gap-1">

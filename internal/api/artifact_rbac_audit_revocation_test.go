@@ -145,7 +145,7 @@ func TestWorkspaceAdminArtifactReadAuditFailureReleasesNothing(t *testing.T) {
 		base := liveWorkbook(t, f, ann, "ann", "rbac-history")
 		owner := openEditorSession(t, f, ann, base)
 		wantCode(t, f.do(ann, "POST", base+"/edits"+rbacQ, cellEdit(owner.SessionID, 1, 1, "B2", "private-draft")), 200, "owner private edit")
-		wantCode(t, f.do(ann, "POST", base+"/editors"+rbacQ, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
+		wantCode(t, publishWorkbook(f.do, ann, base+"/editors"+rbacQ, `{"editor":"bob@ex.com","publish":true}`), 200, "publish with bob")
 		wantCode(t, f.do(ann, "POST", base+"/editors"+rbacQ, `{"editor":"wsadmin@ex.com"}`), 200, "name the ADMIN editor")
 		audits := func() int {
 			return adminReadAudits(t, f.r.pages, auditActionPrivateArtifactRead, "wsadmin", "rbac-history")

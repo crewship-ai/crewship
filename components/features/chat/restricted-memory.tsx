@@ -39,7 +39,7 @@ export function RestrictedMemory({ chatId, workspaceId, userId, refreshKey }: { 
         ...(id ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: draft }) }),
       })
       if (!response.ok) throw new Error("Memory could not be changed. Refresh to check your access.")
-      if (!id) setDraft("")
+      if (!id) setDraft(now => now === draft ? "" : now)
       setRefresh(value => value + 1)
     } catch (cause) { setEntries([]); setError(cause instanceof Error ? cause.message : "Memory could not be changed.") }
     finally { setBusy(false) }

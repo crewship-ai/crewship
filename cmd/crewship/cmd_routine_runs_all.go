@@ -12,7 +12,6 @@ package main
 // newest first.
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -93,9 +92,13 @@ Examples:
 			Rows  []workspaceRunRow `json:"rows" yaml:"rows"`
 			Count int               `json:"count" yaml:"count"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		if err := readListJSON(resp, &body, "rows"); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+		warnHistoryLimit(len(body.Rows), limit, 200)
 		if body.Rows == nil {
 			body.Rows = []workspaceRunRow{}
 		}

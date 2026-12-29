@@ -98,6 +98,8 @@ export interface ProvisioningCrewState {
   /** Feature IDs active on this crew, derived from devcontainer_config.
    *  Used by the popover to render feature icons next to each crew. */
   featureIds: string[]
+  /** The image the crew selects now; a rebuild always selects a new one. */
+  cachedImage?: string
   /** What the last build actually resolved each feature ref to, keyed by ref.
    *  Absent when the crew was provisioned before provenance was recorded —
    *  which is a different answer from "no features" (#1779). */
@@ -132,9 +134,9 @@ export interface ProvisioningCrewState {
    *  "installing ansible" label in the card/badge. */
   activeFeature?: string
   /** Bounded BuildKit log tail captured on a build failure, surfaced behind
-   *  an expandable "build log" in the card. */
+   *  the Details disclosure in the card. */
   buildLogTail?: string[]
-  /** Human label of the step a failed build died on. */
+  /** Failed provisioner step ID or feature name. */
   failedStep?: string
   /** Lingering summary of the last finished build (see RecentBuild). */
   recent?: RecentBuild
@@ -299,7 +301,7 @@ export function useProvisioningStatus(
           const hasConfig = Boolean(data.devcontainer_config)
           const hasImage = Boolean(data.cached_image)
           let status: ProvisioningCrewState["status"] = "idle"
-          if (data.status === "running") status = "running"
+          if (data.status === "running" || data.status === "pending") status = "running"
           else if (data.status === "failed") status = "failed"
           else if (hasConfig && !hasImage) status = "needs_provision"
           else if (hasImage) status = "completed"
@@ -310,6 +312,7 @@ export function useProvisioningStatus(
             status,
             error: data.error,
             featureIds,
+            cachedImage: data.cached_image ?? undefined,
             resolvedFeatures: data.resolved_features
               ? Object.fromEntries(
                   data.resolved_features.map((f) => [
@@ -499,15 +502,15 @@ function reduceProvisionEvent(d: ProvisioningCrewState, p: ProvisionEventPayload
   const status = p.status
   const isFailure = step === "provision.failed" || status === "failed"
 
-  // The BuildKit log tail arrives as a *failed* image_build_start carrying the
-  // multi-line tail in `detail`. Capture it as the build log without spawning a
-  // noisy step row, and mark the crew failed.
-  if (step === "image_build_start" && status === "failed" && p.detail) {
-    const lines = p.detail.split("\n").filter((l) => l.trim() !== "")
+  // The builder follows provision.failed with a separate log event. Older
+  // streams attach the tail to image_build_start. Neither adds a step.
+  if (status === "failed" && (step === "provision.build_failed" || (step === "image_build_start" && p.detail))) {
+    const lines = p.detail?.split("\n").filter((l) => l.trim() !== "")
     return {
       ...d,
       status: "failed",
-      buildLogTail: lines.slice(-BUILD_LOG_TAIL_CAP),
+      failedStep: "image_build_start",
+      buildLogTail: lines?.length ? lines.slice(-BUILD_LOG_TAIL_CAP) : d.buildLogTail,
       error: d.error ?? p.error,
       activeFeature: undefined,
     }
@@ -531,7 +534,11 @@ function reduceProvisionEvent(d: ProvisioningCrewState, p: ProvisionEventPayload
   }
 
   if (isFailure) {
-    const failedStep = (p.feature ?? STEP_LABELS[step] ?? step) || d.failedStep
+    // The terminal event carries the actual step in detail. Keep a more
+    // specific failure already reported by a feature or the image builder.
+    const failedStep = step === "provision.failed"
+      ? d.failedStep || p.detail
+      : p.feature || step || d.failedStep
     return {
       ...d,
       status: "failed",

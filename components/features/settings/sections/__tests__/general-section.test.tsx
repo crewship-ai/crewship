@@ -99,6 +99,45 @@ describe("GeneralSection — Identity save affordance", () => {
     await waitFor(() => expect(onUpdated).toHaveBeenCalled())
   })
 
+  it("sends only what was changed, so a rename by somebody else is not undone", async () => {
+    apiFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ name: "Renamed by Jana", slug: "acme-ltd", preferred_language: "German" }) })
+    renderSection()
+    fireEvent.change(screen.getByLabelText(/^slug$/i), { target: { value: "acme-ltd" } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(patchCalls()).toHaveLength(1))
+    expect(JSON.parse(patchCalls()[0][1].body)).toEqual({ slug: "acme-ltd" })
+    await waitFor(() => expect(nameInput()).toHaveValue("Renamed by Jana"))
+    expect(screen.getByText("German")).toBeInTheDocument()
+  })
+
+  it("text typed while saving stays, the other fields follow the server, and the next save sends only that text", async () => {
+    let answer: (value: unknown) => void = () => {}
+    apiFetch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    renderSection()
+    fireEvent.change(screen.getByLabelText(/^slug$/i), { target: { value: "acme-ltd" } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(patchCalls()).toHaveLength(1))
+    fireEvent.change(screen.getByLabelText(/^slug$/i), { target: { value: "acme-limited" } })
+    answer({ ok: true, status: 200, json: async () => ({ name: "Renamed by Jana", slug: "acme-ltd", preferred_language: null }) })
+    await waitFor(() => expect(nameInput()).toHaveValue("Renamed by Jana"))
+    expect(screen.getByLabelText(/^slug$/i)).toHaveValue("acme-limited")
+    fireEvent.click(await screen.findByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(patchCalls()).toHaveLength(2))
+    expect(JSON.parse(patchCalls()[1][1].body)).toEqual({ slug: "acme-limited" })
+  })
+
+  it("after a lost answer the old value typed back is sent, as the server may hold the new one", async () => {
+    apiFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => { throw new SyntaxError("cut off") } })
+    renderSection()
+    fireEvent.change(nameInput(), { target: { value: "Wrong name" } })
+    fireEvent.click(saveButton())
+    expect(await screen.findByText(/couldn’t confirm the save/i)).toBeInTheDocument()
+    fireEvent.change(nameInput(), { target: { value: "Acme Robotics" } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(patchCalls()).toHaveLength(2))
+    expect(JSON.parse(patchCalls()[1][1].body)).toEqual({ name: "Acme Robotics" })
+  })
+
   it("keeps the typed value and surfaces the reason when the PATCH is rejected", async () => {
     apiFetch.mockResolvedValue({
       ok: false,

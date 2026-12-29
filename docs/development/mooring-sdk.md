@@ -80,7 +80,9 @@ it never grants anything, and every advisory check (`ownsLease`,
    reused; make the input read-only and start a fresh lifecycle if the server
    still reports your lease. Freeze input before any await that ends a
    lifecycle (restore, hand-off). Call `edited()` on input; the lifecycle
-   autosaves after idle, journals every capture before sending it, and reports
+   autosaves after idle, journals every capture before sending it (when the browser
+   has no room for the draft, the save is sent from memory and `onCopyRefused` says so;
+   after any other storage failure nothing is sent), and reports
    the phases in `SAVE_PHASES`: `idle`, `dirty`, `saving`, `saved`, `draft`,
    `uncertain`, `read-only`, `stopped`, `revoked`. `saveLabel(state)` gives the default
    English labels.

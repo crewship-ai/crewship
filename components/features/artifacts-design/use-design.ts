@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import * as Y from "yjs"
@@ -13,7 +14,7 @@ import { apiFetch, tryRefresh } from "@/lib/api-fetch"
 import { artifactsDesign } from "@/lib/feature-flags"
 import { getAuthMode, resolveWsBase } from "@/lib/server-base"
 import { DesignProvider, type DesignConnection, type DesignPeer } from "./design-provider"
-import { combineDesignDrafts, createDesignUndo, designConflictIdentity, designDraftConflicts, designNodes, designStateCovered, mergeDesignConflictRecord, parseDesignConflictRecord, parseDesignDraft, serializeDesignDraft, type DesignConflict, type DesignNode } from "./design-document"
+import { combineDesignDrafts, createDesignUndo, designConflictIdentity, designDraftConflicts, designNodes, designStateCovered, mergeDesignConflictRecord, parseDesignConflictRecord, parseDesignDraft, serializeDesignDraft, type DesignConflict, type DesignNode, designConflictRestored, restoreDesignConflict } from "./design-document"
 
 interface DesignState {
  page_id: string
@@ -34,7 +35,8 @@ interface DesignState {
  actor?: { id: string; name: string }
 }
 export interface DesignVersion { version: number; message?: string; actor?: string; created_at?: string }
-interface DesignVersions { versions: DesignVersion[]; latest_version: number; shared_version: number }
+/** `private_audience`: the design is private now, also when `shared_version` still names a version. */
+interface DesignVersions { versions: DesignVersion[]; latest_version: number; shared_version: number; private_audience?: boolean }
 const COLORS = ["#2563eb", "#c026d3", "#059669", "#ea580c", "#9333ea", "#be123c", "#0e7490", "#4d7c0f"]
 /**
  * One colour per person on this canvas, the same for everyone looking at it:
@@ -73,6 +75,8 @@ function designConflictView(ledger: ConflictLedger | undefined): DesignConflict[
   return true
  })
 }
+/** `waiting`: the canvas is not here, nothing was changed. `unconfirmed`: the text may not be on the server, its notice stays. */
+export type DesignRestore = "restored" | "waiting" | "unconfirmed"
 interface ConflictLedger { key: string; durable: DesignConflict[]; add: DesignConflict[]; remove: string[]; merged?: boolean }
 
 export function useDesign(workspaceId: string, slug: string, selectedVersion?: number) {
@@ -109,6 +113,10 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
  const [nodes, setNodes] = useState<DesignNode[]>([])
  const [peers, setPeers] = useState<DesignPeer[]>([])
  const [connection, setConnection] = useState<DesignConnection>("connecting")
+ // The canvas arrived on the connection there is now.
+ const [synced, setSynced] = useState(false)
+ // It arrived at least once for the document there is now, which keeps it while offline.
+ const [arrived, setArrived] = useState(false)
  const [dirty, setDirty] = useState(false)
  // The Page with local work the server has not confirmed. Outlives a provider:
  // it ends with a confirmation, never with a replacement or a new connection.
@@ -244,7 +252,7 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
    canvasQueued = false
    carried = edits
    const record = parseDesignDraft(existing)
-   tabId.current ||= crypto.randomUUID()
+   tabId.current ||= randomUUIDv4()
    record[tabId.current] = { state: encodeDraft(Y.encodeStateAsUpdate(document)), baseline: currentBaseline }
    return serializeDesignDraft(record)
   }
@@ -328,6 +336,7 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
     void clearEntries(Y.snapshot(document)).catch(() => setDraftError(true))
    },
    conflicts: found => { noticed = storeConflictsRef.current({ add: found }) },
+   synced: value => { setSynced(value); if (value) setArrived(true) },
   })
   provider.current = live
   // A replaced provider (new authority, reconnect) keeps announcing the selection.
@@ -365,7 +374,7 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
   return () => {
    active = false
    cleanup()
-   setDoc(null); setNodes([]); setPeers([]); setDraftReady(false); setHistory({ undo: false, redo: false })
+   setDoc(null); setNodes([]); setPeers([]); setSynced(false); setArrived(false); setDraftReady(false); setHistory({ undo: false, redo: false })
   }
  }, [canConnect, endpoint, workspaceId, slug, userId, pageId, authorityRevision, actorName, admittedActor, initialCanEdit, client, request])
  const invalidate = () => { void client.invalidateQueries({ queryKey: key }) }
@@ -392,7 +401,16 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
  // server failure, which keeps its own error text.
  const refusedStatus = (query.error as (Error & { status?: number }) | null)?.status
  const readRevoked = pageId ? readRevokedPage === pageId : refusedStatus === 403 || refusedStatus === 404
- return { readRevoked, everRead: Boolean(pageId) && readPage === pageId, query, versions, comments, doc, nodes: selectedVersion || query.data?.can_edit === false ? query.data?.nodes ?? [] : nodes, peers, connection, editable, dirty, unsynced: Boolean(pageId) && unsyncedPage === pageId && readRevokedPage !== pageId, draftError, save, restore, share, comment, connectAgent, conflicts, dismissConflict: (conflict: DesignConflict) => storeConflicts({ remove: [designConflictIdentity(conflict)] }), setCursor: (cursor: { x: number; y: number } | null) => provider.current?.setCursor(cursor), setSelection: (ids: readonly string[]) => { selectionRef.current = [...ids]; provider.current?.setSelection(ids) },
+ /** Puts a lost text back. Its notice goes only once the server confirmed a canvas that holds the text. */
+ const restoreConflict = async (conflict: DesignConflict): Promise<DesignRestore> => {
+  const live = provider.current
+  if (!live || !doc || !editableRef.current || restoreDesignConflict(doc, conflict, live.synced) === "waiting") return "waiting"
+  try { await live.synchronize() } catch { return "unconfirmed" }
+  if (provider.current !== live || !designConflictRestored(doc, conflict)) return "unconfirmed"
+  await storeConflicts({ remove: [designConflictIdentity(conflict)] })
+  return "restored"
+ }
+ return { readRevoked, everRead: Boolean(pageId) && readPage === pageId, query, versions, comments, doc, nodes: selectedVersion || query.data?.can_edit === false ? query.data?.nodes ?? [] : nodes, peers, connection, editable, dirty, unsynced: Boolean(pageId) && unsyncedPage === pageId && readRevokedPage !== pageId, draftError, save, restore, share, comment, connectAgent, conflicts, synced: editable && synced, arrived, restoreConflict, dismissConflict: (conflict: DesignConflict) => storeConflicts({ remove: [designConflictIdentity(conflict)] }), setCursor: (cursor: { x: number; y: number } | null) => provider.current?.setCursor(cursor), setSelection: (ids: readonly string[]) => { selectionRef.current = [...ids]; provider.current?.setSelection(ids) },
   canUndo: editable && history.undo, canRedo: editable && history.redo,
   undo: () => { if (editableRef.current) undoRef.current?.undo() }, redo: () => { if (editableRef.current) undoRef.current?.redo() },
   /** Ends the current undo step, so the next edit is undone on its own. */

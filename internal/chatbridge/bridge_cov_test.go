@@ -694,6 +694,32 @@ func TestHandleChatMessageEnqueueFailureSurfacesFailedEvent(t *testing.T) {
 	}
 }
 
+func TestFirstMessageQueuedForBuildCapacity(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			info := baseInfo()
+			info.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
+			info.CachedImage = ""
+			b, _ := testBridge(t, &capResolver{info: info})
+			enq := &stubEnqueuer{resStarted: !existing, resRunning: existing, resStatus: "pending"}
+			b.SetProvisioningEnqueuer(enq)
+			var event ws.ChatEvent
+			err := b.HandleChatMessage(t.Context(), "u", "waiting-chat", "first message", func(e ws.ChatEvent) {
+				if e.Type == ws.CrewProvisioningEventType {
+					event = e
+				}
+			})
+			if !errors.Is(err, ws.ErrCrewProvisioning) || !enq.attachCalled || !enq.attachMsg.Opts.UserMessagePersisted {
+				t.Fatalf("first turn was not saved and attached: %v", err)
+			}
+			meta, _ := event.Metadata.(map[string]any)
+			if meta["status"] != "pending" || !strings.Contains(event.Content, "waiting") {
+				t.Fatalf("missing waiting notice: %+v", event)
+			}
+		})
+	}
+}
+
 func TestHandleChatMessageEnqueueAlreadyRunning(t *testing.T) {
 	info := baseInfo()
 	info.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
@@ -1346,5 +1372,24 @@ ERROR approval request failed private-error
 	}
 	if count != 1 {
 		t.Fatalf("got %d spans", count)
+	}
+}
+
+func TestFirstMessageBuildQueueFull(t *testing.T) {
+	info := baseInfo()
+	info.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
+	info.CachedImage = ""
+	b, _ := testBridge(t, &capResolver{info: info})
+	enq := &stubEnqueuer{returnError: ErrBuildQueueFull}
+	b.SetProvisioningEnqueuer(enq)
+	var event ws.ChatEvent
+	err := b.HandleChatMessage(t.Context(), "u", "full-chat", "first", func(e ws.ChatEvent) {
+		if e.Type == ws.CrewProvisioningEventType {
+			event = e
+		}
+	})
+	meta, _ := event.Metadata.(map[string]any)
+	if !errors.Is(err, ErrBuildQueueFull) || enq.attachCalled || meta["status"] != "failed" || !strings.Contains(event.Content, "queue is full") || strings.Contains(event.Content, "automatically") {
+		t.Fatalf("expected a refusal without a queued send: %v %+v", err, event)
 	}
 }

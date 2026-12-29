@@ -66,7 +66,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 async function mounted(fileName?: string, app = "deckcraft") {
   const statuses: NativeCraftHostStatus[] = []
-  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId={app} fileName={fileName} onStatus={s => statuses.push(s)} />)
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId={app} fileName={fileName} onStatus={s => statuses.push(s)} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: `${app}:hello` } }))
   const send = (data: Record<string, unknown>) => act(() => ports[0].onmessage!({ data: { protocol: 1, ...data } }))

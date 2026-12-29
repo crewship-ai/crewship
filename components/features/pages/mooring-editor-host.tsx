@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { STORAGE_HEADROOM_MESSAGE } from "@/lib/api-error"
@@ -38,7 +39,7 @@ export function MooringEditorHost({ workspaceId, pageId, name, onDirtyChange }: 
     let loading: Promise<void> | undefined
     let committing = false
     let latest = -1, generation = 0, bundle = "", pending: { seq: number; body: string } | undefined
-    const requestID = crypto.randomUUID()
+    const requestID = randomUUIDv4()
     const base = `/api/v1/pages/${encodeURIComponent("@" + pageId)}/mooring`
     const query = new URLSearchParams({ workspace_id: workspaceId })
     const send = (message: object) => port?.postMessage(JSON.stringify({ ...message, protocol: 1 }))

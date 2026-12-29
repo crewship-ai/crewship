@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +44,7 @@ func TestDiffBudgetSharedRouterAdmissionAndAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	const secret = "owned-diff-router-jwt-secret-at-least-32-bytes"
-	router, err := NewRouter(h.db, secret, newTestLogger(), WithDiffLimits(config.DiffConfig{MaxInputBytes: 256 << 10, MaxLines: 2000, MaxConcurrent: 1}))
+	router, err := NewRouter(h.db, secret, newTestLogger(), WithOutputBasePath(filepath.Dir(filepath.Dir(path))), WithDiffLimits(config.DiffConfig{MaxInputBytes: 256 << 10, MaxLines: 2000, MaxConcurrent: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}

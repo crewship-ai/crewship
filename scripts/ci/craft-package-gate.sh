@@ -14,6 +14,14 @@
 # opens every sample of the demo seed (CRAFT_GATE_ONLY=demo runs only that). Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
 set -euo pipefail
 
+case "${CRAFT_PACKAGE_SHARD:-}" in
+  "") ;;
+  editors|concurrency)
+    [[ "${CRAFT_GATE_ONLY:-}" == packages ]] || { echo "Package shards require CRAFT_GATE_ONLY=packages" >&2; exit 2; }
+    ;;
+  *) echo "Unknown Craft package shard" >&2; exit 2 ;;
+esac
+
 binary="$(realpath "$1")"
 packages="$(realpath "$2")"
 mkdir -p "$3"
@@ -45,8 +53,10 @@ retained_pin="$(jq -er .pin "$retained_source")"
 retained_bundle="$(jq -er .editor_bundle "$retained_source")"
 retained_archive=""
 word_profile=()
-# The demo walk alone does not upgrade Word, so it needs no older release.
-if [[ ",$pins," != *",$retained_pin,"* && "${CRAFT_GATE_ONLY:-}" != demo ]]; then
+# Only the editor tests perform the live Word upgrade.
+# The separate foreign-file server starts on the new default. The main
+# editor server still performs the full retained-to-current upgrade first.
+if [[ "${CRAFT_PACKAGE_SHARD:-}:${CRAFT_EDITOR_PART:-}" != editors:foreign && ",$pins," != *",$retained_pin,"* && "${CRAFT_GATE_ONLY:-}" != demo && "${CRAFT_PACKAGE_SHARD:-}" != concurrency ]]; then
   : "${CRAFT_GATE_RETAINED_WORD_DIR:?a new Word package needs the signed retained Word release}"
   python3 "$root/scripts/ci/verify-retained-word.py" "$CRAFT_GATE_RETAINED_WORD_DIR"
   retained_archive="$(realpath "$CRAFT_GATE_RETAINED_WORD_DIR/crewship-craft-wordcraft.craftpkg")"
@@ -95,7 +105,7 @@ mkdir -p "$state/home" "$state/data" "$state/logs"
 
 # The agent's side of the shared editing tests: the crew sidecar of this commit.
 # Without it those tests cannot run, so a missing Go or a failed build ends the gate.
-if [ "${CRAFT_GATE_ONLY:-}" != demo ]; then
+if [[ "${CRAFT_GATE_ONLY:-}" != demo && "${CRAFT_PACKAGE_SHARD:-}" != concurrency && "${CRAFT_EDITOR_PART:-}" != foreign ]]; then
   command -v go >/dev/null || { echo "the gate builds crewship-sidecar and needs Go" >&2; exit 2; }
   started=$SECONDS
   (cd "$root" && CGO_ENABLED=0 go build -trimpath -o "$state/crewship-sidecar" ./cmd/crewship-sidecar)
@@ -144,11 +154,20 @@ start_server() {
     "${word_profile[@]}" "$@" "$binary" start "${start_flags[@]}" >>"$state/server.log" 2>&1 &
   server_pid=$!
   for _ in $(seq 1 120); do
-    curl -sf -o /dev/null "$origin/healthz" && break
     kill -0 "$server_pid" 2>/dev/null || { tail -100 "$state/server.log" >&2; exit 1; }
+    if curl --max-time 2 -sf -o /dev/null "$origin/healthz"; then
+      if [[ -n "${DEMO_WALK_SHARD:-}${CRAFT_PACKAGE_SHARD:-}" ]]; then
+        lsof -nP -a -p "$server_pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null || {
+          echo "Gate server does not own port $port" >&2
+          exit 1
+        }
+      fi
+      return 0
+    fi
     sleep 1
   done
-  curl -sf -o /dev/null "$origin/healthz" || { tail -100 "$state/server.log" >&2; exit 1; }
+  tail -100 "$state/server.log" >&2
+  exit 1
 }
 start_server
 
@@ -189,6 +208,12 @@ fi
 # the start; then the demo walk opens every sample as its owner and as a member.
 demo_walk() {
   local kinds=app app
+  local shard=()
+  case "${DEMO_WALK_SHARD:-}" in
+    "") ;;
+    1/2|2/2) shard=("--shard=$DEMO_WALK_SHARD") ;;
+    *) echo "invalid demo walk shard" >&2; return 2 ;;
+  esac
   for app in "${apps[@]}"; do kinds+=",${app%%:*}"; done
   run_crewship seed --offline-demo --skip-issues --server "$origin" >"$output/seed-demo.log" 2>&1 || { tail -50 "$output/seed-demo.log" >&2; return 1; }
   grep -E '^  (showcase:|!)' "$output/seed-demo.log" || true
@@ -201,18 +226,31 @@ demo_walk() {
   cli_extra=()
   DEMO_WALK_ORIGIN="$origin" DEMO_WALK_WORKSPACE="$workspace" DEMO_WALK_KINDS="$kinds" DEMO_WALK_OUTPUT="$output/demo-walk" \
   DEMO_WALK_EMAIL=demo@crewship.ai DEMO_WALK_PASSWORD=password123 \
-    "${screen[@]}" pnpm exec playwright test --config=playwright.demo-walk.config.ts
+    "${screen[@]}" pnpm exec playwright test --config=playwright.demo-walk.config.ts "${shard[@]}"
+  if [ -n "${DEMO_WALK_SHARD:-}" ]; then
+    echo "$kinds" > "$output/demo-walk/kinds.txt"
+  fi
 }
 
 cd "$root"
 screen=()
 if command -v xvfb-run >/dev/null; then screen=(xvfb-run -a -s "-screen 0 1600x1200x24"); fi
-if [ "${CRAFT_GATE_ONLY:-}" = demo ]; then demo_walk; exit; fi
+if [ "${CRAFT_GATE_ONLY:-}" = demo ]; then
+  demo_walk
+  exit 0
+fi
 CRAFT_GATE_CATALOG="$packages/catalog.txt" CRAFT_GATE_ORIGIN="$origin" CRAFT_GATE_WORKSPACE="$workspace" CRAFT_GATE_LEGACY_DB="$state/data/crewship.db" \
 CRAFT_GATE_RETAINED_WORD_BUNDLE="${retained_archive:+$retained_bundle}" \
 CRAFT_GATE_NEW_WORD_PACKAGE="$packages/crewship-craft-wordcraft.craftpkg" \
 CRAFT_GATE_EMAIL=demo@crewship.ai CRAFT_GATE_PASSWORD=password123 CRAFT_GATE_OUTPUT="$output" \
 CRAFT_GATE_SIDECAR="$state/crewship-sidecar" CRAFT_GATE_INTERNAL_TOKEN="$internal_token" \
   "${screen[@]}" pnpm exec playwright test --config=playwright.craft-packages.config.ts
+if [ "${CRAFT_GATE_ONLY:-}" = packages ]; then
+  if [ -n "${CRAFT_PACKAGE_SHARD:-}" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+    CRAFT_GATE_CATALOG="$packages/catalog.txt" python3 scripts/ci/craft_browser_coverage.py packages "$output" "$CRAFT_PACKAGE_SHARD"
+    echo "shard=$CRAFT_PACKAGE_SHARD" >> "$GITHUB_OUTPUT"
+  fi
+  exit 0
+fi
 # After the package tests: with a new Word package they are what installs it.
 demo_walk

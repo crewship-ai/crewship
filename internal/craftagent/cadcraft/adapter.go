@@ -121,6 +121,9 @@ func (a *Adapter) EngineTools(ctx context.Context, doc craftagent.Document) ([]c
 	if hasAll(list, "texts", "entities") {
 		tools = append(tools, craftagent.EngineTool{Name: nearTextTool, Description: describe(nearTextTool, "Objects Near Text", nearTextParams), InputSchema: json.RawMessage(`{"type":"object"}`)})
 	}
+	if hasAll(list, append([]string{"layer.new", "layer.current"}, drawn...)...) {
+		tools = append(tools, craftagent.EngineTool{Name: drawTool, Description: drawDescription(list), InputSchema: json.RawMessage(`{"type":"object"}`)})
+	}
 	a.mu.Lock()
 	if a.commands == nil {
 		a.commands = map[string][]craftagent.EngineTool{}
@@ -205,6 +208,16 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
+	if err := checkKnown(pt.EngineName(), params); err != nil {
+		return craftagent.Candidate{}, err
+	}
+	steps := []string{"--cmd", pt.EngineName() + " " + string(params)}
+	if pt.Name == drawTool {
+		steps, err = drawSteps(params, base)
+	}
+	if err != nil {
+		return craftagent.Candidate{}, err
+	}
 	inspect := []string{"--cmd", `drawing.inspect {"entities":false}`}
 	normalOut, normalErr, err := a.runSave(ctx, e, base, inspect)
 	if err != nil {
@@ -215,7 +228,7 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	if len(cand.Losses) != 0 {
 		return cand, nil
 	}
-	resultOut, resultErr, err := a.runSave(ctx, e, base, append(inspect, "--cmd", pt.EngineName()+" "+string(params)))
+	resultOut, resultErr, err := a.runSave(ctx, e, base, append(inspect, steps...))
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
@@ -232,6 +245,8 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	}
 	f := entityDiff(n, r)
 	tables, header := recordDiff(n, r)
+	cand.Warnings = append(cand.Warnings, notDone(call.Tool, params, result(e, resultOut.stdout, 1), f)...)
+	cand.Warnings = append(cand.Warnings, a.notDescribed(ctx, doc, pt.EngineName(), params)...)
 	if f.empty() && len(tables) == 0 && len(header) == 0 {
 		cand.Unchanged = true
 		return cand, nil

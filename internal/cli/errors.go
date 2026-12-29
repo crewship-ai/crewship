@@ -50,6 +50,12 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.message }
 
+// Redacted returns a new error with only the HTTP status and caller-supplied
+// fields. Neither human nor machine output includes the original body.
+func (e *APIError) Redacted(detail string, fields map[string]any) *APIError {
+	return &APIError{Status: e.Status, Detail: detail, Extensions: fields, message: fmt.Sprintf("API error (%d): %s", e.Status, detail)}
+}
+
 // ExitCode maps the HTTP status to the CLI exit-code contract.
 func (e *APIError) ExitCode() int {
 	switch {

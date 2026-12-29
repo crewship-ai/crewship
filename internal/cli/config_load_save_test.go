@@ -295,3 +295,82 @@ func TestSaveConfig_DirAlreadyExists_NoError(t *testing.T) {
 		t.Errorf("SaveConfig with pre-existing dir: %v", err)
 	}
 }
+
+func TestSaveConfig_AtomicThroughSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "active")
+	target := filepath.Join(dir, "profiles", "config.yaml")
+	if err := os.Mkdir(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("profiles", "config.yaml"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREWSHIP_CONFIG", link)
+	cfg := &CLIConfig{Current: "one", Servers: map[string]*ServerProfile{
+		"one": {Server: "https://one.test", Token: "one"},
+		"two": {Server: "https://two.test", Token: "two"},
+	}}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers["one"].Token = "updated"
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(target)
+	if err != nil || after.Mode().Perm() != 0600 || os.SameFile(before, after) {
+		t.Fatal("expected a new private file")
+	}
+	if dest, err := os.Readlink(link); err != nil || dest != filepath.Join("profiles", "config.yaml") {
+		t.Fatal("config link changed")
+	}
+	if loaded, err := LoadConfig(); err != nil || !reflect.DeepEqual(loaded, cfg) {
+		t.Fatal("lost profile state")
+	}
+}
+
+func TestSaveConfig_SyncFailureKeepsProfiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	t.Setenv("CREWSHIP_CONFIG", path)
+	cfg := &CLIConfig{Servers: map[string]*ServerProfile{"primary": {Server: "https://one.test"}, "other": {Server: "https://two.test"}}}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	f, err := NewAtomicFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.f = failedSyncWriter{f.f, os.ErrPermission}
+	if err = commitConfig(f, []byte("current: replacement")); err == nil {
+		t.Fatal("sync failure ignored")
+	}
+	if loaded, err := LoadConfig(); err != nil || !reflect.DeepEqual(loaded, cfg) {
+		t.Fatal("old config damaged")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatal("temporary file left behind")
+	}
+}
+
+func TestSaveConfig_SymlinkCycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink("loop", path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREWSHIP_CONFIG", path)
+	if err := SaveConfig(&CLIConfig{}); err == nil {
+		t.Fatal("cycle not rejected")
+	}
+	if dest, err := os.Readlink(path); err != nil || dest != "loop" {
+		t.Fatal("cycle replaced")
+	}
+}

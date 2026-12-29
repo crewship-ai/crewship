@@ -17,6 +17,7 @@ import { useEditorCodeAhead } from "@/hooks/use-editor-code-ahead"
 import { usePageCatalogWindow, usePages, type PageCatalogFilter } from "@/hooks/use-pages"
 import { usePageFolders } from "@/hooks/use-page-folders"
 import { useSessionSafe } from "@/hooks/use-auth"
+import { useTypedText } from "@/hooks/use-typed-text"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { formatRelativeShort } from "@/lib/time"
 import { artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
@@ -26,15 +27,13 @@ import { creatableKinds } from "@/components/features/chat/artifact-context/new-
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
 import { craftApplicationsOf, libraryItems, withLibraryState, type LibraryItem } from "./library-items"
 import { sharingKeys, useSharingApi } from "./sharing/sharing-api"
-import { ShareDialog } from "./sharing/share-dialog"
-import { FolderSettingsDialog } from "./sharing/folder-settings-dialog"
 import { BulkBar } from "./sharing/bulk-actions"
 import {
-  applyFilters, EMPTY_FILTERS, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
+  applyFilters, EMPTY_FILTERS, filtersFromParams, filtersToParams, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, sharedNow, sharedText, versioned,
   type GroupKey, type LibraryFilters, type Personal, type SortKey, type TrailStep,
 } from "./library-filter"
 import { attentionItems, attentionReason } from "./attention"
-import { LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog, useFetchLater } from "./later"
+import { LaterArtifactDetail, LaterFolderSettingsDialog, LaterNewArtifactDialog, LaterNewDocumentDialog, LaterShareDialog, useFetchLater } from "./later"
 import { ArtifactFrame, NO_FRAME_CAPABILITIES } from "./frame"
 import { kindAccent, kindOf, KINDS, kindText, uiKindCounts, type ArtifactKind } from "./kinds"
 import { KindBadge, KindTile } from "./kind-tile"
@@ -44,10 +43,15 @@ import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
 import { ContentPreview } from "./content-preview"
 import { useArtifactAccess } from "./use-artifact-access"
+import { useTryAgain } from "./use-try-again"
 import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
 
 /** The server leaves archived and test-made Pages out unless asked (#4444); the Archive and Test items views need them. */
 const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
+
+/** While a dialog's code is on its way. */
+const opening = <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-card border bg-background px-3 py-2 text-sm text-muted-foreground shadow-md">Loading…</p>
+const notOpened = (what: string) => toast.error(`${what} could not be opened. Reload the page and try again.`)
 
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
@@ -75,9 +79,8 @@ function CardState({ item, drafts }: { item: LibraryItem; drafts?: ReadonlySet<s
   if (reason) return <StatusPill tone="warn" label={reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : "Stale data"} />
   if (item.archived) return <StatusPill tone="muted" label="Archived" />
   if (item.test) return <StatusPill tone="muted" label="Test" />
-  if (versioned(item)) return item.sharedVersion
-    ? <span className="text-xs text-muted-foreground" title={`People with access see version ${item.sharedVersion}`}>Shared v{item.sharedVersion}</span>
-    : <span className="text-xs text-muted-foreground" title="No version is shared yet">Not shared</span>
+  const shared = versioned(item) ? sharedText(item) : null
+  if (shared) return <span className="text-xs text-muted-foreground" title={item.private ? "Private: only the owner and workspace administrators can open it" : `People with access see version ${item.sharedVersion}`}>{shared}</span>
   return item.private ? <span title="Private"><Lock aria-hidden className="size-3.5 text-muted-foreground" /><span className="sr-only">Private</span></span> : null
 }
 
@@ -124,7 +127,7 @@ interface RowContext { kind: boolean; folder: boolean }
 function rowReason(item: LibraryItem, drafts?: ReadonlySet<string>, context?: RowContext): string {
   const reason = attentionReason(item, { drafts })
   const state = reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : reason === "stale" ? "Stale data"
-    : versioned(item) ? item.sharedVersion ? `Shared v${item.sharedVersion}` : "Not shared" : null
+    : versioned(item) ? sharedText(item) : null
   return [context?.kind ? kindOf(item).badge : kindText(kindOf(item)), state, item.private ? "Private" : null, item.createdByAgent ? "Created by an agent" : null, context?.folder ? null : item.folder?.name].filter(Boolean).join(" · ")
 }
 
@@ -141,7 +144,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
   const attention = attentionReason(item, { drafts }) !== null
   const facts: [string, React.ReactNode][] = [
     ["Version", versioned(item)
-      ? item.sharedVersion ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} /> : <StatusPill tone="muted" label="Not shared" />
+      ? sharedText(item) === null ? "—" : <StatusPill tone={sharedNow(item) ? "success" : "muted"} label={sharedText(item) ?? ""} />
       : "No versions"],
     ["Folder", item.folder?.name ?? "Unfiled"],
     ["Who can open", <>
@@ -175,7 +178,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
         </div>
       </div>
     </QuietRow>
-    {sharing && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={next => { if (!next) setSharing(false) }} />}
+    {sharing && <LaterShareDialog waiting={opening} onFailed={() => { setSharing(false); notOpened("Share") }} workspaceId={workspaceId} item={item} open onOpenChange={next => { if (!next) setSharing(false) }} />}
   </div>
 }
 
@@ -194,7 +197,7 @@ function LibraryTable({ items, onOpen }: { items: LibraryItem[]; onOpen: (slug: 
             </button>
           </td>
           <td className="px-3 py-2"><KindBadge resolved={kindOf(item)} neutral /></td>
-          <td className="px-3 py-2 text-xs">{versioned(item) ? item.sharedVersion ? <span className="font-mono">v{item.sharedVersion}</span> : <span className="text-muted-foreground">Not shared</span> : "—"}</td>
+          <td className="px-3 py-2 text-xs">{versioned(item) ? sharedNow(item) ? <span className="font-mono">v{item.sharedVersion}</span> : <span className="text-muted-foreground">{sharedText(item) ?? "—"}</span> : "—"}</td>
           <td className="max-w-[180px] truncate px-3 py-2 text-xs text-muted-foreground">{item.folder?.name ?? "—"}</td>
           <td className="whitespace-nowrap px-3 py-2 text-xs text-muted-foreground">{item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : "—"}</td>
         </tr>)}
@@ -370,8 +373,12 @@ export function looksLikeArtifactId(address: string): boolean {
   return /^c[0-9a-z]{19,31}$/.test(address)
 }
 
+/** The filters without the search text, as one comparable value. */
+const withoutSearch = (filters: LibraryFilters) => filtersToParams({ ...filters, q: "" }).toString()
+
 export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters: controlled, onFiltersChange, edit, onEditChange, clients, onClientsClose, onList }: ArtifactsLibraryProps) {
   const { pages, loading, error, refresh } = usePages(workspaceId, undefined, CATALOG)
+  const tryAgain = useTryAgain(workspaceId, refresh)
   const { folders } = usePageFolders(workspaceId)
   const caps = useArtifactCapabilities(workspaceId)
   const canCreateDocs = creatableKinds(caps).some(kind => kind.key === "docs")
@@ -386,8 +393,11 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const [folderSettings, setFolderSettings] = useState<{ slug: string; name: string } | null>(null)
   const folderChoices = useMemo(() => folders.map(folder => ({ slug: folder.slug, name: folder.name })), [folders])
   const [own, setOwn] = useState<LibraryFilters>(EMPTY_FILTERS)
-  const filters = controlled ?? own
-  const setFilters = (next: LibraryFilters) => { setOwn(next); onFiltersChange?.(next) }
+  const address = controlled ?? own
+  const search = useTypedText<HTMLDivElement>(address.q, withoutSearch(address), () => controlled ? filtersFromParams(new URLSearchParams(window.location.search)).q : address.q)
+  // The filters in force: the address with the text in the field, which may be ahead of it.
+  const filters = useMemo(() => ({ ...address, q: search.text }), [address, search.text])
+  const setFilters = (next: LibraryFilters) => { search.write(next.q, withoutSearch(next)); setOwn(next); onFiltersChange?.(next) }
   const [sort, setSort] = useState<SortKey>("updated")
   const [group, setGroup] = useState<GroupKey>("none")
   const [layout, setLayout] = useState<Layout>("gallery")
@@ -462,7 +472,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   useFetchLater(!loading && item === null, item !== null)
   const dialogFailed = () => {
     setNewKind(undefined); setNewDefault(undefined)
-    toast.error("New artifact could not be opened. Reload the page and try again.")
+    notOpened("New artifact")
   }
   const contentRef = useRef<HTMLDivElement>(null)
   const openedSlug = selected?.slug
@@ -504,7 +514,10 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const subBar = item === null ? <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" heading={false} path={crumbs(trail, true)}
     actions={<NewArtifactButton entries={newEntries} prefs={newPrefs} reasons={newReasons} onNew={startNew} open={newMenu} onOpenChange={setNewMenu} />} /> : null
   // Not in the catalog: ask the server why, so the frame can say signed out, no access or not there.
-  const access = useArtifactAccess(workspaceId, item === null ? null : bySlug ? item : "@" + item, item !== null && !selected && !loading)
+  const access = useArtifactAccess(workspaceId, item === null ? null : bySlug ? item : "@" + item, item !== null && !selected && !loading, Boolean(error))
+  // Somebody taken out of the workspace is refused the catalog too: what the server says about the open
+  // artifact comes before "could not be loaded", which would only offer to try again.
+  const answered = item !== null && !selected && access !== "ok" && access !== "unknown"
   // The list the open artifact came from: its level in the panel and the crumbs before its name.
   const listItems = useMemo(() => {
     const filtered = applyFilters(items, filters, personal)
@@ -521,11 +534,13 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     box.focus({ preventScroll: true })
     box.addEventListener("blur", () => box.removeAttribute("tabindex"), { once: true })
   }
-  const opening = <p role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-card border bg-background px-3 py-2 text-sm text-muted-foreground shadow-md">Loading…</p>
 
   let content: React.ReactNode
   if (loading) content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
-  else if (error && !items.length) content = <PageError title="Artifacts could not be loaded" onRetry={refresh} retryLabel="Try again" />
+  else if (error && !items.length && !answered) content = <PageError title="Artifacts could not be loaded" onRetry={tryAgain} retryLabel="Try again" />
+  // /artifacts?item=<slug> moves to another page, /artifacts/<id>: an artifact drawn here would be
+  // thrown away a moment later, with a click or a place in it.
+  else if (bySlug && canonical && onCanonical) content = <div aria-label="Loading artifact"><PageLoading variant="cards" /></div>
   else if (item !== null) {
     content = selected ? <LaterArtifactDetail key={selected.slug} waiting={<div className="grid content-start"><div className="px-4 pt-4 md:px-6">{allArtifacts}</div><div aria-label="Loading artifact"><PageLoading variant="cards" /></div></div>}
       failed={retry => <PageError title="This artifact could not be opened" description="A part of the app did not load. Check the connection and try again." onRetry={() => { focusContent(); retry() }} retryLabel="Try again" actions={allArtifacts} />}
@@ -541,16 +556,17 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   } else if (!inView(items, "all", personal).length && !VIEW_NOTE[filters.view]) {
     // Blank items are only hidden, never gone: say where they are.
     const blank = inView(items, "empty", personal).length
+    const start = `Ask an agent in Chat to make an app or a document${newEntries.length ? ", or start a document here" : ""}.`
     content = <PageEmpty icon={Library} title="No artifacts yet"
       description={blank
-        ? `${blank === 1 ? "1 blank item is" : `${blank} blank items are`} in Empty. Ask an agent in Chat to make an app or a document, or start a document here.`
-        : "Ask an agent in Chat to make an app or a document, or start a document here."}
+        ? `${blank === 1 ? "1 blank item is" : `${blank} blank items are`} in Empty. ${start}`
+        : start}
       primary={newEntries.length ? { label: "New artifact", icon: Plus, onClick: () => setNewKind(null) } : undefined}
       secondary={blank ? { label: `Show empty (${blank})`, onClick: () => setFilters({ ...EMPTY_FILTERS, view: "empty" }) } : undefined} />
   } else if (serverParams && catalogWindow.loading) {
     content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
   } else if (serverParams && catalogWindow.error) {
-    content = <PageError title="Artifacts could not be loaded" onRetry={refresh} retryLabel="Try again" />
+    content = <PageError title="Artifacts could not be loaded" onRetry={tryAgain} retryLabel="Try again" />
   } else {
     const filtered = serverParams ? windowItems : applyFilters(items, filters, personal)
     // Recently opened keeps its own order until another sort is chosen; a server window keeps the server's.
@@ -605,7 +621,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
       {!loading && !(error && !items.length) && <SecondaryPanel id="artifacts" label="Artifacts">
         {item !== null && selected
           ? <ArtifactLevelPanel item={selected} parent={trail[trail.length - 1].label} siblings={listItems} onBack={() => onSelect(null)} onOpen={open} />
-          : <LibraryPanel items={items} folders={folders} filters={filters} personal={personal} attention={attention} onOpen={open}
+          : <LibraryPanel items={items} folders={folders} filters={filters} searchField={search.field} personal={personal} attention={attention} onOpen={open}
             onFolderSettings={setFolderSettings}
             onFiltersChange={next => {
               setFilters(next)
@@ -619,7 +635,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
           : <div className="mx-auto flex w-full max-w-6xl flex-col p-4 md:p-6">{content}</div>}
       </div>
     </div>
-    {folderSettings && <FolderSettingsDialog workspaceId={workspaceId} folder={folderSettings} open onOpenChange={open => { if (!open) setFolderSettings(null) }} />}
+    {folderSettings && <LaterFolderSettingsDialog waiting={opening} onFailed={() => { setFolderSettings(null); notOpened("Folder settings") }} workspaceId={workspaceId} folder={folderSettings} open onOpenChange={open => { if (!open) setFolderSettings(null) }} />}
     {/* A just-created artifact is not in the list yet. With its ID it opens at /artifacts/<id> at once: opening it by
         slug first mounted the editor (whose admission refreshes the session) right before the exported build reloaded
         the page as /artifacts/<id>, losing that refresh's cookies and signing the person out (#4902). */}

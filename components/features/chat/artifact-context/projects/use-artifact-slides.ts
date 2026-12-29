@@ -1,9 +1,9 @@
 "use client"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
-import { parseArtifactSlides } from "@/lib/pages/artifact-slides"
+import { parseArtifactSlides, type ArtifactSlidesProjection } from "@/lib/pages/artifact-slides"
 
 interface Scope { workspaceId: string; pageId: string; codeVersion: number; artifactKind?: string }
 const denied = (error: unknown) => [401, 403, 404, 409].includes(Number((error as { status?: number })?.status))
@@ -25,16 +25,23 @@ async function boundedBody(response: Response, limit: number, signal: AbortSigna
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
 }
 
-/** Every response is fetched under the human's identity and an explicit selected code pin. */
+/**
+ * Every response is fetched under the human's identity and an explicit selected code pin.
+ * While another version of the same deck is read for the first time, the one on screen stays (`held`, its version);
+ * an error, a refusal or another reader never sees it.
+ */
 export function useArtifactSlides({ workspaceId, pageId, codeVersion, artifactKind }: Scope) {
   const user = useSessionSafe()?.data?.user?.id ?? "", client = useQueryClient()
   const scope = JSON.stringify([user, workspaceId, pageId, codeVersion, artifactKind])
+  const place = JSON.stringify([user, workspaceId, pageId, artifactKind])
+  const shown = useRef<{ place: string; version: number; projection: ArtifactSlidesProjection } | null>(null)
   const generation = useMemo(() => ({ scope, retired: false, downloads: new Set<AbortController>() }), [scope])
   const [retired, setRetired] = useState<string | null>(null)
   const enabled = artifactKind === "slides" && Boolean(user && workspaceId && pageId) && Number.isSafeInteger(codeVersion) && codeVersion > 0 && retired !== scope
   const key = useMemo(() => ["artifact-slides", scope], [scope])
   const retire = useCallback(() => {
     generation.retired = true
+    shown.current = null
     for (const controller of generation.downloads) controller.abort()
     setRetired(scope)
     void client.cancelQueries({ queryKey: key, exact: true })
@@ -80,5 +87,10 @@ export function useArtifactSlides({ workspaceId, pageId, codeVersion, artifactKi
     } catch (error) { if (denied(error)) retire(); throw error }
     finally { generation.downloads.delete(controller) }
   }
-  return { scope, enabled, projection: enabled && !query.error && !generation.retired ? query.data : undefined, error: query.error || retired === scope, downloadPDF }
+  const readable = enabled && !query.error && !generation.retired
+  const before = readable && !query.data && shown.current?.place === place ? shown.current : null
+  const held = before?.version ?? null
+  const projection = readable ? before?.projection ?? query.data : undefined
+  useEffect(() => { shown.current = projection ? { place, version: held ?? codeVersion, projection } : null }, [place, held, codeVersion, projection])
+  return { scope, enabled, held, projection, error: query.error || retired === scope, downloadPDF }
 }

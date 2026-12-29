@@ -1,7 +1,8 @@
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react"
-import { useLayoutEffect } from "react"
+import { useLayoutEffect, useState } from "react"
 import { afterEach, expect, it, vi } from "vitest"
-import { later, LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog, useFetchLater } from "../later"
+import { CreateSurface, CreateSurfaceHeader } from "@/components/layout/create-surface"
+import { later, LaterArtifactDetail, LaterFolderSettingsDialog, LaterNewArtifactDialog, LaterNewDocumentDialog, LaterShareDialog, useFetchLater } from "../later"
 
 const Detail = ({ name }: { name: string }) => <p>Detail of {name}</p>
 const failed = (retry: () => void) => <button type="button" onClick={retry}>Try again</button>
@@ -62,16 +63,40 @@ it("shows code that arrived after it was drawn and before its effect ran", () =>
 
 it("fetches the rest only after the list is shown, and the detail at once for an artifact's own address", async () => {
   vi.useFakeTimers()
-  const parts = [LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog].map(part => vi.spyOn(part, "start").mockResolvedValue())
+  const parts = [LaterArtifactDetail, LaterNewArtifactDialog, LaterNewDocumentDialog, LaterShareDialog, LaterFolderSettingsDialog].map(part => vi.spyOn(part, "start").mockResolvedValue())
   const { rerender, unmount } = renderHook(({ listed, detail }) => useFetchLater(listed, detail), { initialProps: { listed: false, detail: false } })
   await vi.advanceTimersByTimeAsync(20_000)
-  expect(parts.map(start => start.mock.calls.length)).toEqual([0, 0, 0])
+  expect(parts.map(start => start.mock.calls.length)).toEqual([0, 0, 0, 0, 0])
   rerender({ listed: true, detail: false })
   await vi.advanceTimersByTimeAsync(1_000)
-  expect(parts.map(start => start.mock.calls.length)).toEqual([0, 0, 0])
+  expect(parts.map(start => start.mock.calls.length)).toEqual([0, 0, 0, 0, 0])
   await vi.advanceTimersByTimeAsync(10_000)
-  expect(parts.map(start => start.mock.calls.length)).toEqual([1, 1, 1])
+  expect(parts.map(start => start.mock.calls.length)).toEqual([1, 1, 1, 1, 1])
   unmount()
   renderHook(() => useFetchLater(false, true))
-  expect(parts.map(start => start.mock.calls.length)).toEqual([2, 1, 1])
+  expect(parts.map(start => start.mock.calls.length)).toEqual([2, 1, 1, 1, 1])
+})
+
+it("moves the focus into a dialog that came late, and back to its button when it closes", async () => {
+  let arrive!: (code: typeof Dialog) => void
+  const Dialog = ({ onClose }: { onClose: () => void }) => <CreateSurface open onOpenChange={open => { if (!open) onClose() }} restoreOpenerFocus>
+    <CreateSurfaceHeader title="Folder settings" onClose={onClose} />
+  </CreateSurface>
+  const Late = later(() => new Promise<typeof Dialog>(resolve => { arrive = resolve }))
+  const Page = () => {
+    const [open, setOpen] = useState(false)
+    return <><button type="button" onClick={() => setOpen(true)}>Open</button>{open && <Late waiting={<p role="status">Loading…</p>} onClose={() => setOpen(false)} />}</>
+  }
+  render(<Page />)
+  const button = screen.getByRole("button", { name: "Open" })
+  button.focus()
+  fireEvent.click(button)
+  expect(screen.getByRole("status").textContent).toBe("Loading…")
+  expect(document.activeElement).toBe(button)
+  await act(async () => arrive(Dialog))
+  const dialog = await screen.findByRole("dialog")
+  await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
+  fireEvent.keyDown(dialog, { key: "Escape" })
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await vi.waitFor(() => expect(document.activeElement).toBe(button))
 })

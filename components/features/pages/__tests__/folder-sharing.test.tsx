@@ -255,6 +255,27 @@ describe("Folder → Sharing, for a manager (U1)", () => {
     expect((within(dialog).getByLabelText("Email") as HTMLInputElement).value).toBe("watcher")
   })
 
+  it("locks the new entry while it is being added, and starts the next one from Can view", async () => {
+    let answer!: (r: Response) => void
+    const { writes } = mount({
+      acl: () => ({ acl: [], acl_version: 5 }),
+      answer: (c) => (c.method === "PUT" ? (new Promise<Response>((resolve) => { answer = resolve }) as unknown as Response) : null),
+    })
+    const dialog = await openSharing("Ops")
+    const level = (name: string) => within(within(dialog).getByRole("radiogroup", { name: "Permission for the new entry" })).getByRole("radio", { name })
+    const ref = await within(dialog).findByLabelText("Email")
+    fireEvent.change(ref, { target: { value: "ada@example.com" } })
+    fireEvent.click(level("Can edit"))
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }))
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    expect(writes()[0].body).toEqual({ subject_type: "user", subject_id: "ada@example.com", can_write: true })
+    await waitFor(() => expect(ref).toBeDisabled())
+    await act(async () => answer(json(200, { acl: [SUPPORT], acl_version: 6 })))
+    await waitFor(() => expect(ref).toBeEnabled())
+    expect(ref).toHaveValue("")
+    expect(level("Can view")).toHaveAttribute("aria-checked", "true")
+  })
+
   it("truncates a long label and keeps the whole of it in title (U4)", async () => {
     mount({ acl: () => ({ acl: [BOB], acl_version: 5 }) })
     const dialog = await openSharing("Ops")

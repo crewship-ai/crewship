@@ -432,6 +432,20 @@ another address. Workspace owners and admins can do this too.
 crewship page artifact clients public-off garden
 ```
 
+#### `crewship page artifact clients preview <slug>`
+
+As the App owner, inspect what clients would see before approving a release.
+The preview requires `pages:write` even though it does not change the release.
+Use `--version` with a saved version, including an unshared draft. Approval
+requires a shared version. Both commands accept the same `--show`, `--form`
+and `--file` choices. The result includes the App, the
+selected data and a `not_seen` list of omitted blocks and files. The preview
+does not publish a release or send any links.
+
+```bash
+crewship page artifact clients preview garden --version 4 --show tasks=title,due --form wishes --file plan.pdf
+```
+
 #### `crewship page artifact clients approve <slug>`
 
 Approve the fields, forms and files of the shared version that clients see.
@@ -678,10 +692,26 @@ grant see only this version; the latest version is unchanged. Owner only.
 |---|---|
 | `--base-version <n>` | Exact latest version (required). |
 | `--version <n>` | Version to share (required). |
+| `--dry-run` | Only show the files readers get and, when sharing ends the artifact's privacy, who can open it then. |
+| `--yes` | Confirm the printed lists without asking. |
 
 ```bash
 crewship page artifact share quarterly-review --base-version 3 --version 2
 ```
+
+Readers can download the entire source of the shared version, including files
+the app never opens. The command first lists all its files, data and other files
+before the code, and asks. Code can contain data too. It does so also when the artifact is shared
+already; a script needs `--yes`. If the list is not complete, the command shares
+nothing; the server itself does not check that anybody read it.
+
+Sharing a private artifact ends its privacy, so the command also prints who can
+open it then. `--yes` confirms exactly what was printed. The lists go to
+standard error, the result below to standard output.
+
+Making an artifact private revokes its public and client links, and sharing
+again does not automatically reactivate them; create new ones after sharing. A
+link in the printed list is turned off too.
 
 ```json
 {
@@ -692,6 +722,9 @@ crewship page artifact share quarterly-review --base-version 3 --version 2
 
 The share `url` opens the shared version: a reader of that link sees version 2,
 never the latest one.
+
+If who can open it changes before the share is done, nothing is shared and the
+command fails with `409 stale_review`. Run it again to read the new list.
 
 A stale `--base-version` returns `409 artifact_version_conflict`.
 An App made of

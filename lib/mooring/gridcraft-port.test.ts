@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { createGridcraftPort, GridcraftSaveRefused, type GridcraftPortOptions } from "./gridcraft-port"
 import { SHEET_ADOPT_VERSION_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "./sheet-realtime"
+import { GRIDCRAFT_INPUT_PATCHES } from "./gridcraft-input-builds"
 import type { NativeStructuredPort } from "./native-editor-port"
 
 afterEach(() => { vi.useRealTimers() })
@@ -403,4 +404,75 @@ it("adopts a structural version only from an editor that says it can, and passes
     expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
     await expect(wrong).rejects.toThrow()
   } finally { r.adapter.close() }
+})
+
+it("does not take an editor for dead while the browser does not draw it, and locks it once it does", async () => {
+  vi.useFakeTimers()
+  let drawn = false
+  const r = rig({ timeoutMs: 10_000, drawn: () => drawn }); await open(r)
+  const locking = r.adapter.setReadOnly(true, signal())
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(r.options.onError).not.toHaveBeenCalled(); expect(r.port.close).not.toHaveBeenCalled()
+  drawn = true
+  r.receive({ type: "gridcraft:access", requestId: latest(r).requestId, readOnly: true })
+  await expect(locking).resolves.toBe(true)
+  // Drawn, silence means what it did.
+  const again = r.adapter.setReadOnly(true, signal()).catch((error: Error) => error.message)
+  await vi.advanceTimersByTimeAsync(10_100)
+  expect(await again).toBe("native_access_unconfirmed"); expect(r.port.close).toHaveBeenCalled()
+})
+
+const counting = `0.19.1+59f6b6c14a37 patch ${GRIDCRAFT_INPUT_PATCHES[0]}`, older = `0.19.1+59f6b6c14a37 patch ${"d".repeat(64)}`
+async function openBuild(r: Rig, build?: string) {
+  r.adapter.loaded(); r.adapter.handleWindowMessage(r.hello)
+  r.receive({ type: "gridcraft:ready", version: "x", accessProtocol: 1, readOnly: true, ...(build ? { build } : {}) })
+  const opening = r.adapter.open({ name: "Book.xlsx", bytes: new Uint8Array(workbook()) }, { calculate: false, autoFit: false }, signal(), 30_000)
+  r.receive({ type: "gridcraft:opened", requestId: latest(r).requestId, document: "doc-1", revision: "3", format: "xlsx", calculated: false, warnings: [] })
+  await opening
+}
+const types = (r: Rig) => r.port.postMessage.mock.calls.map(([message]) => (message as { type: string }).type)
+it.each([["another build", older], ["no build", undefined]])("speaks to an editor of %s as before", async (_name, build) => {
+  const onInput = vi.fn(), r = rig({ onInput }); await openBuild(r, build)
+  expect(r.frame.postMessage).toHaveBeenCalledWith({ type: "gridcraft:connect", protocol: 2, bundle }, "*", [r.peer])
+  expect(types(r)).toEqual(["gridcraft:open"])
+  expect(r.adapter.copies).toBe(false)
+  await expect(r.adapter.requestCopy(signal(), 1000)).rejects.toThrow("native_copy_unavailable")
+  expect(types(r)).toEqual(["gridcraft:open"])
+  // What nobody asked for is no part of that protocol.
+  r.receive({ type: "gridcraft:input", document: "doc-1", typed: "1", settled: "0" })
+  expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol"); expect(onInput).not.toHaveBeenCalled()
+})
+it("follows the input of an editor that counts it, with the same connect", async () => {
+  const onInput = vi.fn(), r = rig({ onInput }); await openBuild(r, counting)
+  expect(r.frame.postMessage).toHaveBeenCalledWith({ type: "gridcraft:connect", protocol: 2, bundle }, "*", [r.peer])
+  expect(types(r)).toEqual(["gridcraft:follow-input", "gridcraft:open"])
+  r.receive({ type: "gridcraft:input", document: "doc-1", typed: "1", settled: "0" })
+  r.receive({ type: "gridcraft:input", document: "doc-1", typed: "7", settled: "7" })
+  expect(onInput.mock.calls).toEqual([[true], [false]])
+  r.receive({ type: "gridcraft:input", document: "doc-1", typed: "6", settled: "6" })
+  expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})
+it("hands over typed text that could not be written, only for its own document and from an editor that counts input", async () => {
+  const lost = { type: "gridcraft:unwritten", document: "doc-1", text: "11\n22" }
+  const onUnwritten = vi.fn(), r = rig({ onUnwritten }); await openBuild(r, counting)
+  r.receive(lost); expect(onUnwritten.mock.calls).toEqual([["11\n22"]]); expect(r.options.onError).not.toHaveBeenCalled()
+  r.receive({ ...lost, document: "doc-2" })
+  expect(onUnwritten).toHaveBeenCalledTimes(1); expect(r.options.onError).toHaveBeenCalledWith("native_document_changed")
+  const old = rig({ onUnwritten }); await openBuild(old, older)
+  old.receive(lost)
+  expect(onUnwritten).toHaveBeenCalledTimes(1); expect(old.options.onError).toHaveBeenCalledWith("native_port_protocol")
+})
+it("takes a copy without a save slot, and a late one harms nothing", async () => {
+  vi.useFakeTimers()
+  const r = rig(); await openBuild(r, counting)
+  const copy = (requestId: unknown) => ({ type: "gridcraft:copy", requestId, document: "doc-1", revision: "9", name: "Book.xlsx", format: "xlsx", bytes: workbook(), touched: "unknown", complete: false })
+  const asked = r.adapter.requestCopy(signal(), 1000)
+  r.receive(copy(latest(r).requestId))
+  await expect(asked).resolves.toMatchObject({ document: "doc-1", revision: "9", complete: false, touched: "unknown" })
+  const late = r.adapter.requestCopy(signal(), 1000), id = latest(r).requestId; void late.catch(() => {})
+  await vi.advanceTimersByTimeAsync(1000)
+  await expect(late).rejects.toThrow("native_request_timeout")
+  r.receive(copy(id))
+  expect(r.options.onError).not.toHaveBeenCalled()
+  expect(types(r).filter(type => type === "gridcraft:save-ack" || type === "gridcraft:save-failed")).toEqual([])
 })

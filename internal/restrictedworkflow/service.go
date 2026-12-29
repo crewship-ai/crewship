@@ -159,7 +159,7 @@ func manualPolicy(ctx context.Context, q interface {
 	var role, mode string
 	var caps sql.NullString
 	if err := q.QueryRowContext(ctx, `SELECT wm.role,wm.capabilities,wm.access_mode FROM workspace_members wm JOIN users u ON u.id=wm.user_id AND u.suspended_at IS NULL WHERE wm.user_id=? AND wm.workspace_id=?`, user, workspace).Scan(&role, &caps, &mode); err != nil {
-		return ErrDenied
+		return receiptCheckError(err)
 	}
 	// Guests receive invocation authority from the exact routine grant and
 	// its agent dependencies, rather than a workspace-wide capability.

@@ -39,6 +39,7 @@ import { SaveFooter } from "@/components/ui/save-footer"
 import { useDirtyForm } from "@/hooks/use-dirty-form"
 import { useIsInstanceAdmin } from "@/hooks/use-auth"
 import { SettingsCard, SettingsDangerCard, SettingsRow, settingsControl } from "@/components/features/settings/shared"
+import { readAnswer, savedUnseen, uncertainWrite, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { cn } from "@/lib/utils"
 
 /** Where an effective value came from. Mirrors keepercfg.Source. */
@@ -182,6 +183,15 @@ function StageRow({ stage }: { stage: JudgeStage }) {
   )
 }
 
+/** What the form shows of the configuration the server sent. */
+const judgeForm = (cfg: KeeperConfigResponse | null) => ({
+  enabled: cfg?.enabled?.value ?? false,
+  endpoint: cfg?.judge_endpoint_url?.value ?? "",
+  model: cfg?.judge_model?.value ?? "",
+  // Seconds in the field, milliseconds on the wire: nobody types 20000.
+  timeoutSec: String(Math.round((cfg?.judge_timeout_ms?.value ?? 20000) / 1000)),
+})
+
 export function KeeperJudgeCard({ workspaceId }: { workspaceId: string | null | undefined }) {
   // An instance-wide setting: the PUT is authedInstanceMut, which admits an
   // instance admin whatever their role in this workspace and refuses a
@@ -217,13 +227,7 @@ export function KeeperJudgeCard({ workspaceId }: { workspaceId: string | null | 
   // error body — should render an unconfigured card, not throw and take the whole
   // admin page down with it. A settings card is the wrong place to be brittle,
   // because it is where somebody goes when something is already wrong.
-  const form = useDirtyForm({
-    enabled: cfg?.enabled?.value ?? false,
-    endpoint: cfg?.judge_endpoint_url?.value ?? "",
-    model: cfg?.judge_model?.value ?? "",
-    // Seconds in the field, milliseconds on the wire: nobody types 20000.
-    timeoutSec: String(Math.round((cfg?.judge_timeout_ms?.value ?? 20000) / 1000)),
-  })
+  const form = useDirtyForm(judgeForm(cfg))
 
   const load = useCallback(async (signal?: AbortSignal) => {
     if (!workspaceId) return
@@ -276,29 +280,37 @@ export function KeeperJudgeCard({ workspaceId }: { workspaceId: string | null | 
 
   function handleSave() {
     if (!workspaceId) return
-    void form.submit(async (draft) => {
+    void form.submit(async (draft, changed) => {
       const res = await adminFetch("/api/v1/admin/keeper/config", workspaceId,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           // Endpoint and model are sent trimmed, and an emptied field is a
           // deliberate "stop overriding this" — the server reads "" as a clear,
-          // which is why they are always present rather than omitted when blank.
+          // which is why a changed one is sent also when blank. What was not
+          // changed stays out: another admin may have set it since, and a value
+          // that only follows the server would be pinned here. An address and
+          // its model are one choice and travel together.
           body: JSON.stringify({
-            enabled: draft.enabled,
-            judge_endpoint_url: draft.endpoint.trim(),
-            judge_model: draft.model.trim(),
-            judge_timeout_ms: Math.round(Number(draft.timeoutSec) * 1000),
+            ...("enabled" in changed ? { enabled: draft.enabled } : {}),
+            ...("endpoint" in changed || "model" in changed
+              ? { judge_endpoint_url: draft.endpoint.trim(), judge_model: draft.model.trim() }
+              : {}),
+            ...("timeoutSec" in changed ? { judge_timeout_ms: Math.round(Number(draft.timeoutSec) * 1000) } : {}),
           }),
         },
-      )
+      ).catch(() => { throw savedUnseen() })
       if (!res.ok) {
         // Thrown so the footer shows it and keeps the draft: the server's
         // message is the useful one here ("Keeper cannot be enabled without a
         // judge endpoint and model — it is fail-closed, …").
-        throw new Error(await errorFrom(res, `Failed to save (HTTP ${res.status})`))
+        const reason = await errorFrom(res, `Failed to save (HTTP ${res.status})`)
+        throw uncertainWrite(res) ? new UnconfirmedWrite(reason) : new Error(reason)
       }
-      setCfg((await res.json()) as KeeperConfigResponse)
+      const next = await readAnswer<KeeperConfigResponse>(res)
+      if (!next) throw savedUnseen()
+      setCfg(next)
+      return judgeForm(next)
     })
   }
 

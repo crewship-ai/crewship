@@ -97,7 +97,7 @@ func TestCraftOfflineCatalog(t *testing.T) {
 }
 
 func TestCraftOfflineStructuralPair(t *testing.T) {
-	for _, patch := range []string{"ab7f8e84f9c7a654b70f1166fa6baf2e1925d894dbe33ae98b955cf9eaa523ac", "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74", "17787abf2c06759b6b71f31dfec6e462e0369511f756ba4905a28971f0633a8d"} {
+	for _, patch := range []string{"ab7f8e84f9c7a654b70f1166fa6baf2e1925d894dbe33ae98b955cf9eaa523ac", "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74", "17787abf2c06759b6b71f31dfec6e462e0369511f756ba4905a28971f0633a8d", "606f785efb21fc49ea0d8f3f4f0091697ab69af9a5d537e5738485d1ed80525b"} {
 		t.Run(patch[:8], func(t *testing.T) { checkCraftOfflineStructuralPair(t, patch) })
 	}
 }

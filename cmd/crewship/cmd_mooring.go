@@ -31,9 +31,20 @@ import (
 
 func newMooringCommand() *cobra.Command {
 	root := &cobra.Command{Use: "mooring", Short: "Manifest-driven experimental application documents"}
+	short := map[string]string{
+		"apps":            "List the installed document applications and their commands",
+		"create":          "Create an empty private document of an installed application",
+		"read":            "Read a document's manifest and its last confirmed state",
+		"command":         "Change a document with one command; keep the same packet for a retry",
+		"admit":           "Allow one agent run to use one declared command on a document",
+		"revoke":          "Withdraw a permission given with admit",
+		"session":         "Request a live editing session, or refresh one with --reauthorize",
+		"command-session": "Open a native command editor session (experimental, default-off profile)",
+		"provenance":      "List recent agent edits to a non-private Word document and their source chat and message IDs",
+	}
 	for _, op := range []string{"apps", "create", "read", "command", "admit", "revoke", "session", "command-session", "provenance"} {
 		operation := op
-		cmd := &cobra.Command{Use: op, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		cmd := &cobra.Command{Use: op, Short: short[op], Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			client, e := humanWorkbookClient()
 			if e != nil {
 				return e
@@ -101,9 +112,6 @@ func newMooringCommand() *cobra.Command {
 		}
 		if op == "session" {
 			cmd.Flags().Bool("reauthorize", false, "Refresh a still-live joined connection: --file holds {\"connection_ref\":…}")
-		}
-		if op == "command-session" {
-			cmd.Short = "Open a native command editor session (experimental, default-off profile)"
 		}
 		root.AddCommand(cmd)
 	}

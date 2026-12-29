@@ -1,9 +1,11 @@
 "use client"
 
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { HumanDecisionForm } from "@/components/features/approvals/human-decision-form"
 import { isDecisionForm } from "@/lib/decision-form"
 import { useEffect, useState } from "react"
 import Link from "next/link"
+import { entityHref } from "@/lib/entity-links"
 import {
   CheckCircle2,
   CircleDot,
@@ -124,6 +126,7 @@ export function KindActions({
   /** Where the crew this row belongs to lives, when the page could resolve it. */
   crewHref?: string | null
 }) {
+  const startRoutine = useRoutineStart()
   const [busy, setBusy] = useState<string | null>(null)
   const wrap = async (action: string, fn: () => Promise<void>) => {
     setBusy(action)
@@ -796,12 +799,21 @@ export function KindActions({
           </Button>
         )
       }
-      // Retry actually re-fires the routine: POST /pipelines/{slug}/run
-      // with the same inputs that produced the failure (replayed from
-      // the run's inputs_json so dynamic context is preserved). The
-      // payload carries the slug + inputs the writer captured at
-      // failure time. If the slug is missing we fall back to just
-      // marking the inbox item resolved so the user isn't stuck.
+      // Scheduled failures carry a run ID but no slug or replayable inputs.
+      if (typeof item.payload?.pipeline_slug !== "string" || !item.payload.pipeline_slug) {
+        const runId = item.payload?.run_id
+        const hasRun = typeof runId === "string" && runId.length > 0
+        return <div className={DOCK_ROW}>
+          <Button size="sm" variant="ghost" disabled={disabled || busy !== null}
+            onClick={() => wrap("dismissed", async () => onResolve("dismissed"))}>Dismiss</Button>
+          <ReplaceToken item={item} />
+          <Button size="sm" asChild>
+            <Link href={hasRun ? entityHref({ kind: "run", runId }) : "/routines"}>
+              {hasRun ? "Open run" : "Open routines"}
+            </Link>
+          </Button>
+        </div>
+      }
       return (
         <div className={DOCK_ROW}>
           <Button
@@ -819,58 +831,32 @@ export function KindActions({
             disabled={disabled || busy !== null}
             onClick={() =>
               wrap("retried", async () => {
-                // The writer does NOT put `pipeline_slug` or `inputs` on the
-                // payload — alertFailedScheduledRun emits schedule_id,
-                // pipeline_id and run_id, and nothing else. So the old
-                // `payload.pipeline_slug ?? sender_name` read always fell
-                // through to sender_name, which is the SCHEDULE's name, and
-                // POSTed /pipelines/{schedule name}/run. That 404s unless the
-                // two happen to be spelled the same, and the `!slug` guard
-                // never fired because sender_name is always set: the user got
-                // a red toast and the row stayed put.
-                //
-                // Only a real slug is accepted now. Without one there is
-                // nothing to re-fire, and saying so beats a button that
-                // pretends.
-                const slug =
-                  typeof item.payload?.pipeline_slug === "string" ? item.payload.pipeline_slug : ""
+                const slug = item.payload?.pipeline_slug
+                if (typeof slug !== "string" || !slug) return
                 const inputs = (item.payload?.inputs ?? {}) as Record<string, unknown>
-                if (!slug) {
-                  toast.error(
-                    "This run cannot be retried from here — open the routine and run it again",
-                  )
-                  return
-                }
-                // Same try/catch pattern as approve-hire above: fetch()
-                // rejects on network failure (offline, DNS, CORS); the
-                // wrap() helper clears busy state on return, so without
-                // explicit error handling the user sees no toast and
-                // the retry appears to silently succeed.
-                let res: Response
                 try {
-                  res = await apiFetch(
+                  const res = await apiFetch(`/api/v1/inbox/${encodeURIComponent(item.id)}?workspace_id=${encodeURIComponent(item.workspace_id)}`, { cache: "no-store" })
+                  const fresh = res.ok ? await res.json() : null
+                  if (fresh?.id !== item.id || fresh.workspace_id !== item.workspace_id || fresh.kind !== "failed_run" || fresh.payload?.pipeline_slug !== slug) {
+                    throw new Error("We couldn’t verify the current Inbox item. Refresh and try again.")
+                  }
+                  if (fresh.state === "resolved") {
+                    toast.success("This item has already been resolved.")
+                    await onRefresh()
+                    return
+                  }
+                  if (fresh.state !== "read" && fresh.state !== "unread") throw new Error("Refresh the Inbox before retrying.")
+                  await startRoutine(
                     `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/pipelines/${encodeURIComponent(slug)}/run`,
-                    {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json", Prefer: "respond-async" },
-                      body: JSON.stringify({ inputs, triggered_via: "manual" }),
-                    },
+                    { inputs, triggered_via: "manual" },
+                    item.id,
+                    () => onResolve("retried"),
                   )
                 } catch (e) {
-                  toast.error(
-                    e instanceof Error
-                      ? `Retry failed: ${e.message}`
-                      : "Retry failed (network error)",
-                  )
-                  return
-                }
-                if (!res.ok) {
-                  const body = await res.json().catch(() => null)
-                  toast.error(body?.error ?? "Retry failed")
+                  toast.error(e instanceof Error ? e.message : "We couldn’t confirm the start.")
                   return
                 }
                 toast.success(`Routine ${slug} re-queued — see /activity`)
-                await onResolve("retried")
               })
             }
             className="gap-1.5"

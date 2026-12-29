@@ -45,6 +45,10 @@ function setupFetch(routes: Array<(call: MockCall) => Response | null>) {
   const calls: MockCall[] = []
   const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
     const u = typeof url === "string" ? url : url.toString()
+    // The list of workspaces is the shell's own request, and an answer that is no list blocks every other one.
+    if (u.endsWith("/api/v1/workspaces")) {
+      return jsonResponse([{ id: "ws_test", name: "Workspace", slug: "workspace", currentUserRole: "OWNER" }])
+    }
     let body: Record<string, unknown> | undefined
     if (init?.body && typeof init.body === "string") {
       try { body = JSON.parse(init.body) } catch { /* ignore */ }

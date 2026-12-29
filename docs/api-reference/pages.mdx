@@ -345,6 +345,13 @@ client deciding whether to offer the review reads `has_project`. A withdrawn
 application leaves `has_project` true and `has_application` false as well.
 Neither field is omitted when false.
 
+Every page object also carries the read-only boolean `private_audience`: whether
+the page is private now. It is never omitted. A page that was
+[returned to private](#return-a-shared-artifact-to-private) has `private_audience: true`
+even while `artifact_shared_version` still names a version; other members cannot
+open it until a version is shared again, apart from the audited access of a
+workspace OWNER or ADMIN. A reader of a shared page gets `false`.
+
 A panel owned by a crew the caller does not belong to arrives as a **sealed
 placeholder**: it keeps its id, schema and span so the page has the same shape
 for everyone, and carries no data and no provenance. This is decided server-side
@@ -828,7 +835,14 @@ remains as the backstop. A later share starts with no grants.
 Only workbooks and HTML artifact projects can be returned, because only they
 can be shared again: a workbook through
 `POST /api/v1/pages/{slug}/workbook/editors` with `publish: true`, an HTML
-artifact project through `POST /api/v1/pages/{slug}/artifact/share`. Docs
+artifact project through `POST /api/v1/pages/{slug}/artifact/share`. Both
+end the privacy only after a review: send `dry_run: true` to read who can open
+it, then `confirm: true` with that `review_token`. Without it the answer is
+`409 review_required`, and `409 stale_review` when the list changed. Public and
+client links from before are revoked for good by either share. The review lists
+them in `public_links` and `client_links`. For an HTML artifact project,
+`keep_public_links: true` and `keep_client_links: true`, sent with both
+requests, keep them; a workbook share always revokes them. Docs
 documents and native Word and Sheet documents have a private audience but no
 share path yet (#5617); returning one would be one-way, so it is refused with
 `no_reshare_path`. Every 409 body carries a stable `reason` next to `error`.
@@ -1536,7 +1550,7 @@ When the list is empty, `ask.reason` says why:
 | `agent_access_off` | Agents may not use this kind of artifact from chat in this workspace. |
 | `agent_policy` | The workspace policy allows none of the agents' crews. |
 | `unsupported` | An agent reads this kind of page only with its own grant. |
-| `personal_only` | Agents open this document only from its owner's Personal space. |
+| `personal_only` | The document is not in the caller's own Personal space and none of their agents has access to it in Share. |
 | `role_only` | The caller reads the page only through the ADMIN or OWNER role, which is never passed to an agent. |
 | `no_agents` | The caller has no agent to ask. |
 
@@ -3118,7 +3132,7 @@ Saved Document chat previews clear their displayed content and result titles on 
 
 When Documents are enabled, **My space** in Artifacts shows the current user's private Documents within the existing workspace. It does not create another workspace. Custody access to another user's private output belongs to the workspace OWNER and remains a separate audited access path.
 
-Authorized Page index rows include the read-only boolean `private_audience`. A personal view requires both `private_audience: true` and the current user's `owner` reference; an unfiled Page or an ownership reference alone does not establish privacy. Existing `crewship page list --format json` output exposes this classification. Missing audience information is unknown, rather than permission to infer that a Page is public.
+Authorized Page index rows and the page object include the read-only boolean `private_audience`. A personal view requires both `private_audience: true` and the current user's `owner` reference; an unfiled Page or an ownership reference alone does not establish privacy. `crewship page list --format json` and `crewship page get --format json` output expose this classification. Missing audience information is unknown, rather than permission to infer that a Page is public.
 
 The index accepts `audience=personal` for explicitly private Pages owned by the current human, or `audience=all` for the existing authorized catalog. OWNER custody of other people’s private Pages is excluded from the personal view. Unknown audience values return 400. `X-Total-Count` counts only authorized rows matching the audience. Catalog responses use `Cache-Control: no-store`; foreign private metadata requires the existing OWNER audit before its release, and an unavailable audit refuses the response.
 
@@ -3232,11 +3246,14 @@ requires `path`, UTF-8 `content` and `media_type`; omitted files are absent from
 the successor. Existing versions remain retained.
 **Response:** reads return `page_id`, `name`, `slug`, `origin`, `enabled`,
 `can_write`, `can_share`, `can_restore`, `can_send_to_agent`, `can_comment`,
-`latest_version`, `shared_version`, `manifest`, `versions`, `quota` and
+`latest_version`, `shared_version`, `private_audience`, `manifest`, `versions`, `quota` and
 `comments`, plus `artifact_kind: "slides"` when the Slides backend is enabled
 and the selected manifest is a valid authored deck. `can_share`, `can_restore`
 and `can_send_to_agent` are owner capabilities; `can_write` alone never implies
-them. `origin` (`{chat_id,agent_id}` or null) is shown only to the owner.
+them. `private_audience` says whether the Page is private now and is read
+together with `shared_version`, which keeps naming a version after a return to
+private; only the owner and workspace administrators can then open it.
+`origin` (`{chat_id,agent_id}` or null) is shown only to the owner.
 Publication returns `{page_id,slug,version,url,actor}` and leaves the shared pin
 unchanged. It does not retry a conflicting candidate. When `entrypoint` is
 `app.json`, the file is checked first: `400` with `code: "app_invalid"` lists
@@ -3277,7 +3294,7 @@ pin and cannot comment or mutate.
 | --- | --- | --- |
 | GET | `/api/v1/pages/{slug}/artifact/comments` | No body; optional `?version=N`. Returns the same authorized, pinned `ArtifactProjectSnapshot`, including comments. |
 | POST | `/api/v1/pages/{slug}/artifact/restore` | `{base_version,version}` → a new latest version receipt; retained history and the shared pin remain. |
-| POST | `/api/v1/pages/{slug}/artifact/share` | `{base_version,version}` → `{shared_version,url}`. Page grants remain required. `409 app_files_missing` when the version is an App made of blocks and shows files that are not attached to it; they are listed under `missing`. |
+| POST | `/api/v1/pages/{slug}/artifact/share` | `{base_version,version}` → `{shared_version,url}`. Page grants remain required. A private artifact answers `409 review_required`: send the same body with `dry_run: true` to read who can open it, then again with `confirm: true` and that `review_token`. `409 app_files_missing` when the version is an App made of blocks and shows files that are not attached to it; they are listed under `missing`. A share that ends privacy keeps no links from before. `keep_public_links` or `keep_client_links` set to `true` answers `400 share_keeps_no_links` and shares nothing. |
 | GET | `/api/v1/pages/{slug}/artifact/address` | No body → `{name,url,earlier}`. Only for who may share. |
 | PUT | `/api/v1/pages/{slug}/artifact/address` | `{name,reassign?}` → `{name,url,earlier}`. `409 artifact_address_taken` with a free `suggestion`; `409 artifact_address_reassign` for a workspace owner or admin when another artifact of the workspace had the name; `429 artifact_address_tries` after too many tries. |
 | DELETE | `/api/v1/pages/{slug}/artifact/address` | No body → `{name,url,earlier}`, all empty. |
@@ -3404,7 +3421,9 @@ body; optional positive `version` selects a retained snapshot. Editors may read
 history; shared-only readers may select only the shared pin. Without `version`,
 Edit authority or the separately audited administrative read path exposes the
 live canvas; shared-only readers still receive the shared snapshot. **Response:** `{page_id,nodes,order,can_edit,
-can_share,can_comment,read_only,version,latest_version,shared_version,authority_revision,actor,origin}`.
+can_share,can_comment,read_only,version,latest_version,shared_version,private_audience,authority_revision,actor,origin}`.
+`private_audience` says whether the Page is private now, also while
+`shared_version` still names a version.
 `can_share` is true only for the Page's owner with write rights, the same rule
 the share endpoint enforces; Edit and workspace roles do not qualify.
 `read_only` is true while Design is off for the workspace.
@@ -3449,7 +3468,7 @@ concurrent head, 413 capacity, 500 persistence failure, 503 engine unavailable.
 ### `GET /api/v1/pages/{slug}/design/versions`
 
 **Auth:** current Page read and CLI `pages:read`. **Request:** no body.
-**Response:** `{versions,latest_version,shared_version}`. Editors receive retained
+**Response:** `{versions,latest_version,shared_version,private_audience}`. Editors receive retained
 history; readers receive only their authorized shared snapshot. **Statuses:**
 200 success, 401 unauthenticated, 403 invalid scope, 404 unavailable Page or
 shared content, 500 internal failure.

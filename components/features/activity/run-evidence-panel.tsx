@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useMemo } from "react"
 import Link from "next/link"
 import { Copy, FileSearch } from "lucide-react"
@@ -9,6 +10,7 @@ import { DetailCard } from "@/components/ui/detail"
 import { useJournalList } from "@/hooks/use-journal-list"
 import { buildRunEvidence, formatRunEvidence, type RunEvidenceInput } from "@/lib/run-evidence"
 import { relTime } from "@/lib/time"
+import { fullLink } from "@/lib/public-address"
 
 interface Props {
   workspaceId: string
@@ -35,7 +37,7 @@ export function RunEvidencePanel({ workspaceId, run }: Props) {
 
   async function copy(value: string, label: string) {
     try {
-      await navigator.clipboard.writeText(value)
+      await writeClipboard(value)
       toast.success(`${label} copied`)
     } catch {
       toast.error(`Could not copy ${label.toLowerCase()}`)
@@ -45,7 +47,7 @@ export function RunEvidencePanel({ workspaceId, run }: Props) {
   return <DetailCard title="Run evidence" icon={FileSearch} subtitle="Preview before sharing">
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-mono text-xs">{run.runId}</span>
-      <Button type="button" variant="outline" size="sm" onClick={() => void copy(`${window.location.origin}/activity?run=${encodeURIComponent(run.runId)}`, "Link")}>Copy link</Button>
+      <Button type="button" variant="outline" size="sm" onClick={() => void copy(fullLink(`/activity?run=${encodeURIComponent(run.runId)}`), "Link")}>Copy link</Button>
       <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void copy(text, "Evidence") }><Copy className="mr-1.5 h-3.5 w-3.5" />Copy evidence</Button>
       <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => void refresh()}>Refresh evidence</Button>
       <Link className="text-xs text-primary hover:underline" href={view.sourceLinks[0]}>Open source activity ↗</Link>

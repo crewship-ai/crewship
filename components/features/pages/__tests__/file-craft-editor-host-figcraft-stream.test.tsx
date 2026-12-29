@@ -59,7 +59,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); stream
 async function mounted(mine = true) {
   const statuses: NativeCraftHostStatus[] = []
   const leaveRef: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> = { current: null }
-  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="figcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="figcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
   const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -107,7 +107,7 @@ describe("an agent's FigCraft version on the document stream", () => {
     expect(opens()).toHaveLength(1)
     m.client.read.mockResolvedValueOnce({ version: "2", bytes: new Uint8Array([49]), fileFormat: "figcraft", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
     act(() => stream!.enqueue(packet("agent_version", agentVersion("2", "1"))))
-    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2", savedVersion: "2", editing: false }))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "1", savedVersion: "2", editing: false }))
     const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]:last-child"); expect(f).not.toBe(first); return f! })
     act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
     fromFrame({ type: "ready" })

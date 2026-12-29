@@ -13,8 +13,10 @@ export type ArtifactAccessProbe = FrameAccess | "loading" | "unknown" | "chatfil
  * for an address the catalog did not have; it never fetches content. A
  * readable answer means the catalog is behind (a just-made artifact), not a
  * gate, except for a file attached to a chat: the library never lists those.
+ * When the catalog itself failed (`catalogFailed`), it is not behind: the
+ * answer is then "ok" and the library reports its own failure.
  */
-export function useArtifactAccess(workspaceId: string, reference: string | null, enabled: boolean): ArtifactAccessProbe {
+export function useArtifactAccess(workspaceId: string, reference: string | null, enabled: boolean, catalogFailed = false): ArtifactAccessProbe {
   const session = useSessionSafe()
   const signedOut = session?.status === "unauthenticated"
   const probe = useQuery({
@@ -37,6 +39,6 @@ export function useArtifactAccess(workspaceId: string, reference: string | null,
   if (status === 403) return "denied"
   if (status === 404) return "missing"
   if (probe.data?.chatFile) return "chatfile"
-  if (status !== undefined && status >= 200 && status < 300) return "loading"
+  if (status !== undefined && status >= 200 && status < 300) return catalogFailed ? "ok" : "loading"
   return "unknown"
 }

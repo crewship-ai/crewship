@@ -61,6 +61,44 @@ describe("AuthProvider first settle", () => {
     expect(counts.mounts).toBe(1)
   })
 
+  it("takes the server's public address from the session and drops it with it", async () => {
+    mockFetch.mockResolvedValue(okJSON({ ...session("u1"), public_url: "https://crew.example.com" }))
+    const { probe } = await mount()
+    const { fullLink } = await import("@/lib/public-address")
+    await waitFor(() => expect(probe.auth?.status).toBe("authenticated"))
+    expect(fullLink("/p/abc")).toBe("https://crew.example.com/p/abc")
+    mockFetch.mockResolvedValue(okJSON(null))
+    await act(async () => { await probe.auth?.refresh() })
+    expect(fullLink("/p/abc")).toBe(`${window.location.origin}/p/abc`)
+  })
+
+  it("keeps the public address of the newer session when an older answer comes later", async () => {
+    mockFetch.mockResolvedValue(okJSON({ ...session("u1"), public_url: "https://first.example.com" }))
+    const { probe } = await mount()
+    const { fullLink } = await import("@/lib/public-address")
+    await waitFor(() => expect(probe.auth?.status).toBe("authenticated"))
+    let late!: (answer: Response) => void
+    mockFetch.mockReturnValueOnce(new Promise<Response>(resolve => { late = resolve }))
+    const older = probe.auth!.refresh()
+    mockFetch.mockResolvedValue(okJSON({ ...session("u1"), public_url: "https://crew.example.com" }))
+    await act(async () => { await probe.auth!.refresh() })
+    expect(fullLink("/p/abc")).toBe("https://crew.example.com/p/abc")
+    await act(async () => { late(okJSON(session("u1"))); await older })
+    expect(fullLink("/p/abc")).toBe("https://crew.example.com/p/abc")
+  })
+
+  it("forgets the public address on sign-out", async () => {
+    mockFetch.mockResolvedValue(okJSON({ ...session("u1"), public_url: "https://crew.example.com" }))
+    const { probe } = await mount()
+    const { fullLink } = await import("@/lib/public-address")
+    await waitFor(() => expect(probe.auth?.status).toBe("authenticated"))
+    let done: boolean | void = false
+    await act(async () => { done = await probe.auth!.signOut() })
+    expect(done).toBe(true)
+    expect(probe.auth?.status).toBe("unauthenticated")
+    expect(fullLink("/p/abc")).toBe(`${window.location.origin}/p/abc`)
+  })
+
   it.each([
     ["the same person again keeps the tree", session("u1"), session("u1"), 1],
     ["the first person after a signed-out page keeps the tree", null, session("u1"), 1],

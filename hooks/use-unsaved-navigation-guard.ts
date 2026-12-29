@@ -1,11 +1,10 @@
 "use client"
 
-import { useCallback, useLayoutEffect, useRef } from "react"
-import { registerHistoryNavigationGuard } from "@/lib/navigation-history-guard"
+import { useCallback, useId, useLayoutEffect, useRef } from "react"
+import { useLeaveQuestion } from "./use-leave-question"
+import { guardTraversal } from "@/lib/navigation-history-guard"
 import { useNavigationGuard } from "@/hooks/use-navigation-guard"
 import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
-
-const HISTORY_INDEX_KEY = "__crewshipHistoryIndex"
 
 /** Editors pass one confirm() sentence; a leading question becomes the title. */
 function splitQuestion(message: string): { title: string; description?: string } {
@@ -22,15 +21,22 @@ function splitQuestion(message: string): { title: string; description?: string }
  * person chooses Leave. Without the shell (a standalone root, a unit test) it
  * falls back to the browser's confirm(). Reload and closing the tab keep the
  * browser's own prompt — a page cannot replace that one.
+ *
+ * `done`: set once the editor has agreed to close. It is still registered until React takes it away, and what opens in
+ * its place at that moment must not be refused by it, nor ask an editor that is going away. `closer`: see
+ * `DocumentCloser`.
  */
-export function useUnsavedNavigationGuard(enabled: boolean, message: string, prepareLeave?: () => Promise<boolean>) {
+export function useUnsavedNavigationGuard(enabled: boolean, message: string, prepareLeave?: () => Promise<boolean>, { done, closer }: { done?: { readonly current: boolean }; closer?: object | null } = {}) {
   // A traversal repeated after Leave must not be asked about again.
   const passNextTraversal = useRef(false)
   const preparing = useRef(false)
   const prepared = useRef(false)
+  const editor = useId()
+  const question = useLeaveQuestion(enabled && !prepareLeave)
 
   const ask = useCallback(
     (retry: () => void): boolean => {
+      if (done?.current) return true
       if (prepareLeave) {
         if (prepared.current) return true
         if (preparing.current) return false
@@ -45,6 +51,8 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
         return false
       }
       if (!confirmHostMounted()) return window.confirm(message)
+      const signal = question.current
+      if (!signal) return false
       const { title, description } = splitQuestion(message)
       void askConfirm({
         title,
@@ -52,47 +60,25 @@ export function useUnsavedNavigationGuard(enabled: boolean, message: string, pre
         confirmLabel: "Leave",
         cancelLabel: "Keep editing",
         destructive: true,
+        signal,
+        replaceKey: `leave-editor:${editor}`,
       }).then((ok) => {
-        if (ok) retry()
+        if (ok && !signal.aborted) retry()
       })
       return false
     },
-    [message, prepareLeave],
+    [message, prepareLeave, editor, question, done],
   )
-  useNavigationGuard(ask, enabled)
+  useNavigationGuard(ask, enabled, closer)
 
   useLayoutEffect(() => {
     if (!enabled) return
-    let editorHref = window.location.href
     const beforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = ""
     }
-    const onPop = (event: PopStateEvent) => {
-      const editor = new URL(editorHref)
-      // A fragment or an overlay's same-address history entry leaves the
-      // editor mounted. Let that navigation keep its normal behaviour.
-      if (window.location.pathname + window.location.search === editor.pathname + editor.search) {
-        editorHref = window.location.href
-        return true
-      }
-      if (passNextTraversal.current) {
-        passNextTraversal.current = false
-        return true
-      }
-      const target = (event.state as Record<string, unknown> | null)?.[HISTORY_INDEX_KEY]
-      // The early dispatcher returns to this existing history entry and
-      // suppresses the compensating popstate, preserving Forward history.
-      // Leave then repeats the same traversal from wherever the editor is.
-      return ask(() => {
-        const now = (window.history.state as Record<string, unknown> | null)?.[HISTORY_INDEX_KEY]
-        passNextTraversal.current = true
-        if (Number.isInteger(target) && Number.isInteger(now)) window.history.go((target as number) - (now as number))
-        else window.history.back()
-      })
-    }
     if (!prepareLeave) window.addEventListener("beforeunload", beforeUnload)
-    const unregister = registerHistoryNavigationGuard(onPop)
+    const unregister = guardTraversal(ask, passNextTraversal)
     return () => {
       window.removeEventListener("beforeunload", beforeUnload)
       unregister()

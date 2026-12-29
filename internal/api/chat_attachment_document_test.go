@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,6 +124,43 @@ func TestChatAttachmentDocumentIsTheChatsOwnSheet(t *testing.T) {
 	}
 	if !g.libraryLists(t, got.PageID) {
 		t.Fatal("the library leaves out a document shared as an artifact")
+	}
+}
+
+// Refused because too many documents are being made, an opening leaves nothing
+// behind, so the page may ask again: it then makes the file's one document.
+func TestChatAttachmentDocumentAskedAgainAfterBusyIsMadeOnce(t *testing.T) {
+	g := newCrewDocRig(t)
+	for name, busy := range map[string]int{"this person": 2, "the workspace": 4} {
+		expiry := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+		for i := range busy {
+			actor := fmt.Sprintf("someone-%d", i)
+			if name == "this person" {
+				actor = g.f.userID
+			}
+			mustExec(t, g.f.db, `INSERT INTO artifact_storage_reservations(id,workspace_id,page_id,bytes,created_at,expires_at,actor) VALUES(?,?,NULL,1,?,?,?)`,
+				fmt.Sprintf("busy-%d", i), g.f.wsID, expiry, expiry, actor)
+		}
+		pages := g.count(t, `SELECT count(*) FROM pages`)
+		for range 2 {
+			w := g.openInChat(g.upload, "att-doc")
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" || !strings.Contains(w.Body.String(), `"code":"artifact_storage_busy"`) {
+				t.Fatalf("%s at its limit: %d %q %s", name, w.Code, w.Header().Get("Retry-After"), w.Body)
+			}
+		}
+		if made, left := g.count(t, `SELECT count(*) FROM chat_attachment_documents`), g.count(t, `SELECT count(*) FROM pages`); made != 0 || left != pages {
+			t.Fatalf("%s at its limit left %d documents and %d pages, had %d", name, made, left, pages)
+		}
+		mustExec(t, g.f.db, `DELETE FROM artifact_storage_reservations`)
+	}
+	if w := g.openInChat(g.upload, "att-doc"); w.Code != http.StatusCreated {
+		t.Fatalf("asked again with room: %d %s", w.Code, w.Body)
+	}
+	if w := g.openInChat(g.upload, "att-doc"); w.Code != http.StatusOK {
+		t.Fatalf("asked once more: %d %s", w.Code, w.Body)
+	}
+	if n := g.count(t, `SELECT count(*) FROM chat_attachment_documents WHERE attachment_id='att-doc'`); n != 1 {
+		t.Fatalf("documents: %d", n)
 	}
 }
 

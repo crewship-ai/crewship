@@ -1,7 +1,8 @@
 "use client"
 
 import { create } from "zustand"
-import { persist, createJSONStorage } from "zustand/middleware"
+import { persist } from "zustand/middleware"
+import { localPersistStorage } from "@/lib/browser-storage"
 
 // "context" is no longer a chat-side tab (moved to agent canvas), but
 // older persisted user state may still hold it as activeTab. Keep it
@@ -47,7 +48,7 @@ export const useDrawerStore = create<DrawerState>()(
     }),
     {
       name: "crewship-chat-drawer",
-      storage: createJSONStorage(() => localStorage),
+      storage: localPersistStorage(),
       // Width belongs to the signed-in user's server preference, not this
       // browser-wide store. Old persisted widths are ignored on hydration.
       partialize: (s) => ({ mode: s.mode, activeTab: s.activeTab }),

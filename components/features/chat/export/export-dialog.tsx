@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { useState } from "react"
 import { useHotkeys } from "react-hotkeys-hook"
 import { Download, Copy } from "lucide-react"
@@ -116,7 +117,7 @@ export function ExportDialog({ turns, agentName, title, open: openProp, onOpenCh
   const handleCopy = async () => {
     const md = turnsToMarkdown(turns, agentName, title)
     try {
-      await navigator.clipboard.writeText(md)
+      await writeClipboard(md)
       toast.success("Copied to clipboard")
       setOpen(false)
     } catch {

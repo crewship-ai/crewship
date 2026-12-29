@@ -190,19 +190,26 @@ func (c *collaborationHTTPConnection) ensureCurrentGate(ctx context.Context) err
 	return c.ensureCurrentGateForOutput(ctx, false)
 }
 
-// Only already qualified saved DATA / captured Joined continuations may consume
-// a known closed recipient without cancelling others. This never grants a gate.
+// A leaving socket has no delivery authority. Only qualified Saved DATA and
+// captured Joined continuations can also consume a closed, denied recipient.
 func (c *collaborationHTTPConnection) ensureCurrentGateForOutput(ctx context.Context, closedTrigger bool) error {
 	c.deliveryMu.Lock()
+	// close may have won deliveryMu after outputControl sampled the socket.
+	// Refuse before recording a binding failure. The caller still validates
+	// retired tokens, and a real transition error must never be swallowed.
+	c.mu.Lock()
+	drop := c.tearingDown.Load() || (closedTrigger && c.closed)
+	c.mu.Unlock()
+	if drop {
+		c.deliveryMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errCollaborationRecipientDenied
+	}
 	t, err := c.startGateTransition(ctx)
 	c.deliveryMu.Unlock()
 	if err != nil {
-		c.mu.Lock()
-		closed := c.closed
-		c.mu.Unlock()
-		if closedTrigger && closed {
-			return errCollaborationRecipientDenied
-		}
 		c.document.cancel()
 		return err
 	}

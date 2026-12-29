@@ -464,6 +464,9 @@ func TestCovOnbSetupTemplate_AlreadyCompletedConflict(t *testing.T) {
 		t.Errorf("second template setup status = %d, want 409 (CAS guard)", sw.Code)
 	}
 
+	if !strings.Contains(sw.Body.String(), `"code":"onboarding_completed"`) {
+		t.Errorf("missing onboarding_completed code: %s", sw.Body.String())
+	}
 	var lang string
 	if err := db.QueryRow("SELECT preferred_language FROM workspaces WHERE id = ?", wsID).Scan(&lang); err != nil {
 		t.Fatalf("read preferred_language: %v", err)

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -39,6 +40,12 @@ type DockerClient interface {
 type Installer struct {
 	docker DockerClient
 	logger *slog.Logger
+
+	// How features are staged, remembered for the last scratch container: a
+	// build has its own, so the engine is asked once per build.
+	copyMu   sync.Mutex
+	copyFor  string
+	copyExec bool
 }
 
 // NewInstaller creates an Installer that uses docker for container operations.
@@ -149,9 +156,9 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 }
 
 func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string, archive io.Reader) error {
-	useExec, err := inst.rootlessPodmanFeatureCopy(ctx)
+	useExec, err := inst.rootlessPodmanFeatureCopy(ctx, containerID)
 	if err != nil {
-		return err
+		return fmt.Errorf("choose how to copy the feature: %w", err)
 	}
 	if useExec {
 		// Podman's archive API joins the running scratch container's mount
@@ -184,7 +191,7 @@ func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string
 	return err
 }
 
-func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context) (bool, error) {
+func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context, containerID string) (bool, error) {
 	daemon, ok := inst.docker.(interface {
 		Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error)
 		ServerVersion(context.Context, client.ServerVersionOptions) (client.ServerVersionResult, error)
@@ -192,20 +199,34 @@ func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context) (bool, err
 	if !ok {
 		return false, nil
 	}
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	podman, err := dockerutil.DetectPodman(probe, daemon)
-	if err != nil {
-		return false, fmt.Errorf("detect feature copy runtime: %w", err)
+	inst.copyMu.Lock()
+	known, useExec := inst.copyFor == containerID, inst.copyExec
+	inst.copyMu.Unlock()
+	if known {
+		return useExec, nil
 	}
-	if !podman {
-		return false, nil
+
+	var podman bool
+	if err := dockerutil.QueryEngine(ctx, "detect feature copy runtime", func(ctx context.Context) (err error) {
+		podman, err = dockerutil.DetectPodman(ctx, daemon)
+		return err
+	}); err != nil {
+		return false, err
 	}
-	info, err := daemon.Info(probe, client.InfoOptions{})
-	if err != nil {
-		return false, fmt.Errorf("inspect Podman feature copy runtime: %w", err)
+	useExec = false
+	if podman {
+		if err := dockerutil.QueryEngine(ctx, "inspect Podman feature copy runtime", func(ctx context.Context) error {
+			info, err := daemon.Info(ctx, client.InfoOptions{})
+			useExec = err == nil && slices.Contains(info.Info.SecurityOptions, "name=rootless")
+			return err
+		}); err != nil {
+			return false, err
+		}
 	}
-	return slices.Contains(info.Info.SecurityOptions, "name=rootless"), nil
+	inst.copyMu.Lock()
+	inst.copyFor, inst.copyExec = containerID, useExec
+	inst.copyMu.Unlock()
+	return useExec, nil
 }
 
 // execInContainer runs a command inside the container as root (0:0) and returns

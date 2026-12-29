@@ -51,7 +51,10 @@ type craftCreateRig struct {
 // chat: nothing attached, Word and Sheet installed, stand-in engines.
 func newCraftCreateRig(t *testing.T, before func(*artifactPrincipalFixture)) *craftCreateRig {
 	t.Helper()
-	r := &craftCreateRig{chatRunSheetRig: newChatRunSheetRigBefore(t, true, func(f *artifactPrincipalFixture) {
+	// Configure FULL in the DSN so every connection, including a replacement,
+	// is safe for saves without opening all eight connections up front.
+	f, credential := craftScenarioSessionFixture(t)
+	r := &craftCreateRig{chatRunSheetRig: chatRunSheetRigForSession(t, f, credential, true, func(f *artifactPrincipalFixture) {
 		// Creating takes MANAGER or the page.create capability, as for an App.
 		mustExec(t, f.rig.db, `UPDATE workspace_members SET role='MANAGER' WHERE workspace_id=? AND user_id=?`, f.a.WorkspaceID, f.a.HumanUserID)
 		mustExec(t, f.rig.db, `INSERT OR IGNORE INTO crew_members(id,crew_id,user_id,role) VALUES('create-member',?,?,'MEMBER')`, f.a.CrewID, f.a.HumanUserID)
@@ -66,24 +69,6 @@ func newCraftCreateRig(t *testing.T, before func(*artifactPrincipalFixture)) *cr
 		}
 	}), files: map[string][]byte{}}
 	r.db = r.f.rig.db
-	// Saving needs full sync on whichever pooled connection it gets.
-	const pool = 8
-	r.db.SetMaxOpenConns(pool)
-	r.db.SetMaxIdleConns(pool)
-	var conns []*sql.Conn
-	for i := 0; i < pool; i++ {
-		conn, err := r.db.Conn(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = conn.ExecContext(t.Context(), `PRAGMA synchronous=FULL`); err != nil {
-			t.Fatal(err)
-		}
-		conns = append(conns, conn)
-	}
-	for _, conn := range conns {
-		_ = conn.Close()
-	}
 	writer := journal.NewWriter(r.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	r.f.pages.journal = writer

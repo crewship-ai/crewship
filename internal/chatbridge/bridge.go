@@ -302,14 +302,25 @@ type Bridge struct {
 	activeRunsMu sync.Mutex
 	activeRuns   map[string]int
 	// queueClaims: chats whose run slot claimWhileIdle holds for a claim,
-	// not for a run. owedDrains: chats where a message was queued during
-	// such a claim; the claim drains again once it frees the slot, since
-	// no run ends there to drain it. Both guarded by activeRunsMu.
+	// not for a run, or a failed turn that pauses the queue (releaseTurn).
+	// owedDrains: chats where a message was queued meanwhile; the claim
+	// drains again once it frees the slot, since no run ends there to drain
+	// it, and the failed turn pauses again. Both guarded by activeRunsMu.
 	queueClaims map[string]bool
 	owedDrains  map[string]bool
+	// sentNow: the items of a chat promoted with "Send now" while its run
+	// slot was held. The run's last pause leaves them queued (releaseTurn).
+	// Forgotten when the slot is freed. Guarded by activeRunsMu.
+	sentNow map[string][]string
+	// sendNowMu keeps a promotion with its entry in sentNow, and the last
+	// pause of a failed turn, one after the other.
+	sendNowMu sync.Mutex
 	// claimHook, when set (tests only), runs while claimWhileIdle still
 	// holds the chat's run slot, after its claim.
 	claimHook func(chatID string)
+	// turnReleasedHook, when set (tests only), runs once a turn returned and
+	// freed the chat's run slot, before anything that follows a turn.
+	turnReleasedHook func(chatID string)
 
 	// agentRunLock is the cross-surface, per-AGENT exclusivity lock: at most
 	// one live RunAgent exec per agent, regardless of whether it was started
@@ -434,6 +445,7 @@ func New(
 		activeRuns:     make(map[string]int),
 		queueClaims:    make(map[string]bool),
 		owedDrains:     make(map[string]bool),
+		sentNow:        make(map[string][]string),
 		agentRunLock:   NewAgentRunLock(),
 		credentialWake: make(chan struct{}, 1),
 	}
@@ -572,10 +584,18 @@ func terminalRunMeta(startedAt time.Time, acc *orchestrator.Accumulator, extra m
 // ensuring the container is running, persisting the message, and streaming the
 // agent's response back to the client.
 func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), opts ...ws.ChatMessageOption) error {
-	turn := &chatTurn{}
+	return b.handleTurn(ctx, userID, chatID, content, streamFn, &chatTurn{}, opts...)
+}
+
+// handleTurn is HandleChatMessage for a caller that reads what the turn owned.
+func (b *Bridge) handleTurn(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) error {
 	err := b.handleChatMessage(ctx, userID, chatID, content, streamFn, turn, opts...)
+	if b.turnReleasedHook != nil {
+		b.turnReleasedHook(chatID)
+	}
 	// The run slot is free again here: the deferred releases inside ran.
-	// A turn that owned the slot decides what the chat's queue does next.
+	// A turn that owned the slot decides what the chat's queue does next. A
+	// failed one paused it before it freed the slot (releaseTurn).
 	if turn.claimed {
 		if turn.mailboxAgent == "" {
 			// The turn ran, or ended before it took the ledger slot for a
@@ -1110,6 +1130,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// Lets every client replace the queued chip with this message.
 			metadata["queue_item_id"] = msgOpt.QueuedItemID
 		}
+		if msgOpt.ClientMessageID != "" {
+			// Tells the sender's tab its own message from one the same person
+			// sent in another tab, which has to show there.
+			metadata["client_message_id"] = msgOpt.ClientMessageID
+		}
 		if instructionOnly {
 			metadata[NativeCraftInstructionMetadataKey] = true
 		}
@@ -1169,7 +1194,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// is checked again on run (Ask, Page, document and project intents) keep the refusal that
 	// saves nothing; their client puts the message back into the composer. The answer's metadata
 	// (nil when not kept) goes on the refusal's error event.
-	keepable := info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
+	keepable := msgOpt.AcceptDocument == nil && info.Visibility != "group" && (!msgOpt.HumanResume || resend) && !instructionOnly && rerun == nil &&
 		askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil
 	userTurnSaved := msgOpt.UserMessagePersisted
 	// keepNotRunWith is keepNotRun whose note carries noteMeta (B9 marks a
@@ -1397,6 +1422,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					"crew_slug", info.CrewSlug, "error", enqErr)
 				status = "failed"
 				queueState = "failed"
+			} else if res.Status == "pending" {
+				status = "pending"
+				queueState = "waiting"
 			} else if res.AlreadyRunning {
 				status = "running"
 				queueState = "already_running"
@@ -1457,13 +1485,35 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		var enqRefusal error
 		if enqErr != nil {
 			var kept map[string]any
-			enqRefusal, kept = keepNotRun(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", notRunProvisionReason)
+			missing := errors.Is(enqErr, ErrEnvironmentMissing)
+			note := notRunProvisionReason
+			if errors.Is(enqErr, ErrBuildQueueFull) {
+				note = "Your message was saved but did not run. The workspace build queue is full. Send your message again later."
+			}
+			var noteMeta map[string]any
+			if missing {
+				// The note names the image that was gone, so a chat opened
+				// later offers the rebuild only while the crew still selects it.
+				note = notRunEnvironmentMissing
+				noteMeta = map[string]any{"reason": environmentMissingReason, "crew_id": info.CrewID, "crew_slug": info.CrewSlug, "missing_image": info.CachedImage}
+			}
+			enqRefusal, kept = keepNotRunWith(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", note, noteMeta)
 			if errors.Is(enqRefusal, ErrArtifactConsentStale) {
 				return enqRefusal
 			}
 			evtMeta = withNotRun(evtMeta, kept)
 			evtMeta["error"] = enqErr.Error()
 			evtContent = fmt.Sprintf("Could not start build for %s: %s", info.CrewSlug, enqErr.Error())
+			if missing {
+				evtMeta["reason"] = environmentMissingReason
+				evtMeta["missing_image"] = info.CachedImage
+				evtContent = "This crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
+				if kept != nil {
+					evtContent = notRunEnvironmentMissing
+				}
+			}
+		} else if queueState == "waiting" {
+			evtContent = "Your workspace is waiting for a build slot. Your message will run automatically when the workspace is ready."
 		} else {
 			// Actionable, not alarming: this is the first time (or the first
 			// time since its cached image was pruned) that %s needs a build
@@ -1580,7 +1630,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", busyMessageReason(notRunBusyChatReason, hasArtifactRefs))
 		return refusal
 	}
-	defer b.markRunEnd(chatID)
+	defer func() { b.releaseTurn(chatID, turn, turnErr) }()
 	turn.slotAgent = info.AgentID
 
 	// Cross-surface exclusivity: at most one live RunAgent exec per AGENT,
@@ -1800,6 +1850,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	if !alreadySaved {
 		broadcastUserMsg()
+	} else if resend && msgOpt.AcceptDocument != nil {
+		// This turn was saved on its first attempt. Only the original sender
+		// needs to know that the new attempt passed admission.
+		if msgOpt.SendReservation != "" {
+			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("record resend acceptance: %w", err)
+			}
+			b.settleSendWait(msgOpt.SendReservation)
+		}
+		msgOpt.AcceptDocument()
 	}
 
 	b.autoTitle(ctx, chatID, content)

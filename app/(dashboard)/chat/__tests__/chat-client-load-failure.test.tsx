@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 
 // =============================================================================
 // A failed fan-out must not mint a draft on top of a real conversation.
@@ -25,7 +25,8 @@ vi.mock("@/hooks/use-workspace", () => ({
   useWorkspace: () => ({ workspaceId: "ws-1", loading: false }),
 }))
 
-vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
+const live = vi.hoisted(() => new Map<string, (event: unknown) => void>())
+vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: (type: string, handler: (event: unknown) => void) => { live.set(type, handler) } }))
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
 
 // Partial: the page also imports `applyReadOverrides` from this module.
@@ -123,6 +124,32 @@ describe("<ChatClient> — a load failure is reported, not rendered as emptiness
     // The panel is what a minted draft would render. Its absence is the
     // assertion: no conversation was invented against an unknown history.
     expect(screen.queryByTestId("chat-panel")).not.toBeInTheDocument()
+  })
+
+  it("reads the lists again when the connection is back, once, and only when one was lost", async () => {
+    let answer: () => unknown = () => Promise.reject(new TypeError("Failed to fetch"))
+    let reads = 0
+    apiFetchMock.mockImplementation((url: string) => {
+      const u = String(url)
+      if (/\/api\/v1\/agents\/[^/]+\/chats/.test(u)) { reads++; return answer() }
+      if (/\/api\/v1\/agents\?/.test(u)) return ok([riley])
+      return ok({})
+    })
+    const reconnect = () => act(async () => { live.get("realtime.reconnected")?.({}); await new Promise((r) => setTimeout(r, 30)) })
+
+    setUrl("/chat/riley", "")
+    render(<ChatClient />)
+    await waitFor(() => expect(screen.getByTestId("sidebar").getAttribute("data-thread-errors")).toBe("a-riley"))
+    const before = reads
+    answer = () => fail(500)
+    await reconnect()
+    expect(reads).toBe(before + 1)
+    expect(screen.getByTestId("sidebar").getAttribute("data-thread-errors")).toBe("a-riley")
+    answer = () => ok([])
+    await reconnect()
+    expect(screen.getByTestId("sidebar").getAttribute("data-thread-errors")).toBe("(none)")
+    await reconnect()
+    expect(reads).toBe(before + 2)
   })
 
   it("still opens a new conversation when the list genuinely came back empty", async () => {

@@ -3,7 +3,6 @@ package database
 import (
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/featureflags"
@@ -68,25 +67,9 @@ func TestArtifactAgentAccessDefaultOnRespectsExplicitChoices(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "flags.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
+			db := openBeforeMigration(t, artifactAgentAccessDefaultOnVersion)
 			ctx := t.Context()
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			if err = ensureMigrationsTable(ctx, db.DB); err != nil {
-				t.Fatal(err)
-			}
-			var baseline []migration
-			for _, m := range migrations {
-				if m.version < artifactAgentAccessDefaultOnVersion {
-					baseline = append(baseline, m)
-				}
-			}
-			if err = applyRegistry(ctx, db.DB, baseline, logger); err != nil {
-				t.Fatal(err)
-			}
 			exec := func(q string, args ...any) {
 				t.Helper()
 				if _, err := db.ExecContext(ctx, q, args...); err != nil {
@@ -105,7 +88,7 @@ func TestArtifactAgentAccessDefaultOnRespectsExplicitChoices(t *testing.T) {
 			exec(`INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled)
 				SELECT 'o-on',id,?,1 FROM feature_flags WHERE key='artifact_agent_access_modes'`, wsOn)
 
-			if err = applyRegistry(ctx, db.DB, migrations, logger); err != nil {
+			if err := applyRegistry(ctx, db.DB, migrations, logger); err != nil {
 				t.Fatal(err)
 			}
 			// Idempotent: the statement again changes nothing.

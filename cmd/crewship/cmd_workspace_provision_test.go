@@ -110,7 +110,7 @@ func TestWorkspaceProvision_MachineFormats(t *testing.T) {
 				setStubCLI(t, stub.URL())
 				flagFormat = format
 				want := map[string]any{
-					"email": "alice@example.com", "role": "MEMBER",
+					"user_id": "user-1", "email": "alice@example.com", "role": "MEMBER",
 					"created_user": scenario == "new member",
 					"setup_url":    "https://crewship.example.com/reset-password?token=test-only",
 					"expires_at":   "2026-09-08T00:00:00Z",
@@ -172,7 +172,7 @@ func TestMemberProvisionCreateOnlyFlag(t *testing.T) {
 	defer stub.Close()
 	setStubCLI(t, stub.URL())
 	path := "/api/v1/workspaces/" + covWS + "/members/provision"
-	stub.OnPost(path, clitest.JSONResponse(201, map[string]any{"email": "demo@example.test", "role": "MEMBER", "created_user": true, "setup_url": ""}))
+	stub.OnPost(path, clitest.JSONResponse(201, map[string]any{"email": "demo@example.test", "role": "MEMBER", "created_user": true, "setup_url": "https://example.test/setup"}))
 	captureStdoutCovCli2(t, func() {
 		if err := workspaceMemberInviteCmd.RunE(newFlagCmd(map[string]string{"role": "MEMBER"}, map[string]bool{"create-only": true}), []string{"demo@example.test"}); err != nil {
 			t.Fatal(err)
@@ -209,5 +209,98 @@ func TestMemberProvisionCreateOnlyRefusesOldServer(t *testing.T) {
 		if call.Method == "POST" {
 			t.Fatal("provisioning attempted against unsupported server")
 		}
+	}
+}
+
+func TestMemberInviteFullName(t *testing.T) {
+	guardCLIState(t)
+	if workspaceMemberInviteCmd.Flags().Lookup("full-name") == nil {
+		t.Fatal("missing --full-name")
+	}
+	for _, name := range []string{"  Zoë Nováková  ", "   ", ""} {
+		t.Run(name, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setStubCLI(t, stub.URL())
+			flagFormat = "json"
+			path := "/api/v1/workspaces/" + covWS + "/members/provision"
+			stub.OnPost(path, clitest.JSONResponse(201, map[string]any{"email": "member@example.test", "user_id": "member-7", "role": "MEMBER", "created_user": false, "setup_url": ""}))
+			flags := map[string]string{"role": "MEMBER"}
+			if name != "" {
+				flags["full-name"] = name
+			}
+			out := captureStdoutCovCli2(t, func() {
+				if err := workspaceMemberInviteCmd.RunE(newFlagCmd(flags, nil), []string{"member@example.test"}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var result map[string]any
+			if err := json.Unmarshal([]byte(out), &result); err != nil || result["user_id"] != "member-7" {
+				t.Fatal("missing user_id in JSON")
+			}
+			calls := stub.Calls()
+			if len(calls) != 1 || calls[0].Path != path {
+				t.Fatal("expected one provision request")
+			}
+			var body map[string]any
+			if err := json.Unmarshal(calls[0].Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			got, present := body["full_name"]
+			if want := strings.TrimSpace(name); present != (want != "") || present && got != want {
+				t.Fatalf("full_name = %v, present = %t", got, present)
+			}
+		})
+	}
+}
+
+func TestMemberInviteReconcilesWithoutReissuing(t *testing.T) {
+	guardCLIState(t)
+	const member = `{"user":{"email":"ALICE@example.test"},"role":"MEMBER"}`
+	for _, tc := range []struct {
+		name         string
+		status       int
+		roster, want string
+	}{
+		{"lost", 502, "[" + member + "]", "membership and requested role confirmed"},
+		{"partial", 201, "[" + member + "]", "setup-link <email>"},
+		{"already", 409, `[{"email":"alice@example.test","role":"ADMIN"}]`, "different role"},
+		{"missing", 504, "[]", "outcome unknown"},
+		{"ambiguous", 500, "[" + member + "," + member + "]", "outcome unknown"},
+		{"unavailable", 500, `{"error":"secret"}`, "outcome unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setStubCLI(t, stub.URL())
+			path := "/api/v1/workspaces/" + covWS + "/members"
+			stub.OnPost(path+"/provision", clitest.JSONResponse(tc.status, map[string]string{"setup_url": "secret-lost-link", "error": "secret-detail"}))
+			stub.OnGet(path, clitest.JSONResponse(200, json.RawMessage(tc.roster)))
+			err := workspaceMemberInviteCmd.RunE(newFlagCmd(map[string]string{"role": "MEMBER"}, nil), []string{"alice@example.test"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "alice@") {
+				t.Fatal(err)
+			}
+			if len(stub.CallsFor("POST", path+"/provision")) != 1 || len(stub.CallsFor("GET", path)) != 1 || len(stub.Calls()) != 2 {
+				t.Fatal("unexpected repeat or extra request")
+			}
+		})
+	}
+}
+
+func TestMemberInviteIncompleteCreatedResponse(t *testing.T) {
+	guardCLIState(t)
+	for _, extra := range []string{"", `,"created_user":false`, `,"setup_url":""`, `,"created_user":null,"setup_url":""`, `,"created_user":false,"setup_url":null`} {
+		t.Run(extra, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setStubCLI(t, stub.URL())
+			path := "/api/v1/workspaces/" + covWS + "/members"
+			stub.OnPost(path+"/provision", clitest.JSONResponse(201, json.RawMessage(`{"email":"alice@example.test","role":"MEMBER"`+extra+"}")))
+			stub.OnGet(path, clitest.JSONResponse(200, json.RawMessage(`[{"email":"alice@example.test","role":"MEMBER"}]`)))
+			err := workspaceMemberInviteCmd.RunE(newFlagCmd(map[string]string{"role": "MEMBER"}, nil), []string{"alice@example.test"})
+			if err == nil || !strings.Contains(err.Error(), "membership and requested role confirmed") || len(stub.CallsFor("GET", path)) != 1 || len(stub.Calls()) != 2 {
+				t.Fatalf("missing reconciliation: %v", err)
+			}
+		})
 	}
 }

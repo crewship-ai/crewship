@@ -130,6 +130,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
   // A workbook to import into a new Sheet, how far the import is, and what did not come across.
   const [file, setFile] = useState<File | null>(null)
   const [importState, setImportState] = useState<"uploading">()
+  const [discardError, setDiscardError] = useState<string | null>(null)
   const [discarding, setDiscarding] = useState(false)
   const importAbort = useRef<AbortController | null>(null)
   // A Page create has no idempotency key; an unconfirmed one is never repeated.
@@ -226,9 +227,10 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
 
   const busy = create.isPending
   const discardEmpty = async () => {
+    setDiscardError(null)
     setDiscarding(true)
     try { await word.discardEmptyPage(); create.reset(); pageIntent.current = undefined }
-    catch { /* The refusal line stays; the Sheet can still be deleted from the library. */ }
+    catch (error) { setDiscardError(error instanceof Error ? error.message : "Deletion not confirmed. Check the library.") }
     finally { setDiscarding(false) }
   }
   const frozen = busy || kindFrozen
@@ -246,6 +248,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
       return
     }
     let made: Created
+    setDiscardError(null)
     try { made = await create.mutateAsync(kind) } catch { return }
     if (folder) {
       try {
@@ -364,12 +367,12 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
           ? "An empty App. Crews add panels on their next run."
           : kind.make === "canvas" ? "A shared canvas with live presence and retained versions."
           : kind.key === "docs" ? "A blank document. Share it to write together."
-          : `Opens with you holding the lock. Nobody else sees it until you share a version.`}</p>}
+          : `Opens with you holding the lock. Until you share a version, only you and workspace administrators can open it.`}</p>}
       </>}
     </CreateSurfaceBody>
     <CreateSurfaceRefusal message={refusal} />
     {start === "upload" && kind?.key === "sheet" && !busy && create.isError && word.emptyPage && <div className="flex items-center gap-2 px-4 pb-2 text-xs">
-      <span className="min-w-0 flex-1 text-muted-foreground">The empty Sheet was created and the workbook was not stored in it.</span>
+      <span role="status" className="min-w-0 flex-1 text-muted-foreground">{discardError ?? "The empty Sheet was created and the workbook was not stored in it."}</span>
       <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={discarding} onClick={() => void discardEmpty()}>{discarding ? "Deleting…" : "Delete the empty Sheet"}</Button>
     </div>}
     <CreateSurfaceFooter

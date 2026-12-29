@@ -371,3 +371,27 @@ func TestCraftCLITurnsAgentEditsOffAndOn(t *testing.T) {
 		t.Fatalf("a wrong value reached the server: %q %v", sent, err)
 	}
 }
+
+func TestCraftConnectEndSessionEndsTheConnection(t *testing.T) {
+	stub := pageStub(t)
+	base, secret := "/api/v1/pages/health/craft", strings.Repeat("e", 64)
+	stub.OnPost(base+"/sessions", func(*http.Request, []byte) (int, []byte, string) {
+		return 201, []byte(`{"session_token":"` + secret + `","session_id":"tab"}`), "application/json"
+	})
+	stub.OnPost(base+"/sessions/end", func(r *http.Request, _ []byte) (int, []byte, string) {
+		if r.Header.Get("X-Craft-Session") != secret {
+			t.Error("missing session binding")
+		}
+		return 200, []byte(`{"ended":true}`), "application/json"
+	})
+	out, err := runPageCLI(t, `{"action":"end-session"}`+"\n"+`{"action":"acquire"}`+"\n", "craft", "connect", "health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ended") || strings.Contains(out, secret) {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	if len(stub.CallsFor("POST", base+"/sessions/end")) != 1 || len(stub.CallsFor("POST", base+"/lease")) != 0 {
+		t.Fatal("the connection went on after its session ended")
+	}
+}

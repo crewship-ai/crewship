@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -735,6 +737,24 @@ type userSaveRequest struct {
 	// pipeline_trigger.go.
 	Trigger    *triggerRequestBody `json:"trigger,omitempty"`
 	Activation string              `json:"activation,omitempty"`
+	// Expected is what the editor started from: name, description and
+	// definition_hash, each optional. See expectedRoutineState.
+	Expected json.RawMessage `json:"expected,omitempty"`
+}
+
+// expectedRoutineState decodes the optional "expected" object. An unknown field
+// is refused: ignoring it would promise a comparison that never happens.
+func expectedRoutineState(raw json.RawMessage) (*pipeline.ExpectedState, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var expected pipeline.ExpectedState
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&expected); err != nil {
+		return nil, errors.New("expected takes name, description and definition_hash, each a string")
+	}
+	return &expected, nil
 }
 
 // assertAuthorAgentInCrew proves author_agent_id names a live agent of the
@@ -776,6 +796,20 @@ func (h *PipelineHandler) assertAuthorAgentInCrew(w http.ResponseWriter, r *http
 		return false
 	}
 	return true
+}
+
+// keepsActingAgent reports whether the routine already saved under slug has an
+// author agent that assertAuthorAgentInCrew would accept if it were named now:
+// a live agent of the crew this save names.
+func (h *PipelineHandler) keepsActingAgent(ctx context.Context, workspaceID, slug, crewID string) (bool, error) {
+	var keeps bool
+	err := h.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pipelines p
+		JOIN agents a ON a.id = p.author_agent_id AND a.workspace_id = p.workspace_id
+		WHERE p.workspace_id = ? AND p.slug = ? AND p.deleted_at IS NULL
+		  AND a.crew_id = ? AND a.deleted_at IS NULL)`,
+		workspaceID, slug, crewID).Scan(&keeps)
+	return keeps, err
 }
 
 // denyNonPrivilegedFlag writes a 403 and returns true when a save escape-hatch
@@ -829,6 +863,15 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		replyError(w, http.StatusBadRequest, "slug + definition required")
 		return
 	}
+	// Publishing a draft has its own revision check.
+	var expected *pipeline.ExpectedState
+	if publication == nil {
+		var expectedErr error
+		if expected, expectedErr = expectedRoutineState(body.Expected); expectedErr != nil {
+			replyError(w, http.StatusBadRequest, expectedErr.Error())
+			return
+		}
+	}
 	// Both save escape hatches are OWNER/ADMIN-only. One guard per flag, but the
 	// role allow-list lives in a single helper so a policy change (e.g. add a
 	// role, or tighten to OWNER-only) can't drift between the two gates.
@@ -853,6 +896,21 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		replyError(w, http.StatusUnprocessableEntity, err.Error())
 		return
+	}
+
+	// An edit of a deleted routine says so before the checks below judge what
+	// is stored: a deleted routine has no acting agent left to keep, and that
+	// refusal would send the person after the wrong problem. The store checks
+	// again inside the save's transaction.
+	if expected != nil {
+		if _, err := h.store.GetBySlug(r.Context(), workspaceID, body.Slug); errors.Is(err, pipeline.ErrNotFound) {
+			replyError(w, http.StatusNotFound, "This routine was deleted.")
+			return
+		} else if err != nil {
+			h.logger.Error("pipeline save: read the edited routine", "error", err, "slug", body.Slug)
+			replyError(w, http.StatusInternalServerError, "Failed to load pipeline")
+			return
+		}
 	}
 
 	// If author_crew_id is provided, validate the user's agent slugs
@@ -889,9 +947,22 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 	// verb requires an acting agent (issue.comment) cannot run on a routine
 	// that names none — the dispatcher has nothing to inject and the internal
 	// route answers "agent_id is required". Knowable here; refused here.
+	// A re-save that does not mention the agent keeps the stored one
+	// (store.Save), so a rename is judged by that agent.
 	if err := pipeline.ValidateCrewshipActingAgent(dsl, body.AuthorAgentID != ""); err != nil {
-		replyError(w, http.StatusUnprocessableEntity, err.Error())
-		return
+		keeps := false
+		if body.AuthorAgentID == "" {
+			var lookupErr error
+			if keeps, lookupErr = h.keepsActingAgent(r.Context(), workspaceID, body.Slug, body.AuthorCrewID); lookupErr != nil {
+				h.logger.Error("pipeline save: read stored author agent", "error", lookupErr, "slug", body.Slug)
+				replyError(w, http.StatusInternalServerError, "Failed to resolve author agent")
+				return
+			}
+		}
+		if !keeps {
+			replyError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
 	}
 	// Draft-aware resolver so a B→A / A→B cycle authored in the wrong order
 	// is caught: the being-saved draft is fed back for its own slug rather
@@ -957,6 +1028,7 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		Name:                body.Name,
 		Description:         description,
 		PreserveDescription: body.Description == nil,
+		Expected:            expected,
 		DefinitionJSON:      string(body.Definition),
 		Author: pipeline.AuthorMeta{
 			CrewID: body.AuthorCrewID,
@@ -1011,6 +1083,19 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if replyScheduleConflict(w, err) {
+		return
+	}
+	var changed *pipeline.ChangedElsewhereError
+	if errors.As(err, &changed) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "This routine was changed elsewhere. Nothing was saved.",
+			"code":    "changed_elsewhere",
+			"current": changed.Current,
+		})
+		return
+	}
+	if expected != nil && errors.Is(err, pipeline.ErrNotFound) {
+		replyError(w, http.StatusNotFound, "This routine was deleted.")
 		return
 	}
 	if errors.Is(err, pipeline.ErrDraftConflict) {

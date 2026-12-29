@@ -17,6 +17,7 @@ import (
 )
 
 func TestSeedDatasetCraftAppsTurnsSheetAndWordOnOnce(t *testing.T) {
+	t.Parallel()
 	type app struct{ desired, state string }
 	for _, tc := range []struct {
 		name        string

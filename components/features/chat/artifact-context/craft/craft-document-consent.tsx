@@ -4,6 +4,7 @@ import { FileText } from "lucide-react"
 import { Switch } from "@/components/ui/switch"
 import { usePage } from "@/hooks/use-pages"
 import type { OpenDocument } from "../open-document"
+import { ShareWithAgent } from "./share-with-agent"
 
 /**
  * "Allow agent edits" for the Craft document open beside the chat from Files
@@ -37,7 +38,7 @@ export function useCraftDocumentConsent({ scope, doc, exclude, blocked = false, 
   return { pageId, version, allowed: on, setAllowed, sent, metadata }
 }
 
-export function CraftDocumentChip({ workspaceId, pageId, version, allowed, sending, checking, refusal, sentWithConsent, stored = false, onAllowedChange }: {
+export function CraftDocumentChip({ workspaceId, pageId, version, allowed, sending, checking, refusal, shareLifts = false, sentWithConsent, stored = false, onAllowedChange }: {
   workspaceId: string
   pageId: string
   version: string
@@ -45,6 +46,8 @@ export function CraftDocumentChip({ workspaceId, pageId, version, allowed, sendi
   sending: boolean
   checking: boolean
   refusal: string | null
+  /** The person may lift the refusal themselves in Share. */
+  shareLifts?: boolean
   sentWithConsent: boolean
   /** The server keeps this choice for the whole chat; it can be changed while the agent works. */
   stored?: boolean
@@ -74,6 +77,7 @@ export function CraftDocumentChip({ workspaceId, pageId, version, allowed, sendi
         : allowed
         ? "The agent may edit this version for this message only. Naming the file later allows reading only."
         : "The agent can read this document but not change it."}
+      {!sent && !checking && refusal && shareLifts && <>{" "}<ShareWithAgent workspaceId={workspaceId} pageId={pageId} /></>}
     </p>
   </div>
 }

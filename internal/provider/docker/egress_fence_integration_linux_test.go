@@ -58,7 +58,7 @@ func TestEgressFenceIntegration(t *testing.T) {
 	var p *Provider
 	p, err = New(ctx, Config{
 		ContainerPrefix:   network,
-		RuntimeImage:      "alpine:3",
+		RuntimeImage:      alpineTestImage(),
 		DefaultRuntime:    "runc",
 		Network:           network,
 		OutputBasePath:    tmp,
@@ -74,13 +74,12 @@ func TestEgressFenceIntegration(t *testing.T) {
 	}
 	defer p.Close()
 	defer func() { _, _ = p.client.NetworkRemove(context.Background(), network, client.NetworkRemoveOptions{}) }()
-	// CI runners start without alpine:3; the peer and sink below create
-	// containers from it before EnsureCrewRuntime would pull it.
+	// The peer and sink need Alpine before the runtime starts.
 	pullAlpineForTest(ctx, t, p)
 
 	// Peer listening on the crew network: reachable unless the fence holds.
 	peer, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:     &container.Config{Image: "alpine:3", Cmd: []string{"nc", "-lk", "-p", "7000", "-e", "echo", "hi"}},
+		Config:     &container.Config{Image: alpineTestImage(), Cmd: []string{"nc", "-lk", "-p", "7000", "-e", "echo", "hi"}},
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(network)},
 	})
 	if err != nil {
@@ -95,7 +94,7 @@ func TestEgressFenceIntegration(t *testing.T) {
 	// A second listener that holds each connection open, for the
 	// opened-before-the-fence case.
 	sink, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:     &container.Config{Image: "alpine:3", Cmd: []string{"sh", "-c", "while :; do nc -l -p 7001 | while read l; do date +%s%N > /tmp/last; done; done"}},
+		Config:     &container.Config{Image: alpineTestImage(), Cmd: []string{"sh", "-c", "while :; do nc -l -p 7001 | while read l; do date +%s%N > /tmp/last; done; done"}},
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(network)},
 	})
 	if err != nil {
@@ -305,7 +304,7 @@ func TestEgressFenceIntegration(t *testing.T) {
 	if out, err := tb.CombinedOutput(); err != nil {
 		t.Fatalf("build fencetamper: %v\n%s", err, out)
 	}
-	if code := fenceTestNetnsRun(ctx, t, p, cid, "alpine:3", sidecarPath, "--fence-check", "--fence-allow-uids", "1002"); code != 0 {
+	if code := fenceTestNetnsRun(ctx, t, p, cid, alpineTestImage(), sidecarPath, "--fence-check", "--fence-allow-uids", "1002"); code != 0 {
 		t.Fatalf("--fence-check on an intact fence exited %d, want 0", code)
 	}
 	// Two helpers applying at once leave exactly one valid fence, not two
@@ -316,14 +315,14 @@ func TestEgressFenceIntegration(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i] = fenceTestNetnsRun(ctx, t, p, cid, "alpine:3", sidecarPath, "--fence-apply", "--fence-allow-uids", "1002")
+			codes[i] = fenceTestNetnsRun(ctx, t, p, cid, alpineTestImage(), sidecarPath, "--fence-apply", "--fence-allow-uids", "1002")
 		}(i)
 	}
 	wg.Wait()
 	if codes[0] != 0 || codes[1] != 0 {
 		t.Fatalf("concurrent applies exited %v, want both 0 (one valid fence)", codes)
 	}
-	if code := fenceTestNetnsRun(ctx, t, p, cid, "alpine:3", sidecarPath, "--fence-check", "--fence-allow-uids", "1002"); code != 0 {
+	if code := fenceTestNetnsRun(ctx, t, p, cid, alpineTestImage(), sidecarPath, "--fence-check", "--fence-allow-uids", "1002"); code != 0 {
 		t.Fatalf("--fence-check after concurrent applies exited %d, want 0", code)
 	}
 
@@ -350,11 +349,11 @@ func TestEgressFenceIntegration(t *testing.T) {
 		t.Fatalf("concurrent re-fencing stopped the crew: err=%v", err)
 	}
 
-	if code := fenceTestNetnsRun(ctx, t, p, cid, "alpine:3", tamperPath); code != 0 {
+	if code := fenceTestNetnsRun(ctx, t, p, cid, alpineTestImage(), tamperPath); code != 0 {
 		t.Fatalf("fencetamper exited %d", code)
 	}
 	assertExit("tampered (final rule now accepts)", "1001", probe, true)
-	if code := fenceTestNetnsRun(ctx, t, p, cid, "alpine:3", sidecarPath, "--fence-check", "--fence-allow-uids", "1002"); code != 3 {
+	if code := fenceTestNetnsRun(ctx, t, p, cid, alpineTestImage(), sidecarPath, "--fence-check", "--fence-allow-uids", "1002"); code != 3 {
 		t.Fatalf("--fence-check on a tampered fence exited %d, want 3 (present but not valid)", code)
 	}
 

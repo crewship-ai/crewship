@@ -101,7 +101,8 @@ export function CrewEnvironment({
 }: {
   workspaceId: string
   crew: CrewRecord
-  onSaved: () => void
+  /** Resolves once the page has read the saved crew back: only then is nothing pending. */
+  onSaved: () => void | Promise<void>
   /** MANAGER+: runtime edits, start/stop, rebuild (roleCreate on the server). */
   canEdit?: boolean
   /** OWNER/ADMIN: privileged mode, private network, service quotas. */
@@ -157,7 +158,7 @@ export function CrewEnvironment({
         // touches what the Settings tab owns.
         await saveCrew(workspaceId, crew.id, { ...state, name: baseline.name, slug: baseline.slug, description: baseline.description, icon: baseline.icon, color: baseline.color }, baseline)
         if (restartsContainer(changed)) toast.success("Environment saved", { description: "The container restarts with it on the next run." })
-        onSaved()
+        await onSaved()
       } finally {
         setSaving(false)
       }

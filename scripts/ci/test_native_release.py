@@ -31,6 +31,7 @@ class NativeReleaseGateTest(unittest.TestCase):
         self.assertIn(' green', steps[canary])
         self.assertNotIn('\n        if:', steps[sign])
 
+    @unittest.skipUnless(sys.platform == 'linux', 'The C fixture requires Linux mount flags.')
     def test_actual_atime_header_preserves_every_security_and_atime_combination(self):
         root = Path(__file__).resolve().parents[2]
         source = root / 'cmd/crewship-restricted-native-runner/bubblewrap/testdata/atime.c'

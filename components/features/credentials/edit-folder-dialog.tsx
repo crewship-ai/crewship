@@ -10,6 +10,8 @@
  */
 
 import * as React from "react"
+import { useLateEdits } from "@/hooks/use-late-edits"
+import { savedUnseen } from "@/lib/uncertain-write"
 import { FolderCog } from "lucide-react"
 
 import { Input } from "@/components/ui/input"
@@ -27,67 +29,78 @@ import { FOLDER_REVEAL_LABEL, type CredentialFolder, type FolderRevealPolicy } f
 const SELECT =
   "h-9 w-full rounded-md border border-border bg-background px-2.5 text-control text-foreground outline-none focus:border-primary coarse:min-h-[44px]"
 
-export function EditFolderDialog({
-  folder,
-  onOpenChange,
-  canSetPolicy,
-  onSave,
-}: {
+type Props = {
   /** The folder being edited; null keeps the dialog closed. */
   folder: CredentialFolder | null
   onOpenChange: (open: boolean) => void
   /** Owners and admins: may change who can reveal and the lowest tier. */
   canSetPolicy: boolean
   onSave: (id: string, patch: Partial<FolderDraft>) => Promise<CredentialFolder>
-}) {
-  const open = folder !== null
-  const [name, setName] = React.useState("")
-  const [reveal, setReveal] = React.useState<FolderRevealPolicy>("inherit")
-  const [minTier, setMinTier] = React.useState(1)
-  const [remind, setRemind] = React.useState(0)
+}
+
+export function EditFolderDialog({ folder, ...props }: Props) {
+  return folder ? <FolderForm key={folder.id} initial={folder} {...props} /> : null
+}
+
+function FolderForm({ initial, onOpenChange, canSetPolicy, onSave }: Omit<Props, "folder"> & { initial: CredentialFolder }) {
+  const [folder, setFolder] = React.useState(initial)
+  const [name, setName] = React.useState(initial.name)
+  const [reveal, setReveal] = React.useState(initial.reveal_policy)
+  const [minTier, setMinTier] = React.useState(initial.min_security_level)
+  const [remind, setRemind] = React.useState(initial.remind_after_days)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
+  const { sending, settled, edited } = useLateEdits({ name, reveal, minTier, remind })
+  const active = React.useRef(false)
   React.useEffect(() => {
-    if (!folder) return
-    setName(folder.name)
-    setReveal(folder.reveal_policy)
-    setMinTier(folder.min_security_level)
-    setRemind(folder.remind_after_days)
-    setError(null)
-  }, [folder])
+    active.current = true
+    return () => { active.current = false }
+  }, [])
 
   const patch: Partial<FolderDraft> = {}
-  if (folder) {
-    if (name.trim() !== folder.name) patch.name = name.trim()
-    if (remind !== folder.remind_after_days) patch.remind_after_days = remind
-    if (canSetPolicy && reveal !== folder.reveal_policy) patch.reveal_policy = reveal
-    if (canSetPolicy && minTier !== folder.min_security_level) {
-      patch.min_security_level = minTier
-      // The server keeps the default tier at or above the floor.
-      if (folder.default_security_level !== null && folder.default_security_level < minTier) patch.default_security_level = minTier
-    }
+  if (name.trim() !== folder.name) patch.name = name.trim()
+  if (remind !== folder.remind_after_days) patch.remind_after_days = remind
+  if (canSetPolicy && reveal !== folder.reveal_policy) patch.reveal_policy = reveal
+  if (canSetPolicy && minTier !== folder.min_security_level) {
+    patch.min_security_level = minTier
+    // The server keeps the default tier at or above the floor.
+    if (folder.default_security_level !== null && folder.default_security_level < minTier) patch.default_security_level = minTier
   }
   const dirty = Object.keys(patch).length > 0
   const valid = name.trim().length > 0
-  const raising = folder !== null && canSetPolicy && minTier > folder.min_security_level
+  const raising = canSetPolicy && minTier > folder.min_security_level
 
   const submit = async () => {
-    if (!folder || !valid || !dirty || busy) return
+    if (!valid || !dirty || busy) return
+    const { changed } = sending()
     setBusy(true)
     setError(null)
     try {
-      await onSave(folder.id, patch)
+      const saved = await onSave(folder.id, patch)
+      if (!active.current) return
+      if (saved?.id !== folder.id) throw savedUnseen()
+      setFolder(saved)
+      const late = changed()
+      if (late.length) {
+        if (!late.includes("name")) setName(saved.name)
+        if (!late.includes("remind")) setRemind(saved.remind_after_days)
+        if (!late.includes("reveal")) setReveal(saved.reveal_policy)
+        if (!late.includes("minTier")) setMinTier(saved.min_security_level)
+        return
+      }
       onOpenChange(false)
     } catch (err) {
+      if (!active.current) return
       setError(err instanceof Error ? err.message : "Couldn't save the folder.")
     } finally {
+      settled()
       setBusy(false)
     }
   }
 
   return (
-    <CreateSurface open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o) }} size="sm" dirty={dirty} discardLabel="these changes" onSubmit={() => void submit()}>
+    <CreateSurface open onOpenChange={(o) => { if (!busy) onOpenChange(o) }} size="sm" dirty={dirty || edited} discardLabel="these changes" onSubmit={() => void submit()}>
       <CreateSurfaceHeader
         icon={FolderCog}
         context="Vault"

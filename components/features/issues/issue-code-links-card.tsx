@@ -47,6 +47,7 @@ import {
   X,
 } from "lucide-react"
 
+import { useLateEdits } from "@/hooks/use-late-edits"
 import { cn } from "@/lib/utils"
 import { isImeComposing } from "@/lib/ime"
 import { relTime } from "@/lib/time"
@@ -308,6 +309,7 @@ function RowAction({
 function AttachCodeLinkPicker({ edit }: { edit: CodeLinkEdit }) {
   const [open, setOpen] = React.useState(false)
   const [url, setUrl] = React.useState("")
+  const edits = useLateEdits({ url })
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const inputId = React.useId()
@@ -319,9 +321,12 @@ function AttachCodeLinkPicker({ edit }: { edit: CodeLinkEdit }) {
     // Clear first: a stale message under a new attempt reads as this
     // attempt's verdict.
     setError(null)
+    const { changed } = edits.sending()
     try {
       const result = await edit.attach(value)
       if (result.ok) {
+        // Another one is already being typed: it stays open to be attached too.
+        if (changed().length > 0) return
         setUrl("")
         setOpen(false)
         return

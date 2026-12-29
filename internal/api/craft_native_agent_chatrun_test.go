@@ -45,8 +45,13 @@ func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunShe
 func newChatRunSheetRigBefore(t *testing.T, flagOn bool, before func(*artifactPrincipalFixture), attach ...string) *chatRunSheetRig {
 	t.Helper()
 	f, source := originalSessionFixture(t)
+	mustExec(t, f.rig.db, `PRAGMA synchronous=FULL`)
+	return chatRunSheetRigForSession(t, f, source, flagOn, before, attach...)
+}
+
+func chatRunSheetRigForSession(t *testing.T, f *artifactPrincipalFixture, source *auth.OriginalCredential, flagOn bool, before func(*artifactPrincipalFixture), attach ...string) *chatRunSheetRig {
+	t.Helper()
 	db, ws := f.rig.db, f.a.WorkspaceID
-	mustExec(t, db, `PRAGMA synchronous=FULL`)
 	mustExec(t, db, `UPDATE chats SET visibility='private' WHERE id=?`, f.a.ChatID)
 	mustExec(t, db, `DELETE FROM chat_participants WHERE chat_id=?`, f.a.ChatID)
 	mustExec(t, db, `INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_at) VALUES(?,1,1,'2026-10-17T00:00:00Z')`, ws)

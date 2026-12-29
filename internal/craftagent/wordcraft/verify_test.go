@@ -181,8 +181,8 @@ func TestPlansPlaceCommandsOnTheNamedParagraph(t *testing.T) {
 		params string
 		want   string
 	}{
-		"objects":           {planRewrite, `{"paragraph":2,"text":"x"}`, craftagent.ReasonNotSavable},
-		"tracked":           {planRewrite, `{"paragraph":4,"text":"x"}`, craftagent.ReasonNotSavable},
+		"objects":           {planRewrite, `{"paragraph":2,"text":"x"}`, craftagent.ReasonInvalid},
+		"tracked":           {planRewrite, `{"paragraph":4,"text":"x"}`, craftagent.ReasonInvalid},
 		"past the end":      {planStyle, `{"paragraph":5,"style":"Normal"}`, craftagent.ReasonInvalid},
 		"negative":          {planList, `{"paragraph":-1,"kind":"bullet"}`, craftagent.ReasonInvalid},
 		"no such text":      {planFormat, `{"paragraph":3,"text":"pes","bold":true}`, craftagent.ReasonInvalid},
@@ -194,6 +194,11 @@ func TestPlansPlaceCommandsOnTheNamedParagraph(t *testing.T) {
 		if _, err := c.plan(m, json.RawMessage(c.params)); reason(err) != c.want {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// The wrong tool is named with the right one, not with "do not work around it".
+	_, err = planRewrite(m, json.RawMessage(`{"paragraph":2,"text":"x"}`))
+	if r := craftagent.AsRefusal(err); r == nil || r.Retry != craftagent.RetryFix || !strings.Contains(r.Hint, "replace_text") || strings.Contains(r.Hint, "work around") {
+		t.Fatalf("%+v", r)
 	}
 	p, err = planReplace(m, json.RawMessage(`{"find":"^p","replace":"$1"}`))
 	if err != nil || !strings.Contains(commands(p), `"special":false`) {
@@ -256,12 +261,12 @@ func TestTheAgentDoesNotWriteADocumentWhoseImportLeftMarkupOut(t *testing.T) {
 	if !strings.Contains(string(detail), `"part":"word/document.xml"`) || !strings.Contains(string(detail), "urn:x-zz") {
 		t.Fatalf("detail %s", detail)
 	}
-	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"para","text":"Project brief"}],"pages":1,"comments":0}`), readParams{Limit: 10}, []mooring.WordDroppedMarkup{{Part: "word/document.xml", Namespaces: []string{"urn:x-zz"}}}, nil)
+	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"para","text":"Project brief"}],"pages":1,"comments":0}`), readParams{Limit: 10}, []mooring.WordDroppedMarkup{{Part: "word/document.xml", Namespaces: []string{"urn:x-zz"}}}, nil, nil, false)
 	if err != nil || !strings.Contains(string(out), `"writable":false`) || !strings.Contains(string(out), "urn:x-zz") {
 		t.Fatalf("read %s %v", out, err)
 	}
 	// A whole import reads as before.
-	out, _ = readResult([]byte(`{"blocks":[],"pages":1,"comments":0}`), readParams{Limit: 10}, nil, nil)
+	out, _ = readResult([]byte(`{"blocks":[],"pages":1,"comments":0}`), readParams{Limit: 10}, nil, nil, nil, false)
 	if strings.Contains(string(out), "writable") {
 		t.Fatalf("read %s", out)
 	}
@@ -318,7 +323,7 @@ func TestRewriteByRunsKeepsEachRunsPlace(t *testing.T) {
 }
 
 func TestParagraphNumberIncludesHeadingAndSkipsTableAcrossPages(t *testing.T) {
-	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"paragraph","style":"Heading1","text":"Title"},{"index":1,"type":"table"},{"index":2,"type":"paragraph","text":"Body"}]}`), readParams{Start: 1, Limit: 2}, nil, nil)
+	out, err := readResult([]byte(`{"blocks":[{"index":0,"type":"paragraph","style":"Heading1","text":"Title"},{"index":1,"type":"table"},{"index":2,"type":"paragraph","text":"Body"}]}`), readParams{Start: 1, Limit: 2}, nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

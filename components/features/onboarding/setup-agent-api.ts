@@ -267,6 +267,7 @@ async function readErrorDetail(res: Response, fallback: string): Promise<string>
 export async function createOnboardingProposal(
   suggestion: ProposalSuggestion,
   workspaceId: string,
+  suggestionId?: string,
 ): Promise<OnboardingProposal> {
   const res = await apiFetch(
     `/api/v1/onboarding/proposals?workspace_id=${encodeURIComponent(workspaceId)}`,
@@ -275,6 +276,7 @@ export async function createOnboardingProposal(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       crew_name: suggestion.crewName,
+      ...(suggestionId ? { suggestion_id: suggestionId } : {}),
       ...(suggestion.templateSlug ? { template_slug: suggestion.templateSlug } : {}),
       ...(suggestion.crewSlug ? { crew_slug: suggestion.crewSlug } : {}),
       ...(suggestion.crewIcon ? { crew_icon: suggestion.crewIcon } : {}),
@@ -603,7 +605,7 @@ function onboardingCredentialShapeError(provider: string, value: string): string
 export async function validateWorkspaceModelCredential(input: {
   provider: string
   value: string
-}): Promise<PersistCredentialOutcome> {
+}): Promise<PersistCredentialOutcome & { unconfirmed?: boolean }> {
   const shapeError = onboardingCredentialShapeError(input.provider, input.value)
   if (shapeError) return { ok: false, error: shapeError }
   try {
@@ -620,7 +622,9 @@ export async function validateWorkspaceModelCredential(input: {
       return { ok: false, error: await readErrorDetail(res, `Could not validate your token (HTTP ${res.status})`) }
     }
     const data = await res.json().catch(() => null)
-    if (!data || typeof data !== "object") return { ok: false, error: "Malformed credential validation response" }
+    if (!data || typeof data.supported !== "boolean" || (data.supported && typeof data.valid !== "boolean")) {
+      return { ok: false, error: "We couldn’t check your token. Try again." }
+    }
     const result = data as Record<string, unknown>
     if (result.supported !== true) {
       return { ok: false, error: "This credential type cannot be verified before setup." }
@@ -633,7 +637,7 @@ export async function validateWorkspaceModelCredential(input: {
       // failure must not strand a valid credential at the front door. The
       // runtime still surfaces a concrete model/auth failure in chat.
       if (input.provider.toUpperCase() === "ANTHROPIC" && status !== 401 && status !== 403) {
-        return { ok: true }
+        return { ok: true, unconfirmed: true }
       }
       return {
         ok: false,

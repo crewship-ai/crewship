@@ -269,13 +269,7 @@ func TestDocumentIterationManagedBridgeDraftSamePage(t *testing.T) {
 	if err := os.WriteFile(config, []byte(fmt.Sprintf("server: %s\ntoken: %s\nworkspace: %s\n", host.URL, humanToken, "targeted-iteration")), 0600); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(dir, "crewship")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/crewship")
-	build.Dir = root
-	build.Env = nestedGoBuildEnv(t)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("CLI build: %s %v", output, err)
-	}
+	binary := apiCLIBinary(t)
 	command := exec.CommandContext(t.Context(), binary, "run", "principal-agent", "--chat", f.a.ChatID, "--document-target", target, "--no-stream", "Rewrite the introduction; preserve the other paragraph")
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "CREWSHIP_") {

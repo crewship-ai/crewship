@@ -34,7 +34,7 @@ import {
   type RoutineTab,
 } from "@/lib/routine-page"
 import { RoutineDraftBar, RoutinePageHeader, RoutineTabRow } from "./routine-page-header"
-import { RoutineOverviewTab } from "./routine-overview-tab"
+import { RoutineOverviewTab, type RoutineRecordsState } from "./routine-overview-tab"
 import { RoutineStepsTab } from "./routine-steps-tab"
 import { RoutineTriggersTab, useRoutineTriggers } from "./routine-triggers-tab"
 import { RoutineSettingsTab } from "./routine-settings-tab"
@@ -51,18 +51,25 @@ export interface RoutinePageActionContext {
   testingDraft: boolean
 }
 
+export interface RoutineDepthControl {
+  value: DetailDepth
+  onChange: (next: DetailDepth) => void
+}
+
 export interface RoutinePageProps {
   saveGuardRef?: PageSaveGuardRef
   /** The page actions (Test, Run, ⋯ …), rendered into the top bar. */
   actions?: (ctx: RoutinePageActionContext) => React.ReactNode
   /** Put the actions in the page's SubBar (SubBarActions); inline without one. */
   actionsInBar?: boolean
+  /** Simple or Full detail when the host owns it; on its own the page keeps the preference itself. */
+  depthControl?: RoutineDepthControl
   routine: RoutineDetail
-  savedRefresh?: boolean
   workspaceId: string
   crewName?: string
   routines?: Pipeline[]
   records: PipelineRunRecord[]
+  recordsState?: RoutineRecordsState
   lifecycle: "active" | "proposed" | "disabled"
   /** Manager and above: edit steps and settings, publish, test. */
   canEdit: boolean
@@ -83,14 +90,17 @@ export interface RoutinePageProps {
 }
 
 export function RoutinePage(props: RoutinePageProps) {
+  // The bar names what its Save does: a name or a purpose alone goes live at once.
+  const [savesDraft, setSavesDraft] = React.useState(true)
   return (
-    <PageSaveProvider>
+    // `routine` is the older name of `slug` in a link.
+    <PageSaveProvider placeKeys={["slug", "routine", "run"]}>
       <PageSaveGuardBridge guardRef={props.saveGuardRef} />
       <div className="relative flex h-full flex-col">
         <div className="flex-1 overflow-auto pb-24">
-          <RoutinePageBody {...props} />
+          <RoutinePageBody {...props} onSavesDraft={setSavesDraft} />
         </div>
-        <PageSaveBar saveLabel="Save as draft" />
+        <PageSaveBar saveLabel={savesDraft ? "Save as draft" : "Save"} />
       </div>
     </PageSaveProvider>
   )
@@ -137,7 +147,9 @@ function RoutinePageBody({
   workspaceId,
   crewName,
   routines = [],
+  depthControl,
   records,
+  recordsState,
   lifecycle,
   canEdit,
   canManage,
@@ -153,12 +165,13 @@ function RoutinePageBody({
   onDelete,
   actions,
   actionsInBar,
-  savedRefresh,
-}: RoutinePageProps) {
+  onSavesDraft,
+}: RoutinePageProps & { onSavesDraft: (draft: boolean) => void }) {
   const router = useRouter()
   const [tabParam, setTabParam] = useUrlSelection("tab")
   const [viewParam, setViewParam] = useUrlSelection("view")
-  const [storedDepth, setStoredDepth] = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
+  const own = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
+  const [storedDepth, setStoredDepth] = depthControl ? [depthControl.value, depthControl.onChange] : own
   const [visitFull, setVisitFull] = React.useState(false)
   const depth: DetailDepth = visitFull ? "full" : storedDepth === "full" ? "full" : "simple"
   const tab = parseTab(tabParam)
@@ -183,8 +196,9 @@ function RoutinePageBody({
     setStoredDepth(next)
   }
 
-  const editor = useRoutineEditor(workspaceId, routine, onChanged, canEdit, { savedRefresh, onSaved })
+  const editor = useRoutineEditor(workspaceId, routine, onChanged, canEdit, { onSaved })
   useEditorSaveBar(editor)
+  React.useEffect(() => onSavesDraft(editor.saveAsDraft), [onSavesDraft, editor.saveAsDraft])
   const triggers = useRoutineTriggers(workspaceId, routine, lifecycle)
   const files = React.useMemo(() => routine.files ?? routineFilesFromDefinition(routine.definition), [routine.files, routine.definition])
   const publishing = viewParam === "publish" && canEdit && !!routine.draft
@@ -242,7 +256,7 @@ function RoutinePageBody({
         onTest={() => void runTestDraft()}
         onPublish={openPublish}
       />
-      <RoutineTabRow slug={routine.slug} tab={tab} depth={depth} triggers={draftOnly ? undefined : triggers.length} runs={draftOnly ? undefined : routine.invocation_count} onTab={setTab} onDepth={setDepth} />
+      <RoutineTabRow slug={routine.slug} tab={tab} depth={depth} triggers={draftOnly || triggers.unread ? undefined : triggers.rows.length} runs={draftOnly ? undefined : routine.invocation_count} onTab={setTab} onDepth={setDepth} />
 
       <div role="tabpanel" aria-label={tab} className="min-w-0">
         {tab === "overview" && (
@@ -251,7 +265,10 @@ function RoutinePageBody({
             workspaceId={workspaceId}
             depth={depth}
             records={records}
-            triggers={triggers}
+            recordsState={recordsState}
+            triggers={triggers.rows}
+            triggersUnread={triggers.unread}
+            onRetryTriggers={triggers.retry}
             files={files}
             canRun={canRun && !draftOnly && lifecycle === "active"}
             onRun={onRun}
@@ -264,7 +281,7 @@ function RoutinePageBody({
           <RoutineStepsTab routine={routine} workspaceId={workspaceId} editor={editor} canEdit={canEdit} depth={depth} files={files} routines={routines} onTest={canEdit ? (draftOnly ? () => void runTestDraft() : onTest) : undefined} />
         )}
         {tab === "triggers" && (
-          <RoutineTriggersTab workspaceId={workspaceId} routine={routine} lifecycle={lifecycle} depth={depth} rows={triggers} onOpenRun={onOpenRun} onSettings={() => setTab("settings")} />
+          <RoutineTriggersTab workspaceId={workspaceId} routine={routine} lifecycle={lifecycle} depth={depth} rows={triggers.rows} unread={triggers.unread} onRetry={triggers.retry} onOpenRun={onOpenRun} onSettings={() => setTab("settings")} />
         )}
         {tab === "settings" && (
           <RoutineSettingsTab

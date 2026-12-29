@@ -1,0 +1,1 @@
+- **3D models open faster on a computer without a graphics card.** There the page used to stop while the reflections of each model were worked out. Such a computer now shows the model in plain light. With a graphics card nothing changes.

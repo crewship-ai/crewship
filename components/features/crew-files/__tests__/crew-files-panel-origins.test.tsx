@@ -24,12 +24,15 @@ const CHATS = {
   issue: [{ id: "m1", title: "RES-42", kind: "issue", origin: null, started_at: today(5, 0), last_activity_at: today(5, 0), source: { kind: "issue", id: "m1", name: "Check credit policy", slug: "RES-42" } }],
 }
 
-const PLATFORM = (run: string) => [
-  ...["AGENTS.md", "CLAUDE.md", "GEMINI.md"].map(name => row(`c1/scout/runs/${run}/${name}`, { place: "runs" })),
-  row(`c1/scout/runs/${run}/.claude`, { place: "runs", is_dir: true }),
+const made = (run: string, rel: string, at: string, extra: Record<string, unknown> = {}) =>
+  row(`c1/scout/runs/${run}/${rel}`, { place: "runs", rel_path: rel, mod_time: at, ...extra })
+const FOLDER = [
+  made("run_3", "report.md", today(9, 31), { versions: [made("run_2", "report.md", today(9, 20)), made("run_1", "report.md", today(9, 14))] }),
+  made("run_1", "data/Overdue loans.xlsx", today(9, 14), { versions: [] }),
+  made("run_1", "build.py", today(9, 14), { versions: [] }),
 ]
 
-function server(opts: { runs?: unknown[]; chatsFail?: boolean } = {}) {
+function server(opts: { files?: unknown[]; chatsFail?: boolean; filesFail?: boolean; truncated?: boolean } = {}) {
   api.fetch.mockImplementation((url: string) => {
     if (url.includes("/files/activity")) return json([])
     if (url.includes("/chats?")) {
@@ -38,19 +41,12 @@ function server(opts: { runs?: unknown[]; chatsFail?: boolean } = {}) {
       const list = kind.startsWith("direct") ? CHATS.direct : kind === "routine" ? CHATS.routine : CHATS.issue
       return json(list, 200, { "X-Total-Count": String(list.length) })
     }
-    if (url.includes("/runs?") && url.includes("chat_id=chat1")) return json(opts.runs ?? [
-      { id: "run_live", chat_id: "chat1", status: "RUNNING", started_at: today(9, 31) },
-      { id: "run_done", chat_id: "chat1", status: "COMPLETED", started_at: today(9, 14) },
-    ])
-    if (url.includes("/runs?") && url.includes("chat_id=chat2")) return json([{ id: "run_fx", chat_id: "chat2", status: "COMPLETED", started_at: today(8, 5) }])
+    if (url.includes("/chats/chat1/files?")) return opts.filesFail ? json({ error: "Boom" }, 502) : json({
+      files: [...(opts.files ?? FOLDER), ...(url.includes("hidden=true") ? [made("run_1", "AGENTS.md", today(9, 14), { versions: [] })] : [])], truncated: !!opts.truncated })
+    if (url.includes("/chats/chat2/files?")) return json({ files: [made("run_fx", "rates.csv", today(8, 5), { versions: [] })], truncated: false })
     if (url.includes("/runs?")) return json([{ id: "run_step", chat_id: "step1", status: "FAILED", started_at: today(7, 0) }])
     if (url.includes("subdir=scout%2Fattachments%2Fchat1")) return json([row("c1/scout/attachments/chat1/a1/Loan book.xlsx", { place: "chat" })])
     if (url.includes("subdir=scout%2Fattachments")) return json([], 404)
-    // Every run's folder also holds the instruction files the platform wrote before the agent started.
-    if (url.includes("subdir=scout%2Fruns%2Frun_done")) return json([row("c1/scout/runs/run_done/Overdue loans.xlsx", { place: "runs" }), row("c1/scout/runs/run_done/report.pdf", { place: "runs" }), ...PLATFORM("run_done")])
-    if (url.includes("subdir=scout%2Fruns%2Frun_prompt")) return json(PLATFORM("run_prompt"))
-    if (url.includes("subdir=scout%2Fruns%2Frun_live")) return json([], 404)
-    if (url.includes("subdir=scout%2Fruns%2Frun_fx")) return json([row("c1/scout/runs/run_fx/rates.csv", { place: "runs" })])
     if (url.includes("subdir=scout")) return json([row("c1/scout/notes.md"), row("c1/scout/attachments", { is_dir: true }), row("c1/scout/runs", { is_dir: true })], 200, { "X-Crewship-Folder-Actions": "read,write" })
     if (url.includes("subdir=shared")) return json([row("crews/c1/shared/team.csv", { place: "crew_shared" })])
     return json([])
@@ -63,17 +59,22 @@ const item = (name: RegExp | string) => screen.findByRole("treeitem", { name })
 beforeEach(() => { api.fetch.mockReset() })
 
 describe("chat Files panel by origin (Harbor 4)", () => {
-  it("shows This chat with its attachments and runs, the agent's files by origin, and Crew shared", async () => {
+  it("shows This chat as one folder without runs, the agent's files by origin, and Crew shared", async () => {
     server()
     panel()
     expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["chat", "home", "shared"])
     expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
-    // Runs are named by time and state, never by their id.
-    const live = await item(/Today 09:31/)
-    expect(within(live).getByTestId("crew-files-pill").textContent).toBe("Running")
-    const done = await item(/Today 09:14/)
-    await waitFor(() => expect(done.textContent).toContain("2 files"))
-    expect(screen.queryByText(/run_done/)).toBeNull()
+    // What was attached and what the agent made are in one list, right under This chat.
+    const sheet = await item(/Overdue loans\.xlsx/)
+    expect(sheet.getAttribute("aria-level")).toBe("1")
+    expect(sheet.textContent).toContain("in data")
+    expect(screen.getAllByRole("treeitem", { name: /report\.md/ })).toHaveLength(1)
+    // No run, no run count and no way into run records from a chat.
+    const chat = document.querySelector("[data-section=chat]")!.closest("[data-testid=crew-files-card]")!
+    expect(chat.textContent).not.toMatch(/\bruns?\b/i)
+    expect(screen.queryByText(/run_\d/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Run records" })).toBeNull()
+    expect(api.fetch.mock.calls.some(([url]) => String(url).includes("subdir=scout%2Fruns"))).toBe(false)
     // The agent's groups, each with its count; the open chat is not repeated under Other chats.
     expect((await item(/Other chats/)).textContent).toContain("1")
     expect((await item(/^Routines/)).textContent).toContain("1")
@@ -82,40 +83,63 @@ describe("chat Files panel by origin (Harbor 4)", () => {
     expect(await item(/Loose files/)).toBeTruthy()
     expect(await screen.findByText("notes.md")).toBeTruthy()
     expect(await screen.findByText("team.csv")).toBeTruthy()
-    // The chat filter is asked for this chat only.
-    expect(api.fetch.mock.calls.some(([url]) => String(url).includes("/agents/a1/runs?workspace_id=ws&chat_id=chat1"))).toBe(true)
   })
 
-  it("opens a run onto its files, naming the file without an app tag", async () => {
+  it("keeps a file's older versions under it, each one openable", async () => {
+    server()
+    const onPreviewFile = vi.fn()
+    panel({ onPreviewFile })
+    await item(/report\.md/)
+    expect(screen.queryByRole("treeitem", { name: /Version 2/ })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "3 versions of report.md" }))
+    const second = await item(/Version 2/)
+    expect(second.textContent).toContain("Today 09:20")
+    expect(await item(/Version 1/)).toBeTruthy()
+    fireEvent.doubleClick(second)
+    expect(onPreviewFile).toHaveBeenCalledWith(expect.objectContaining({ path: "c1/scout/runs/run_2/report.md", where: "This chat · visible to chat participants" }), expect.anything())
+    fireEvent.click(screen.getByRole("button", { name: "3 versions of report.md" }))
+    expect(screen.queryByRole("treeitem", { name: /Version 2/ })).toBeNull()
+  })
+
+  it("folds scripts under Working files, unless scripts are all there is", async () => {
+    server()
+    const { unmount } = panel()
+    const working = await item(/^Working files/)
+    expect(screen.queryByText("build.py")).toBeNull()
+    fireEvent.click(working)
+    expect(await item(/build\.py/)).toBeTruthy()
+    unmount()
+    server({ files: [made("run_1", "build.py", today(9, 14), { versions: [] })] })
+    panel()
+    expect(await item(/build\.py/)).toBeTruthy()
+    expect(screen.queryByRole("treeitem", { name: /^Working files/ })).toBeNull()
+  })
+
+  it("shows the newest 40 files and folds the older ones", async () => {
+    server({ truncated: true, files: Array.from({ length: 45 }, (_, i) => made(`run_${i}`, `file-${String(i).padStart(2, "0")}.md`, today(8, i), { versions: [] })) })
+    panel()
+    expect(await item(/file-44\.md/)).toBeTruthy()
+    expect(screen.queryByText("file-00.md")).toBeNull()
+    fireEvent.click(await item(/^Older files/))
+    expect(await item(/file-00\.md/)).toBeTruthy()
+    expect(screen.getByText("Only the newest files are listed here.")).toBeTruthy()
+  })
+
+  it("asks for the platform's instruction files only with Show hidden files", async () => {
     server()
     panel()
-    fireEvent.click(await item(/Today 09:14/))
-    const sheet = await item(/Overdue loans\.xlsx/)
-    expect(within(sheet).queryByTestId("crew-files-app")).toBeNull()
-    expect(sheet.getAttribute("aria-level")).toBe("3")
-    expect(await item(/report\.pdf/)).toBeTruthy()
-    // A run with no records left says so.
-    fireEvent.click(await item(/Today 09:31/))
-    expect(await screen.findByText("This run left no files.")).toBeTruthy()
-  })
-
-  it("leaves the platform's instruction files out of a run and its count until Show hidden files", async () => {
-    server({ runs: [{ id: "run_prompt", chat_id: "chat1", status: "COMPLETED", started_at: today(9, 40) }] })
-    panel()
-    const run = await item(/Today 09:40/)
-    await waitFor(() => expect(run.textContent).toContain("0 files"))
-    fireEvent.click(run)
-    expect(await screen.findByText("This run left no files.")).toBeTruthy()
+    await item(/report\.md/)
     expect(screen.queryByText("AGENTS.md")).toBeNull()
-    expect(screen.queryByText("CLAUDE.md")).toBeNull()
-    expect(screen.queryByText("GEMINI.md")).toBeNull()
-    // Still there for whoever needs them.
     fireEvent.click(screen.getByRole("button", { name: "More file actions" }))
     fireEvent.click(screen.getByRole("menuitem", { name: "Show hidden files" }))
     expect(await item(/AGENTS\.md/)).toBeTruthy()
-    expect(await item(/GEMINI\.md/)).toBeTruthy()
-    await waitFor(() => expect(run.textContent).toContain("3 files"))
-    expect(screen.queryByText("This run left no files.")).toBeNull()
+  })
+
+  it("says when the agent's files couldn't be listed, and keeps the attachments", async () => {
+    server({ filesFail: true })
+    panel()
+    expect(await screen.findByText(/^Files couldn’t be listed/)).toBeTruthy()
+    expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
   })
 
   it("opens another chat, a routine with its Failing state, and an issue", async () => {
@@ -125,7 +149,7 @@ describe("chat Files panel by origin (Harbor 4)", () => {
     const fx = await item(/FX rates check/)
     expect(fx.textContent).toContain("CLI")
     fireEvent.click(fx)
-    // One run and nothing attached: the chat opens straight onto that run's files.
+    // Another chat is one folder too.
     expect(await item(/rates\.csv/)).toBeTruthy()
     fireEvent.click(await item(/^Routines/))
     const routine = await item(/Sanctions list check/)
@@ -135,22 +159,20 @@ describe("chat Files panel by origin (Harbor 4)", () => {
   })
 
   it("keeps the empty states honest and says when the origins couldn't be read", async () => {
-    server({ runs: [], chatsFail: true })
+    server({ files: [], chatsFail: true })
     panel()
-    expect(await screen.findByText("Files the agent makes in this chat show up here.")).toBeTruthy()
     expect(await screen.findByText(/couldn’t be sorted by origin/)).toBeTruthy()
     // The real folders still work.
     expect(await screen.findByText("notes.md")).toBeTruthy()
   })
 
-  it("search finds what this chat's runs made and names the run, not its id", async () => {
+  it("search finds what the agent made in this chat", async () => {
     server()
     panel()
-    await item(/Today 09:14/)
+    await item(/report\.md/)
     fireEvent.change(screen.getByRole("searchbox", { name: "Search files" }), { target: { value: "overdue" } })
-    const hit = await item(/Overdue loans\.xlsx/)
-    expect(hit.textContent).toContain("run Today 09:14")
-    expect(hit.textContent).not.toContain("run_done")
+    await waitFor(() => expect(screen.queryByRole("treeitem", { name: /report\.md/ })).toBeNull())
+    expect((await item(/Overdue loans\.xlsx/)).textContent).not.toMatch(/run/)
   })
 
   it("caps a group at six with a way to Crews › Files in the chat, and lists it whole on the agent's Files page", async () => {

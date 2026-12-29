@@ -1,5 +1,6 @@
+import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, within } from "@testing-library/react"
+import { render, screen, fireEvent, within, waitFor } from "@testing-library/react"
 
 import { IssuesPanel, panelKeyOrder, selectionLabel, type IssuesPanelProps } from "../issues-panel"
 import { NO_FILTERS } from "@/hooks/use-issue-filters"
@@ -210,4 +211,16 @@ describe("panel keys", () => {
     expect(selectionLabel({ kind: "saved", id: "v1" }, PROJECTS, VIEWS)).toBe("Launch blockers")
     expect(selectionLabel({ kind: "project", id: "p1" }, PROJECTS, VIEWS)).toBe("Launch v2")
   })
+})
+
+it("Copy link of a project starts with the server's public address", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+  setPublicOrigin("https://crew.example.com")
+  try {
+    setup()
+    fireEvent.keyDown(screen.getByRole("button", { name: "Launch v2 options" }), { key: "Enter" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/issues?project=p1"))
+  } finally { setPublicOrigin("") }
 })

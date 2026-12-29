@@ -27,7 +27,8 @@ import (
 // run's own row stays `running`: it holds its slot while it waits, unlike a
 // parked top-level run.
 func (h *PipelineHandler) runSynchronously(r *http.Request, exec *pipeline.Executor, input pipeline.RunInput) (res, receipt *pipeline.RunResult, err error) {
-	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(r.Context()))
+	runCtx, cancelCause := context.WithCancelCause(context.WithoutCancel(r.Context()))
+	cancelRun := func() { cancelCause(nil) }
 	stopLifecycle := func() bool { return false }
 	if h.lifecycleCtx != nil {
 		stopLifecycle = context.AfterFunc(h.lifecycleCtx, cancelRun)
@@ -100,7 +101,7 @@ func (h *PipelineHandler) runSynchronously(r *http.Request, exec *pipeline.Execu
 		if wait, waited := gate.clientLeft(); waited {
 			return receiptOrOutcome(wait)
 		}
-		cancelRun()
+		cancelCause(pipeline.ErrSyncClientDisconnected)
 		done := <-finished
 		return done.result, nil, done.err
 	}

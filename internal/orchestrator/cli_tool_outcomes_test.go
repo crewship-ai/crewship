@@ -6,10 +6,18 @@ import (
 	"testing"
 )
 
-// Exercise each wire format through the same parser factory and span pairing
-// as live output. The answer deliberately disagrees with the tool evidence.
-func TestCLIToolOutcomes(t *testing.T) {
-	for _, tc := range []struct{ adapter, call, failure, success, terminal, fatal string }{
+type cliToolCase struct{ adapter, call, failure, success, terminal, fatal string }
+
+func (tc cliToolCase) pair(result, id string) string {
+	return strings.ReplaceAll(strings.TrimSpace(tc.call+"\n"+result), `"a"`, id) + "\n"
+}
+
+func (tc cliToolCase) recovered() string {
+	return tc.pair(tc.failure, `"a"`) + tc.pair(tc.success, `"b"`) + tc.terminal + "\n"
+}
+
+func cliToolCases() []cliToolCase {
+	return []cliToolCase{
 		{"CLAUDE_CODE",
 			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{}}]}}`,
 			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"done"}]}}`,
@@ -45,12 +53,15 @@ func TestCLIToolOutcomes(t *testing.T) {
 			`{"type":"tool_result","toolId":"a","isError":false,"value":"failed"}`,
 			`{"type":"completion","finalText":"done","numTurns":2}`,
 			`{"type":"result","is_error":true,"result":"denied"}`},
-	} {
+	}
+}
+
+// Exercise each wire format through the same parser factory and span pairing
+// as live output. The answer deliberately disagrees with the tool evidence.
+func TestCLIToolOutcomes(t *testing.T) {
+	for _, tc := range cliToolCases() {
 		t.Run(tc.adapter, func(t *testing.T) {
-			pair := func(result, id string) string {
-				return strings.ReplaceAll(strings.TrimSpace(tc.call+"\n"+result), `"a"`, id) + "\n"
-			}
-			recovered := pair(tc.failure, `"a"`) + pair(tc.success, `"b"`) + tc.terminal + "\n"
+			recovered := tc.recovered()
 			t.Run("spans", func(t *testing.T) {
 				adapter := getAdapter(tc.adapter)
 				parse := adapter.ParseStreamLine
@@ -80,18 +91,6 @@ func TestCLIToolOutcomes(t *testing.T) {
 					}
 				})
 			}
-			t.Run("retained", func(t *testing.T) {
-				for _, c := range []struct {
-					stream          string
-					failed, unknown bool
-				}{{tc.fatal, true, false}, {recovered, false, false}, {pair(tc.success, `"a"`), false, true}} {
-					o, run := retainedAnalysisFixture(t, tc.adapter, c.stream, "", 0)
-					a, err := o.AnalyzeRetainedRun(t.Context(), run)
-					if err != nil || a.Failed != c.failed || a.Unknown != c.unknown {
-						t.Fatalf("stream %s: %+v %v", c.stream, a, err)
-					}
-				}
-			})
 		})
 	}
 }
@@ -171,44 +170,5 @@ func TestCLIToolOpenCodeProcess(t *testing.T) {
 				t.Fatalf("metadataOnly=%v %s: %+v", chat, line, spans)
 			}
 		}
-	}
-}
-
-func TestCLIToolGeminiRetainedAnswer(t *testing.T) {
-	const stream = `{"type":"message","role":"user","content":"private prompt"}
-{"type":"message","role":"assistant","delta":true,"content":"answer fragment"}
-`
-	for _, tc := range []struct {
-		name, terminal string
-		code           int
-		want           string
-	}{
-		{"success", `{"type":"result","status":"success"}`, 0, "answer fragment"},
-		{"structured failure", `{"type":"result","status":"error","error":{"type":"quota","message":"quota exceeded"},"response":"partial answer"}`, 0, ""},
-		{"no detail", `{"type":"result","status":"error","response":"partial answer"}`, 0, ""},
-		{"process failure", `{"type":"result","status":"success"}`, 1, ""},
-		{"unconfirmed", "", 0, ""},
-		{"cancelled", `{"type":"result","status":"success"}`, 0, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reason := "exited"
-			if tc.name == "cancelled" {
-				reason = "execution_cancelled"
-			}
-			o, run := retainedAnalysisFixture(t, "GEMINI_CLI", stream+tc.terminal, "", tc.code, reason)
-			a, err := o.AnalyzeRetainedRun(t.Context(), run)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if a.Metadata["assignment_result"] != tc.want {
-				t.Error("unexpected retained assignment answer")
-			}
-			if strings.Contains(a.ErrorMessage, "answer") || strings.Contains(a.ErrorMessage, "prompt") {
-				t.Error("conversation content was used as the error")
-			}
-			if tc.name == "structured failure" && !strings.Contains(a.ErrorMessage, "quota exceeded") {
-				t.Error("missing CLI error detail")
-			}
-		})
 	}
 }

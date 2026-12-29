@@ -319,7 +319,9 @@ func (h *IssueHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var op *chatentities.Operation
-	if inboxWrite {
+	// Keep the legacy behaviour for unmarked clients that already send
+	// Idempotency-Key. The issue form opts into the same atomic receipt.
+	if inboxWrite || r.Header.Get("X-Crewship-Issue-Form") == "1" {
 		var handled bool
 		op, handled = h.beginHumanIssueCreate(w, r, tx, crewID, req)
 		if handled {

@@ -13,11 +13,11 @@ it("copies the displayed command and restores its affordance after feedback", as
   await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
   expect(screen.getByRole("button")).toBeEnabled()
 })
-it.each([true, false, "throws"])("falls back to legacy copy in insecure contexts (%s)", (outcome) => {
-  vi.stubGlobal("isSecureContext", false)
+it.each([true, false, "throws"])("falls back to legacy copy in insecure contexts (%s)", async (outcome) => {
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined })
   const exec = vi.fn(() => { if (outcome === "throws") throw new Error("blocked"); return outcome })
   Object.defineProperty(document, "execCommand", { configurable: true, value: exec })
-  const success = vi.fn(); copyText("crewship setup", success)
+  const success = vi.fn(); await act(async () => copyText("crewship setup", success))
   expect(exec).toHaveBeenCalledWith("copy")
   expect(success).toHaveBeenCalledTimes(outcome === true ? 1 : 0)
   expect(document.querySelector("textarea")).toBeNull()

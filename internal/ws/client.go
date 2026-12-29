@@ -95,7 +95,7 @@ func (c *Client) readPump() {
 		case "unsubscribe":
 			c.unsubscribe(msg.Channel)
 		case "ping":
-			c.safeSend(pongMessageBytes)
+			c.safeSend(c.hub.pong())
 		case "send_message":
 			c.hub.logger.Debug("message received", "user_id", c.userID, "channel", msg.Channel)
 			c.handleSendMessage(msg)
@@ -150,6 +150,7 @@ const defaultWriteWait = 10 * time.Second
 const SheetConsentStaleReason = "consent_stale"
 
 func (c *Client) writePump() {
+	var missedChecks int
 	ticker := time.NewTicker(30 * time.Second)
 	defer func() {
 		ticker.Stop()
@@ -168,7 +169,7 @@ func (c *Client) writePump() {
 				return
 			}
 		case <-ticker.C:
-			if !c.writeFrame(pingMessageBytes) {
+			if !c.writeCheckedFrame(pingMessageBytes, &missedChecks) {
 				return
 			}
 		}
@@ -179,6 +180,13 @@ func (c *Client) writePump() {
 // whether the caller should keep the pump running. A failed or timed-out
 // write returns false so writePump exits and the deferred Close runs.
 func (c *Client) writeFrame(msg []byte) bool {
+	return c.writeCheckedFrame(msg, nil)
+}
+
+// Only the ticker supplies a counter. A stalled membership lookup can cost
+// a heartbeat during a long build. Never send an unchecked frame, and close
+// on the third consecutive missed check or immediately on a definitive denial.
+func (c *Client) writeCheckedFrame(msg []byte, missedChecks *int) bool {
 	var authorizer ChannelAuthorizer
 	if c.hub != nil {
 		authorizer = c.hub.channelAuth
@@ -195,6 +203,13 @@ func (c *Client) writeFrame(msg []byte) bool {
 		ctx, cancel := context.WithTimeout(c.ctx, 2*time.Second)
 		allowed, err := gate.CanDeliver(ctx, c.userID, envelope.Channel)
 		cancel()
+		if missedChecks != nil && envelope.Channel == "" {
+			if transientHeartbeatCheck(err) && c.ctx.Err() == nil {
+				(*missedChecks)++
+				return *missedChecks < 3
+			}
+			*missedChecks = 0
+		}
 		if err != nil || !allowed {
 			if page, ok := strings.CutPrefix(envelope.Channel, "page:"); ok && c.hub.isWorkbookPage(page) {
 				// Drop protected frames already queued before revocation. The separate
@@ -222,6 +237,15 @@ func (c *Client) writeFrame(msg []byte) bool {
 		return false
 	}
 	return true
+}
+
+func transientHeartbeatCheck(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	// SQLite extended result codes retain SQLITE_BUSY and SQLITE_LOCKED in the low byte.
+	var coded interface{ Code() int }
+	return errors.As(err, &coded) && (coded.Code()&255 == 5 || coded.Code()&255 == 6)
 }
 
 // costReader is the optional authorizer half of the #3590 money rule.
@@ -269,23 +293,34 @@ func (c *Client) costVisibleFrame(authorizer ChannelAuthorizer, msg []byte) ([]b
 // the same reader that already surfaces auth rejections (#1386); "error" is kept
 // for back-compat with existing consumers (e.g. the dashboard) that key on it.
 func (c *Client) sendError(channel, msg string) {
-	c.safeSend(errorFrame(channel, msg))
+	c.safeSend(errorFrame(channel, msg, ""))
+}
+
+// sendRefusedError is sendError for one refused send_message. It names the send
+// by the client_message_id it carried, so a client with several unconfirmed
+// messages gives back the refused one and no other. Older clients ignore it.
+func (c *Client) sendRefusedError(channel, msg, clientMessageID string) {
+	c.safeSend(errorFrame(channel, msg, clientMessageID))
 }
 
 // trySendError is sendError with a non-blocking enqueue (trySend). Hub
 // sweep/notify goroutines use it so one client's full send buffer can't
 // stall the shared loop; the frame is best-effort there.
 func (c *Client) trySendError(channel, msg string) {
-	c.trySend(errorFrame(channel, msg))
+	c.trySend(errorFrame(channel, msg, ""))
 }
 
 // errorFrame builds the unified error frame shared by sendError/trySendError.
 // See sendError for why the reason appears under both "message" and "error".
-func errorFrame(channel, msg string) []byte {
+func errorFrame(channel, msg, clientMessageID string) []byte {
+	payload := map[string]string{"message": msg, "error": msg}
+	if clientMessageID != "" {
+		payload["client_message_id"] = clientMessageID
+	}
 	resp, _ := json.Marshal(ServerMessage{
 		Type:    "error",
 		Channel: channel,
-		Payload: map[string]string{"message": msg, "error": msg},
+		Payload: payload,
 	})
 	return resp
 }
@@ -468,7 +503,8 @@ type sendMessagePayload struct {
 	// this message to run after it and answer with a private message_queued
 	// frame, instead of refusing it. Clients that omit it keep today's
 	// behaviour.
-	QueueIfBusy bool `json:"queue_if_busy,omitempty"`
+	QueueIfBusy    bool `json:"queue_if_busy,omitempty"`
+	DocumentChoice bool `json:"document_choice,omitempty"`
 	// Chat v5 opt-ins (see ChatMessageOption). Omitted = today's behaviour.
 	DeferOnMissingCredential bool `json:"defer_on_missing_credential,omitempty"`
 	NativeAttachments        bool `json:"native_attachments,omitempty"`
@@ -764,12 +800,44 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		errCh = "session:" + payload.ChatID
 	}
 
+	// Named in every refusal. An id that is not valid is not echoed.
+	refusedID := payload.ClientMessageID
+	if !validClientMessageID(refusedID) {
+		refusedID = ""
+	}
+
 	submissionID := askSubmissionID(payload.Metadata)
+	var documentReply sync.Once
+	var acceptDocument func()
+	var refuseDocument func()
+	if payload.DocumentChoice {
+		if payload.ReceiptID == "" || len(payload.ReceiptID) > 64 || !validClientMessageID(payload.ReceiptID) ||
+			(payload.Metadata["open_document"] == nil && payload.Metadata["artifact_refs"] == nil) || submissionID != "" {
+			c.sendRefusedError(errCh, "invalid document receipt", refusedID)
+			return
+		}
+		// A queue item cannot carry this choice. Even when the sender has not
+		// seen the busy state yet, keep both the text and the choice locally.
+		payload.QueueIfBusy = false
+		payload.DeferOnMissingCredential = false
+		reply := func(kind string) {
+			documentReply.Do(func() {
+				data, _ := json.Marshal(ServerMessage{Type: kind, Channel: errCh, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
+				c.safeSend(data)
+			})
+		}
+		acceptDocument = func() { reply("sheet_send_accepted") }
+		refuseDocument = func() { reply("document_send_refused") }
+	}
 	sendRefusal := func(channel, message string) {
+		if refuseDocument != nil {
+			refuseDocument()
+			return
+		}
 		if submissionID != "" {
 			c.sendAskSubmissionError(channel, submissionID, message, nil)
 		} else {
-			c.sendError(channel, message)
+			c.sendRefusedError(channel, message, refusedID)
 		}
 	}
 
@@ -813,6 +881,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	go func() {
 		channel := "session:" + payload.ChatID
 
+		if refuseDocument != nil {
+			defer refuseDocument()
+		}
 		// Safe retry: a send that repeats an accepted client_message_id is
 		// answered with the original outcome and starts nothing. The id is
 		// claimed before the queue check and the per-person guard below, so
@@ -820,7 +891,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		reservation, releaseReservation, duplicate, reserveErr := c.hub.reserveSend(c.hub.baseRunContext(), c.userID, payload.ChatID, payload.ClientMessageID)
 		defer releaseReservation()
 		if duplicate != nil {
-			c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, duplicate)
+			documentReply.Do(func() { c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, duplicate) })
 			return
 		}
 		if reserveErr != nil {
@@ -918,6 +989,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		// handler's contract intact: it may stream, or not, and the fallback
 		// fires only when nothing was said.
 		var streamedError bool
+		var messageSaved atomic.Bool
 		var askStateMu sync.Mutex
 		askAccepted := false
 		askError := ""
@@ -939,14 +1011,23 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					return
 				}
 			}
-			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && payload.Metadata["artifact_refs"] != nil {
+			if ev.Type == "user_message" && len(payload.ReceiptID) > 0 && len(payload.ReceiptID) <= 64 && (payload.Metadata["artifact_refs"] != nil || acceptDocument != nil) {
 				metadata, _ := ev.Metadata.(map[string]any)
 				if messageID, _ := metadata["message_id"].(string); messageID != "" && metadata["author_user_id"] == c.userID {
-					sheetReceipt.Do(func() {
-						data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
-						c.safeSend(data)
-					})
+					if acceptDocument != nil {
+						acceptDocument()
+					} else {
+						sheetReceipt.Do(func() {
+							data, _ := json.Marshal(ServerMessage{Type: "sheet_send_accepted", Channel: channel, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
+							c.safeSend(data)
+						})
+					}
 				}
+			}
+			if ev.Type == "user_message" {
+				messageSaved.Store(true)
+			} else if ev.Type == "error" && !messageSaved.Load() {
+				ev.Metadata = withClientMessageID(ev.Metadata, refusedID)
 			}
 			if submissionID != "" {
 				askStateMu.Lock()
@@ -963,7 +1044,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				askStateMu.Unlock()
 			}
 			streamStart.Do(func() { run = c.hub.beginSessionRun(payload.ChatID, c) })
-			if ev.Type == "error" {
+			if ev.ReportsFailure() {
 				streamedError = true
 			}
 			run.Emit(ev)
@@ -981,6 +1062,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				MaxTurns:                 clampMaxTurns(payload.MaxTurns),
 				Metadata:                 payload.Metadata,
 				QueueIfBusy:              payload.QueueIfBusy,
+				AcceptDocument:           acceptDocument,
 				DeferOnMissingCredential: payload.DeferOnMissingCredential,
 				NativeAttachments:        payload.NativeAttachments,
 				StreamReasoning:          payload.StreamReasoning,
@@ -1044,10 +1126,14 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			}
 			var accepted *MessageAlreadyAccepted
 			if errors.As(err, &accepted) {
-				c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted)
+				documentReply.Do(func() { c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted) })
 				return
 			}
 			if errors.Is(err, ErrAgentBusy) {
+				if refuseDocument != nil {
+					refuseDocument()
+					return
+				}
 				c.hub.logger.Info("send rejected: agent busy",
 					"session_id", payload.ChatID, "user_id", c.userID)
 				meta := map[string]any{"chat_id": payload.ChatID}
@@ -1069,6 +1155,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					// Waiting would not help: name what holds the agent.
 					meta["code"], meta["work_id"] = HeldForReconciliationCode, held.WorkID
 					notice = held.Notice
+				}
+				if refusedID != "" {
+					meta["client_message_id"] = refusedID
 				}
 				busy, merr := json.Marshal(ServerMessage{
 					Type:    "chat_event",
@@ -1133,4 +1222,22 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			streamFn(ChatEvent{Type: "done", Content: ""})
 		}
 	}()
+}
+
+// withClientMessageID names the send an error event is about while its message
+// is not saved. The metadata is copied: the handler may still hold it.
+func withClientMessageID(metadata any, id string) any {
+	if id == "" {
+		return metadata
+	}
+	known, ok := metadata.(map[string]any)
+	if !ok && metadata != nil {
+		return metadata
+	}
+	named := make(map[string]any, len(known)+1)
+	for key, value := range known {
+		named[key] = value
+	}
+	named["client_message_id"] = id
+	return named
 }

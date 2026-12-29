@@ -126,3 +126,18 @@ func TestCraftNativeWorkbookMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestCraftNativeRepeatedReadsMayBeConfirmed(t *testing.T) {
+	for path, want := range map[string]bool{"/document": true, "/preview": true, "/document/versions/{version}": false} {
+		path = "/api/v1/pages/{slug}/craft" + path
+		doc := buildDocument([]route{{method: "GET", path: path}})
+		operation := doc["paths"].(map[string]any)[path].(map[string]any)["get"].(map[string]any)
+		named := false
+		for _, p := range operation["parameters"].([]map[string]any) {
+			named = named || p["name"] == "If-None-Match"
+		}
+		if _, ok := operation["responses"].(map[string]any)["304"]; ok != want || named != want {
+			t.Errorf("%s: 304 %v, If-None-Match %v, want %v", path, ok, named, want)
+		}
+	}
+}

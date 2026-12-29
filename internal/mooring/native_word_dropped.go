@@ -5,9 +5,10 @@ import (
 	"strings"
 )
 
-// WordDroppedMarkup is one part of an imported Word file with markup in
-// namespaces the file marks ignorable (mc:Ignorable) that the Word document
-// doesn't keep. wordcraft-cli convert records it on the native document
+// WordDroppedMarkup is one part of an imported Word file with markup the Word
+// document doesn't keep: namespaces the file marks ignorable (mc:Ignorable),
+// and the marks of tracked table rows and cells (wordTableMarks, each after
+// the Word namespace and a #), or that they could not be checked. wordcraft-cli convert records it on the native document
 // (importDropped) and warns about it, so the loss is never silent: the
 // document can't give that markup back, in its downloads or after any edit.
 type WordDroppedMarkup struct {

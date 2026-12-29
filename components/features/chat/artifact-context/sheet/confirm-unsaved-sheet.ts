@@ -1,21 +1,49 @@
 import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
+import { shortFileName } from "@/lib/short-file-name"
 import { keptVersionText, type VersionHistoryState } from "@/lib/mooring/version-history-text"
 
+export interface SheetNames {
+  /** The Sheet that is left. */
+  leaves?: string
+  /** The Sheet that opens in its place; null when it has no name yet, undefined when none does. */
+  opens?: string | null
+  /** What lies over it without replacing it. */
+  over?: string
+  /** Why it is asked, where that is not plain: another document the person keeps can be seen only once this one is closed. */
+  returning?: string
+}
+
+function named({ leaves, opens, over }: SheetNames, unconfirmed: boolean) {
+  const left = shortFileName(leaves), next = shortFileName(opens)
+  // Compared as they are shown: two long names may differ only where they are cut.
+  const same = Boolean(left) && (left === next || left === shortFileName(over))
+  const which = left && !same ? "" : ` This warning is about ${unconfirmed ? "" : "unsaved "}changes in the previous Sheet.`
+  const instead = opens === undefined ? "" : next && !same ? ` “${next}” opens instead.` : " The Sheet you’re opening will replace it."
+  return { title: left && !same ? `Leave “${left}”?` : "Leave the previous Sheet?", about: which + instead }
+}
+
 /**
- * `unconfirmed`: the server has not confirmed the last changes, and the editor may hold them as a draft in this browser.
+ * Where a question takes a `signal`, it is withdrawn, as a no, when that aborts: its editor is gone.
+ *
+ * `unconfirmed`: a save was sent or may have been, and nobody knows yet how it ended: it is not called unsaved.
+ *
+ * `names`: for a Sheet that something else may cover just then, so the question says which one it means. When its name
+ * is not known, or what covers or replaces it is called the same, it is "the previous Sheet".
  *
  * Asks, in the app's own dialog, whether to leave a Sheet (or another Craft
  * document, named by `what`) that has changes not saved yet. Without the shell's confirmation host (a standalone root, a test)
  * the Sheet stays open: nothing is lost, and no native dialog is used.
  * Resolves true only on a clear yes.
  */
-export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false): Promise<boolean> {
+export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false, signal?: AbortSignal, names?: SheetNames): Promise<boolean> {
   if (confirmHostMounted()) {
+    const { title, about } = names && !(names.returning && !shortFileName(names.leaves)) ? named(names, unconfirmed) : { title: `Leave this ${what}?`, about: "" }
     return askConfirm({
-      title: `Leave this ${what}?`,
-      description: "It has changes that are not saved yet.",
-      consequences: [{ tone: "lost", text: unconfirmed ? "The server has not confirmed your last changes. If you leave now, they are at most a draft in this browser." : "Changes not saved yet are lost if you leave now." }],
-      confirmLabel: "Leave without saving",
+      title,
+      description: `${unconfirmed ? "We couldn't confirm the save. It may still finish." : "It has changes that are not saved yet."}${about}${names?.returning ? ` ${names.returning}` : ""}`,
+      consequences: [{ tone: "lost", text: unconfirmed ? "If you leave now, you may lose changes." : "Changes not saved yet are lost if you leave now." }],
+      signal,
+      confirmLabel: unconfirmed ? "Leave anyway" : "Leave without saving",
       cancelLabel: "Keep editing",
       destructive: true,
     })
@@ -29,12 +57,13 @@ export function confirmLeaveUnsavedSheet(what = "Sheet", unconfirmed = false): P
  * edit access back and the editor shows the saved version again. Without the
  * shell's confirmation host editing goes on. Resolves true only on a clear yes.
  */
-export function confirmStopEditingUnsaved(): Promise<boolean> {
+export function confirmStopEditingUnsaved(signal?: AbortSignal): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: "Stop editing without saving?",
       description: "Some changes are not saved in the app yet.",
       consequences: [{ tone: "lost", text: "Changes not saved yet are lost if you stop editing now." }],
+      signal,
       confirmLabel: "Stop editing without saving",
       cancelLabel: "Keep editing",
       destructive: true,
@@ -78,13 +107,14 @@ export function confirmShareUncalculated(message: string): Promise<boolean> {
  * Asks, in the app's own dialog, whether to put changes kept in this browser back into the editor
  * although someone saved the document since they were made (they were made on `draftVersion`, the
  * document is now at `currentVersion`). Yes saves them as a new version on top; the other changes stay
- * in their own version, which can be opened only when `history` is on. Without the shell's confirmation host nothing is restored.
+ * in their own version, which can be opened only when `history` is on. `own`: the server named this person as the
+ * author of `currentVersion`. Without the shell's confirmation host nothing is restored.
  */
-export function confirmRestoreOverNewer(draftVersion: string, currentVersion: string, history: VersionHistoryState = "unknown"): Promise<boolean> {
+export function confirmRestoreOverNewer(draftVersion: string, currentVersion: string, history: VersionHistoryState = "unknown", own = false): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: "Restore your changes over a newer version?",
-      description: `Your changes were made on version ${draftVersion}. Someone saved version ${currentVersion} since.`,
+      description: `Your changes were made on version ${draftVersion}. ${own ? "You" : "Someone"} saved version ${currentVersion} since.`,
       consequences: [
         { tone: "kept", text: "Your changes are saved as a new version on top." },
         { tone: "warn", text: `What changed in version ${currentVersion} is not in that new version. ${keptVersionText(currentVersion, history)}` },
@@ -101,7 +131,7 @@ export function confirmRestoreOverNewer(draftVersion: string, currentVersion: st
  * rewrites it (`what` names the document, `description` and `lost` say what may not survive). Without the shell's
  * confirmation host nothing is saved. Resolves true only on a clear yes.
  */
-export function confirmFirstFileSave(what: string, { description, lost }: { description: string; lost: string }): Promise<boolean> {
+export function confirmFirstFileSave(what: string, { description, lost }: { description: string; lost: string }, signal?: AbortSignal): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: `Save changes to this ${what.toLowerCase()}?`,
@@ -110,6 +140,7 @@ export function confirmFirstFileSave(what: string, { description, lost }: { desc
         { tone: "warn", text: lost },
         { tone: "kept", text: "The uploaded file stays unchanged as version 1. Your changes become version 2." },
       ],
+      signal,
       confirmLabel: "Save as version 2",
       cancelLabel: "Not now",
     })

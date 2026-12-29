@@ -78,6 +78,7 @@ test.describe("/approvals by role", () => {
   }
 
   test("MEMBER lands in the Inbox and never loads the approvals queue", async ({ page }) => {
+    await page.clock.install()
     await loginAs(page, "member-baseline@crewship.local")
     await seed(page)
     const approvalCalls: string[] = []
@@ -86,8 +87,8 @@ test.describe("/approvals by role", () => {
     })
     await page.goto("/approvals")
     await page.waitForURL(/\/inbox\?attention=approvals/, { timeout: 10_000 })
-    await page.waitForLoadState("domcontentloaded")
-    await page.waitForTimeout(1_000)
+    await expect(page.locator("[data-slot=secondary-panel][data-panel-id=inbox]")).toBeVisible()
+    await page.clock.runFor(1_000)
     expect(approvalCalls).toEqual([])
   })
 

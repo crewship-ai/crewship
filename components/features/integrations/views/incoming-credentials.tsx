@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { Copy } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { Button } from "@/components/ui/button"
@@ -9,6 +10,7 @@ import {
   CreateSurfaceField,
   CreateSurfaceHeader,
 } from "@/components/layout/create-surface"
+import { fullLink } from "@/lib/public-address"
 import type { IncomingTarget } from "../incoming-model"
 
 export interface Reveal {
@@ -17,11 +19,11 @@ export interface Reveal {
   target: IncomingTarget
 }
 export function absolute(path: string) {
-  return new URL(path, window.location.origin).toString()
+  return fullLink(path)
 }
 export async function copy(value: string) {
   try {
-    await navigator.clipboard.writeText(value)
+    await writeClipboard(value)
     toast.success("Copied")
   } catch {
     toast.error("Could not copy; select and save the value manually.")

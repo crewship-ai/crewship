@@ -12,6 +12,7 @@ import { loginStorageState } from "./auth"
 import { trackPage } from "./created"
 import { expect, prdRequirement, test } from "./fixtures"
 import { HERO, grantRead, heroOf, pinWorkspace, preview, projectSlug, publish, snapshot, threeScreens, wsQuery } from "./project/project-api"
+import { shareArtifact } from "./share-artifact"
 
 const V1 = "Welcome to the PRD default cafe"
 const V2 = "Welcome to the PRD default cafe, open 8-18"
@@ -81,7 +82,7 @@ test.describe("project default", () => {
       expect((await snapshot(request, ws.id, slug)).latest_version, "the conflict made no version").toBe(2)
 
       // Share exactly v2.
-      const shared = await request.post(`/api/v1/pages/${encodeURIComponent(slug)}/artifact/share?${q}`, { data: { base_version: 2, version: 2 } })
+      const shared = await shareArtifact(request, ws.id, slug, 2, 2)
       expect(shared.status(), await shared.text()).toBe(200)
       const shareBody = (await shared.json()) as { shared_version: number; url: string }
       expect(shareBody.shared_version).toBe(2)
@@ -150,7 +151,8 @@ test.describe("project default", () => {
       }
       expect(hidden, "Projects are hidden while the workspace has them off").toEqual({ read: 404, create: 404 })
       await page.goto(`${artifactPath}?${q}`)
-      await expect(page.getByRole("heading", { name })).toBeVisible({ timeout: 60_000 })
+      // The list beside it has a heading of the same name.
+      await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible({ timeout: 60_000 })
       await expect(preview(page).locator(HERO)).toHaveCount(0)
       await page.screenshot({ path: test.info().outputPath("workspace-off.png"), fullPage: true })
 

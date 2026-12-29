@@ -209,14 +209,14 @@ func TestProvisionTrigger_AlreadyRunningReturnsProblemDetails(t *testing.T) {
 	}
 }
 
-// TestEnqueueForCrew_RateLimitDoesNotPublishGhostJob verifies the
+// TestManualProvisionRateLimitDoesNotPublishGhostJob verifies the
 // TOCTOU window between "publish pending job" and "acquire rate-limit
 // slot" is closed. Previously a caller rejected by the limiter would
 // leave a transient pending row visible to a concurrent caller, who
 // would falsely report AlreadyRunning for a build that never started.
 // After the fix, the rejected caller never published a row and a
 // follow-up call sees a clean slate.
-func TestEnqueueForCrew_RateLimitDoesNotPublishGhostJob(t *testing.T) {
+func TestManualProvisionRateLimitDoesNotPublishGhostJob(t *testing.T) {
 	db := setupTestDB(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	// We need a non-nil provisioner; pass a synthetic one and don't
@@ -249,7 +249,7 @@ func TestEnqueueForCrew_RateLimitDoesNotPublishGhostJob(t *testing.T) {
 
 	// First call must hit the limiter and bail. Crucially it must NOT
 	// leave a "pending" row in h.jobs.
-	_, err := h.EnqueueForCrew(context.Background(), crewID, wsID)
+	_, err := h.enqueueForCrew(context.Background(), crewID, wsID, false)
 	if err == nil {
 		t.Fatal("expected ErrRateLimited, got nil")
 	}

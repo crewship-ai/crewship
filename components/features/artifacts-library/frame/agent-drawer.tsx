@@ -93,7 +93,7 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
     try {
       const ok = await send.send(prompt.trim(), scope)
       setResult(ok ? "Sent to the agent." : "Not sent. Nothing changed; try again.")
-      if (ok) setPrompt("")
+      if (ok) setPrompt(now => now === prompt ? "" : now)
     } catch {
       setResult("Not sent. Nothing changed; try again.")
     } finally { setSending(false) }

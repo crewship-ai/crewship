@@ -57,6 +57,13 @@ export function restrictedLegacyPath(pathname: string, surfaces: readonly Restri
   return surfaces.some((s) => under(pathname, RESTRICTED_LEGACY_PATHS[s]))
 }
 
+/** The server answered, and the person can open nothing but their own account
+ *  settings. Something may be shared with them all the same: a crew has no
+ *  screen. An empty list is not that answer, it is a missing one. */
+export function nothingToOpen(surfaces: readonly RestrictedSurface[] | null): boolean {
+  return surfaces !== null && surfaces.length > 0 && surfaces.every((s) => s === "account_security")
+}
+
 /** Where a restricted session lands instead of the dashboard: chat when it has
  *  it, otherwise its first surface, otherwise nowhere. */
 export function restrictedHome(surfaces: readonly RestrictedSurface[]): string | null {

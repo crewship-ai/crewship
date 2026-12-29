@@ -1,5 +1,6 @@
 "use client"
 
+import { randomUUIDv4 } from "@/lib/random-id"
 import { useCallback } from "react"
 
 import { pageSlug } from "@/lib/pages/page-slug"
@@ -7,7 +8,7 @@ import { useWordDocumentCreation } from "@/components/features/pages/use-word-do
 import { isWorkbookName, workbookBaseName } from "./workbook-file"
 import { uploadWorkbook, workbookUploadLimitBytes, WORKBOOK_REFUSAL } from "./workbook-upload"
 
-const freeSlug = (name: string) => `${pageSlug(name, "sheet", 48)}-${crypto.randomUUID().slice(0, 8)}`
+const freeSlug = (name: string) => `${pageSlug(name, "sheet", 48)}-${randomUUIDv4().slice(0, 8)}`
 
 /**
  * One creation intent per chat draft or selected crew file. Only a confirmed

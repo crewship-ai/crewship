@@ -29,6 +29,11 @@ beforeEach(() => {
  setArtifactDraftStore({
   capture: async () => [], removeCaptured: async rows => { for(const row of rows) disk.delete(JSON.stringify(row.row)) },
   get: async key => disk.get(JSON.stringify(key)),
+  migrate: async (key, expected, text, _revision, current) => {
+   if (disk.get(JSON.stringify(key)) !== expected?.text || !current()) return false
+   disk.set(JSON.stringify(key), text)
+   return true
+  },
   put: (key, text) => new Promise<void>(resolve => { const done = () => { disk.set(JSON.stringify(key), text); resolve() }; if (hold) held.push(done); else done() }),
   delete: async key => { disk.delete(JSON.stringify(key)) },
   purge: async () => { disk.clear() },
@@ -40,8 +45,19 @@ async function editSource() {
  fireEvent.click(screen.getByRole("button",{name:"Edit source"}))
 }
 afterEach(() => { cleanup(); vi.clearAllMocks(); state.data.can_write = true; state.user = "owner"; localStorage.clear(); setArtifactDraftStore(undefined) })
+it.each([[true, "Version 1 · was shared", "Open the version that was shared: 1"], [false, "Version 1 · shared", "Open shared version 1"]])("names the version marked as shared by whether the snapshot is private: %s", (isPrivate, option, link) => {
+ const previous = state.data
+ state.data = { ...previous, private_audience: isPrivate } as typeof previous
+ try {
+  render(<ArtifactProject workspaceId="w" slug="demo" />)
+  expect(screen.getByRole("link", { name: link })).toBeInTheDocument()
+  expect(screen.getByRole("option", { name: option })).toBeInTheDocument()
+ } finally { state.data = previous }
+})
 it("switches screens, restores with the latest base and shares only the selected version", async () => {
- vi.mocked(apiFetch).mockImplementation(async () => Response.json({ manifest: { version: 1 }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
+ vi.mocked(apiFetch).mockImplementation(async url => String(url).includes("/artifact/share?")
+  ? Response.json({ ends_private: true, version: 1, latest_version: 2, subjects: [{ subject_type: "user", label: "Ada", sees: "shared", can_edit: false, can_comment: false, via_folder: false }], withheld_crews: false, withheld_can_edit: false, folder_agents: "none", public_links: [], client_links: [], review_token: "list-1" })
+  : Response.json({ manifest: { version: 1, entrypoint: "index.html", files: [{ path: "index.html", media_type: "text/html", content: "<h1>x</h1>" }] }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
  render(<QueryClientProvider client={new QueryClient()}><ArtifactProject workspaceId="w" slug="demo" /></QueryClientProvider>)
  fireEvent.click(screen.getByRole("button", { name: "details.html" }))
  expect(screen.getByRole("button", { name: "details.html" })).toHaveAttribute("data-variant", "secondary")
@@ -50,10 +66,12 @@ it("switches screens, restores with the latest base and shares only the selected
  expect(state.restore).toHaveBeenCalledWith({ version: 1, base_version: 2 }, expect.objectContaining({ onSuccess: expect.any(Function) }))
  fireEvent.click(screen.getByRole("button", { name: "Share version 1" }))
  expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
- expect(vi.mocked(apiFetch).mock.calls.map(call => call[0])).toEqual(["/api/v1/pages/%40demo/artifact?workspace_id=w&version=1"])
+ expect(vi.mocked(apiFetch).mock.calls.map(call => call[0])).toEqual(["/api/v1/pages/%40demo/artifact?workspace_id=w&version=1", "/api/v1/pages/%40demo/artifact/share?workspace_id=w"])
+ expect(await screen.findByText("Ada")).toBeInTheDocument()
  expect(state.share).not.toHaveBeenCalled()
+ await waitFor(() => expect(screen.getByRole("button", { name: "Share v1" })).toBeEnabled())
  fireEvent.click(screen.getByRole("button", { name: "Share v1" }))
- expect(state.share).toHaveBeenCalledWith({ version: 1, base_version: 2 })
+ expect(state.share.mock.calls.map(call => call[0])).toEqual([{ version: 1, base_version: 2, confirm: true, review_token: "list-1" }])
 })
 it("previews an App exactly as it opens: its own body, photo and file link, with nothing of ours added", () => {
  const previous = state.data
@@ -498,4 +516,25 @@ it.each([
   state.data.manifest.files = files
   Object.defineProperty(navigator, "userAgent", { configurable: true, value: original })
  }
+})
+
+it("lets a commenter use either recovered copy without changing either store", async () => {
+ const previous = state.data
+ const name = "artifact-comment:owner:w:demo"
+ try {
+  sharedCommenter()
+  disk.set(row("owner","artifact-comment"),"Saved in the database")
+  vi.mocked(localStorage.getItem).mockImplementation(key => key === name ? "Saved locally" : null)
+  render(<ArtifactProject workspaceId="w" slug="demo" />)
+  selectAnchor()
+  expect(await screen.findByDisplayValue("Saved locally")).toHaveAttribute("readonly")
+  expect(screen.getByDisplayValue("Saved in the database")).toHaveAttribute("readonly")
+  fireEvent.click(screen.getByRole("button",{name:"Use copy 2"}))
+  expect(screen.getByLabelText("Comment")).toHaveValue("Saved in the database")
+  fireEvent.change(screen.getByLabelText("Comment"), {target:{value:"Edited"}})
+  fireEvent.click(screen.getByRole("button", {name:"Post comment"}))
+  await act(async () => { await state.comment.mock.calls[0][1].onSuccess({id:"comment",version:1}) })
+  expect(disk.get(row("owner","artifact-comment"))).toBe("Saved in the database")
+  expect(localStorage.removeItem).not.toHaveBeenCalledWith(name)
+ } finally { state.data = previous; vi.mocked(localStorage.getItem).mockReturnValue(null) }
 })

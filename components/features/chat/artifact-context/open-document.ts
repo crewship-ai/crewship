@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useSyncExternalStore } from "react"
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from "react"
 
 /**
  * The chat document the person has open beside the chat (P1b). A send carries
@@ -27,6 +27,20 @@ export type OpenDocument = {
   format?: string
   view: OpenDocumentView
 }
+
+export const DocumentOnScreen = createContext(true)
+/** Set by a place that can hide what it shows: called while an editor that must stay drawn is open there. */
+export const KeepDrawn = createContext<(() => () => void) | null>(null)
+/** Opacity of an editor that stays drawn out of sight: nothing of it shows, yet it is not zero. Chrome gives a frame that
+ *  is fully transparent, or covered by something opaque, about one picture a second, and the editor takes what was typed
+ *  picture by picture: a hidden Sheet would need minutes to save fast typing. So it is also never placed behind the page. */
+export const UNSEEN_OPACITY = 0.001
+/** For a live editor: it saves only while the browser draws it. A preview does not need this and is hidden as usual. */
+export function useKeepDrawn() {
+  const keep = useContext(KeepDrawn)
+  useLayoutEffect(() => keep?.(), [keep])
+}
+export const RememberDocument = createContext<((chat: string, doc: OpenDocument, name: string) => void) | null>(null)
 
 export const OPEN_DOCUMENT_METADATA_KEY = "open_document"
 
@@ -99,12 +113,16 @@ export function hasSendMetadata(metadata: Record<string, unknown> | undefined): 
  * Reports `doc` as open beside chat `chatId` while the calling view shows it.
  * Pass null while nothing is shown (hidden, still opening, closed).
  */
-export function useReportOpenDocument(chatId: string | null | undefined, doc: OpenDocument | null) {
-  const key = chatId ? JSON.stringify(openDocumentPayload(doc)) : "null"
-  useEffect(() => {
+export function useReportOpenDocument(chatId: string | null | undefined, doc: OpenDocument | null, name?: string) {
+  const visible = useContext(DocumentOnScreen)
+  const remember = useContext(RememberDocument)
+  const key = chatId && visible ? JSON.stringify(openDocumentPayload(doc)) : "null"
+  useLayoutEffect(() => {
     if (!chatId || key === "null") return
-    return reportOpenDocument(chatId, JSON.parse(key) as OpenDocument)
-  }, [chatId, key])
+    const payload = JSON.parse(key) as OpenDocument
+    if (name) remember?.(chatId, payload, name)
+    return reportOpenDocument(chatId, payload)
+  }, [chatId, key, name, remember])
 }
 
 /** The document open beside chat `chatId`, kept current as views report and release it. */

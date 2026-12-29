@@ -1,5 +1,7 @@
 "use client"
 
+import { toast } from "@/lib/toast"
+import { writeClipboard } from "@/lib/clipboard"
 import * as React from "react"
 import Link from "next/link"
 import { AlertTriangle, Check, Copy, RefreshCw } from "lucide-react"
@@ -124,9 +126,10 @@ export function usePairing(active: boolean) {
   const command = code && typeof window !== "undefined" ? pairCommand(code, window.location.origin) : ""
   const copy = React.useCallback(() => {
     if (!command) return
-    void navigator.clipboard?.writeText(command)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    void writeClipboard(command).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    }, () => toast.error("Couldn’t copy. Select the command and copy it by hand."))
   }, [command])
 
   return { status, command, remainingSec, error, copied, copy, newCode: start, retry: start }

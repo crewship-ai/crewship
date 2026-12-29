@@ -24,6 +24,7 @@ import {
   CreateSurfaceToggleRow,
 } from "@/components/layout/create-surface"
 import { useBulkImportSkills, useImportSkill, useSetSkillAssignment, type BulkImportResult } from "@/hooks/use-skills"
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import { cn } from "@/lib/utils"
 import type { SkillsAgent, SkillsCrew } from "./skills-model"
 
@@ -106,6 +107,8 @@ export function AddSkillDialog({ open, onOpenChange, workspaceId, crews, agents,
   const [crewIds, setCrewIds] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The pasted skill may exist, nobody knows: adding again is off.
+  const [unseen, setUnseen] = useState<string | null>(null)
   const [failed, setFailed] = useState<{ pairs: Pair[]; ids: string[] } | null>(null)
 
   const reset = () => {
@@ -120,6 +123,7 @@ export function AddSkillDialog({ open, onOpenChange, workspaceId, crews, agents,
     setCrewIds(new Set())
     setBusy(false)
     setError(null)
+    setUnseen(null)
     setFailed(null)
   }
   const close = () => {
@@ -199,7 +203,8 @@ export function AddSkillDialog({ open, onOpenChange, workspaceId, crews, agents,
       if (pairs.length && !(await give(pairs, ids))) return
       finish(ids, refused)
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not add the skill")
+      if (e instanceof UnconfirmedWrite) setUnseen(e.message)
+      else setError(e instanceof Error ? e.message : "Could not add the skill")
     } finally {
       setBusy(false)
     }
@@ -207,7 +212,7 @@ export function AddSkillDialog({ open, onOpenChange, workspaceId, crews, agents,
 
   const canNext = step === 0 ? (mode === "repo" ? from.trim() !== "" : content.trim() !== "") : step === 1 ? count > 0 : true
   const primary = () => {
-    if (busy || !canNext) return
+    if (busy || !canNext || unseen) return
     if (step === 0) {
       if (mode === "repo") void lookForSkills()
       else setStep(1)
@@ -448,7 +453,7 @@ export function AddSkillDialog({ open, onOpenChange, workspaceId, crews, agents,
         )}
       </CreateSurfaceBody>
 
-      <CreateSurfaceRefusal message={error} tone={failed ? "warn" : "error"} onDismiss={failed ? undefined : () => setError(null)} />
+      <CreateSurfaceRefusal message={unseen ?? error} tone={failed ? "warn" : "error"} onDismiss={failed || unseen ? undefined : () => setError(null)} />
 
       <CreateSurfaceFooter
         lead={<span className="text-label tabular-nums text-muted-foreground max-sm:hidden">Step {step + 1} of 3</span>}
@@ -467,7 +472,7 @@ export function AddSkillDialog({ open, onOpenChange, workspaceId, crews, agents,
           failed ? "Retry" : step === 0 ? (mode === "repo" ? (busy ? "Looking…" : "Look for skills") : "Continue") : step === 1 ? "Continue" : `Add ${count} ${count === 1 ? "skill" : "skills"}`
         }
         onPrimary={primary}
-        primaryDisabled={!canNext}
+        primaryDisabled={!canNext || unseen !== null}
         busy={busy}
       />
     </CreateSurface>

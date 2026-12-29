@@ -119,7 +119,60 @@ func SaveConfig(cfg *CLIConfig) error {
 		return fmt.Errorf("marshal config: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	target, err := configWriteTarget(path)
+	if err != nil {
+		return fmt.Errorf("resolve config: %w", err)
+	}
+	f, err := NewAtomicFile(target)
+	if err != nil {
+		return fmt.Errorf("create config tempfile: %w", err)
+	}
+	return commitConfig(f, data)
+}
+
+// Rename the file behind a config symlink so the link survives. The last
+// component may be missing on the first save, even for a symlink target.
+func configWriteTarget(path string) (string, error) {
+	for range 40 {
+		dir, base := filepath.Split(path)
+		if dir == "" {
+			dir = "."
+		}
+		parent, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(parent, base)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return path, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode().IsRegular() {
+			return path, nil
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return "", fmt.Errorf("config target must be a regular file")
+		}
+		path, err = os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(path) {
+			path = parent + string(os.PathSeparator) + path
+		}
+	}
+	return "", fmt.Errorf("too many config symlinks")
+}
+
+func commitConfig(f *AtomicFile, data []byte) error {
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := f.Commit(); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil

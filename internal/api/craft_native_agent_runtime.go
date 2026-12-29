@@ -52,6 +52,7 @@ func (m *craftNativeAgentManager) Close() {
 		return
 	}
 	m.cancel()
+	defer m.accessReads.Close()
 	m.gridCraftLists.close()
 	m.mu.Lock()
 	entries := make([]*craftNativeAgentEntry, 0, len(m.entries))

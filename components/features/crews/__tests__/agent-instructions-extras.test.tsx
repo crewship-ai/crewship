@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), warning: vi.fn() }) }))
@@ -89,5 +89,42 @@ describe("Agent Instructions extras", () => {
     const card = await screen.findByRole("region", { name: "What it reads before every run" })
     expect(within(card).getAllByText("Skipped: Remember between runs is off")).toHaveLength(3)
     expect(within(card).getByText(/or the Research default when it has none/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["newer text", "Later"],
+    ["the old text put back", "Original"],
+  ])("keeps the crew default open with %s typed while it saves", async (_, later) => {
+    let content = "Original"
+    let land!: () => void
+    let gate: Promise<void> | null = new Promise<void>((resolve) => { land = resolve })
+    const puts: string[] = []
+    vi.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).includes("/crews/c1/persona") && init?.method === "PUT") {
+        const sent = JSON.parse(String(init.body)).content
+        puts.push(sent)
+        await gate
+        gate = null
+        content = sent
+      }
+      return new Response(JSON.stringify({ layer: "crew", content }))
+    })
+    render(<AgentInstructionsExtras {...props} onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit crew default" }))
+    const field = () => screen.getByRole("textbox", { name: "Crew default instructions" })
+    fireEvent.change(field(), { target: { value: "First" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save crew default" }))
+    await waitFor(() => expect(puts).toEqual(["First"]))
+    fireEvent.change(field(), { target: { value: later } })
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+    expect(await screen.findByText("Discard this crew default?")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    await act(async () => { land(); await new Promise((r) => setTimeout(r, 0)) })
+
+    expect(field()).toHaveValue(later)
+    expect(screen.getByText("Saved. What you changed meanwhile is not saved yet.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Save crew default" }))
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Crew default instructions" })).not.toBeInTheDocument())
+    expect(puts).toEqual(["First", later])
   })
 })

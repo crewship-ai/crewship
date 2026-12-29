@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 )
 
 // Receipt is an admission fence, not a bearer capability. Only authenticated
@@ -59,6 +60,15 @@ func CaptureTrusted(ctx context.Context, db *sql.DB, chat, user string, expected
 	return CaptureTrustedQuery(ctx, db, chat, user, expected)
 }
 
+// TrustedReceiptQuery checks the original chat audience and current membership.
+const TrustedReceiptQuery accessreads.Query = `SELECT c.workspace_id,c.agent_id,wm.id,wm.access_revision,c.authority_generation,c.authority_revision,CAST(u.authority_revision AS TEXT)
+ FROM chats c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=?
+ JOIN users u ON u.id=wm.user_id AND u.suspended_at IS NULL
+ JOIN workspaces w ON w.id=c.workspace_id AND w.deleted_at IS NULL
+ JOIN agents a ON a.id=c.agent_id AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
+ WHERE c.id=? AND NOT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')
+ AND (` + VisibleSQL + `)`
+
 // CaptureTrustedQuery allows admission to be fenced in the caller's write transaction.
 func CaptureTrustedQuery(ctx context.Context, db Queryer, chat, user string, expected *Receipt) (*Receipt, error) {
 	if db == nil || chat == "" || user == "" {
@@ -67,13 +77,7 @@ func CaptureTrustedQuery(ctx context.Context, db Queryer, chat, user string, exp
 	r := Receipt{UserID: user, ChatID: chat}
 	args := []any{user, chat, user}
 	args = append(args, Args(user)...)
-	err := db.QueryRowContext(ctx, `SELECT c.workspace_id,c.agent_id,wm.id,wm.access_revision,c.authority_generation,c.authority_revision,CAST(u.authority_revision AS TEXT)
- FROM chats c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=?
- JOIN users u ON u.id=wm.user_id AND u.suspended_at IS NULL
- JOIN workspaces w ON w.id=c.workspace_id AND w.deleted_at IS NULL
- JOIN agents a ON a.id=c.agent_id AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
- WHERE c.id=? AND NOT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')
- AND (`+VisibleSQL+`)`, args...).Scan(&r.WorkspaceID, &r.AgentID, &r.MemberID, &r.MemberRevision, &r.ChatGeneration, &r.ChatRevision, &r.UserAuthorityRevision)
+	err := TrustedReceiptQuery.Row(ctx, db, args...).Scan(&r.WorkspaceID, &r.AgentID, &r.MemberID, &r.MemberRevision, &r.ChatGeneration, &r.ChatRevision, &r.UserAuthorityRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

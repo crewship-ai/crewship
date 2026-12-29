@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react"
 import { Play } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { beginRoutineAttempt } from "@/lib/routine-attempts"
 import { apiFetch } from "@/lib/api-fetch"
 
 import type { BottomPanelContext } from "./types"
@@ -30,6 +32,13 @@ interface Schedule {
  * Reads the existing GET .../pipeline-schedules list and matches the row.
  */
 export function ScheduleTab({ workspaceId, context }: { workspaceId: string; context: BottomPanelContext }) {
+  const userId = useSessionSafe().data?.user.id
+  const scope = context?.kind === "routine" ? [context.slug, context.scheduleId] : [context?.kind]
+  // A late POST can finish its own receipt without updating a different selection.
+  return <ScheduleSelection key={JSON.stringify([userId, workspaceId, ...scope])} workspaceId={workspaceId} context={context} userId={userId} />
+}
+
+function ScheduleSelection({ workspaceId, context, userId }: { workspaceId: string; context: BottomPanelContext; userId?: string }) {
   const [schedule, setSchedule] = useState<Schedule | null>(null)
   const [error, setError] = useState<string | null>(null)
   // A failed "Run now" must not wipe the loaded schedule — keep it separate
@@ -37,7 +46,7 @@ export function ScheduleTab({ workspaceId, context }: { workspaceId: string; con
   const [actionError, setActionError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
-  const [ran, setRan] = useState(false)
+  const [ran, setRan] = useState<"new" | "replayed" | null>(null)
 
   const isRoutine = context?.kind === "routine"
   const slug = isRoutine ? context.slug : null
@@ -52,7 +61,7 @@ export function ScheduleTab({ workspaceId, context }: { workspaceId: string; con
     setActionError(null)
     // Clear the "Triggered ✓" state so a freshly selected routine doesn't
     // inherit the previous one's success button.
-    setRan(false)
+    setRan(null)
     apiFetch(`/api/v1/workspaces/${workspaceId}/pipeline-schedules`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((data: Schedule[]) => {
@@ -71,12 +80,21 @@ export function ScheduleTab({ workspaceId, context }: { workspaceId: string; con
   const runNow = async () => {
     if (!schedule || running) return
     setRunning(true)
-    setRan(false)
+    setRan(null)
     setActionError(null)
     try {
-      const r = await apiFetch(`/api/v1/workspaces/${workspaceId}/pipeline-schedules/${schedule.id}/run`, { method: "POST" })
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      setRan(true)
+      const url = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipeline-schedules/${encodeURIComponent(schedule.id)}/run`
+      const attempt = await beginRoutineAttempt(userId, url, "schedule-now", "")
+      const unknown = new Error("The routine may already be running. Retry to check the same start.")
+      const r = await apiFetch(url, { method: "POST", headers: { "Idempotency-Key": attempt.key } }).catch(() => { throw unknown })
+      const data = await r.json().catch(() => null)
+      if (!r.ok) {
+        if (r.status >= 500 || r.status === 408) throw unknown
+        throw new Error(data?.error || data?.detail || `HTTP ${r.status}`)
+      }
+      if (typeof data?.run_id !== "string" || !data.run_id) throw unknown
+      attempt.finish()
+      setRan(r.headers?.get("Idempotency-Replayed") === "true" || data.status === "DEDUPED" || data.deduped === true ? "replayed" : "new")
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -118,12 +136,12 @@ export function ScheduleTab({ workspaceId, context }: { workspaceId: string; con
             running && "opacity-60",
           )}
         >
-          <Play className="h-3 w-3" /> {running ? "Starting…" : ran ? "Triggered ✓" : "Run now"}
+          <Play className="h-3 w-3" /> {running ? "Starting…" : ran === "replayed" ? "Already triggered" : ran ? "Triggered ✓" : "Run now"}
         </button>
       </div>
       {actionError && (
         <div className="mb-3 text-[11px] text-destructive border border-destructive/20 bg-destructive/5 rounded-md px-3 py-1.5">
-          Run now failed: {actionError}
+          {actionError}
         </div>
       )}
       <div className="grid grid-cols-2 gap-2.5 max-w-xl">

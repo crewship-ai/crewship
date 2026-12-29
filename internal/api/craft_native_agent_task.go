@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -46,6 +47,7 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 		return zero, err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	// Acquire the existing SQL writer before original consent/epoch capture.
 	if _, err = tx.ExecContext(ctx, `UPDATE mooring_session_writer_fence SET seq=seq WHERE id=1`); err != nil {
 		return zero, err

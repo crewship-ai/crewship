@@ -50,8 +50,11 @@ browser that can't run the editor, the page says *Sheets and Word documents open
 in Chrome or Edge on a computer. Open this page there.* The same is true on a phone: what this
 guide says about phones applies where the phone's browser can run the editor.
 
-For a **Sheet**, people who can open the editor also get **Download as Excel
-file** there. A Word document and the published preview have no such download.
+People who can open the editor also get the file there: **Download as Word
+file** for a Word document, **Download as Excel file** for a Sheet. The
+published preview has no such download. Crewship checks your access when the
+download starts and again just before it sends the file: if your access was
+removed meanwhile, you don't get it.
 
 ## Create a Word document or a Sheet
 
@@ -94,8 +97,12 @@ The editor's controls sit where every artifact keeps them:
   document as context and changes nothing.
 - A waiting proposal or a recovered draft appears as a banner above the editor
   with its actions.
-- **…** holds **Publish preview** and, for a Sheet, **Download as .xlsx** (and
-  **Download the original** for an uploaded workbook).
+- **…** holds **Publish preview** and the download: **Download as .docx** for a
+  Word document, **Download as .xlsx** for a Sheet (and **Download the
+  original** for an uploaded workbook). You get the last saved version. Changes
+  that are not saved yet are not in the file, and the menu says so. If something
+  was left out of a Word file when it was opened here, such as tracked changes to
+  table rows, the download doesn't have it either and says so.
 - The editor's own ribbon, sheet tabs and export stay inside the editor.
 - **On a phone**, a Word document that you are not editing shows as read-only,
   reflowed text. To edit, open **…** and choose **Edit**; the editor replaces
@@ -137,7 +144,7 @@ again. If the lease could not be given back, the alert says so; choose
 While you hold the lease, the editor renews it in the background. If you close
 the tab or lose the connection, the lease runs out by itself after about 15
 seconds. A server restart invalidates editor admissions; reopen the editor and recheck
-the lease. On Linux a process restart does not change the persisted lease’s
+the lease. On Linux and macOS a process restart does not change the persisted lease’s
 host boot ID, so it can remain occupied until expiry; a host reboot makes the
 old lease read as free.
 
@@ -354,6 +361,9 @@ Until you publish, people with Read or Comment see *The shared preview is not
 published yet.* **Share** says so, and also when they see an older version than
 the latest one. A document owned by a crew can't be published.
 
+Publishing doesn't change who can open the document. A private Word document or
+Sheet stays private after it, and can't be shared with people yet.
+
 Publishing selects an already saved version. If the save can't be confirmed
 first, nothing is published, and the editor says so.
 
@@ -442,15 +452,21 @@ bytes without touching the document; see
 
 ## When the connection drops or the browser crashes
 
-Before every save, the editor keeps a copy of your draft in this browser. That
-copy is never uploaded or restored by itself, because the server version may
-have moved on.
+Before every save, and while you keep typing, the editor keeps a copy of your
+draft in this browser. A crash then usually takes only the last few seconds of
+work, or about half a minute in a large Sheet. In a very large document on a
+slow computer it can take more, even everything typed without a pause, because
+making the copy pauses the editor. A short pause in your typing, or Ctrl+S
+(Cmd+S on a Mac), lets the editor catch up. That copy is never uploaded or
+restored by itself, because the server version may have moved on.
 
 **While the editor is open.** If the connection drops, the server restarts, or
 your lease ends, editing stops. The status chip or a message in the editor shows one of:
 
 | Text | Meaning |
 |---|---|
+| Offline · a copy is in this browser. Recent changes may be missing. | The connection is lost and the newest changes may not be in the copy yet. Pause for a moment and keep the tab open until it says that your changes are kept. |
+| Offline. Typing is paused. | The connection is lost and the document takes no typing. If it adds that your earlier changes are kept in this browser, they are. What you type now is not entered. If you try to type in the paused editor and stay in the document, you'll see a notice when the connection returns. |
 | Result not confirmed | The last save's result is unknown. Choose **Check the result** to ask the server. |
 | Read-only · local draft kept | This session cannot write; your draft is kept in this browser. The lease may still name you. |
 | The draft stays in this editor | The draft couldn't be captured safely; it stays in the open editor. Don't close the tab yet. |
@@ -460,12 +476,32 @@ your lease ends, editing stops. The status chip or a message in the editor shows
 **After a crash or a closed tab:**
 
 1. Open the document again. Each kept draft appears as
-   **Local draft · version N**, in a banner above the editor.
+   its own row in a banner above the editor, with the time it was made. In
+   every one of them, the last word or value may be only partly there. The name
+   says what is known about the rest:
+   - **Local draft from 14:05:10**: the editor confirmed that it held
+     everything typed by then. Later typing may be missing.
+   - **Copy from 14:05:10**: nobody can tell. Some of your latest changes may be
+     missing, also ones typed before that time. Word copies and copies kept by
+     an earlier version look like this.
+   - **Incomplete copy from 14:05:10**: more was typed or changed around that
+     time. Some of your latest changes may be missing from this copy, also ones
+     typed before that time.
 2. When nobody else is editing, the banner may offer **Restore my changes**. It
-   opens your unsaved changes in the editor and saves them.
-3. Choose **Compare** to see the server version and your draft side
-   by side. The header says whether they hold *identical data* or
-   *different data*.
+   opens the copy in the editor and immediately tries to save it to the server. If the server
+   refused that work before, for example because it is too large, it may refuse it
+   again; the copy and **Compare** stay available. Check the
+   last values you typed. The version before it stays in the version history.
+   In Word it works only while you are not editing. If you already chose
+   **Edit**, choose **Stop editing** first; the copy is then offered again. What
+   you typed meanwhile is saved as its own version, and you are asked before the
+   copy goes over it.
+3. Choose **Compare** to see what differs from the saved version. For a Word
+   document it lists the paragraphs that only one of the two has, in order; a
+   paragraph that moved is listed in both places. Formatting, pictures and shapes
+   are not compared. When a copy can't be compared, Compare says so and
+   **Keep a copy** still downloads it. For a Sheet, the header says whether both
+   hold *identical data* or *different data*.
 4. Choose **Keep a copy** to download the draft, then carry over what you need
    by hand. A Word draft downloads as `wordcraft-recovery.json`; a Sheet draft
    as a `-recovery.xlsx` or `.xlsm` workbook, or `gridcraft-recovery.json`.
@@ -476,6 +512,41 @@ someone else signs in in this browser, or when your read access ends; the
 editor then shows *Read access was removed*.
 The same browser-copy rules as for Docs apply; see
 [Document save state](/guides/document-drafts).
+
+## When the server can't store a save
+
+If a save doesn't get through because the server took too long, the Sheet
+engine is still busy or the server is short of space, an alert says so and adds
+*Crewship keeps trying.* Keep the editor open and go on working: the save is
+tried again after a few seconds, then less and less often, up to about once a
+minute. If the server is short of space, or the document is larger than 8 MiB,
+the first new try comes after a minute too. The alert goes away once your work is
+stored. These automatic tries pause while the browser is offline and go on when
+it is back.
+
+If a save was sent and its answer got lost, Crewship first asks the server
+whether it was stored. Nothing is sent a second time until the server answers
+that. If it doesn't, the editor says *Result not confirmed* and keeps asking.
+After many lost saves in a row the server may be unable to tell. Crewship then sends
+that same save again; the server stores it only once. If the server refuses it for
+a reason that doesn't pass by itself, such as a full version history, Crewship
+goes on asking about the first request but no longer sends the document again by
+itself. A notice says why:
+
+- **Version history is full**: once there is space, choose **Save again** or press
+  Ctrl+S. That sends the same save once more.
+- **The file is too large**, or **some content would be lost**: sending the same
+  save again doesn't help. Choose **Download my changes** and keep the editor open
+  until you have checked that file: it may be a JSON file, or lack the parts the
+  notice names. Then open the saved version again and add only what is missing:
+  the earlier save may have finished meanwhile.
+
+While the browser is offline, the document isn't sent either; only
+the question is still asked.
+
+To try at once, press Ctrl+S, or the button in the alert if it has one. If the document
+changed on the server meanwhile, nothing is overwritten: the editor stops and
+offers the newer version, as after any conflict.
 
 ## When the history is full
 
@@ -509,10 +580,11 @@ download the draft and carry on in a new document (see
 [Create a Word document or a Sheet](#create-a-word-document-or-a-sheet)).
 
 The draft also stays in this browser. When you open the editor again, it is
-offered as a **Local draft** row, as after a crash.
+offered in that banner, as after a crash.
 
 ## Related
 
+- [What an agent can do with your documents](/guides/artifacts/agent-documents)
 - [Document history](/guides/document-history-review)
 - [Document save state](/guides/document-drafts)
 - [Craft commands](/cli/craft)

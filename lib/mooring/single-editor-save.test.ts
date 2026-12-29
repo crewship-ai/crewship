@@ -496,7 +496,7 @@ it("still journals newer edits after an unknown ACK without automatically retryi
   await r.controller.save()
   r.engine.snapshot.mockResolvedValueOnce({ bytes: new Uint8Array([3]), editorRevision: "doc:newer:opaque" })
   r.controller.edited()
-  await vi.waitFor(() => expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:newer:opaque", bytes: new Uint8Array([3]) })))
+  await vi.waitFor(() => expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "doc:newer:opaque", bytes: new Uint8Array([3]) }), undefined, expect.any(Number)))
   expect(r.transport.save).toHaveBeenCalledOnce()
   await r.controller.close()
 })
@@ -512,7 +512,7 @@ it("returns an awaitable write-retirement barrier only after the fresh native dr
     expect(r.journal.persist).not.toHaveBeenCalled()
     complete({ bytes: new Uint8Array([4]), editorRevision: "last-unblurred-draft" })
     await expect(retiring).resolves.toBe(true)
-    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "last-unblurred-draft", bytes: new Uint8Array([4]) }))
+    expect(r.journal.persist).toHaveBeenLastCalledWith(expect.objectContaining({ editorRevision: "last-unblurred-draft", bytes: new Uint8Array([4]) }), undefined, expect.any(Number))
     expect(r.transport.save).not.toHaveBeenCalled()
   } finally { await r.controller.close() }
 })
@@ -739,4 +739,33 @@ it("stores an edited workbook on hand-over even when its revision marker is the 
   await controller.flush()
   expect(r.transport.save).toHaveBeenCalledTimes(1)
   await controller.close()
+})
+
+it.each([["doc:3", "doc:2"], ["doc:2", "doc:3"]])("autosaves the newer Sheet edit after %s then %s during reconciliation", async (first, second) => {
+  vi.useFakeTimers()
+  const r = rig(), reply = deferred<void>()
+  const snapshot = (n: number) => ({ bytes: new Uint8Array([0x50, 0x4b, n]), editorRevision: `doc:${n}`, format: "xlsx" })
+  const engine = { snapshot: vi.fn().mockResolvedValueOnce(snapshot(2)).mockResolvedValue(snapshot(3)) }
+  const controller = createSingleEditorSave({ ...r.options, applicationId: "gridcraft", format: "xlsx", engine })
+  r.transport.save.mockRejectedValueOnce(new Error("lost acknowledgement"))
+  r.transport.reconcile.mockImplementationOnce(async request => { await reply.promise; return receipt(request) })
+  try {
+    await expect(controller.save("ticket")).rejects.toThrow("unconfirmed")
+    const checking = controller.reconcile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.transport.reconcile).toHaveBeenCalledOnce()
+    controller.edited(first)
+    controller.edited(second)
+    reply.resolve()
+    await checking
+    expect(r.state).toHaveBeenLastCalledWith({ phase: "dirty", dirty: true })
+    await vi.advanceTimersByTimeAsync(r.options.idleMs)
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    expect(r.transport.save.mock.calls[1][0]).toMatchObject({ editorRevision: "doc:3", baseVersion: "2" })
+    expect(r.state).toHaveBeenLastCalledWith({ phase: "saved", dirty: false })
+  } finally {
+    await controller.close()
+    await r.controller.close()
+    vi.useRealTimers()
+  }
 })

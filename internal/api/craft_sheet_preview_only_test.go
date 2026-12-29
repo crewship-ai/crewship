@@ -42,7 +42,7 @@ func testUnqualifiedChatWorkbook(t *testing.T, s *sitScenario, workbook func(sit
 	before := s.stored(2)
 	w := s.humanRequest(http.MethodPost, `{"chat_id":`+strconv.Quote(s.f.a.ChatID)+`}`, "", nil, s.m.human.sessions)
 	var preview craftNativeSessionResponse
-	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || !preview.RealtimeSheet || preview.CanWrite || preview.Generation != "" {
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || !preview.RealtimeSheet || preview.CanWrite || preview.Generation != "" || preview.ReadOnlyReason != "preview_only" {
 		t.Fatalf("preview admission: %d %s", w.Code, w.Body)
 	}
 	w = s.humanRequest(http.MethodGet, "", preview.SessionToken, nil, s.m.human.lease)

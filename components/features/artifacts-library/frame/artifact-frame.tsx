@@ -19,6 +19,7 @@ import { CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHea
 import { Input } from "@/components/ui/input"
 import { copyToClipboard } from "@/lib/clipboard"
 import { toast } from "@/lib/toast"
+import { fullLink } from "@/lib/public-address"
 import { FrameContext, type HeaderMenu, type HeaderRoom, type SectionMeta } from "./frame-context"
 import { statusInfo, STATUS_INFO_ICON, type FrameStatus } from "./status"
 import { COMMON_TABS, type FrameAction, type FrameCapabilities, type FrameLayout } from "./types"
@@ -271,7 +272,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const actions: FrameAction[] = ok ? [
     ...(short || ownComments ? tabs.filter(tab => short ? tab.id !== "history" && tab.id !== "info" : tab.id === "comments").map(tab => ({ id: `tab-${tab.id}`, label: tab.id === "agent" ? "Ask an agent" : tab.label, icon: tab.icon, onSelect: () => setDrawer(tab.id) })) : []),
     ...own.map((action, index) => index === 0 && (short || ownComments) ? { ...action, separated: true } : action),
-    ...(href ? [{ id: "copy-link", label: "Copy link", icon: Link2, separated: own.length > 0 || short || ownComments, onSelect: () => { void copyLink(new URL(href, window.location.origin).toString()) } }] : []),
+    ...(href ? [{ id: "copy-link", label: "Copy link", icon: Link2, separated: own.length > 0 || short || ownComments, onSelect: () => { void copyLink(fullLink(href)) } }] : []),
     ...(caps.actions ?? []).map((action, index) => index === 0 ? { ...action, separated: true } : action),
     ...(sections.has("history") ? [{ id: "history", label: "Version history", icon: History, onSelect: () => setDrawer("history"), separated: !(caps.actions?.length) }] : []),
     ...(tabs.some(tab => tab.id === "info") ? [{ id: "info", label: "Info", icon: Info, onSelect: () => setDrawer("info") }] : []),

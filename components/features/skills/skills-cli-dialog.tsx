@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import { Check, Copy, Terminal } from "lucide-react"
 import { useState } from "react"
 
@@ -27,7 +28,7 @@ function CopyButton({ text }: { text: string }) {
       aria-label={`Copy ${text}`}
       onClick={async () => {
         try {
-          await navigator.clipboard.writeText(text)
+          await writeClipboard(text)
           setDone(true)
           setTimeout(() => setDone(false), 1500)
         } catch {

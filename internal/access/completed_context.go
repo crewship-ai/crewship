@@ -3,7 +3,15 @@ package access
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
+
+func proofQueryError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDenied
+	}
+	return err
+}
 
 // CompletedContext is a host-only exact output projection. The opaque origin
 // handle grants no execution lease and public entry IDs alone are insufficient.
@@ -36,12 +44,15 @@ func (s Store) CompletedContextIn(ctx context.Context, tx *sql.Tx, handle, user,
 		return nil, ErrDenied
 	}
 	a, err := resolveState(ctx, tx, digest(handle), true, map[string]bool{}, true)
-	if err != nil || a.Principal != user || a.Workspace != workspace || a.Agent != agent || a.Chat != chat {
+	if err != nil {
+		return nil, proofQueryError(err)
+	}
+	if a.Principal != user || a.Workspace != workspace || a.Agent != agent || a.Chat != chat {
 		return nil, ErrDenied
 	}
 	var completed int
-	if tx.QueryRowContext(ctx, `SELECT 1 FROM access_attempts WHERE id=? AND completed_at IS NOT NULL`, a.ID).Scan(&completed) != nil {
-		return nil, ErrDenied
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM access_attempts WHERE id=? AND completed_at IS NOT NULL`, a.ID).Scan(&completed); err != nil {
+		return nil, proofQueryError(err)
 	}
 	entries := make([]ContextEntry, 0, len(ids))
 	seen := map[string]bool{}
@@ -51,8 +62,8 @@ func (s Store) CompletedContextIn(ctx context.Context, tx *sql.Tx, handle, user,
 		}
 		seen[id] = true
 		var owned int
-		if tx.QueryRowContext(ctx, `SELECT 1 FROM access_context WHERE id=? AND attempt_id=? AND kind='history' AND role='assistant'`, id, a.ID).Scan(&owned) != nil {
-			return nil, ErrDenied
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM access_context WHERE id=? AND attempt_id=? AND kind='history' AND role='assistant'`, id, a.ID).Scan(&owned); err != nil {
+			return nil, proofQueryError(err)
 		}
 		e, err := readContext(ctx, tx, a, id, map[string]bool{})
 		if err != nil {

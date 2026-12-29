@@ -5,7 +5,7 @@ import { useMutation } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { StatusPill } from "@/components/ui/status-pill"
-import { closeAnswers, eraseClient, linksMessage, renewLink, revokeLink, type AppPlace, type ClientPerson, type IssuedLink } from "@/lib/pages/client-links"
+import { closeAnswers, eraseClient, clientLinkMessage, linksMessage, renewLink, revokeLink, type AppPlace, type ClientPerson, type IssuedLink } from "@/lib/pages/client-links"
 import { ClientReplies } from "./client-replies"
 import { IssuedLinks } from "./issued-links"
 import { AccessCode, codeProblem, daysProblem, ExpiresIn } from "./link-terms"
@@ -93,7 +93,7 @@ function Renew({ at, client, mail, onCancel, onIssued }: { at: AppPlace; client:
       {ways.map(([value, label]) => <label key={value} className="flex items-center gap-1.5 text-xs coarse:min-h-[44px]"><input type="radio" name={`code-${client.id}`} className="accent-primary" checked={way === value} onChange={() => { setProblem(""); setWay(value) }} />{label}</label>)}
     </div>
     {way === "new" && <AccessCode label="New access code" value={code} onChange={value => { setProblem(""); setCode(value) }} />}
-    {(problem || renew.error) && <p role="alert" className="text-xs text-destructive">{problem || linksMessage(renew.error, "No link was made.")}</p>}
+    {(problem || renew.error) && <p role="alert" className="text-xs text-destructive">{problem || clientLinkMessage(renew.error)}</p>}
     <div className="flex justify-end gap-2">
       <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={onCancel}>Cancel</Button>
       <Button type="submit" size="sm" className="coarse:min-h-[44px]" disabled={renew.isPending}>{renew.isPending ? "Sending…" : mail ? "Send new link" : "Make new link"}</Button>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
+import { guardNavigation } from "@/hooks/use-navigation-guard"
 import { Users } from "lucide-react"
 
 import { CrewsPanel, usePanelUrlState, viewLabel } from "@/components/features/crews/crews-panel"
@@ -16,6 +17,7 @@ import { useCrewsSelection } from "@/hooks/use-crews-selection"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useProvisioningStatus } from "@/hooks/use-provisioning-status"
 import { useCredentialReadiness } from "@/hooks/use-credential-readiness"
+import { useCrewCreationAccess } from "@/hooks/use-crew-creation-access"
 
 import { CrewsCreateProvider, useCrewsCreate, type CrewsCreateApi } from "./crews-create"
 import type { CrewStart } from "./create-crew/types"
@@ -152,6 +154,10 @@ export function CrewsLayout({
     () => (selectedAgentSlug ? (resolvedAgent?.slug === selectedAgentSlug ? resolvedAgent : agents.find((a) => a.slug === selectedAgentSlug)) || null : null),
     [agents, selectedAgentSlug, resolvedAgent],
   )
+  // An agent renamed on its own page keeps that page: the address changes, the
+  // canvas and the edits in it do not.
+  const [renamed, setRenamed] = useState<{ from: string; to: string } | null>(null)
+  const canvasAgent = renamed && renamed.to === selectedAgentSlug ? renamed.from : selectedAgentSlug
   const crewAgents = useMemo(
     () => (selectedCrew ? agents.filter((a) => a.crew_id === selectedCrew.id) : []),
     [agents, selectedCrew],
@@ -159,6 +165,9 @@ export function CrewsLayout({
 
   // The crew whose agents the panel lists: the open one, or the open agent's.
   const openCrewId = selectedAgent ? selectedAgent.crew_id : selectedCrew?.id ?? null
+  const creation = useCrewCreationAccess(workspaceId, openCrewId)
+  // The URL names a crew the lists have not brought yet: its answer is still open.
+  const access = { ...creation, loading: creation.loading || (!loaded && !openCrewId && !!(selectedCrewSlug || selectedAgentSlug)) }
 
   const [dockRequest, setDockRequest] = useState<{ tab: BottomTab; at: number } | null>(null)
   // A phone keeps no resting dock: its strip would take a row from every crew
@@ -238,9 +247,9 @@ export function CrewsLayout({
         openCrewId={openCrewId}
         selectedCrewId={selectedCrew?.id ?? null}
         selectedAgentId={selectedAgent?.id ?? null}
-        onCrewSelect={(slug) => { closePanelSheet(); selectCrew(slug) }}
-        onAgentSelect={({ slug, crewSlug }) => { closePanelSheet(); update({ agent: slug, crew: crewSlug }) }}
-        onNewCrew={() => newCrew("suggest")}
+        onCrewSelect={(slug) => { closePanelSheet(); guardNavigation(() => selectCrew(slug)) }}
+        onAgentSelect={({ slug, crewSlug }) => { closePanelSheet(); guardNavigation(() => update({ agent: slug, crew: crewSlug })) }}
+        onNewCrew={access.canCreateCrew ? () => newCrew("suggest") : undefined}
         crewsTotal={crewsTotal}
         hasMore={hasMore}
         loadingMore={loadingMore}
@@ -256,17 +265,18 @@ export function CrewsLayout({
       workspaceId={workspaceId}
       crews={crews}
       currentCrewSlug={selectedCrewSlug ?? (selectedAgent?.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id)?.slug ?? null : null)}
+      access={access}
       onCrewCreated={(slug) => {
         // Through the selection, not router.replace: it reads the URL once,
         // so a navigation left the auto-opened crew on the canvas.
         onRefresh()
-        selectCrew(slug)
+        guardNavigation(() => selectCrew(slug))
       }}
       onAgentCreated={(slug) => {
         onRefresh()
         if (slug !== selectedAgentSlug) {
           const a = agents.find((x) => x.slug === slug)
-          update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? null : selectedCrewSlug })
+          guardNavigation(() => update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? null : selectedCrewSlug }))
         }
       }}
     >
@@ -282,9 +292,11 @@ export function CrewsLayout({
         <PageEmpty
           icon={Users}
           title="No crews yet"
-          description="A crew is a team of agents with one container, memory and set of tools."
-          primary={{ label: "New crew", onClick: () => newCrew("suggest") }}
-          cli="crewship crew create"
+          description={access.canCreateCrew || access.loading
+            ? "A crew is a team of agents with one container, memory and set of tools."
+            : "A crew is a team of agents with one container, memory and set of tools. A workspace owner, admin or manager creates the first one."}
+          primary={access.canCreateCrew ? { label: "New crew", onClick: () => newCrew("suggest") } : undefined}
+          cli={access.canCreateCrew ? "crewship crew create" : undefined}
         />
       </div>,
     )
@@ -295,7 +307,7 @@ export function CrewsLayout({
       {nothingOpen && <CrewsRootBar view={viewLabel(panelState.view, panelState.list)} />}
       <div className="relative flex min-h-0 flex-1">
         {panel}
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" key={canvasKey(selectedAgentSlug, selectedCrewSlug)}>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" key={canvasKey(canvasAgent, selectedCrewSlug)}>
             {nothingOpen ? (
               <div className="mx-auto w-full max-w-5xl px-4 py-5 md:px-8 md:py-6">
                 <CrewsRootList
@@ -319,10 +331,13 @@ export function CrewsLayout({
                 saveGuardRef={saveGuardRef}
                 onOpenTerminal={openTerminal}
                 onAgentChanged={(nextSlug) => {
-                  if (nextSlug && nextSlug !== selectedAgentSlug) update({ agent: nextSlug, tab })
+                  if (nextSlug && nextSlug !== selectedAgentSlug) {
+                    setRenamed({ from: canvasAgent ?? selectedAgentSlug, to: nextSlug })
+                    update({ agent: nextSlug, tab })
+                  }
                   onRefresh()
                 }}
-                onSelectCrew={(slug) => selectCrew(slug)}
+                onSelectCrew={(slug) => guardNavigation(() => selectCrew(slug))}
               />
             ) : selectedCrewSlug ? (
               <CrewCanvas
@@ -337,7 +352,7 @@ export function CrewsLayout({
                 onCrewChanged={onRefresh}
                 onSelectAgent={(slug, agentTab) => {
                   const a = agents.find((x) => x.slug === slug)
-                  update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? selectedCrewSlug : selectedCrewSlug, tab: agentTab ? tabParam(agentTab) : null })
+                  guardNavigation(() => update({ agent: slug, crew: a?.crew_id ? crews.find((c) => c.id === a.crew_id)?.slug ?? selectedCrewSlug : selectedCrewSlug, tab: agentTab ? tabParam(agentTab) : null }))
                 }}
                 onOpenTerminal={openTerminal}
                 onOpenFiles={openFiles}

@@ -12,17 +12,21 @@ export interface SheetPreview { sheet: string; rows: string[][] }
 export interface AppPagePreview { entrypoint: string; files: ArtifactFile[]; images: { path: string; media_type: string; content: string; /** The original's size, when this is a smaller copy. */ width?: number; height?: number }[]; /** The rows of an App made of blocks. */ data?: DashboardCollection[] }
 /** One page of a document as a small picture (base64). */
 export interface PicturePreview { kind: "word" | "pdf" | "cad" | "fig" | "presentation"; src: string }
-export type ContentPreview =
+type DrawnPreview =
   | { state: "ready"; sheet: SheetPreview }
   | { state: "ready"; page: AppPagePreview }
   | { state: "ready"; picture: PicturePreview }
-  | { state: "pending"; retryAfterMs: number }
+export type ContentPreview =
+  | DrawnPreview
+  | { state: "pending"; retryAfterMs: number; /** What the document looked like before; for an opening only. */ last?: DrawnPreview; /** The earlier version `last` is of. */ lastVersion?: string }
   /** Nothing to draw: this kind has no preview, or the file could not be read. */
   | { state: "none"; /** What the server found instead of an App, when the catalog could not tell. */ kind?: "slides" }
 
 /** A preview still being made after this many answers shows the icon, and is asked for at a slower pace. */
 const QUICK_ANSWERS = 10
 const SLOW_MS = 30_000
+/** An opening waits for its picture only until the editor is ready, so it asks sooner. */
+const OPENING_MS = 500
 /** How often a card on the screen confirms that its reader may still see it. */
 const RECHECK_MS = 60_000
 /** An App's page can weigh megabytes, so it is confirmed less often; a change of access still asks at once. */
@@ -51,7 +55,9 @@ export function parseContentPreview(value: unknown): ContentPreview {
   const answer = value && typeof value === "object" ? value as Record<string, unknown> : {}
   if (answer.state === "pending") {
     const wait = typeof answer.retry_after_ms === "number" ? answer.retry_after_ms : 2000
-    return { state: "pending", retryAfterMs: Math.min(Math.max(wait, 1000), 30_000) }
+    const { version, body } = answer.kind !== "pdf" && answer.last && typeof answer.last === "object" ? answer.last as Record<string, unknown> : {}
+    const before = typeof version === "string" && version && body ? parseContentPreview({ state: "ready", kind: answer.kind, body }) : undefined
+    return { state: "pending", retryAfterMs: Math.min(Math.max(wait, 1000), 30_000), ...(typeof version === "string" && { lastVersion: version }), ...(before?.state === "ready" && { last: before }) }
   }
   const body = answer.body && typeof answer.body === "object" ? answer.body as Record<string, unknown> : {}
   if (answer.kind === "slides") return { state: "none", kind: "slides" }
@@ -88,6 +94,8 @@ class PreviewRefused extends Error {}
  * `opening` names one opening of a document by one person. Such a preview is
  * shared with no card and no other opening, so it shows only what the server
  * answered to this one, and a change of access hides it until the next answer.
+ * While the preview of a new version is still being made, it gets the last known
+ * look instead.
  */
 export function useContentPreview(workspaceId: string, pageRef: string, revision?: string, opening?: string): ContentPreview | undefined {
   const client = useQueryClient()
@@ -96,12 +104,15 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
     queryKey,
     queryFn: async ({ client, queryKey, signal }): Promise<Held> => {
       const before = client.getQueryData<Held>(queryKey)
-      const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(pageRef)}/preview?${new URLSearchParams({ workspace_id: workspaceId })}`, { signal, ...(before?.tag && { headers: { "If-None-Match": before.tag } }) })
+      const held = before?.state === "pending" && before.last ? before.lastVersion : undefined
+      const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(pageRef)}/preview?${new URLSearchParams({ workspace_id: workspaceId, ...(opening !== undefined && { last: "1" }), ...(held && { held }) })}`, { signal, ...(before?.tag && { headers: { "If-None-Match": before.tag } }) })
       if ([401, 403, 404].includes(response.status)) throw new PreviewRefused()
       // Access was checked again and the content on screen is still the right one.
       if (response.status === 304 && before) return before
       if (!response.ok) throw new Error(`preview: ${response.status}`)
       const answer = parseContentPreview(await response.json())
+      // The look before is kept only while each answer names that version again; it is not sent twice.
+      if (answer.state === "pending" && !answer.last && held !== undefined && answer.lastVersion === held && before?.state === "pending") answer.last = before.last
       return { ...answer, tag: response.headers.get("ETag"), answers: answer.state === "pending" && before?.state === "pending" ? before.answers + 1 : 1 }
     },
     retry: false,
@@ -114,6 +125,7 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
       if (state.status === "error") return state.error instanceof PreviewRefused ? false : state.errorUpdateCount > 1 ? RECHECK_MS : RETRY_MS
       if (state.data?.state === "ready") return "page" in state.data ? RECHECK_PAGE_MS : RECHECK_MS
       if (state.data?.state !== "pending") return false
+      if (opening !== undefined) return state.data.answers < QUICK_ANSWERS ? OPENING_MS : state.data.retryAfterMs
       return state.data.answers < QUICK_ANSWERS ? state.data.retryAfterMs : Math.max(SLOW_MS, state.data.retryAfterMs)
     },
     refetchIntervalInBackground: false,
@@ -128,6 +140,6 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
   })
   useRealtimeEventSafe("realtime.reconnected", again)
   // An error is "none" too, so earlier content does not stay on the screen.
-  const none = query.isError || query.data?.state === "pending" && query.data.answers >= QUICK_ANSWERS
+  const none = query.isError || query.data?.state === "pending" && query.data.answers >= QUICK_ANSWERS && !query.data.last
   return none ? { state: "none" } : query.data
 }

@@ -30,8 +30,10 @@ import {
   CreateSurfaceFooter,
   CreateSurfaceHeader,
   CreateSurfaceNotice,
+  CreateSurfaceRefusal,
 } from "@/components/layout/create-surface"
 import { toast } from "@/lib/toast"
+import { useRoutineStart } from "@/hooks/use-routine-start"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { routinePermissions } from "@/lib/routine-governance"
@@ -49,6 +51,7 @@ import { RoutinePresetForm } from "./routine-preset-form"
 import { RoutineRunInputsDialog, inputsSubmitContent, submitInputsForm } from "./routine-run-inputs-dialog"
 import { defaultScheduleName } from "./routine-schedules-tab"
 import { RoutineScheduleEditorDialog } from "./routine-schedule-editor-dialog"
+import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import { RoutineWebhookEditorDialog } from "./routine-webhook-editor-dialog"
 import { CreatedReveal } from "./routine-webhooks-tab"
 import type { RoutineDetail } from "./routines-detail-panel"
@@ -64,12 +67,19 @@ const KIND_ICON: Record<TriggerKind, React.ComponentType<{ className?: string }>
 
 const MANAGE_REASON = "Changing triggers needs Owner or Admin"
 
+export interface RoutineTriggers {
+  rows: TriggerRow[]
+  /** Some of the triggers could not be read: the rows are not all of them. */
+  unread: boolean
+  retry: () => void
+}
+
 /** The rows the page counts in the tab label and shows on Overview. */
-export function useRoutineTriggers(workspaceId: string, routine: RoutineDetail, lifecycle: "active" | "proposed" | "disabled"): TriggerRow[] {
-  const { schedules } = usePipelineSchedules(workspaceId)
-  const { webhooks } = usePipelineWebhooks(workspaceId)
-  const { automations } = useAutomations(workspaceId)
-  return React.useMemo(() => {
+export function useRoutineTriggers(workspaceId: string, routine: RoutineDetail, lifecycle: "active" | "proposed" | "disabled"): RoutineTriggers {
+  const { schedules, error: schedulesError, refresh: refreshSchedules } = usePipelineSchedules(workspaceId)
+  const { webhooks, error: webhooksError, refresh: refreshWebhooks } = usePipelineWebhooks(workspaceId)
+  const { automations, failed: automationsFailed, refresh: refreshAutomations } = useAutomations(workspaceId)
+  const rows = React.useMemo(() => {
     const def = isRecord(routine.definition) ? routine.definition : {}
     const slash = isRecord(def.slash) ? (def.slash as { enabled?: boolean; label?: string }) : null
     return routineTriggerRows({
@@ -82,6 +92,12 @@ export function useRoutineTriggers(workspaceId: string, routine: RoutineDetail, 
       formatTime: (iso, tz) => formatRoutineTime(iso, tz),
     })
   }, [schedules, webhooks, automations, routine.id, routine.slug, routine.definition, lifecycle])
+  const retry = React.useCallback(() => {
+    void refreshSchedules()
+    void refreshWebhooks()
+    void refreshAutomations()
+  }, [refreshSchedules, refreshWebhooks, refreshAutomations])
+  return { rows, unread: Boolean(schedulesError || webhooksError || automationsFailed), retry }
 }
 
 interface Receipt {
@@ -135,6 +151,8 @@ export function RoutineTriggersTab({
   lifecycle,
   depth,
   rows,
+  unread = false,
+  onRetry,
   onOpenRun,
   onSettings,
 }: {
@@ -143,14 +161,18 @@ export function RoutineTriggersTab({
   lifecycle: "active" | "proposed" | "disabled"
   depth: DetailDepth
   rows: TriggerRow[]
+  /** The page could not read all of its rows. */
+  unread?: boolean
+  onRetry?: () => void
   onOpenRun: (runId: string) => void
   onSettings: () => void
 }) {
   const { role, capabilities } = useAbilities()
   const permissions = routinePermissions(role, capabilities)
-  const { schedules, create, update, remove, preview } = usePipelineSchedules(workspaceId)
-  const { webhooks, create: createWebhook, update: updateWebhook, remove: removeWebhook } = usePipelineWebhooks(workspaceId)
-  const { starts, refresh: refreshStarts } = usePendingStarts(workspaceId)
+  const { schedules, error: schedulesError, refresh: refreshSchedules, create, update, remove, preview } = usePipelineSchedules(workspaceId)
+  const { webhooks, error: webhooksError, refresh: refreshWebhooks, create: createWebhook, update: updateWebhook, remove: removeWebhook } = usePipelineWebhooks(workspaceId)
+  const { starts, error: startsError, refresh: refreshStarts } = usePendingStarts(workspaceId)
+  const incomplete = Boolean(unread || schedulesError || webhooksError || startsError)
   const ourWebhooks = React.useMemo(
     () => webhooks.filter((w) => w.target_pipeline_id === routine.id || w.target_pipeline_slug === routine.slug),
     [webhooks, routine.id, routine.slug],
@@ -228,24 +250,25 @@ export function RoutineTriggersTab({
       await update(s.id, { cron_expr: s.cron_expr, enabled: !s.enabled })
       toast.success(s.enabled ? "Schedule off · nothing starts automatically" : `Schedule on${s.next_run_at ? ` · next ${formatRoutineTime(s.next_run_at, s.timezone)}` : ""}`)
     } catch (e) {
-      toast.error("Could not change the schedule", { description: e instanceof Error ? e.message : String(e) })
+      toast.error(failedTitle(e, "Could not change the schedule"), { description: e instanceof Error ? e.message : String(e) })
     }
   }
   const saveSchedule = async (body: SchedulePatchBody) => {
-    if (!editingSchedule) return
+    if (!editingSchedule) return false
     setBusy(true)
     try {
       await update(editingSchedule.id, body)
       toast.success("Schedule saved")
-      setEditingSchedule(null)
+      return true
     } catch (e) {
-      toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      toast.error(failedTitle(e, "Update failed"), { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setBusy(false)
     }
   }
   const saveWebhook = async (body: WebhookUpdateBody) => {
-    if (!editingWebhook) return
+    if (!editingWebhook) return false
     setBusy(true)
     try {
       const updated = await updateWebhook(editingWebhook.id, body)
@@ -253,9 +276,10 @@ export function RoutineTriggersTab({
         setReveal({ webhook: updated, mode: "rotated" })
         toast.success("Secret rotated", { description: "Copy the new signing secret now — it won't be shown again" })
       } else toast.success("Webhook updated")
-      setEditingWebhook(null)
+      return true
     } catch (e) {
-      toast.error("Update failed", { description: e instanceof Error ? e.message : String(e) })
+      toast.error(failedTitle(e, "Update failed"), { description: e instanceof Error ? e.message : String(e) })
+      return false
     } finally {
       setBusy(false)
     }
@@ -270,23 +294,20 @@ export function RoutineTriggersTab({
       toast.error("Could not cancel the start", { description: e instanceof Error ? e.message : String(e) })
     }
   }
+  const startRoutine = useRoutineStart()
   const planStart = async (inputs: Record<string, unknown>, fireAt: string, pinnedVersion: number | null) => {
     setPlanBusy(true)
     try {
-      const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(routine.slug)}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}) }),
+      const outcome = await startRoutine(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(routine.slug)}/run`, {
+        inputs, fire_at: fireAt, ...(pinnedVersion != null ? { pinned_version: pinnedVersion } : {}),
       })
-      if (!res.ok) {
-        const data = await res.json().catch(() => null)
-        throw new Error((data && data.error) || `The start was refused (${res.status}).`)
-      }
-      toast.success("Start planned", { description: formatRoutineTime(fireAt) })
-      setPlanning(null)
+      if (outcome.kind === "run") toast.success("This routine has already started.")
+      else if (outcome.kind === "scheduled" && outcome.replayed) toast.success("This start was already planned.")
+      else toast.success("Start planned", { description: formatRoutineTime(fireAt) })
+      setPlanning(current => current === planning ? null : current)
       await refreshStarts()
     } catch (e) {
-      toast.error("Could not plan the start", { description: e instanceof Error ? e.message : String(e) })
+      toast.error("Start not confirmed", { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setPlanBusy(false)
     }
@@ -378,7 +399,8 @@ export function RoutineTriggersTab({
           )
         })}
       </ul>
-      {listed.length === 1 && <p className="text-xs text-muted-foreground">Runs only when someone presses Run.</p>}
+      {incomplete && <p role="alert" className="text-xs text-destructive">Some triggers could not be loaded. <button type="button" className="underline" onClick={() => { onRetry?.(); void refreshSchedules(); void refreshWebhooks(); void refreshStarts() }}>Retry</button></p>}
+      {listed.length === 1 && !incomplete && <p className="text-xs text-muted-foreground">Runs only when someone presses Run.</p>}
 
       <div className="flex flex-wrap items-center gap-3">
         <Button
@@ -482,10 +504,10 @@ export function RoutineTriggersTab({
         headVersion={routine.head_version}
         submitting={busy}
         onCancel={() => setEditingSchedule(null)}
-        onSave={(body) => void saveSchedule(body)}
+        onSave={saveSchedule}
         onPreview={preview}
       />
-      <RoutineWebhookEditorDialog webhook={editingWebhook} submitting={busy} onCancel={() => setEditingWebhook(null)} onSave={(body) => void saveWebhook(body)} />
+      <RoutineWebhookEditorDialog webhook={editingWebhook} submitting={busy} onCancel={() => setEditingWebhook(null)} onSave={saveWebhook} />
       {answersFor && <ScheduleAnswers workspaceId={workspaceId} slug={routine.slug} schedule={answersFor} update={update} onClose={() => setAnswersFor(null)} />}
       <ConfirmDialog
         open={deletingSchedule !== null}
@@ -574,7 +596,7 @@ function ScheduleAnswers({
               toast.success("Schedule answers updated")
               onClose()
             } catch (e) {
-              toast.error("Could not update the answers", { description: e instanceof Error ? e.message : String(e) })
+              toast.error(failedTitle(e, "Could not update the answers"), { description: e instanceof Error ? e.message : String(e) })
             } finally {
               setBusy(false)
             }
@@ -592,6 +614,9 @@ function ScheduleAnswers({
     </CreateSurface>
   )
 }
+
+/** A change that went through without a readable answer is not a failed one. */
+const failedTitle = (e: unknown, failed: string) => (e instanceof UnconfirmedWrite ? "Save not confirmed" : failed)
 
 function AddTrigger({
   kind,
@@ -629,6 +654,8 @@ function AddTrigger({
   const [busy, setBusy] = React.useState(false)
   const [ready, setReady] = React.useState(false)
   const [hookName, setHookName] = React.useState("")
+  // The webhook may exist, nobody knows: creating another here is off.
+  const [unseen, setUnseen] = React.useState<string | null>(null)
   const [profile, setProfile] = React.useState<"crewship" | "github">("crewship")
   const [rateLimit, setRateLimit] = React.useState(60)
   const formId = React.useId()
@@ -650,8 +677,9 @@ function AddTrigger({
   const save = async (inputs: Record<string, unknown>) => {
     setBusy(true)
     try {
-      await create({ name: name || defaultScheduleName(cron), target_pipeline_slug: routine.slug, cron_expr: cron, timezone, inputs, enabled: true })
-      toast.success("Schedule added", { description: next.at[0] ? `First start ${formatRoutineTime(next.at[0], timezone)}` : undefined })
+      const saved = await create({ name: name || defaultScheduleName(cron), target_pipeline_slug: routine.slug, cron_expr: cron, timezone, inputs, enabled: true })
+      if (saved?.replayed) toast.success("This schedule was already created.")
+      else toast.success("Schedule added", { description: next.at[0] ? `First start ${formatRoutineTime(next.at[0], timezone)}` : undefined })
       onClose()
     } catch (e) {
       toast.error("Could not add the schedule", { description: e instanceof Error ? e.message : String(e) })
@@ -661,6 +689,7 @@ function AddTrigger({
   }
 
   const saveWebhook = async () => {
+    if (busy || unseen) return
     setBusy(true)
     try {
       const w = await createWebhook({
@@ -675,7 +704,8 @@ function AddTrigger({
       if (w) onWebhookCreated(w)
       else onClose()
     } catch (e) {
-      toast.error("Could not create the webhook", { description: e instanceof Error ? e.message : String(e) })
+      if (e instanceof UnconfirmedWrite) setUnseen(e.message)
+      else toast.error("Could not create the webhook", { description: e instanceof Error ? e.message : String(e) })
     } finally {
       setBusy(false)
     }
@@ -779,9 +809,11 @@ function AddTrigger({
           </CreateSurfaceNotice>
         )}
       </CreateSurfaceBody>
+      {kind === "webhook" && <CreateSurfaceRefusal message={unseen} />}
       <CreateSurfaceFooter
         onCancel={onClose}
         guardCancel={false}
+        primaryDisabled={kind === "webhook" && unseen !== null}
         primaryLabel={
           kind === "schedule"
             ? canSchedule && ready

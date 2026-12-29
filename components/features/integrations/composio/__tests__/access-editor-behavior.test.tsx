@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AccessEditor, AgentConnectorsCard } from "../access-editor"
+import { clearStaleCache } from "@/lib/stale-cache"
 import type { AgentBinding, Inventory } from "../types"
 
 const api = vi.hoisted(() => vi.fn())
@@ -34,7 +35,7 @@ function editor(props: Partial<React.ComponentProps<typeof AccessEditor>> = {}) 
 const saveButton = () => screen.getByRole("button", { name: "Save access" })
 const posted = () => JSON.parse(api.mock.calls.find(([, init]) => init?.method === "POST")![1].body)
 const scope = (index = 1) => screen.getAllByRole("combobox")[index]
-beforeEach(() => { api.mockReset(); workspace.workspaceId = "ws1" })
+beforeEach(() => { api.mockReset(); clearStaleCache(); workspace.workspaceId = "ws1" })
 
 describe("AccessEditor grant editing", () => {
   it("loads the existing grant, disables save while loading and forwards a complete scoped save", async () => {
@@ -197,6 +198,28 @@ describe("AgentConnectorsCard", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
     expect(api.mock.calls.filter(([url, init]) => url.includes("/bind?") && !init?.method)).toHaveLength(3)
   })
+  it.each([[500, true], [403, false]])("shows the saved access at once and, when the check answers %i, still: %s", async (status, stays) => {
+    routes([binding, { ...binding, toolkit: "github" }])
+    const original = api.getMockImplementation()!
+    render(<AgentConnectorsCard agentId="a" agentName="Researcher" />)
+    await screen.findByText(/Github/i)
+    fireEvent.click(screen.getByRole("button", { name: "Manage access" }))
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    const check = deferred<ReturnType<typeof response>>()
+    api.mockImplementation((url, init) => {
+      if (init?.method === "POST") return Promise.resolve(response({ agent_id: "a", user_id: "alice", apps: [{ toolkit: "gmail", mode: "read", endpoint: "" }] }))
+      return url.includes("/bind?") ? check.promise : original(url, init)
+    })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(screen.getByText(/Gmail/)).toBeInTheDocument()
+    expect(screen.queryByText(/Github/i)).not.toBeInTheDocument()
+    await act(async () => { check.resolve(response({}, status)) })
+    expect(await screen.findByRole("alert")).toHaveTextContent("The tools could not be loaded.")
+    expect(screen.queryAllByText(/Gmail/)).toHaveLength(stays ? 1 : 0)
+    expect(screen.queryByText(/Github/i)).not.toBeInTheDocument()
+    expect(screen.queryByText("— no connector access —")).not.toBeInTheDocument()
+  })
   it("ignores late bindings after the workspace changes", async () => {
     const old = deferred<ReturnType<typeof response>>()
     api.mockReturnValueOnce(old.promise).mockResolvedValue(response({ bindings: [{ ...binding, user_id: "new-user" }] }))
@@ -251,7 +274,15 @@ describe("access scope failure boundaries", () => {
     if (kind === "no-user") {
       expect(await screen.findByText(/Gmail/)).toBeInTheDocument()
       expect(screen.queryByText(/acts as/)).not.toBeInTheDocument()
-    } else expect(await screen.findByText("— no connector access —")).toBeInTheDocument()
+    } else {
+      // "No access" is a statement about the agent; an unread list makes none.
+      expect(await screen.findByRole("alert")).toHaveTextContent("The tools could not be loaded.")
+      expect(screen.queryByText("— no connector access —")).not.toBeInTheDocument()
+      routes()
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+      expect(await screen.findByText("alice")).toBeInTheDocument()
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    }
   })
   it("can cancel management from the summary without reloading or saving", async () => {
     routes()

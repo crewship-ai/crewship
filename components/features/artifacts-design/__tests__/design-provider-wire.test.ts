@@ -92,6 +92,24 @@ afterEach(() => { providers.splice(0).forEach(provider => provider.destroy()); v
 const settle = (ms = 100) => vi.advanceTimersByTime(ms)
 
 describe("Design providers against the room's frame order", () => {
+ it("counts as synced only with the canvas here, and again after each reconnect", () => {
+  const seen: boolean[] = [], doc = new Y.Doc()
+  const provider = new DesignProvider(doc, "cut", true, { name: "cut", color: "#2563eb" }, () => {}, () => {}, undefined, { synced: value => seen.push(value) })
+  providers.push(provider)
+  // The socket is open and an update came before the canvas.
+  settle(5)
+  const early = new Y.Doc(); upsertDesignNode(early, { ...label, id: "early" })
+  const encoder = encoding.createEncoder(); encoding.writeVarUint(encoder, 0); sync.writeUpdate(encoder, Y.encodeStateAsUpdate(early))
+  ;[...room.current.clients][0].deliver(encoding.toUint8Array(encoder))
+  expect(provider.ready).toBe(true)
+  expect({ synced: provider.synced, seen, text: text(doc) }).toEqual({ synced: false, seen: [], text: undefined })
+  settle()
+  expect({ synced: provider.synced, seen, text: text(doc) }).toEqual({ synced: true, seen: [true], text: "Base" })
+  ;[...room.current.clients][0].close(1006)
+  expect({ synced: provider.synced, seen }).toEqual({ synced: false, seen: [true, false] })
+  settle(2100)
+  expect({ synced: provider.synced, seen }).toEqual({ synced: true, seen: [true, false, true] })
+ })
  it("confirms an online edit, and only after the room holds it", () => {
   const anna = person("anna")
   settle()
@@ -119,7 +137,7 @@ describe("Design providers against the room's frame order", () => {
   expect(cut.confirmed()).toBe(true)
   const [conflict] = cut.conflicts
   expect(conflict).toMatchObject({ mine: "Queued", theirs: "Peer", left: text(cut.doc) })
-  expect(restoreDesignConflict(cut.doc, conflict)).toBe("text")
+  expect(restoreDesignConflict(cut.doc, conflict, cut.provider.synced)).toBe("text")
   settle(4000)
   const lost = conflict.kept === "mine" ? "Peer" : "Queued"
   for (const doc of [cut.doc, peer.doc, room.current.doc]) expect(designNodes(doc).find(node => node.id === "label")).toMatchObject({ text: lost, x: 50 })

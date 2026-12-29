@@ -26,6 +26,7 @@ class MockWebSocket {
 }
 
 import { useWebSocket, type WSStatus } from "@/hooks/use-websocket"
+import { watchServerBack } from "@/lib/server-back"
 
 const URL = "ws://localhost:8080/ws"
 const flush = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }) }
@@ -64,6 +65,21 @@ describe("useWebSocket reconnect states (#3783)", () => {
     expect(result.current.reason).toBe("retrying")
     expect(seen).not.toContain("error")
     expect(seen).not.toContain("disconnected")
+  })
+
+  it("tells the page that the server is back when a dropped socket opens again, not when the first one opens", async () => {
+    const ask = vi.fn()
+    const stop = watchServerBack({ waiting: () => true, ask })
+    await connected()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(ask).not.toHaveBeenCalled()
+    act(() => { last().fail() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+    expect(ask).not.toHaveBeenCalled()
+    act(() => { last().open() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+    expect(ask).toHaveBeenCalledTimes(1)
+    stop()
   })
 
   it("marks a service restart (1012) or going away (1001) as a planned restart", async () => {

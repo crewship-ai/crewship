@@ -108,6 +108,32 @@ export function invalidate(prefix: string): void {
   }
 }
 
+/**
+ * Make cached entries due now without dropping them: the next read refetches
+ * and, until a good answer arrives, still serves what is known. A fetch already
+ * on its way is let go, so an answer from before a write cannot be taken for
+ * the one after it.
+ */
+export function expire(prefix: string): void {
+  for (const [key, entry] of [...store]) {
+    if (!key.startsWith(prefix)) continue
+    if (entry.value === undefined) store.delete(key)
+    else store.set(key, { value: entry.value, at: 0 })
+  }
+}
+
+/**
+ * Put the outcome of a confirmed write into the cache. The value is due at
+ * once, so the next read serves it and checks it with the server; a fetch from
+ * before the write is let go. `change` gets undefined when nothing is known and
+ * may answer undefined to keep it that way.
+ */
+export function amend<T>(key: string, change: (known: T | undefined) => T | undefined): void {
+  const value = change(store.get(key)?.value as T | undefined)
+  if (value === undefined) store.delete(key)
+  else store.set(key, { value, at: 0 })
+}
+
 /** Test seam — drops everything. */
 export function clearStaleCache(): void {
   store.clear()

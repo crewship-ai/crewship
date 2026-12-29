@@ -1,5 +1,6 @@
 "use client"
 
+import { writeClipboard } from "@/lib/clipboard"
 import Link from "next/link"
 import { Activity, ChevronRight, Code, Copy, Download, Link2, MessageSquare, MoreHorizontal, RotateCcw, Square, SquareTerminal, Trash2 } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -15,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { activityUrl } from "@/lib/activity-url"
+import { fullLink } from "@/lib/public-address"
 
 import { CrewsNewMenu } from "./crews-create"
 
@@ -25,7 +27,7 @@ export function activityHrefFor(kind: "crew" | "agent", id: string, label: strin
 
 async function copy(text: string, what: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    await writeClipboard(text)
     toast.success(`${what} copied`)
   } catch {
     toast.error(`Could not copy the ${what.toLowerCase()}`)
@@ -103,7 +105,7 @@ export function CrewPageBar({
               {onViewYaml && <DropdownMenuItem onSelect={onViewYaml}><Code /> View as YAML</DropdownMenuItem>}
               {onDownloadYaml && <DropdownMenuItem onSelect={onDownloadYaml}><Download /> Download crewship.yaml</DropdownMenuItem>}
               <DropdownMenuItem onSelect={() => void copy(`crewship crew get ${crew.slug}`, "CLI command")}><Copy /> Copy CLI command</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void copy(`${window.location.origin}/crews?crew=${encodeURIComponent(crew.slug)}`, "Link")}><Link2 /> Copy link</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void copy(fullLink(`/crews?crew=${encodeURIComponent(crew.slug)}`), "Link")}><Link2 /> Copy link</DropdownMenuItem>
               {onDelete && (
                 <>
                   <DropdownMenuSeparator />

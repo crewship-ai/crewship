@@ -68,6 +68,8 @@ export interface V5ChatPanelSurfaceProps {
   onAnswerAgain?: () => void
   /** V9: edit the person's last message (ChatPanel's editAndResend over the edit-last route); absent, no message can be edited. */
   onEditLast?: (turnId: string, content: string) => void
+  /** Moves a message that was not confirmed as sent back into the box. */
+  onTakeBack?: (turnId: string) => void
   onContinue?: () => void
   /** useRunState over the server's run state (F0): Stopped, interrupted, Continue, "Everything above is saved." */
   runView: RunStateView
@@ -157,13 +159,14 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming: runActive, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onTakeBack, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
   } = props
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
-  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
+  const readsPreflight = !!canChat && !!verifiedChatReadScope
+  const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: readsPreflight })
   const runBlock = v5RunBlock(preflight.data)
   const cannotRun = runBlock === "missing_credential" || runBlock === "login_expired" || runBlock === "budget_reached"
   // One cause, one message (PRD ch. 7): a run held by a missing credential or
@@ -291,9 +294,11 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onCopy={onCopy}
       onAnswerAgain={idx === turns.length - 1 && newest && (turn.role === "assistant" || (turn.role === "system" && turn.parts[0]?.type === "error")) ? onAnswerAgain : undefined}
       onEditMessage={onEditLast && live.role === "user" && live.id === lastUserId ? (content) => onEditLast(live.id, content) : undefined}
+      onTakeBack={onTakeBack}
       onContinue={onContinue}
       runView={newest ? runView : undefined}
       stopping={stopping}
+      connected={connectionStatus === "connected"}
       onOpenAttachment={attachmentHandler}
       onFileClick={onFileClick}
       onOpenDocument={onOpenDocument}
@@ -329,7 +334,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onCopy={onCopy}
       onFileClick={onFileClick}
       resolveAuthorName={resolveAuthorName}
-      rowClassName={`${V5_COLUMN} pb-6 [@media(max-height:640px)]:pb-2`}
+      rowClassName={`${V5_COLUMN} pb-6 [@media(max-height:640px)]:pb-2 max-md:in-data-typing:pb-2`}
       testId="v5-thread"
       scrollerClassName={V5_SCROLLER_FOCUS}
       keepListWhenEmpty
@@ -338,7 +343,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0 max-md:in-data-typing:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -364,6 +369,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
 
   return (
     <V5ChatSurface
+      chatKey={sessionId}
+      loaded={!historyLoading && !!agentMeta && (!readsPreflight || preflight.isFetched)}
       header={agentMeta ? (
         <V5ThreadHeader
           agent={agentMeta as V5AgentCardAgent}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -63,6 +65,13 @@ func chatAttachmentDocumentRequest(cmd *cobra.Command, args []string, share bool
 	path := chatAttachmentDocumentPath(agentID, chatID, attachmentID)
 	if share {
 		path += "/share"
+	} else {
+		// A cold engine can take 90 seconds before initialization even starts.
+		// Wait for this open rather than replaying a POST that can create a page.
+		client = client.WithContext(cmd.Context()).WithSinglePost()
+		if os.Getenv("CREWSHIP_HTTP_TIMEOUT") == "" {
+			client = client.WithTimeout(2 * time.Minute)
+		}
 	}
 	var body any
 	if share {

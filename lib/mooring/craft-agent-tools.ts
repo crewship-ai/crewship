@@ -90,11 +90,13 @@ export function parseCraftAgentVersionEvent(raw: unknown): CraftAgentVersionEven
   return event
 }
 
+const failed = (r: Record<string, unknown>) => r.isError === true || r.is_error === true
+
 /** The editor block of a craft_call result ({status:"saved", editor:{…}}), or undefined. */
 export function craftAgentEventFromToolResult(result: unknown): CraftAgentVersionEvent | undefined {
   if (!result || typeof result !== "object") return undefined
   const r = result as Record<string, unknown>
-  if (r.status !== "saved") return undefined
+  if (r.status !== "saved" || failed(r)) return undefined
   return parseCraftAgentVersionEvent(r.editor)
 }
 
@@ -170,9 +172,15 @@ export function publishCraftAgentVersion(event: CraftAgentVersionEvent): void {
   publishAgentVersion({ pageId: event.pageId, version: event.version, baseVersion: event.baseVersion, ...(event.contentHash ? { contentHash: event.contentHash } : {}), craft: event })
 }
 
-/** The version event of a craft_call step's result (status saved), in any shape a tool result arrives in. */
-export function craftAgentVersionOfToolResult(content: unknown): CraftAgentVersionEvent | undefined {
-  return craftAgentEventFromToolResult(craftAgentOutcomeOf(content))
+/**
+ * What a craft_call step saved, in any shape a tool result arrives in: undefined unless the result says saved and
+ * neither it nor any envelope around it is marked as an error. The one place that decides a step was done.
+ */
+export function craftAgentSavedOf(content: unknown): { event?: CraftAgentVersionEvent } | undefined {
+  const outcome = craftAgentOutcomeOf(content, true)
+  if (outcome?.status !== "saved") return undefined
+  const event = craftAgentEventFromToolResult(outcome)
+  return event ? { event } : {}
 }
 
 /**
@@ -241,18 +249,24 @@ export function parseCraftAgentConfirmation(raw: unknown): CraftAgentConfirmatio
   return { id: r.id as string, summary: r.summary as string, tool: r.tool as string, pageId: r.page_id as string, baseVersion: r.base_version as number, expiresAt }
 }
 
-/** The outcome object of a craft_call tool result: the JSON text itself, or an MCP content envelope around it. */
-export function craftAgentOutcomeOf(content: unknown): Record<string, unknown> | undefined {
+/**
+ * The outcome object of a craft_call tool result: the JSON text itself, or an MCP content envelope around it.
+ * `succeeded`: only one that no layer marks as an error.
+ */
+export function craftAgentOutcomeOf(content: unknown, succeeded = false): Record<string, unknown> | undefined {
   let v: unknown = content
   for (let i = 0; i < 3 && typeof v === "string"; i++) {
     try { v = JSON.parse(v) } catch { return undefined }
   }
-  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined
+  // Some runtimes keep only the envelope's blocks.
+  if (Array.isArray(v)) v = { content: v }
+  if (!v || typeof v !== "object") return undefined
   const r = v as Record<string, unknown>
+  if (succeeded && failed(r)) return undefined
   if (typeof r.status === "string") return r
   if (Array.isArray(r.content)) {
     const text = (r.content as unknown[]).find((c): c is { type: string; text: string } => !!c && typeof c === "object" && (c as Record<string, unknown>).type === "text" && typeof (c as Record<string, unknown>).text === "string")
-    return text ? craftAgentOutcomeOf(text.text) : undefined
+    return text && !(succeeded && failed(text)) ? craftAgentOutcomeOf(text.text, succeeded) : undefined
   }
   return undefined
 }
