@@ -129,6 +129,20 @@ async function closing(name: string) {
 }
 const finish = async (outcome: Outcome) => { await act(async () => editors.leaves[0].finish(outcome)); await settle() }
 
+it("reopens the same Sheet on the first press after Close finishes, before the next paint", async () => {
+  await closing("Sheet")
+  const before = instance()
+  await act(async () => {
+    editors.leaves[0].finish({ state: "released" })
+    // Drain the close promise chain while React still batches the removal of the panel.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    press("Sheet")
+  })
+  expect.soft(editors.leaves).toHaveLength(1)
+  await waitFor(() => expect(shown()).toEqual(["sheet_1"]))
+  expect(instance()).not.toBe(before)
+})
+
 const PAIRS = ["Sheet", "Word"].flatMap(first => ["Sheet", "other Sheet", "chat Sheet", "Word", "other Word"].map(second => [first, second] as const))
 describe.each(PAIRS)("%s closes and saves, meanwhile %s is opened", (first, second) => {
   it.each(["saved", "left without saving"])("opens it once the first one is closed (%s)", async how => {

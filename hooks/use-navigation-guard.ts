@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { useEffect } from "react"
+import { useLayoutEffect } from "react"
 import { useRouter } from "next/navigation"
 
 /**
@@ -179,7 +179,8 @@ function onLinkClick(event: MouseEvent): void {
  */
 export function useNavigationGuard(guard: NavigationGuard, enabled: boolean, closer?: object | null): void {
   const router = useRouter()
-  useEffect(() => {
+  // With what is drawn, not some time after it: a surface that is gone from the page refuses nothing any more.
+  useLayoutEffect(() => {
     if (!enabled) return
     const unregister = registerNavigationGuard(guard, closer), entry = { router }
     armed.add(entry)

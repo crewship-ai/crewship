@@ -367,3 +367,19 @@ describe("two surfaces with unsaved work", () => {
     } finally { off.forEach(end => end()) }
   })
 })
+
+describe("a surface that is taken away", () => {
+  it("refuses nothing from the moment it is gone from the page", () => {
+    const refuse: NavigationGuard = () => false
+    const Editor = () => { useNavigationGuard(refuse, true); return null }
+    const seen: boolean[] = []
+    const Page = ({ open }: { open: boolean }) => {
+      // Runs with the paint that no longer has the editor; effects that wait until after it come later.
+      React.useLayoutEffect(() => { seen.push(navigationAllowed(() => {})) }, [open])
+      return open ? <Editor /> : null
+    }
+    const view = render(<Page open />)
+    view.rerender(<Page open={false} />)
+    expect(seen).toEqual([false, true])
+  })
+})

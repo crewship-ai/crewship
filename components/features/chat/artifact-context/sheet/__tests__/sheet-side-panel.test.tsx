@@ -207,6 +207,27 @@ describe("SheetSidePanel", () => {
     expect(confirmLeave).toHaveBeenCalledTimes(saved ? 0 : 1)
     expect(leave, "an editor that is going away is not asked again").toHaveBeenCalledOnce()
   })
+  // Pressed right after the Sheet closed and before it was gone from the page, Open did nothing: the guard of the
+  // closed Sheet refused it, and asked an editor that was no longer there.
+  it.each([["goes", true], ["stays on the page after all", false]])("lets a press open something between its close and the next paint, and guards itself again if it %s", async (_, goes) => {
+    const leave = vi.fn(async () => true), prepareLeaveRef = { current: leave }, onClose = vi.fn()
+    const panel = <SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} realtimeChatId="chat-1" prepareLeaveRef={prepareLeaveRef} onClose={onClose} />
+    const view = render(panel)
+    act(() => reportStatus(status({ dirty: true, holderIsMe: true })))
+    fireEvent.click(screen.getByRole("button", { name: "Close Sheet" }))
+    let allowed: boolean | undefined
+    await act(async () => {
+      for (let i = 0; i < 40 && !onClose.mock.calls.length; i++) await vi.advanceTimersByTimeAsync(10)
+      expect(onClose).toHaveBeenCalledOnce()
+      // Nothing is drawn until this act ends.
+      allowed = navigationAllowed(vi.fn())
+      if (goes) view.unmount()
+    })
+    expect(allowed).toBe(true)
+    expect(leave).toHaveBeenCalledOnce()
+    act(() => { allowed = navigationAllowed(vi.fn()) })
+    expect(allowed).toBe(goes)
+  })
   it("still asks before anything else once the person stayed", async () => {
     const leave = vi.fn(async () => false), prepareLeaveRef = { current: leave }
     confirmLeave.mockResolvedValue(false)
