@@ -126,16 +126,18 @@ if ( cd "$TMP" && PATH="$TMP/bin:$PATH" node "$GEN" "$TMP/future-worker-new" ) >
 fi
 echo "ok  reviewed worker-f 0.1.24 declaration and future version refusal"
 
-# Newly reviewed provider-utils version remains exact-version scoped.
-rm -rf "$TMP/node_modules"
-mkpkg "@ai-sdk+provider-utils@5.0.81" "@ai-sdk/provider-utils" "@ai-sdk/provider-utils" "5.0.81" "-"
-cat > "$TMP/expected-provider.json" <<'J'
-{"Apache-2.0": [{"name": "@ai-sdk/provider-utils", "versions": ["5.0.81"]}]}
-J
-write_stub_pnpm "$TMP/expected-provider.json"
-( cd "$TMP" && PATH="$TMP/bin:$PATH" node "$GEN" "$TMP/provider" ) > "$TMP/provider-log" 2>&1
-grep -q -F 'provider-utils-5.0.81.tgz' "$TMP/provider/texts/@ai-sdk/provider-utils@5.0.81/EXCEPTION-NOTICE.md"
-grep -q -F 'NOT a copy of the' "$TMP/provider/texts/@ai-sdk/provider-utils@5.0.81/EXCEPTION-NOTICE.md"
+# Reviewed provider-utils versions remain exact-version scoped.
+for version in 5.0.81 5.0.99; do
+  rm -rf "$TMP/node_modules"
+  mkpkg "@ai-sdk+provider-utils@$version" "@ai-sdk/provider-utils" "@ai-sdk/provider-utils" "$version" "-"
+  printf '{"Apache-2.0": [{"name": "@ai-sdk/provider-utils", "versions": ["%s"]}]}\n' "$version" > "$TMP/expected-provider.json"
+  write_stub_pnpm "$TMP/expected-provider.json"
+  out="$TMP/provider-$version"
+  ( cd "$TMP" && PATH="$TMP/bin:$PATH" node "$GEN" "$out" ) > "$TMP/provider-log" 2>&1
+  notice="$out/texts/@ai-sdk/provider-utils@$version/EXCEPTION-NOTICE.md"
+  grep -q -F "provider-utils-$version.tgz" "$notice"
+  grep -q -F 'NOT a copy of the' "$notice"
+done
 mkpkg "@ai-sdk+provider-utils@5.0.82" "@ai-sdk/provider-utils" "@ai-sdk/provider-utils" "5.0.82" "-"
 cat > "$TMP/expected-provider.json" <<'J'
 {"Apache-2.0": [{"name": "@ai-sdk/provider-utils", "versions": ["5.0.82"]}]}
