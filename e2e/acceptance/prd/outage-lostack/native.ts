@@ -53,8 +53,8 @@ async function initialize(api: APIRequestContext, url: string, app: string, byte
 
 /** Creates an empty page and initializes it as a native document; releases the init lease. */
 export async function createNative(api: APIRequestContext, ws: string, app: NativeApp, name: string, initialBytes?: Uint8Array): Promise<NativeRef>
-export async function createNative(api: APIRequestContext, ws: string, app: "cadcraft" | "figcraft", name: string, initialBytes: Uint8Array): Promise<NativeRef>
-export async function createNative(api: APIRequestContext, ws: string, app: NativeApp | "cadcraft" | "figcraft", name: string, initialBytes?: Uint8Array): Promise<NativeRef> {
+export async function createNative(api: APIRequestContext, ws: string, app: "cadcraft" | "figcraft" | "pdfcraft", name: string, initialBytes: Uint8Array): Promise<NativeRef>
+export async function createNative(api: APIRequestContext, ws: string, app: NativeApp | "cadcraft" | "figcraft" | "pdfcraft", name: string, initialBytes?: Uint8Array): Promise<NativeRef> {
   const slug = `prd-outage-${app}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
   const c = await api.post(`/api/v1/pages${q(ws)}`, { data: { name, slug, panels: [], allow_empty: true, created_by_test: true } })
   expect(c.status(), `create page: ${(await c.text()).slice(0, 300)}`).toBe(201)
