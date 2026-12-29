@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -323,7 +324,7 @@ server tears the file. It does not make a damaged database comparable either.`,
 		if err != nil {
 			return unreadDatabaseStop(cmdContext(cmd), dbPath, err, err)
 		}
-		if accepted, _ := cmd.Flags().GetBool("accept-kept-volumes"); volumes != "" && restoreSnapshotYes && !accepted {
+		if accepted, _ := cmd.Flags().GetBool("accept-kept-volumes"); len(volumes) > 0 && restoreSnapshotYes && !accepted {
 			return fmt.Errorf("restore stopped, the database was not changed: the older server will not know the crews of these volumes, and only the named containers keep them:\n%sAgree with --accept-kept-volumes; --yes is not enough", volumes)
 		}
 		options, err := snapshotFileOptions(cmd)
@@ -341,7 +342,7 @@ server tears the file. It does not make a damaged database comparable either.`,
 		fmt.Println("Sign-ins stored in the snapshot will be removed: everybody signs in again.")
 		fmt.Println("CLI tokens that were revoked, changed or have expired since then will not work.")
 		fmt.Print(lostWorkNotice(cmd, dbPath, target, access.Damaged, len(files.Missing) > 0))
-		if volumes != "" {
+		if len(volumes) > 0 {
 			fmt.Printf("The older server will not know the crews of these volumes. Only the named containers keep them, and that is not a backup:\n%s", volumes)
 			if !restoreSnapshotYes && !dbConfirm("Will you leave these containers there until you are back on the newer version?") {
 				return fmt.Errorf("aborted (pass --yes --accept-kept-volumes to skip confirmation)")
@@ -385,7 +386,11 @@ server tears the file. It does not make a damaged database comparable either.`,
 		// Copying the files can take long, and somebody can remove a container.
 		var volumeStop error
 		options.BeforeSwap = func() error {
-			_, volumeStop = checkCrewVolumes(cmd, dbPath, target)
+			current, err := checkCrewVolumes(cmd, dbPath, target)
+			volumeStop = err
+			if err == nil && !slices.Equal(volumes, current) {
+				volumeStop = errors.New("restore stopped, the database was not changed: the crew volume holders changed during the restore. Run the command again to review the current list")
+			}
 			return volumeStop
 		}
 		restored, err := database.RestoreSnapshotWithFiles(dbPath, target, options)

@@ -20,6 +20,8 @@ func TestRestoreSnapshotStopsUntilCrewVolumesAreKept(t *testing.T) {
 	guardCLIState(t)
 	open := []docker.KeptCrewVolume{{Name: "home-new", CrewID: "new", Kind: "crew-home"}, {Name: "home-back", CrewID: "back", Kind: "crew-home", KeptBy: "keep-home-back"}}
 	kept := []docker.KeptCrewVolume{{Name: "home-new", CrewID: "new", Kind: "crew-home", KeptBy: "keep-home-new"}, open[1]}
+	replacement := kept[0]
+	replacement.KeptBy = "replacement"
 	const set = `INSERT INTO crews(id,slug) VALUES('same','same'),('back','back'),('new','new'),('gone','gone'); UPDATE crews SET deleted_at='2026-12-26' WHERE id='gone'`
 	for _, tc := range []struct {
 		name    string
@@ -45,6 +47,16 @@ func TestRestoreSnapshotStopsUntilCrewVolumesAreKept(t *testing.T) {
 		{name: "kept, the person refuses", crews: set, answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}}, refuse: "leave these containers", want: []string{"aborted"}},
 		{name: "kept and agreed", crews: set, answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}}},
 		{name: "kept and agreed in a script", crews: set, answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}}, flags: []string{"yes", "accept-kept-volumes"}},
+		{name: "a different container keeps the volume", crews: set, want: []string{"volume holders changed"},
+			answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}, {Known: true, Volumes: []docker.KeptCrewVolume{replacement, kept[1]}}}},
+		{name: "the same names on another engine", crews: set, flags: []string{"yes", "accept-kept-volumes"}, want: []string{"volume holders changed"},
+			answers: []docker.CrewVolumeKeep{{Known: true, Host: "unix:///first.sock", Volumes: kept}, {Known: true, Host: "unix:///second.sock", Volumes: kept}}},
+		{name: "only the order changed", crews: set, flags: []string{"yes", "accept-kept-volumes"},
+			answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}, {Known: true, Volumes: []docker.KeptCrewVolume{kept[1], kept[0]}}}},
+		{name: "new volume after yes", crews: set, flags: []string{"yes"}, want: []string{"volume holders changed"},
+			answers: []docker.CrewVolumeKeep{{Known: true}, {Known: true, Volumes: kept}}},
+		{name: "one volume disappeared", crews: set, flags: []string{"yes", "accept-kept-volumes"}, want: []string{"volume holders changed"},
+			answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}, {Known: true, Volumes: kept[1:]}}},
 		{name: "removed while the files were copied", crews: set, flags: []string{"yes", "accept-kept-volumes"}, want: []string{"home-new of new"},
 			answers: []docker.CrewVolumeKeep{{Known: true, Volumes: kept}, {Known: true, Volumes: open}}},
 	} {
