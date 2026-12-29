@@ -56,18 +56,27 @@ describe("the workspace it was made of", () => {
     const notes = r.ok ? r.data.notes : []
     expect(notes).toContain(`2 artifacts are here already and stay as they are; nothing from the backup ${verb} added to them`)
     expect(notes.some((n) => n.includes("under a new name") && n.includes("plan-restored"))).toBe(true)
-    expect(notes).toContain("Hooks: 2 off (run.failed, …). Turn the hook on in the settings.")
-    expect(notes).toContain("Skills assigned to an agent: 1 not restored. Assign the skill on the agent.")
+    const when = dry_run ? "After restore: " : ""
+    expect(notes).toContain(`Hooks: 2 off (run.failed, …). ${when}Turn the hook on in the settings.`)
+    expect(notes).toContain(`Skills assigned to an agent: 1 not restored. ${when}Assign the skill on the agent.`)
   })
 
   it.each([[true, "would come", "would not be"], [false, "came", "were not"]])("says which rights, schedules and work do not come back (dry run %s)", async (dry_run, came, continued) => {
-    answer({ result: "ok", dry_run, rights_not_restored: { workspace_members: 5 }, invitations_waiting: 2, switched_off: 3, work_ended: 4, users_created: 6, revoked_rows_kept: { page_grants: 1, api_tokens: 1 } })
+    answer({ result: "ok", dry_run, rights_not_restored: { workspace_members: 5 }, invitations_waiting: dry_run ? 0 : 2, switched_off: 3, work_ended: 4, users_created: 6, revoked_rows_kept: { page_grants: 1, api_tokens: 1 } })
     const r = await restore({ path: "/b", target: "in_place", dry_run }, "ws-1")
     const notes = r.ok ? r.data.notes.join("\n") : ""
-    expect(notes).toContain("2 of the archive's 5 members")
+    if (dry_run) {
+      expect(notes).toContain("The archive lists 5 members. The number of invitations awaiting approval is determined during restore")
+      expect(notes).toContain("A dry run records an audit event without restoring workspace data.")
+      expect(notes).not.toMatch(/of the archive's 5 members|writes nothing|Turn on those|start again/i)
+    } else {
+      expect(notes).toContain("2 of the archive's 5 members wait for an instance administrator to approve them")
+      expect(notes).toContain("were not continued; start again those that are still needed")
+      expect(notes).not.toContain("A dry run")
+    }
     expect(notes).toContain("People with no account here: 6.")
     expect(notes).toContain("Revoked here after the backup, so not restored: 2 rows")
-    expect(notes).toContain(`${came} back switched off: 3. Turn on those that should run`)
+    expect(notes).toContain(`${came} back switched off: 3.${dry_run ? "" : " Turn on those that should run"}`)
     expect(notes).toContain(`under way when the backup was made: 4. They ${continued} continued`)
   })
 
