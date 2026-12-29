@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,7 +25,9 @@ import (
 	"filippo.io/age"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/backupplan"
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // bundledDatabase writes the database of an instance bundle as it was backed up,
@@ -75,6 +79,76 @@ func putDatabase(t *testing.T, raw []byte, path string) {
 	}
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Log counts only. Neither server logs nor CLI responses are safe to dump
+// from a test that signs in and handles a recovery bundle.
+func logRC5BackupActivity(t *testing.T, path string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(1000)")
+	if err != nil {
+		t.Log("backup diagnostics unavailable")
+		return
+	}
+	defer db.Close()
+	var running, queued, deferred, copying, done int
+	err = db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM pipeline_runs WHERE status='running'),
+		count(*) FILTER (WHERE phase='queued'),
+		count(*) FILTER (WHERE phase='busy_wait'),
+		count(*) FILTER (WHERE phase='copy'),
+		count(*) FILTER (WHERE status='done') FROM backup_runs`).Scan(&running, &queued, &deferred, &copying, &done)
+	if err != nil {
+		t.Log("backup diagnostics unavailable")
+		return
+	}
+	t.Logf("running routines=%d backups: queued=%d deferred=%d copying=%d done=%d", running, queued, deferred, copying, done)
+}
+
+// The rc.5 database contains parked routines and the backup that captured
+// them. Boot resumes the routines asynchronously. Even an idle reading can
+// precede their first step, and dispatching then can park a backup for 15 min.
+func waitForRC5BackupSlot(t *testing.T, path string, boot time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	check := backupplan.DBBusy{DB: db}
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		// A resumed run either ends or parks again with a fresh updated_at.
+		// A deferred backup owns no slot and must not delay the manual one.
+		var recovering, copying, deferred int
+		err := db.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM pipeline_runs WHERE status IN ('queued','running')
+			 OR (status='waiting' AND updated_at < ?)),
+			(SELECT count(*) FROM backup_runs WHERE status='running' AND phase <> 'busy_wait'),
+			(SELECT count(*) FROM backup_runs WHERE status='running' AND phase = 'busy_wait')`,
+			tsformat.Format(boot)).Scan(&recovering, &copying, &deferred)
+		if err != nil {
+			t.Fatalf("read recovery counts: %v", err)
+		}
+		busy, _, err := check.Busy(ctx, nil)
+		if err != nil {
+			t.Fatalf("check backup activity: %v", err)
+		}
+		if recovering == 0 && copying == 0 && !busy {
+			t.Logf("routine recovery settled, deferred backups=%d", deferred)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("recovery timeout: routines=%d active backups=%d deferred backups=%d busy=%t", recovering, copying, deferred, busy)
+		case <-tick.C:
+		}
 	}
 }
 
@@ -134,14 +208,8 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 	// serve runs the server on what is in place and stops it again.
 	serve := func(what string, use func()) {
 		t.Helper()
-		logPath := filepath.Join(root, "server.log")
-		logFile, err := os.Create(logPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer logFile.Close()
 		server := exec.CommandContext(t.Context(), binary, "start", "--no-docker", "--data-dir", data)
-		server.Dir, server.Stdout, server.Stderr = root, logFile, logFile
+		server.Dir = root
 		server.Env = append(append([]string{}, env...), "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
 		if err := server.Start(); err != nil {
 			t.Fatal(err)
@@ -149,6 +217,9 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 		ended := make(chan error, 1)
 		go func() { ended <- server.Wait() }()
 		defer func() {
+			if t.Failed() {
+				logRC5BackupActivity(t, dbPath)
+			}
 			_ = server.Process.Signal(os.Interrupt)
 			select {
 			case <-ended:
@@ -156,10 +227,6 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 				_ = server.Process.Kill()
 				<-ended
 				t.Errorf("%s: the server did not stop", what)
-			}
-			if t.Failed() {
-				raw, _ := os.ReadFile(logPath)
-				t.Logf("%s, server log:\n%s", what, raw[max(0, len(raw)-4000):])
 			}
 		}()
 		for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(200 * time.Millisecond) {
@@ -313,6 +380,12 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='browser_sign_ins')`).Scan(&upgraded); err != nil || upgraded {
 			t.Fatalf("this is not the database of rc.5: %v %v", upgraded, err)
 		}
+		// Keep the demo schedules enabled but put their next tick outside
+		// this test. Only this disposable copy changes. Existing runs still
+		// go through the real boot recovery path.
+		if _, err := db.ExecContext(t.Context(), `UPDATE pipeline_schedules SET next_run_at=? WHERE enabled=1`, tsformat.Format(time.Now().Add(24*time.Hour))); err != nil {
+			t.Fatal(err)
+		}
 		conn, err := db.Conn(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -340,7 +413,9 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 	putDatabase(t, raw, dbPath)
 
 	var bundleAfter, late, lateToken string
+	boot := time.Now()
 	serve("upgrade", func() {
+		waitForRC5BackupSlot(t, dbPath, boot)
 		if !signedIn(old) || !accepted(oldToken) || !accepted(keptToken) {
 			t.Fatal("the sign-in or the token does not outlive the upgrade, so this test proves nothing")
 		}
@@ -349,15 +424,15 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 		var lateTokenID string
 		lateToken, lateTokenID = token(p, "after the upgrade")
 		recipient := identities[0].(*age.X25519Identity).Recipient().String()
-		out, err := run([]string{"CREWSHIP_TOKEN=" + lateToken}, "--server", base, "admin", "instance", "backups", "run", "--scope", "instance", "--recipient", recipient, "--wait", "--format", "json")
+		out, err := run([]string{"CREWSHIP_TOKEN=" + lateToken}, "--server", base, "admin", "instance", "backups", "run", "--scope", "instance", "--recipient", recipient, "--wait", "--timeout", "90s", "--format", "json")
 		var exit *exec.ExitError
 		if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 10) {
-			t.Fatalf("backup: %v\n%s", err, out)
+			t.Fatalf("instance backup did not complete: %v", err)
 		}
 		_, after, _ := strings.Cut(out, `"bundle_path": "`)
 		bundleAfter, _, _ = strings.Cut(after, `"`)
 		if bundleAfter == "" {
-			t.Fatalf("backup wrote no bundle: %s", out)
+			t.Fatal("backup wrote no bundle")
 		}
 		// All of them end now. What was stored before still names them as open.
 		for value, id := range map[string]string{oldToken: oldTokenID, lateToken: lateTokenID} {
