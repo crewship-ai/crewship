@@ -42,6 +42,8 @@ const EXCEPTIONS = {
   "@img/sharp-libvips-linux-arm64@1.3.5": "package.json declares LGPL-3.0-or-later; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.5.tgz",
   "@img/sharp-libvips-linuxmusl-arm64@1.3.5": "package.json declares LGPL-3.0-or-later; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.5.tgz",
   "@esbuild/linux-arm64@0.28.2": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
+  // Only the vendored zod3-to-json-schema code has a license file.
+  "@ai-sdk/provider-utils@5.0.99": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.99.tgz",
   // Production dependency batch (2026-12-21): exact registry tarball
   // fetched, SHA-512 matched to pnpm-lock.yaml; it ships no license file.
   "@ai-sdk/provider-utils@5.0.97": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.97.tgz",
