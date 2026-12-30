@@ -16,11 +16,14 @@ package main
 // resolver, and the assertion is on which rows came back.
 
 import (
+	"bytes"
+	"encoding/json"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +41,11 @@ const journalRefsWorkspaceID = "cjrnlrefsws00000001a"
 func startJournalRefsServer(t *testing.T) string {
 	t.Helper()
 
+	return startJournalRefsServerWithHistory(t, 0)
+}
+
+func startJournalRefsServerWithHistory(t *testing.T, history int) string {
+	t.Helper()
 	dbh := testutil.MigratedDB(t)
 	db := dbh.DB
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -74,6 +82,12 @@ func startJournalRefsServer(t *testing.T) string {
 	entry("jr-entry-v", "jr-agent-viktor", "jr-crew-backend", "VIKTOR-ROW Viktor finished the backend deploy")
 	entry("jr-entry-n", "jr-agent-nadia", "jr-crew-growth", "NADIA-ROW Nadia drafted the growth digest")
 
+	if history > 0 {
+		mustExec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?)
+   INSERT INTO journal_entries (id,workspace_id,crew_id,agent_id,ts,entry_type,severity,priority,actor_type,actor_id,summary,payload,refs)
+   SELECT 'history-' || n, ?, 'jr-crew-backend', 'jr-agent-viktor', '2026-09-14T10:00:00.000Z',
+   'agent.status','info','normal','agent','jr-agent-viktor','activity','{}','{}' FROM seq`, history, journalRefsWorkspaceID)
+	}
 	router, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger)
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
@@ -90,14 +104,19 @@ func startJournalRefsServer(t *testing.T) string {
 	return cfgPath
 }
 
-func runJournalRefsCLI(t *testing.T, cfgPath string, args ...string) string {
+func journalRefsCommand(t *testing.T, cfgPath string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(buildCrewshipBinary(t), args...)
 	cmd.Env = append(os.Environ(),
 		"CREWSHIP_CONFIG="+cfgPath,
 		"NO_COLOR=1",
 		"CREWSHIP_SERVER=", "CREWSHIP_PROFILE=", "CREWSHIP_TOKEN=", "CREWSHIP_WORKSPACE=")
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func runJournalRefsCLI(t *testing.T, cfgPath string, args ...string) string {
+	t.Helper()
+	out, err := journalRefsCommand(t, cfgPath, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v failed: %v\n%s", args, err, out)
 	}
@@ -166,5 +185,43 @@ func TestAcceptance_Journal_UnknownCrewFiltersToNothingNotAnError(t *testing.T) 
 	count := strings.TrimSpace(runJournalRefsCLI(t, cfg, "journal", "count", "--crew", "nobody"))
 	if !strings.HasSuffix(count, "0") {
 		t.Errorf("journal count --crew nobody = %q, want 0", count)
+	}
+}
+
+func TestAcceptance_JournalCount_FilteredLimit(t *testing.T) {
+	cfg := startJournalRefsServerWithHistory(t, 10_000)
+	for _, tc := range []struct {
+		name, agent, until string
+		total              int
+		capped             bool
+	}{
+		{"below", "Nadia", "2026-09-16T00:00:00Z", 1, false},
+		{"exact", "Viktor", "2026-09-15T00:00:00Z", 10000, false},
+		{"above", "Viktor", "2026-09-16T00:00:00Z", 10000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"journal", "count", "--agent", tc.agent, "--until", tc.until}
+			cmd := journalRefsCommand(t, cfg, args...)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil || string(out) != strconv.Itoa(tc.total)+"\n" || strings.Contains(stderr.String(), "Counting stopped at 10000") != tc.capped {
+				t.Fatalf("count: %v stdout=%q stderr=%q", err, out, stderr.String())
+			}
+			out, err = journalRefsCommand(t, cfg, append(args, "--format", "json")...).Output()
+			var result struct {
+				Total  int   `json:"total"`
+				Capped *bool `json:"capped"`
+			}
+			if err != nil || json.Unmarshal(out, &result) != nil || result.Total != tc.total || result.Capped == nil || *result.Capped != tc.capped {
+				t.Fatalf("JSON count: %v stdout=%q", err, out)
+			}
+		})
+	}
+	for _, flag := range []string{"--lines", "--cursor", "--follow"} {
+		out, err := journalRefsCommand(t, cfg, "journal", "count", flag).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "unknown flag: "+flag) {
+			t.Errorf("expected rejection of %s, got %v %s", flag, err, out)
+		}
 	}
 }

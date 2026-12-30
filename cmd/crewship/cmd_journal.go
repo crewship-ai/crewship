@@ -553,10 +553,11 @@ Examples:
 // need a number, not a wall of rows.
 var journalCountCmd = &cobra.Command{
 	Use:   "count",
-	Short: "Print the total count of entries matching filters",
-	Long: `Return the total number of journal entries that match the same filters
-the list view accepts. Cursor and limit are ignored — the count is
-always over the full result set.
+	Short: "Count matching journal entries up to 10,000",
+	Long: `Count entries using the list filters. The count command rejects
+--lines, --cursor and --follow. If more than 10,000 entries match, the default
+output prints 10000 on stdout and a warning on stderr. JSON output sets
+"capped" to true in that case.
 
 Examples:
   crewship journal count
