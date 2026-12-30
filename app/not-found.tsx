@@ -3,11 +3,12 @@
 import dynamic from "next/dynamic"
 
 import { AppFrame } from "@/components/layout/app-frame"
-import { BareNotFound, NotFoundInShell } from "@/components/layout/not-found-state"
+import { BareNotFound } from "@/components/layout/bare-not-found"
 import { useAuthAvailable, useSessionSafe } from "@/hooks/use-auth"
 
 // Next puts this file's imports on every page, the login page included, so the
 // app shell loads only for a signed-in person who needs it.
+const NotFoundInShell = dynamic(() => import("@/components/layout/not-found-state").then((m) => m.NotFoundInShell))
 const DashboardLayout = dynamic(() => import("@/app/(dashboard)/layout"), { loading: () => <AppFrame /> })
 
 /**
