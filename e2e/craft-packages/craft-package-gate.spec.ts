@@ -18,6 +18,7 @@ import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json
 import { apiAs, loginStorageState, type StorageState } from "../acceptance/prd/auth"
 import { openMore } from "../acceptance/prd/craft-session/frame"
 import * as N from "../acceptance/prd/outage-lostack/native"
+import { enableHistory, restoreFromHistory } from "./version-history"
 import { activateWordDefault } from "./word-upgrade"
 
 const ORIGIN = process.env.CRAFT_GATE_ORIGIN ?? ""
@@ -538,26 +539,33 @@ function expectSampleKept(app: FileApp, sample: Buffer, first: Buffer | undefine
 }
 
 for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-and-vectors.figcraft"]] as const) {
-  test(app + " saves a drawing and keeps it through a second edit after reopen", async ({ browser }) => {
+  test(app + " keeps both drawing edits, restores the original and saves again", async ({ browser }) => {
     const api = await apiAs(ORIGIN, owner)
     try {
       const bytes = await readFile(new URL("../../public/craft-samples/" + sample, import.meta.url))
       const ref = await N.createNative(api, WORKSPACE, app, "Package gate " + app, bytes)
+      await enableHistory(api, WORKSPACE)
+      const format = app === "cadcraft" ? "dxf" : "figcraft"
+      const original = await N.readDocument(api, ref, format)
       let previous = markers(app, bytes)
       if (app === "cadcraft") expect(previous).toEqual([])
       let version = ref.initVersion
       let firstSave: Buffer | undefined
-      for (const second of [false, true]) {
+      for (const step of ["first", "second", "after restore"] as const) {
+        const second = step === "second"
         const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
         try {
           const page = await context.newPage()
           await page.goto(N.editorURL(ref))
           const host = page.getByTestId("file-craft-editor")
-          const status = host.getByRole("status")
+          // A restore also announces the new version in a separate live region.
+          const bar = host.getByTestId("craft-status-bar")
+          const status = bar.getByRole("status")
           await expect(status).toHaveText(/^Editing/, { timeout: CONNECT_MS })
+          await expect(host).toHaveAttribute("data-shown-version", version, { timeout: CONNECT_MS })
           await draw(page, app, second)
           await expect(status).toHaveText("Saved", { timeout: SAVE_MS })
-          const head = await N.readDocument(api, ref, app === "cadcraft" ? "dxf" : "figcraft")
+          const head = await N.readDocument(api, ref, format)
           expect(BigInt(head.version)).toBeGreaterThan(BigInt(version))
           const current = markers(app, head.raw)
           expect(current).toEqual(expect.arrayContaining(previous))
@@ -569,7 +577,14 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
           firstSave ??= head.raw
           previous = current
           version = head.version
-          await host.getByRole("button", { name: "Stop editing" }).click()
+          if (second) {
+            const restored = await restoreFromHistory(api, page, ref, format, original)
+            await expect(status).toHaveText(/^(Editing|Saved)/, { timeout: CONNECT_MS })
+            version = restored.version
+            previous = markers(app, original.raw)
+            firstSave = undefined
+          }
+          await bar.getByRole("button", { name: "Stop editing", exact: true }).click()
           await expect(status).toHaveText("View only")
         } finally {
           await context.close()

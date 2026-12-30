@@ -55,3 +55,32 @@ class CraftParallel(unittest.TestCase):
             with patch('craft_parallel.completed', side_effect=[main, foreign]):
                 self.assertEqual(craft_parallel.run('editors'), 0)
             self.assertEqual(self.output.read_text(), 'shard=editors\n')
+
+    @patch('craft_parallel.run_part', return_value=0)
+    def test_editor_discovery_uses_the_package_catalog_with_and_without_pdf(self, _run):
+        packages = self.output.parent
+        catalog = packages / 'catalog.txt'
+        foreign = {'f': 'foreign-file-cad.spec.ts'}
+        concurrency = {f'c{i}': 'sheet-concurrency.spec.ts' for i in range(15)}
+        base = {f'e{i}': 'craft-package-gate.spec.ts' for i in range(11)}
+        pdf = {'pdf': 'shared-editing-pdf.spec.ts'}
+
+        def discover(config, *, CRAFT_GATE_CATALOG):
+            self.assertEqual(config, 'craft-packages')
+            self.assertEqual(Path(CRAFT_GATE_CATALOG), catalog.resolve())
+            pinned = Path(CRAFT_GATE_CATALOG).read_text().split(',')
+            optional = pdf if any(p.startswith('pdfcraft=') for p in pinned) else {}
+            return {**base, **foreign, **concurrency, **optional}
+
+        for pinned in (False, True):
+            with self.subTest(pdf=pinned), patch('craft_parallel.PACKAGES', packages), \
+                    patch('craft_parallel.discover', side_effect=discover):
+                catalog.write_text('cadcraft=1' + (',pdfcraft=1' if pinned else ''))
+                self.output.write_text('')
+                expected, wrong = (base | pdf, base) if pinned else (base, base | pdf)
+                with patch('craft_parallel.completed', side_effect=[wrong, foreign]), self.assertRaises(ValueError):
+                    craft_parallel.run('editors')
+                self.assertEqual(self.output.read_text(), '')
+                with patch('craft_parallel.completed', side_effect=[expected, foreign]):
+                    self.assertEqual(craft_parallel.run('editors'), 0)
+                self.assertEqual(self.output.read_text(), 'shard=editors\n')

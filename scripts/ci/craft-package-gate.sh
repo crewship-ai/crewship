@@ -222,7 +222,7 @@ CRAFT_GATE_EMAIL=demo@crewship.ai CRAFT_GATE_PASSWORD=password123 CRAFT_GATE_OUT
   "${screen[@]}" pnpm exec playwright test --config=playwright.craft-packages.config.ts
 if [ "${CRAFT_GATE_ONLY:-}" = packages ]; then
   if [ -n "${CRAFT_PACKAGE_SHARD:-}" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
-    python3 scripts/ci/craft_browser_coverage.py packages "$output" "$CRAFT_PACKAGE_SHARD"
+    CRAFT_GATE_CATALOG="$packages/catalog.txt" python3 scripts/ci/craft_browser_coverage.py packages "$output" "$CRAFT_PACKAGE_SHARD"
     echo "shard=$CRAFT_PACKAGE_SHARD" >> "$GITHUB_OUTPUT"
   fi
   exit 0

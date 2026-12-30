@@ -8,6 +8,9 @@ import sys
 from craft_browser_coverage import completed, discover, verify_package
 
 
+PACKAGES = Path('build/craft-components/dist')
+
+
 def run_part(mode, index):
     env = dict(os.environ, CRAFT_GATE_PORT=str(18480 + index))
     # Only the parent may publish the shard result, after checking both reports.
@@ -18,7 +21,7 @@ def run_part(mode, index):
     else:
         env['CRAFT_EDITOR_PART'] = ('main', 'foreign')[index - 1]
     return subprocess.run(['bash', 'scripts/ci/craft-package-gate.sh', './crewship',
-                           'build/craft-components/dist', f'craft-gate-results-{index}'], env=env).returncode
+                           str(PACKAGES), f'craft-gate-results-{index}'], env=env).returncode
 
 
 def run(mode):
@@ -39,7 +42,10 @@ def run(mode):
                     or any(name.startswith('foreign-file-') for name in first.values())
                     or any(not name.startswith('foreign-file-') for name in second.values())):
                 raise ValueError('incorrect editor partitions')
-            verify_package(discover('craft-packages'), {**first, **second}, 'editors')
+            # Optional editors register tests at module load, before any browser starts.
+            catalog = str((PACKAGES / 'catalog.txt').resolve())
+            full = discover('craft-packages', CRAFT_GATE_CATALOG=catalog)
+            verify_package(full, {**first, **second}, 'editors')
             print('shard=editors', file=output)
     return 0
 
