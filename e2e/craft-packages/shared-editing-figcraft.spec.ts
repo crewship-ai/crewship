@@ -6,7 +6,7 @@ import { strFromU8, unzipSync } from "fflate"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write, type AgentRun, type ToolReply } from "./agent-run"
 import { restoreFromHistory } from "./version-history"
-import { createDocument, holdSaves, marker, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { createDocument, expectAgentChange, holdSaves, marker, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 interface Layer {
   id: number; type: string; name: string; parent?: number; characters?: string
@@ -144,9 +144,9 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   expectKept(sample, doc.raw)
   // A reload of the page would take this away.
   await page.evaluate(() => { document.documentElement.dataset.sameLoad = "yes" })
-  const agentVersionOpens = async (version: string) => {
-    await expect(mine.host.getByTestId("craft-agent-version-note")).toHaveText(`Showing the agent's version ${version}`, { timeout: 60_000 })
+  const agentVersionOpens = async (version: string, action: string, burst = false) => {
     await mine.ready(version)
+    await expectAgentChange(mine.host, version, action, burst)
     await expect(page.locator("html"), "the page was not reloaded").toHaveAttribute("data-same-load", "yes")
   }
 
@@ -163,7 +163,7 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   expect(layers(withAgent.raw).size, "the caption is the only new layer").toBe(layers(doc.raw).size + 1)
   expectKept(doc.raw, withAgent.raw)
   expect(box(layers(withAgent.raw).get(first.id)!), "the person's rectangle stays where it was").toEqual(box(first))
-  await agentVersionOpens(version)
+  await agentVersionOpens(version, "added a layer")
   await run.finish()
 
   // 2: the person draws and saves. The agent finds that rectangle, names it, colours it and makes it wider.
@@ -191,7 +191,7 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   expectChanged(afterSet.raw)
   expect(layers(afterSet.raw).size, "no layer was added").toBe(layers(doc.raw).size)
   expectKept(doc.raw, afterSet.raw, [second.id])
-  await agentVersionOpens(version)
+  await agentVersionOpens(version, "changed a layer")
 
   // The agent goes on in the same run, without waiting for the editor. A clean editor lets every write
   // through and then belongs to the person again: point 3 starts with their next change.
@@ -203,7 +203,7 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   expect(afterAll.version).toBe(version)
   expectChanged(afterAll.raw)
   expectKept(afterSet.raw, afterAll.raw, [second.id])
-  await agentVersionOpens(version)
+  await agentVersionOpens(version, "changed a layer", true)
 
   // 3: the person has an unsaved rectangle. The agent waits, is refused, and the rectangle is not lost.
   const saves = await holdSaves(page)

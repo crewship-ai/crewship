@@ -17,6 +17,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import { createServer, type AddressInfo } from "node:net"
 import { DatabaseSync } from "node:sqlite"
 import { expect, type APIRequestContext } from "@playwright/test"
+import { trackGateRun } from "./run-lifecycle"
 
 const origin = process.env.CRAFT_GATE_ORIGIN ?? ""
 const workspace = process.env.CRAFT_GATE_WORKSPACE ?? ""
@@ -148,8 +149,8 @@ function keptAuthority(chat: string, message: string): unknown {
   }
 }
 
-async function host(method: string, path: string, body: unknown): Promise<void> {
-  const response = await fetch(origin + path, { method, headers: { "Content-Type": "application/json", "X-Internal-Token": hostKey }, body: JSON.stringify(body) })
+async function host(method: string, path: string, body: unknown, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(origin + path, { method, signal, headers: { "Content-Type": "application/json", "X-Internal-Token": hostKey }, body: JSON.stringify(body) })
   const text = await response.text()
   if (!response.ok) throw new Error(`${method} ${path.replace(/runs\/.*/, "runs/…")}: HTTP ${response.status} ${text.slice(0, 300)}`)
 }
@@ -192,32 +193,43 @@ export class Sidecar {
   }
 
   async stop(): Promise<void> {
-    await this.open?.().catch((error: Error) => console.error(`the run was not finished: ${error.message}`))
-    if (this.process.exitCode !== null || this.process.signalCode !== null) return
-    const ended = new Promise((resolve) => this.process.once("exit", resolve))
-    this.process.kill("SIGTERM")
-    const timer = setTimeout(() => this.process.kill("SIGKILL"), 10_000)
-    await ended
-    clearTimeout(timer)
+    try {
+      await this.open?.()
+    } finally {
+      if (this.process.exitCode === null && this.process.signalCode === null) {
+        const ended = new Promise((resolve) => this.process.once("exit", resolve))
+        this.process.kill("SIGTERM")
+        const timer = setTimeout(() => this.process.kill("SIGKILL"), 10_000)
+        await ended
+        clearTimeout(timer)
+      }
+    }
   }
 
   /** The person sends `content`; the run it would have started is recorded and handed to the test. */
   async run(api: APIRequestContext, chat: string, content: string, document?: MessageDocument): Promise<AgentRun> {
+    if (this.open) throw new Error("Finish the previous gate run before starting another")
     const message = await sendMessage(api, this.agent, chat, content, document)
     const id = `gate_${randomUUID().replaceAll("-", "")}`
     await host("POST", "/api/v1/internal/runs", {
       id, agent_id: this.agent.id, chat_id: chat, workspace_id: workspace, trigger_type: "USER", host_chat_work: true,
       human_authority: keptAuthority(chat, message), trigger_message_id: message,
     })
-    const finish = async () => {
-      this.open = undefined
-      await phase("COMPLETED", { phase: "finish", observed_exit: 0 }, { completed_at: new Date().toISOString(), exit_code: 0 })
-    }
-    const phase = (status: string, proof: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-      host("PATCH", `/api/v1/internal/runs/${id}`, { status, host_chat_proof: proof, ...extra })
-    this.open = finish
-    await phase("RUNNING", { phase: "request" })
-    await phase("RUNNING", { phase: "started" })
+    const path = `/api/v1/internal/runs/${id}`
+    const turn = trackGateRun(
+      phase => host("PATCH", path, { status: "RUNNING", host_chat_proof: { phase } },
+        phase === "heartbeat" ? AbortSignal.timeout(5_000) : undefined),
+      async exit => {
+        await host("PATCH", path, {
+          status: exit ? "FAILED" : "COMPLETED", host_chat_proof: { phase: "finish", observed_exit: exit },
+          completed_at: new Date().toISOString(), exit_code: exit,
+        })
+        this.open = undefined
+      },
+    )
+    // Register cleanup before startup. A failed assertion must also release this run.
+    this.open = turn.fail
+    await turn.start()
     const token = runToken(this.agent, id)
     const send = async (bearer: string, op: string, args: Record<string, unknown>): Promise<ToolReply> => {
       const response = await fetch(`http://${this.address}/craft/agent-tools`, {
@@ -241,7 +253,7 @@ export class Sidecar {
         expect(documents, `the run's document: ${why || "listed"}`).toMatchObject([expected])
       },
       forged: (op, args = {}) => send(token.slice(0, -1) + (token.endsWith("0") ? "1" : "0"), op, args),
-      finish,
+      finish: turn.finish,
     }
   }
 }

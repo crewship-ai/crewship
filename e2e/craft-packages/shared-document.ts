@@ -16,7 +16,7 @@
 // the new Word package when the gate starts with the retained one.
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test"
+import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import { workbookHeaders, WORKBOOK_MEDIA } from "../../lib/mooring/workbook-wire"
 import { apiAs, loginStorageState } from "../acceptance/prd/auth"
@@ -135,6 +135,15 @@ export async function restore(api: APIRequestContext, ref: N.NativeRef, app: App
   return restored
 }
 
+/** The visible line names the saved action or, without tool details, the exact version.
+ * The adjacent live region repeats it for screen readers. A burst can coalesce three saves. */
+export async function expectAgentChange(host: Locator, version: string, action: string, burst = false) {
+  const line = host.getByTestId("agent-line").getByTestId("agent-working")
+  const earlier = burst ? "( 1 earlier change is shown too[.]| 2 earlier changes are shown too[.])?" : ""
+  await expect(line).toHaveText(new RegExp(`^(Showing the agent's version ${version}|The agent ${action}[.]${earlier})$`), { timeout: 60_000 })
+  await expect(line).toBeVisible()
+}
+
 /** Keeps the browser's saves back until released: the person's change exists only in their editor. */
 export async function holdSaves(page: Page) {
   let release!: () => void
@@ -166,8 +175,7 @@ export function sharedEditingTest(app: App, title: string, agentIndex: number, b
       await body({ api, agent, sidecar, browser })
       console.log(`Shared editing: ${title} (${app}) passed`)
     } finally {
-      await sidecar?.stop()
-      await api.dispose()
+      try { await sidecar?.stop() } finally { await api.dispose() }
     }
   })
 }

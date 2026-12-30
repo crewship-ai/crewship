@@ -5,7 +5,7 @@ import { expect, type Page } from "@playwright/test"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write, type AgentRun } from "./agent-run"
 import { restoreFromHistory } from "./version-history"
-import { createDocument, holdSaves, marker, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { createDocument, expectAgentChange, holdSaves, marker, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 type Point = [number, number]
 type Line = [Point, Point]
@@ -138,9 +138,9 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   }
   // A reload of the page would take this away.
   await page.evaluate(() => { document.documentElement.dataset.sameLoad = "yes" })
-  const agentVersionOpens = async (version: string) => {
-    await expect(mine.host.getByTestId("craft-agent-version-note")).toHaveText(`Showing the agent's version ${version}`, { timeout: 60_000 })
+  const agentVersionOpens = async (version: string, action: string, burst = false) => {
     await mine.ready(version)
+    await expectAgentChange(mine.host, version, action, burst)
     await expect(page.locator("html"), "the page was not reloaded").toHaveAttribute("data-same-load", "yes")
   }
 
@@ -155,7 +155,7 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   expect(texts(withAgent.raw), "the agent's label is at the end of the line").toEqual([{ text: label, at: first[1] }])
   expect(lines(withAgent.raw), "the agent's version keeps every line").toEqual(lines(doc.raw))
   expect(counts(withAgent.raw), "the label is the only new entity").toEqual({ ...counts(doc.raw), TEXT: 1 })
-  await agentVersionOpens(version)
+  await agentVersionOpens(version, "added text")
   await run.finish()
 
   // 2: the person draws and saves. The agent finds that line and moves it.
@@ -173,7 +173,7 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   expect(key(lineOf(entities(afterMove.raw).get(seen.handle))), "the person's own line was moved").toBe(key(moved))
   expect(lines(afterMove.raw), "and nothing else").toEqual(plus(lines(doc.raw).filter((line) => line !== key(second)), moved))
   expect(counts(afterMove.raw)).toEqual(counts(doc.raw))
-  await agentVersionOpens(version)
+  await agentVersionOpens(version, "moved 1 object")
 
   // The agent goes on in the same run, without waiting for the editor. A clean editor lets every write
   // through and then belongs to the person again: point 3 starts with their next change.
@@ -184,7 +184,7 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   const afterAll = await head()
   expect(afterAll.version).toBe(version)
   expect(lines(afterAll.raw), "all three moves are saved").toEqual(plus(lines(doc.raw).filter((line) => line !== key(second)), moved))
-  await agentVersionOpens(version)
+  await agentVersionOpens(version, "moved 1 object", true)
 
   // 3: the person has an unsaved line. The agent waits, is refused, and the line is not lost.
   const third = newLine(4)
