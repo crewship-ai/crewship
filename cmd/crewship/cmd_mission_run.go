@@ -133,6 +133,21 @@ var missionResumeCmd = &cobra.Command{
 	},
 }
 
+func setTaskIterations(cmd *cobra.Command, body map[string]any) error {
+	if !cmd.Flags().Changed("max-iterations") {
+		return nil
+	}
+	n, err := cmd.Flags().GetInt("max-iterations")
+	if err != nil {
+		return err
+	}
+	if n < 0 || n > 50 {
+		return fmt.Errorf("--max-iterations must be between 0 and 50")
+	}
+	body["max_iterations"] = n
+	return nil
+}
+
 var missionAddTaskCmd = &cobra.Command{
 	Use:   "add-task <missionId>",
 	Short: "Add a task to a mission",
@@ -150,14 +165,18 @@ var missionAddTaskCmd = &cobra.Command{
 			return fmt.Errorf("--title is required")
 		}
 
+		body := map[string]interface{}{
+			"title": title,
+		}
+
+		if err := setTaskIterations(cmd, body); err != nil {
+			return err
+		}
+
 		client := newAPIClient()
 		crewID, fullMissionID, err := resolveMission(client, args[0])
 		if err != nil {
 			return err
-		}
-
-		body := map[string]interface{}{
-			"title": title,
 		}
 
 		if desc, _ := cmd.Flags().GetString("description"); desc != "" {
@@ -254,13 +273,40 @@ var missionTaskUpdateCmd = &cobra.Command{
 			return err
 		}
 
+		body := map[string]interface{}{}
+		if err := setTaskIterations(cmd, body); err != nil {
+			return err
+		}
+
+		if cmd.Flags().Changed("depends-on") {
+			if cmd.Flags().Changed("status") {
+				return fmt.Errorf("--depends-on cannot be combined with --status")
+			}
+			raw, _ := cmd.Flags().GetString("depends-on")
+			ids := []string{}
+			if raw != "" {
+				for _, item := range strings.Split(raw, ",") {
+					id := strings.TrimSpace(item)
+					if id == "" || id == args[1] {
+						return fmt.Errorf("--depends-on requires non-empty IDs of other tasks")
+					}
+					ids = append(ids, id)
+				}
+			}
+			// PATCH decodes a JSON array inside a string. POST takes the array directly.
+			encoded, err := json.Marshal(ids)
+			if err != nil {
+				return err
+			}
+			body["depends_on"] = string(encoded)
+		}
+
 		client := newAPIClient()
 		crewID, missionID, err := resolveMission(client, args[0])
 		if err != nil {
 			return err
 		}
 
-		body := map[string]interface{}{}
 		if v, _ := cmd.Flags().GetString("title"); v != "" {
 			body["title"] = v
 		}
@@ -278,7 +324,7 @@ var missionTaskUpdateCmd = &cobra.Command{
 			body["assigned_agent_id"] = agentID
 		}
 		if len(body) == 0 {
-			return fmt.Errorf("no updates specified (use --title, --description, --status, or --assigned-agent)")
+			return fmt.Errorf("no updates specified (use --title, --description, --status, --depends-on, --max-iterations, or --assigned-agent)")
 		}
 
 		resp, err := client.Patch(

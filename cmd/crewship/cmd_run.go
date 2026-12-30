@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -923,6 +925,9 @@ func truncate(s string, n int) string {
 var runListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List recent runs across all agents",
+	Long: `List recent runs across all agents. With --format json, each run includes
+mission_id, mission_identifier, crew_slug, pipeline_slug and pipeline_status
+when recorded. Use --view running_agents with an optional --limit for live agent runs.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
 			return err
@@ -936,9 +941,68 @@ var runListCmd = &cobra.Command{
 		if page < 1 || page > 1_000_000 {
 			return fmt.Errorf("--page must be between 1 and 1000000")
 		}
-		path := "/api/v1/runs"
+		limit, _ := cmd.Flags().GetInt("limit")
+		if limit < 1 || limit > 100 {
+			return fmt.Errorf("--limit must be between 1 and 100")
+		}
+		q := url.Values{}
+		if view, _ := cmd.Flags().GetString("view"); view != "" {
+			if view != "running_agents" {
+				return fmt.Errorf("--view must be running_agents")
+			}
+			for _, name := range []string{"status", "agent", "mission", "trigger", "tag", "page"} {
+				if cmd.Flags().Changed(name) {
+					return fmt.Errorf("--view cannot be combined with --%s", name)
+				}
+			}
+			q.Set("view", view)
+		}
 		if page > 1 {
-			path += fmt.Sprintf("?page=%d", page)
+			q.Set("page", fmt.Sprint(page))
+		}
+		if cmd.Flags().Changed("limit") {
+			q.Set("limit", fmt.Sprint(limit))
+		}
+		if status, _ := cmd.Flags().GetString("status"); status != "" {
+			q.Set("status", strings.ToUpper(status))
+		}
+		if agent, _ := cmd.Flags().GetString("agent"); agent != "" {
+			id, err := resolveAgentID(client, agent)
+			if err != nil {
+				return err
+			}
+			q.Set("agent_id", id)
+		}
+		if mission, _ := cmd.Flags().GetString("mission"); mission != "" {
+			// The workspace issue lookup accepts both IDs and identifiers.
+			// The runs endpoint alone returns an empty page for unknown refs.
+			mission = strings.TrimSpace(mission)
+			if mission == "" || mission == "." || mission == ".." {
+				return fmt.Errorf("--mission requires a mission ID or issue identifier")
+			}
+			var resolved struct {
+				ID string `json:"id" yaml:"id"`
+			}
+			if err := getJSON(client, "/api/v1/issues/"+url.PathEscape(mission), &resolved); err != nil {
+				var apiErr *cli.APIError
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+					return fmt.Errorf("mission not found: %q: %w", mission, err)
+				}
+				return fmt.Errorf("resolve --mission %q: %w", mission, err)
+			}
+			if resolved.ID == "" {
+				return cli.NotFoundf("mission not found: %s", mission)
+			}
+			q.Set("mission_id", mission)
+		}
+		for _, name := range []string{"trigger", "tag"} {
+			if value, _ := cmd.Flags().GetString(name); value != "" {
+				q.Set(name, value)
+			}
+		}
+		path := "/api/v1/runs"
+		if len(q) > 0 {
+			path += "?" + q.Encode()
 		}
 		resp, err := client.Get(path)
 		if err != nil {
@@ -1079,6 +1143,8 @@ at startup, which a run reports while still exiting 0.
 
 Fields the run never recorded (older runs, non-Claude adapters) are omitted
 rather than shown blank.
+
+With --format json, recorded mission, crew and pipeline identifiers and pipeline status are included.
 
 Examples:
   crewship run get msg_abc
@@ -1425,7 +1491,14 @@ func init() {
 	runInsightsCmd.Flags().String("window", "24h", "Aggregation window: 24h, 7d, or 30d")
 	runInsightsCmd.Flags().String("agent", "", "Only this agent's runs (slug or ID)")
 	runInsightsCmd.Flags().String("crew", "", "Only this crew's runs (slug or ID)")
+	runListCmd.Flags().String("view", "", "Use running_agents without filters or --page")
 	runListCmd.Flags().Int("page", 1, "Page of run history to show (1-based)")
+	runListCmd.Flags().Int("limit", 50, "Runs per page (1-100)")
+	runListCmd.Flags().String("status", "", "Filter by RUNNING, COMPLETED, FAILED, CANCELLED or TIMEOUT")
+	runListCmd.Flags().String("agent", "", "Filter by agent slug or ID")
+	runListCmd.Flags().String("mission", "", "Filter by mission ID or issue identifier (e.g. ENG-4)")
+	runListCmd.Flags().String("trigger", "", "Match the exact trigger type")
+	runListCmd.Flags().String("tag", "", "Match one exact run metadata tag")
 	runCmd.AddCommand(runListCmd)
 	runCmd.AddCommand(runGetCmd)
 	runCmd.AddCommand(runInsightsCmd)

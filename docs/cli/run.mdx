@@ -12,7 +12,8 @@ tag: Stable
 
 ```bash
 crewship run <agent-slug> [prompt] [flags]
-crewship run list [--page <number>]
+crewship run list --view running_agents [--limit <size>]
+crewship run list [--status <status>] [--agent <slug-or-id>] [--mission <id-or-identifier>] [--trigger <type>] [--tag <tag>] [--limit <size>] [--page <number>]
 crewship run insights
 ```
 
@@ -307,7 +308,32 @@ Saved bytes are sanitised — any ANSI / OSC sequences a tool result emitted are
 
 The command shows one page at a time, starting at page 1. The server defaults
 to 50 runs per page. Use `crewship run list --page 2` for the next page.
-The `--page` flag accepts integers from 1 to 1,000,000.
+The `--page` flag accepts integers from 1 to 1,000,000. Set `--limit` to
+choose the page size (1–100). Keep the same filters and page size when
+requesting subsequent pages.
+
+Use `crewship run list --view running_agents --limit 10` to see running agent
+runs only. This view has a fixed selection and accepts neither list filters
+nor `--page`, including an explicit `--page 1`.
+
+With `--format json`, `run list` still returns an array. Both `run list` and
+`run get` preserve `mission_id`, `mission_identifier`, `crew_slug`, `pipeline_slug`
+and `pipeline_status` when the server supplies them. Older runs can omit them.
+
+For the regular list, the server applies all supplied filters before pagination.
+
+| Flag | Match |
+|------|-------|
+| `--status` | `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `TIMEOUT`. The CLI uppercases the value. |
+| `--agent` | Agent slug or ID. |
+| `--mission` | Mission ID or issue identifier such as `ENG-4`. The command fails if the mission cannot be found in this workspace. |
+| `--trigger` | Exact trigger type, including case. |
+| `--tag` | One exact value in the run's `metadata.tags` array. |
+
+```bash
+crewship run list --agent viktor --status failed --limit 10 --page 2 --format json
+crewship run list --mission ENG-4 --trigger MANUAL --tag 'release candidate'
+```
 
 ```bash
 crewship run list
