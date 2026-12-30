@@ -690,11 +690,10 @@ func (h *InstanceKeeperHandler) ListRequests(w http.ResponseWriter, r *http.Requ
 			kr.id, kr.requesting_agent_id, a.name,
 			COALESCE(kr.requesting_crew_id,''), COALESCE(kr.credential_id,''),
 			CASE WHEN kr.credential_id IS NULL THEN '' ELSE COALESCE(c.name,'Unknown') END,
-			kr.intent, kr.request_type, kr.command,
-			kr.decision, kr.reason, kr.risk_score, kr.exit_code,
-			kr.ollama_prompt, kr.ollama_raw_response,
+			kr.request_type,
+			kr.decision, kr.risk_score, kr.exit_code,
 			kr.created_at, kr.decided_at, kr.judge_profile,
-			wsp.id, wsp.name
+			wsp.id, wsp.name, COALESCE(kr.ollama_raw_response,'')
 		`+from+` WHERE 1=1`+wsCond+typeCond+decCond+`
 		ORDER BY kr.created_at DESC, kr.id DESC
 		LIMIT ? OFFSET ?`, join(wsArgs, typeArgs, decArgs, []any{limit, offset})...)
@@ -705,18 +704,19 @@ func (h *InstanceKeeperHandler) ListRequests(w http.ResponseWriter, r *http.Requ
 	defer rows.Close()
 	for rows.Next() {
 		var e instanceKeeperRequest
+		var answer string
 		if err := rows.Scan(
 			&e.ID, &e.AgentID, &e.AgentName,
 			&e.CrewID, &e.CredentialID, &e.CredName,
-			&e.Intent, &e.RequestType, &e.Command,
-			&e.Decision, &e.Reason, &e.RiskScore, &e.ExitCode,
-			&e.OllamaPrompt, &e.OllamaRawResponse,
+			&e.RequestType,
+			&e.Decision, &e.RiskScore, &e.ExitCode,
 			&e.CreatedAt, &e.DecidedAt, &e.JudgeProfile,
-			&e.WorkspaceID, &e.WorkspaceName,
+			&e.WorkspaceID, &e.WorkspaceName, &answer,
 		); err != nil {
 			h.fail(w, "scan", err)
 			return
 		}
+		e.JudgeAnswered = judgeGave(answer, e.Decision)
 		out.Items = append(out.Items, e)
 	}
 	if err := rows.Err(); err != nil {

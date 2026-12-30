@@ -37,7 +37,7 @@ describe("workspaceFor", () => {
 describe("restore", () => {
   it("a workspace restore goes to the legacy route with the workspace named, never the instance route", async () => {
     h.api.mockImplementation(() => json({ dry_run: true }))
-    const r = await restore({ path: "/b.tar.zst", target: "replace", dry_run: true }, "ws-b")
+    const r = await restore({ path: "/b.tar.zst", target: "in_place", dry_run: true }, "ws-b")
     expect(r.ok).toBe(true)
     expect(urls()).toEqual(["/api/v1/admin/backups/restore?workspace_id=ws-b"])
   })
@@ -47,7 +47,7 @@ describe("restore", () => {
     expect(h.api).not.toHaveBeenCalled()
   })
   it("says to pick a workspace when none is named", async () => {
-    const r = await restore({ path: "/b.tar.zst", target: "replace", dry_run: true }, null)
+    const r = await restore({ path: "/b.tar.zst", target: "in_place", dry_run: true }, null)
     expect(r).toMatchObject({ ok: false })
     expect(h.api).not.toHaveBeenCalled()
   })
@@ -84,7 +84,6 @@ describe("the recovery wizard", () => {
     const { RestoreWizard } = await import("../backups-recovery")
     h.api.mockImplementation((url: string) => url.endsWith("/restore/checks") ? Promise.resolve(new Response("404 page not found", { status: 404 })) : json({ dry_run: true }))
     render(<RestoreWizard ctx={{ scope: "workspaces", selected: new Set(["ws-b", "ws-c"]), workspaces: [], currentWorkspaceId: "ws-a", demo: false, go: vi.fn(), focusRun: null, focusPath: "/b.tar.zst", backUpNow: vi.fn(), newPlanSignal: 0 }} />)
-    fireEvent.click(screen.getByRole("radio", { name: /Replace a workspace/ }))
     fireEvent.click(screen.getByRole("button", { name: "Next" }))
     fireEvent.change(screen.getByLabelText("AGE identity"), { target: { value: "AGE-SECRET-KEY-1TEST" } })
     fireEvent.click(screen.getByRole("button", { name: "Run the checks" }))

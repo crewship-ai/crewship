@@ -59,10 +59,23 @@ func (r *Router) newDoctorHandler() *DoctorHandler {
 			l, _ := r.activeContainer().(provider.CrewContainerLister)
 			return l
 		},
-		resealCount: r.AuditResealPending,
-		resealFor:   r.auditResealPendingFor,
-		isInstance:  func(req *http.Request) bool { return isInstanceAdmin(req, r.db) },
-		now:         time.Now,
+		crewNetwork: func() provider.CrewNetworkReporter {
+			n, _ := r.activeContainer().(provider.CrewNetworkReporter)
+			return n
+		},
+		resealCount:       r.AuditResealPending,
+		resealFor:         r.auditResealPendingFor,
+		isInstance:        func(req *http.Request) bool { return isInstanceAdmin(req, r.db) },
+		now:               time.Now,
+		githubBroker:      func() bool { return r.credentialsConfig != nil && r.credentialsConfig.GitHubBroker },
+		composioServerKey: func() bool { return r.composioConfig != nil && r.composioConfig.APIKey != "" },
+		composioCopies: func(ctx context.Context) (found bool, err error) {
+			err = r.db.QueryRowContext(ctx, `
+				SELECT EXISTS (SELECT 1 FROM credentials WHERE status = 'REVOKED' AND last_error = ?)
+				    OR EXISTS (SELECT 1 FROM composio_settings WHERE label IS NULL)`,
+				database.ComposioKeyOriginUnknown).Scan(&found)
+			return found, err
+		},
 	}
 }
 

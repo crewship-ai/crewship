@@ -21,6 +21,10 @@ type DecryptedCredential struct {
 	SecurityLevel int
 	KeeperCrewID  string
 	PlainValue    string
+	// Sealed is the stored ciphertext PlainValue was opened from. A caller
+	// compares it with the current row to tell whether the value was replaced
+	// after Reload.
+	Sealed string
 }
 
 // Store is a thread-safe in-memory credential store.
@@ -66,6 +70,7 @@ func (s *Store) Reload(ctx context.Context, db *sql.DB) error {
 			continue
 		}
 		c.PlainValue = plain
+		c.Sealed = encVal
 		next[c.ID] = c
 	}
 	if err := rows.Err(); err != nil {

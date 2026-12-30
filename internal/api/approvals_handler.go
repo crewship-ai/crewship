@@ -228,6 +228,9 @@ func (h *ApprovalsHandler) Decide(w http.ResponseWriter, r *http.Request) {
 	if row != nil && row.Kind == harbormaster.KindAutonomyGate {
 		if err := applyAutonomyGateDecisionTx(r.Context(), tx, workspaceID, row,
 			status == harbormaster.StatusApproved, user.ID); err != nil {
+			if writeVersionNotApproved(w, err) {
+				return
+			}
 			if errors.Is(err, pipeline.ErrInvalidTrigger) {
 				replyError(w, http.StatusConflict, "schedule selection cannot be enabled")
 				return
@@ -332,7 +335,7 @@ func (h *ApprovalsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		Severity:    journal.SeverityNotice,
 		ActorType:   journal.ActorUser,
 		ActorID:     user.ID,
-		Summary:     "approval cancelled by operator: " + body.Reason,
+		Summary:     journal.ApprovalCancelledByOperator,
 		Payload:     map[string]any{"approval_id": id, "reason": body.Reason, "cancelled_by": user.ID},
 		Refs:        map[string]any{"approval_id": id},
 	}

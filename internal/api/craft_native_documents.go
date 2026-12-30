@@ -38,6 +38,9 @@ type craftNativeDocumentsHTTP struct {
 	profiles                 map[string]CraftNativeDocumentProfile
 	retainedWord             map[craftNativeDocumentPin]qualifiedNativeDocumentProfile
 	requireWordCompatibility bool
+	// wordFallback is the retained version new documents use while the current
+	// one is missing, once more versions than that one are here (addRetainedWord).
+	wordFallback *craftNativeDocumentPin
 	// imports holds the xlsx conversions in flight (craft_native_import.go).
 	imports *craftNativeImports
 	// computed records a document the server's engine computed (CraftNativeHTTPConfig.SheetComputed).
@@ -106,12 +109,27 @@ func (d *craftNativeDocumentsHTTP) creationProfile(app string) (craftNativeAppli
 	if current, ok := d.applications[app]; ok {
 		return current, true
 	}
-	if app == "wordcraft" && len(d.retainedWord) == 1 {
-		for _, retained := range d.retainedWord {
+	if app == "wordcraft" {
+		if retained, ok := d.retainedForCreation(); ok {
 			return retained.application, true
 		}
 	}
 	return craftNativeApplication{}, false
+}
+
+// retainedForCreation is the only retained Word version, or the one that was
+// it before documents brought more. The caller holds mu.
+func (d *craftNativeDocumentsHTTP) retainedForCreation() (qualifiedNativeDocumentProfile, bool) {
+	if d.wordFallback != nil {
+		retained, ok := d.retainedWord[*d.wordFallback]
+		return retained, ok
+	}
+	if len(d.retainedWord) == 1 {
+		for _, retained := range d.retainedWord {
+			return retained, true
+		}
+	}
+	return qualifiedNativeDocumentProfile{}, false
 }
 
 // resolveDocument selects a trusted runtime for an already authorized document.

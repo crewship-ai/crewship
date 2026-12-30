@@ -64,6 +64,10 @@ func (heldActionDeciderError) Error() string {
 
 func (heldActionDeciderError) Unwrap() error { return ErrDeciderNotAllowed }
 
+// ErrSendDeciderNotAllowed refuses anybody but the person who asked for a run to
+// decide whether text from their chat is sent.
+var ErrSendDeciderNotAllowed = fmt.Errorf("%w: only the person who asked for this run, and may share the chat, decides whether its text is sent", ErrDeciderNotAllowed)
+
 // AuditActionWaitpointDecisionRefused is the audit_logs.action under which
 // a refused decision attempt is recorded. `crewship audit --action
 // waitpoint.decision_refused` lists them.
@@ -113,6 +117,7 @@ func (s *SQLWaitpointStore) Decide(ctx context.Context, workspaceID, token strin
 
 const (
 	refusalReasonDecider    = "only a person or the token's external holder can decide a waitpoint"
+	refusalReasonSend       = "only the person who asked for the run decides about text from their chat"
 	refusalReasonHeldAction = "a held routine action is decided by a workspace OWNER or ADMIN, never by the token's holder"
 )
 
@@ -123,13 +128,23 @@ const (
 // of a lower role and an agent are refused, and the attempt is recorded.
 // Any other waitpoint passes through unchanged.
 func (s *SQLWaitpointStore) checkHeldActionDecider(ctx context.Context, workspaceID, token string, approved bool, decider WaitpointDecider) error {
-	var stepID string
-	err := s.db.QueryRowContext(ctx, `SELECT step_id FROM pipeline_waitpoints WHERE workspace_id = ? AND token = ?`, workspaceID, token).Scan(&stepID)
+	var stepID, runID string
+	err := s.db.QueryRowContext(ctx, `SELECT step_id, pipeline_run_id FROM pipeline_waitpoints WHERE workspace_id = ? AND token = ?`, workspaceID, token).Scan(&stepID, &runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // the decide path below answers an unknown token
 	}
 	if err != nil {
 		return fmt.Errorf("waitpoints: check decider: %w", err)
+	}
+	if IsSendApprovalStepKey(stepID) {
+		if decider.Kind == DeciderUser {
+			ok, err := sendDeciderAllowed(ctx, s.db, workspaceID, runID, decider.ID)
+			if err != nil || ok {
+				return err
+			}
+		}
+		s.recordRefusal(ctx, workspaceID, token, approved, decider, refusalReasonSend)
+		return ErrSendDeciderNotAllowed
 	}
 	if !IsCrewshipApprovalStepKey(stepID) {
 		return nil

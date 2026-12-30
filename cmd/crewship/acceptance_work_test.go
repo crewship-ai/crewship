@@ -112,6 +112,13 @@ func startWorkAcceptanceServer(t *testing.T, withReconciliation ...bool) string 
 		heartbeat_at, runtime_locator, started_at, start_reason, cost_usd)
 		VALUES ('run-acc-1','wk-live-000001',1,2,'worker-a',?,?,'container:acc',?,'claimed',1.5)`, now, now, now)
 
+	// Written by an earlier version: the reasons quote a setup command.
+	mustExec(`UPDATE work_items SET state_reason=? WHERE id='wk-expired-001'`, workAcceptanceOldReason)
+	mustExec(`UPDATE work_events SET reason=? WHERE work_id='wk-expired-001'`, workAcceptanceOldReason)
+	mustExec(`INSERT INTO work_attempts (run_id, work_id, attempt, generation, lease_owner, lease_expires_at,
+		heartbeat_at, started_at, start_reason, ended_at, end_reason)
+		VALUES ('run-acc-old','wk-expired-001',1,2,'worker-a',?,?,?,?,?,?)`, now, now, now, workAcceptanceOldReason, now, workAcceptanceOldReason)
+
 	delivery := func(id, sourceID, workID string, raw []byte, expires any) {
 		t.Helper()
 		mustExec(`INSERT INTO webhook_deliveries (id, workspace_id, endpoint_id, endpoint_kind, profile,
@@ -154,6 +161,9 @@ func startWorkAcceptanceServer(t *testing.T, withReconciliation ...bool) string 
 	}
 	return cfgPath
 }
+
+const workAcceptanceOldReason = "webhook run failed before the agent started: crew runtime did not start: " +
+	"postCreateCommand \"setup --key MARK-COMMAND\" exited with code 1: MARK-OUTPUT (no attempts left after 5)"
 
 func runWorkCLI(t *testing.T, cfgPath string, args ...string) (string, error) {
 	t.Helper()
@@ -488,7 +498,8 @@ func TestAcceptance_WorkResolve_RecordsEvidenceAndReleasesReconciliation(t *test
 		t.Fatalf("wrong resolution response: %s", out)
 	}
 	detail, err := runWorkCLI(t, cfg, "work", "get", "wk-reconcile-1", "-f", "json")
-	if err != nil || !strings.Contains(detail, "container stopped; effects checked") || !strings.Contains(detail, "work-owner") {
+	if err != nil || strings.Contains(detail, "effects checked") ||
+		!strings.Contains(detail, "runtime confirmed stopped by operator; outcome recorded") || !strings.Contains(detail, "work-owner") {
 		t.Fatalf("resolution audit missing: %v: %s", err, detail)
 	}
 	if out, err := runWorkCLI(t, cfg, args...); err == nil {
@@ -651,5 +662,24 @@ func TestAcceptance_WorkList_ReadsAWindowAndTheOpenWork(t *testing.T) {
 	}
 	if !strings.Contains(dlvOut, "(no deliveries)") {
 		t.Fatalf("--since in the future still lists deliveries:\n%s", dlvOut)
+	}
+}
+
+func TestAcceptance_WorkReasons_NeverQuoteACommand(t *testing.T) {
+	cfg := startWorkAcceptanceServer(t)
+	for _, args := range [][]string{
+		{"work", "list"}, {"work", "list", "-f", "json"},
+		{"work", "get", "wk-expired-001"}, {"work", "get", "wk-expired-001", "-f", "json"},
+	} {
+		out, err := runWorkCLI(t, cfg, args...)
+		if err != nil {
+			t.Fatalf("%v: %v: %s", args, err, out)
+		}
+		if strings.Contains(out, "MARK-") || strings.Contains(out, "postCreateCommand") {
+			t.Fatalf("%v quotes the command: %s", args, out)
+		}
+		if args[1] == "get" && !strings.Contains(out, "the crew did not start (no attempts left after 5)") {
+			t.Fatalf("%v lost the kind of the failure: %s", args, out)
+		}
 	}
 }

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { workspaceFetch, WorkspaceUnavailableError } from "@/lib/workspace-availability"
 import { registerNavigationGuard } from "@/hooks/use-navigation-guard"
@@ -9,6 +9,7 @@ vi.stubGlobal("fetch", mockFetch)
 
 import {
   bindWorkspaceSession,
+  holdWorkspaceLoad,
   useCurrentWorkspaceId,
   useWorkspacePagesTheme,
   refreshWorkspaceSettings,
@@ -497,6 +498,107 @@ describe("useWorkspace", () => {
     })
 
     expect(result.current.workspaces).toEqual([WS_A, WS_B])
+  })
+})
+
+describe("the workspace list and the account signed in", () => {
+  const ok = { ok: true, status: 200, json: async () => [WS_A] }
+  const refused = (status: number, retryAfter?: string) => ({ ok: false, status, headers: new Headers(retryAfter ? { "Retry-After": retryAfter } : {}) })
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockFetch.mockReset()
+    _resetWorkspaceStoreForTests()
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  function signedIn() {
+    act(() => bindWorkspaceSession("alice"))
+    return renderHook(() => useWorkspace()).result
+  }
+
+  it("does not repeat a 401", async () => {
+    mockFetch.mockImplementation(async () => new Response("{}", { status: 401 }))
+    signedIn()
+    await pass(100)
+    const sent = mockFetch.mock.calls.length
+    await pass(30_000)
+    expect(mockFetch).toHaveBeenCalledTimes(sent)
+  })
+
+  it("sends nothing more once the person signed out", async () => {
+    mockFetch.mockResolvedValue(refused(500))
+    const result = signedIn()
+    await pass(100)
+    act(() => bindWorkspaceSession(null))
+    await pass(30_000)
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(result.current).toMatchObject({ loading: false, workspaceId: null })
+  })
+
+  describe("an answer about the session", () => {
+    const denied = (reason: string) => new Response(JSON.stringify({ error: reason }), { status: 401 })
+    let expired: Mock<(event: Event) => void>
+    let posted: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      expired = vi.fn<(event: Event) => void>()
+      window.addEventListener("auth:session-expired", expired)
+      posted = vi.spyOn(BroadcastChannel.prototype, "postMessage")
+    })
+    afterEach(() => {
+      window.removeEventListener("auth:session-expired", expired)
+      vi.restoreAllMocks()
+    })
+
+    it.each(["session_revoked", "session_invalid", "session_expired"])("of the account before (%s) does not end the session of the new one", async (reason) => {
+      let late!: (response: Response) => void
+      mockFetch.mockResolvedValueOnce(refused(503))
+        .mockReturnValueOnce(new Promise((resolve) => { late = resolve }))
+        .mockResolvedValue({ ok: true, status: 200, json: async () => [WS_B] })
+      const result = signedIn()
+      await pass(3_000)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      act(() => bindWorkspaceSession("bob"))
+      await pass(100)
+      late(denied(reason))
+      await pass(30_000)
+      expect(result.current).toMatchObject({ loading: false, error: false, workspaces: [WS_B] })
+      expect(mockFetch).toHaveBeenCalledTimes(3)
+      expect(expired).not.toHaveBeenCalled()
+      expect(posted).not.toHaveBeenCalled()
+      expect(mockFetch.mock.calls[1][1].signal.aborted).toBe(true)
+    })
+
+    it("of the account signed in now still ends it, also on a later try", async () => {
+      mockFetch.mockResolvedValueOnce(refused(503)).mockImplementation(async () => denied("session_revoked"))
+      signedIn()
+      await pass(3_000)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(expired).toHaveBeenCalledOnce()
+      expect(posted).toHaveBeenCalledWith({ type: "session-expired", reason: "session_revoked" })
+    })
+  })
+
+  it("keeps a later Retry a single request", async () => {
+    mockFetch.mockResolvedValue(refused(500))
+    const result = signedIn()
+    await pass(30_000)
+    expect(result.current.error).toBe(true)
+    mockFetch.mockClear()
+    await act(() => result.current.refresh())
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("starts by itself again when the shell that held it is gone", async () => {
+    mockFetch.mockResolvedValue(ok)
+    const release = holdWorkspaceLoad()
+    renderHook(() => useWorkspace())
+    await pass(100)
+    expect(mockFetch).not.toHaveBeenCalled()
+    release()
+    const { result } = renderHook(() => useWorkspace())
+    await pass(100)
+    expect(result.current.workspaceId).toBe("ws-a")
   })
 })
 

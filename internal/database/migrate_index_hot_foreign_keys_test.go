@@ -53,6 +53,9 @@ var hotForeignKeys = [][2]string{
 	{"artifact_client_answers", "page_id"},
 	{"artifact_client_messages", "recipient_id"},
 	{"artifact_client_messages", "page_id"},
+	// The record of repaired chats (20261227124119) goes with its agent.
+	{"private_artifact_chat_repairs", "agent_id"},
+	{"private_artifact_chat_repairs", "workspace_id"},
 }
 
 // leadingIndexedColumns returns every column that is the FIRST column of some
@@ -274,11 +277,24 @@ func unindexedForeignKeyCount(t *testing.T, db *DB) {
 	// artifact_client_messages.author_user_id. Users are only soft-deleted, so
 	// no delete needs them; the client and the App, which are deleted, lead an
 	// index in each table.
+	// The 48th is private_artifact_chat_repairs.author_user_id (20261227124119),
+	// a users FK left unindexed by the same rule; its agent and workspace lead one.
+	// The 49th to 56th are the users FKs of who may not approve a credential
+	// request (20261227193000): the founder and the editor in trigger_authors
+	// and in run_trigger_authors, credential_request_origins.requester_user_id,
+	// and user_id, set_by_user_id and ended_by_user_id of agent_approval_owners.
+	// Users are only soft-deleted; an erase goes through the workspace, which
+	// leads an index in each table.
+	// The 57th is composio_settings.managed_credential_id (20261228094048).
+	// workspace_id is that table's primary key, so it holds at most one row per
+	// workspace. Credentials are soft-deleted in normal operation; only a
+	// restore or the removal of a workspace deletes the row, and the scan for
+	// ON DELETE SET NULL then reads this one small table.
 	//
 	// The remainder are the documented exclusions: parents that are never
 	// hard-deleted (`users`) or child tables that do not grow (settings rows,
 	// small config tables).
-	const want = 47
+	const want = 57
 	if len(unindexed) != want {
 		sort.Strings(unindexed)
 		t.Errorf("unindexed foreign key columns = %d, want %d.\n"+

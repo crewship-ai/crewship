@@ -204,6 +204,11 @@ func insertKeeperRequestWithTransition(
 	if err := validateKeeperRunTx(ctx, tx, tr.WorkspaceID, tr.AgentID, tr.CrewID, callingRun); err != nil {
 		return err
 	}
+	if tr.CredentialID != "" && tr.AgentID != "" && tr.WorkspaceID != "" {
+		if err := recordCredentialRequestOrigin(ctx, tx, originKeeper, tr.RequestID, tr.WorkspaceID, tr.AgentID, callingRun); err != nil {
+			return fmt.Errorf("keeper audit: %w", err)
+		}
+	}
 	if err := appendKeeperTransitionTx(ctx, tx, tr); err != nil {
 		return err
 	}

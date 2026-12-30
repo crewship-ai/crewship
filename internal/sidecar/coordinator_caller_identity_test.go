@@ -7,12 +7,9 @@ import (
 	"testing"
 )
 
-// TestProxyToAPI_PropagatesCallerUserID asserts the sidecar
-// pass-through of X-Caller-User-Id from inbound chat-bridge/CLI
-// request to outbound crewshipd request. Without this header the
-// backend handler can't distinguish a user-initiated slash command
-// from an autonomous agent tool call, and the dual-path enforcement
-// collapses to the autonomy_level path for everyone.
+// TestProxyToAPI_PropagatesCallerUserID asserts the sidecar passes
+// X-Caller-User-Id on as it came and never signs it, so the server sees that a
+// process in the container named a person and refuses it.
 func TestProxyToAPI_PropagatesCallerUserID(t *testing.T) {
 	var seenCaller, seenSource, seenInternal, seenSig string
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,5 +90,34 @@ func TestProxyToAPI_OmitsHeadersWhenAbsent(t *testing.T) {
 	}
 	if hadSig {
 		t.Error("X-Caller-Signature stamped without an inbound caller id — nothing to sign")
+	}
+}
+
+// TestRefusedPersonIsNotSentAgain: when the server refuses a named person, the
+// sidecar passes the refusal on and does not try again as the agent.
+func TestRefusedPersonIsNotSentAgain(t *testing.T) {
+	var calls int
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"This request names a person without proof."}`))
+	}))
+	defer mock.Close()
+	srv := newQueryServer(t, &IPCConfig{BaseURL: mock.URL, Token: "tok", WorkspaceID: "ws-1"}, nil)
+	for name, send := range map[string]func(http.ResponseWriter, *http.Request){
+		"/routines/schedules/create": srv.handleRoutineScheduleCreate,
+		"/skills/generate":           srv.handleSkillGenerate,
+		"/credentials/create":        srv.handleCredentialCreate,
+		"/credentials/one/rotate":    srv.handleCredentialRotate,
+	} {
+		calls = 0
+		req := httptest.NewRequest(http.MethodPost, name, strings.NewReader(`{}`))
+		req.Header.Set("X-Caller-User-Id", "somebody")
+		w := httptest.NewRecorder()
+		send(w, req)
+		if calls != 1 || w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "names a person without proof") {
+			t.Errorf("%s: %d requests, %d %s", name, calls, w.Code, w.Body.String())
+		}
 	}
 }

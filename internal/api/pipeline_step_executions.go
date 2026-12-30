@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // RunExecutions is workspace-scoped and paginated. Large immutable outputs are
@@ -16,6 +18,9 @@ func (h *PipelineHandler) RunExecutions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ws, runID := WorkspaceIDFromContext(r.Context()), r.PathValue("runId")
+	if !h.requireRunRead(w, r, ws, runID) {
+		return
+	}
 	var exists int
 	err := h.db.QueryRowContext(r.Context(), `SELECT 1 FROM pipeline_runs WHERE id=? AND workspace_id=?`, runID, ws).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -35,6 +40,9 @@ func (h *PipelineHandler) RunExecutions(w http.ResponseWriter, r *http.Request) 
 		}
 		if err != nil {
 			replyError(w, 500, "load execution output")
+			return
+		}
+		if !h.recordRunReads(w, r, ws, []string{runID}) {
 			return
 		}
 		writeJSON(w, 200, pipelineRunStepExecutionOutput{ID: executionID, Output: output})
@@ -91,7 +99,7 @@ func (h *PipelineHandler) RunExecutions(w http.ResponseWriter, r *http.Request) 
 			AgentWaitMs: waitMs, WorkDurationMs: workMs,
 			ID: id, ParentExecutionID: parent.String, StepID: step, ExecutionPath: path,
 			Attempt: attempt, Kind: kind, Status: status, AgentSlug: agent, Model: model,
-			StartedAt: started, EndedAt: ended.String, Error: reason, OutputBytes: size,
+			StartedAt: started, EndedAt: ended.String, Error: setupfail.RunText(reason), OutputBytes: size,
 		})
 	}
 	if rows.Err() != nil {
@@ -102,6 +110,9 @@ func (h *PipelineHandler) RunExecutions(w http.ResponseWriter, r *http.Request) 
 	if more {
 		encoded := strconv.FormatInt(next, 10)
 		cursor = &encoded
+	}
+	if !h.recordRunReads(w, r, ws, []string{runID}) {
+		return
 	}
 	writeJSON(w, 200, pipelineRunStepExecutionList{Rows: records, NextCursor: cursor})
 }

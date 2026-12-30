@@ -77,25 +77,25 @@ func TestRestoreBackup_InputValidation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("missing actor", func(t *testing.T) {
-		_, err := RestoreBackup(ctx, nil, RestoreOptions{Path: "x"})
+		_, err := RestoreConfirmed(ctx, nil, RestoreOptions{Path: "x"})
 		if err == nil || !strings.Contains(err.Error(), "Actor.UserID required") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("non-admin", func(t *testing.T) {
-		_, err := RestoreBackup(ctx, nil, RestoreOptions{Path: "x", Actor: Actor{UserID: "u", Role: "MEMBER"}})
+		_, err := RestoreConfirmed(ctx, nil, RestoreOptions{Path: "x", Actor: Actor{UserID: "u", Role: "MEMBER"}})
 		if !errors.Is(err, ErrAdminRequired) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("missing path", func(t *testing.T) {
-		_, err := RestoreBackup(ctx, nil, RestoreOptions{Actor: covAdminActor()})
+		_, err := RestoreConfirmed(ctx, nil, RestoreOptions{Actor: covAdminActor()})
 		if err == nil || !strings.Contains(err.Error(), "Path required") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("missing bundle file", func(t *testing.T) {
-		_, err := RestoreBackup(ctx, nil, RestoreOptions{
+		_, err := RestoreConfirmed(ctx, nil, RestoreOptions{
 			Path:  filepath.Join(t.TempDir(), "ghost.tar.zst"),
 			Actor: covAdminActor(),
 			// DryRun avoids the failure-webhook/metrics noise.
@@ -146,7 +146,7 @@ func TestRestoreBackup_ScopeAndFlagConflicts(t *testing.T) {
 			opts.Path = tc.path
 			opts.Actor = covAdminActor()
 			opts.DryRun = true
-			_, err := RestoreBackup(ctx, plainDB(t), opts)
+			_, err := RestoreConfirmed(ctx, plainDB(t), opts)
 			if !errors.Is(err, ErrInvalidScope) || !strings.Contains(err.Error(), tc.sub) {
 				t.Fatalf("err = %v, want ErrInvalidScope with %q", err, tc.sub)
 			}
@@ -166,7 +166,7 @@ func TestRestoreBackup_SchemaTooOld(t *testing.T) {
 		SchemaMigrationVersions: []int{99999999},
 	}
 	p := writeRawBundle(t, t.TempDir(), m, emptyPayloadTarZst(t), WriteBundleOptions{NoEncrypt: true}, "")
-	_, err := RestoreBackup(ctx, db, RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
+	_, err := RestoreConfirmed(ctx, db, RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
 	if !errors.Is(err, ErrSchemaTooOld) || !strings.Contains(err.Error(), "99999999") {
 		t.Fatalf("err = %v, want ErrSchemaTooOld naming the missing version", err)
 	}
@@ -188,14 +188,14 @@ func TestRestoreBackup_EncryptionHandling(t *testing.T) {
 
 	t.Run("no key material supplied", func(t *testing.T) {
 		p := writeRawBundle(t, t.TempDir(), m(), payload, WriteBundleOptions{Passphrase: "right"}, "")
-		_, err := RestoreBackup(ctx, plainDB(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
+		_, err := RestoreConfirmed(ctx, plainDB(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
 		if err == nil || !strings.Contains(err.Error(), "supply Passphrase or Identities") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("wrong passphrase", func(t *testing.T) {
 		p := writeRawBundle(t, t.TempDir(), m(), payload, WriteBundleOptions{Passphrase: "right"}, "")
-		_, err := RestoreBackup(ctx, plainDB(t), RestoreOptions{
+		_, err := RestoreConfirmed(ctx, plainDB(t), RestoreOptions{
 			Path: p, Passphrase: "wrong", Actor: covAdminActor(), DryRun: true,
 		})
 		if err == nil {
@@ -215,7 +215,7 @@ func TestRestoreBackup_ChecksumMismatch(t *testing.T) {
 	}
 	p := writeRawBundle(t, t.TempDir(), m, emptyPayloadTarZst(t), WriteBundleOptions{NoEncrypt: true},
 		"sha256:"+strings.Repeat("a", 64))
-	_, err := RestoreBackup(ctx, plainDB(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
+	_, err := RestoreConfirmed(ctx, plainDB(t), RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true})
 	if !errors.Is(err, ErrInvalidChecksum) {
 		t.Fatalf("err = %v, want ErrInvalidChecksum", err)
 	}
@@ -233,7 +233,7 @@ func TestRestoreBackup_ReplaceRequiresWorkspaceRow(t *testing.T) {
 		CreatedBy:         Actor{UserID: "u_cov"},
 	}
 	p := writeRawBundle(t, t.TempDir(), m, payload, WriteBundleOptions{NoEncrypt: true}, "")
-	_, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+	_, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 		Path: p, Actor: covAdminActor(), Replace: true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "requires the bundle to carry a workspace row") {
@@ -273,7 +273,7 @@ func TestRestoreBackup_NoOpThenReplace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := RestoreBackup(ctx, target, RestoreOptions{
+	if _, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path: res.Path, Actor: covAdminActor(), DryRun: true, OnDatabaseCommit: observe,
 	}); err != nil || refreshes != 0 {
 		t.Fatalf("dry run refreshes=%d, err=%v", refreshes, err)
@@ -281,7 +281,7 @@ func TestRestoreBackup_NoOpThenReplace(t *testing.T) {
 	logLines := []string{}
 	logger := func(s string) { logLines = append(logLines, s) }
 
-	first, err := RestoreBackup(ctx, target, RestoreOptions{
+	first, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path: res.Path, Actor: covAdminActor(), Logger: logger, OnDatabaseCommit: observe,
 	})
 	if err != nil {
@@ -294,14 +294,14 @@ func TestRestoreBackup_NoOpThenReplace(t *testing.T) {
 		t.Fatalf("first = %+v", first)
 	}
 
-	second, err := RestoreBackup(ctx, target, RestoreOptions{
+	second, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path: res.Path, Actor: covAdminActor(),
 	})
-	if !errors.Is(err, ErrNoOpRestore) {
-		t.Fatalf("second restore err = %v, want ErrNoOpRestore", err)
+	if err != nil {
+		t.Fatalf("a restore with nothing to add: %v", err)
 	}
 	if second == nil || second.RowsInserted != 0 || second.RestoredWs != "cov-noopreplace" {
-		t.Fatalf("no-op result must still carry metadata: %+v", second)
+		t.Fatalf("a restore with nothing to add must still carry metadata: %+v", second)
 	}
 
 	// Mutate the target so --replace has something to wipe.
@@ -309,7 +309,7 @@ func TestRestoreBackup_NoOpThenReplace(t *testing.T) {
 		`UPDATE workspaces SET name = 'tampered' WHERE id = ?`, wsID); err != nil {
 		t.Fatal(err)
 	}
-	third, err := RestoreBackup(ctx, target, RestoreOptions{
+	third, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path: res.Path, Actor: covAdminActor(), Replace: true, Logger: logger, OnDatabaseCommit: observe,
 	})
 	if err != nil {
@@ -363,7 +363,7 @@ func TestRestoreBackup_DockerPhase(t *testing.T) {
 	t.Run("preflight error aborts before DB commit", func(t *testing.T) {
 		target := openMigratedDBCov(t)
 		ops := &probeErrOps{fakeDockerOps: newFakeDockerOps(), err: errors.New("daemon gone")}
-		_, err := RestoreBackup(ctx, target, RestoreOptions{
+		_, err := RestoreConfirmed(ctx, target, RestoreOptions{
 			Path: res.Path, Actor: covAdminActor(),
 			DockerOps:    ops,
 			ContainerFor: func(_, slug string) string { return "ctr-" + slug },
@@ -383,7 +383,7 @@ func TestRestoreBackup_DockerPhase(t *testing.T) {
 	t.Run("unprovisioned container with bundle data refuses", func(t *testing.T) {
 		ops := newFakeDockerOps()
 		ops.exists = false
-		_, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+		_, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 			Path: res.Path, Actor: covAdminActor(),
 			DockerOps:    ops,
 			ContainerFor: func(_, slug string) string { return "ctr-" + slug },
@@ -394,7 +394,7 @@ func TestRestoreBackup_DockerPhase(t *testing.T) {
 	})
 	t.Run("empty container id is skipped", func(t *testing.T) {
 		ops := newFakeDockerOps()
-		got, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+		got, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 			Path: res.Path, Actor: covAdminActor(),
 			DockerOps:    ops,
 			ContainerFor: func(_, slug string) string { return "" },
@@ -408,7 +408,7 @@ func TestRestoreBackup_DockerPhase(t *testing.T) {
 	})
 	t.Run("live container receives the section data", func(t *testing.T) {
 		ops := newFakeDockerOps()
-		got, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+		got, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 			Path: res.Path, Actor: covAdminActor(),
 			DockerOps:    ops,
 			ContainerFor: func(_, slug string) string { return "ctr-" + slug },
@@ -439,7 +439,7 @@ func TestRestoreBackup_AsCrewRenamesAndSkipsDocker(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 	target := openMigratedDBCov(t)
-	got, err := RestoreBackup(ctx, target, RestoreOptions{
+	got, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path: res.Path, Actor: covAdminActor(), AsCrew: "forked-crew",
 	})
 	if err != nil {
@@ -484,7 +484,7 @@ func TestRestoreBackup_BackfillHookFailure(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 	logged := []string{}
-	_, err = RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+	_, err = RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 		Path: res.Path, Actor: covAdminActor(),
 		Logger: func(s string) { logged = append(logged, s) },
 	})

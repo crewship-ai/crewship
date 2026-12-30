@@ -80,4 +80,30 @@ var upgradeWarnings = []struct {
 		"Confirm the disabled Dashboard data default."},
 	{agentAccessVersion, "agent_access", `SELECT count(*) FROM feature_flags WHERE id='ff_artifact_agent_access_modes' AND key='artifact_agent_access_modes'
  AND enabled=0 AND updated_at=created_at`, "Confirm the disabled artifact access modes default."},
+	// What the upgrade takes away on purpose. The counts repeat the conditions of
+	// the migrations.
+	{invitationApprovalVersion, "open_invitations", `SELECT count(*) FROM workspace_invitations WHERE accepted_at IS NULL AND token NOT LIKE 'revoked:%'`,
+		"The links and codes of these unused invitations stop working. Invite the people again after the upgrade."},
+	{invitationApprovalVersion, "account_setup_links", `SELECT count(*) FROM verification_tokens WHERE purpose='account_setup'`,
+		"These unused links for setting up an account stop working. An instance administrator has to issue new ones."},
+	{privateArtifactGroupChatsVersion, "private_document_chats", `SELECT count(*) FROM chats c WHERE ` + privateArtifactGroupRepairable,
+		"These group chats were used for a private document. They become private again and only their author stays in them."},
+	{privateArtifactGroupChatsVersion, "removed_chat_participants", `SELECT count(*) FROM chat_participants p JOIN chats c ON c.id=p.chat_id
+ WHERE p.user_id<>c.created_by AND ` + privateArtifactGroupRepairable,
+		"These participants, counted once per chat, lose access to the chats that become private again."},
+	{composioOwnKeysVersion, "composio_connections", `SELECT count(*) FROM agent_mcp_bindings b JOIN agents a ON a.id=b.agent_id
+ LEFT JOIN workspace_mcp_servers s ON s.id=b.mcp_server_id WHERE (` + composioRouteServerSQL + `) OR b.credential_id IN (` + unclearComposioKeys + `)`,
+		"An estimate, because stored keys are not read here: these Composio connections of agents are switched off. A workspace owner or admin has to connect each of them again with the workspace's own key."},
+	{composioOwnKeysVersion, "composio_servers", `SELECT count(*) FROM workspace_mcp_servers s WHERE ` + composioRouteServerSQL,
+		"These Composio servers are switched off until a workspace owner or admin connects the apps again."},
+	{composioOwnKeysVersion, "composio_defaults", `SELECT count(*) FROM composio_settings WHERE default_user_id IS NOT NULL OR default_mcp_server_id IS NOT NULL`,
+		"These workspaces lose their default Composio connector, also those without any connected app. A workspace owner or admin has to set Composio up again with the workspace's own key."},
+	{composioOwnKeysVersion, "composio_keys", `SELECT count(*) FROM (` + unclearComposioKeys + `)`,
+		"An estimate, because stored keys are not read here: these keys may be suspended, as nobody can tell who entered them. Enter them again after the upgrade."},
 }
+
+// unclearComposioKeys selects the stored keys that the upgrade suspends, as far
+// as that shows without their values.
+const unclearComposioKeys = `SELECT c.id FROM credentials c WHERE c.encrypted_value<>'' AND c.type='API_KEY' AND c.provider='CUSTOM' AND NOT (` + composioTypedSQL + `)
+ AND (c.name='` + composioManagedKey + `' OR c.name LIKE '` + composioManagedKey + ` [retired:%'
+ OR EXISTS(SELECT 1 FROM agent_mcp_bindings b JOIN workspace_mcp_servers s ON s.id=b.mcp_server_id WHERE b.credential_id=c.id AND ` + composioRouteServerSQL + `))`

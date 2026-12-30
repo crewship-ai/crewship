@@ -118,6 +118,28 @@ func (r *Router) startAgentWorkDispatcher(ctx context.Context, logger *slog.Logg
 		kinds = append(kinds, work.Kind{Source: work.SourceSchedule, DomainKind: work.DomainAgentRun}, work.Kind{Source: work.SourceAssignment, DomainKind: work.DomainAssignment})
 	}
 
+	// Recheck permissions before considering a hold. NotYet returns only a
+	// planned attempt to the queue, preserving the normal runtime failure cap.
+	if holds, ok := r.webhookHandler.orch.(interface {
+		AgentStartHeld(context.Context, string) (bool, error)
+	}); ok {
+		authorize := authz
+		authz = dispatch.AuthorizerFunc(func(ctx context.Context, a dispatch.Assignment) (dispatch.Decision, error) {
+			decision, err := authorize.Authorize(ctx, a)
+			if err != nil || decision != dispatch.Allow() || a.Item.DomainKind != work.DomainAgentRun {
+				return decision, err
+			}
+			held, err := holds.AgentStartHeld(ctx, a.Item.AgentID)
+			if err != nil {
+				return dispatch.Decision{}, err
+			}
+			if held {
+				return dispatch.NotYet("agent reserved for an earlier run", 2*time.Second), nil
+			}
+			return decision, nil
+		})
+	}
+
 	limits := work.SerialAgentLimits()
 	d := dispatch.New(work.NewStore(r.db), executable, authz, dispatch.Config{
 		Owner:  "webhook-dispatcher",

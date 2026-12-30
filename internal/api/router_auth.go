@@ -49,6 +49,7 @@ func (r *Router) registerAuthRoutes() {
 	r.mux.HandleFunc("POST /api/v1/bootstrap", authH.Bootstrap)
 	r.mux.HandleFunc("POST /api/v1/auth/signup", authH.Signup)
 	r.authedSelfMut("POST", "/api/v1/auth/invitation/accept", authH.AcceptInvitation)
+	r.mux.Handle("GET /api/v1/auth/invitations", authed(http.HandlerFunc(authH.OpenInvitations)))
 	r.mux.Handle("GET /api/v1/ws-token", authed(http.HandlerFunc(authH.WsToken)))
 
 	// Password recovery (no auth required — token IS the credential).
@@ -156,6 +157,7 @@ func (r *Router) registerAuthRoutes() {
 	r.mux.HandleFunc("POST /api/auth/callback/credentials", nextAuth.CallbackCredentials)
 	r.mux.HandleFunc("POST /api/auth/token/refresh", nextAuth.RefreshToken)
 	r.mux.HandleFunc("GET /api/auth/signin", nextAuth.SignIn)
+	r.mux.HandleFunc("POST /api/auth/signin/withdraw", nextAuth.WithdrawSignIn)
 	r.mux.HandleFunc("POST /api/auth/signout", nextAuth.SignOut)
 	r.mux.HandleFunc("GET /api/auth/error", nextAuth.Error)
 }

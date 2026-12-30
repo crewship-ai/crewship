@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
-// Recovery after the opponent review (#2990): where a restore may go depends
-// on the archive itself — the server refuses a replace from a partial archive
-// and --as-crew on anything but a crew archive — so the wizard offers only
-// what will work. The result is the server's verdict, and a restore under a new
-// name ends with what is left to finish, not with "Restore finished".
+// The server restores a workspace or crew archive only into the workspace it was
+// made of, so the wizard offers nothing else: every other way would end in a
+// refusal. The result is the server's verdict, and a restore that leaves crew
+// files to add ends with what is left to finish, not with "Restore finished".
 
 const h = vi.hoisted(() => ({ api: vi.fn(), runs: [] as unknown[], toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), info: vi.fn() } }))
 vi.mock("sonner", () => ({ toast: h.toast }))
@@ -37,7 +36,6 @@ const ctx = (over: Partial<SectionCtx> = {}): SectionCtx => ({
   focusRun: null, focusPath: "/b.tar.zst", backUpNow: vi.fn(), newPlanSignal: 0, ...over,
 })
 const targets = () => screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label") ?? r.textContent)
-const urls = () => h.api.mock.calls.map(([u]) => String(u))
 
 beforeEach(() => {
   h.api.mockReset()
@@ -46,23 +44,17 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("targets follow the archive", () => {
-  it("a workspace archive goes under a new name or replaces its workspace", () => {
-    h.runs = [run({})]
+  it.each(["full", "custom"] as const)("a %s workspace archive goes only where it was made", (kind) => {
+    h.runs = [run({ kind })]
     render(<RestoreWizard ctx={ctx()} />)
-    expect(targets()).toEqual(["Into a new workspace", "Replace a workspace"])
-  })
-
-  it("a partial archive only goes under a new name, and says why", () => {
-    h.runs = [run({ kind: "custom" })]
-    render(<RestoreWizard ctx={ctx()} />)
-    expect(targets()).toEqual(["Into a new workspace"])
-    expect(screen.getByText(/Replace is not offered/)).toBeInTheDocument()
+    expect(targets()).toEqual(["The workspace it was made of"])
+    expect(screen.getByText("Going back, a deleted workspace or another server")).toBeInTheDocument()
   })
 
   it("a crew archive goes back as that crew, never as a workspace", () => {
     h.runs = [run({ legacy: true, workspace_name: "B · crew" })]
     render(<RestoreWizard ctx={ctx()} />)
-    expect(targets()).toEqual(["Crew under a new name", "The crew where it was"])
+    expect(targets()).toEqual(["The crew where it was"])
   })
 
   it("an instance archive restores offline or as an isolated drill", () => {
@@ -73,7 +65,7 @@ describe("targets follow the archive", () => {
 })
 
 describe("the result is the server's", () => {
-  async function restoreUnderNewName(body: Record<string, unknown>) {
+  async function restoreHere(body: Record<string, unknown>) {
     h.runs = [run({})]
     h.api.mockImplementation((url: string, init?: RequestInit) => {
       if (url.endsWith("/restore/checks")) return Promise.resolve(new Response("404 page not found", { status: 404 }))
@@ -82,7 +74,6 @@ describe("the result is the server's", () => {
       return json(b.dry_run ? { result: "ok", dry_run: true } : body)
     })
     render(<RestoreWizard ctx={ctx()} />)
-    fireEvent.change(screen.getByLabelText("New workspace name"), { target: { value: "B restored" } })
     fireEvent.click(screen.getByRole("button", { name: "Next" }))
     fireEvent.change(screen.getByLabelText("AGE identity"), { target: { value: "AGE-SECRET-KEY-1TEST" } })
     fireEvent.click(screen.getByRole("button", { name: "Run the checks" }))
@@ -94,8 +85,8 @@ describe("the result is the server's", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }))
   }
 
-  it("a partial restore under a new name says what is left to finish", async () => {
-    await restoreUnderNewName({ result: "partial", attachments_missing: 2, docker_phase_skipped: true, restored_workspace_id: "ws-new" })
+  it("a restore with crew files left says what is left to finish", async () => {
+    await restoreHere({ result: "partial", attachments_missing: 2, dropped_crew_filesystems: ["ops"], restored_workspace_id: "ws-b" })
     expect(await screen.findByText("Data restored · environments still to finish")).toBeInTheDocument()
     expect(screen.getByText("partial")).toBeInTheDocument()
     expect(screen.getByText("2 attachment files missing")).toBeInTheDocument()
@@ -103,17 +94,46 @@ describe("the result is the server's", () => {
   })
 
   it("Bring back crew files sends files_only for the restored workspace", async () => {
-    await restoreUnderNewName({ result: "ok", docker_phase_skipped: true, restored_workspace_id: "ws-new" })
+    await restoreHere({ result: "partial", dropped_crew_filesystems: ["ops"], restored_workspace_id: "ws-b" })
     fireEvent.click(await screen.findByRole("button", { name: "Bring back crew files" }))
-    await waitFor(() => expect(urls()).toContain("/api/v1/admin/backups/restore?workspace_id=ws-new"))
-    const call = h.api.mock.calls.find(([u, i]) => String(u).includes("workspace_id=ws-new") && JSON.parse(String((i as RequestInit).body)).files_only)
+    await waitFor(() => expect(h.api.mock.calls.some(([u, i]) => String(u).includes("workspace_id=ws-b") && JSON.parse(String((i as RequestInit).body)).files_only)).toBe(true))
+    const call = h.api.mock.calls.find(([u, i]) => String(u).includes("workspace_id=ws-b") && JSON.parse(String((i as RequestInit).body)).files_only)
     expect(JSON.parse(String((call![1] as RequestInit).body))).toMatchObject({ path: "/b.tar.zst", files_only: true, identity: "AGE-SECRET-KEY-1TEST" })
   })
 
   it("a clean restore with nothing left reads as finished", async () => {
-    await restoreUnderNewName({ result: "ok", restored_workspace_id: "ws-new" })
+    await restoreHere({ result: "ok", restored_workspace_id: "ws-b" })
     expect(await screen.findByText("Restore finished")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Bring back crew files" })).toBeNull()
+  })
+})
+
+describe("people in the archive who match accounts here", () => {
+  it("are listed before the restore, and confirmed with the code of the dry run", async () => {
+    h.runs = [run({})]
+    h.api.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/restore/checks")) return Promise.resolve(new Response("404 page not found", { status: 404 }))
+      return json(JSON.parse(String(init?.body ?? "{}")).dry_run
+        ? { result: "ok", confirm_people: "code-1", people_to_confirm: [{ bundle_id: "u-old", bundle_email: "ann@example.com", server_id: "u-new", server_email: "ann@example.com", roles: ["ADMIN"] }] }
+        : { result: "ok" })
+    })
+    render(<RestoreWizard ctx={ctx()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Next" }))
+    fireEvent.change(screen.getByLabelText("AGE identity"), { target: { value: "AGE-SECRET-KEY-1TEST" } })
+    fireEvent.click(screen.getByRole("button", { name: "Run the checks" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Run the dry run" }))
+    expect(await screen.findByText("Are these the same people?")).toBeInTheDocument()
+    expect(screen.getByText("ann@example.com (u-old) in the backup")).toBeInTheDocument()
+    expect(screen.getByText("ann@example.com (u-new) here")).toBeInTheDocument()
+    expect(screen.getByText("Not restored: ADMIN")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Restore…" }))
+    const dialog = await screen.findByTestId("confirm-dialog")
+    expect(dialog).toHaveTextContent("the 1 listed people are the same as the accounts here")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore" }))
+    await screen.findByText("Restore finished")
+    const sent = h.api.mock.calls.map(([, i]) => JSON.parse(String((i as RequestInit)?.body ?? "{}")))
+    expect(sent.filter((b) => b.dry_run === true).every((b) => b.confirm_people === undefined)).toBe(true)
+    expect(sent.find((b) => b.dry_run === false)).toMatchObject({ confirm_people: "code-1" })
   })
 })
 

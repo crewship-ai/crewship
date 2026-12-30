@@ -1,5 +1,6 @@
 import type { DecisionAnswer, DecisionForm } from "@/lib/decision-form"
 import { apiFetch } from "@/lib/api-fetch"
+import { readQueuePaused } from "@/lib/approval-outcome"
 
 // waitpointDecide — POSTs the explicit boolean to the workspace-scoped
 // approve endpoint. The handler treats an absent `approved` field as
@@ -15,7 +16,7 @@ export async function waitpointDecide(
   token: string,
   approved: boolean,
   answer?: DecisionAnswer,
-): Promise<{ ok: true } | { ok: false; error: string; status?: number }> {
+): Promise<{ ok: true; queuePaused?: boolean } | { ok: false; error: string; status?: number }> {
   try {
     const res = await apiFetch(
       `/api/v1/workspaces/${encodeURIComponent(workspaceID)}/pipelines/waitpoints/${encodeURIComponent(token)}/approve`,
@@ -33,7 +34,7 @@ export async function waitpointDecide(
         status: res.status,
       }
     }
-    return { ok: true }
+    return { ok: true, queuePaused: await readQueuePaused(res) }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
@@ -51,6 +52,8 @@ export interface PendingWaitpoint {
   step_id: string
   kind: string
   prompt: string
+  /** The viewer may neither read the run nor decide, so the text is left out. */
+  prompt_withheld?: boolean
   invoking_crew_id?: string
   timeout_at: string
   created_at: string

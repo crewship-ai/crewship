@@ -279,12 +279,20 @@ func (m *craftNativeHTTP) leaseView(r *http.Request, entry *craftNativeSession, 
 	// falsely describe custody age, so the dormant API reports unknown explicitly.
 	// Edit permission is distinct from current custody. Observers must not be
 	// offered takeover/handoff controls even when the lease happens to be free.
-	canEdit, canShare := false, false
+	// A Sheet without results cannot be edited, but who may edit it still takes
+	// its lease to restore or replace it.
+	mayHold, canEdit, canShare := false, false, false
 	if tx, err := m.pages.db.BeginTx(r.Context(), nil); err == nil {
+		_, err = m.checkEntry(context.WithValue(r.Context(), sheetCalculationBypassKey{}, true), tx, entry, true)
+		mayHold = err == nil
 		proof, err := m.checkEntry(r.Context(), tx, entry, true)
 		canEdit = err == nil
 		canShare = canEdit && craftNativeMayShare(proof, entry)
 		_ = tx.Rollback()
+	}
+	// GET, mutation receipts and the event stream share this projection.
+	if !mayHold {
+		return craftNativeLeaseResponse{HandoffRequestedBy: []craftNativeRequestResponse{}}
 	}
 	canStop := canEdit && m.agents != nil && m.agents.canStop(r.Context(), entry, l)
 	return craftNativeLeaseResponse{Holder: holder, Mine: mine, Generation: generation, ExpiresAt: expiry, CanEdit: canEdit, CanWrite: mine && canEdit, CanShare: canShare, HandoffRequestedKind: requestedKind, HandoffRequestedBy: requests, CanStopAgent: canStop}

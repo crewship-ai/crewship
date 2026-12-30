@@ -180,15 +180,10 @@ export interface KeeperLogEntry {
   crew_id: string
   credential_id: string
   credential_name: string
-  intent: string
   request_type: string
-  command: string | null
   decision: string | null
-  reason: string | null
   risk_score: number | null
   exit_code: number | null
-  ollama_prompt: string | null
-  ollama_raw_response: string | null
   created_at: string
   decided_at: string | null
   /** Present on rows from the instance-wide log (Admin › Security). */

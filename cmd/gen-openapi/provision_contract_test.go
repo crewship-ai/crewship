@@ -12,7 +12,7 @@ func TestProvisionContract(t *testing.T) {
 	components := provisionContractObject(t, provisionContractObject(t, doc, "components"), "schemas")
 	status := provisionContractObject(t, components, "RemainingCrewProvisionStatusV1")
 	props := provisionContractObject(t, status, "properties")
-	wantRequired := []string{"agents_pending_restart", "cached_image", "config_hash", "devcontainer_config", "devcontainer_config_defaulted", "status", "toolchain"}
+	wantRequired := []string{"agents_pending_restart", "cached_image", "config_hash", "devcontainer_config_defaulted", "environment", "status", "toolchain"}
 	var required []string
 	values, _ := status["required"].([]any)
 	for _, v := range values {
@@ -22,7 +22,7 @@ func TestProvisionContract(t *testing.T) {
 	if !reflect.DeepEqual(required, wantRequired) {
 		t.Errorf("required = %v, want %v", required, wantRequired)
 	}
-	for _, field := range append(wantRequired, "resolved_features", "step", "total", "message", "steps", "log_tail", "started_at", "completed_at", "error") {
+	for _, field := range append(wantRequired, "devcontainer_config", "resolved_features", "step", "total", "message", "steps", "log_tail", "started_at", "completed_at", "error") {
 		if props[field] == nil {
 			t.Errorf("missing property %s", field)
 		}

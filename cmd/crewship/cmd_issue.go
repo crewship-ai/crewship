@@ -603,7 +603,7 @@ func init() {
 	// its container, bounded to a few seconds, on top of plain stop's
 	// Tier 1 cooperative cancel. Never affects a sibling agent on the same
 	// crew.
-	issueStopCmd.Flags().Bool("hard", false, "also terminate the running process (Tier 2); cooperative stop alone only prevents further work from starting")
+	issueStopCmd.Flags().Bool("hard", false, "also try to end a run started by an older Crewship version; other runs stop the same way without it")
 
 	// issue comment flags
 	issueCommentCmd.Flags().String("idempotency-key", "", "Stable operation key; reuse on retry")

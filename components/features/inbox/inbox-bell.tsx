@@ -8,6 +8,7 @@ import { useInbox } from "@/hooks/use-inbox"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { inboxBulk } from "@/lib/api/inbox"
 import { isAlreadyDecidedError, waitpointDecide } from "@/lib/api/waitpoints"
+import { approvedText } from "@/lib/approval-outcome"
 
 import { InboxBellView } from "./inbox-bell-new"
 import type { WorkspaceRole } from "./inbox-derive"
@@ -55,7 +56,7 @@ export function InboxBell() {
           toast.error(res.error)
           return
         }
-        toast.success(approved ? "Approved" : "Denied")
+        toast.success(approved ? approvedText(res) : "Denied")
         await refresh()
       }}
       onMarkAllRead={async (ids) => {

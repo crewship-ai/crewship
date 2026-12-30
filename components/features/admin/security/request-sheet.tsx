@@ -4,13 +4,11 @@ import * as React from "react"
 import { Check, FileText, History, Shield, X } from "lucide-react"
 import { toast } from "@/lib/toast"
 
-import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api-fetch"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { SettingsCard, SettingsRow } from "@/components/features/settings/shared"
-import { redactSecrets } from "@/app/(dashboard)/admin/utils"
 import type { KeeperLogEntry } from "@/app/(dashboard)/admin/types"
 import { DecisionChip, DECISION_WORD } from "./decision-chip"
 import { STREAMS, streamOf } from "./security-model"
@@ -24,7 +22,7 @@ export function subject(e: KeeperLogEntry): string {
   return STREAMS.find((s) => s.key === streamOf(e))?.label ?? e.request_type
 }
 
-interface RequestEvent { seq: number; state: string; actor_type: string; recorded_at: string; reason?: string | null }
+interface RequestEvent { seq: number; state: string; actor_type: string; recorded_at: string }
 
 async function messageOf(r: Response, fallback: string): Promise<string> {
   try {
@@ -37,8 +35,7 @@ async function messageOf(r: Response, fallback: string): Promise<string> {
 
 /**
  * The record of one decision, in a sheet on the right: what was decided and
- * why, what the judge saw and said (secrets redacted), the history of the
- * request, and, while it waits for a person, Allow and Deny.
+ * at what risk, the history of the request, and, while it waits for a person, Allow and Deny.
  *
  * History reads GET /admin/keeper/requests/{id}/events with the request's own
  * workspace in `workspace_id`: that route resolves the workspace from the
@@ -121,11 +118,7 @@ export function RequestSheet({ entry, onClose, onResolved }: { entry: KeeperLogE
               <Fact label="Kind" value={STREAMS.find((s) => s.key === streamOf(entry))?.label ?? entry.request_type} />
               {entry.credential_name && <Fact label="Credential" value={<span className="font-mono">{entry.credential_name}</span>} />}
             </dl>
-            <Block label="Intent" text={entry.intent} />
-            {entry.reason && <Block label="Reason" text={entry.reason} />}
-            {entry.command && <Block label="Command" text={entry.command} mono />}
-            <Block label="Judge prompt" text={entry.ollama_prompt} mono empty="Not recorded (a level 1 allowed on sight, or an older request)" />
-            <Block label="Judge answer" text={entry.ollama_raw_response} mono empty="Not recorded (a level 1 allowed on sight, or an older request)" />
+            <p className="text-label text-muted-foreground">What the agent wrote and what the judge read and answered can repeat private work, so they are not shown here.</p>
             <p className="text-label text-muted-foreground">Request <span className="font-mono">{entry.id}</span></p>
 
             <SettingsCard icon={History} title="History of this request" description="Every state it went through; nothing here can be edited">
@@ -137,8 +130,7 @@ export function RequestSheet({ entry, onClose, onResolved }: { entry: KeeperLogE
                 <p className="px-4 py-3 text-label text-muted-foreground">No history recorded for this request.</p>
               ) : events.map((ev, i) => (
                 <SettingsRow key={ev.seq} border={i < events.length - 1}
-                  label={<span className="flex items-center gap-2"><span aria-hidden className="grid size-5 place-items-center rounded-full bg-muted text-micro tabular-nums">{i + 1}</span>{DECISION_WORD[ev.state] ?? ev.state.charAt(0) + ev.state.slice(1).toLowerCase().replace(/_/g, " ")}</span>}
-                  description={ev.reason ? redactSecrets(ev.reason) : undefined}>
+                  label={<span className="flex items-center gap-2"><span aria-hidden className="grid size-5 place-items-center rounded-full bg-muted text-micro tabular-nums">{i + 1}</span>{DECISION_WORD[ev.state] ?? ev.state.charAt(0) + ev.state.slice(1).toLowerCase().replace(/_/g, " ")}</span>}>
                   <span className="font-mono text-micro text-muted-foreground">{when(ev.recorded_at)}</span>
                 </SettingsRow>
               ))}
@@ -174,18 +166,5 @@ function Fact({ label, value }: { label: string; value: React.ReactNode }) {
       <dt className="text-label text-muted-foreground">{label}</dt>
       <dd className="mt-0.5">{value}</dd>
     </div>
-  )
-}
-
-function Block({ label, text, mono, empty }: { label: string; text: string | null | undefined; mono?: boolean; empty?: string }) {
-  return (
-    <section aria-label={label}>
-      <h4 className="mb-1 text-micro text-muted-foreground-soft">{label}</h4>
-      {text ? (
-        <pre className={cn("max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 p-2.5 text-label", mono && "font-mono text-micro")}>{redactSecrets(text)}</pre>
-      ) : (
-        <p className="rounded-md border border-border bg-muted/40 p-2.5 text-label italic text-muted-foreground">{empty ?? "—"}</p>
-      )}
-    </section>
   )
 }

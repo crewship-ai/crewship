@@ -310,8 +310,13 @@ func (h *InternalAttachmentHandler) Attach(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	missionID, ok := h.resolveIssueIn(w, r, req.WorkspaceID)
+	missionID, crewID, ok := h.resolveIssueIn(w, r, req.WorkspaceID)
 	if !ok {
+		return
+	}
+	// Attaching writes to the issue, so a crew-bound token is held to its own
+	// crew exactly as on UpdateStatus and CreateComment (#1365).
+	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &crewID) {
 		return
 	}
 	if h.pub.storagePath == "" {
@@ -385,27 +390,32 @@ func (h *InternalAttachmentHandler) resolveIssue(w http.ResponseWriter, r *http.
 		writeProblem(w, r, http.StatusBadRequest, "workspace_id is required")
 		return "", "", false
 	}
-	missionID, ok = h.resolveIssueIn(w, r, wsID)
-	return missionID, wsID, ok
+	scope, scopeArgs := issueReadScope(r)
+	if err := h.db.QueryRowContext(r.Context(),
+		`SELECT m.id FROM missions m WHERE m.identifier = ? AND m.workspace_id = ? AND `+scope,
+		append([]any{r.PathValue("identifier"), wsID}, scopeArgs...)...).Scan(&missionID); err != nil {
+		writeProblem(w, r, http.StatusNotFound, "Issue not found")
+		return "", "", false
+	}
+	return missionID, wsID, true
 }
 
 // resolveIssueIn resolves {identifier} inside an explicit workspace.
 //
-// No crew_id predicate: the internal issue routes are already constrained to the
-// token's crew upstream (effectiveCrewFilter, #1186) and the sidecar does not
-// send one. Scoping by workspace is what makes this tenant-safe, and it is not
+// No crew_id predicate: this resolves the target of a WRITE, and the issue's
+// crew is returned so the caller can hold a crew-bound token to it. Reads go
+// through resolveIssue, which applies issueReadScope. Scoping by workspace is what makes this tenant-safe, and it is not
 // optional — dropping it is the mutation that turns this route into a
 // cross-tenant file reader.
-func (h *InternalAttachmentHandler) resolveIssueIn(w http.ResponseWriter, r *http.Request, wsID string) (string, bool) {
-	var missionID string
+func (h *InternalAttachmentHandler) resolveIssueIn(w http.ResponseWriter, r *http.Request, wsID string) (missionID, crewID string, ok bool) {
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id FROM missions WHERE identifier = ? AND workspace_id = ?`,
-		r.PathValue("identifier"), wsID).Scan(&missionID)
+		`SELECT id, COALESCE(crew_id,'') FROM missions WHERE identifier = ? AND workspace_id = ?`,
+		r.PathValue("identifier"), wsID).Scan(&missionID, &crewID)
 	if err != nil {
 		writeProblem(w, r, http.StatusNotFound, "Issue not found")
-		return "", false
+		return "", "", false
 	}
-	return missionID, true
+	return missionID, crewID, true
 }
 
 // errBodyTooLarge is returned by readJSONLimit when the body exceeds its cap.

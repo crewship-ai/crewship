@@ -41,7 +41,7 @@ func seedPriorityEntry(t *testing.T, db *sql.DB, id, crewID string, prio journal
 	_, err := db.ExecContext(context.Background(),
 		`INSERT INTO journal_entries
 		 (id, workspace_id, crew_id, ts, entry_type, severity, priority, actor_type, actor_id, summary, payload, refs)
-		 VALUES (?, 'ws_test', ?, ?, 'peer.escalation', 'info', ?, 'agent', 'a', ?, '{}', '{}')`,
+		 VALUES (?, 'ws_test', ?, ?, 'peer.escalation', 'info', ?, 'agent', 'a', ?, '{}', '{"chat_id":"`+openChat+`"}')`,
 		id, crewID, ts.Format(time.RFC3339Nano), string(prio), summary)
 	if err != nil {
 		t.Fatalf("seed priority entry: %v", err)
@@ -136,28 +136,9 @@ func TestSnapshotPins_WritesAndDedupsAcrossRuns(t *testing.T) {
 
 // --- Run: priority + no-summarizer paths --------------------------------------
 
-// memoryVersionsSchema is the minimal v90 surface recordCanonicalVersion
-// needs (same shape the approve tests use).
-const memoryVersionsSchema = `
-CREATE TABLE IF NOT EXISTS memory_versions (
-    id           TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    path         TEXT NOT NULL,
-    tier         TEXT NOT NULL CHECK (tier IN ('agent','crew','workspace','pins','learned')),
-    sha256       TEXT NOT NULL,
-    bytes        INTEGER NOT NULL,
-    written_at   TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    written_by   TEXT,
-    parent_sha   TEXT,
-    payload_ref  TEXT NOT NULL
-);`
-
 func TestConsolidator_PermanentBypassesThreshold_NoSummarizer(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(memoryVersionsSchema); err != nil {
-		t.Fatalf("v90 schema: %v", err)
-	}
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
 
@@ -333,9 +314,6 @@ func TestConsolidator_ListErrorPropagates(t *testing.T) {
 func TestRecordCanonicalVersion_GatesAndReadFailure(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(memoryVersionsSchema); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
 	ctx := context.Background()
 
 	countRows := func() int {
@@ -388,7 +366,10 @@ func TestRecordCanonicalVersion_GatesAndReadFailure(t *testing.T) {
 }
 
 func TestRecordCanonicalVersionContent_InsertFailureIsBestEffort(t *testing.T) {
-	db := openDB(t) // no memory_versions table at all
+	db := openDB(t)
+	if _, err := db.Exec(`DROP TABLE memory_versions`); err != nil {
+		t.Fatal(err)
+	}
 	defer db.Close()
 	c := &Consolidator{DB: db, Logger: quietLogger()}
 	// Must warn-and-return, never panic or propagate.

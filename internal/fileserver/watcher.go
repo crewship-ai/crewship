@@ -143,7 +143,9 @@ func (w *Watcher) Watch(ctx context.Context, crewID string) error {
 					w.handler(crewID, *fe)
 				}
 				if event.Has(fsnotify.Create) {
-					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+					// Lstat: a link to a folder is an entry of this crew,
+					// the folder it leads to may not be.
+					if info, err := os.Lstat(event.Name); err == nil && info.IsDir() {
 						_ = watcher.Add(event.Name)
 					}
 				}
@@ -183,7 +185,7 @@ func (w *Watcher) toFileEvent(event fsnotify.Event, baseDir string) *FileEvent {
 	}
 
 	var size int64
-	if info, err := os.Stat(event.Name); err == nil {
+	if info, err := os.Lstat(event.Name); err == nil {
 		size = info.Size()
 	}
 

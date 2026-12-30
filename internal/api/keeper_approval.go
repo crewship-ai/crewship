@@ -48,6 +48,8 @@ type consumedApproval struct {
 	// the ALLOW the agent receives should say WHY it was allowed, and the why
 	// lives on the approval, not on the retry.
 	Reason string
+	// RunID is the run that asked for the approval. The note is for that run.
+	RunID string
 	// RiskScore is the approval row's risk score, kept so the audit of the
 	// retry reflects the decision actually exercised rather than a fabricated
 	// low number.
@@ -121,6 +123,7 @@ func (h *KeeperHandler) consumeKeeperApproval(
 		rowType      sql.NullString
 		rowCommand   sql.NullString
 		rowReason    sql.NullString
+		rowRun       sql.NullString
 		rowRisk      sql.NullInt64
 		rowWorkspace string
 	)
@@ -130,13 +133,13 @@ func (h *KeeperHandler) consumeKeeperApproval(
 	err := tx.QueryRowContext(ctx, `
 		SELECT kr.decision, kr.decided_at, kr.approval_consumed_at, kr.resolved_by_user_id,
 		       kr.requesting_agent_id, kr.credential_id, kr.request_type, kr.command,
-		       kr.reason, kr.risk_score, c.workspace_id
+		       kr.reason, kr.requesting_run_id, kr.risk_score, c.workspace_id
 		  FROM keeper_requests kr
 		  JOIN credentials c ON c.id = kr.credential_id
 		 WHERE kr.id = ?`, approvalID).
 		Scan(&decision, &decidedAt, &consumedAt, &resolvedBy,
 			&rowAgentID, &rowCredID, &rowType, &rowCommand,
-			&rowReason, &rowRisk, &rowWorkspace)
+			&rowReason, &rowRun, &rowRisk, &rowWorkspace)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, &approvalFailure{
@@ -283,6 +286,7 @@ func (h *KeeperHandler) consumeKeeperApproval(
 		RequestID:  approvalID,
 		ApproverID: resolvedBy.String,
 		Reason:     rowReason.String,
+		RunID:      rowRun.String,
 		RiskScore:  risk,
 	}, nil
 }

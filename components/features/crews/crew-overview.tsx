@@ -97,7 +97,7 @@ export function CrewOverview({
   const team = orderAgents(agents.filter((a) => !a.expired_at))
   const running = team.filter((a) => a.status === "RUNNING")
   const runtime = containers?.find((c) => c.kind === "crew") ?? containers?.[0] ?? null
-  const tools = miseTools(crew.mise_config)
+  const tools = crew.environment?.tools ?? miseTools(crew.mise_config)
   const allowed = domains(crew.allowed_domains)
   const missingIntegrations = (integrations ?? []).filter((i) => i.auth_status === "missing" || i.auth_status === "expired").length
 

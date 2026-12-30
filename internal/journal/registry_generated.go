@@ -17,6 +17,7 @@ package journal
 // internal/api/automations.go's automation event_type validation for the
 // motivating case (PRD-ISSUES-AND-ROUTINES-2026 §A3).
 var AllEntryTypes = []EntryType{
+	EntryType("agent.caller_unproven"), // journalCallerUnproven, internal/api/unproven_caller.go:13:7
 	EntryAgentError,
 	EntryAgentMentioned,
 	EntryAgentStatus,

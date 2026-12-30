@@ -17,6 +17,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/safepath"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -27,6 +28,8 @@ type declaredRunArtifact struct {
 	Content json.RawMessage `json:"content"`
 	URL     string          `json:"url"`
 }
+
+var errForeignArtifactCrew = errors.New("crew is not in the run's workspace")
 
 // NewRoutineArtifactPublisher shares immutable blobs, locks and file checks with
 // Issue attachments. Only explicit artifacts in JSON or the handoff are captured.
@@ -58,6 +61,12 @@ func NewRoutineArtifactPublisher(db *sql.DB, storageRoot string) pipeline.Artifa
 		if actualWorkspace != workspaceID {
 			return errors.New("artifact workspace mismatch")
 		}
+		// Files are read from the crew's storage, so the crew has to belong to
+		// the run's workspace too. Text outputs do not depend on it.
+		var ownCrew bool
+		if err := db.QueryRowContext(persistCtx, `SELECT EXISTS(SELECT 1 FROM crews WHERE id=? AND workspace_id=?)`, crewID, workspaceID).Scan(&ownCrew); err != nil {
+			return err
+		}
 		for i, artifact := range envelope.Artifacts {
 			if i >= 20 {
 				break
@@ -88,7 +97,11 @@ func NewRoutineArtifactPublisher(db *sql.DB, storageRoot string) pipeline.Artifa
 			content := string(artifact.Content)
 			unlock := func() {}
 			if kind == "file" {
-				data, err := readRoutineArtifact(storageRoot, crewID, artifact.Path)
+				var data []byte
+				err := errForeignArtifactCrew
+				if ownCrew {
+					data, err = readRoutineArtifact(storageRoot, crewID, artifact.Path)
+				}
 				if err == nil {
 					contentType, err = resolveAttachmentType(artifact.Path)
 				}
@@ -165,16 +178,15 @@ func readRoutineArtifact(storageRoot, crewID, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	file, err := root.Open(relative)
+	file, info, err := safepath.OpenRegularFile(root, relative)
+	if errors.Is(err, safepath.ErrNotRegular) {
+		return nil, errors.New("unsupported file")
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > agentAttachmentUploadBytes {
+	if info.Size() > agentAttachmentUploadBytes {
 		return nil, errors.New("unsupported file")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, agentAttachmentUploadBytes+1))
@@ -192,6 +204,9 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws, runID := WorkspaceIDFromContext(r.Context()), r.PathValue("runId")
+	if !h.requireRunRead(w, r, ws, runID) {
+		return
+	}
 	var exists int
 	err := h.db.QueryRowContext(r.Context(), `SELECT 1 FROM pipeline_runs WHERE id=? AND workspace_id=?`, runID, ws).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -217,6 +232,9 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 			replyError(w, 404, "artifact content unavailable")
 			return
 		}
+		if !h.recordRunReads(w, r, ws, []string{runID}) {
+			return
+		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": label}))
@@ -238,6 +256,9 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 		// Only files come from crew storage; the other kinds are part of the
 		// run record every reader of the run may see.
 		if kind == "file" && !requireCrewReach(w, r, h.db, crewID) {
+			return
+		}
+		if !h.recordRunReads(w, r, ws, []string{runID}) {
 			return
 		}
 		writeJSON(w, 200, pipelineRunArtifactContent{ID: id, Content: content})
@@ -308,6 +329,9 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 	if truncated {
 		encoded := strconv.FormatInt(next, 10)
 		cursor = &encoded
+	}
+	if !h.recordRunReads(w, r, ws, []string{runID}) {
+		return
 	}
 	writeJSON(w, 200, pipelineRunArtifactList{Artifacts: artifacts, Truncated: truncated, NextCursor: cursor})
 }

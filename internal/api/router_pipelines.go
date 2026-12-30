@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 )
 
@@ -31,6 +32,9 @@ func (r *Router) registerPipelineRoutes() *PipelineHandler {
 	pipes.diffs = r.diffs
 	pipes.runTokenSecret = r.internalToken
 	pipes.policyJournal = r.journal
+	if writer, ok := r.journal.(journal.TransactionEmitter); ok {
+		pipes.store.SetAuditJournal(writer)
+	}
 	pipes.restrictedWorkflow = func() *restrictedworkflow.Service { return r.restrictedWorkflow }
 	pipes.storagePath = r.storagePath
 	// The routine detail's `files` member reads the author crew's shared

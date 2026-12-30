@@ -178,17 +178,10 @@ def partition(inventory, count, *, adjacent=False, boundaries=None, package=PACK
         shards = [names[start:end] for start, end in zip(edges, edges[1:])]
     else:
         shards = [names[i::count] for i in range(count)]
-    # These API parents build the same real CLI. Keep their build/cache reuse
-    # within one measured shard even when unrelated tests change sorted ranks.
-    # The first cold `go build ./cmd/crewship` costs ~100 s under -race; a peer
-    # in another shard paid it again (TestRunScopeDocumentReach_... took 105 s
-    # in the slowest shard, 6 s next to the anchor). Every other parent keeps
-    # its original assignment in the selected mode.
-    anchor = 'TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary'
-    peers = ('TestPrivateArtifactConversationAudienceThroughBinary',
-             'TestDashboardDataEditShareThroughBinary',
-             'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar')
-    if package == MODULE + '/internal/api' and anchor in names:
+
+    def colocate(anchor, peers):
+        if package != MODULE + '/internal/api' or anchor not in names:
+            return
         anchor_index = next(i for i, part in enumerate(shards) if anchor in part)
         for peer in peers:
             if peer not in names:
@@ -198,6 +191,33 @@ def partition(inventory, count, *, adjacent=False, boundaries=None, package=PACK
                 shards[peer_index].remove(peer)
                 shards[anchor_index].append(peer)
         shards[anchor_index].sort()
+
+    # These API parents build the same real CLI. Keep their build/cache reuse
+    # within one measured shard even when unrelated tests change sorted ranks.
+    # The first cold `go build ./cmd/crewship` costs ~100 s under -race; a peer
+    # in another shard paid it again (TestRunScopeDocumentReach_... took 105 s
+    # in the slowest shard, 6 s next to the anchor).
+    anchor = 'TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary'
+    peers = ('TestPrivateArtifactConversationAudienceThroughBinary',
+             'TestDashboardDataEditShareThroughBinary',
+             'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar')
+    colocate(anchor, peers)
+
+    # upgrade_fixture_test.go caches immutable database images once per process.
+    # Each test still opens its own private copy inside the measured shard.
+    if adjacent and count == API_RACE_SHARDS:
+        colocate('TestCredentialApproval_WaitingRequestAfterTheUpgrade', (
+            'TestComposioUpgrade_OwnKeyWithACopyNothingUses',
+            'TestComposioUpgrade_RunsUseOnlyTheWorkspacesOwnKey',
+            'TestComposioUpgrade_ServerKeyRecovery',
+            'TestUpgradeChecksThePeopleLeftAgain',
+            'TestUpgradeClosesTheChoiceAtOnce',
+            'TestUpgradeCopiesAreIndependent',
+            'TestUpgradeKeepsTheFirstChoiceToTheOwnersOfThatTime',
+            'TestUpgradeLeavesTheConfiguredOwner',
+            'TestUpgradeThatSuspendsTheLastAdministratorNamesNobodyElse',
+            'TestUpgradeWithoutAWorkspaceStillWaitsForTheFirstOne',
+        ))
     if not names or any(not shard for shard in shards):
         raise ValueError(f'empty test inventory or partition for {package}')
     return names, shards

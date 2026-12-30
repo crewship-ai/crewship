@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -215,6 +217,13 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 		}
 		if verr != nil {
 			replyError(w, http.StatusInternalServerError, "load recipe version")
+			return
+		}
+		if err := h.store.CheckVersionApproved(r.Context(), workspaceID, p.ID, *body.PinnedVersion); err != nil {
+			if !writeVersionNotApproved(w, err) {
+				h.logger.Error("pipeline run: check version approval", "error", err, "slug", slug)
+				replyError(w, http.StatusInternalServerError, "check recipe version")
+			}
 			return
 		}
 		if body.ExpectedDefinitionHash != "" && !strings.EqualFold(v.DefinitionHash, body.ExpectedDefinitionHash) {
@@ -474,6 +483,9 @@ func (h *PipelineHandler) Run(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if writeForeignAuthorCrew(w, err) {
+			return
+		}
 		h.logger.Error("pipeline run: exec", "error", err, "slug", slug)
 		replyError(w, http.StatusInternalServerError, "Failed to start pipeline run")
 		return
@@ -551,6 +563,11 @@ type internalRunRequest struct {
 	Inputs          map[string]any `json:"inputs"`
 	InvokingCrewID  string         `json:"invoking_crew_id"`
 	InvokingAgentID string         `json:"invoking_agent_id"`
+	// RunID asks for the state of a run the same source run started before.
+	RunID *string `json:"run_id"`
+	// AgainAfter starts the same routine with the same inputs once more, after
+	// the named run. Without it the same request always means the same run.
+	AgainAfter *string `json:"again_after"`
 }
 
 // InternalRun invokes a saved routine by slug on behalf of an in-container
@@ -571,6 +588,7 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "pipeline runner not wired"})
 		return
 	}
+	arrived := time.Now()
 	var body internalRunRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxExecBodyBytes)).Decode(&body); err != nil {
 		replyError(w, http.StatusBadRequest, "invalid request body")
@@ -578,6 +596,14 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.WorkspaceID == "" || body.Slug == "" {
 		replyError(w, http.StatusBadRequest, "workspace_id and slug required")
+		return
+	}
+	if (body.RunID != nil && *body.RunID == "") || (body.AgainAfter != nil && *body.AgainAfter == "") {
+		replyError(w, http.StatusBadRequest, "run_id and again_after must name a run; leave them out to start the routine")
+		return
+	}
+	if body.RunID != nil && body.AgainAfter != nil {
+		replyError(w, http.StatusBadRequest, "use run_id to ask about a run or again_after to start another, not both")
 		return
 	}
 	if !assertInternalTokenWorkspace(w, r, body.WorkspaceID) {
@@ -617,6 +643,34 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 		}
 		verifiedInvocation = true
 	}
+	agentRun, reserved := verifiedInvocation && h.runStore != nil, ""
+	if !agentRun && (body.RunID != nil || body.AgainAfter != nil) {
+		replyError(w, http.StatusForbidden, "run_id and again_after need the token of the current run")
+		return
+	}
+	request := agentRunRequest{workspace: body.WorkspaceID, agent: body.InvokingAgentID, sourceRun: body.SourceRunID, slug: body.Slug, deadline: h.agentRunDeadline(arrived)}
+	if agentRun {
+		if _, err := runauthority.Resolve(r.Context(), h.db, body.SourceRunID, body.InvokingAgentID, body.WorkspaceID); err != nil {
+			writeChatIssueError(w, err)
+			return
+		}
+	}
+	if body.RunID != nil {
+		key, err := newAgentRunKey(h.runTokenSecret, request.workspace, request.agent, request.sourceRun, "", nil, "")
+		var res *pipeline.RunResult
+		if err == nil {
+			res, err = h.awaitAgentRun(r.Context(), request, *body.RunID, key.source)
+		}
+		if err != nil {
+			if !writeAgentRunError(w, err) {
+				h.logger.Error("internal pipeline run: state", "error", err, "run_id", *body.RunID)
+				replyError(w, http.StatusInternalServerError, "read routine run")
+			}
+			return
+		}
+		writeAgentRun(w, res, false)
+		return
+	}
 	p, err := h.store.GetBySlug(r.Context(), body.WorkspaceID, body.Slug)
 	if errors.Is(err, pipeline.ErrNotFound) {
 		replyError(w, http.StatusNotFound, "routine not found")
@@ -626,6 +680,48 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("internal pipeline run: load", "error", err, "slug", body.Slug)
 		replyError(w, http.StatusInternalServerError, "load routine")
 		return
+	}
+	if agentRun {
+		if body.AgainAfter != nil {
+			request.after = *body.AgainAfter
+		}
+		request.pipelineID = p.ID
+		if request.key, err = newAgentRunKey(h.runTokenSecret, request.workspace, request.agent, request.sourceRun, p.ID, body.Inputs, request.after); err != nil {
+			replyError(w, http.StatusBadRequest, "invalid inputs")
+			return
+		}
+		// A repeated request gets its run before anything that only a new start
+		// needs: the named predecessor, and gates that may have closed since.
+		if id, old, err := h.boundAgentRun(r.Context(), request); err != nil {
+			h.logger.Error("internal pipeline run: bound run", "error", err, "slug", body.Slug)
+			replyError(w, http.StatusInternalServerError, "read routine run")
+			return
+		} else if id != "" {
+			res, err := h.repeatedAgentRun(r.Context(), request, id)
+			if err == nil {
+				writeAgentRun(w, res, true)
+				return
+			}
+			if errors.Is(err, errAgentRunUnknown) && old {
+				writeAgentRunError(w, errAgentRunGone)
+				return
+			}
+			reserved = id
+			if !errors.Is(err, errAgentRunUnknown) {
+				h.logger.Error("internal pipeline run: repeated", "error", err, "run_id", id)
+				replyError(w, http.StatusInternalServerError, "read routine run")
+				return
+			}
+		} else if request.after != "" {
+			if _, err := h.ownAgentRun(r.Context(), request, request.after, request.key.series); errors.Is(err, errAgentRunUnknown) {
+				replyError(w, http.StatusBadRequest, "again_after must name a run of this routine with the same inputs that your current run started; nothing was started")
+				return
+			} else if err != nil {
+				h.logger.Error("internal pipeline run: previous run", "error", err, "run_id", request.after)
+				replyError(w, http.StatusInternalServerError, "read routine run")
+				return
+			}
+		}
 	}
 	// Governance status gate — proposed/disabled routines are not runnable.
 	if h.gateRoutineStatus(w, p) {
@@ -650,7 +746,7 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	originID, invocationSource := "", ""
+	originID, invocationSource, callingRun := "", "", ""
 	if body.SourceRunID != "" {
 		tx, e := h.db.BeginTx(r.Context(), nil)
 		if e != nil {
@@ -671,6 +767,11 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if callingRun, e = routineRunOfAgentRun(r.Context(), tx, body.SourceRunID, body.InvokingAgentID, body.WorkspaceID); e != nil {
+			_ = tx.Rollback()
+			writeChatIssueError(w, e)
+			return
+		}
 		if e = tx.Commit(); e != nil {
 			writeChatIssueError(w, e)
 			return
@@ -678,7 +779,7 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 		originID = origin.ID
 	}
 	exec := h.newExecutor()
-	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
+	input := pipeline.RunInput{
 		PipelineID:            p.ID,
 		ChatOriginID:          originID,
 		InvocationSourceRunID: invocationSource,
@@ -688,9 +789,20 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 		Inputs:                body.Inputs,
 		Mode:                  pipeline.ModeRun,
 		TriggeredVia:          pipeline.TriggeredViaCallPipeline,
-	})
+		TriggeredByID:         callingRun,
+	}
+	var res, receipt *pipeline.RunResult
+	repeated := false
+	if agentRun {
+		res, repeated, err = h.startAgentRun(r, exec, request, reserved, input)
+	} else {
+		res, receipt, err = h.runSynchronously(r, exec, input)
+	}
 	if err != nil {
-		if writeRoutineOriginError(w, err) {
+		if writeAgentRunError(w, err) {
+			return
+		}
+		if writeForeignAuthorCrew(w, err) || writeRoutineOriginError(w, err) {
 			return
 		}
 		if errors.Is(err, pipeline.ErrConcurrencyLimitReached) {
@@ -708,6 +820,10 @@ func (h *PipelineHandler) InternalRun(w http.ResponseWriter, r *http.Request) {
 	if receipt != nil {
 		// Waiting for a person; the run continues without this request.
 		writeJSON(w, http.StatusOK, receipt)
+		return
+	}
+	if agentRun {
+		writeAgentRun(w, res, repeated)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1066,11 +1182,12 @@ func (h *PipelineHandler) ListRunRecords(w http.ResponseWriter, r *http.Request)
 	}
 	statusFilter := pipeline.RunStatus(r.URL.Query().Get("status"))
 	tagFilter := r.URL.Query().Get("tag")
+	runs := h.runStore.ReadableBy(runViewer(r))
 	var records []*pipeline.RunRecord
 	if tagFilter != "" {
-		records, err = h.runStore.ListByTag(r.Context(), p.ID, tagFilter, limit)
+		records, err = runs.ListByTag(r.Context(), p.ID, tagFilter, limit)
 	} else {
-		records, err = h.runStore.ListByPipeline(r.Context(), p.ID, statusFilter, limit, r.URL.Query().Get("before"))
+		records, err = runs.ListByPipeline(r.Context(), p.ID, statusFilter, limit, r.URL.Query().Get("before"))
 	}
 	if errors.Is(err, pipeline.ErrUnknownRunCursor) {
 		replyError(w, http.StatusBadRequest, "unknown 'before' cursor for this routine")
@@ -1080,6 +1197,13 @@ func (h *PipelineHandler) ListRunRecords(w http.ResponseWriter, r *http.Request)
 		h.logger.Error("pipeline list run-records: query", "error", err)
 		replyError(w, http.StatusInternalServerError, "list run records")
 		return
+	}
+	where, args := "r.pipeline_id = ?", []any{p.ID}
+	if statusFilter != "" && tagFilter == "" {
+		where, args = where+" AND r.status = ?", append(args, string(statusFilter))
+	}
+	if h.runsWithheld(r, where, args, limit) {
+		w.Header().Set("X-Runs-Withheld", "true")
 	}
 	// Stable wire shape — explicit DTO so internal renames don't
 	// silently break the API contract.
@@ -1130,7 +1254,7 @@ func (h *PipelineHandler) ListRunRecords(w http.ResponseWriter, r *http.Request)
 		// predates the outcome column.
 		Outcome string `json:"outcome,omitempty"`
 	}
-	out := make([]runRecordDTO, 0, len(records))
+	out, ids := make([]runRecordDTO, 0, len(records)), make([]string, 0, len(records))
 	for _, rec := range records {
 		dto := runRecordDTO{
 			PipelineVersion: rec.PipelineVersion,
@@ -1166,23 +1290,29 @@ func (h *PipelineHandler) ListRunRecords(w http.ResponseWriter, r *http.Request)
 			dto.EndedAt = rec.EndedAt.Format(time.RFC3339Nano)
 		}
 		out = append(out, dto)
+		ids = append(ids, rec.ID)
+	}
+	if !h.recordRunReads(w, r, p.WorkspaceID, ids) {
+		return
 	}
 	writeCostAwareJSON(w, r, http.StatusOK, out)
 }
 
 // pipelineRunEntriesSQL lists a routine's journal entries for ListRuns. Args:
-// workspace_id, entry_type LIKE pattern, pipeline id, limit. The json_valid
+// the reader (chataudience.JournalTextWithheldArgs), workspace_id, entry_type
+// LIKE pattern, pipeline id, the reader again, limit. The json_valid
 // and IS NOT NULL terms repeat the partial predicate of
 // idx_journal_ws_pipeline_ts, so the planner seeks that index instead of
 // reading every journal entry of the workspace, and a malformed payload
 // elsewhere in the journal cannot fail the query.
-const pipelineRunEntriesSQL = `
-SELECT id, ts, entry_type, severity, summary, payload
+var pipelineRunEntriesSQL = `
+SELECT id, ts, entry_type, severity, summary, payload, ` + chataudience.JournalTextWithheldSQL + `
 FROM journal_entries
 WHERE workspace_id = ?
   AND (entry_type LIKE ? OR entry_type = 'summary.generated')
   AND json_valid(payload) AND json_extract(payload, '$.pipeline_id') IS NOT NULL
   AND json_extract(payload, '$.pipeline_id') = ?
+  AND ` + chataudience.JournalTextReadSQL + `
 ORDER BY ts DESC
 LIMIT ?`
 
@@ -1239,7 +1369,9 @@ func (h *PipelineHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	// as run-level as pipeline.run.completed) rather than renaming the
 	// type, which would break the existing summary.generated consumers
 	// (lib/journal-icons.ts, the Timeline tab's entry-type grouping).
-	rows, err := h.db.QueryContext(r.Context(), pipelineRunEntriesSQL, workspaceID, entryFilter, p.ID, limit)
+	args := append(chataudience.JournalTextWithheldArgs(runViewer(r)), workspaceID, entryFilter, p.ID)
+	args = append(append(args, chataudience.JournalTextReadArgs(runViewer(r))...), limit)
+	rows, err := h.db.QueryContext(r.Context(), pipelineRunEntriesSQL, args...)
 	if err != nil {
 		h.logger.Error("pipeline list runs: query", "error", err)
 		replyError(w, http.StatusInternalServerError, "list runs")
@@ -1258,12 +1390,14 @@ func (h *PipelineHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		Payload    json.RawMessage `json:"payload"`
 	}
 	out := make([]runEntry, 0, limit)
+	var read []string
 	for rows.Next() {
 		var (
 			e          runEntry
 			payloadRaw string
+			withheld   bool
 		)
-		if err := rows.Scan(&e.ID, &e.Timestamp, &e.EntryType, &e.Severity, &e.Summary, &payloadRaw); err != nil {
+		if err := rows.Scan(&e.ID, &e.Timestamp, &e.EntryType, &e.Severity, &e.Summary, &payloadRaw, &withheld); err != nil {
 			h.logger.Warn("pipeline list runs: scan", "error", err)
 			continue
 		}
@@ -1281,11 +1415,32 @@ func (h *PipelineHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 				e.RunID = rid
 			}
 		}
+		if withheld || meta != nil {
+			// Older entries quote what a reader is not shown, as in the journal.
+			shown := journal.ReadableEntry(journal.Entry{Type: journal.EntryType(e.EntryType), Summary: e.Summary, Payload: meta})
+			e.Summary = shown.Summary
+			if withheld {
+				shown = journal.WithholdText(journal.Entry{Payload: shown.Payload})
+			}
+			raw, err := json.Marshal(shown.Payload)
+			if err != nil {
+				h.logger.Warn("pipeline list runs: payload", "error", err)
+				continue
+			}
+			payloadRaw = string(raw)
+		}
 		e.Payload = json.RawMessage(payloadRaw)
 		out = append(out, e)
+		if !withheld && e.RunID != "" {
+			read = append(read, e.RunID)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		h.logger.Warn("pipeline list runs: rows iteration", "error", err)
+	}
+	_ = rows.Close()
+	if !h.recordRunReads(w, r, workspaceID, read) {
+		return
 	}
 	writeCostAwareJSON(w, r, http.StatusOK, out)
 }
@@ -1388,15 +1543,17 @@ func (h *PipelineHandler) ApproveWaitpoint(w http.ResponseWriter, r *http.Reques
 	type runLookup interface {
 		RunIDForToken(ctx context.Context, token string) (string, error)
 	}
+	answer := waitpointDecided{OK: true, Approved: body.Approved}
 	if lk, ok := h.waitpoints.(runLookup); ok {
 		if runID, lerr := lk.RunIDForToken(r.Context(), token); lerr == nil && runID != "" {
 			h.newExecutor().ResumeAfterApproval(runID, h.logger)
+			answer.QueuePaused = body.Approved && h.runWaitsForQueue(r.Context(), runID)
 		} else if lerr != nil {
 			h.logger.Warn("waitpoint resume: run lookup failed", "error", lerr, "token", tokenFingerprint(token))
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "approved": body.Approved})
+	writeJSON(w, http.StatusOK, answer)
 }
 
 // ListPendingWaitpoints returns the workspace's pending approval
@@ -1407,11 +1564,12 @@ func (h *PipelineHandler) ListPendingWaitpoints(w http.ResponseWriter, r *http.R
 	rows, err := h.db.QueryContext(r.Context(), `
 SELECT wp.token, wp.pipeline_run_id, wp.step_id, wp.kind, COALESCE(wp.prompt, ''), COALESCE(wp.invoking_crew_id, ''),
        wp.timeout_at, wp.created_at, wp.decision_form_json,
-       COALESCE((SELECT i.id FROM inbox_items i WHERE i.workspace_id=wp.workspace_id AND i.kind='waitpoint' AND i.source_id=wp.token LIMIT 1), '')
+       COALESCE((SELECT i.id FROM inbox_items i WHERE i.workspace_id=wp.workspace_id AND i.kind='waitpoint' AND i.source_id=wp.token LIMIT 1), ''),
+       `+chataudience.RoutineRunReadSQL("wp.pipeline_run_id", "wp.workspace_id")+`
 FROM pipeline_waitpoints wp
 WHERE wp.workspace_id = ? AND wp.status = 'pending'
 ORDER BY wp.created_at DESC
-LIMIT 200`, workspaceID)
+LIMIT 200`, append(chataudience.RoutineRunReadArgs(runViewer(r)), workspaceID)...)
 	if err != nil {
 		h.logger.Error("waitpoints list", "error", err)
 		replyError(w, http.StatusInternalServerError, "list waitpoints")
@@ -1426,6 +1584,7 @@ LIMIT 200`, workspaceID)
 		StepID         string          `json:"step_id"`
 		Kind           string          `json:"kind"`
 		Prompt         string          `json:"prompt"`
+		PromptWithheld bool            `json:"prompt_withheld,omitempty"`
 		InvokingCrewID string          `json:"invoking_crew_id,omitempty"`
 		TimeoutAt      string          `json:"timeout_at"`
 		CreatedAt      string          `json:"created_at"`
@@ -1437,15 +1596,23 @@ LIMIT 200`, workspaceID)
 		CallbackAvailable bool `json:"callback_available"`
 	}
 	out := make([]wpRow, 0, 50)
+	var asked []int
 	for rows.Next() {
 		var row wpRow
 		var form string
-		if err := rows.Scan(&row.Token, &row.PipelineRunID, &row.StepID, &row.Kind, &row.Prompt, &row.InvokingCrewID, &row.TimeoutAt, &row.CreatedAt, &form, &row.InboxItemID); err != nil {
+		var readable bool
+		if err := rows.Scan(&row.Token, &row.PipelineRunID, &row.StepID, &row.Kind, &row.Prompt, &row.InvokingCrewID, &row.TimeoutAt, &row.CreatedAt, &form, &row.InboxItemID, &readable); err != nil {
 			h.logger.Error("waitpoints list: scan", "error", err)
 			replyError(w, http.StatusInternalServerError, "list waitpoints")
 			return
 		}
-		if form != "" {
+		if pipeline.IsSendApprovalStepKey(row.StepID) {
+			asked = append(asked, len(out))
+		}
+		// The question is filled in from the run. Everybody sees that it waits.
+		if !readable {
+			row.Prompt, row.PromptWithheld = "", true
+		} else if form != "" {
 			row.DecisionForm = json.RawMessage(form)
 		}
 		// A typed decision or a held routine action (OWNER/ADMIN only)
@@ -1456,6 +1623,27 @@ LIMIT 200`, workspaceID)
 	if err := rows.Err(); err != nil {
 		h.logger.Error("waitpoints list: iterate", "error", err)
 		replyError(w, http.StatusInternalServerError, "list waitpoints")
+		return
+	}
+	// Text about to leave a chat is for the one person who decides, not for
+	// everybody who may read the run.
+	_ = rows.Close()
+	for _, i := range asked {
+		allowed, err := pipeline.SendDeciderAllowed(r.Context(), h.db, workspaceID, out[i].PipelineRunID, runViewer(r))
+		if err != nil {
+			h.logger.Error("waitpoints list: who decides", "error", err)
+		}
+		if err != nil || !allowed {
+			out[i].Prompt, out[i].PromptWithheld = "", true
+		}
+	}
+	var read []string
+	for _, row := range out {
+		if !row.PromptWithheld {
+			read = append(read, row.PipelineRunID)
+		}
+	}
+	if !h.recordRunReads(w, r, workspaceID, read) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)

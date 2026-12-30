@@ -319,7 +319,7 @@ func journalBody(payload map[string]any) string {
 //
 // Best-effort: a journal write must never fail a delivery that already
 // happened.
-func (r *Router) emitDeliveryJournal(ctx context.Context, entryType journal.EntryType, sev journal.Severity, ch notify.Channel, category, title, detail string) {
+func (r *Router) emitDeliveryJournal(ctx context.Context, entryType journal.EntryType, sev journal.Severity, ch notify.Channel, category, title, detail, chat string) {
 	if r.journal == nil {
 		return
 	}
@@ -345,6 +345,12 @@ func (r *Router) emitDeliveryJournal(ctx context.Context, entryType journal.Entr
 		payload["detail"] = detail
 	}
 
+	// The chat a reply is from decides who reads its title here.
+	var refs map[string]any
+	if chat != "" {
+		refs = map[string]any{"chat_id": chat}
+	}
+
 	var summary string
 	switch entryType {
 	case journal.EntryNotificationDelivered:
@@ -363,6 +369,7 @@ func (r *Router) emitDeliveryJournal(ctx context.Context, entryType journal.Entr
 		ActorID:     "notify",
 		Summary:     summary,
 		Payload:     payload,
+		Refs:        refs,
 	}); err != nil {
 		r.logger.Warn("notifyroute: emit delivery journal entry", "error", err, "channel_id", ch.ID)
 	}

@@ -248,7 +248,7 @@ func Gate(ctx context.Context, db *sql.DB, j journal.Emitter, eval *Evaluator, i
 					Severity:    journal.SeverityWarn,
 					ActorType:   journal.ActorSystem,
 					ActorID:     "harbormaster",
-					Summary:     fmt.Sprintf("approval timed out (sync gate): %s", reason),
+					Summary:     fmt.Sprintf("approval timed out: %s", kind),
 					Payload:     map[string]any{"approval_id": id, "kind": string(kind)},
 					Refs:        map[string]any{"approval_id": id},
 				}); err != nil {

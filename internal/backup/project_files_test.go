@@ -45,6 +45,10 @@ func TestProjectFilesBackupPreservesBytesAndExcludesCapabilities(t *testing.T) {
 	if err = backup.RestoreDump(t.Context(), firstClone, first); err != nil {
 		t.Fatal(err)
 	}
+	// People who come with a restore start inactive. An administrator lets them in.
+	if _, err = firstClone.Exec(`UPDATE users SET suspended_at=NULL`); err != nil {
+		t.Fatal(err)
+	}
 	if _, b, e := (access.Store{DB: firstClone}).ReadProjectFile(t.Context(), "pf-human", "pf-w", "pf-p", v.ID); e != nil || !bytes.Equal(b, content) {
 		t.Fatalf("workspace-only member file restore %v", e)
 	}
@@ -84,6 +88,10 @@ func TestProjectFilesBackupPreservesBytesAndExcludesCapabilities(t *testing.T) {
 	}
 	clone := openMigratedDB(t)
 	if err = backup.RestoreDump(t.Context(), clone, dump); err != nil {
+		t.Fatal(err)
+	}
+	// People who come with a restore start inactive. An administrator lets them in.
+	if _, err = clone.Exec(`UPDATE users SET suspended_at=NULL`); err != nil {
 		t.Fatal(err)
 	}
 	restored := access.Store{DB: clone}

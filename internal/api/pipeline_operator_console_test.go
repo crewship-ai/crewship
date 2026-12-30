@@ -122,11 +122,13 @@ const filesRoutineDef = `{"name":"ledger","steps":[
 	{"id":"post","type":"script","script":{"path":"scripts/ledger-post.go","args":["--rules","/crew/shared/config/rules.yaml"]}},
 	{"id":"cleanup","type":"script","script":{"path":"scripts/cleanup.py"}}]}`
 
-func seedFilesRoutine(t *testing.T, h *PipelineHandler, ws, id, slug, def string) {
+// reader is the one person put in the author crew.
+func seedFilesRoutine(t *testing.T, h *PipelineHandler, ws, reader, id, slug, def string) {
 	t.Helper()
 	seedCrewRow(t, h.db, "crew_"+id, ws, "Finance", "finance-"+id)
 	seedPipelineRowDef(t, h.db, ws, id, slug, def)
 	execOrFatal(t, h.db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, "crew_"+id, id)
+	execOrFatal(t, h.db, `INSERT INTO crew_members (id, crew_id, user_id) VALUES (?, ?, ?)`, "cm_"+id, "crew_"+id, reader)
 }
 
 func getRoutineFiles(t *testing.T, h *PipelineHandler, user, ws, slug string) []map[string]any {
@@ -156,7 +158,7 @@ func getRoutineFiles(t *testing.T, h *PipelineHandler, user, ws, slug string) []
 
 func TestPipelineFiles_OnDetail(t *testing.T) {
 	h, user, ws := newPipelineHandlerForCRUDTest(t)
-	seedFilesRoutine(t, h, ws, "pl_files", "ledger", filesRoutineDef)
+	seedFilesRoutine(t, h, ws, user, "pl_files", "ledger", filesRoutineDef)
 	mod := time.Date(2026, 9, 15, 9, 30, 0, 0, time.UTC)
 	fake := &fakeCrewFiles{
 		files: []provider.FileInfo{
@@ -209,7 +211,7 @@ func TestPipelineFiles_NeverFailTheDetail(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h, user, ws := newPipelineHandlerForCRUDTest(t)
-			seedFilesRoutine(t, h, ws, "pl_nf", "ledger", filesRoutineDef)
+			seedFilesRoutine(t, h, ws, user, "pl_nf", "ledger", filesRoutineDef)
 			if tc.reader != nil {
 				h.SetCrewFileReader(tc.reader)
 			}
@@ -249,7 +251,7 @@ func TestPipelineFiles_NeverFailTheDetail(t *testing.T) {
 
 func TestPipelineFiles_EmptyWhenNothingDeclared(t *testing.T) {
 	h, user, ws := newPipelineHandlerForCRUDTest(t)
-	seedFilesRoutine(t, h, ws, "pl_none", "plain", agentlessProbeDef)
+	seedFilesRoutine(t, h, ws, user, "pl_none", "plain", agentlessProbeDef)
 	fake := &fakeCrewFiles{}
 	h.SetCrewFileReader(fake)
 	if files := getRoutineFiles(t, h, user, ws, "plain"); len(files) != 0 {
@@ -270,7 +272,7 @@ func TestPipelineFiles_IOIsCapped(t *testing.T) {
 	}
 	def := `{"name":"many","steps":[` + strings.Join(steps, ",") + `]}`
 	h, user, ws := newPipelineHandlerForCRUDTest(t)
-	seedFilesRoutine(t, h, ws, "pl_cap", "many", def)
+	seedFilesRoutine(t, h, ws, user, "pl_cap", "many", def)
 	fake := &fakeCrewFiles{files: infos}
 	h.SetCrewFileReader(fake)
 	files := getRoutineFiles(t, h, user, ws, "many")

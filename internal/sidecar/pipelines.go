@@ -315,8 +315,10 @@ func (s *Server) workspaceOverview(ctx context.Context) (int, []byte) {
 // the routine slug + its inputs. Workspace + invoker identity are injected by
 // the sidecar from IPC, never the caller — same trust boundary as save_routine.
 type routineRunRequest struct {
-	Slug   string         `json:"slug"`
-	Inputs map[string]any `json:"inputs"`
+	Slug       string         `json:"slug"`
+	Inputs     map[string]any `json:"inputs"`
+	RunID      *string        `json:"run_id"`
+	AgainAfter *string        `json:"again_after"`
 }
 
 // runPipeline invokes a saved routine by slug and returns the upstream HTTP
@@ -334,14 +336,21 @@ func (s *Server) runPipeline(ctx context.Context, body routineRunRequest, invoki
 	if body.Slug == "" {
 		return http.StatusBadRequest, mustJSON(map[string]string{"error": "slug required"})
 	}
-	runBody, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"workspace_id":      s.ipc.WorkspaceID,
 		"slug":              body.Slug,
 		"inputs":            body.Inputs,
 		"invoking_crew_id":  s.ipc.CrewID,
 		"invoking_agent_id": invokingAgentID,
 		"source_run_id":     routineSourceRun(ctx),
-	})
+	}
+	if body.RunID != nil {
+		request["run_id"] = *body.RunID
+	}
+	if body.AgainAfter != nil {
+		request["again_after"] = *body.AgainAfter
+	}
+	runBody, err := json.Marshal(request)
 	if err != nil {
 		return http.StatusInternalServerError, mustJSON(map[string]string{"error": "marshal run body"})
 	}
@@ -370,11 +379,27 @@ func (s *Server) handlePipelinesList(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	path := "/api/v1/workspaces/" + s.ipc.WorkspaceID + "/pipelines"
 	if q := r.URL.RawQuery; q != "" {
 		path += "?" + q
 	}
 	s.proxyIPCJSON(w, r, http.MethodGet, path, "pipeline-list", nil)
+}
+
+// pipelineServerPath builds the server path of one pipeline. The slug comes
+// from the agent; anything that is not a single plain path segment is refused,
+// because it would name another path or add a query to a request that carries
+// the crew token.
+func (s *Server) pipelineServerPath(w http.ResponseWriter, slug, suffix string) (string, bool) {
+	if slug == "" || slug == "." || slug == ".." || strings.ContainsAny(slug, `/\?#%`) {
+		writeJSONResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid pipeline slug"})
+		return "", false
+	}
+	return "/api/v1/workspaces/" + s.ipc.WorkspaceID + "/pipelines/" + url.PathEscape(slug) + suffix, true
 }
 
 // handlePipelinesGet returns one pipeline by slug. URL shape:
@@ -385,7 +410,14 @@ func (s *Server) handlePipelinesGet(w http.ResponseWriter, r *http.Request, slug
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
-	path := "/api/v1/workspaces/" + s.ipc.WorkspaceID + "/pipelines/" + slug
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
+	path, ok := s.pipelineServerPath(w, slug, "")
+	if !ok {
+		return
+	}
 	s.proxyIPCJSON(w, r, http.MethodGet, path, "pipeline-get", nil)
 }
 
@@ -428,7 +460,10 @@ func (s *Server) handlePipelinesRun(w http.ResponseWriter, r *http.Request, slug
 		return
 	}
 
-	path := "/api/v1/workspaces/" + s.ipc.WorkspaceID + "/pipelines/" + slug + "/dry_run"
+	path, ok := s.pipelineServerPath(w, slug, "/dry_run")
+	if !ok {
+		return
+	}
 	s.proxyIPCJSON(w, r, http.MethodPost, path, "pipeline-run", bodyJSON)
 }
 
@@ -443,6 +478,10 @@ func (s *Server) handlePipelinesDryRun(w http.ResponseWriter, r *http.Request, s
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	var body pipelinesRunRequest
 	if r.ContentLength > 0 {
 		if !decodeCappedJSONLimit(w, r, &body, pipelineMaxBodyBytes) {
@@ -450,7 +489,10 @@ func (s *Server) handlePipelinesDryRun(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 	bodyJSON, _ := json.Marshal(map[string]any{"inputs": body.Inputs})
-	path := "/api/v1/workspaces/" + s.ipc.WorkspaceID + "/pipelines/" + slug + "/dry_run"
+	path, ok := s.pipelineServerPath(w, slug, "/dry_run")
+	if !ok {
+		return
+	}
 	s.proxyIPCJSON(w, r, http.MethodPost, path, "pipeline-dry-run", bodyJSON)
 }
 

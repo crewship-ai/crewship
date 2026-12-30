@@ -84,8 +84,9 @@ export function routineRunExplanation(
   if (["cancelled", "canceled"].includes(status) || run.outcome === "CANCELLED")
     return {
       title: "Run stopped",
-      detail:
-        "Pending work was cancelled. Recorded results remain available. Stopping does not undo actions that already happened.",
+      detail: /may still finish|still running/.test(run.error_message ?? "")
+        ? "Pending work was cancelled, but the script or agent of the running step could not be stopped and may still finish, with its effects. Recorded results remain available."
+        : "Pending work was cancelled. Recorded results remain available. Stopping does not undo actions that already happened.",
     }
   if (run.outcome === "FAILED" && run.error_message?.trim() === "no outcome reported")
     return {

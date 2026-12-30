@@ -73,7 +73,7 @@ func TestAgentChatTranscriptBackupRestoreAndFork(t *testing.T) {
 			if fork {
 				opts.AsWorkspace = "forked-transcript"
 			}
-			res, err := backup.RestoreBackup(ctx, target, opts)
+			res, err := backup.RestoreConfirmed(ctx, target, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +98,7 @@ func TestAgentChatTranscriptBackupRestoreAndFork(t *testing.T) {
 				t.Fatalf("unscoped transcript copied: %v", err)
 			}
 			if !fork {
-				if _, err := backup.RestoreBackup(ctx, target, opts); err != nil && !strings.Contains(err.Error(), "inserted zero rows") {
+				if _, err := backup.RestoreConfirmed(ctx, target, opts); err != nil && !strings.Contains(err.Error(), "inserted zero rows") {
 					t.Fatal(err)
 				}
 				again, err := os.ReadFile(filepath.Join(targetRoot, "conversations", chat+".jsonl"))
@@ -109,7 +109,7 @@ func TestAgentChatTranscriptBackupRestoreAndFork(t *testing.T) {
 					t.Fatal(err)
 				}
 				opts.DryRun = true
-				if _, err := backup.RestoreBackup(ctx, target, opts); err != nil {
+				if _, err := backup.RestoreConfirmed(ctx, target, opts); err != nil {
 					t.Fatalf("dry-run of an existing chat must preserve its newer history: %v", err)
 				}
 				current, err := reader.Read(ctx, chat, 0, 0)
@@ -119,7 +119,7 @@ func TestAgentChatTranscriptBackupRestoreAndFork(t *testing.T) {
 				opts.DryRun = false
 				opts.Replace = true
 				opts.LockTranscripts = reader.LockTranscripts
-				if _, err := backup.RestoreBackup(ctx, target, opts); err != nil {
+				if _, err := backup.RestoreConfirmed(ctx, target, opts); err != nil {
 					t.Fatal(err)
 				}
 				if err := reader.Append(ctx, chat, conversation.Message{ID: "after-restore", Role: conversation.RoleUser, Content: "New append descriptor"}); err != nil {

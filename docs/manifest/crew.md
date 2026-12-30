@@ -375,7 +375,6 @@ spec:
 |---|---|
 | `crewship crew delete <slug>` | Imperative delete (also used to free a slug before re-deploying a template). |
 | `crewship apply --file crew.yaml` | Declarative upsert (Create / Update / Unchanged). |
-| `crewship apply --dir ./manifests/` | Walk a directory; crews + agents run before projects/labels in topo order. |
 | `crewship export workspace` | Round-trip — emits one `kind: Crew` document per crew (see "Round-trip via export"); refused for a crew with [private service settings](#private-service-settings). |
 | `crewship export crew <slug>` | Export just one crew + everything labelled `crew: <slug>`. |
 
@@ -461,6 +460,12 @@ phantom drift. `services: []` (empty array) clears all sidecars; an
 absent `services:` key leaves them alone — and is the only form accepted
 once the remote crew's services are [private](#private-service-settings),
 since a redacted snapshot cannot be diffed.
+
+The full `devcontainer_config` and `mise_config` are readable only by an owner,
+an admin or a manager of the crew. Anyone else cannot export the crew. When the
+manifest of an existing crew sets one of these fields, their `apply`, also with
+`--dry-run` or `--replace`, stops with an error before anything is written,
+because the values cannot be compared. Without these fields the plan goes on.
 
 ## Round-trip via export
 

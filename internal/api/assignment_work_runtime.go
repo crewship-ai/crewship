@@ -70,9 +70,10 @@ func (rt *AssignmentRuntime) Run(ctx context.Context, a dispatch.Assignment, sta
 		return errors.New("assignment returned without a durable execution result")
 	}
 
+	launch.noteOutcome(execution.runErr)
 	if execution.runErr != nil {
 		launch.mu.Lock()
-		requested := launch.requested
+		requested := launch.requested && !launch.notStarted
 		launch.mu.Unlock()
 		// A returned preparation never crossed the durable creation gate, or
 		// the provider supplied a real terminal exit. Both are known failures;
@@ -126,6 +127,7 @@ func (h *AssignmentHandler) stageAssignmentResult(ctx context.Context, id, runID
 			metadata[k] = v
 		}
 	}
+	noteAgentStopOrigin(metadata, execution.runErr)
 	var message *string
 	if errMsg != "" {
 		message = &errMsg

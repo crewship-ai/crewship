@@ -10,7 +10,7 @@ import (
 func TestCrewManageUpgradePreservesAuthorityAndRollsBackDDL(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "populated upgrade", true: "copy target collision"}[fail], func(t *testing.T) {
-			db := migrationBoundaryDB(t, `PRAGMA foreign_keys=ON`)
+			db := openBoundaryCopy(t, beforeNamedMigrationPath(t, "crew_manage_grants"), true)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			if err := MigrateSkipping(t.Context(), db, logger, "crew_manage_grants"); err != nil {
 				t.Fatal(err)
@@ -104,7 +104,7 @@ func TestCrewManageUpgradePreservesAuthorityAndRollsBackDDL(t *testing.T) {
 func TestCrewManageUpgradeRefusesCaseInsensitiveIncomingForeignKeys(t *testing.T) {
 	for _, parent := range []string{"ACCESS_GRANTS", "AcCeSs_GrAnTs"} {
 		t.Run(parent, func(t *testing.T) {
-			db := migrationBoundaryDB(t, `PRAGMA foreign_keys=ON`)
+			db := openBoundaryCopy(t, beforeNamedMigrationPath(t, "crew_manage_grants"), true)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			if err := MigrateSkipping(t.Context(), db, logger, "crew_manage_grants"); err != nil {
 				t.Fatal(err)

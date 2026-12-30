@@ -271,7 +271,15 @@ func TestRouter_Route_CoalescesSameSourceID(t *testing.T) {
 	}
 	r := newTestRouter(db, nil, nil)
 
-	item := inbox.Item{WorkspaceID: "ws1", Kind: inbox.KindMessage, SourceID: "chat_reply_c1_u_member", TargetUserID: "u_member", Title: "Agent replied"}
+	for _, q := range []string{
+		`INSERT INTO agents(id,workspace_id,name,slug) VALUES('a1','ws1','Agent','a1')`,
+		`INSERT INTO chats(id,workspace_id,agent_id,created_by) VALUES('c1','ws1','a1','u_member')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := inbox.Item{WorkspaceID: "ws1", Kind: inbox.KindMessage, SourceID: "chat_reply_c1_u_member", TargetUserID: "u_member", Title: "Agent replied", Payload: map[string]any{"chat_id": "c1"}}
 	r.route(context.Background(), notify.CategoryChatReplies, item)
 	r.route(context.Background(), notify.CategoryChatReplies, item)
 

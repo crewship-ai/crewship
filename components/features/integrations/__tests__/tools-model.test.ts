@@ -25,19 +25,37 @@ describe("accountRows", () => {
 })
 
 describe("accessChange", () => {
-  it("off unbinds just this app, never posts an empty list", () => {
-    expect(accessChange(bindings.a1, "github", "off", "u1")).toEqual({ kind: "unbind", toolkit: "github" })
-  })
-
-  it("custom keeps tool list while another app changes", () => {
-    expect(accessChange(bindings.a2, "github", "read", "u1")).toEqual({
-      kind: "bind",
-      payload: { user_id: "u1", apps: [{ toolkit: "notion", mode: "custom", tools: ["NOTION_GET_PAGE"] }, { toolkit: "github", mode: "read" }] },
+  it("checks the last app before removing it", () => {
+    expect(accessChange(bindings.a1, "github", "off", "u1")).toEqual({
+      user_id: "u1", apps: [],
+      expected: [{ toolkit: "github", mode: "full", user_id: "u1", tools_hash: "", suspended: false }],
     })
   })
 
+  it("checks suspended grants without restoring them", () => {
+    const old = { ...bindings.a1[0], suspended: true, tools_hash: "previous" }
+    expect(accessChange([old], "linear", "full", "u1")).toEqual({
+      user_id: "u1", apps: [{ toolkit: "linear", mode: "full" }],
+      expected: [{ toolkit: "github", mode: "full", user_id: "u1", tools_hash: "previous", suspended: true }],
+    })
+  })
+
+  it("custom keeps tool list while another app changes", () => {
+    expect(accessChange(bindings.a2, "github", "read", "u1")?.apps).toEqual([
+      { toolkit: "notion", mode: "custom", tools: ["NOTION_GET_PAGE"] }, { toolkit: "github", mode: "read" },
+    ])
+  })
+
+  it.each([[undefined], [[]]])("leaves out a custom list the server did not tell: %j", (tools) => {
+    const notion = { toolkit: "notion", mode: "custom" as const, user_id: "u1", endpoint: "", tools, tools_hash: "current" }
+    const change = accessChange([...bindings.a1, notion], "github", "read", "u1")
+    expect(change?.apps).toEqual([{ toolkit: "notion", mode: "custom" }, { toolkit: "github", mode: "read" }])
+    expect(change?.expected[1].tools_hash).toBe("current")
+    expect(accessChange([notion], "notion", "custom", "u1")?.apps).toEqual([{ toolkit: "notion", mode: "custom" }])
+  })
+
   it("adds an app for an agent without one, as this account's user", () => {
-    expect(accessChange([], "linear", "full", "u1")).toEqual({ kind: "bind", payload: { user_id: "u1", apps: [{ toolkit: "linear", mode: "full" }] } })
+    expect(accessChange([], "linear", "full", "u1")).toEqual({ user_id: "u1", apps: [{ toolkit: "linear", mode: "full" }], expected: [] })
   })
 
   it("refuses when the agent acts as another Composio user", () => {

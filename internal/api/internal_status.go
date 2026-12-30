@@ -194,7 +194,8 @@ func (h *InternalHandler) WorkspaceOverview(w http.ResponseWriter, r *http.Reque
 }
 
 // ListCrews handles GET /api/v1/internal/crews?workspace_id=...
-// Used by the sidecar on behalf of agents discovering workspace topology.
+// Used by the sidecar on behalf of agents discovering workspace topology. A
+// crew's sidecar gets that crew and those it has an active connection with.
 func (h *InternalHandler) ListCrews(w http.ResponseWriter, r *http.Request) {
 	wsID := r.URL.Query().Get("workspace_id")
 	if wsID == "" {
@@ -209,7 +210,10 @@ func (h *InternalHandler) ListCrews(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.QueryContext(r.Context(),
-		`SELECT id, name, slug FROM crews WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY name`, wsID)
+		`SELECT id, name, slug FROM crews c WHERE workspace_id = ?1 AND deleted_at IS NULL AND (?2 = '' OR id = ?2
+			OR EXISTS (SELECT 1 FROM crew_connections cc WHERE cc.workspace_id = c.workspace_id AND cc.status = 'active'
+				AND ((cc.from_crew_id = ?2 AND cc.to_crew_id = c.id) OR (cc.to_crew_id = ?2 AND cc.from_crew_id = c.id)))) ORDER BY name`,
+		wsID, InternalTokenCrewFromContext(r.Context()))
 	if err != nil {
 		replyInternalError(w, h.logger, "list crews internal", err)
 		return

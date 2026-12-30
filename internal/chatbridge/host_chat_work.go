@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -34,6 +35,7 @@ type hostChatProof struct {
 	Phase        string `json:"phase"`
 	ObservedExit *int   `json:"observed_exit,omitempty"`
 	ExecRefused  bool   `json:"exec_refused,omitempty"`
+	NotStarted   bool   `json:"not_started,omitempty"`
 }
 
 type hostChatLifecycle interface {
@@ -257,7 +259,7 @@ func (t *hostChatTracker) completionContext(ctx context.Context, runErr error) c
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	proof := &hostChatProof{Phase: "finish", ExecRefused: errors.Is(runErr, orchestrator.ErrExecRefused)}
+	proof := &hostChatProof{Phase: "finish", ExecRefused: errors.Is(runErr, orchestrator.ErrExecRefused), NotStarted: errors.Is(runErr, provider.ErrExecNotStarted)}
 	if t.observedExit != nil {
 		copy := *t.observedExit
 		proof.ObservedExit = &copy

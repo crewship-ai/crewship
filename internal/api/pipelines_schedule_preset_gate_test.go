@@ -114,7 +114,9 @@ func TestSchedulePresetGate_UserSaveDoor(t *testing.T) {
 // here would leave the agent with nothing to act on.
 func TestSchedulePresetGate_AgentSaveDoor(t *testing.T) {
 	h, wsID, crewID := buildInternalSaveHandler1371(t)
-	seedPlannedRoutine(t, h, wsID)
+	p := seedPlannedRoutine(t, h, wsID)
+	// An agent may only save its own crew's routine.
+	execOrFatal(t, h.db, `UPDATE pipelines SET author_crew_id=? WHERE id=?`, crewID, p.ID)
 
 	token := signSaveToken([]byte(testSaveTokenSecret1371), wsID,
 		pipeline.DefinitionHash([]byte(presetGateV2Def)), internalSaveTokenSubject(crewID), time.Now())

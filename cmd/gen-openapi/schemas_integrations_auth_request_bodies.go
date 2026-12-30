@@ -37,7 +37,10 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 	})
 	composioBindApp := object(map[string]any{
 		"toolkit": str(), "mode": map[string]any{"type": "string", "enum": []string{"full", "read", "custom"}},
-		"tools": array(str()),
+		"tools": map[string]any{
+			"type": "array", "items": str(),
+			"description": "The tools of a custom app. Left out, the app keeps the list the agent has; an empty list or null is refused with 400.",
+		},
 	}, "toolkit", "mode")
 	channelFields := map[string]any{
 		"type": map[string]any{"type": "string", "enum": []string{"email", "webhook", "shoutrrr"}},
@@ -74,6 +77,14 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 		"IntegrationsAuthComposioConnectRequest": object(map[string]any{"toolkit": str(), "user_id": str()}, "toolkit", "user_id"),
 		"IntegrationsAuthComposioBindRequest": object(map[string]any{
 			"user_id": str(), "apps": array(ref("IntegrationsAuthComposioAppScope")), "toolkits": array(str()),
+			"expected": map[string]any{
+				"type": "array", "nullable": true,
+				"description": "The agent's apps this request started from. If the agent holds other apps, nothing is saved and the answer is 409 with code changed_elsewhere and its apps in current. Without it the save is unconditional.",
+				"items": object(map[string]any{
+					"toolkit": str(), "mode": str(), "user_id": str(),
+					"tools_hash": map[string]any{"type": "string", "nullable": true, "description": "As the bindings listing gave it. Left out, the tool list of a custom grant is not compared."},
+				}, "toolkit", "mode", "user_id"),
+			},
 		}, "user_id"),
 		"IntegrationsAuthComposioAppScope":        composioBindApp,
 		"IntegrationsAuthComposioSettingsRequest": object(map[string]any{"api_key": str(), "label": str()}, "api_key"),

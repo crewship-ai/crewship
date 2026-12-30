@@ -890,35 +890,28 @@ docker run --rm -v <old-volume>:/from:ro -v <crew-volume>:/to debian:bookworm-sl
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="docker build failed for crewship-feat:… — where is the reason?">
-    It is in the error itself. A failed feature build appends a bounded tail of
-    the daemon's own output, so the message names the failing step rather than
-    only its exit code:
+  <Accordion title="environment setup failed at step … — what does it tell me?">
+    The error names the step, the devcontainer feature when there is one, the
+    number of the command within the step, its exit code and the kind of failure:
 
     ```
-    Provision: building feature image: docker build failed for crewship-feat:3d097b41b405: exit status 1
-    docker build output (tail):
-    #5 0.688 E: Unable to locate package definitely-not-a-package
-    #5 ERROR: process "/bin/sh -c apt-get install -y …" did not complete successfully: exit code: 100
-    ERROR: failed to solve: process "/bin/sh -c apt-get install -y …" did not complete successfully: exit code: 100
+    environment setup failed at step install.sh (feature python), exit code 100: something it needs was not found
+    environment setup failed at step postCreateCommand, command 2 of 3, exit code 1: a download or a network connection failed
+    environment setup failed at step image_build, exit code 1: the server does not have enough free disk space
     ```
 
-    The tail is the **last** part of the log, because that is where a BuildKit
-    failure reports itself, and it is capped so a multi-megabyte build log never
-    lands whole in an error string. Credential-shaped tokens are redacted on the
-    way out — a `RUN` that echoes a build-arg or an API key shows `[REDACTED]`.
+    Setup commands and their output can hold a token or a password. They are not
+    stored, logged or shown to any role, and entries recorded by an earlier
+    version are shown without them. Find the command by its number in the crew's
+    configuration.
 
-    Need more than the tail? Two places have the rest:
+    **"a downloaded file does not match its expected checksum"** means that the
+    file was not used. A broken download can cause it, and so can a file someone
+    replaced. If a new build ends the same way, find out where the download comes
+    from, for example a proxy, before you try again.
 
-    - `crewship crew provision status <crew>` — the durable
-      `provisioning.build_failed` journal row keeps a larger window, and it
-      survives after the live stream is gone.
-    - Start the server with debug logging to stream every build line as it
-      happens.
-
-    **"the build produced no output"** instead of a tail is its own finding: the
-    `docker` CLI exited without printing anything, which almost always means it
-    never reached a daemon. Check `crewship doctor`.
+    **"the build tool ended without any output"** almost always means that the
+    `docker` CLI never reached a daemon. Check `crewship doctor`.
   </Accordion>
 
   <Accordion title="sidecar binary not found; run 'make build:sidecar'">

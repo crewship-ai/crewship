@@ -246,7 +246,7 @@ func (v *datasetVerifier) operations() {
 	reqs, e := v.list("/api/v1/admin/keeper/requests?limit=200", "rows")
 	ids = nil
 	for _, r := range reqs {
-		if vfString(r, "crew_id") == v.crew && vfString(r, "intent") == "Behavior check on orders.check_delivery_receipt" && vfString(r, "request_type") == "behavior" && verifyKeeperDecision(r) {
+		if vfString(r, "crew_id") == v.crew && vfString(r, "request_type") == "behavior" && verifyKeeperDecision(r) {
 			ids = append(ids, vfString(r, "id"))
 		}
 	}
@@ -297,13 +297,8 @@ func verifyKeeperDecision(r verifyObject) bool {
 	if decision != "WARN" && decision != "DENY" && decision != "ESCALATE" {
 		return false
 	}
-	raw := vfString(r, "ollama_raw_response")
-	start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}')
-	if start < 0 || end < start {
-		return false
-	}
-	var model struct{ Decision string }
-	return json.Unmarshal([]byte(raw[start:end+1]), &model) == nil && strings.EqualFold(strings.TrimSpace(model.Decision), decision)
+	answered, _ := r["judge_answered"].(bool)
+	return answered
 }
 
 func verifyDispatchRule(rule verifyObject, issue string) bool {

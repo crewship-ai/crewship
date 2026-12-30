@@ -35,7 +35,7 @@ func remainingExecutionDomainSchemaCatalog() map[string]DomainSchema {
 	recipe := obj(map[string]any{"slug": str(), "name": str(), "description": str(), "icon": str(), "color": str(), "crew_slug": str(), "credentials": arr(anyObject()), "mcp_servers": arr(anyObject())})
 	project := obj(map[string]any{"id": str(), "workspace_id": str(), "name": str(), "slug": str(), "description": nullable(str()), "icon": nullable(str()), "color": str(), "status": str(), "priority": str(), "health": str(), "lead_type": nullable(str()), "lead_id": nullable(str()), "lead_name": nullable(str()), "start_date": nullable(str()), "target_date": nullable(str()), "created_at": str(), "updated_at": str(), "issue_count": integer(), "done_count": integer(), "progress": integer()})
 	checkpoint := obj(map[string]any{"id": str(), "workspace_id": str(), "crew_id": nullable(str()), "mission_id": str(), "label": nullable(str()), "journal_cursor": str(), "state": anyObject(), "fork_of": nullable(str()), "created_by": nullable(str()), "created_at": str()})
-	cacheImage := obj(map[string]any{"tag": str(), "size": integer(), "created_at": integer(), "referenced_by": arr(str())})
+	cacheImage := obj(map[string]any{"tag": str(), "size": integer(), "created_at": integer(), "referenced_by": arr(str()), "used_by_another_workspace": boolean(), "kept_for_rollback": boolean()})
 	missionTask := obj(map[string]any{
 		"id": str(), "mission_id": str(), "assigned_agent_id": nullable(str()),
 		"agent_name": nullable(str()), "agent_slug": nullable(str()), "title": str(),

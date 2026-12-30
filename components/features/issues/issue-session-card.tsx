@@ -247,7 +247,7 @@ function ReviewSteps({ issue, running = false }: { issue: Mission; running?: boo
   )
 }
 
-/** Stop after the current step (cooperative) or now (kills the run). */
+/** Both choices ask the running agent to end. "Stop now" also signals a run without a work record, left by an older version. */
 export function StopPopover({ work, disabled, size = "sm" }: { work: IssueWork; disabled?: boolean; size?: "sm" | "xs" }) {
   const [open, setOpen] = React.useState(false)
   const pick = (action: "stop" | "stop_now") => {
@@ -265,12 +265,12 @@ export function StopPopover({ work, disabled, size = "sm" }: { work: IssueWork; 
       <PopoverContent align="end" className="w-64 p-1" aria-label="Stop the run">
         <p className="px-2 pb-1 pt-1.5 text-label font-semibold text-muted-foreground">Stop the run</p>
         <button type="button" onClick={() => pick("stop")} className="row-hover flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left">
-          <b className="text-body font-medium">Stop after this step</b>
-          <small className="text-label text-muted-foreground">Cooperative; keeps the work consistent</small>
+          <b className="text-body font-medium">Stop</b>
+          <small className="text-label text-muted-foreground">Asks the running agent to end; no further step starts</small>
         </button>
         <button type="button" onClick={() => pick("stop_now")} className="row-hover flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left">
           <b className="text-body font-medium text-destructive">Stop now</b>
-          <small className="text-label text-muted-foreground">Kills the running agent processes</small>
+          <small className="text-label text-muted-foreground">Same as Stop, and also tries to end a run started by an older Crewship version</small>
         </button>
       </PopoverContent>
     </Popover>

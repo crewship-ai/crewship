@@ -103,6 +103,15 @@ func (h *PipelineHandler) GetState(w http.ResponseWriter, r *http.Request) {
 		}
 		buckets = filtered
 	}
+	// A value can come from a run of a private conversation, and nothing keeps
+	// which run wrote it. Members see that it is there and when it changed.
+	if role := RoleFromContext(r.Context()); role != "OWNER" && role != "ADMIN" && role != "MANAGER" {
+		for _, b := range buckets {
+			for i := range b.Entries {
+				b.Entries[i].Value, b.Entries[i].Withheld = "", true
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, routineStateResponse{Slug: p.Slug, Buckets: buckets})
 }
 

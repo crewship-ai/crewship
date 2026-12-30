@@ -15,6 +15,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/toast"
+import { approvedText, type DecisionResult } from "@/lib/approval-outcome"
 import type { PendingWaitpoint } from "@/hooks/use-pending-approval"
 
 // RoutineApprovalBanner — the "this run is parked on YOU" strip. Primary
@@ -33,7 +34,7 @@ import type { PendingWaitpoint } from "@/hooks/use-pending-approval"
 interface Props {
   waitpoint: PendingWaitpoint
   deciding: boolean
-  onDecide: (approved: boolean, comment?: string, answer?: DecisionAnswer) => Promise<boolean>
+  onDecide: (approved: boolean, comment?: string, answer?: DecisionAnswer) => Promise<DecisionResult>
   className?: string
 }
 
@@ -58,13 +59,16 @@ export function RoutineApprovalBanner({ waitpoint, deciding, onDecide, className
 
   const decide = async (approved: boolean) => {
     const ok = await onDecide(approved, comment)
-    if (ok) toast.success(approved ? "Approved" : "Rejected")
+    if (ok) toast.success(approved ? approvedText(ok) : "Rejected")
     else toast.error("Decision failed")
   }
 
   const urgent = isUrgent(waitpoint.timeout_at)
 
-  const firstLine = (waitpoint.prompt ?? "").trim().split("\n")[0]
+  const request = waitpoint.prompt_withheld
+    ? "The request is shown to people who can read this run or decide."
+    : (waitpoint.prompt ?? "")
+  const firstLine = request.trim().split("\n")[0]
 
   return (
     <div
@@ -99,12 +103,16 @@ export function RoutineApprovalBanner({ waitpoint, deciding, onDecide, className
 
       {waitpoint.decision_form ? (
         <div className="w-full space-y-3">
-          <p className="whitespace-pre-wrap text-sm">{waitpoint.prompt}</p>
+          <p className="whitespace-pre-wrap text-sm">{request}</p>
           <HumanDecisionForm
             key={waitpoint.token}
             form={waitpoint.decision_form}
             disabled={deciding}
-            onDecide={(approved, answer) => onDecide(approved, comment, answer)}
+            onDecide={async (approved, answer) => {
+              const ok = await onDecide(approved, comment, answer)
+              if (approved && typeof ok === "object" && ok.queuePaused) toast.success(approvedText(ok))
+              return !!ok
+            }}
           />
         </div>
       ) : (
@@ -152,7 +160,7 @@ export function RoutineApprovalBanner({ waitpoint, deciding, onDecide, className
             <CreateSurfaceBody className="flex flex-col gap-3">
               <div className="max-h-[50dvh] overflow-auto rounded-md border border-border/60 bg-background/40 px-3 py-2.5">
                 <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-foreground/90">
-                  {waitpoint.prompt}
+                  {request}
                 </p>
               </div>
               <textarea

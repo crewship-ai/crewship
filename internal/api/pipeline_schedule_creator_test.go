@@ -95,10 +95,10 @@ func TestScheduleCreator_OnlyAPersonsOwnCredentialIsAPerson(t *testing.T) {
 		}
 	}
 
-	// The internal route, with the person's id propagated, is an agent.
+	// The internal route is an agent, also when it proves the person it acts for.
 	adapter := NewRoutineInternalAdapter(h)
 	r := httptest.NewRequest(http.MethodPost, "/?workspace_id="+wsID, strings.NewReader(body))
-	r.Header.Set("X-Caller-User-Id", userID)
+	stampSignedCaller(r, forgedTestMaster, wsID, userID)
 	rr := httptest.NewRecorder()
 	adapter.CreateSchedule(rr, r)
 	if rr.Code != http.StatusCreated && rr.Code != http.StatusAccepted {
@@ -132,7 +132,7 @@ func TestScheduleCreator_AgentSaveRoutineTriggerIsAnAgent(t *testing.T) {
 	h, db, wsID, crewID := triggerSaveRig(t)
 	body := internalSaveTriggerBody(t, h, wsID, crewID, "agent-cron", `{"kind":"schedule","cron":"0 9 * * *","timezone":"UTC"}`, "")
 	req := httptest.NewRequest("POST", "/api/v1/internal/pipelines/save", bytes.NewBuffer(body))
-	req.Header.Set("X-Caller-User-Id", "someone")
+	stampSignedCaller(req, forgedTestMaster, wsID, "someone")
 	rr := httptest.NewRecorder()
 	h.InternalSave(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -319,6 +319,8 @@ func TestScheduleCreator_AnyContentChangeAdoptsWhateverTheKeySpelling(t *testing
 		{`{"WAKE_FAIL_CLOSED":false}`, "wake_fail_closed", true},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
+			// The gate is not wired here, so each one is created switched off.
+			mustExec(t, db, `DELETE FROM pipeline_schedules`)
 			rr := httptest.NewRecorder()
 			adapter.CreateSchedule(rr, httptest.NewRequest(http.MethodPost, "/?workspace_id="+wsID, strings.NewReader(`{"cron_expr":"0 * * * *","target_pipeline_slug":"spell-routine"}`)))
 			if rr.Code != http.StatusCreated && rr.Code != http.StatusAccepted {

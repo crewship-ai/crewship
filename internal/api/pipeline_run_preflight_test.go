@@ -37,6 +37,7 @@ func TestCallPipeline_RunsThroughTheSameCredentialGateAsInternalRun(t *testing.T
 	// Parent: declares nothing, just calls the child.
 	seedPipelineWithAuthorCrew(t, h.db, wsID, "pipe_pf_parent", "pf-parent",
 		callPipelineParentDef("pf-parent", "pf-child"), crewID)
+	approveStoredRoutines(t, h.db)
 
 	rr := httptest.NewRecorder()
 	h.Run(rr, covPE2Req(t, "POST", "/x", `{"inputs":{}}`, userID, wsID, "pf-parent"))

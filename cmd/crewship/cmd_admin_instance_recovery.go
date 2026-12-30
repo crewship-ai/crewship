@@ -311,11 +311,10 @@ var adminInstanceBackupsRestoreChecksCmd = &cobra.Command{
 	Long: `POST /api/v1/admin/instance/backups/restore/checks. Nothing changes. With a
 key (--identity or --passphrase-file) the crews' configuration is also read
 for host settings a restore must not switch back on by itself: Docker socket
-mounts, privileged mode, host path binds. --target is empty_server, isolated,
-replace, new_workspace, crew or in_place (the backup under its own names);
-new_workspace and crew are judged with the new
-name they land under (--as-workspace / --as-crew), by the same rule the
-restore applies.`,
+mounts, privileged mode, host path binds. --target is empty_server, isolated or
+in_place (the workspace the backup was made of), judged by the same rule the
+restore applies. replace, new_workspace and crew report that this version
+refuses them.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := requireInstanceAdminClient()

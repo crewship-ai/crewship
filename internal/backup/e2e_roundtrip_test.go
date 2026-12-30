@@ -411,7 +411,7 @@ func TestE2E_BackupRestoreRoundTrip(t *testing.T) {
 	// tester's "I lost my disk and restored from backup" looks like.
 	target := openMigratedDB(t)
 
-	restoreResult, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Actor: backup.Actor{
@@ -472,7 +472,15 @@ func TestE2E_BackupRestoreRoundTrip(t *testing.T) {
 
 	// Per-table diff.
 	targetSnap := snapshotWorkspaceScopedTables(t, target, workspaceID)
+	if n := targetSnap["crew_members"].rowCount; n != 0 {
+		t.Errorf("%d people were put into crews by the restore", n)
+	}
 	for table, want := range sourceSnap {
+		if table == "users" || table == "crew_members" {
+			// The administrator has an account here already, and nobody gets
+			// into a crew by a restore.
+			continue
+		}
 		got, ok := targetSnap[table]
 		if !ok {
 			t.Errorf("table %s missing from target snapshot", table)
@@ -585,7 +593,7 @@ func TestE2E_UpgradePath_BackfillHookFires(t *testing.T) {
 
 	// Target DB has the FULL migration set (incl. skippedVersion).
 	target := openMigratedDB(t)
-	restoreResult, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Actor:      backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
@@ -736,7 +744,7 @@ func TestE2E_AsWorkspace_SurfacesDroppedFilesystems(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			target := openMigratedDB(t)
-			res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+			res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 				Path:        createResult.Path,
 				Passphrase:  passphrase,
 				AsWorkspace: tc.asWorkspace,
@@ -820,7 +828,7 @@ func TestE2E_AsCrew_RestoresIntoSameWorkspace_NoFKViolation(t *testing.T) {
 	// bug report. A fresh empty target would never exercise the
 	// workspace-slug collision because there'd be nothing to collide
 	// with.
-	restoreResult, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		AsCrew:     "alpha-clone",
@@ -907,7 +915,7 @@ func TestE2E_AsCrew_RestoringUserGrantedMembership(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	restoreResult, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		AsCrew:     "alpha-member-clone",
@@ -941,7 +949,7 @@ func TestE2E_AsCrew_RestoringUserGrantedMembership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query workspace_members: %v", err)
 	}
-	if role != "ADMIN" {
-		t.Errorf("restoring user's role on forked workspace = %q, want %q (matches restore Actor.Role)", role, "ADMIN")
+	if role != "OWNER" {
+		t.Errorf("restoring user's role on forked workspace = %q, want OWNER: the new workspace is theirs", role)
 	}
 }

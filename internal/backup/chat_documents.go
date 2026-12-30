@@ -120,7 +120,7 @@ func checkChatDocumentTargets(ctx context.Context, tx *sql.Tx, d *DBDump, after 
 	}
 	for _, doc := range d.Tables["chat_attachment_documents"] {
 		var ok bool
-		query := `SELECT NOT EXISTS(SELECT 1 FROM pages WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM attachments WHERE id=?2)
+		query := `SELECT NOT EXISTS(SELECT 1 FROM pages WHERE id=?1)
     OR EXISTS(SELECT 1 FROM chat_attachment_documents WHERE page_id=?1 AND attachment_id=?2 AND chat_id=?3 AND workspace_id=?4 AND shared_at IS ?5)`
 		args := []any{doc["page_id"], doc["attachment_id"], doc["chat_id"], doc["workspace_id"], doc["shared_at"]}
 		if after {

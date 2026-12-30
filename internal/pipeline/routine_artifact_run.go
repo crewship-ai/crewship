@@ -299,6 +299,18 @@ func routineStepMetadata(req AgentStepRequest) map[string]interface{} {
 	return metadata
 }
 
+// RootRunKey names the run a person sees. A routine that another one calls runs
+// under an id of its own that is stored nowhere else.
+const RootRunKey = "root_run_id"
+
+func childRunMetadata(ctx context.Context, req AgentStepRequest) map[string]interface{} {
+	metadata := routineStepMetadata(req)
+	if root := executionIn(ctx).runID; root != "" {
+		metadata[RootRunKey] = root
+	}
+	return metadata
+}
+
 // recordRoutineArtifactRun records a routine step's run as a run without a
 // human (#5339) before its agent starts and returns its artifact capability
 // plus a function that ends it. "" means the step reaches no artifact. With

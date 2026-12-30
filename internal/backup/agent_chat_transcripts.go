@@ -289,7 +289,7 @@ func stageAgentChatTranscripts(ctx context.Context, storage string, payload *Ext
 			retErr = errors.Join(retErr, state.finish(false))
 		}
 	}()
-	if payload.DBDump == nil || len(payload.DBDump.AgentChatTranscripts) == 0 {
+	if payload.DBDump == nil || len(payload.DBDump.AgentChatTranscripts)+len(payload.DBDump.transcriptsLeftOut) == 0 {
 		return state, nil
 	}
 	if storage == "" || payload.agentChatsPath == "" {
@@ -338,6 +338,9 @@ func stageAgentChatTranscripts(ctx context.Context, storage string, payload *Ext
 			return nil, err
 		}
 		source := strings.TrimSuffix(hdr.Name, ".jsonl")
+		if payload.DBDump.transcriptsLeftOut[source] {
+			continue
+		}
 		target := payload.DBDump.AgentChatTranscripts[source]
 		if _, err := safepath.ValidateComponent(source); err != nil || source == "" || hdr.Name != source+".jsonl" || hdr.Typeflag != tar.TypeReg || !allowed[target] || seen[source] {
 			return nil, fmt.Errorf("backup: invalid or unscoped agent chat transcript")

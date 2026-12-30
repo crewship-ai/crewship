@@ -61,6 +61,14 @@ func TestExportCrew_NotFoundAndLookupError(t *testing.T) {
 			t.Fatalf("want lookup error, got %v", err)
 		}
 	})
+	t.Run("hidden configuration", func(t *testing.T) {
+		stub := newCovStub()
+		stub.on("GET", "/api/v1/crews", 200, `[{"id":"c1","slug":"t","name":"T","environment":{"configuration_visible":false}}]`)
+		out, err := ExportCrew(ctx, NewClient(stub), "t", DefaultExportOptions())
+		if out != "" || err == nil || !strings.Contains(err.Error(), "can export it") {
+			t.Fatalf("an incomplete manifest was exported: %q %v", out, err)
+		}
+	})
 	t.Run("agents list error", func(t *testing.T) {
 		stub := newCovStub()
 		stub.on("GET", "/api/v1/crews", 200, `[{"id":"c1","slug":"t","name":"T"}]`)

@@ -177,7 +177,7 @@ func TestCrewListCountsGoldenFixture(t *testing.T) {
 	wantKeys := []string{
 		"_count", "allow_codex_outer_sandbox", "allow_private_endpoints", "allowed_domains", "avatar_style",
 		"color", "container_cpus", "container_memory_mb", "container_ttl_hours",
-		"created_at", "description", "icon", "id", "issue_prefix",
+		"created_at", "description", "environment", "icon", "id", "issue_prefix",
 		"max_ephemeral_agents", "name", "network_mode", "network_mode_enforced",
 		"slug", "updated_at", "workspace_id",
 	}

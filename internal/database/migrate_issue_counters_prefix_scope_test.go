@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,10 +40,8 @@ func prefixScopeVersion(t *testing.T) int {
 // Migrate carry it across.
 func openPrefixScopeDBBeforeRekey(t *testing.T) (*sql.DB, context.Context, *slog.Logger) {
 	t.Helper()
-	db, ctx, logger := openIssueCountersDB(t)
-	if err := applyMigrationsUpTo(ctx, db, prefixScopeVersion(t)-1, logger); err != nil {
-		t.Fatalf("migrate to the version before the re-key: %v", err)
-	}
+	db := openBeforeMigration(t, prefixScopeVersion(t)).DB
+	ctx, logger := context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil))
 	if present, _ := issueCountersColumnIsNotNull(t, db, ctx, "crew_id"); !present {
 		t.Fatal("the pre-migration schema has no crew_id column — this fixture no longer " +
 			"reproduces the upgrade the migration exists for")
@@ -105,10 +102,7 @@ func prefixScopeCounter(t *testing.T, db *sql.DB, ctx context.Context, wsID, pre
 // PRAGMA form did not.
 func TestIssueCountersPrefixScope_KeyShape(t *testing.T) {
 	t.Parallel()
-	db, ctx, logger := openIssueCountersDB(t)
-	if err := Migrate(ctx, db, logger); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	db, ctx := openMigratedTestSQL(t), context.Background()
 
 	// The composite PRIMARY KEY of a rowid table is implemented as an
 	// auto-index with origin 'pk'; that index IS the key.
@@ -179,10 +173,7 @@ func TestIssueCountersPrefixScope_KeyShape(t *testing.T) {
 // prefix in the same workspace, and still allows the same prefix in another.
 func TestIssueCountersPrefixScope_KeyIsEnforced(t *testing.T) {
 	t.Parallel()
-	db, ctx, logger := openIssueCountersDB(t)
-	if err := Migrate(ctx, db, logger); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	db, ctx := openMigratedTestSQL(t), context.Background()
 	prefixScopeExec(t, db, ctx, `INSERT INTO workspaces (id, name, slug) VALUES ('ws_pk_a','A','ws-pk-a')`)
 	prefixScopeExec(t, db, ctx, `INSERT INTO workspaces (id, name, slug) VALUES ('ws_pk_b','B','ws-pk-b')`)
 
@@ -336,7 +327,7 @@ func TestIssueCountersPrefixScope_PrefixChangeDoesNotRestartNumbering(t *testing
 func TestIssueCountersPrefixScope_SurvivesOrphanedWorkspaceRows(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "orphan.db")
+	path := beforeMigrationPath(t, prefixScopeVersion(t))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
@@ -345,10 +336,6 @@ func TestIssueCountersPrefixScope_SurvivesOrphanedWorkspaceRows(t *testing.T) {
 	loose, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(OFF)")
 	if err != nil {
 		t.Fatalf("open loose handle: %v", err)
-	}
-	version := prefixScopeVersion(t)
-	if err := applyMigrationsUpTo(ctx, loose, version-1, logger); err != nil {
-		t.Fatalf("migrate to the version before the re-key: %v", err)
 	}
 	prefixScopeExec(t, loose, ctx, `INSERT INTO workspaces (id, name, slug) VALUES ('ws_live','Live','ws-live')`)
 	prefixScopeExec(t, loose, ctx, `INSERT INTO workspaces (id, name, slug) VALUES ('ws_gone','Gone','ws-gone')`)

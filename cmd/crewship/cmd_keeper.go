@@ -500,23 +500,21 @@ var keeperSecondApproverDisableCmd = &cobra.Command{
 // (internal/api/keeper_log.go:keeperLogEntry) — the Keeper decision audit
 // log, previously API-only (issue #966 part 3).
 type keeperRequestEntry struct {
-	RunID        *string `json:"requesting_run_id,omitempty" yaml:"requesting_run_id,omitempty"`
-	ID           string  `json:"id" yaml:"id"`
-	AgentID      string  `json:"agent_id" yaml:"agent_id"`
-	AgentName    string  `json:"agent_name" yaml:"agent_name"`
-	CrewID       string  `json:"crew_id" yaml:"crew_id"`
-	CredentialID string  `json:"credential_id" yaml:"credential_id"`
-	CredName     string  `json:"credential_name" yaml:"credential_name"`
-	Intent       string  `json:"intent" yaml:"intent"`
-	RequestType  string  `json:"request_type" yaml:"request_type"`
-	Command      *string `json:"command,omitempty" yaml:"command,omitempty"`
-	Decision     *string `json:"decision" yaml:"decision"`
-	Reason       *string `json:"reason" yaml:"reason"`
-	RiskScore    *int    `json:"risk_score" yaml:"risk_score"`
-	JudgeProfile *string `json:"judge_profile,omitempty" yaml:"judge_profile,omitempty"`
-	ExitCode     *int    `json:"exit_code,omitempty" yaml:"exit_code,omitempty"`
-	CreatedAt    string  `json:"created_at" yaml:"created_at"`
-	DecidedAt    *string `json:"decided_at" yaml:"decided_at"`
+	RunID         *string `json:"requesting_run_id,omitempty" yaml:"requesting_run_id,omitempty"`
+	ID            string  `json:"id" yaml:"id"`
+	AgentID       string  `json:"agent_id" yaml:"agent_id"`
+	AgentName     string  `json:"agent_name" yaml:"agent_name"`
+	CrewID        string  `json:"crew_id" yaml:"crew_id"`
+	CredentialID  string  `json:"credential_id" yaml:"credential_id"`
+	CredName      string  `json:"credential_name" yaml:"credential_name"`
+	RequestType   string  `json:"request_type" yaml:"request_type"`
+	Decision      *string `json:"decision" yaml:"decision"`
+	RiskScore     *int    `json:"risk_score" yaml:"risk_score"`
+	JudgeProfile  *string `json:"judge_profile,omitempty" yaml:"judge_profile,omitempty"`
+	JudgeAnswered bool    `json:"judge_answered" yaml:"judge_answered"`
+	ExitCode      *int    `json:"exit_code,omitempty" yaml:"exit_code,omitempty"`
+	CreatedAt     string  `json:"created_at" yaml:"created_at"`
+	DecidedAt     *string `json:"decided_at" yaml:"decided_at"`
 }
 
 var keeperRequestsCmd = &cobra.Command{

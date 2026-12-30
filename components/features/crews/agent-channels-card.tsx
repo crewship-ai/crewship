@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useNotificationChannels, type NotificationChannel } from "@/hooks/use-notification-channels"
-import { confirmAgentChannel, useAgentReach } from "@/hooks/use-agent-reach"
+import { useConfirmAgentReach, useAgentReach } from "@/hooks/use-agent-reach"
 import { ProviderMark } from "@/components/features/integrations/provider-marks"
 
 /**
@@ -38,6 +38,7 @@ interface AgentChannelsCardProps {
 
 export function AgentChannelsCard({ agentId, agentName, workspaceId }: AgentChannelsCardProps) {
   const { channels: granted, channelsKnown, channelsError, loading, refresh } = useAgentReach(workspaceId, agentId)
+  const { confirmAgentChannel } = useConfirmAgentReach()
   const { channels: allChannels, loading: listLoading } = useNotificationChannels(workspaceId)
   const { abilities } = useAbilities()
   const canManage = abilities.can("manage", "Workspace")

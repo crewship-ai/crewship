@@ -2,8 +2,10 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // KeeperLogHandler provides endpoints for querying the Keeper decision audit log.
@@ -17,31 +19,43 @@ func NewKeeperLogHandler(db *sql.DB, logger *slog.Logger) *KeeperLogHandler {
 	return &KeeperLogHandler{db: db, logger: logger}
 }
 
+// What the agent asked for, the command it wanted to run and what the judge read
+// and answered can repeat any chat, and a role alone is no right to it. The rows
+// keep those columns; no list, history or live event carries them.
 type keeperLogEntry struct {
-	RunID             *string `json:"requesting_run_id,omitempty"`
-	ID                string  `json:"id"`
-	AgentID           string  `json:"agent_id"`
-	AgentName         string  `json:"agent_name"`
-	CrewID            string  `json:"crew_id"`
-	CredentialID      string  `json:"credential_id"`
-	CredName          string  `json:"credential_name"`
-	Intent            string  `json:"intent"`
-	RequestType       string  `json:"request_type"`
-	Command           *string `json:"command,omitempty"`
-	Decision          *string `json:"decision"`
-	Reason            *string `json:"reason"`
-	RiskScore         *int    `json:"risk_score"`
-	ExitCode          *int    `json:"exit_code,omitempty"`
-	OllamaPrompt      *string `json:"ollama_prompt,omitempty"`
-	OllamaRawResponse *string `json:"ollama_raw_response,omitempty"`
-	CreatedAt         string  `json:"created_at"`
-	DecidedAt         *string `json:"decided_at"`
+	RunID        *string `json:"requesting_run_id,omitempty"`
+	ID           string  `json:"id"`
+	AgentID      string  `json:"agent_id"`
+	AgentName    string  `json:"agent_name"`
+	CrewID       string  `json:"crew_id"`
+	CredentialID string  `json:"credential_id"`
+	CredName     string  `json:"credential_name"`
+	RequestType  string  `json:"request_type"`
+	Decision     *string `json:"decision"`
+	RiskScore    *int    `json:"risk_score"`
+	ExitCode     *int    `json:"exit_code,omitempty"`
+	CreatedAt    string  `json:"created_at"`
+	DecidedAt    *string `json:"decided_at"`
 	// JudgeProfile is the capability set the verdict was taken under, stamped at
 	// decision time. Surfaced because a stamp nothing can read is not provenance:
 	// the eval harness replays these rows, and a corpus mixing verdicts taken
 	// with the evidence block against verdicts taken without it measures two
 	// regimes and reports the difference as a difference between models.
 	JudgeProfile *string `json:"judge_profile,omitempty"`
+	// JudgeAnswered says that the stored answer of the judge holds this decision.
+	// False does not say why: a rule or a person may have decided otherwise, the
+	// answer may be unreadable, or the judge was not asked or not reached.
+	JudgeAnswered bool `json:"judge_answered"`
+}
+
+// judgeGave reports whether the stored answer of the judge holds the decision.
+func judgeGave(answer string, decision *string) bool {
+	start, end := strings.IndexByte(answer, '{'), strings.LastIndexByte(answer, '}')
+	if decision == nil || start < 0 || end < start {
+		return false
+	}
+	var gave struct{ Decision string }
+	return json.Unmarshal([]byte(answer[start:end+1]), &gave) == nil && strings.EqualFold(strings.TrimSpace(gave.Decision), *decision)
 }
 
 // List returns the most recent keeper requests with agent and credential names.
@@ -75,10 +89,10 @@ func (h *KeeperLogHandler) List(w http.ResponseWriter, r *http.Request) {
 			-- so Admin › Keeper reviews read 0 while the table held reviews.
 			COALESCE(kr.requesting_crew_id,''), COALESCE(kr.credential_id,''),
 			CASE WHEN kr.credential_id IS NULL THEN '' ELSE COALESCE(c.name,'Unknown') END,
-			kr.intent, kr.request_type, kr.command,
-			kr.decision, kr.reason, kr.risk_score, kr.exit_code,
-			kr.ollama_prompt, kr.ollama_raw_response,
-			kr.created_at, kr.decided_at, kr.judge_profile, kr.requesting_run_id
+			kr.request_type,
+			kr.decision, kr.risk_score, kr.exit_code,
+			kr.created_at, kr.decided_at, kr.judge_profile, kr.requesting_run_id,
+			COALESCE(kr.ollama_raw_response,'')
 		FROM keeper_requests kr
 		LEFT JOIN agents a ON a.id = kr.requesting_agent_id
 		LEFT JOIN credentials c ON c.id = kr.credential_id
@@ -95,17 +109,18 @@ func (h *KeeperLogHandler) List(w http.ResponseWriter, r *http.Request) {
 	var entries []keeperLogEntry
 	for rows.Next() {
 		var e keeperLogEntry
+		var answer string
 		if err := rows.Scan(
 			&e.ID, &e.AgentID, &e.AgentName,
 			&e.CrewID, &e.CredentialID, &e.CredName,
-			&e.Intent, &e.RequestType, &e.Command,
-			&e.Decision, &e.Reason, &e.RiskScore, &e.ExitCode,
-			&e.OllamaPrompt, &e.OllamaRawResponse,
-			&e.CreatedAt, &e.DecidedAt, &e.JudgeProfile, &e.RunID,
+			&e.RequestType,
+			&e.Decision, &e.RiskScore, &e.ExitCode,
+			&e.CreatedAt, &e.DecidedAt, &e.JudgeProfile, &e.RunID, &answer,
 		); err != nil {
 			h.logger.Error("keeper log: scan failed", "error", err)
 			continue
 		}
+		e.JudgeAnswered = judgeGave(answer, e.Decision)
 		entries = append(entries, e)
 	}
 
@@ -129,9 +144,6 @@ type keeperRequestEventEntry struct {
 	CrewID       *string `json:"requesting_crew_id,omitempty"`
 	CredentialID *string `json:"credential_id,omitempty"`
 	CredName     string  `json:"credential_name,omitempty"`
-	Intent       *string `json:"intent,omitempty"`
-	Command      *string `json:"command,omitempty"`
-	Reason       *string `json:"reason,omitempty"`
 	RiskScore    *int    `json:"risk_score,omitempty"`
 	ExitCode     *int    `json:"exit_code,omitempty"`
 	ActorType    string  `json:"actor_type"`
@@ -175,7 +187,7 @@ func (h *KeeperLogHandler) ListEvents(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.QueryContext(r.Context(), `
 		SELECT e.seq, e.state, e.request_type, e.requesting_agent_id, COALESCE(a.name,''),
 		       e.requesting_crew_id, e.credential_id, COALESCE(c.name,''),
-		       e.intent, e.command, e.reason, e.risk_score, e.exit_code,
+		       e.risk_score, e.exit_code,
 		       e.actor_type, e.actor_id, e.recorded_at, e.requesting_run_id
 		FROM keeper_request_events e
 		LEFT JOIN agents a ON a.id = e.requesting_agent_id
@@ -195,8 +207,7 @@ func (h *KeeperLogHandler) ListEvents(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var e keeperRequestEventEntry
 		if err := rows.Scan(&e.Seq, &e.State, &e.RequestType, &e.AgentID, &e.AgentName,
-			&e.CrewID, &e.CredentialID, &e.CredName, &e.Intent, &e.Command,
-			&e.Reason, &e.RiskScore, &e.ExitCode, &e.ActorType, &e.ActorID,
+			&e.CrewID, &e.CredentialID, &e.CredName, &e.RiskScore, &e.ExitCode, &e.ActorType, &e.ActorID,
 			&e.RecordedAt, &e.RunID); err != nil {
 			// Unlike List, do NOT swallow a scan error here: this endpoint's whole
 			// value is completeness, and quietly dropping a transition would make a

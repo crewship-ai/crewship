@@ -205,6 +205,13 @@ func (h *CrewHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	// Membership opens the crew's files, terminal and passwords, so nobody below
+	// ADMIN grants it to themselves. Someone who is already a member was
+	// answered above.
+	if u := UserFromContext(r.Context()); u != nil && u.ID == req.UserID && currentRole != "OWNER" && currentRole != "ADMIN" {
+		replyError(w, http.StatusForbidden, "Only a workspace owner or admin can add themselves to a crew. Ask one of them, or another manager, to add you.")
+		return
+	}
 	if roleParam.Valid && !canRole(currentRole, "create") {
 		replyError(w, http.StatusForbidden, "Crew Manage does not permit assigning roles")
 		return

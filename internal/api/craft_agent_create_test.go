@@ -16,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -407,6 +408,20 @@ func TestCraftAgentEditsBackOnOnlyInTheBrowser(t *testing.T) {
 	}
 	if w := r.edits(r.person(r.a.HumanUserID, r.source), made.PageID, r.a.ChatID, true); w.Code != 200 {
 		t.Fatalf("on in the browser: %d %s", w.Code, w.Body)
+	}
+}
+
+// The chat got more people before the agent makes a private document in it. The
+// document is refused, and the chat stays open for the people in it.
+func TestCraftAgentCreateInAGroupChatDoesNotCloseIt(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	mustExec(t, r.db, `UPDATE chats SET visibility='group' WHERE id=?`, r.a.ChatID)
+	r.refused(t, r.tools(r.a.RunID, map[string]any{"op": "create", "app": "word", "name": "x", "request_id": "one"}), craftagent.ReasonCreateDenied, "")
+	if n := r.count(t, `SELECT count(*) FROM chats WHERE id=? AND private_artifact_author_user_id IS NOT NULL`, r.a.ChatID); n != 0 {
+		t.Error("a refused document marked the group chat as private")
+	}
+	if ok, err := chataudience.CanRead(t.Context(), r.db, r.a.ChatID, r.a.HumanUserID); err != nil || !ok {
+		t.Errorf("the author cannot read the group chat any more: %v", err)
 	}
 }
 

@@ -93,6 +93,7 @@ type automationRow struct {
 	CreatedBy       string `json:"created_by" yaml:"created_by"`
 	CreatedAt       string `json:"created_at" yaml:"created_at"`
 	UpdatedAt       string `json:"updated_at" yaml:"updated_at"`
+	Notice          string `json:"notice,omitempty" yaml:"notice,omitempty"`
 }
 
 var automationListCmd = &cobra.Command{
@@ -187,6 +188,7 @@ before you write the predicate —
 		return f.AutoHuman(created, func() {
 			cli.PrintSuccess(fmt.Sprintf("Automation %s created — %s → routine %s.",
 				created.ID, created.EventType, created.Action.RoutineSlug))
+			printAutomationNotice(created.Notice)
 		})
 	},
 }
@@ -305,7 +307,15 @@ func patchAutomation(id string, body map[string]any, verb string) error {
 	f := newFormatter()
 	return f.AutoHuman(updated, func() {
 		cli.PrintSuccess(fmt.Sprintf("Automation %s %s.", id, verb))
+		printAutomationNotice(updated.Notice)
 	})
+}
+
+// printAutomationNotice shows what the server says a rule will not receive.
+func printAutomationNotice(notice string) {
+	if notice != "" {
+		fmt.Println("Note: " + notice)
+	}
 }
 
 // automationWriteBody builds the sparse PATCH/POST body from whichever flags
@@ -487,6 +497,7 @@ Examples:
 				Detail    string `json:"detail" yaml:"detail"`
 				KeyAbsent bool   `json:"key_absent" yaml:"key_absent"`
 			} `json:"top_rejection" yaml:"top_rejection"`
+			Notice string `json:"notice,omitempty" yaml:"notice,omitempty"`
 		}
 		if err := cli.ReadJSON(resp, &out); err != nil {
 			return err
@@ -513,6 +524,7 @@ Examples:
 					}
 				}
 			}
+			printAutomationNotice(out.Notice)
 		})
 	},
 }

@@ -262,6 +262,12 @@ export function allowedFrameOrigin(policy:string):string|null {
  }
  return null
 }
+/** The editor lives on this page's own address and the page's CSP names no other one for it: the page was
+ *  loaded before the editor was turned on, and a reload brings the permission. */
+function reloadAllowsEditor(policy:string,src:string,here:string):boolean {
+ try{if(new URL(src).origin!==here)return false}catch{return false}
+ return !Array.from(policy.matchAll(/(https?:\/\/[^\s/;]+)\/_editor\/b\//gi)).some(m=>m[1].toLowerCase()!==here)
+}
 /** True when a CSP violation is the browser refusing exactly this editor frame. */
 function blocksEditorFrame(e:SecurityPolicyViolationEvent,src:string):boolean {
  if(e.effectiveDirective!=='frame-src'&&e.effectiveDirective!=='child-src'&&e.violatedDirective!=='frame-src')return false
@@ -1771,8 +1777,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // Reporting only: the policy and the draft are untouched.
    const onViolation=(e:Event)=>{
     if(!blocksEditorFrame(e as SecurityPolicyViolationEvent,src)||dead)return
-    const allowed=allowedFrameOrigin((e as SecurityPolicyViolationEvent).originalPolicy||'')
+    const policy=(e as SecurityPolicyViolationEvent).originalPolicy||''
     clearTimeout(timer);reject(Error('native_editor_origin_mismatch'))
+    if(reloadAllowsEditor(policy,src,window.location.origin)){stop('Reload this page to open the editor.');setClosedOffer(false);return}
+    const allowed=allowedFrameOrigin(policy)
     const message=allowed?`The editor is only available at ${allowed}. Open the page there. The draft was not marked as saved.`:'The editor is only available at the configured editor address. Open the page there. The draft was not marked as saved.'
     if(allowed)setMismatch({message,address:allowed})
     stop(message);setClosedOffer(false)

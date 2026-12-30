@@ -1,5 +1,6 @@
 "use client"
 
+import { RunsWithheldNote } from "@/components/features/activity/runs-withheld-note"
 import { useState } from "react"
 import Link from "next/link"
 import { ArrowUpRight, Hand, List, PenLine, Play } from "lucide-react"
@@ -96,7 +97,7 @@ export function RoutinesViewPane({
   onOpenRun: (slug: string, runId: string) => void
 }) {
   const { runs: active } = useActiveRoutineRuns()
-  const { runs, loading } = usePipelineRuns(view === "runs" ? workspaceId : null, "all", 200, { poll: false })
+  const { runs, withheld, loading } = usePipelineRuns(view === "runs" ? workspaceId : null, "all", 200, { poll: false })
   const bySlug = new Map(routines.map((r) => [r.slug, r]))
   const glyph = (slug: string) => <RoutineGlyph routine={bySlug.get(slug) ?? { slug }} size="sm" />
   const t = TITLES[view]
@@ -143,9 +144,13 @@ export function RoutinesViewPane({
   } else if (view === "runs") {
     body = loading && runs.length === 0 ? (
       <PageLoading />
+    ) : runs.length === 0 && withheld ? (
+      <RunsWithheldNote />
     ) : runs.length === 0 ? (
       <PageEmpty icon={List} title="No runs yet" description="Every run of every routine shows here, newest first." />
     ) : (
+      <>
+      {withheld && <RunsWithheldNote />}
       <ul aria-label="All runs">
         {runs.map((r) => {
           const p = routineRunPresentation(r)
@@ -163,6 +168,7 @@ export function RoutinesViewPane({
           )
         })}
       </ul>
+      </>
     )
   } else {
     body = drafts == null ? (

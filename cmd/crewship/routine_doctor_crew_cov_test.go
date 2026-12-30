@@ -118,6 +118,15 @@ func TestCheckAuthorCrew_Branches(t *testing.T) {
 			wantHint:    "crew provision " + crew,
 		},
 		{
+			name:   "configuration not shown to this person",
+			crewID: crew,
+			getter: func(string) (*http.Response, error) {
+				return covHTTPResp(200, `{"status":"failed","environment":{"configuration_visible":false,"configured":true}}`), nil
+			},
+			wantLevel:   doctorFail,
+			wantMessage: "crew provisioning failed",
+		},
+		{
 			name:   "unknown status falls through",
 			crewID: crew,
 			getter: func(string) (*http.Response, error) {

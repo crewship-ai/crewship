@@ -109,6 +109,14 @@ var routineMCPRunSchema = json.RawMessage(`{
 			"type": "object",
 			"description": "Input values for the routine, matching its declared inputs.",
 			"additionalProperties": true
+		},
+		"run_id": {
+			"type": "string",
+			"description": "Ask for the state and result of a run you started earlier. Starts nothing; inputs are ignored."
+		},
+		"again_after": {
+			"type": "string",
+			"description": "Only to run the same routine with the same inputs once more on purpose: the run_id of the previous run. Never use it to repeat a call whose answer you did not get."
 		}
 	},
 	"required": ["slug"],
@@ -219,8 +227,11 @@ var routineMCPTools = append(append([]memoryMCPToolDescriptor{
 		Name: "run_routine",
 		Description: "Run a saved Crewship routine by slug instead of improvising the same work by " +
 			"hand. Supply the routine `slug` (from list_routines or the [AVAILABLE ROUTINES] block) and " +
-			"an `inputs` object matching its declared inputs. The run executes synchronously and the " +
-			"run result/status is returned so you can report the outcome. Do NOT shell out to curl — " +
+			"an `inputs` object matching its declared inputs. The run result/status is " +
+			"returned so you can report the outcome. A run that takes longer than about 10 seconds goes on " +
+			"in the background: you get status RUNNING and a run_id, then call run_routine again with that " +
+			"run_id until it ends. Repeating the same call is safe and returns the same run; when a start is not confirmed or is " +
+			"refused because the routine is busy, repeat exactly the same call later. Do NOT shell out to curl — " +
 			"call this tool directly.",
 		InputSchema: routineMCPRunSchema,
 	},

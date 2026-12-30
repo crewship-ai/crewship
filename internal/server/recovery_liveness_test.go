@@ -17,6 +17,8 @@ type recoveredProbeContainer struct {
 	answer          string
 	err             error
 	state, identity string
+	lives           bool   // until a stop signal reaches it
+	left            string // what the look for leftovers finds; NOTHING unless set
 }
 
 func (c *recoveredProbeContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
@@ -30,9 +32,24 @@ func (c *recoveredProbeContainer) ContainerStatus(_ context.Context, id string) 
 	return &provider.ContainerStatus{ID: id, State: state}, nil
 }
 
-func (c *recoveredProbeContainer) Exec(context.Context, provider.ExecConfig) (*provider.ExecResult, error) {
+func (c *recoveredProbeContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	if c.err != nil {
 		return nil, c.err
+	}
+	if strings.Contains(strings.Join(cfg.Cmd, " "), "crewship_left=") {
+		left := c.left
+		if left == "" {
+			left = "NOTHING"
+		}
+		return &provider.ExecResult{ExecID: "look", Reader: io.NopCloser(strings.NewReader(left + "\n"))}, nil
+	}
+	if c.lives {
+		c.lives = !strings.Contains(strings.Join(cfg.Cmd, " "), "kill -TERM \"${crewship_p")
+		answer := "DIRECT\nROOT\nPRESENT"
+		if !c.lives {
+			answer = "DIRECT\nSENT\nROOT\nPRESENT"
+		}
+		return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(answer))}, nil
 	}
 	return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(c.answer))}, nil
 }

@@ -44,7 +44,7 @@ func publicActivitySchemaCatalog() map[string]map[string]DomainSchema {
 		"mode": str(), "status": str(), "message_count": integer(), "started_at": str(),
 		"ended_at": nullable(str()), "created_at": str(), "origin": nullable(str()),
 		"last_activity_at": str(), "unread_count": integer(),
-		"visibility": str(), "created_by_caller": boolean(), "caller_participates": boolean(),
+		"visibility": str(), "created_by_caller": boolean(), "caller_participates": boolean(), "caller_can_write": boolean(),
 	})
 	message := object(map[string]any{
 		"id": str(), "session_id": str(), "role": str(), "content": str(),
@@ -66,7 +66,7 @@ func publicActivitySchemaCatalog() map[string]map[string]DomainSchema {
 		"blocking": boolean(), "payload": anyObject(), "read_at": str(), "resolved_at": str(),
 		"resolved_by_user_id": str(), "resolved_action": str(), "created_at": str(), "updated_at": str(),
 		"second_approver_required": boolean(), "second_approver_by_workspace": boolean(),
-		"second_approver_by_tier": boolean(), "security_level_label": str(), "evidence": anyObject(),
+		"second_approver_by_tier": boolean(), "second_approver_owner_unknown": boolean(), "second_approver_requester_unknown": boolean(), "requesting_agent_slug": str(), "security_level_label": str(), "evidence": anyObject(),
 	})
 	auditEntry := object(map[string]any{
 		"id": str(), "workspace_id": str(), "user_id": nullable(str()), "action": str(),
@@ -171,6 +171,7 @@ func publicActivitySchemaCatalog() map[string]map[string]DomainSchema {
 			Request: object(map[string]any{"action": str(), "input": str()}),
 			Response: object(map[string]any{
 				"id": str(), "state": str(), "action": str(),
+				"queue_paused": map[string]any{"type": "boolean", "description": "Sent only as true, and only for an answer: the agent starts when an administrator resumes the queue."},
 				"receipt": object(map[string]any{
 					"action": str(), "acted_by": str(), "acted_at": str(), "inbox_item_id": str(),
 					"session_id": str(), "agent_version": nullable(integer()), "source_run_id": str(),

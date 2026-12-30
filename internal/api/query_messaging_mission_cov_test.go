@@ -30,6 +30,7 @@ func TestCovQMMListPeerConversations_PaginationAndEscalated(t *testing.T) {
 	execOrFatal(t, db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('cqmm-a1', 'cqmm-crew', ?, 'Viktor', 'viktor')`, wsID)
 	execOrFatal(t, db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('cqmm-a2', 'cqmm-crew', ?, 'Nela', 'nela')`, wsID)
 
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, origin) VALUES ('chat-x', 'cqmm-a1', ?, 'ROUTINE')`, wsID)
 	// Two rows; one escalated, one with a finished_at + duration set.
 	execOrFatal(t, db, `INSERT INTO peer_conversations
 		(id, workspace_id, crew_id, chat_id, from_agent_id, to_agent_id, question, response, status, duration_ms, escalated, created_at, finished_at)
@@ -43,7 +44,7 @@ func TestCovQMMListPeerConversations_PaginationAndEscalated(t *testing.T) {
 	// Pagination: limit=1 offset=0 → newest first (pc1).
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/cqmm-crew/peer-conversations?limit=1&offset=0", nil)
 	req.SetPathValue("crewId", "cqmm-crew")
-	req = req.WithContext(context.WithValue(req.Context(), ctxWorkspaceID, wsID))
+	req = req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxWorkspaceID, wsID), ctxUser, &AuthUser{ID: userID}))
 	w := httptest.NewRecorder()
 	h.ListPeerConversations(w, req)
 	if w.Code != http.StatusOK {
@@ -66,7 +67,7 @@ func TestCovQMMListPeerConversations_PaginationAndEscalated(t *testing.T) {
 	// Pagination page 2 → pc2.
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/crews/cqmm-crew/peer-conversations?limit=1&offset=1", nil)
 	req2.SetPathValue("crewId", "cqmm-crew")
-	req2 = req2.WithContext(context.WithValue(req2.Context(), ctxWorkspaceID, wsID))
+	req2 = req2.WithContext(context.WithValue(context.WithValue(req2.Context(), ctxWorkspaceID, wsID), ctxUser, &AuthUser{ID: userID}))
 	w2 := httptest.NewRecorder()
 	h.ListPeerConversations(w2, req2)
 	if w2.Code != http.StatusOK {

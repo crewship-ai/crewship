@@ -161,8 +161,7 @@ func wiringOf(segment string) authWiring {
 //
 // Every curl that authenticates must carry its OWN complete fd-3 wiring: one
 // config directive, one -K, one redirect, one terminator. A recipe with none of
-// the four is an unauthenticated GET (/results, /standup, /connections,
-// /mission/templates) and is left alone. Anything in between fails at runtime
+// the four is an unauthenticated GET (/mission/templates) and is left alone. Anything in between fails at runtime
 // with a 401 rather than a leak, but is still broken.
 func TestPromptRecipes_AuthHeaderIsReadFromACurlConfigOnFD3(t *testing.T) {
 	for source, prompt := range promptRecipes() {
@@ -192,11 +191,12 @@ var wantAuthenticatedRecipes = map[string]int{
 	// /escalate recipes (ask for a credential, propose one — #2376),
 	// /expose-port and /skills/author.
 	"crewshipSystemPreamble": 6,
-	// /assign, /query, /mission/create, cross-crew /assign, /spawn.
-	"BuildLeadContext": 5,
+	// /assign, /results, /query, /standup, /mission/create, its start and its
+	// status, cross-crew /assign, /connections, file delivery, /spawn.
+	"BuildLeadContext": 11,
 	// /query, /escalate and — since #1754 unlocked delegation for non-leads —
-	// /assign. The /results poll alongside it is an unauthenticated GET.
-	"BuildPeerContext": 3,
+	// /assign with the /results poll that follows it.
+	"BuildPeerContext": 4,
 }
 
 func TestPromptRecipes_EveryAuthenticatedRecipeIsStillThere(t *testing.T) {

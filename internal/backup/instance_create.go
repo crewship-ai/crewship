@@ -228,6 +228,7 @@ type InstanceOptions struct {
 	// DockerOps and CrewContainerName capture crew containers; nil ops
 	// captures none (and a provisioned crew is then recorded as missing).
 	DockerOps         DockerOps
+	AppleContainers   bool // see CreateOptions.AppleContainers
 	CrewContainerName func(id, slug string) string
 	// Quiesce is the controller the window opens on (default:
 	// quiesce.Default()). BusyWait / HoldCap default to the plan's 120 / 20
@@ -421,6 +422,7 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 		return nil, err
 	}
 	for _, w := range workspaces {
+		w.target.AppleContainers = opts.AppleContainers
 		if err := reconcileCrewContainers(ctx, opts.DockerOps, w.target); err != nil {
 			return nil, err
 		}
@@ -541,7 +543,7 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 			contents.MissingContainerCrews = append(contents.MissingContainerCrews, w.target.Slug+"/"+slug)
 			contents.Incomplete = append(contents.Incomplete, IncompleteItem{
 				Kind: IncompleteContainerMissing, Count: 1, Workspace: w.target.ID,
-				Detail: fmt.Sprintf("crew %s in %s had a provisioned container that was gone when the backup ran, so none of its files are in the bundle", slug, w.target.Slug),
+				Detail: missingContainerDetail(w.target, slug, true),
 			})
 		}
 		iw.ContainersCaptured = len(w.capture)

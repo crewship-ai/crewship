@@ -52,7 +52,7 @@ func TestForgedCallerID_CredentialCreate_RejectedUnlessSigned(t *testing.T) {
 
 	adapter := NewCredentialInternalAdapter(&CredentialHandler{db: db, logger: slog.Default()})
 
-	t.Run("forged: privileged caller id with NO signature → 401", func(t *testing.T) {
+	t.Run("forged: privileged caller id with NO signature → 403", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost,
 			"/?workspace_id="+wsID, strings.NewReader(`{"name":"x","value":"y","type":"API_KEY","provider":"ANTHROPIC"}`))
 		// The sidecar would attach the token; a forging agent can set
@@ -61,12 +61,12 @@ func TestForgedCallerID_CredentialCreate_RejectedUnlessSigned(t *testing.T) {
 		r.Header.Set("X-Caller-User-Id", ownerID)
 		w := httptest.NewRecorder()
 		adapter.Create(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401 — an unsigned caller id must be rejected (forged-identity escalation)", w.Code)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 — an unsigned caller id must be rejected (forged-identity escalation)", w.Code)
 		}
 	})
 
-	t.Run("forged: signature minted under a DIFFERENT token → 401", func(t *testing.T) {
+	t.Run("forged: signature minted under a DIFFERENT token → 403", func(t *testing.T) {
 		// An agent that knows neither the master nor the real workspace
 		// token guesses a key. The signature won't verify against the
 		// (validated) X-Internal-Token the request carries.
@@ -78,12 +78,12 @@ func TestForgedCallerID_CredentialCreate_RejectedUnlessSigned(t *testing.T) {
 		r.Header.Set("X-Caller-Signature", internaltoken.SignCaller("attacker-guessed-key", wsID, ownerID))
 		w := httptest.NewRecorder()
 		adapter.Create(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401 — a signature under the wrong key must be rejected", w.Code)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 — a signature under the wrong key must be rejected", w.Code)
 		}
 	})
 
-	t.Run("forged: signature bound to a DIFFERENT caller id → 401", func(t *testing.T) {
+	t.Run("forged: signature bound to a DIFFERENT caller id → 403", func(t *testing.T) {
 		// Replay a signature legitimately minted for another user onto
 		// a request claiming to be the owner.
 		token := internaltoken.DeriveWorkspaceToken(forgedTestMaster, wsID)
@@ -94,8 +94,8 @@ func TestForgedCallerID_CredentialCreate_RejectedUnlessSigned(t *testing.T) {
 		r.Header.Set("X-Caller-Signature", internaltoken.SignCaller(token, wsID, "some-other-user"))
 		w := httptest.NewRecorder()
 		adapter.Create(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401 — a signature bound to another caller id must not authorize this one", w.Code)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 — a signature bound to another caller id must not authorize this one", w.Code)
 		}
 	})
 
@@ -140,14 +140,14 @@ func TestForgedCallerID_CredentialRotate_RejectedUnlessSigned(t *testing.T) {
 		return r
 	}
 
-	t.Run("forged: unsigned privileged caller id → 401", func(t *testing.T) {
+	t.Run("forged: unsigned privileged caller id → 403", func(t *testing.T) {
 		r := newReq()
 		r.Header.Set("X-Internal-Token", internaltoken.DeriveWorkspaceToken(forgedTestMaster, wsID))
 		r.Header.Set("X-Caller-User-Id", ownerID)
 		w := httptest.NewRecorder()
 		adapter.Rotate(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401 — unsigned rotate caller must be rejected", w.Code)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 — unsigned rotate caller must be rejected", w.Code)
 		}
 	})
 

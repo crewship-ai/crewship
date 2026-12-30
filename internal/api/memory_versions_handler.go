@@ -94,6 +94,9 @@ func (h *MemoryVersionsHandler) List(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "path query param required")
 		return
 	}
+	if refuseMemoryText(w, r, path) {
+		return
+	}
 	limit := 20
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
@@ -171,6 +174,9 @@ func (h *MemoryVersionsHandler) Show(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "" {
 		replyError(w, http.StatusBadRequest, "path query param required")
+		return
+	}
+	if refuseMemoryText(w, r, path) {
 		return
 	}
 	content, err := memory.ReadVersion(r.Context(), h.db, wsID, path, sha)

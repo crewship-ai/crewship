@@ -157,6 +157,7 @@ import { ReconnectBanner } from "./messages/reconnect-banner"
 import { AgentStrip, withRunStatus, type AgentStripAgent } from "./agent-strip"
 import { ChatEmptyState } from "./chat-empty-state"
 import type { ChatKind } from "./chat-kind"
+import type { MayWrite } from "./use-may-write"
 import { useChatAgent } from "./chat-agent-context"
 import { ThinkingAvatar } from "./messages/thinking-avatar"
 import { StreamingIndicator } from "./streaming-indicator"
@@ -186,6 +187,9 @@ const ChatIssuePanel = dynamic(() => import("./chat-issue-panel").then((module) 
 })
 
 const NOT_CONNECTED_KEPT = "Not connected — your message is still here. Try again when chat reconnects."
+/** A Sheet whose editor reports nothing keeps a message waiting at most this long. */
+const SHEET_SILENT_LIMIT_MS = 20_000
+const SHEET_CHOICE_TOAST = "sheet-send-choice"
 const NOT_CONNECTED_QUEUE = "Not connected — the queue is unchanged. Try again when chat reconnects."
 
 function getWsUrl(): string {
@@ -238,6 +242,9 @@ interface ChatPanelProps {
   /** direct · routine · issue · agent — decides whether an empty transcript
    *  is something to start or a run that has not written yet. */
   sessionKind?: ChatKind
+  /** Whether the viewer may write here: `no` for a chat they only read through their role. Nothing to write with is shown until it is `yes`. */
+  mayWrite?: MayWrite
+  onRetryMayWrite?: () => void
   /** Pre-populate the chat input with this text on first render. */
   initialInput?: string
   /** When true, `initialInput` is auto-sent once the socket is connected
@@ -340,7 +347,7 @@ export function ChatPanel(props: ChatPanelProps) {
 const PAGE_CONTEXT_FAILED = "The Page did not load. Retry, or remove it to send your message without it."
 const PAGE_CONTEXT_GONE = "You can no longer open this Page. Remove it to send your message without it."
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, pageContextVersion, onPageContextSettled, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", mayWrite = "yes", onRetryMayWrite, initialInput, autoSendInitial, pageContextSlug, pageContextVersion, onPageContextSettled, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -568,7 +575,14 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [agentId, workspaceId, artifactScope, mobilePanel, onMobilePanelChange, design])
   // A restricted account has no WebSocket in any workspace (#2861).
   const sessionRealtime = useAccessMode() === "trusted"
-  const canChat = sessionRealtime || agentMeta?.current_user_can_chat === true
+  const canChat = mayWrite === "yes" && (sessionRealtime || agentMeta?.current_user_can_chat === true)
+  const cannotWrite = mayWrite === "checking"
+    ? "Checking whether you can write in this chat…"
+    : mayWrite === "failed"
+    ? <>We couldn’t check whether you can write in this chat. <button type="button" onClick={onRetryMayWrite} className="rounded-md border px-2 py-1 text-xs text-foreground hover:bg-accent coarse:min-h-[44px]">Retry</button></>
+    : mayWrite === "no"
+    ? "You can read this chat because you manage this workspace, and your reading is recorded. Only the people in the chat and workspace owners and admins can write here."
+    : "You can discover this agent. Ask your administrator for chat access to send messages."
 
   // Bumped to force a history refetch when the server can't replay an in-flight
   // run (resume_reset — the replay buffer overflowed). Rare; a safety net.
@@ -732,6 +746,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     setProjectInputSelection({ scope: projectInputScope, ids })
   }, [projectInputScope])
   useEffect(() => { setProjectInputSelection({ scope: projectInputScope, ids: [] }) }, [projectInputScope])
+  const submitDraftRef = useRef<(() => void) | null>(null)
   const documentDraftRef = useRef<(() => () => boolean) | null>(null)
   const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>, explicit: boolean | (() => void) = false) => {
     if (!canChat || waitingForSignIn) return false
@@ -965,6 +980,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   })
   // The Sheet the message should carry, still opening: its version is not known yet, and nothing else stops it.
   const sheetOpeningRef = useRef(false)
+  // What its editor last said: it is opening, or it will not open. Undefined while it has said nothing.
+  const sheetEditorSays = useRef<"opening" | "failed" | undefined>(undefined)
+  const [sendWithoutSheet, setSendWithoutSheet] = useState<{ scope: string; pageId: string } | null>(null)
   // Only the composer's own send may spend the one-time artifact submission; chips, auto-send and other callers go through sendMessageWithPage untouched.
   // A workbook of this message still becoming a Sheet: Send waits for it, so the message carries the Sheet rather than
   // the file; the Sheet's own choice must be settled too. A Sheet that could not be made holds the message until the
@@ -1031,13 +1049,36 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       ? "The Sheet could not be created, so the message was not sent. Try again, or send the workbook as a plain file."
       : "Opening the Sheet… the message goes once it is open.", { id: notice, duration: Infinity, action: { label: "Cancel", onClick: () => stop.abort() } })
     let shown = gate() as "wait" | "failed"
+    toast.dismiss?.(SHEET_CHOICE_TOAST)
     say(shown)
-    const ready = () => { const state = gate(); if (state !== "ready" && state !== shown) { shown = state; say(state) } return state === "ready" }
+    // An editor that is opening has limits of its own, longer for a large workbook. One that failed or says nothing ends the wait here.
+    let silentSince = Date.now(), unopened = false
+    const ready = () => {
+      const state = gate()
+      if (state !== "ready" && state !== shown) { shown = state; say(state) }
+      const editor = sheetEditorSays.current
+      if (state !== "wait" || !sheetOpeningRef.current || sheetsMaking.current.size > 0 || editor === "opening") silentSince = Date.now()
+      else if (editor === "failed" || Date.now() - silentSince >= SHEET_SILENT_LIMIT_MS) { unopened = true; stop.abort() }
+      return state === "ready"
+    }
     return waitForSheet(ready, Infinity, stop.signal).then(outcome => {
       // Optional: test doubles of the toast library often leave it out; the wait must end either way.
       toast.dismiss?.(notice)
       // Cancelled: nothing went, and the message stays in the composer.
-      if (outcome !== "ready") return false
+      if (outcome !== "ready") {
+        // The Sheet did not open: only the person may let the message go without it.
+        if (unopened && selected && selected === sheetSelection.current) toast.error("The Sheet did not open, so the message was not sent.", {
+          id: SHEET_CHOICE_TOAST, duration: Infinity,
+          description: `Your message is still here.${stagedAttachments?.length ? " Reloading the page removes its attached files." : ""}`,
+          action: { label: "Send without the Sheet", onClick: () => {
+            if (!unopened || selected !== sheetSelection.current || !sheetOpeningRef.current) return
+            unopened = false
+            setSendWithoutSheet({ scope: artifactScope, pageId: selected })
+          } },
+          cancel: { label: "Reload page", onClick: () => window.location.reload() },
+        })
+        return false
+      }
       return new Promise<void>(r => setTimeout(r, 0)).then(() => {
         if (stop.signal.aborted || gate() !== "ready") return false
         return finish()
@@ -1740,6 +1781,24 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
   }, [sheetMessage.stale, sheetTarget?.pageId, sheetHead, sheetSeenVersion])
   sheetOpeningRef.current = sheetMessage.awaitsVersion && !sheetBlocked && !sheetAccess.refusal
+  sheetEditorSays.current = !sheetStatus || sheetStatus.ready ? undefined : sheetStatus.opening ? "opening" : "failed"
+  // The choice belongs to this Sheet in this chat, and only while the Sheet is not open.
+  const sheetOpened = Boolean(sheetSeenVersion)
+  useEffect(() => () => { toast.dismiss?.(SHEET_CHOICE_TOAST) }, [artifactScope, sheetForMessage, sheetOpened])
+  useEffect(() => {
+    if (!sendWithoutSheet) return
+    if (sendWithoutSheet.scope !== artifactScope || (sheetForMessage && sheetForMessage !== sendWithoutSheet.pageId)) { setSendWithoutSheet(null); return }
+    if (sheetForMessage) {
+      // Its workbook leaves the message too: it must not go as a plain file instead.
+      for (const entry of sheetImports.current) if (entry.pageId === sheetForMessage) useComposerStore.getState().removeAttachment(attachmentKey, entry.id)
+      sheetImports.current = sheetImports.current.filter(entry => entry.pageId !== sheetForMessage)
+      setSheetDetached(sheetForMessage)
+      setPhonePick(null)
+      return
+    }
+    setSendWithoutSheet(null)
+    submitDraftRef.current?.()
+  }, [sendWithoutSheet, artifactScope, sheetForMessage, attachmentKey])
   const seenSavedRefusal = useRef<string | null>(null)
   const [approvedSavedRetry, setApprovedSavedRetry] = useState<string | null>(null)
   const savedRetryKey = notRunId && staleRetryPage === sheetForMessage ? JSON.stringify([artifactScope, notRunId, staleRetryPage]) : null
@@ -2521,7 +2580,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // Chat v5 (O1/O3): a run the server reports as running counts as running even
   // when this page did not start it (reload, coming back): working row and Stop
   // until done / message_saved moves the run state on.
-  const v5RunActive = isStreaming || v5RunView.kind === "working"
+  const v5RunActive = isStreaming || v5RunView.kind === "working" || v5RunView.kind === "held"
   // P6: what the running agent is creating shows as Drafting… in Artifacts.
   // V15: the saved attachment behind a tile opens on top of the panel; one not saved yet (still uploading) opens Files.
   const openV5Attachment = useCallback((path: string) => {
@@ -2781,7 +2840,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           <FollowUps prompts={[]} onPick={handleSuggestionClick} forms={askFormList} onPickForm={handleFormClick} disabled={creatingSession}
             show={canChat && !isStreaming && !hasStagedAttachment && turns.length > 0 && turns[turns.length - 1].role === "assistant"} />
         </>}
-        composer={canChat ? <ChatComposer documentDraftRef={documentDraftRef}
+        composer={canChat ? <ChatComposer submitDraftRef={submitDraftRef} documentDraftRef={documentDraftRef}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}
@@ -2807,7 +2866,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           askForm={activeAskForm}
           onCloseAskForm={closeAskForm}
           renderAskTemplate={renderAskTemplate}
-        /> : <><HeldSends sends={heldSends} /><p role="status" className="px-4 py-4 text-body text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
+        /> : <><HeldSends sends={heldSends} /><p role="status" className="px-4 py-4 text-body text-muted-foreground">{cannotWrite}</p></>}
         overlays={<>
           <SlashPalette agentSlug={agentSlug} workspaceId={workspaceId ?? undefined} onCommand={handleSlashCommand} onNewConversation={onNewConversation} onAction={setSlashAction} disabledCommands={paletteDisabledCommands} open={slashPaletteOpen} onOpenChange={setSlashPaletteOpen}
             shortcutOverrides={v5PaletteShortcuts()} />
@@ -2853,7 +2912,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         <div className="flex min-h-0 flex-1 flex-col [@media(max-height:640px)]:min-h-min">
         {mobileIssuePanel}{mobileProposalPanel}{mobileDecisionPanel}
           <ReconnectBanner status={connectionStatus} reason={connectionReason} onRetry={retryConnection} />
-          {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p>}
+          {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p>}
           <div className="flex items-center gap-2 px-4 py-1.5 shrink-0">
             {isGroupChat && (
               <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-micro font-medium text-primary">
@@ -2915,7 +2974,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             {sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
           </div>
-          {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
+          {canChat ? <ChatComposer submitDraftRef={submitDraftRef} documentDraftRef={documentDraftRef}
             agentId={agentId}
             sessionId={sessionId}
             agentName={agentName}
@@ -2940,7 +2999,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             askForm={activeAskForm}
             onCloseAskForm={closeAskForm}
             renderAskTemplate={renderAskTemplate}
-          /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
+          /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">{cannotWrite}</p></>}
         </div>
 
         <SlashPalette
@@ -2976,7 +3035,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     <div className="relative flex h-full">
       <div id="chat-conversation-column" className={chatColumnClass({ narrow: sheetBeside, hidden: viewerOpen ? documentExpanded && (!sheetBeside || chatFolded) : executionProfile === "trusted" && artifactFocus && artifactOpen })}>
         <ReconnectBanner status={connectionStatus} reason={connectionReason} onRetry={retryConnection} />
-        {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p>}
+        {sharedRestrictedChat && <p className="border-b px-4 py-2 text-xs text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p>}
         {/* Who you are talking to, not the session id. The strip carries the
             agent (face, status, role, crew, model, skills, credentials), and
             the origin chip says where a machine-started chat came from. A
@@ -3063,7 +3122,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         {sheetFileRows}
         {sheetAccessRetry}{sheetChip}{docChip}{offer.chip}{resultAction}
         {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
-        {canChat ? <ChatComposer documentDraftRef={documentDraftRef}
+        {canChat ? <ChatComposer submitDraftRef={submitDraftRef} documentDraftRef={documentDraftRef}
           agentId={agentId}
           sessionId={sessionId}
           agentName={agentName}
@@ -3088,7 +3147,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           askForm={activeAskForm}
           onCloseAskForm={closeAskForm}
           renderAskTemplate={renderAskTemplate}
-        /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">You can discover this agent. Ask your administrator for chat access to send messages.</p></>}
+        /> : <><HeldSends sends={heldSends} /><p role="status" className="border-t px-4 py-4 text-sm text-muted-foreground">{cannotWrite}</p></>}
       </div>
 
       {/* The divider between the chat and the panel: dragged, or ←/→; the width is kept per person. */}

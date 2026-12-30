@@ -239,7 +239,8 @@ func TestCraftSkillForExistingAgents_OldInstallation(t *testing.T) {
 	mustExec(t, db, `INSERT INTO skills (id, name, slug, display_name, source, vendor) VALUES ('sk_craft', 'crewship-craft', 'crewship-craft', 'Crewship Craft', 'BUNDLED', 'crewship')`)
 	mustExec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id, enabled, created_at) VALUES
 		('o1', 'off-1', 'sk_craft', 0, '2026-12-01T08:00:00Z'), ('o2', 'off-2', 'sk_craft', 0, '2026-12-01T08:00:00Z')`)
-	if err := Migrate(ctx, db, slog.New(slog.DiscardHandler)); err != nil {
+	// Exercise the historical backfill separately from the later preservation step.
+	if err := MigrateBefore(ctx, db, slog.New(slog.DiscardHandler), "preserve_rc5_choices"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := db.Query(`SELECT agent_id || '/' || skill_id, enabled FROM agent_skills`)

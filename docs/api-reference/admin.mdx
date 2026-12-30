@@ -40,6 +40,10 @@ The operational surface for OWNER and ADMIN roles: workspace stats, user managem
 | `POST` | [/api/v1/admin/instance/people/\{userId\}/reactivate](#post-api-v1-admin-instance-people-userid-reactivate) | Lift a suspension |
 | `POST` | [/api/v1/admin/instance/people/\{userId\}/setup-link](#post-api-v1-admin-instance-people-userid-setup-link) | Issue a new setup link |
 | `DELETE` | [/api/v1/admin/instance/people/\{userId\}/setup-link](#delete-api-v1-admin-instance-people-userid-setup-link) | Void a pending setup link |
+| `GET` | [/api/v1/admin/instance/account-reviews](#get-api-v1-admin-instance-account-reviews) | List accounts to check after the upgrade |
+| `POST` | [/api/v1/admin/instance/account-reviews/\{userId\}](#post-api-v1-admin-instance-account-reviews-userid) | Renew or keep the access of a checked account |
+| `GET` | [/api/v1/admin/instance/invitations](#get-api-v1-admin-instance-invitations) | List open invitations of every workspace |
+| `POST` | [/api/v1/admin/instance/invitations/\{invitationId\}/approve](#post-api-v1-admin-instance-invitations-invitationid-approve) | Approve an invitation after checking the person |
 | `PUT` | [/api/v1/admin/instance/admins/\{userId\}](#put-api-v1-admin-instance-admins-userid) | Name an instance administrator |
 | `DELETE` | [/api/v1/admin/instance/admins/\{userId\}](#delete-api-v1-admin-instance-admins-userid) | Remove a named instance administrator |
 | `GET` | [/api/v1/admin/instance/audit](#get-api-v1-admin-instance-audit) | Instance-level actions, newest first |
@@ -211,7 +215,7 @@ object shown below.
       "status": "WARN",
       "scope": "workspace",
       "name": "work ledger",
-      "message": "1 work item(s) lost their runtime (for example to a server restart) and hold their agent until someone resolves them",
+      "message": "1 work item(s) lost their runtime (for example to a server restart) and hold their agent; check that the agent has ended before you resolve them",
       "next": ["crewship work get cmx…"]
     }
   ],
@@ -749,6 +753,114 @@ Content`.
 | `404` | No such person, or no pending link. |
 | `500` | A write failed. |
 
+## `GET /api/v1/admin/instance/account-reviews`
+
+Lists the accounts nobody has checked since the upgrade. See
+[Accounts suspended by the upgrade](/guides/upgrades#accounts-suspended-by-the-upgrade).
+
+**Auth:** instance administrator. **Request:** no body. **Response:**
+
+```json
+[{ "user_id": "uuid", "email": "person@example.com", "full_name": "Person", "result": "suspended", "evidence": "workspace_link", "instance_administrator": false, "workspaces": ["Team", "Studio"], "otherwise_suspended": false, "suspended_reason": "" }]
+```
+
+`result` is `suspended`, or `listed` for an account that keeps its access.
+`evidence` is `workspace_link`, `administrator_link` or `unrecorded`.
+`otherwise_suspended` means that somebody suspended the account, not the
+upgrade; `suspended_reason` is then their reason.
+
+| Status | Condition |
+|--------|-----------|
+| `200` | The list, which can be empty. |
+| `401` | Missing authentication. |
+| `403` | Caller is not an instance administrator. |
+| `500` | The list could not be read. |
+
+## `POST /api/v1/admin/instance/account-reviews/{userId}`
+
+Records that you checked the person. `renew` ends the password, linked sign-ins,
+sessions and CLI tokens of the account, lifts the suspension by the upgrade and
+returns a new setup link. `keep` takes a listed account off the list and changes
+nothing else.
+
+**Auth:** instance administrator. **Request:** the address you checked and the
+decision:
+
+```json
+{ "email": "person@example.com", "decision": "renew" }
+```
+
+**Response:**
+
+```json
+{ "user_id": "uuid", "email": "person@example.com", "setup_url": "https://crewship.example/reset-password?token=…", "expires_at": "2026-10-06T10:00:00Z", "suspended": false }
+```
+
+`setup_url` and `expires_at` are empty for `keep`, and while `suspended` is
+true: somebody else suspended the account, and that stays.
+
+| Status | Condition |
+|--------|-----------|
+| `200` | Recorded. |
+| `400` | Invalid JSON, or a decision other than `renew` and `keep`. |
+| `401` | Missing authentication. |
+| `403` | Caller is not an instance administrator. |
+| `404` | No such person. |
+| `409` | The account changed or was already checked, `renew` of your own account, or `keep` of a suspended one. |
+| `500` | A write failed. |
+| `503` | The instance URL is unknown; set `CREWSHIP_PUBLIC_URL`. |
+
+## `GET /api/v1/admin/instance/invitations`
+
+Lists the open invitations of every workspace.
+
+**Auth:** instance administrator. **Request:** no body. **Response:**
+
+```json
+[{ "id": "inv", "workspace_id": "ws", "workspace_name": "Team", "email": "person@example.com", "role": "MEMBER", "role_meaning": "…", "guest": false, "invited_by": "owner@example.com", "created_at": "2026-10-01T10:00:00Z", "expires_at": "2026-10-08T10:00:00Z", "approved": false, "account": "none" }]
+```
+
+`account` says what exists for the address: `none`, `not_set_up`, `active` or
+`suspended`.
+
+| Status | Condition |
+|--------|-----------|
+| `200` | The list, which can be empty. |
+| `401` | Missing authentication. |
+| `403` | Caller is not an instance administrator. |
+| `500` | The list could not be read. |
+
+## `POST /api/v1/admin/instance/invitations/{invitationId}/approve`
+
+Approves an invitation after you checked that the address belongs to the right
+person. The person still has to sign in and accept.
+
+**Auth:** instance administrator. **Request:** the workspace, address and role
+you were shown:
+
+```json
+{ "workspace_id": "ws", "email": "person@example.com", "role": "MEMBER" }
+```
+
+**Response:**
+
+```json
+{ "id": "inv", "user_id": "uuid", "email": "person@example.com", "setup_url": "https://crewship.example/reset-password?token=…", "expires_at": "2026-10-06T10:00:00Z" }
+```
+
+`setup_url` and `expires_at` are empty when the person already signs in to the
+account.
+
+| Status | Condition |
+|--------|-----------|
+| `200` | Approved. |
+| `400` | Invalid JSON, or the invitation has no valid address. |
+| `401` | Missing authentication. |
+| `403` | Caller is not an instance administrator. |
+| `409` | The invitation changed or is no longer open, the account is suspended, or the address matches several accounts. |
+| `500` | A write failed. |
+| `503` | The instance URL is unknown; set `CREWSHIP_PUBLIC_URL`. |
+
 ## `PUT /api/v1/admin/instance/admins/{userId}`
 
 Names a person an instance administrator.
@@ -1063,10 +1175,8 @@ workspace regardless of the filter, for the panel beside the list.
       "crew_id": "crew-cuid",
       "credential_id": "cred-cuid",
       "credential_name": "POSTGRES_PASSWORD",
-      "intent": "read the orders table",
       "request_type": "access",
       "decision": "DENY",
-      "reason": "Not bound to this crew.",
       "risk_score": 7,
       "created_at": "2026-09-30T10:00:00Z",
       "decided_at": "2026-09-30T10:00:02Z"
@@ -1522,7 +1632,7 @@ administrator sets them.
 
 | Window | Default | Can be forever | What ages out |
 |--------|---------|----------------|---------------|
-| `routine_runs_days` | 90 | no | Finished routine runs. The last 10 runs of every routine, runs waiting on an approval and runs another run replays are always kept. |
+| `routine_runs_days` | 90 | no | Finished routine runs. The last 10 runs of every routine, runs waiting on an approval and runs another run replays are always kept. A run whose agent called another routine stays as long as the called run. |
 | `approvals_days` | 90 | yes | Decided approvals. Pending approvals and autonomy gates are never deleted. |
 | `audit_days` | forever | yes | Workspace audit entries. |
 | `credential_audit_days` | 90 | yes | Credential reads. The last use stays on the credential. |
@@ -2477,12 +2587,9 @@ warning says they were not checked. `conflicts`: what the `target`
 decided by the same rule the restore applies, so a target that passes here is
 never refused by the restore: an instance bundle restores only to
 `empty_server` (`crewship recover`) or `isolated` (`crewship backup drill`),
-and those two take nothing else; `replace` needs a workspace bundle that is not
-custom (a partial bundle would delete what it does not carry); `new_workspace`
-needs a workspace bundle and `crew` a crew bundle, each with the new name in
-`as_workspace` / `as_crew` — a valid slug that no workspace on this server
-holds, deleted workspaces included (the slug stays reserved). The restore
-itself answers `409` for a taken name. `in_place` restores a workspace or crew
+and those two take nothing else. `replace`, `new_workspace` and `crew` are
+refused in this version for every workspace or crew bundle; `as_workspace` and
+`as_crew` belong to those two new targets. `in_place` restores a workspace or crew
 bundle under its own names (no replace, no new name); an instance bundle is
 refused. `environments`: one runtime check per
 complete container environment the bundle carries — `action` is `restore`,
@@ -2497,7 +2604,7 @@ of each environment. Always an array.
 **Auth:** instance administrator. **Request:**
 
 ```json
-{"path": "/var/lib/crewship/backups/crewship-workspace-lab-20260930T020000Z.tar.zst", "target": "new_workspace", "as_workspace": "lab-restored", "identity": "AGE-SECRET-KEY-1…"}
+{"path": "/var/lib/crewship/backups/crewship-workspace-lab-20260930T020000Z.tar.zst", "target": "in_place", "identity": "AGE-SECRET-KEY-1…"}
 ```
 
 **Response:**
@@ -2508,7 +2615,7 @@ of each environment. Always an array.
   "format": {"ok": true, "version": 3, "converter": false},
   "runtime": {"ok": true, "detail": "Docker is available on this server (linux/amd64)", "warnings": []},
   "unsafe": ["Docker socket mount on ops"],
-  "conflicts": {"ok": true, "detail": "replaces workspace lab on this server; its current data is overwritten"},
+  "conflicts": {"ok": true, "detail": "adds what is missing to the workspace the backup was made of; what is there stays as it is today"},
   "environments": [
     {"crew": "ops", "action": "restore", "platform": "linux/amd64", "host_platform": "linux/amd64", "missing_blobs": 0, "need_bytes": 1450000000, "detail": "linux/amd64, 1.4 GiB of image layers"}
   ]
@@ -4247,15 +4354,10 @@ Returns the Keeper access request audit log -- every credential access and comma
     "crew_id": "crew-uuid",
     "credential_id": "cred-uuid",
     "credential_name": "Anthropic Production",
-    "intent": "Need to call the Claude API to analyze code",
     "request_type": "credential",
-    "command": null,
     "decision": "ALLOW",
-    "reason": "Low-risk API call with clear intent",
     "risk_score": 2,
     "exit_code": null,
-    "ollama_prompt": "...",
-    "ollama_raw_response": "...",
     "created_at": "2025-01-15T10:30:00Z",
     "decided_at": "2025-01-15T10:30:01Z"
   }
@@ -4270,20 +4372,20 @@ Returns the Keeper access request audit log -- every credential access and comma
 | `crew_id` | `string` | Crew the agent belongs to |
 | `credential_id` | `string` | Credential being accessed |
 | `credential_name` | `string` | Credential display name |
-| `intent` | `string` | Agent's stated intent for access |
 | `request_type` | `string` | One of `credential` / `execute` / `skill_review` / `behavior` / `memory_health` / `negative_learning` (see Keeper Phase 2 below) |
-| `command` | `string?` | Shell command (for execute requests); omitted when null |
 | `decision` | `string?` | `ALLOW`, `DENY`, or `ESCALATE` |
-| `reason` | `string?` | LLM-generated explanation |
 | `risk_score` | `integer?` | Risk assessment (1-10 scale) |
 | `exit_code` | `integer?` | Command exit code (for execute requests); omitted when null |
-| `ollama_prompt` | `string?` | Full prompt sent to the Keeper LLM; omitted when null |
-| `ollama_raw_response` | `string?` | Raw LLM response text; omitted when null |
 | `created_at` | `string` | ISO 8601 request timestamp |
 | `decided_at` | `string?` | ISO 8601 decision timestamp |
+| `judge_answered` | `boolean` | The stored answer of the judge holds this decision. `false` does not say why: a rule or a person may have decided otherwise, the answer may be unreadable, or the judge was not asked or not reached |
 
 <Note>
-  Phase 2 request types (`skill_review`, `behavior`, `memory_health`, `negative_learning`) populate the same audit log surface as Phase 1 (`credential`, `execute`) with the same shape. The `intent` column carries the F4 evaluator's structured summary instead of a free-form access reason; the `ollama_prompt` + `ollama_raw_response` capture the LLM evaluation round-trip. Filter by `request_type` to slice the log into per-evaluator views.
+  Phase 2 request types (`skill_review`, `behavior`, `memory_health`, `negative_learning`) populate the same audit log surface as Phase 1 (`credential`, `execute`) with the same shape. Filter by `request_type` to slice the log into per-evaluator views.
+</Note>
+
+<Note>
+  What the agent asked for, the command it wanted to run and what the judge read and answered are stored, but this endpoint, the transition history and the live events do not return them.
 </Note>
 
 <Note>
@@ -4320,8 +4422,6 @@ permission; `404` when the request does not exist; `500` for a database error.
     "agent_name": "Viktor",
     "credential_id": "cred-uuid",
     "credential_name": "Deploy Key",
-    "intent": "Ship the release branch",
-    "command": "gh pr merge 1449",
     "actor_type": "agent",
     "actor_id": "agent-uuid",
     "recorded_at": "2026-07-25T10:30:00Z"
@@ -4330,7 +4430,6 @@ permission; `404` when the request does not exist; `500` for a database error.
     "seq": 2,
     "state": "ALLOW",
     "request_type": "execute",
-    "reason": "Scoped merge with clear intent",
     "risk_score": 2,
     "exit_code": 0,
     "actor_type": "keeper",
@@ -4346,8 +4445,8 @@ permission; `404` when the request does not exist; `500` for a database error.
 | `state` | `string` | The state *entered* by this transition: `PENDING`, `ALLOW`, `DENY`, `ESCALATE`, `DUPLICATE_SUPPRESSED`, or a Phase-2 verdict |
 | `actor_type` | `string` | `agent` (raised the request), `keeper` (decided it), `user` (an operator resolved it), `system` (dedup suppression) |
 | `actor_id` | `string?` | The specific actor, when known |
-| `reason` / `risk_score` / `exit_code` | — | Decision detail at that transition. Omitted where not yet applicable: a `PENDING` has no risk score, and no exit code exists before the command ran |
-| `request_type`, `requesting_agent_id`, `agent_name`, `requesting_crew_id`, `credential_id`, `credential_name`, `intent`, `command` | — | Copied onto every transition so the record stays self-describing if the `keeper_requests` row is later pruned |
+| `risk_score` / `exit_code` | — | Decision detail at that transition. Omitted where not yet applicable: a `PENDING` has no risk score, and no exit code exists before the command ran |
+| `request_type`, `requesting_agent_id`, `agent_name`, `requesting_crew_id`, `credential_id`, `credential_name` | — | Copied onto every transition so the record stays self-describing if the `keeper_requests` row is later pruned |
 | `recorded_at` | `string` | ISO 8601 timestamp of the transition |
 
 | Status | Condition |
@@ -4453,7 +4552,7 @@ DENY routes a blocking `inbox_items` row to the assigned agents' workspace (per 
 
 **F4.2 — post-tool-call behavior monitor.** Fires from `behaviorhook.MaybeEvaluate` (orchestrator `EventPostToolCall` event), sampled at the per-crew rate (default 1-in-5). The evaluator reads the `(tool_name, tool_args_snippet, current crew behavior_mode)` triple and returns ALLOW / DENY / ESCALATE.
 
-`behavior_mode=warn` (default): DENY → non-blocking inbox; agent's NEXT tool call proceeds. `behavior_mode=block`: DENY → blocking inbox + `ShouldBlock=true` in the response so the orchestrator interrupts the agent's next call. Forbidden combination `(autonomy=full + behavior_mode=block)` rejected at API + DB layer.
+`behavior_mode=warn` (default): DENY → non-blocking inbox item, at `full` only a record. `behavior_mode=block`: DENY → `should_block=true` in the response and a blocking inbox item at `strict` and `guided`; at `trusted` only a record. Crewship does not stop the agent: the call has already run and the next one is not held. A caller of this endpoint can act on `should_block` itself. Forbidden combination `(autonomy=full + behavior_mode=block)` rejected at API + DB layer.
 
 **Request body:**
 

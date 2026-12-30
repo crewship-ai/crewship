@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { DecisionAnswer, DecisionForm } from "@/lib/decision-form"
 import { apiFetch } from "@/lib/api-fetch"
+import { readQueuePaused, savedDecision, type DecisionResult } from "@/lib/approval-outcome"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 
 // usePendingApproval — resolves the approval waitpoint a SINGLE routine run is
@@ -25,6 +26,8 @@ export interface PendingWaitpoint {
   step_id: string
   kind: string
   prompt: string
+  /** The viewer may neither read the run nor decide, so the text is left out. */
+  prompt_withheld?: boolean
   invoking_crew_id?: string
   timeout_at: string
   created_at: string
@@ -38,7 +41,7 @@ interface UsePendingApprovalResult {
   /** True while an approve/reject request for this run is in flight. */
   deciding: boolean
   /** Approve or reject the parked run; optional comment becomes the payload. */
-  decide: (approved: boolean, comment?: string, answer?: DecisionAnswer) => Promise<boolean>
+  decide: (approved: boolean, comment?: string, answer?: DecisionAnswer) => Promise<DecisionResult>
   refresh: () => Promise<void>
 }
 
@@ -115,7 +118,7 @@ export function usePendingApproval(
   useRealtimeEvent("inbox.updated", refresh)
 
   const decide = useCallback(
-    async (approved: boolean, comment?: string, answer?: DecisionAnswer): Promise<boolean> => {
+    async (approved: boolean, comment?: string, answer?: DecisionAnswer): Promise<DecisionResult> => {
       if (!workspaceId || !waitpoint) return false
       const key = `${workspaceId}:${waitpoint.token}`
       if (decisionsInFlight.current.has(key)) return false
@@ -143,7 +146,7 @@ export function usePendingApproval(
           setLoading(false)
           setWaitpoint((current) => (current?.token === waitpoint.token ? null : current))
         }
-        return true
+        return savedDecision(await readQueuePaused(res))
       } catch (e) {
         if (scopeEpoch.current === epoch) setError(e instanceof Error ? e.message : String(e))
         return false

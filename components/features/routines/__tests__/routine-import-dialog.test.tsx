@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { toast } from "sonner"
 import { ImportRoutineDialog, definitionAgents } from "../routine-import-dialog"
 
 const h = vi.hoisted(() => ({ fetcher: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: h.fetcher }))
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 vi.mock("@/hooks/use-workspace-agent-directory", () => ({
   useWorkspaceAgentDirectory: () => ({ agents: [{ id: "a1", slug: "scout", name: "Scout", crew_id: "crew_research" }], error: false }),
 }))
@@ -50,6 +51,17 @@ describe("<ImportRoutineDialog>", () => {
     const post = h.fetcher.mock.calls.find(([, init]) => init?.method === "POST")!
     const body = JSON.parse(String(post[1].body))
     expect(body).toMatchObject({ id: "", revision: 0, slug: "weekly-scan", document: { slug: "weekly-scan", name: "Weekly scan", author_crew_id: "crew_research", definition: { name: "weekly-scan" } } })
+  })
+
+  it("warns when the imported draft could not be published", async () => {
+    h.fetcher.mockImplementation(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST" ? json({ ...JSON.parse(String(init.body)), id: "d1", revision: 1, warning: "It uses a GitHub token" }) : json([]))
+    const imported = vi.fn()
+    render(<ImportRoutineDialog workspaceId="ws" crews={crews} defaultCrewId="crew_research" onClose={() => {}} onImported={imported} />)
+    fireEvent.change(screen.getByLabelText("Or paste it"), { target: { value: bundle } })
+    fireEvent.click(screen.getByRole("button", { name: "Import as draft" }))
+    await waitFor(() => expect(imported).toHaveBeenCalledWith("weekly-scan"))
+    expect(toast.warning).toHaveBeenCalledWith(expect.any(String), { description: "It uses a GitHub token" })
   })
 
   it("409 shows a rename field and the reason in words, not a raw status", async () => {

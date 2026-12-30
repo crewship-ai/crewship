@@ -952,6 +952,19 @@ type AuthorMeta struct {
 // to Store.Save. The store enforces author metadata, hash, and the
 // test-run gate; the caller owns the raw DSL JSON + parsed slug.
 type SaveInput struct {
+	// ApprovedBy is the person whose save approves the version when it goes
+	// live; Author.UserID when empty.
+	ApprovedBy string `json:"-"`
+	// OwnerCrewID, when set, is the only crew whose live routine this save may
+	// replace, "" being a routine without one; anything else is
+	// ErrOwnerCrewMismatch. A person's save leaves it nil, because a person may
+	// move a routine between crews.
+	OwnerCrewID *string `json:"-"`
+	// Agent, when set, marks the save as an agent's.
+	Agent *ScheduleAgent `json:"-"`
+	// Reviewed, when set, is what the caller's right to this save was checked
+	// against; a routine that is no longer that is ErrRoutineChanged.
+	Reviewed      *ReviewedRoutine `json:"-"`
 	SourceAgentID string
 	SourceRunID   string // Token-bound active authoring run, never model-authored.
 	ChatOriginID  string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
@@ -1062,6 +1075,11 @@ type TriggerInput struct {
 	// only. Zero means unknown: the schedule then reaches no artifact.
 	CreatorKind   string `json:"-"`
 	CreatorUserID string `json:"-"`
+
+	// Agent is set when an agent saves the routine.
+	Agent *ScheduleAgent `json:"-"`
+	// Kept is set by the save when it left the routine's schedule as it was.
+	Kept *ScheduleKept `json:"-"`
 }
 
 // ListFilters narrows a Store.List query. Zero value = "all
@@ -1182,6 +1200,11 @@ type AgentStepRequest struct {
 	StartedByUserID string `json:"-"`
 	// ReplayOf is the run this run repeats, "" when it is no replay.
 	ReplayOf string `json:"-"`
+	// StillAgreed returns the AgentAccess.Hash a person agreed to, or an error
+	// when that no longer holds. A runner asks after every wait and before it
+	// hands the prompt over, and refuses (ErrAgentAccessChanged) an agent that
+	// has another one. nil when nobody had to agree.
+	StillAgreed func(context.Context) (string, error) `json:"-"`
 
 	// InputGuardAction is the lookout.GuardAction value derived from the
 	// routine's DSL.Guardrails.Input.PromptInjection.Action. Plain string
@@ -1226,6 +1249,10 @@ type PipelineResolver interface {
 // only when Mode == ModeDryRun.
 type RunResult struct {
 	outcomeEvidence map[string]outcomeEvidence // server-only accepted provenance, never authored/output text
+	// refusedCall is the called routine, at any depth, whose version nobody
+	// approved, when that is what failed the run.
+	refusedCall    *VersionRefused
+	unreportedStop bool // a step was stopped and nobody was told, see not_sent.go
 
 	RunID        string `json:"run_id"`
 	PipelineID   string `json:"pipeline_id"`

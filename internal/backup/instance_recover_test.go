@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +92,8 @@ func newInstanceFixture(t *testing.T) *instanceFixture {
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug, status) VALUES ('a_lab', 'c_lab', 'ws_lab', 'Lab agent', 'lab-agent', 'IDLE')`,
 		`INSERT INTO sessions (id, sessionToken, userId, expires) VALUES ('s1', 'tok-1', 'u_admin', '2099-01-01')`,
 		`INSERT INTO user_sessions (id, user_id, expires_at) VALUES ('us1', 'u_lab', '2099-01-01')`,
+		`INSERT INTO browser_sign_ins(slot_hash,n,attempt_hash,session_id,updated_at) VALUES('h',3,'a','us1', '2026-12-27T00:00:00Z')`,
+		`INSERT INTO cli_tokens(id,user_id,name,token_hash,tier,revoked_at) VALUES('t_standard','u_lab','n','h1','STANDARD',NULL),('t_admin','u_admin','n','h2','ADMIN',NULL),('t_ended','u_lab','n','h3','STANDARD','2026-12-01T00:00:00Z')`,
 	} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%v\n%s", err, q)
@@ -258,6 +261,10 @@ func TestInstanceBackupRecoverRoundTrip(t *testing.T) {
 		t.Fatalf("sessions dropped %d, auth rotated %v", rep.SessionsDropped, rep.AuthKeysRotated)
 	}
 
+	if raw, err := json.Marshal(rep); err != nil || !strings.Contains(string(raw), `"cli_tokens_revoked":2`) || !strings.Contains(strings.Join(rep.Notes, "\n"), "issue new tokens for your automations before you resume them") {
+		t.Errorf("the report does not count the revoked CLI tokens: %v, notes %v", err, rep.Notes)
+	}
+
 	// The files came back where a server booting from dataDir looks.
 	for _, p := range []string{
 		filepath.Join(dataDir, "output", "attachments", "ws_e2e_1", f.attSHA[:2], f.attSHA),
@@ -310,8 +317,14 @@ func TestInstanceBackupRecoverRoundTrip(t *testing.T) {
 	if n := count(`SELECT COUNT(*) FROM workspaces`); n != 2 {
 		t.Errorf("workspaces = %d", n)
 	}
-	if n := count(`SELECT COUNT(*) FROM sessions`) + count(`SELECT COUNT(*) FROM user_sessions`); n != 0 {
+	if n := count(`SELECT COUNT(*) FROM sessions`) + count(`SELECT COUNT(*) FROM user_sessions`) + count(`SELECT COUNT(*) FROM browser_sign_ins`); n != 0 {
 		t.Errorf("%d sessions survived the restore", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM cli_tokens WHERE revoked_at IS NULL`); n != 0 {
+		t.Errorf("%d CLI token(s) of the source still work", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM cli_tokens WHERE id IN ('t_standard','t_admin') OR id='t_ended' AND revoked_at='2026-12-01T00:00:00Z'`); n != 3 {
+		t.Errorf("%d CLI token record(s) kept, want 3", n)
 	}
 	for run, wantStatus := range map[string]string{"completed-run": "archived", "interrupted-run": "staged"} {
 		var status string

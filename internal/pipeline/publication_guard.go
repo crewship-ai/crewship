@@ -21,6 +21,10 @@ type publicationQuery interface {
 // consumed by Run or call_pipeline. HEAD0 retains its historical legacy behavior;
 // positive pins select immutable archive content without changing live governance.
 func (s *Store) loadGenericSelected(ctx context.Context, id, workspace string, pin *int) (*Pipeline, error) {
+	return loadGenericSelected(ctx, s.db, id, workspace, pin)
+}
+
+func loadGenericSelected(ctx context.Context, q publicationQuery, id, workspace string, pin *int) (*Pipeline, error) {
 	if pin != nil && *pin < 1 {
 		return nil, ErrPinnedVersionNotFound
 	}
@@ -28,7 +32,7 @@ func (s *Store) loadGenericSelected(ctx context.Context, id, workspace string, p
 	var versionID, raw, hash, fingerprint sql.NullString
 	var noManifest, fingerprintText, physicalText bool
 	var physical string
-	p, err := scanPipeline(s.db.QueryRowContext(ctx, `SELECT `+pipelineColumns+`,head_version,
+	p, err := scanPipeline(q.QueryRowContext(ctx, `SELECT `+pipelineColumns+`,head_version,
  selected_id,selected_raw,selected_hash,selected_fingerprint,selected_manifest IS NULL,typeof(selected_fingerprint)='text',publication_authority_fingerprint,typeof(publication_authority_fingerprint)='text'
  FROM pipelines LEFT JOIN (
  SELECT pipeline_id,version AS selected_version,id AS selected_id,
@@ -102,7 +106,14 @@ func classifyGenericSelection(pin *int, archive, fingerprint sql.NullString, fin
 	return nil
 }
 
-func checkGenericTrigger(ctx context.Context, q publicationQuery, workspace, id string, version *int) error {
+func checkGenericTrigger(ctx context.Context, q sqlExecQuerier, workspace, id string, version *int) error {
+	if err := checkTriggerPublication(ctx, q, workspace, id, version); err != nil {
+		return err
+	}
+	return checkTriggerVersion(ctx, q, workspace, id, version)
+}
+
+func checkTriggerPublication(ctx context.Context, q publicationQuery, workspace, id string, version *int) error {
 	err := checkGenericPublication(ctx, q, id, workspace, version)
 	if errors.Is(err, ErrPublicationGenericRun) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPinnedVersionNotFound) {
 		return fmt.Errorf("%w: %w", ErrInvalidTrigger, err)
@@ -112,7 +123,7 @@ func checkGenericTrigger(ctx context.Context, q publicationQuery, workspace, id 
 
 // CheckGenericScheduleIn validates the stored target, numeric pin and wake in
 // the caller's writer transaction before an inline upsert or approval commits.
-func CheckGenericScheduleIn(ctx context.Context, q publicationQuery, workspace, scheduleID string) error {
+func CheckGenericScheduleIn(ctx context.Context, q sqlExecQuerier, workspace, scheduleID string) error {
 	var target string
 	var wake sql.NullString
 	var pin sql.NullInt64

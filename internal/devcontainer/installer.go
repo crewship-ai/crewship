@@ -21,6 +21,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 var featureIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,49}$`)
@@ -69,10 +70,10 @@ func NewInstaller(docker DockerClient, logger *slog.Logger) *Installer {
 func (inst *Installer) RemoveBrokenAptSources(ctx context.Context, containerID string) error {
 	output, exitCode, err := inst.execInContainer(ctx, containerID, []string{"sh", "-c", removeBrokenAptSourcesScript}, nil)
 	if err != nil {
-		return fmt.Errorf("removing broken apt sources: %w", err)
+		return setupfail.Wrap("apt_sources", "", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("removing broken apt sources: exit code %d: %s", exitCode, output)
+		return setupfail.Exit("apt_sources", "", exitCode, output, nil)
 	}
 	return nil
 }
@@ -101,9 +102,9 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 		return fmt.Errorf("mkdir %s in container: %w", destBase, err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("mkdir %s in container: exit code %d: %s", destBase, exitCode, output)
+		return setupfail.Exit("feature_copy", featureID, exitCode, output, nil)
 	}
-	inst.logger.Debug("destBase created", "path", destBase, "output", output)
+	inst.logger.Debug("destBase created", "path", destBase)
 
 	// Remove the feature's files whatever happens: the rootless Podman copy
 	// never overwrites (tar -k), so a rerun after a failure needs them gone.
@@ -111,9 +112,9 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 	defer func() {
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		out, code, err := inst.execInContainer(cleanCtx, containerID, []string{"rm", "-rf", destDir}, nil)
+		_, code, err := inst.execInContainer(cleanCtx, containerID, []string{"rm", "-rf", destDir}, nil)
 		if err != nil || code != 0 {
-			inst.logger.Warn("failed to clean up feature directory", "id", featureID, "exit_code", code, "output", out, "error", err)
+			inst.logger.Warn("failed to clean up feature directory", "id", featureID, "exit_code", code)
 		}
 	}()
 
@@ -140,15 +141,15 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 	installScript := destDir + "/install.sh"
 	output, exitCode, err = inst.execInContainerInDir(installCtx, containerID, destDir, []string{"bash", "-e", installScript}, env)
 	if err != nil {
-		return fmt.Errorf("executing install.sh for feature %s: %w", featureID, err)
+		return setupfail.Wrap("install.sh", featureID, err)
 	}
 
 	if output != "" {
-		inst.logger.Debug("feature install output", "id", featureID, "output", output)
+		inst.logger.Debug("feature install output", "id", featureID, "output_bytes", len(output))
 	}
 
 	if exitCode != 0 {
-		return fmt.Errorf("install.sh for feature %s exited with code %d: %s", featureID, exitCode, output)
+		return setupfail.Exit("install.sh", featureID, exitCode, output, nil)
 	}
 
 	inst.logger.Info("feature installed", "id", featureID)
@@ -176,7 +177,7 @@ func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string
 				return fmt.Errorf("stream feature archive: %w", err)
 			}
 			if code != 0 {
-				return fmt.Errorf("extract feature archive: exit code %d: %s", code, output)
+				return setupfail.Exit("feature_copy", "", code, output, nil)
 			}
 			return nil
 		}

@@ -281,6 +281,16 @@ describe("formatCost", () => {
 })
 
 describe("what the second review found (#3017)", () => {
+  it("reads the fixed sentences the server sends", () => {
+    expect(humanReason("resolved by cmuxw94hh0001de39519d: runtime confirmed stopped by operator; outcome recorded")).toBe(
+      "outcome recorded — settled by hand",
+    )
+    for (const fixed of [
+      "the run failed before the agent started: the crew did not start (no attempts left after 5)",
+      "the cause is not shown because it may contain private data",
+    ]) expect(humanReason(fixed)).toBe(fixed)
+  })
+
   it("reads a multi-line settled reason without the operator boilerplate", () => {
     expect(humanReason("resolved by cmuxw94hh0001de39519d: runtime confirmed stopped by operator; checked the ERP\nand the bank")).toBe(
       "checked the ERP\nand the bank — settled by hand",

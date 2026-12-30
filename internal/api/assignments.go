@@ -12,10 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -339,8 +341,8 @@ func (h *AssignmentHandler) List(w http.ResponseWriter, r *http.Request) {
 	// filter can never narrow one and not the other (#5603).
 	where := `
 		WHERE (by_agent.crew_id = ? OR to_agent.crew_id = ?)
-		  AND a.workspace_id = ?`
-	args := []any{crewID, crewID, workspaceID}
+		  AND a.workspace_id = ? AND ` + chataudience.AssignmentReadSQL("a")
+	args := append([]any{crewID, crewID, workspaceID}, chataudience.HandedWorkReadArgs(runViewer(r))...)
 
 	// ?assigned_to= takes the assignee's id or slug. Agent slugs are unique
 	// per workspace, and the match is pinned to this workspace, so a slug or
@@ -403,6 +405,7 @@ func (h *AssignmentHandler) List(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "scan assignment", err)
 			return
 		}
+		item.ErrorMessage = setupfail.Optional(item.ErrorMessage)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -456,12 +459,32 @@ func (h *AssignmentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		CreatedAt     string  `json:"created_at"`
 	}
 
-	var a assignmentResult
-	err := h.db.QueryRowContext(r.Context(), `
+	query := `
 		SELECT id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status,
 		       started_at, finished_at, result_summary, error_message, queued_reason, created_at
-		FROM assignments WHERE id = ? AND workspace_id = ?
-	`, assignmentID, wsID).Scan(
+		FROM assignments a WHERE id = ? AND workspace_id = ?`
+	args := []any{assignmentID, wsID}
+	// A crew-bound token sees only work its crew gave or received. The row
+	// carries the task brief and the result, and a sibling crew is not a party
+	// to either.
+	if crew := InternalTokenCrewFromContext(r.Context()); crew != "" {
+		query += ` AND EXISTS (SELECT 1 FROM agents party
+			WHERE party.id IN (a.assigned_by_id, a.assigned_to_id) AND party.crew_id = ?)`
+		args = append(args, crew)
+	}
+	// The task and the result repeat the chat they come from. They are read
+	// with it, and what the caller may not read does not exist for it.
+	reader, err := workReaderFor(r, h.db, wsID)
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve who reads the assignment", err)
+		return
+	}
+	readable, readArgs := reader.assignment()
+	query += ` AND ` + readable
+	args = append(args, readArgs...)
+
+	var a assignmentResult
+	err = h.db.QueryRowContext(r.Context(), query, args...).Scan(
 		&a.ID, &a.WorkspaceID, &a.ChatID, &a.AssignedByID, &a.AssignedToID,
 		&a.Task, &a.Status, &a.StartedAt, &a.FinishedAt,
 		&a.ResultSummary, &a.ErrorMessage, &a.QueuedReason, &a.CreatedAt,
@@ -474,6 +497,7 @@ func (h *AssignmentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "get assignment", err)
 		return
 	}
+	a.ErrorMessage = setupfail.Optional(a.ErrorMessage)
 
 	writeJSON(w, http.StatusOK, a)
 }
@@ -632,7 +656,7 @@ func (h *AssignmentHandler) DispatchAssignment(ctx context.Context, req orchestr
 
 func (h *AssignmentHandler) loadCrewMembers(ctx context.Context, crewID, excludeAgentID string) []orchestrator.CrewMember {
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT a.id, a.slug, a.name, COALESCE(a.role_title, ''), COALESCE(a.description, '')
+		SELECT a.id, a.slug, a.name, COALESCE(a.role_title, ''), COALESCE(a.description, ''), a.memory_enabled
 		FROM agents a
 		WHERE a.crew_id = ? AND a.deleted_at IS NULL AND a.id != ?
 		ORDER BY a.name ASC`, crewID, excludeAgentID)
@@ -645,7 +669,7 @@ func (h *AssignmentHandler) loadCrewMembers(ctx context.Context, crewID, exclude
 	var members []orchestrator.CrewMember
 	for rows.Next() {
 		var m orchestrator.CrewMember
-		if err := rows.Scan(&m.ID, &m.Slug, &m.Name, &m.RoleTitle, &m.Description); err != nil {
+		if err := rows.Scan(&m.ID, &m.Slug, &m.Name, &m.RoleTitle, &m.Description, &m.MemoryEnabled); err != nil {
 			continue
 		}
 		members = append(members, m)

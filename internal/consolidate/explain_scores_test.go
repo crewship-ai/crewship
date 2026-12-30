@@ -17,7 +17,6 @@ func TestExplainProposal_ReturnsScores(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	// Seed a proposal via the real writeProposal path so score_json
 	// gets populated by computeProposalScores + marshalScoresJSON.
@@ -76,11 +75,10 @@ func TestExplainProposal_ReturnsScores(t *testing.T) {
 func TestExplainProposal_PreV91Rows_EmptyScoresObject(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	applyV89Schema(t, db)
 
 	// Insert a workspace + a memory_proposals row WITHOUT score_json
 	// to simulate a pre-v91 row that just defaulted to '{}'.
-	if _, err := db.Exec(`INSERT INTO memory_proposals (id, workspace_id, crew_id, proposal_path, status) VALUES ('mp_pre','ws_x','crew_y','/tmp/p.md','pending')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO memory_proposals (id, workspace_id, crew_id, proposal_path, status) VALUES ('mp_pre','ws_test','crew_test','/tmp/p.md','pending')`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	exp, err := ExplainProposal(context.Background(), db, "mp_pre")

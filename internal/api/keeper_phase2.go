@@ -438,8 +438,9 @@ func (h *KeeperPhase2Handler) HandleSkillReview(w http.ResponseWriter, r *http.R
 		SkillName:        body.SkillName,
 		SkillDescription: body.SkillDescription,
 		WorkspaceID:      body.WorkspaceID,
+		CrewID:           body.CrewID,
 		AgentName:        "system",
-		CrewName:         body.CrewID,
+		CrewName:         keeper.JudgedAgent(r.Context(), h.db, h.logger, body.WorkspaceID, body.CrewID, "").CrewName,
 		LifecycleSnap: skills.LifecycleSnapshot{
 			Current:           skills.LifecycleState(body.LifecycleState),
 			LastUsedAt:        lastUsed,
@@ -560,12 +561,16 @@ func (h *KeeperPhase2Handler) HandleBehavior(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// The caller says who this is about; the record and the card say who it is.
+	judged := keeper.JudgedAgent(r.Context(), h.db, h.logger, body.WorkspaceID, body.CrewID, body.AgentID)
+	body.AgentID, body.AgentName = judged.AgentID, judged.AgentName
 	ctx := scopeKeeperRequest(r.Context(), body.WorkspaceID, body.CrewID, body.AgentID)
 	res, err := h.behaviorEval.Evaluate(ctx, gatekeeper.BehaviorReviewRequest{
 		WorkspaceID:     body.WorkspaceID,
 		CrewID:          body.CrewID,
+		AgentID:         body.AgentID,
 		AgentName:       body.AgentName,
-		CrewName:        body.CrewName,
+		CrewName:        judged.CrewName,
 		BehaviorMode:    pol.BehaviorMode,
 		AutonomyLevel:   pol.AutonomyLevel,
 		ToolName:        body.ToolName,
@@ -773,8 +778,9 @@ type SampledBehaviorInput struct {
 // path); errors are returned so the caller can log them, not retried —
 // the next sampled tool call is the retry.
 func (h *KeeperPhase2Handler) RecordSampledBehavior(ctx context.Context, in SampledBehaviorInput) (string, error) {
+	judged := keeper.JudgedAgent(ctx, h.db, h.logger, in.WorkspaceID, in.CrewID, in.AgentID)
 	return h.persistBehaviorVerdict(ctx, in.Verdict,
-		in.WorkspaceID, in.CrewID, in.AgentID, in.ToolName, in.AgentID)
+		in.WorkspaceID, in.CrewID, judged.AgentID, in.ToolName, judged.AgentName)
 }
 
 func behaviorPriorityForDecision(d gatekeeper.BehaviorDecision) string {
@@ -831,11 +837,12 @@ func (h *KeeperPhase2Handler) HandleMemoryHealth(w http.ResponseWriter, r *http.
 	pol := h.resolvePolicySafe(r.Context(), body.CrewID)
 
 	// memHealth body has no AgentID — health snapshot is crew-scoped.
+	body.CrewName = keeper.JudgedAgent(r.Context(), h.db, h.logger, body.WorkspaceID, body.CrewID, "").CrewName
 	ctx := scopeKeeperRequest(r.Context(), body.WorkspaceID, body.CrewID, "")
 	res, err := h.memHealthEval.Evaluate(ctx, gatekeeper.MemoryHealthRequest{
 		WorkspaceID:        body.WorkspaceID,
 		CrewID:             body.CrewID,
-		AgentName:          body.AgentName,
+		AgentName:          "system",
 		CrewName:           body.CrewName,
 		Snapshot:           body.Snapshot,
 		AgentMDBytes:       body.AgentMDBytes,
@@ -936,6 +943,11 @@ func (h *KeeperPhase2Handler) HandleNegativeLearning(w http.ResponseWriter, r *h
 		return
 	}
 
+	// The caller says who this is about; the lesson, the record and the card go to
+	// who it is.
+	judged := keeper.JudgedAgent(r.Context(), h.db, h.logger, body.WorkspaceID, body.CrewID, body.AgentID)
+	body.AgentID, body.AgentName = judged.AgentID, judged.AgentName
+
 	// #1037: the lesson write target is derived from trusted server state
 	// (the agents row for body.AgentID, scoped to the token's workspace) —
 	// NOT body.AgentMemoryDir, which an internal caller could point at any
@@ -963,8 +975,9 @@ func (h *KeeperPhase2Handler) HandleNegativeLearning(w http.ResponseWriter, r *h
 	res, err := h.negativeEval.Evaluate(ctx, gatekeeper.NegativeLearningRequest{
 		WorkspaceID:    body.WorkspaceID,
 		CrewID:         body.CrewID,
+		AgentID:        body.AgentID,
 		AgentName:      body.AgentName,
-		CrewName:       body.CrewName,
+		CrewName:       judged.CrewName,
 		AgentMemoryDir: memoryDir,
 		Trigger:        gatekeeper.NegativeTrigger(body.Trigger),
 		ToolName:       body.ToolName,

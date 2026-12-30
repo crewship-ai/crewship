@@ -261,6 +261,7 @@ Examples:
 			ID       string `json:"id" yaml:"id"`
 			Priority string `json:"priority" yaml:"priority"`
 			Previous string `json:"previous" yaml:"previous"`
+			Notice   string `json:"notice,omitempty" yaml:"notice,omitempty"`
 		}
 		if err := cli.ReadJSON(resp, &out); err != nil {
 			return err
@@ -269,6 +270,9 @@ Examples:
 		// line is for a person at a terminal.
 		return newFormatter().AutoHuman(out, func() {
 			fmt.Printf("Entry %s: priority %s → %s\n", out.ID, out.Previous, out.Priority)
+			if out.Notice != "" {
+				fmt.Println("Note: " + out.Notice)
+			}
 		})
 	},
 }
@@ -657,7 +661,8 @@ Examples:
 			return err
 		}
 		var body struct {
-			Total int64 `json:"total" yaml:"total"`
+			Total  int64 `json:"total" yaml:"total"`
+			Capped bool  `json:"capped" yaml:"capped"`
 		}
 		if err := cli.ReadJSON(resp, &body); err != nil {
 			return err
@@ -665,6 +670,10 @@ Examples:
 		f := newFormatter()
 		return f.AutoHuman(body, func() {
 			fmt.Println(body.Total)
+			if body.Capped {
+				// Not on stdout: scripts compare the number.
+				fmt.Fprintf(cmd.ErrOrStderr(), "Counting stopped at %d. There are more matching entries.\n", body.Total)
+			}
 		})
 	},
 }

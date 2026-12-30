@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,7 +121,7 @@ func backupIncidentSource(incidentID, userID string) string {
 func (a backupIncidentAlerter) Raised(ctx context.Context, inc *backupplan.Incident, opened bool, detail string) {
 	// The route first: it does not depend on the inbox, which is the part
 	// that fails along with the server.
-	a.channels.Raised(ctx, inc, opened, detail)
+	a.channels.Raised(ctx, inc, opened)
 	admins, err := listInstanceAdmins(ctx, a.db)
 	if err != nil {
 		a.logger.Warn("backup incident: list instance admins", "incident", inc.ID, "error", err)
@@ -129,7 +130,31 @@ func (a backupIncidentAlerter) Raised(ctx context.Context, inc *backupplan.Incid
 	a.deliverToAdmins(ctx, inc, detail, admins)
 }
 
-func (a backupIncidentAlerter) deliverToAdmins(ctx context.Context, inc *backupplan.Incident, detail string, admins []instanceAdminRef) {
+// Unchanged reaches only the channels and admins the incident's last message
+// did not: an item already in an inbox is left as its owner handled it.
+func (a backupIncidentAlerter) Unchanged(ctx context.Context, inc *backupplan.Incident) {
+	a.channels.Unchanged(ctx, inc)
+	admins, err := listInstanceAdmins(ctx, a.db)
+	if err != nil {
+		a.logger.Warn("backup incident: list instance admins", "incident", inc.ID, "error", err)
+		return
+	}
+	var untold []instanceAdminRef
+	var told []string
+	for _, ad := range admins {
+		id := "ibx_" + ad.WorkspaceID + "_" + inbox.KindMessage + "_" + backupIncidentSource(inc.ID, ad.ID)
+		if slices.Contains(inc.InboxItemIDs, id) {
+			told = append(told, id)
+			continue
+		}
+		untold = append(untold, ad)
+	}
+	if len(untold) > 0 {
+		a.deliverToAdmins(ctx, inc, "", untold, told...)
+	}
+}
+
+func (a backupIncidentAlerter) deliverToAdmins(ctx context.Context, inc *backupplan.Incident, detail string, admins []instanceAdminRef, already ...string) {
 	body := inc.Message
 	if detail != "" {
 		body += "\n\n" + detail
@@ -152,7 +177,7 @@ func (a backupIncidentAlerter) deliverToAdmins(ctx context.Context, inc *backupp
 	if inc.RunID != nil {
 		payload["run_id"] = *inc.RunID
 	}
-	var ids []string
+	ids := append([]string{}, already...)
 	for _, ad := range admins {
 		if ad.WorkspaceID == "" {
 			a.logger.Info("backup incident: instance admin belongs to no workspace, so has no inbox", "user", ad.Email, "incident", inc.ID)

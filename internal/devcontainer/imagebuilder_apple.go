@@ -386,7 +386,6 @@ func (b *AppleContainerBuilder) build(ctx context.Context, contextDir, tag strin
 		if onLog != nil {
 			onLog(line)
 		}
-		b.logger.Debug("container build", "line", line)
 	}
 	// A scanner error — an over-long line, most plausibly — ends the read
 	// while the CLI is still writing. Retiring the watchdog here would leave

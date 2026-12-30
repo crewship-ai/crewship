@@ -53,6 +53,10 @@ Or `CREWSHIP_CONTAINER_PROVIDER=apple`. An unrecognised value fails startup.
 isolation controls exist on the Docker path only (see [Limits](#limits-stated-plainly)).
 Set `apple` explicitly if you want this runtime on a host that also has Docker.
 
+If Docker is not reachable when the server starts, `auto` can select Apple
+Containers. If your deployment requires agent–sidecar isolation, set `docker`
+explicitly instead of `auto`.
+
 ## Provisioning builds the image, it does not commit one
 
 On Docker, provisioning runs every step inside a temporary container and ends in
@@ -135,6 +139,14 @@ for what floats, why, and how to stop it.
 policy. None of those are applied here, and Apple's CLI has no flag for several
 of them.
 
+<Warning>
+  On Apple Containers, treat the agent and sidecar as part of the same trust
+  boundary. Images with programs that grant elevated privileges may allow an
+  agent to act with the crew’s authority. If your deployment requires
+  agent–sidecar isolation, select the Docker provider explicitly and use a
+  verified, non-privileged configuration.
+</Warning>
+
 What *is* applied: a read-only rootfs, an init process for reaping, the
 container running as UID 1001, four process rlimits (`core=0`, `nofile`,
 `nproc`, `fsize`) that every `container exec` inherits, an in-memory `/secrets`
@@ -168,6 +180,10 @@ the chat as a status line. A crew that sets none of them sees nothing.
   creates — and refuses to create a container without. It is reported as
   unenforced in exactly one case: a deployment with no sidecar binary configured
   at all.
+
+  This is a network restriction. It is not a guarantee that processes inside
+  the container are isolated from each other; see **Less isolation than the
+  Docker provider** above.
 
   The bind source is **not** the install location. `crewship-sidecar` and
   `entrypoint.sh` are resolved next to the `crewship` executable

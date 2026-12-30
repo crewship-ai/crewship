@@ -130,7 +130,7 @@ function AgentRow({ workspaceId, agent }: { workspaceId: string; agent: Workspac
         </span>
       ) : (
         <>
-          {toolkits.map((t) => (
+          {toolkits.filter((t) => !t.suspended).map((t) => (
             <span
               key={`${t.toolkit}:${t.user_id}`}
               title={`${t.toolkit} · ${t.mode}`}

@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -56,13 +57,14 @@ func (h *AssignmentHandler) createOutcomeInboxItem(ctx context.Context, assignme
 		title       sql.NullString
 		ownerUserID sql.NullString
 		agentName   sql.NullString
+		open        bool
 	)
 	err := h.db.QueryRowContext(ctx, `
-		SELECT COALESCE(NULLIF(a.mission_id,''),NULLIF(a.group_id,''),a.chat_id), m.identifier, m.title, m.owner_user_id, ag.name
+		SELECT COALESCE(NULLIF(a.mission_id,''),NULLIF(a.group_id,''),a.chat_id), m.identifier, m.title, m.owner_user_id, ag.name, `+chataudience.AssignmentOpenSQL("a")+`
 		  FROM assignments a
 		  LEFT JOIN missions m ON m.id = COALESCE(NULLIF(a.mission_id,''),NULLIF(a.group_id,''),a.chat_id)
 		  LEFT JOIN agents ag ON ag.id = a.assigned_to_id
-		 WHERE a.id = ?`, assignmentID).Scan(&missionID, &identifier, &title, &ownerUserID, &agentName)
+		 WHERE a.id = ?`, assignmentID).Scan(&missionID, &identifier, &title, &ownerUserID, &agentName, &open)
 	if err != nil {
 		h.logger.Warn("create outcome inbox item: load assignment", "error", err, "assignment_id", assignmentID)
 		return err
@@ -87,7 +89,13 @@ func (h *AssignmentHandler) createOutcomeInboxItem(ctx context.Context, assignme
 	// NEEDS_HUMAN at all — a run can say only "outcome: NEEDS_HUMAN" and
 	// nothing else, and the card must still say something useful rather
 	// than render an empty body.
+	//
+	// The card goes to managers who may not read the chat the work came from,
+	// so what the agent said about it stays out then.
 	reason := ""
+	if !open {
+		result = ""
+	}
 	if cp := orchestrator.ParseCheckpoint(result); cp.Parsed {
 		switch {
 		case cp.Blockers != "":

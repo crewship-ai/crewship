@@ -4,12 +4,11 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 )
 
 func TestRetiredCredentialErasureUpgrade(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "upgrade.db"))
+	db, err := Open(beforeNamedMigrationPath(t, "retired_credential_erasure"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +63,7 @@ func TestRetiredCredentialErasureUpgrade(t *testing.T) {
 func TestRetiredCredentialUpgradeRefusesIncompleteErasure(t *testing.T) {
 	for _, fault := range []string{"field-ignore", "material-ignore"} {
 		t.Run(fault, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "upgrade.db"))
+			db, err := Open(beforeNamedMigrationPath(t, "retired_credential_erasure"))
 			if err != nil {
 				t.Fatal(err)
 			}

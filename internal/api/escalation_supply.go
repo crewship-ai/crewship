@@ -91,15 +91,15 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 	}
 
 	var status, chatID, crewID, fromSlug, fromAgentID, fromAgentName, escalationType string
-	var credentialID, initiatorUserID, agentGaveUpAt sql.NullString
+	var credentialID, agentGaveUpAt sql.NullString
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT e.status, e.chat_id, e.crew_id, a.slug, a.id, COALESCE(a.name, ''), e.type,
-		       e.credential_id, a.created_by_user_id, e.agent_gave_up_at
+		       e.credential_id, e.agent_gave_up_at
 		FROM escalations e
 		JOIN agents a ON a.id = e.from_agent_id
 		WHERE e.id = ? AND e.workspace_id = ?
 	`, escalationID, workspaceID).Scan(&status, &chatID, &crewID, &fromSlug, &fromAgentID, &fromAgentName,
-		&escalationType, &credentialID, &initiatorUserID, &agentGaveUpAt)
+		&escalationType, &credentialID, &agentGaveUpAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			replyError(w, http.StatusNotFound, "escalation not found")
@@ -119,14 +119,6 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 	if !h.allowEscalationCredentialWrite(w, r, credentialID) {
 		return
 	}
-	if h.refuseCredentialSelfApproval(w, r, secondApproverInput{
-		workspaceID: workspaceID, crewID: crewID, chatID: chatID, escalationID: escalationID,
-		escalationType: escalationType, fromSlug: fromSlug, action: "supply",
-		credentialID: credentialID, initiatorUserID: initiatorUserID,
-	}) {
-		return
-	}
-
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	tx, err := h.db.BeginTx(r.Context(), nil)
@@ -139,6 +131,19 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 			h.logger.Warn("supply credential: rollback", "error", rbErr)
 		}
 	}()
+
+	// Supplying a value approves the request, so it takes the same second
+	// person, checked in the transaction that stores the value.
+	if err := requireIndependentApprover(r.Context(), tx, originEscalation, escalationID, workspaceID, credentialID.String, user.ID); err != nil {
+		_ = tx.Rollback() // the audit below needs the writer
+		if !h.replyApprovalRefused(w, r, err, approvalAttempt{
+			workspaceID: workspaceID, crewID: crewID, chatID: chatID, escalationID: escalationID,
+			fromSlug: fromSlug, action: "supply",
+		}) {
+			replyInternalError(w, h.logger, "supply credential: second approver", err)
+		}
+		return
+	}
 
 	var (
 		credID, credName, credType string

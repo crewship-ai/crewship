@@ -9,14 +9,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
-// archivedSchema is the v-archive table the compactor copies rows into
-// before deleting. Matches the columns archiveBucket INSERTs.
-const archivedSchema = `
-CREATE TABLE journal_entries_archived (
-	id TEXT PRIMARY KEY, workspace_id TEXT, crew_id TEXT, agent_id TEXT, mission_id TEXT,
-	ts TEXT, archived_at TEXT, entry_type TEXT, severity TEXT, priority TEXT DEFAULT 'normal',
-	actor_type TEXT, actor_id TEXT, summary TEXT, compressed_payload TEXT, original_size_bytes INTEGER);`
-
 // --- now / parseTS ---------------------------------------------------------------
 
 func TestCompactorNow_InjectedClock(t *testing.T) {
@@ -90,9 +82,6 @@ func TestCompactor_DefaultOlderThanAndNilLogger(t *testing.T) {
 func TestCompactor_ArchivesBeforeDelete(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(archivedSchema); err != nil {
-		t.Fatalf("archive schema: %v", err)
-	}
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
 

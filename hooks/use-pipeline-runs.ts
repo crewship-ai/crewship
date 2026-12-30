@@ -57,6 +57,8 @@ type StatusFilter = "all" | "active" | "completed" | "failed"
 interface ListResponse {
   rows: PipelineRun[] | null
   count: number
+  // Some runs are left out because this person may not read them.
+  withheld?: boolean
 }
 
 // usePipelineRuns drives the /activity Runs sub-tab. Hot-paths:
@@ -83,6 +85,7 @@ export function usePipelineRuns(
   // Loading from the first render: until the first answer an empty list is not "no runs".
   const [loading, setLoading] = useState(!!workspaceId)
   const [error, setError] = useState<string | null>(null)
+  const [withheld, setWithheld] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
 
   // inFlightRef gates a poll-driven refresh from cancelling a still-
@@ -97,6 +100,7 @@ export function usePipelineRuns(
   const refresh = useCallback(async () => {
     if (!workspaceId) {
       setRuns([])
+      setWithheld(false)
       setLoading(false)
       setError(null)
       return
@@ -128,6 +132,7 @@ export function usePipelineRuns(
         return
       }
       setRuns(rows ?? [])
+      setWithheld(data?.withheld === true)
     } catch (e) {
       if (ctrl.signal.aborted) return
       setError(e instanceof Error ? e.message : String(e))
@@ -172,5 +177,5 @@ export function usePipelineRuns(
   useRealtimeEvent("pipeline.run.completed", refresh)
   useRealtimeEvent("pipeline.run.failed", refresh)
 
-  return { runs, loading, error, refresh }
+  return { runs, withheld, loading, error, refresh }
 }

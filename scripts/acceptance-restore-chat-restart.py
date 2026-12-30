@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,12 +34,11 @@ def verify_messages(rows, expected, chat, agent):
             require(row[field] == original[field], "message mismatch: " + field)
 
 
-def verify_bindings(db, bindings):
-    for workspace, chat, agent in bindings:
-        rows = db.execute("SELECT c.id, a.id FROM chats c JOIN agents a ON a.id=c.agent_id "
-                          "JOIN workspaces w ON w.id=c.workspace_id AND w.id=a.workspace_id "
-                          "WHERE w.id=? AND c.id=?", (workspace, chat)).fetchall()
-        require(rows == [(chat, agent)], "chat or agent workspace mismatch")
+def verify_bindings(db, workspace, chats, agent):
+    rows = db.execute("SELECT c.id, a.id FROM chats c JOIN agents a ON a.id=c.agent_id "
+                      "JOIN workspaces w ON w.id=c.workspace_id AND w.id=a.workspace_id "
+                      "WHERE w.id=? ORDER BY c.id", (workspace,)).fetchall()
+    require(rows == sorted((chat, agent) for chat in chats), "chat or agent workspace mismatch")
 
 
 def verify_restart(before, after):
@@ -79,7 +79,18 @@ def seed_messages(db, data, chat, agent, owner):
             messages.append(row)
         require(db.execute("UPDATE chats SET message_count=2 WHERE id=? AND agent_id=? AND created_by=?",
                            (chat, agent, owner)).rowcount == 1, "wrong source chat")
-    return messages
+        identity = os.fstat(stream.fileno())
+    return messages, identity
+
+
+def verify_transcript(path, expected, identity=None):
+    require(path.resolve() == path and path.is_file(), "missing or unowned transcript")
+    with path.open("rb") as stream:
+        current = os.fstat(stream.fileno())
+        require(stat.S_ISREG(current.st_mode) and current.st_nlink == 1
+                and (identity is None or os.path.samestat(identity, current)), "unowned transcript")
+        rows = [json.loads(line) for line in stream]
+    require(rows == expected, "transcript messages differ")
 
 
 def restore_counts(stdout):
@@ -111,13 +122,11 @@ def restore_counts(stdout):
     return " ".join(counts) or "no_counts"
 
 
-def target_id(result, ws):
-    target = result["restored_workspace_id"]
+def verify_restore(result, ws):
     require(result["result"] == "ok" and result["rows_inserted"] > 0 and result["report_id"]
             and not result.get("incomplete") and not result.get("dropped_crew_filesystems"),
             "incomplete restore")
-    require(target and target != ws, "missing or reused workspace")
-    return target
+    require(result["restored_workspace_id"] == ws, "restored into another workspace")
 
 
 def exercise(binary, name, nonce):
@@ -178,7 +187,7 @@ def exercise(binary, name, nonce):
         env = dict(PATH=os.environ["PATH"], HOME=str(home), CREWSHIP_CONFIG=str(home / "client.yaml"),
                    CREWSHIP_SERVER=url)
 
-        def cli(*args, stdin="", workspace=ws):
+        def cli(*args, stdin="", workspace=ws, output=True):
             command = [str(binary), "--server", url]
             if workspace:
                 command.extend(["--workspace", workspace, "--format", "json"])
@@ -187,7 +196,7 @@ def exercise(binary, name, nonce):
             if proc.returncode != 0 and args[:2] == ("backup", "restore"):
                 raise RuntimeError(f"restore exit={proc.returncode} " + restore_counts(proc.stdout))
             require(proc.returncode == 0, f"{stage} {args[0]} failed ({proc.returncode})")
-            if workspace:
+            if workspace and output:
                 return json.loads(proc.stdout)
 
         cli("login", "--email", EMAIL, "--password-stdin", stdin=password + "\n", workspace=None)
@@ -197,12 +206,16 @@ def exercise(binary, name, nonce):
     agent = "c" + secrets.token_hex(12)
     with connect() as db:
         fixture(db, ws, owner, agent)
-    chat = cli("chat", "create", "reader")["id"]
+    # One chat stays, the other is deleted after the backup.
+    kept, lost = (cli("chat", "create", "reader")["id"] for _ in range(2))
+    require(kept != lost, "one chat instead of two")
     with connect() as db:
-        expected = seed_messages(db, data, chat, agent, owner)
-    verify_messages(cli("chat", chat), expected, chat, agent)
+        seeded = {chat: seed_messages(db, data, chat, agent, owner) for chat in (kept, lost)}
+    messages = {chat: rows for chat, (rows, _) in seeded.items()}
+    transcript = data / "output" / "conversations" / (lost + ".jsonl")
+    for chat in (kept, lost):
+        verify_messages(cli("chat", chat), messages[chat], chat, agent)
 
-    slug = "restored-" + secrets.token_hex(6)
     with tempfile.NamedTemporaryFile(dir=manifest.parent) as key:
         key.write(secrets.token_hex(32).encode())
         key.flush()
@@ -213,17 +226,28 @@ def exercise(binary, name, nonce):
                 and not created.get("incomplete") and not created.get("missing_container_crews")
                 and bundle.resolve(strict=True) == bundle and bundle.parent == data / "backups"
                 and bundle.is_file(), "invalid workspace backup")
-        result = cli("backup", "restore", str(bundle), "--as-workspace", slug, *flags)
-        target = target_id(result, ws)
+        cli("chat", "delete", lost, "--yes", output=False)
+        with connect() as db:
+            verify_bindings(db, ws, (kept,), agent)
+            require(not db.execute("SELECT 1 FROM conversation_messages WHERE session_id=?", (lost,)).fetchall(),
+                    "deleted chat kept its messages")
+        # DeleteChat keeps the JSONL. Move only our original file out of the
+        # server's data directory so a database-only restore cannot pass.
+        verify_transcript(transcript, messages[lost], seeded[lost][1])
+        parked = Path(tempfile.mkdtemp(dir=manifest.parent)) / transcript.name
+        transcript.rename(parked)
+        verify_transcript(parked, messages[lost], seeded[lost][1])
+        require(not os.path.lexists(transcript), "transcript still present before dry run")
+        # The dry run lists the people, the restore confirms exactly these.
+        people = cli("backup", "restore", str(bundle), "--dry-run", *flags)
+        require([p["server_id"] for p in people["people_to_confirm"]] == [owner] and people["confirm_people"],
+                "unexpected people in the backup")
+        require(not os.path.lexists(transcript), "dry run recreated transcript")
+        verify_restore(cli("backup", "restore", str(bundle), "--confirm-people", people["confirm_people"], *flags), ws)
 
     with connect() as db:
-        rows = db.execute("SELECT c.id,c.agent_id FROM chats c JOIN workspaces w ON w.id=c.workspace_id "
-                          "WHERE w.id=? AND w.slug=?", (target, slug)).fetchall()
-        require(len(rows) == 1, "expected exactly one restored chat")
-        restored, mapped = rows[0]
-        require(restored and mapped and restored != chat and mapped != agent, "fork reused source IDs")
-        bindings = ((ws, chat, agent), (target, restored, mapped))
-        verify_bindings(db, bindings)
+        verify_bindings(db, ws, (kept, lost), agent)
+    verify_transcript(transcript, messages[lost])
     subprocess.run([str(HELPER), "restart", name], check=True, timeout=720)
     after = json.loads(manifest.read_text())
     verify_restart(before, after)
@@ -231,11 +255,12 @@ def exercise(binary, name, nonce):
     with connect() as db:
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
                 and not db.execute("PRAGMA foreign_key_check").fetchall(), "database integrity failure")
-        verify_bindings(db, bindings)
+        verify_bindings(db, ws, (kept, lost), agent)
     fresh = login("restart-client")
-    verify_messages(fresh("chat", restored, workspace=target), expected, restored, mapped)
-    verify_messages(fresh("chat", chat, workspace=ws), expected, chat, agent)
-    print(f"Verified encrypted fork and fresh CLI login, PID {before['pid']} -> {after['pid']}, two messages")
+    for chat in (lost, kept):
+        verify_messages(fresh("chat", chat), messages[chat], chat, agent)
+        verify_transcript(transcript.with_name(chat + ".jsonl"), messages[chat])
+    print(f"Verified encrypted restore of a deleted chat and fresh CLI login, PID {before['pid']} -> {after['pid']}, four messages")
 
 
 def main():

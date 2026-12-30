@@ -196,6 +196,8 @@ export async function exportCrewManifest(
   if (!crew) throw new Error(`crew "${slug}" not found`)
   if (str(crew.services_json) === REDACTED) throw new Error(`crew "${slug}": private service configuration cannot be exported; use the original manifest`)
 
+  if ((crew.environment as Json | undefined)?.configuration_visible === false) throw new Error(`crew "${slug}": only an owner, an admin or a manager of this crew can export it, because the manifest holds its full configuration`)
+
   let agents: Json[]
   try { agents = rowsOf(await read(`/api/v1/agents?crew_id=${crew.id}`), "agents") } catch (e) { throw new Error(`list agents: ${e instanceof Error ? e.message : e}`) }
   let servers: Json[] = []

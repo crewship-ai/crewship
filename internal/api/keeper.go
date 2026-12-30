@@ -234,16 +234,19 @@ func (h *KeeperHandler) GetRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type requestRow struct {
-		ID                string  `json:"id"`
-		RequestingAgentID string  `json:"requesting_agent_id"`
-		RequestingCrewID  string  `json:"requesting_crew_id"`
-		CredentialID      string  `json:"credential_id"`
-		Intent            string  `json:"intent"`
-		Decision          *string `json:"decision"`
-		Reason            *string `json:"reason"`
-		RiskScore         *int    `json:"risk_score"`
-		CreatedAt         string  `json:"created_at"`
-		DecidedAt         *string `json:"decided_at"`
+		ID                string `json:"id"`
+		RequestingAgentID string `json:"requesting_agent_id"`
+		RequestingCrewID  string `json:"requesting_crew_id"`
+		CredentialID      string `json:"credential_id"`
+		// Intent and Reason are for the run that made the request, see
+		// keeperRequestWords. Any other run of the agent gets neither.
+		Intent         *string `json:"intent"`
+		Decision       *string `json:"decision"`
+		Reason         *string `json:"reason"`
+		ReasonWithheld bool    `json:"reason_withheld,omitempty"`
+		RiskScore      *int    `json:"risk_score"`
+		CreatedAt      string  `json:"created_at"`
+		DecidedAt      *string `json:"decided_at"`
 		// RequestType lets a polling agent tell an access escalation from an
 		// execute one without re-submitting, and ApprovalConsumedAt is how it
 		// learns an ALLOW is still spendable: NULL means the approval (if the
@@ -286,6 +289,11 @@ func (h *KeeperHandler) GetRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if crew := InternalTokenCrewFromContext(r.Context()); crew != "" && row.RequestingCrewID != crew {
+		replyError(w, http.StatusNotFound, "request not found")
+		return
+	}
+
 	// Agent scoping (#2574): the sidecar's poll route passes the ACTING agent
 	// so a sibling sharing the crew container cannot read a peer's request
 	// rows — intent, decision and risk of another agent's credential asks are
@@ -294,6 +302,19 @@ func (h *KeeperHandler) GetRequest(w http.ResponseWriter, r *http.Request) {
 	if acting := r.URL.Query().Get("agent_id"); acting != "" && acting != row.RequestingAgentID {
 		replyError(w, http.StatusNotFound, "request not found")
 		return
+	}
+
+	intent, reason, err := h.keeperRequestWords(r.Context(), requestID, r.URL.Query().Get("run_id"))
+	if err != nil {
+		h.logger.Error("keeper: who may read the reason", "error", err)
+		replyError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !intent {
+		row.Intent = nil
+	}
+	if !reason && row.Reason != nil {
+		row.Reason, row.ReasonWithheld = nil, true
 	}
 
 	writeJSON(w, http.StatusOK, row)
@@ -344,22 +365,27 @@ func scrubJudgeText(s string) string {
 	return judgeScrubber.Scrub(s)
 }
 
-// loadConversationHistory fetches the last N messages from the agent's most recent
-// active chat. Returns a formatted string for the Keeper prompt, or "" if unavailable.
-
-func (h *KeeperHandler) loadConversationHistory(ctx context.Context, agentID string) string {
+// conversationHistory is what the judge reads: the end of the chat the asking run
+// was started in. An agent talks with several people, so a run without such a
+// chat gets no history, not the one of another run. When there is none, why says
+// the reason.
+func (h *KeeperHandler) conversationHistory(ctx context.Context, workspace, agent, run string) (history, why string) {
 	if h.conversations == nil {
-		return ""
+		return "", noChatUnreadable
 	}
-
-	// Find the agent's most recent active chat
-	var chatID string
-	err := h.db.QueryRowContext(ctx, `
-		SELECT id FROM chats
-		WHERE agent_id = ? AND status = 'ACTIVE'
-		ORDER BY created_at DESC LIMIT 1`, agentID).Scan(&chatID)
+	if run == "" {
+		return "", noChatUnclear
+	}
+	named, chatID, err := h.keeperRunChat(ctx, workspace, agent, run)
 	if err != nil {
-		return ""
+		h.logger.Warn("keeper: read the start of the asking run", "error", err)
+		return "", noChatUnreadable
+	}
+	if chatID == "" {
+		if named {
+			return "", noChatUnclear
+		}
+		return "", noChatAtAll
 	}
 
 	// #1041: read only the tail. Read(ctx, chatID, 0, 0) loaded the ENTIRE
@@ -369,8 +395,9 @@ func (h *KeeperHandler) loadConversationHistory(ctx context.Context, agentID str
 	// with an O(maxMessages) ring buffer and returns the newest N oldest-first,
 	// exactly what the manual slice below produced.
 	msgs, err := h.conversations.ReadTail(ctx, chatID, keeperConvHistoryLimit)
-	if err != nil || len(msgs) == 0 {
-		return ""
+	if err != nil {
+		h.logger.Warn("keeper: read the chat of the asking run", "error", err)
+		return "", noChatUnreadable
 	}
 
 	var sb strings.Builder
@@ -380,6 +407,9 @@ func (h *KeeperHandler) loadConversationHistory(ctx context.Context, agentID str
 			continue
 		}
 		content := m.Content
+		if content == "" {
+			continue // nothing to judge: a reply stopped before its first word
+		}
 		if len(content) > 300 {
 			content = content[:300] + "..."
 		}
@@ -388,5 +418,10 @@ func (h *KeeperHandler) loadConversationHistory(ctx context.Context, agentID str
 	// Scrubbed HERE, at the one point both credential paths load history, so the
 	// prompt, the model call and the stored audit row are clean by construction
 	// rather than by three callers each remembering to do it.
-	return scrubJudgeText(sb.String())
+	if history = scrubJudgeText(sb.String()); history != "" {
+		return history, ""
+	}
+	// The chat of an agent that a webhook started is empty: the event is not
+	// written into it. The chat of a routine or a schedule holds its task.
+	return "", noChatAtAll
 }

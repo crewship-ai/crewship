@@ -315,7 +315,8 @@ func loadLessonsLocked(ctx context.Context, path string) (lessonFile, error) {
 	if err := ctx.Err(); err != nil {
 		return lessonFile{}, fmt.Errorf("lesson: load cancelled: %w", err)
 	}
-	data, err := os.ReadFile(path)
+	// The file sits in a folder the agent can write to.
+	data, err := memory.ReadPlainFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return lessonFile{}, nil
 	}

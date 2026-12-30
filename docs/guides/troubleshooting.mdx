@@ -617,21 +617,21 @@ crewship db repair-ledger --local             # apply it (stop crewshipd first)
 The repair refuses if the database names a migration this binary does not
 have at all. That means a *different* Crewship migrated it, not a
 renumbered one, and no renumbering can make this binary's assumptions
-true. Then, and only then:
+true.
 
 <Warning>
-Restore your last backup with the matching binary
-(`crewship db restore-snapshot`), or install a binary new enough to
-include the migration. Wiping the DB is the last resort and destroys your
-data — move it aside, never delete it.
+Keep the server stopped. Install a version that includes the migration.
+If you need to downgrade, use the newer binary to restore the matching
+pre-migration snapshot first. Follow [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade).
 </Warning>
 
 ```bash
-crewship doctor                                  # confirm the issue
-crewship db restore-snapshot --list              # prefer this over wiping
-mv ~/.crewship/crewship.db ~/.crewship/crewship.db.bak
-crewship start                                   # fresh DB, replays migrations
+crewship doctor
+crewship db restore-snapshot --list --local
 ```
+
+Listing snapshots changes nothing. The restore checks whether old access
+would return. If it refuses, keep the current database in place.
 
 **Maintainer-side:** two guards cover this now. The **Migration Lint** CI
 workflow catches a colliding version pre-merge, and new migrations take

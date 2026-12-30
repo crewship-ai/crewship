@@ -18,6 +18,7 @@ func TestPendingReasonClassificationPersists(t *testing.T) {
 		{"interrupted", context.Canceled, "retry_backoff"},
 		{"missing", ErrPinnedVersionNotFound, "version_missing"},
 		{"inactive", ErrRoutineNotActive, "routine_inactive"},
+		{"other workspace's crew", ErrAuthorCrewUnknown, "dispatch_failed"},
 		{"failure", errors.New("private diagnostic"), "dispatch_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,6 +34,9 @@ func TestPendingReasonClassificationPersists(t *testing.T) {
 			}
 			if got.ReasonCode != tc.reason {
 				t.Fatalf("reason=%q want %q", got.ReasonCode, tc.reason)
+			}
+			if errors.Is(tc.err, ErrAuthorCrewUnknown) && (got.Status != "failed" || !strings.Contains(got.LastError, "crew is not in this workspace")) {
+				t.Fatalf("status %q, reason text %q", got.Status, got.LastError)
 			}
 		})
 	}

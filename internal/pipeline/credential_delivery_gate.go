@@ -52,6 +52,9 @@ type CredentialDeliveryRefusedError struct {
 }
 
 func (e *CredentialDeliveryRefusedError) Error() string {
+	if e.Reason == reasonGitHubBroker {
+		return fmt.Sprintf("credential %q was refused: %s", e.Name, githubBrokerHint)
+	}
 	return fmt.Sprintf("credential delivery refused: %q (%s) to %s: %s", e.Name, e.CredentialID, e.Consumer, e.Reason)
 }
 
@@ -66,6 +69,8 @@ const templatedDestinationHint = "the step's URL takes its host from a template,
 func refusalHint(reason string) string {
 	const approveStep = "an owner or admin must approve this routine step (save, approve or enable the routine as owner or admin)"
 	switch reason {
+	case reasonGitHubBroker:
+		return githubBrokerHint
 	case creddelivery.ReasonSealedUnapprovedDestination:
 		return approveStep
 	case creddelivery.ReasonUnapprovedDestination:
@@ -162,6 +167,12 @@ func decidePipelineDelivery(ctx context.Context, db *sql.DB, m vaultCredentialMe
 	consumer := creddelivery.ConsumerPipeline
 	if _, ok := credentialTargetFrom(ctx); ok {
 		consumer = creddelivery.ConsumerOutboundHTTP
+	}
+	if refusedByGitHubBroker(m) {
+		if fn := credentialDecisionAuditor.Load(); fn != nil && db != nil && m.id != "" {
+			(*fn)(ctx, db, m.id, map[string]any{"outcome": "refused", "reason": reasonGitHubBroker, "consumer": string(consumer), "purpose": "routine_step", "enforced": true})
+		}
+		return &CredentialDeliveryRefusedError{CredentialID: m.id, Name: m.name, Consumer: consumer, Reason: reasonGitHubBroker}
 	}
 	d := creddelivery.Decide(creddelivery.Input{
 		CredentialID:        m.id,

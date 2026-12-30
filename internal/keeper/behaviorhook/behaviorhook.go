@@ -48,6 +48,7 @@ import (
 	"sync/atomic"
 
 	"github.com/crewship-ai/crewship/internal/hooks"
+	"github.com/crewship-ai/crewship/internal/keeper"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
 	"github.com/crewship-ai/crewship/internal/policy"
 )
@@ -70,6 +71,18 @@ type Hook struct {
 	sampleEvery atomic.Int64
 	mu          sync.Mutex
 	counters    map[string]*atomic.Int64 // crew_id -> tool-call counter
+	judged      Judged
+}
+
+// Judged names the agent and the crew of a tool call for the model, and says
+// whom the call is billed to. An event carries only their IDs.
+type Judged func(ctx context.Context, workspaceID, crewID, agentID string) keeper.Judged
+
+// WithJudged sets the lookup. A hook without one judges "an agent" and bills
+// the crew. Call it before the hook is installed.
+func (h *Hook) WithJudged(f Judged) *Hook {
+	h.judged = f
+	return h
 }
 
 // New constructs a Hook. ev + policyResolver are required; nil-checks
@@ -122,15 +135,14 @@ var ErrNotConfigured = errors.New("behaviorhook: evaluator or policy resolver no
 // dropped most of what it learned.
 //
 // Verdict is nil when the evaluator itself failed (fail-soft: nothing was
-// learned, so there is nothing to route); Blocked is non-nil exactly when the
-// next tool call must be interrupted.
+// learned, so there is nothing to route); Blocked is non-nil exactly when
+// block mode flags the verdict. It is journaled and stops no tool call.
 type Sample struct {
 	// Verdict is the evaluator's full result — decision, reason, risk, and the
 	// pre-computed PolicyDecision that says where the verdict belongs
 	// (journal-only, inbox, or blocking inbox). Nil on an evaluator error.
 	Verdict *gatekeeper.BehaviorReviewResult
-	// Blocked is the interrupt for the next tool call: DENY in block mode ×
-	// strict/guided, or ESCALATE in block mode × strict/guided, or the
+	// Blocked is what block mode flags: DENY in block mode at any level, or ESCALATE in block mode × strict/guided, or the
 	// fail-closed policy-resolve error.
 	Blocked *hooks.BlockedError
 }
@@ -138,8 +150,7 @@ type Sample struct {
 // MaybeEvaluate is the sampling gate. Returns a nil Sample for the common
 // case (this call was not sampled). A non-nil Sample means the evaluator ran
 // (or the policy resolve failed closed): route Verdict to the journal/inbox
-// per its PolicyDecision, and treat a non-nil Blocked as an interrupt for the
-// next tool call.
+// per its PolicyDecision, and journal a non-nil Blocked.
 //
 // The block path returns a *hooks.BlockedError so the orchestrator
 // can reuse its existing errors.As(*hooks.BlockedError) detection
@@ -214,11 +225,16 @@ func (h *Hook) MaybeEvaluateEvery(ctx context.Context, ec hooks.EventContext, ev
 		}, nil
 	}
 
+	judged := keeper.Judged{AgentName: "an agent", CrewName: "a crew"}
+	if h.judged != nil {
+		judged = h.judged(ctx, ec.WorkspaceID, ec.CrewID, ec.AgentID)
+	}
 	res, err := h.ev.Evaluate(ctx, gatekeeper.BehaviorReviewRequest{
 		WorkspaceID:     ec.WorkspaceID,
 		CrewID:          ec.CrewID,
-		AgentName:       ec.AgentID,
-		CrewName:        ec.CrewID, // crew name not in EventContext; ID is fine for prompt
+		AgentID:         judged.AgentID,
+		AgentName:       judged.AgentName,
+		CrewName:        judged.CrewName,
 		BehaviorMode:    p.BehaviorMode,
 		AutonomyLevel:   p.AutonomyLevel,
 		ToolName:        ec.ToolName,

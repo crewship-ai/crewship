@@ -22,7 +22,9 @@ test events and adds its whole package duration exactly once to the six worker
 package durations. That combined metric has its own measured baseline (median
 6477 s over 8 green push and merge_group runs, 2026-12-24 to 2026-12-25) and an
 explicit erosion alarm (`RACE_COMBINED_ALARM_SECONDS`) that fails pull requests,
-merge groups and main pushes. The alarm is 10363 s, 1.6 x the baseline. The first
+merge groups and main pushes. The alarm is 12000 s, 1.85 x the
+baseline and 1.54 x the 7779 s median of the newest green runs, until it is
+re-measured after rc.6 is merged. The first
 baseline, 4166 s (2026-11-03 to 2026-11-05), came from a fast window and fell
 behind a suite that grew from about 9100 to 10200 tests; its 5200 s and then
 temporary 6000 s alarms ejected merge groups whose tests all passed (#4761).

@@ -148,6 +148,18 @@ describe("answer", () => {
     expect(send).toBeEnabled()
   })
 
+  it.each([
+    [true, "Answer saved. Waiting for an administrator to resume the queue. (event #14)"],
+    [undefined, "Answer delivered — run asg_2 (event #14)"],
+  ])("says what the run waits for when the server says queue_paused: %s", async (queue_paused, text) => {
+    onAct.mockResolvedValueOnce({ ...receipt("answer"), queue_paused })
+    mount(card())
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }))
+    fireEvent.change(screen.getByRole("textbox", { name: /your answer/i }), { target: { value: "ok" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(text))
+  })
+
   it("sends the text through onAct and flips to the receipt without a reload", async () => {
     onAct.mockResolvedValueOnce(receipt("answer"))
     mount(card())

@@ -2,9 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,7 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/conversation"
 )
 
-func TestBackupForkBootstrappedChat(t *testing.T) {
+func TestBackupBringsBackADeletedChat(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("CREWSHIP_DATA_DIR", root)
@@ -67,21 +70,29 @@ func TestBackupForkBootstrappedChat(t *testing.T) {
 	created(h.Create, post("/api/v1/admin/backups", map[string]string{"scope": "workspace", "passphrase": pass}), &bundle)
 	require.True(t, bundle.Encrypted)
 	require.NotEmpty(t, bundle.Path)
-	rr := postRestore(t, h, owner, ws, map[string]any{
-		"as_workspace": "restored-chat", "path": bundle.Path, "passphrase": pass, "allow_plaintext_legacy": false,
+	// Somebody deletes the chat, its transcript with it.
+	mustExec(t, db, "DELETE FROM chats WHERE id=?", chat)
+	require.NoError(t, store.SyncSession(t.Context(), chat))
+	deleteTranscript(t, output, chat)
+	gone, err := store.Read(t.Context(), chat, 0, 0)
+	require.NoError(t, err)
+	require.Empty(t, gone)
+
+	rr := postRestoreConfirmed(t, h, owner, ws, map[string]any{
+		"path": bundle.Path, "passphrase": pass, "allow_plaintext_legacy": false,
 	})
-	require.Equal(t, http.StatusOK, rr.Code)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	var res backupRestoreResponse
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &res))
 	require.NotEmpty(t, res.ReportID)
-	require.NotEmpty(t, res.RestoredWorkspaceID)
-	require.NotEqual(t, ws, res.RestoredWorkspaceID)
 
-	var fork string
-	require.NoError(t, db.QueryRowContext(t.Context(),
-		"SELECT id FROM chats WHERE workspace_id=? AND created_by=?", res.RestoredWorkspaceID, owner).Scan(&fork))
-	require.NotEqual(t, chat, fork)
-	messages, err := store.Read(t.Context(), fork, 0, 0)
+	// A server that starts afterwards reads the same chat.
+	again := conversation.NewStore(output, log, conversation.WithDB(db))
+	defer again.Close()
+	var back string
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT id FROM chats WHERE workspace_id=? AND created_by=?", ws, owner).Scan(&back))
+	require.Equal(t, chat, back)
+	messages, err := again.Read(t.Context(), back, 0, 0)
 	require.NoError(t, err)
 	require.Len(t, messages, 2)
 	require.Equal(t, conversation.RoleUser, messages[0].Role)
@@ -90,4 +101,17 @@ func TestBackupForkBootstrappedChat(t *testing.T) {
 	require.Equal(t, conversation.RoleAssistant, messages[1].Role)
 	require.Equal(t, "answer", messages[1].Content)
 	require.Equal(t, "ok", res.Result, "insert mismatches: %d", len(res.RowsInsertedShortfalls))
+}
+
+func deleteTranscript(t *testing.T, root, chat string) {
+	t.Helper()
+	removed := 0
+	require.NoError(t, filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.Contains(path, chat) {
+			removed++
+			return os.Remove(path)
+		}
+		return err
+	}))
+	require.NotZero(t, removed, "the chat has no transcript file")
 }

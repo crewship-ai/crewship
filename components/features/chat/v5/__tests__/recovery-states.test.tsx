@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { HistoryLoadError, historyLoadErrorDetails } from "../states/history-load-error"
 import { ConversationUnavailable } from "../states/conversation-unavailable"
 import { runStateView } from "@/hooks/use-run-state"
+import { parseChatRunState } from "@/lib/chat-run-state"
+import { V5StopNotice } from "../states/v5-run-states"
 
 describe("HistoryLoadError", () => {
   const at = new Date("2026-12-02T10:00:00Z")
@@ -59,6 +61,25 @@ describe("runStateView", () => {
     expect(runStateView({ runState: { status: "running", partialSaved: false } })).toMatchObject({ kind: "working" })
     expect(runStateView({ runState: { status: "stopped", partialSaved: false } })).toEqual({ kind: "stopped", label: "Stopped" })
     expect(runStateView({ runState: { status: "completed", partialSaved: false } })).toEqual({ kind: "none" })
+  })
+  it("never says working or stopped about a run nobody can speak for", () => {
+    const view = (raw: object, isStreaming = false) => runStateView({ runState: parseChatRunState(raw), isStreaming })
+    expect(view({ status: "running", held_reason: "needs_reconciliation" })).toMatchObject({ kind: "held" })
+    expect(view({ status: "running", held_reason: "needs_reconciliation", stop_state: "refused" })).toMatchObject({ kind: "held", stopState: "refused" })
+    expect(view({ status: "running", stop_state: "unconfirmed" }, true)).toMatchObject({ kind: "held", stopState: "unconfirmed" })
+    expect(view({ status: "stopped", stop_state: "command_may_finish" })).toEqual({ kind: "stopped", label: "Stopped", stopState: "command_may_finish" })
+    expect(view({ status: "running", stop_state: "something new" })).toMatchObject({ kind: "working" })
+  })
+  it.each([
+    ["refused", "The stop did not reach the agent.", /may still be running\. Press Stop to try again\..*cancelled separately/],
+    ["unsupported", "Stopping this agent is not verified on this server.", /may still be running/],
+    ["unconfirmed", "The stop could not be confirmed.", /may still be running/],
+    ["command_may_finish", "The agent has stopped.", /may still finish, with its effects/],
+    [undefined, "Crewship lost track of this run.", /may still be running/],
+  ] as const)("explains the stop state %s", (state, title, body) => {
+    render(<V5StopNotice stopState={state} />)
+    expect(screen.getByText(title)).toBeInTheDocument()
+    expect(screen.getByText(body)).toBeInTheDocument()
   })
   it("claims a saved partial only when the server confirmed it", () => {
     expect(runStateView({ runState: { status: "interrupted", partialSaved: true }, agentName: "Ada" })).toEqual({

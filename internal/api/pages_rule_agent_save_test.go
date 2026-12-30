@@ -201,6 +201,9 @@ func TestPageRuleRights_RoutineSaveIsOnHold(t *testing.T) {
 	server := httptest.NewServer(g.router)
 	t.Cleanup(server.Close)
 	store := pipeline.NewStore(db)
+	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
+	t.Cleanup(func() { writer.Close() })
+	store.SetAuditJournal(writer)
 	runs := pipeline.NewRunStore(db)
 	exec := pipeline.NewExecutor(store, pipeline.NewResolver(db), nil, nil).WithRunStore(runs).
 		WithCrewshipActions(newCrewshipActions(server.URL, runTokenSaveMaster, policy.NewResolver(db), db, newTestLogger()))

@@ -106,9 +106,10 @@ Prints `Escalation <id> resolved.` on success.
 
 Resolving works even after the agent stopped waiting — that is the point of the two deadlines. When it does, the response carries `agent_still_waiting: false` and a note naming what the answer did and did not accomplish: the decision is recorded and an approved credential proposal is activated in the vault for the next run, but the run that asked has already finished without it and is not resumed.
 
-Resolving a `CREDENTIAL` escalation is refused with **403** when the caller is
-recorded as the owner of the agent that raised it — including a workspace OWNER,
-which is not exempt. Two independent things put that
+Approving, redirecting or supplying a `CREDENTIAL` escalation is refused with **403**
+when the caller had a part in the request: they started the run, set up or last
+changed what started it, or answer for the agent. A workspace OWNER is not exempt.
+`--action reject` is always possible for whoever may resolve it. Two independent things put that
 [segregation of duties](/guides/credentials#segregation-of-duties-second-approver)
 rule in force, and **either is sufficient**:
 

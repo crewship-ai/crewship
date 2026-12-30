@@ -1,7 +1,7 @@
 /** Recovery belongs to the verified browser user, never a subsequent login. */
 export function purgeOtherE2Recovery(userId: string | null) {
-  if (typeof sessionStorage === "undefined") return
   try {
+    if (typeof sessionStorage === "undefined") return // Throws where the browser blocks site data.
     for (const key of Object.keys(sessionStorage)) {
       const prefix = ["chat-proposal:", "chat-decision:"].find(value => key.startsWith(value))
       if (!prefix) continue
@@ -13,8 +13,8 @@ export function purgeOtherE2Recovery(userId: string | null) {
 }
 
 export function purgeE2SourceRecovery(workspaceId: string, userId: string, sourceId: string) {
-  if (typeof sessionStorage === "undefined") return
   try {
+    if (typeof sessionStorage === "undefined") return // Throws where the browser blocks site data.
     for (const key of Object.keys(sessionStorage)) {
       const prefix = ["chat-proposal:", "chat-decision:"].find(value => key.startsWith(value))
       if (!prefix) continue

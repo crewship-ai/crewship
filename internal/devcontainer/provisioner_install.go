@@ -21,6 +21,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 func (p *Provisioner) aggregateFeatureRequirements(features []*ResolvedFeature, rootEnv map[string]string) AggregatedRequirements {
@@ -282,7 +283,7 @@ func (p *Provisioner) installResolvedFeatures(ctx context.Context, containerID s
 				Step:       ProvStepFeatureInstall,
 				Feature:    feature.Metadata.ID,
 				Status:     ProvStatusFailed,
-				Error:      err.Error(),
+				Error:      setupfail.Wrap(ProvStepFeatureInstall, feature.Metadata.ID, err).Error(),
 				DurationMs: elapsedMs(start),
 			})
 			return fmt.Errorf("installing feature %s: %w", feature.Metadata.ID, err)
@@ -307,9 +308,9 @@ func (p *Provisioner) runFeatureLifecycleCommands(ctx context.Context, container
 			continue
 		}
 		cmds := NormalizeCommand(feature.Metadata.PostCreateCommand)
-		for _, cmd := range cmds {
+		for i, cmd := range cmds {
 			p.logger.Info("running feature postCreateCommand",
-				"feature", feature.Metadata.ID, "cmd", cmd)
+				"feature", feature.Metadata.ID)
 			// strict mode — fail loud on first error, matches install.sh behavior.
 			output, exitCode, err := exec(ctx, containerID,
 				[]string{"bash", "-c", "set -e\n" + cmd},
@@ -317,15 +318,14 @@ func (p *Provisioner) runFeatureLifecycleCommands(ctx context.Context, container
 				[]string{"HOME=/home/agent", "USER=agent"},
 			)
 			if err != nil {
-				return fmt.Errorf("feature %s postCreateCommand: %w", feature.Metadata.ID, err)
+				return setupfail.Wrap("postCreateCommand", feature.Metadata.ID, err).At(i+1, len(cmds))
 			}
 			if exitCode != 0 {
-				return fmt.Errorf("feature %s postCreateCommand exit %d: %s",
-					feature.Metadata.ID, exitCode, output)
+				return setupfail.Exit("postCreateCommand", feature.Metadata.ID, exitCode, output, nil).At(i+1, len(cmds))
 			}
 			if output != "" {
 				p.logger.Debug("feature postCreateCommand output",
-					"feature", feature.Metadata.ID, "output", output)
+					"feature", feature.Metadata.ID, "output_bytes", len(output))
 			}
 		}
 	}
@@ -433,7 +433,7 @@ func verifyBinariesResolveWithEnv(ctx context.Context, containerID string, bins 
 		return fmt.Errorf("verify adapter binaries %v: %w", bins, err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("adapter CLI image verification failed (%v): %s", bins, strings.TrimSpace(output))
+		return setupfail.Exit("agent_cli_check", "", exitCode, output, nil)
 	}
 	return nil
 }
@@ -466,7 +466,7 @@ func (p *Provisioner) runPostCreateCommands(ctx context.Context, containerID str
 		return nil
 	}
 
-	for _, cmd := range cmds {
+	for i, cmd := range cmds {
 		// strict mode — fail loud on first error, matches install.sh behavior.
 		output, exitCode, err := exec(ctx, containerID,
 			[]string{"bash", "-c", "set -e\n" + cmd},
@@ -474,13 +474,13 @@ func (p *Provisioner) runPostCreateCommands(ctx context.Context, containerID str
 			[]string{"USER=agent", "HOME=/home/agent"},
 		)
 		if err != nil {
-			return fmt.Errorf("postCreateCommand %q: %w", cmd, err)
+			return setupfail.Wrap("postCreateCommand", "", err).At(i+1, len(cmds))
 		}
 		if output != "" {
-			p.logger.Debug("postCreateCommand output", "cmd", cmd, "output", output)
+			p.logger.Debug("postCreateCommand output", "output_bytes", len(output))
 		}
 		if exitCode != 0 {
-			return fmt.Errorf("postCreateCommand %q exited with code %d: %s", cmd, exitCode, output)
+			return setupfail.Exit("postCreateCommand", "", exitCode, output, nil).At(i+1, len(cmds))
 		}
 	}
 
@@ -681,13 +681,13 @@ func (p *Provisioner) cleanupMiseBuildCache(ctx context.Context, containerID str
 }
 
 // installFeatureRetryingNetwork reruns a feature whose install broke off on a
-// download (transientBuildFailure), as the image build does. Feature
+// download (setupfail.IsTransient), as the image build does. Feature
 // installers are written to be rerun: they check what is already in place.
 func (p *Provisioner) installFeatureRetryingNetwork(ctx context.Context, containerID string, feature *ResolvedFeature, opts map[string]any) error {
 	var err error
 	for attempt := 1; attempt <= buildNetworkAttempts; attempt++ {
 		err = p.installer.InstallFeature(ctx, containerID, feature, opts)
-		if err == nil || ctx.Err() != nil || !transientBuildFailure.MatchString(err.Error()) || attempt == buildNetworkAttempts {
+		if err == nil || ctx.Err() != nil || !setupfail.IsTransient(err) || attempt == buildNetworkAttempts {
 			return err
 		}
 		p.logger.Warn("feature install hit a network failure; retrying", "feature", feature.Metadata.ID, "attempt", attempt)

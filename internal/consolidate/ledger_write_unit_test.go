@@ -17,8 +17,6 @@ func ledgerUnitDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db := openDB(t)
 	t.Cleanup(func() { _ = db.Close() })
-	applyV89Schema(t, db)
-	applyLedgerSchema(t, db)
 	return db
 }
 

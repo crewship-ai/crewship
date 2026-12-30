@@ -107,10 +107,11 @@ func TestOnboardingSetup_Happy(t *testing.T) {
 	if err := db.QueryRow("SELECT slug FROM crews WHERE id=?", res.CrewID).Scan(&crewSlug); err != nil || crewSlug != "solo" {
 		t.Errorf("crew row missing/wrong: %q err=%v", crewSlug, err)
 	}
-	// Agent row exists.
+	// Agent row exists, and its creator is the person setting up.
 	var agSlug string
-	if err := db.QueryRow("SELECT slug FROM agents WHERE id=?", res.AgentID).Scan(&agSlug); err != nil || agSlug != "pilot" {
-		t.Errorf("agent missing/wrong: %q err=%v", agSlug, err)
+	var creator sql.NullString
+	if err := db.QueryRow("SELECT slug, created_by_user_id FROM agents WHERE id=?", res.AgentID).Scan(&agSlug, &creator); err != nil || agSlug != "pilot" || creator.String != uid {
+		t.Errorf("agent missing/wrong: %q created by %q err=%v", agSlug, creator.String, err)
 	}
 	for _, slug := range []string{"crewship-craft", "crewship-excel"} {
 		var skills int

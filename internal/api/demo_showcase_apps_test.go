@@ -43,10 +43,7 @@ func TestDemoAppsAreAcceptedWhole(t *testing.T) {
 			Manifest      struct {
 				Files []struct{ Path, Content string }
 			}
-			AttachedFiles []struct {
-				Path      string
-				MediaType string `json:"media_type"`
-			} `json:"attached_files"`
+			AttachedFiles []artifactFileEntry `json:"attached_files"`
 		}
 		rr := m.do("wsowner", "GET", page, "")
 		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &state) != nil || state.LatestVersion != version || len(state.AttachedFiles) != len(app.Attached) {
@@ -65,12 +62,25 @@ func TestDemoAppsAreAcceptedWhole(t *testing.T) {
 				t.Errorf("%s: %s in version %d: %d, %d rows", item.Slug, collection, version, rr.Code, len(data.Documents))
 			}
 		}
-		// What a card of the library downloads.
+		// Measure the prepared card. A cold request may legitimately return
+		// originals when its shared deadline expires under -race. The timeout
+		// and recovery paths are covered by TestCardTriesASlowPictureAgainLater.
+		for _, file := range state.AttachedFiles {
+			if file.Size <= cardPictureWorth || !file.Inline {
+				continue
+			}
+			if _, final := m.f.r.pages.cardPicture(t.Context(), rbacWS, file.AttachedFile); !final {
+				t.Fatalf("%s: could not prepare %s", item.Slug, file.Path)
+			}
+		}
 		rr = m.do("wsowner", "GET", "/api/v1/pages/"+item.Slug+"/preview", "")
 		var preview contentPreviewResponse
 		var shown appPreviewBody
 		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &preview) != nil || preview.State != "ready" || json.Unmarshal(preview.Body, &shown) != nil {
 			t.Fatalf("%s: preview %d", item.Slug, rr.Code)
+		}
+		if item.Slug == "meet-crewship" && len(shown.Images) != 8 {
+			t.Fatalf("%s: expected all eight pictures, got %d", item.Slug, len(shown.Images))
 		}
 		originals := 0
 		for _, image := range shown.Images {

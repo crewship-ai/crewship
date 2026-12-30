@@ -214,3 +214,10 @@ a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.g
 5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps.go:generic-api-key:373
 5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps_realtime_test.go:generic-api-key:58
 5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps_realtime_test.go:generic-api-key:59
+
+# Made-up test values, not credentials: the repeated-digit ENCRYPTION_KEY, a cut-off token and a decoy token (the next commit builds them from parts).
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/api/pipeline_governance_secrets_test.go:generic-api-key:25
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/api/pipeline_governance_secrets_test.go:generic-api-key:159
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/auth/internaltoken/github_placeholder_test.go:generic-api-key:18
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/server/keeper_secrets_sec_test.go:generic-api-key:16
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/sidecar/github_broker_test.go:github-pat:22

@@ -335,7 +335,7 @@ describe("JudgeModelsCard — running an evaluator now", () => {
   }
 
   it("runs the evaluator the row is about, and shows the verdict", async () => {
-    routeWithRun({ request_id: "kpr_bhv_1", decision: "ESCALATE", reason: "this tool call looks like exfiltration" })
+    routeWithRun({ request_id: "kpr_bhv_1", decision: "ESCALATE", risk_score: 7 })
     render(<JudgeModelsCard workspaceId="ws1" />)
 
     await openDetail()
@@ -346,14 +346,12 @@ describe("JudgeModelsCard — running an evaluator now", () => {
         expect.objectContaining({ method: "POST" }),
       ),
     )
-    // The verdict, in the evaluator's own words. "Done" would be the one useless
-    // outcome of asking a judge a question.
-    expect(await screen.findByText(/exfiltration/i)).toBeTruthy()
-    expect(screen.getByText(/ESCALATE/)).toBeTruthy()
+    // The verdict and its risk. What the judge wrote is not sent, and the row says so.
+    expect(await screen.findByText("ESCALATE, risk 7. The reason is not shown.")).toBeTruthy()
   })
 
   it("maps the config slot to the evaluator it configures", async () => {
-    routeWithRun({ request_id: "kpr_skr_1", decision: "ALLOW", reason: "still in use" })
+    routeWithRun({ request_id: "kpr_skr_1", decision: "ALLOW", risk_score: 1 })
     render(<JudgeModelsCard workspaceId="ws1" />)
 
     await openDetail()

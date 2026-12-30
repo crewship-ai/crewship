@@ -137,6 +137,9 @@ Changing the default chooses a profile for subsequent creations. The server
 requires a qualified profile for each stored Word document before allowing new
 Word creations during a configured compatibility upgrade. A restored document
 whose package is unavailable keeps its original bytes, history and shared pin.
+With the release's own pins and download page, the server adds a missing
+published package that a stored document needs in the background; Word creation
+is refused until every needed one is there.
 Configure the retained pin and a local archive before an offline upgrade or
 restore. To roll back the default while continuing to serve newly created
 documents, use a binary that supports both profiles and keep the newer package
@@ -161,7 +164,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/sessions` | `{}` or `{chat_id}` for a workbook attached to the caller's private chat. | `session_token`, public `session_id`, `application_id`, `page_id`, `realtime_sheet`, `can_write` and a `generation` for a writable chat workbook, 201. |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Separately refreshed original authentication; no body consumed. | `{renewed: boolean}`, 200. |
 | POST | `/api/v1/pages/{slug}/craft/sessions/end` | Craft admission header; no body. A closing page with unsaved work ends exactly this session, its event stream and its renewals. It does not release the lease or restore anything. | `{ended: true}`, 200. 409 `write_under_way` while a write of this session runs, 409 `realtime_session` for a chat workbook, 403 for a session that already ended. |
-| POST | `/api/v1/pages/{slug}/craft/presence` | `{client: "tab-00000001"}`, optionally `leave: true`; no admission, canonical Page read on every heartbeat. | `{peers, color, editing, version?, shared_version?, ttl_ms, interval_ms}`, 200. |
+| POST | `/api/v1/pages/{slug}/craft/presence` | `{client: "tab-00000001"}`, optionally `leave: true`; no admission, canonical Page read on every heartbeat. | `{peers, color, editing?, version?, shared_version?, ttl_ms, interval_ms}`, 200. |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Craft admission header; Page read or Edit. | Lease status described below, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease` | `{}`; acquire when free. | Lease status, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease/acquire` | `{}`; explicit acquisition alias. `{"purpose":"restore"}` acquires a Sheet that could not be calculated, for a restore or an import only. | Lease status, 200. |
@@ -169,7 +172,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/lease/release` | `{generation: "1"}`. | Released lease status, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease/request-handoff` | `{}`. | `{request_id, generation}`, 201. |
 | POST | `/api/v1/pages/{slug}/craft/lease/handoff` | `{generation: "1", request_id: "public-request-id"}`. | New holder's lease status, 200. |
-| GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream` with `lease`, chat workbook presence or `session_retired` events, 200. |
+| GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream` with `lease`, `document_version`, editor activity, chat workbook presence or `session_retired` events, 200. |
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
 | GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete native bytes (base64 or binary workbook), version and pinned editor/engine metadata, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and private read. | State of the Sheet's formula results: `current`, `unchecked`, `pending`, `incomplete` or `failed`, with a message and the first formula without a result, 200. A file nobody checked is `unchecked`, cannot be edited yet and is checked. |
@@ -242,12 +245,28 @@ Renew/release require `{generation: "1"}`. Handoff requires
 `{}`. Generations are canonical positive decimal **strings**, never JavaScript
 numbers. Before the first acquisition, the status generation is `null`.
 
+Craft presence lists people with active heartbeats. Both `client` and
+`user_id` identify a participant only within the document and server process.
+Only callers with current Edit see `editing` or a lease holder added to the
+list, including an agent. Version visibility follows the caller's read access.
+
 A lease status has `holder: {actor_id, display_name, kind} | null`, `mine`,
 `generation`, `expires_at`, `can_write`, `can_edit`, `acquired_at`,
 `handoff_requested_kind`, `handoff_requested_by`, and `can_stop_agent`. An agent holder also has public `agent_id` and `run_id`; its `kind` is `agent`. When the holder is the caller in another editor session, the holder also has `live`: `true` while that session's event stream is open or still opening, which stays a conflict; `false` once that stream closed or the session ended. A closed stream alone is not proof the session ended (a short network drop closes it too): lease acquire stays a conflict until `expires_at` passes, then takes the lapsed lease at the next generation. Only an ended admission (gone, expired or from an earlier boot) is taken over before expiry. Requests are an **array**
 of `{request_id, actor_id, display_name, kind}`, visible to the holder. Current
 editor admissions are human-only; an agent uses the separate confirmed task binding below. `acquired_at` is presently `null`: the lease does not
 persist acquisition wall time, and renewal time must not impersonate it.
+
+When `can_edit` is false, lease reads, mutation responses and stream frames
+return null for holder, generation and expiry, with no handoff requests.
+One exception: a person who may restore or replace a Sheet whose results are
+missing reads its lease, holder included, because they have to know who is
+working in it before they replace it.
+The stream rechecks Edit before each editor activity frame. A reader
+receives a `document_version` refresh signal containing only the version
+string visible to that admission. Shared readers get the shared pin. A
+read-only chat workbook starts with an empty presence snapshot and follows
+the visible document version, regardless of who saved it.
 
 Competing acquisition and stale generations return 409. A handoff advances the
 server generation; a late renew or write from the old connection is rejected.
@@ -532,7 +551,7 @@ non-holder sees and is offered the captured draft for compare or copy. A Read
 grantee is refused the private read (403 on an otherwise valid admission): the
 frame is removed and the draft stays sealed and offered to nobody, because a
 shared version gives no right to unpublished content; that admission keeps the
-event stream open for lease status only. It returns only if private read does. Server comparisons and
+event stream open for lease status and shared version refreshes. The draft returns only if private read does. Server comparisons and
 proposals leave the page and its state as soon as write is retired, a request
 still pending then is discarded, and a comparison needs private read again
 before it asks the server. If the admission retires or the stream drops without
@@ -766,7 +785,7 @@ agent, and include up to 32 current ranges and a TTL. The `kind` field is
 `read` for inspection or `write` for changes. It is included in the initial
 snapshot and remains the same through refresh and end. A range list marked
 `truncated` displays the ranges the server could fit. Delivery requires fresh
-private read authority for the referenced Page and chat. Session retirement
+Edit authority for the referenced Sheet and private read of its chat. Session retirement
 ends the stream and leaves recovery to the existing draft policy.
 
 ## Native agent tasks

@@ -49,7 +49,7 @@ func TestReplaceRefusesTargetRevocations(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, dry := range []bool{true, false} {
-				_, err := RestoreBackup(ctx, db, RestoreOptions{Path: path, Actor: covAdminActor(), AllowPlaintextLegacy: true, Replace: true, DryRun: dry})
+				_, err := RestoreConfirmed(ctx, db, RestoreOptions{Path: path, Actor: covAdminActor(), AllowPlaintextLegacy: true, Replace: true, DryRun: dry})
 				if !errors.Is(err, ErrRevokedTargetReplacement) || !strings.Contains(err.Error(), tc.table) {
 					t.Fatalf("dry=%v: %v", dry, err)
 				}
@@ -100,7 +100,7 @@ func TestReplacePreservesTargetCredentialPolicy(t *testing.T) {
 			bundle := plaintextBundleFromDump(t, dump, AppliedMigrationVersions(ctx, db))
 			opts := RestoreOptions{Path: bundle, Actor: covAdminActor(), AllowPlaintextLegacy: true, Replace: true}
 			opts.DryRun = true
-			if _, err := RestoreBackup(ctx, db, opts); err != nil {
+			if _, err := RestoreConfirmed(ctx, db, opts); err != nil {
 				t.Fatalf("unchanged policy: %v", err)
 			}
 			if tc.name == "restricted_hosts" {
@@ -111,7 +111,7 @@ func TestReplacePreservesTargetCredentialPolicy(t *testing.T) {
 				invalid.Path = plaintextBundleFromDump(t, dump, AppliedMigrationVersions(ctx, db))
 				for _, dry := range []bool{true, false} {
 					invalid.DryRun = dry
-					if _, err := RestoreBackup(ctx, db, invalid); !errors.Is(err, ErrInvalidManifest) || !strings.Contains(err.Error(), "duplicate credential ID") {
+					if _, err := RestoreConfirmed(ctx, db, invalid); !errors.Is(err, ErrInvalidManifest) || !strings.Contains(err.Error(), "duplicate credential ID") {
 						t.Fatalf("duplicate credential dry=%v: %v", dry, err)
 					}
 				}
@@ -120,7 +120,7 @@ func TestReplacePreservesTargetCredentialPolicy(t *testing.T) {
 			exec("UPDATE workspaces SET name='keep target' WHERE id='ws_cov_guard'")
 			for _, dry := range []bool{true, false} {
 				opts.DryRun = dry
-				if _, err := RestoreBackup(ctx, db, opts); !errors.Is(err, ErrRevokedTargetReplacement) {
+				if _, err := RestoreConfirmed(ctx, db, opts); !errors.Is(err, ErrRevokedTargetReplacement) {
 					t.Errorf("dry=%v: got %v, want policy refusal", dry, err)
 				}
 				if countRows(t, db, "SELECT count(*) FROM credentials WHERE id='cap' AND "+tc.change) != 1 || countRows(t, db, "SELECT count(*) FROM workspaces WHERE name='keep target'") != 1 || countRows(t, db, "SELECT count(*) FROM agent_credentials WHERE id='grant'") != 1 {

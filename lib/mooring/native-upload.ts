@@ -1,6 +1,6 @@
 import { observeUploadLimit } from "../upload-limit"
 import { getAuthMode, getBearerToken, withServerBase } from "../server-base"
-import { assertWorkspaceRequest, captureWorkspaceRequest } from "../workspace-availability"
+import { assertWorkspaceRequest, captureWorkspaceRequest, isSessionChanged, reportSessionChanged, requestSessionTag, SESSION_TAG_HEADER, SessionChangedError } from "../workspace-availability"
 
 export interface NativeUploadInit {
   method: "POST"
@@ -36,6 +36,9 @@ export const uploadWithProgress: NativeUpload = (path, init, progress) => {
     xhr.withCredentials = !bearer
     for (const [name, value] of Object.entries(init.headers)) xhr.setRequestHeader(name, value)
     const token = bearer ? getBearerToken() : null
+    // As withSessionTag: a server at another address gets no tag.
+    const tag = bearer || new URL(target, location.href).origin !== location.origin ? null : requestSessionTag()
+    if (tag) xhr.setRequestHeader(SESSION_TAG_HEADER, tag)
     if (token && !Object.keys(init.headers).some(name => name.toLowerCase() === "authorization")) xhr.setRequestHeader("Authorization", `Bearer ${token}`)
     // Progress observers cannot change the request.
     const report = (sent: number) => { try { progress(sent, total) } catch { /* ignored */ } }
@@ -54,6 +57,7 @@ export const uploadWithProgress: NativeUpload = (path, init, progress) => {
         }
         const empty = xhr.status === 204 || xhr.status === 205 || xhr.status === 304
         const response = new Response(empty ? null : xhr.response as ArrayBuffer | null, { status: xhr.status, statusText: xhr.statusText, headers })
+        if (isSessionChanged(response)) { reportSessionChanged(tag); throw new SessionChangedError() }
         observeUploadLimit(response)
         resolve(response)
       } catch (error) { reject(error) }

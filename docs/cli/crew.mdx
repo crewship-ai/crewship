@@ -758,7 +758,7 @@ crewship crew file-access <connection-id> <requester-crew-slug> read <access-ver
 ```
 
 Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s
-`shared/incoming/<sending crew slug>/` folder). Agents deliver with `curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<crew slug>/files` from inside the crew.
+`shared/incoming/<sending crew slug>/` folder). Agents deliver with `curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<crew slug>/files` from inside the crew, with their own token as [Calling the sidecar](/architecture#calling-the-sidecar) shows.
 The folder takes the sending crew's slug at delivery time: after a crew's slug changes, new deliveries go to a new folder and earlier ones stay where they are.
 Requires MANAGER+ and the current `access_version` from the connection. A stale version is rejected;
 reload instead of overwriting another administrator’s change. This does not grant shell or credential
@@ -965,6 +965,8 @@ crewship crew config <slug-or-id> --clear
 
 `--show`, `--export`, and `--clear` are read-or-reset operations; the three upload flags apply a new value. Combine upload flags in one invocation to update multiple fields atomically.
 
+`--show` and `--export` need the right to change the crew. For anyone else `--show` prints the privileged mode, the features and the tools, and `--export` stops with an explanation.
+
 After changing runtime configuration, run `crewship crew rebuild` to invalidate the container cache and apply the new build.
 
 ### Container-privilege controls
@@ -1066,7 +1068,7 @@ List, for the whole workspace and in one request, the crews whose latest image b
 
 ```bash
 crewship crew provision summary
-crewship crew provision summary -o json
+crewship crew provision summary --format json
 ```
 
 Columns: slug, name, state (`failed` or `needs_provision`) and the build error when there is one. Calls `GET /api/v1/crews/provisioning-summary`.
@@ -1077,7 +1079,7 @@ Check the build status, cached image and config hash. Pass `--watch` to follow t
 
 The human view shows versions observed during installation and checks offline `--version` evidence for the requested CLIs against the cached image ID. Missing or inconsistent evidence produces an advisory with a next step. A passing check leaves authentication and tool execution unverified. For scripts, use the existing `status`, `cached_image`, `toolchain.requested` and `toolchain.built` fields in JSON.
 
-When the most recent build **failed**, the command also prints the persisted `Error` and a **Build log (tail)** — the last ~100 lines / 8 KB of BuildKit stderr (secret-scrubbed) that name the failing step. This is read back from the provisioning journal, so it survives a server restart and the live stream ending: you can debug a failed feature build after the fact without having watched it happen. `-f json` returns the same tail under `log_tail`.
+When the most recent build **failed**, the command also prints `Error`: the step, the number of the command within the step, its exit code and the kind of failure, for example `environment setup failed at step postCreateCommand, command 2 of 3, exit code 1: a download or a network connection failed`. It is read back from the journal, so it survives a server restart. The command and its output are not shown to any role because they can hold a secret.
 
 ```bash
 crewship crew provision status <slug-or-id>
@@ -1572,11 +1574,13 @@ Manage the devcontainer image cache shared across crews. Cache tags use the `cre
 crewship crew cache list
 ```
 
-**Output columns:** TAG, SIZE, CREATED, USED BY (comma-joined list of crew slugs that reference the image — empty when unreferenced).
+**Output columns:** TAG, SIZE, CREATED, USED BY (crews of your workspace that use the image). The list holds the images your workspace uses. An instance administrator sees every cached image on the server; `another workspace` in USED BY means that other crews use it too, `kept for rollback` that a crew can still go back to it. Pruning leaves both alone.
 
 ### `crewship crew cache prune`
 
-Remove old or unreferenced cached images. With no flags, defaults to `--older-than 30d` and leaves referenced images alone.
+Remove cached images that no crew uses. With no flags, defaults to `--older-than 30d`. Images in use are always left alone, in every workspace.
+
+Unused images belong to the whole server, so only an instance administrator sees and removes them. For anyone else the command finds nothing to prune.
 
 ```bash
 # Default — drop images older than 30 days, keep referenced ones
@@ -1599,7 +1603,7 @@ crewship crew cache prune --older-than 7d --force
 | `--force` | `bool` | `false` | Skip interactive confirmation. Required in non-TTY sessions. |
 
 <Warning>
-  Pruning a referenced image forces the next `crewship crew provision` on that crew to rebuild from scratch (seconds to minutes). `--force` bypasses the confirmation prompt — use it only in scripts.
+  `--force` bypasses the confirmation prompt. Use it only in scripts. It does not remove images that crews use.
 </Warning>
 
 ## See also

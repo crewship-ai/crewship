@@ -217,7 +217,7 @@ func TestProposed_RootedReads_RefuseSymlinkedProposedDir(t *testing.T) {
 		op   string
 		role string
 	}{
-		{name: "diff", call: (*ProposedHandler).Diff, verb: "GET", op: "diff", role: "MEMBER"},
+		{name: "diff", call: (*ProposedHandler).Diff, verb: "GET", op: "diff", role: "MANAGER"},
 		{name: "approve", call: (*ProposedHandler).Approve, verb: "POST", op: "approve", role: "OWNER"},
 	}
 	for _, tc := range cases {
@@ -282,7 +282,7 @@ func TestProposed_Diff_RequiresAStorageRoot(t *testing.T) {
 		h.SetStorageBasePath(root)
 		req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 		req.SetPathValue("id", proposalID)
-		req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+		req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 		rr := httptest.NewRecorder()
 		h.Diff(rr, req)
 		if rr.Code != want {

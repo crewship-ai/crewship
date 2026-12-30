@@ -52,7 +52,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat export <chat-id>` | Write the transcript as Markdown — the chat's Export dialog. `-o file.md` writes it atomically. |
 | `chat retry <chat-id>` | Resend the last message for a fresh answer — Regenerate. Alias: `regenerate`. |
 | `chat edit <chat-id> -m <text>` | Send a corrected version of your message and stream the answer — Edit and resend. |
-| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. Also stops a reply a server restart left behind (its author, or a workspace OWNER or ADMIN). |
+| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. Exits non-zero when the server did not take the stop, and `0` when nothing was running. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. Also stops a reply a server restart left behind (its author, or a workspace OWNER or ADMIN). |
 | `chat answer-again <chat-id>` | Answer the last message again; the earlier answer stays as a version (Chat v5 Answer again). |
 | `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
@@ -372,8 +372,8 @@ browser-login sessions). Turns by other members of a group chat are skipped.
 A turn without an author predates group-chat attribution; it is retried only
 when the server reports the chat as your own private chat (`visibility:
 "private"` and `created_by_caller: true` on `GET /api/v1/agents/{id}/chats`).
-Otherwise — a group chat, someone else's private chat you can read as an
-admin, or a server that does not report ownership — retry refuses and asks you
+Otherwise — a group chat, someone else's private chat you can read through
+your role, or a server that does not report ownership — retry refuses and asks you
 to send the message again with `crewship run --chat <chat-id>`.
 
 | Flag | Default | Effect |
@@ -734,13 +734,15 @@ and Mooring tasks have separate work lifecycles and cancellation controls;
 sharing a chat ID does not make those tasks part of `chat stop`.
 
 Sends `cancel_message` over the WebSocket, the frame the chat's Stop button
-sends. The server scopes a cancel to its sender: it stops a run **you** started
-on that chat — from this terminal, another one or a browser tab. With `--wait`,
-the CLI sends a unique request ID; the server acknowledges it
-(`cancel_accepted`) and answers with a private `cancel_result` once that exact
-run has ended (see the [WebSocket reference](/api-reference/websocket)).
-Another member's `done`, a naturally completed run, a server shutdown or a
-missing run cannot confirm a stop.
+sends. Without `--wait` it returns as soon as the server has taken the stop, and
+waits at most 20 seconds for that answer. When nothing is running in the chat it
+says so and exits `0`; when a run is in progress that you cannot stop, it exits
+`1`. The server scopes a cancel to its sender: it stops a run **you** started on
+that chat — from this terminal, another one or a browser tab. The CLI sends a
+unique request ID; the server acknowledges it (`cancel_accepted`) and answers
+with a private `cancel_result` once that exact run has ended (see the [WebSocket
+reference](/api-reference/websocket)). Another member's `done`, a naturally
+completed run, a server shutdown or a missing run cannot confirm a stop.
 
 **A reply left behind by a server restart.** If a restart interrupted a reply
 and no live run answers for the chat, `chat stop` stops that reply. The person
@@ -755,9 +757,19 @@ requires proof that the exact execution's process tree stopped (or its
 container is authoritatively gone). A stopped leader or exit 137 alone does
 not confirm cancellation.
 
+**When the stop does not end the run.** The error says which case it is: the
+stop did not reach the agent, stopping this agent is not verified with the
+server's container runtime, or the stop could not be confirmed. The
+agent and commands it started may then still be working; run `chat stop` again
+or read `chat state`. When the agent has stopped but a command or
+routine step it had started could not be stopped, the command exits `0` and
+prints a note: that work may still finish, with its effects.
+
 **Server requirement.** Confirmation needs a server with the
 `cancel_accepted`/`cancel_result` protocol (this release or later). Against an
-older server the stop still works, but nothing confirms it: when the run's
+older server the stop still works, but nothing confirms it. Without `--wait` the
+command says after 20 seconds that the server did not answer, and exits `1`.
+With `--wait`, when the run's
 `done` arrives and the server has not acknowledged the request within a few
 seconds, the command reports `run ended; cancellation not confirmed by server
 (server too old?)` and exits **10**. `crewship run` stopped with Ctrl-C or
@@ -767,8 +779,9 @@ SIGTERM degrades the same way: it keeps the output, prints
 | Outcome | Exit | `--format json` |
 | --- | --- | --- |
 | Stop confirmed | `0` | `{"chat_id": …, "status": "stopped"}` |
-| Sent without `--wait` | `0` | `{"chat_id": …, "status": "requested"}` |
-| Server answered `cancelled:false`, or no answer within `--timeout` | `1` | error envelope |
+| Server took the stop, without `--wait` | `0` | `{"chat_id": …, "status": "requested"}` |
+| Nothing was running in the chat, without `--wait` | `0` | `{"chat_id": …, "status": "not_running"}` |
+| Server did not take the stop or did not confirm it, the connection was lost, or no answer came in time | `1` | error envelope |
 | Run ended, server did not confirm (older server) | `10` | error envelope |
 
 ```bash
@@ -824,6 +837,9 @@ duplicates output. Full frame reference: [Watching agent runs](/guides/watching-
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--role <member\|owner>` | `member` | Role to grant the participant. Any value other than `owner` is stored as `member`. |
+
+The command fails for a chat that was used for a private artifact. Such a chat has
+to stay private. Start a new chat to work together.
 
 ## `crewship chat create <agent-slug-or-id>`
 

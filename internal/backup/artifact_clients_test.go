@@ -50,7 +50,7 @@ func TestClientLinksComeBackRevoked(t *testing.T) {
 	for name, as := range map[string]string{"restored": "", "a copy": "garden-copy"} {
 		t.Run(name, func(t *testing.T) {
 			target := openDurableArtifactBackupDB(t)
-			if _, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor, AsWorkspace: as}); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor, AsWorkspace: as}); err != nil {
 				t.Fatal(err)
 			}
 			for what, query := range map[string]string{
@@ -129,7 +129,7 @@ func TestErasedClientStaysErasedAfterARestore(t *testing.T) {
 	restore := func(when string, options backup.RestoreOptions) {
 		t.Helper()
 		options.Path, options.Passphrase, options.Actor = bundle.Path, artifactAddressesPass, artifactFilesActor
-		if _, err := backup.RestoreBackup(t.Context(), db, options); err != nil {
+		if _, err := backup.RestoreConfirmed(t.Context(), db, options); err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
 		gone(when)
@@ -142,7 +142,7 @@ func TestErasedClientStaysErasedAfterARestore(t *testing.T) {
 	// did not land do not stop the restore.
 	exec(`DELETE FROM artifact_client_erasures`)
 	exec(lost + ` WHERE page_id='garden'`)
-	if _, err := backup.RestoreBackup(t.Context(), db, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor}); err != nil {
+	if _, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor}); err != nil {
 		t.Fatalf("answers without their client: %v", err)
 	}
 	var n int

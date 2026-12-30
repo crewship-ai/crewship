@@ -274,6 +274,7 @@ func TestDeletedAgentStopRequiresDurableCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := New(stopProcessContainer{}, failingCancellationState{state}, slog.Default())
+	o.noteStopDelivered(run.ID)
 	lookup := func(context.Context, string) (bool, string, error) { return true, "gone", nil }
 	res := o.StopDeletedAgentRuns(t.Context(), "gone", lookup)
 	if res.Stopped != 0 || res.Pending != 1 || len(res.Errors) != 1 {
@@ -284,6 +285,7 @@ func TestDeletedAgentStopRequiresDurableCancellation(t *testing.T) {
 	}
 	// A later pass can persist the same already-absent runtime exactly once.
 	recovered := New(stopProcessContainer{}, state, slog.Default())
+	recovered.noteStopDelivered(run.ID)
 	res = recovered.StopDeletedAgentRuns(t.Context(), "gone", lookup)
 	if res.Stopped != 1 || res.Pending != 0 || len(res.Errors) != 0 {
 		t.Fatalf("retry: %+v", res)

@@ -3,12 +3,11 @@ package main
 import (
 	"strings"
 	"testing"
-
-	"github.com/crewship-ai/crewship/internal/cli/clitest"
 )
 
 // --discard-workbooks is the CLI equivalent of the API's discard_workbooks:
-// it acknowledges that a replace restore destroys the target's workbooks.
+// it acknowledges that a replace restore destroys the target's workbooks. It
+// means nothing without --replace, which this version refuses.
 func TestBackupRestoreRunE_DiscardWorkbooks(t *testing.T) {
 	stub := covSetupCli5(t)
 	covResetBackupRestoreFlags(t)
@@ -22,17 +21,13 @@ func TestBackupRestoreRunE_DiscardWorkbooks(t *testing.T) {
 		t.Fatalf("refused flag combination reached the server: %d calls", len(calls))
 	}
 
+	// Nothing can be replaced in this version, acknowledged or not.
 	covSetFlagCli5(t, backupRestoreCmd, "replace", "true")
-	stub.OnPost("/api/v1/admin/backups/restore", clitest.JSONResponse(200, map[string]any{
-		"restored_ws": "acme", "restored_workspace_id": covWSCli5, "crews_count": 0, "rows_inserted": 1,
-	}))
 	covCaptureAll(t, func() { err = backupRestoreCmd.RunE(backupRestoreCmd, []string{"/backups/ws.tar"}) })
-	if err != nil {
-		t.Fatalf("RunE: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "cannot be replaced") {
+		t.Fatalf("--replace --discard-workbooks = %v, want refusal", err)
 	}
-	var body map[string]any
-	clitest.MustDecodeJSONBody(stub.CallsFor("POST", "/api/v1/admin/backups/restore")[0].Body, &body)
-	if body["replace"] != true || body["discard_workbooks"] != true {
-		t.Fatalf("restore body = %v, want replace and discard_workbooks", body)
+	if calls := stub.CallsFor("POST", "/api/v1/admin/backups/restore"); len(calls) != 0 {
+		t.Fatalf("a refused replace reached the server: %d calls", len(calls))
 	}
 }

@@ -31,7 +31,7 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"id": str(), "workspace_id": str(), "slug": str(), "revision": integer(),
 		"base_pipeline_id": str(), "base_revision": integer(), "document": anyObject(),
 		"updated_by": str(), "created_at": str(), "updated_at": str(),
-		"test_result": ref("RoutineTestResult"),
+		"test_result": ref("RoutineTestResult"), "warning": str(),
 	})
 	draft["required"] = []string{"id", "workspace_id", "slug", "revision", "base_pipeline_id", "base_revision", "document", "updated_by", "created_at", "updated_at"}
 	draftSave := obj(map[string]any{
@@ -192,6 +192,7 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"WorkflowEscalationResolveRequest": escalationResolve, "WorkflowEscalationCancelRequest": escalationCancel,
 		"WorkflowEscalationSupplyRequest":  escalationSupply,
 		"WorkflowWaitpointApprovalRequest": waitpoint,
+		"WorkflowScheduleActivateRequest":  obj(map[string]any{"revision": str()}),
 		"WorkflowEmptyRequest":             empty, "WorkflowBudgetRequest": obj(map[string]any{"monthly_budget_usd": number()}),
 		"WorkflowTagsRequest": obj(map[string]any{"tags": arr(str())}), "WorkflowStepOverrideRequest": obj(map[string]any{"prompt": str(), "model_override": str()}),
 		"WorkflowRollbackRequest":          obj(map[string]any{"target_version": integer(), "version": integer()}),
@@ -217,7 +218,7 @@ func workflowRequestSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/rollback": request("WorkflowRollbackRequest"), "PATCH /api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/metadata": request("WorkflowRunMetadataRequest"), "POST /api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/signal": request("WorkflowSignalRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/run": request("WorkflowEmptyRequest"), "POST /api/v1/workspaces/{workspaceId}/pipeline-schedules": request("WorkflowScheduleRequest"), "PATCH /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}": request("WorkflowScheduleRequest"),
 		// B8 (#2359): activate a draft trigger — no request body.
-		"POST /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/activate": request("WorkflowEmptyRequest"),
+		"POST /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/activate": request("WorkflowScheduleActivateRequest"),
 		"PUT /api/v1/workspaces/{workspaceId}/pipelines/{slug}/tags":                     request("WorkflowTagsRequest"), "PUT /api/v1/workspaces/{workspaceId}/pipelines/{slug}/steps/{stepId}/override": request("WorkflowStepOverrideRequest"), "PATCH /api/v1/workspaces/{workspaceId}/pipelines/{slug}/budget": request("WorkflowBudgetRequest"),
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/runs/{runId}/replay": request("WorkflowReplayRequest"), "POST /api/v1/workspaces/{workspaceId}/pipelines/waitpoints/{token}/approve": request("WorkflowWaitpointApprovalRequest"),
 		"POST /api/v1/crews/{crewId}/missions": request("WorkflowMissionCreateRequest"), "PATCH /api/v1/crews/{crewId}/missions/{missionId}": request("WorkflowMissionUpdateRequest"), "POST /api/v1/crews/{crewId}/missions/{missionId}/tasks": request("WorkflowTaskCreateRequest"), "PATCH /api/v1/crews/{crewId}/missions/{missionId}/tasks/{taskId}": request("WorkflowTaskUpdateRequest"),

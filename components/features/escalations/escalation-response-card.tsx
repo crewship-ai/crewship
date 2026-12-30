@@ -18,8 +18,9 @@ import { Badge } from "@/components/ui/badge"
 import type { Escalation } from "@/lib/types/escalation"
 import { parseEvidencePack } from "@/lib/types/escalation"
 import { apiFetch } from "@/lib/api-fetch"
-import { FourEyesNotice } from "./four-eyes-notice"
-import { escalationSupplyCredential } from "@/lib/api/escalations"
+import { FourEyesNotice, fourEyesNoticeId, nobodyCanApprove } from "./four-eyes-notice"
+import { entityHref } from "@/lib/entity-links"
+import { escalationSupplyCredential, isApprovalRefusal } from "@/lib/api/escalations"
 
 interface EscalationResponseCardProps {
   escalation: Escalation
@@ -93,6 +94,10 @@ export function EscalationResponseCard({
   const [credentialName, setCredentialName] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The server's refusal of this person's approval; see KindActions in the inbox.
+  const [refused, setRefused] = useState<string | null>(null)
+  const approveBlocked = refused !== null || nobodyCanApprove(escalation)
+  const refusalId = `approve-refused-${escalation.id}`
   const [showRedirect, setShowRedirect] = useState(false)
   const [redirectTo, setRedirectTo] = useState("")
   const [agents, setAgents] = useState<{ slug: string; name: string }[]>([])
@@ -116,7 +121,7 @@ export function EscalationResponseCard({
   const needsCredentialName = needsCredentialValue && !escalation.credential_id
 
   const handleSupply = async () => {
-    if (!resolution) return
+    if (!resolution || approveBlocked) return
     if (needsCredentialName && !credentialName.trim()) return
     setSubmitting(true)
     setError(null)
@@ -125,7 +130,8 @@ export function EscalationResponseCard({
         name: needsCredentialName ? credentialName.trim() : undefined,
       })
       if (!res.ok) {
-        setError(res.error)
+        if (res.approvalRefused) setRefused(res.error)
+        else setError(res.error)
         return
       }
       setResolution("")
@@ -166,7 +172,8 @@ export function EscalationResponseCard({
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: "Failed to resolve" }))
-        setError(err.error || "Failed to resolve")
+        if (action === "approve" && isApprovalRefusal(res.status, err)) setRefused(err.error)
+        else setError(err.error || "Failed to resolve")
         return
       }
       const body = (await res.json().catch(() => null)) as { note?: string } | null
@@ -206,9 +213,13 @@ export function EscalationResponseCard({
       {/* Ahead of the evidence: whether this person can resolve it at all
           decides whether the rest is worth reading. */}
       <FourEyesNotice
+        id={fourEyesNoticeId(escalation.id)}
         required={escalation.second_approver_required}
         byWorkspace={escalation.second_approver_by_workspace}
         byTier={escalation.second_approver_by_tier}
+        ownerUnknown={escalation.second_approver_owner_unknown}
+        requesterUnknown={escalation.second_approver_requester_unknown}
+        agentHref={entityHref({ kind: "agent", slug: escalation.from_slug, tab: "settings" })}
         securityLevelLabel={escalation.security_level_label}
         agentSlug={escalation.from_slug}
       />
@@ -339,7 +350,7 @@ export function EscalationResponseCard({
                   handleSupply()
                 }
               }}
-              disabled={submitting}
+              disabled={submitting || approveBlocked}
               className="font-mono text-sm"
             />
           </div>
@@ -387,8 +398,10 @@ export function EscalationResponseCard({
           <Button
             size="sm"
             onClick={() => handleResolve("approve")}
+            aria-describedby={refused !== null ? refusalId : approveBlocked ? fourEyesNoticeId(escalation.id) : undefined}
             disabled={
               submitting ||
+              approveBlocked ||
               (needsCredentialValue
                 ? !resolution || (needsCredentialName && !credentialName.trim())
                 : !hasPendingCredential && !resolution.trim())
@@ -432,6 +445,9 @@ export function EscalationResponseCard({
         </div>
       </div>
 
+      {refused !== null && (
+        <p id={refusalId} role="status" className="text-sm text-muted-foreground">{refused}</p>
+      )}
       {error && (
         <p className="text-sm text-destructive">{error}</p>
       )}

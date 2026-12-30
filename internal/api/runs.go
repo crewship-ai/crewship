@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
@@ -532,6 +533,7 @@ func (h *RunHandler) enrichRuns(ctx context.Context, workspaceID string, aggrega
 	if aggregated == nil {
 		return []runResponse{}
 	}
+	withholdRunErrors(ctx, h.db, h.logger, workspaceID, aggregated)
 	// Collect unique agent_ids from the page so the lookup is bounded.
 	agentIDs := make([]any, 0, len(aggregated))
 	seen := map[string]struct{}{}
@@ -815,5 +817,32 @@ func triggerTypeFromTriggeredVia(via string) string {
 		return "WEBHOOK"
 	default:
 		return strings.ToUpper(strings.TrimSpace(via))
+	}
+}
+
+// withholdRunErrors blanks the error text of runs from a chat the caller may not
+// read. The run and its status stay. What cannot be checked is withheld.
+func withholdRunErrors(ctx context.Context, db *sql.DB, logger *slog.Logger, workspaceID string, runs []journal.RunAggregated) {
+	var ids []string
+	for _, run := range runs {
+		if run.ErrorMessage != "" {
+			ids = append(ids, run.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	viewerID := ""
+	if user := UserFromContext(ctx); user != nil {
+		viewerID = user.ID
+	}
+	withheld, err := chataudience.RunErrorsWithheld(ctx, db, workspaceID, viewerID, ids)
+	if err != nil {
+		logger.Error("run error audience", "error", err)
+	}
+	for i := range runs {
+		if err != nil || withheld[runs[i].ID] {
+			runs[i].ErrorMessage = ""
+		}
 	}
 }

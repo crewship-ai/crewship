@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -211,23 +210,11 @@ func TestMigrateV144_SkippedTablesStayLegacyForm(t *testing.T) {
 // still legacy), insert a row that relies on that legacy DEFAULT, then apply
 // v144 and assert the historical value was normalized to T-form in place.
 func TestMigrateV144_BackfillsHistoricalLegacyRows(t *testing.T) {
-	dir := t.TempDir()
-	db, err := Open("file:" + filepath.Join(dir, "v144_backfill.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, 144)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
-	// Land the schema at everything strictly before v144 (143 is the highest
-	// pre-v144 slot; v141–143 live on sibling branches not present here, so
-	// this resolves to the latest migration on this branch). workspace_files.
-	// created_at DEFAULT is still the legacy datetime('now') form at that point.
-	if err := applyMigrationsUpTo(ctx, db.DB, 143, logger); err != nil {
-		t.Fatalf("migrate to pre-v144: %v", err)
-	}
-
+	// Before v144, workspace_files.created_at still defaults to datetime('now').
 	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES ('ws_bf', 'BF', 'ws-bf')`); err != nil {
 		t.Fatalf("seed workspace: %v", err)
 	}
@@ -360,18 +347,10 @@ func TestMigrateV144_ConvertsSubsecDefaultToTForm(t *testing.T) {
 // any T-form regardless of real time) and correctly after, because v144
 // normalizes every space-form row — plain AND subsec — to T-form in place.
 func TestMigrateV144_MixedFormatOrderingAcrossBoundary(t *testing.T) {
-	dir := t.TempDir()
-	db, err := Open("file:" + filepath.Join(dir, "v144_mixorder.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, 144)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
-	if err := applyMigrationsUpTo(ctx, db.DB, 143, logger); err != nil {
-		t.Fatalf("migrate to pre-v144: %v", err)
-	}
 	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES ('ws_mo', 'MO', 'ws-mo')`); err != nil {
 		t.Fatalf("seed workspace: %v", err)
 	}

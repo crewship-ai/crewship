@@ -307,6 +307,7 @@ export const JOURNAL_ENTRY_ICONS: Partial<Record<JournalEntryType, LucideIcon>> 
   "run.mcp_environment": PlugZap,
   "run.agent_span": Activity,
   "agent.error": AlertTriangle,
+  "agent.caller_unproven": Ban,
 
   // ── Pages ─────────────────────────────────────────────────────────
   // Same glyph CONCEPT_ICON.pages uses (lib/concept-icons.ts) for a panel

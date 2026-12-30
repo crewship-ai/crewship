@@ -28,7 +28,7 @@ func TestRestore_GeneratedColumnIsNotReportedDropped(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 	for _, dry := range []bool{true, false} {
-		res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+		res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 			Path: created.Path, Passphrase: passphrase, Actor: actor,
 			AsWorkspace: "generated-column-fork", DryRun: dry,
 		})

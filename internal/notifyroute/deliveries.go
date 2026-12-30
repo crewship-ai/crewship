@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // Delivery is one row of the notification_deliveries outbox/log (v154).
@@ -101,9 +103,10 @@ func (s *DeliveryStore) MarkSent(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE notification_deliveries
 		SET status = 'sent', attempts = attempts + 1,
+		    error = CASE WHEN substr(error,1,?) = ? THEN NULL ELSE error END,
 		    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
 		    sent_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-		WHERE id = ?`, id)
+		WHERE id = ?`, len(waitingPrefix), waitingPrefix, id)
 	if err != nil {
 		return fmt.Errorf("notifyroute: mark delivery sent: %w", err)
 	}
@@ -124,13 +127,39 @@ func (s *DeliveryStore) MarkFailed(ctx context.Context, id, errMsg string) error
 }
 
 // markSourceUnavailable permanently closes a retry whose recipient lost
-// access to the source. A concurrent successful delivery stays recorded.
+// access to the source or whose channel is off. A concurrent successful delivery stays recorded.
 func (s *DeliveryStore) markSourceUnavailable(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE notification_deliveries SET status = 'dropped_pref',
-		    error = 'source no longer available',
+		    error = 'recipient, source or channel no longer available',
 		    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
 		WHERE id = ? AND status IN ('pending','failed')`, id)
+	return err
+}
+
+// waitingPrefix starts the error of a delivery that waits because nobody could
+// tell whether it may be sent. The error ends with the number of checks and the
+// time of the next one, which is what an admin sees and the sweep goes by.
+const waitingPrefix = "Not sent yet: who may read this could not be checked"
+
+const waitingTime = "2006-01-02T15:04:05.000Z"
+
+// postpone puts the next check off, twice as far each time. It is not an attempt
+// to deliver.
+func (s *DeliveryStore) postpone(ctx context.Context, d Delivery, now time.Time) error {
+	checks := 0
+	if rest, ok := strings.CutPrefix(d.Error, waitingPrefix); ok {
+		_, _ = fmt.Sscanf(rest, " (check %d,", &checks)
+	}
+	wait := recoveryMaxWait
+	if checks < 8 {
+		wait = min(wait, recoveryInterval<<checks)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE notification_deliveries SET error = ?,
+		    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+		WHERE id = ? AND status IN ('pending','failed')`,
+		fmt.Sprintf("%s (check %d, next %s)", waitingPrefix, checks+1, now.Add(wait).UTC().Format(waitingTime)), d.ID)
 	return err
 }
 
@@ -139,6 +168,7 @@ func (s *DeliveryStore) markSourceUnavailable(ctx context.Context, id string) er
 // and MarkSent/MarkFailed) or failed (a transient dispatch error), under
 // the per-row attempt cap, and not touched within graceSecs (so an
 // in-flight first attempt is never double-fired, and failed rows back off).
+// A postponed row waits for its own time.
 // Global across workspaces — this backs the boot/periodic recovery sweep
 // that makes the delivery outbox actually survive a restart (v161). Newest
 // first, capped, so one sweep can't scan an unbounded backlog.
@@ -154,9 +184,10 @@ FROM notification_deliveries
 WHERE status IN ('pending','failed')
   AND attempts < ?
   AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?)
+  AND (substr(COALESCE(error,''),1,?) <> ? OR substr(error,-25,24) <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 ORDER BY created_at DESC
 LIMIT ?`,
-		maxAttempts, fmt.Sprintf("-%d seconds", graceSecs), limit)
+		maxAttempts, fmt.Sprintf("-%d seconds", graceSecs), len(waitingPrefix), waitingPrefix, limit)
 	if err != nil {
 		return nil, fmt.Errorf("notifyroute: list recoverable deliveries: %w", err)
 	}

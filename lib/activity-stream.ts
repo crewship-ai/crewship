@@ -320,6 +320,7 @@ export const ACTIVITY_SOURCES: ActivitySourceMeta[] = [
       "page.owner_transferred",
       // Workspace plumbing with no facet of its own.
       "onboarding.proposal_applied",
+      "agent.caller_unproven",
       "policy.changed",
       "queue.sweeper_pumped",
     ],

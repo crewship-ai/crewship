@@ -69,8 +69,9 @@ var builtinPatterns = []pattern{
 	// Groq keys: gsk_*
 	{name: "groq_key", filter: literalfilter.ExactAll("gsk_"), re: regexp.MustCompile(`gsk_[a-zA-Z0-9]{20,}`)},
 
-	// GitHub tokens: ghp_, gho_, ghs_, ghr_, github_pat_
-	{name: "github_token", filter: literalfilter.ExactAny("ghp_", "gho_", "ghs_", "ghr_", "github_pat_"), re: regexp.MustCompile(`(?:ghp_|gho_|ghs_|ghr_|github_pat_)[a-zA-Z0-9]{10,}`)},
+	// GitHub tokens: ghp_, gho_, ghu_, ghs_, ghr_, github_pat_. A fine-grained
+	// token has an underscore inside, so its body has its own character class.
+	{name: "github_token", filter: literalfilter.ExactAny("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"), re: regexp.MustCompile(`github_pat_[a-zA-Z0-9_]{10,}|gh[pousr]_[a-zA-Z0-9]{10,}`)},
 
 	// GitLab personal access tokens: glpat-*
 	{name: "gitlab_token", filter: literalfilter.ExactAll("glpat-"), re: regexp.MustCompile(`glpat-[a-zA-Z0-9_-]{20,}`)},

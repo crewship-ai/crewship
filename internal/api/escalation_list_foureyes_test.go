@@ -200,6 +200,7 @@ func seedFourEyesFixture(t *testing.T, escType string, level keeper.SecurityLeve
 		(id, workspace_id, crew_id, chat_id, from_agent_id, reason, type, credential_id, status, created_at)
 		VALUES ('fe2-esc', ?, ?, 'fe2-chat', ?, 'need a key', ?, ?, 'PENDING', datetime('now'))`,
 		wsID, crewID, agentID, escType, credArg)
+	proveOwnerAsked(t, db, originEscalation, "fe2-esc", wsID, agentID)
 
 	if toggleOn {
 		if err := governance.Upsert(context.Background(), db, wsID,

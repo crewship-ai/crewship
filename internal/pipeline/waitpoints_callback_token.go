@@ -87,7 +87,7 @@ func newWaitpointCallbackSecret() (string, error) {
 // in Decide's external branch (held action, typed decision) so the list
 // endpoint, the mint endpoint and the door agree.
 func CallbackOffered(stepID, decisionFormJSON string) bool {
-	return decisionFormJSON == "" && !IsCrewshipApprovalStepKey(stepID)
+	return decisionFormJSON == "" && !IsCrewshipApprovalStepKey(stepID) && !IsSendApprovalStepKey(stepID)
 }
 
 // MintCallbackToken mints a fresh callback secret for a PENDING waitpoint in

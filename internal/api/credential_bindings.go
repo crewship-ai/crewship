@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/credname"
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // Binding scopes, most specific first.
@@ -276,6 +277,13 @@ func (h *CredentialBindingHandler) Create(w http.ResponseWriter, r *http.Request
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
 	}
+	if suspended, err := credentialSuspended(r.Context(), h.db, credentialID); err != nil {
+		replyInternalError(w, h.logger, "check suspended credential", err)
+		return
+	} else if suspended {
+		replyError(w, http.StatusConflict, database.ComposioKeyOriginUnknown)
+		return
+	}
 	if crewID != "" && !h.ownedByWorkspace(r, "crews", crewID, workspaceID) {
 		replyError(w, http.StatusBadRequest, "Crew not found")
 		return
@@ -315,6 +323,9 @@ func (h *CredentialBindingHandler) Create(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	auditCredentialAccess(r, h.db, h.logger, credentialID, agentID, map[string]any{
+		"action": "bound", "binding_id": id, "scope": scope, "crew_id": crewID, "slot": slot})
+
 	writeJSON(w, http.StatusCreated, credentialBindingResponse{
 		ID: id, CredentialID: credentialID, CredentialName: credName,
 		Scope: scope, CrewID: nullIfEmpty(crewID), AgentID: nullIfEmpty(agentID),
@@ -345,17 +356,22 @@ func (h *CredentialBindingHandler) Delete(w http.ResponseWriter, r *http.Request
 	// workspace_id in the DELETE, not in a prior SELECT: one statement means
 	// there is no window in which the tenant check has passed and the delete
 	// has not.
-	res, err := h.db.ExecContext(r.Context(),
-		`DELETE FROM credential_bindings WHERE id = ? AND workspace_id = ?`, bindingID, workspaceID)
+	var credID, scope, crewID, agentID, slot string
+	err := h.db.QueryRowContext(r.Context(),
+		`DELETE FROM credential_bindings WHERE id = ? AND workspace_id = ?
+		 RETURNING credential_id, scope, COALESCE(crew_id, ''), COALESCE(agent_id, ''), slot`,
+		bindingID, workspaceID).Scan(&credID, &scope, &crewID, &agentID, &slot)
+	if err == sql.ErrNoRows {
+		replyError(w, http.StatusNotFound, "Binding not found")
+		return
+	}
 	if err != nil {
 		h.logger.Error("delete credential binding", "error", err, "binding_id", bindingID)
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		replyError(w, http.StatusNotFound, "Binding not found")
-		return
-	}
+	auditCredentialAccess(r, h.db, h.logger, credID, agentID, map[string]any{
+		"action": "unbound", "binding_id": bindingID, "scope": scope, "crew_id": crewID, "slot": slot})
 	w.WriteHeader(http.StatusNoContent)
 }
 

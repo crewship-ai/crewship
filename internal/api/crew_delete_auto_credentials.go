@@ -69,6 +69,7 @@ const autoCredentialConsumers = `(
  OR EXISTS (SELECT 1 FROM mission_code_links WHERE credential_id = credentials.id)
  OR EXISTS (SELECT 1 FROM provider_login_pool_members WHERE credential_id = credentials.id)
  OR EXISTS (SELECT 1 FROM restricted_workflow_provider_policies WHERE credential_id = credentials.id)
+ OR EXISTS (SELECT 1 FROM composio_settings WHERE managed_credential_id = credentials.id)
 )`
 
 // removeCrewAutoCredentials soft-deletes the deleted crew's own auto-managed

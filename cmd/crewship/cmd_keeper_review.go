@@ -51,7 +51,6 @@ var (
 type keeperReviewResult struct {
 	RequestID string `json:"request_id" yaml:"request_id"`
 	Decision  string `json:"decision" yaml:"decision"`
-	Reason    string `json:"reason" yaml:"reason"`
 	RiskScore int    `json:"risk_score" yaml:"risk_score"`
 }
 
@@ -115,9 +114,7 @@ Examples:
 
 		return newFormatter().AutoHuman(out, func() {
 			fmt.Printf("%s%s%s  %s\n", cli.Bold, slot, cli.Reset, decisionColour(out.Decision))
-			if out.Reason != "" {
-				fmt.Printf("  %s\n", out.Reason)
-			}
+			fmt.Printf("  %s%s%s\n", cli.Dim, keeperReasonHidden, cli.Reset)
 			fmt.Printf("%s  risk %d · %s%s\n", cli.Dim, out.RiskScore, out.RequestID, cli.Reset)
 			// Where the decision now lives — an escalation is not just printed,
 			// it is sitting in somebody's inbox.

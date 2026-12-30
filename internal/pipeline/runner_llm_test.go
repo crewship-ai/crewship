@@ -181,7 +181,7 @@ func TestResolveAgentSystemPrompt_RequiresBothInputs(t *testing.T) {
 		{"", "", "both-empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := r.resolveAgentSystemPrompt(context.Background(), tc.crewID, tc.slug)
+			_, _, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", tc.crewID, tc.slug)
 			if err == nil {
 				t.Errorf("resolveAgentSystemPrompt(%q, %q) = nil err, want error", tc.crewID, tc.slug)
 			}
@@ -192,7 +192,7 @@ func TestResolveAgentSystemPrompt_RequiresBothInputs(t *testing.T) {
 func TestResolveAgentSystemPrompt_NotFound(t *testing.T) {
 	db := setupLLMRunnerDB(t)
 	r := NewLLMRunner(db, llmRunnerNoopJournal{}, slog.Default())
-	_, _, err := r.resolveAgentSystemPrompt(context.Background(), "crew-a", "missing-slug")
+	_, _, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", "crew-a", "missing-slug")
 	if err == nil {
 		t.Fatal("expected error for missing agent")
 	}
@@ -205,7 +205,7 @@ func TestResolveAgentSystemPrompt_HappyPath_WithPrompt(t *testing.T) {
 	db := setupLLMRunnerDB(t)
 	insertAgent(t, db, "agent-1", "crew-a", "alice", "You are Alice.", false)
 	r := NewLLMRunner(db, llmRunnerNoopJournal{}, slog.Default())
-	prompt, id, err := r.resolveAgentSystemPrompt(context.Background(), "crew-a", "alice")
+	prompt, id, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", "crew-a", "alice")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestResolveAgentSystemPrompt_HappyPath_NullPromptReturnsEmpty(t *testing.T)
 	db := setupLLMRunnerDB(t)
 	insertAgent(t, db, "agent-2", "crew-a", "bob", "", false) // empty → NULL
 	r := NewLLMRunner(db, llmRunnerNoopJournal{}, slog.Default())
-	prompt, id, err := r.resolveAgentSystemPrompt(context.Background(), "crew-a", "bob")
+	prompt, id, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", "crew-a", "bob")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestResolveAgentSystemPrompt_SoftDeletedAgent_NotFound(t *testing.T) {
 	db := setupLLMRunnerDB(t)
 	insertAgent(t, db, "agent-gone", "crew-a", "ghost", "haunting", true)
 	r := NewLLMRunner(db, llmRunnerNoopJournal{}, slog.Default())
-	if _, _, err := r.resolveAgentSystemPrompt(context.Background(), "crew-a", "ghost"); err == nil {
+	if _, _, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", "crew-a", "ghost"); err == nil {
 		t.Error("expected error for soft-deleted agent; the deleted_at IS NULL filter must apply")
 	}
 }
@@ -254,7 +254,7 @@ func TestResolveAgentSystemPrompt_CrossCrewSlugNotResolved(t *testing.T) {
 	insertAgent(t, db, "agent-a-alice", "crew-a", "alice", "Alice A", false)
 	insertAgent(t, db, "agent-b-alice", "crew-b", "alice", "Alice B", false)
 	r := NewLLMRunner(db, llmRunnerNoopJournal{}, slog.Default())
-	prompt, id, err := r.resolveAgentSystemPrompt(context.Background(), "crew-a", "alice")
+	prompt, id, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", "crew-a", "alice")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -446,5 +446,14 @@ func TestProviderForWorkspace_HostBoundKey(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestResolveAgentSystemPrompt_OtherWorkspaceNotResolved(t *testing.T) {
+	db := setupLLMRunnerDB(t)
+	insertAgent(t, db, "agent-a-alice", "crew-a", "alice", "Alice A", false)
+	r := NewLLMRunner(db, llmRunnerNoopJournal{}, slog.Default())
+	if prompt, _, err := r.resolveAgentSystemPrompt(context.Background(), "ws2", "crew-a", "alice"); err == nil {
+		t.Errorf("another workspace read the prompt %q", prompt)
 	}
 }

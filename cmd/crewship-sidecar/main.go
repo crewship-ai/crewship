@@ -44,6 +44,8 @@ type sidecarInput struct {
 	// is on: serve /mcp/gateway/v1/{server_id} and disable the legacy gateway.
 	MCPGatewayV1      bool   `json:"mcp_gateway_v1,omitempty"`
 	ConfigFingerprint string `json:"config_fingerprint,omitempty"`
+	// GitHubBroker is set when credentials.github_broker is on.
+	GitHubBroker *sidecar.GitHubBrokerConfig `json:"github_broker,omitempty"`
 }
 
 func main() {
@@ -253,6 +255,7 @@ func main() {
 		MCPServers:        input.MCPServers,
 		MCPGatewayV1:      input.MCPGatewayV1,
 		ConfigFingerprint: input.ConfigFingerprint,
+		GitHubBroker:      input.GitHubBroker,
 		Logger:            logger,
 	})
 

@@ -43,6 +43,10 @@ import (
 // either add it to BackupTables (FK-safe order, plus BackupTableIntent) or
 // write its reason here. "It is not important" is not a reason; see #1437.
 var workspaceTablesNotBundled = map[string]string{
+	"trigger_authors":                  "who may not approve credentials that a run asks for: evidence of this server, never carried into another; the trigger is saved again after a restore",
+	"run_trigger_authors":              "copied from trigger_authors when a run is accepted; the runs it belongs to are not bundled as work",
+	"credential_request_origins":       "who asked for a credential, proven by this server when it was asked; a restored request can only be rejected",
+	"credential_request_exclusions":    "belongs to credential_request_origins",
 	"credential_file_cleanups":         "unfinished removals from this instance's running containers; the containers do not travel with a bundle",
 	"chat_memory_saves":                "the Undo record of a Remember-from-this-chat save; the saved lines ride the memory tree, and Undo starts fresh after a restore",
 	"sheet_calculation_confirmations":  "a person's decision to edit a Sheet that is not calculated; asked again after a restore",
@@ -73,6 +77,7 @@ var workspaceTablesNotBundled = map[string]string{
 	"gridcraft_intents":                "run-bound permission cannot travel in a portable backup",
 	"gridcraft_sessions":               "editor sessions are bound to a live credential and expire within hours",
 
+	"private_artifact_chat_repairs":     "what one repair changed on this instance; a restore of an older bundle repairs its chats again and keeps its own record",
 	"document_iteration_intents":        "targeted human-message authority requires fresh admission after recovery",
 	"document_creation_consents":        "one-use human creation permission is bound to the original installation and run",
 	"artifact_run_principals":           "live human-chat admissions require fresh authority after restore; portable bundles must not replay them",

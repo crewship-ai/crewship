@@ -25,8 +25,9 @@ crewship start [flags]
    to abandon existing stores before opening the DB. Enforces WAL mode,
    0600 file perms, foreign keys.
 3. **Pre-migration snapshot.** If any migrations are pending,
-   `SnapshotBeforeMigrate` writes a `VACUUM INTO` copy of the live DB
-   to `<dbpath>.pre-migrate-vN-to-vM-<UTC>.bak` before any DDL runs.
+   the server writes a copy of the DB
+   to `<dbpath>.pre-migrate-vN-to-vM-<UTC>.bak` before any DDL runs. A start
+   that continues an interrupted upgrade keeps the copy from before it.
    See [Backup &amp; Restore — automatic pre-migration snapshots](/guides/backup#automatic-pre-migration-snapshots).
 4. **Migrations apply.** Runs every pending migration in
    `internal/database/migrate.go` order. Collision detection fails

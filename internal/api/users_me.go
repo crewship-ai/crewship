@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
+	"github.com/crewship-ai/crewship/internal/passwordstate"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -176,7 +177,7 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 		replyInternalError(w, h.logger, "load password hash", err)
 		return
 	}
-	if !hashed.Valid || hashed.String == "" {
+	if !passwordstate.Usable(hashed.String) {
 		// OAuth-only accounts have no password to verify against. Checked
 		// BEFORE the lockout path, which reports a password-less account as
 		// plain "invalid credentials" — correct for sign-in (it must not

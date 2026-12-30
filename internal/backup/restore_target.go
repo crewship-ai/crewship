@@ -116,6 +116,8 @@ type RestoreTargetSpec struct {
 	// the replace would wipe and refuses one that matches two different live
 	// workspaces. Nil keeps the name-only answer (offline restore checks).
 	WorkspaceByID WorkspaceIDLookup
+	// postponed lets tests use the ways that this version refuses.
+	postponed bool
 }
 
 // RestoreTargetError is a refused target. Detail is the sentence the Recovery
@@ -183,13 +185,18 @@ func ValidateRestoreTarget(ctx context.Context, m *Manifest, t RestoreTargetSpec
 	case m.Scope != ScopeInstance && offline:
 		return "", refuse(ErrInvalidScope, "only an instance backup restores onto an empty server or as an isolated drill; this is a %s backup", m.Scope)
 	}
+	if !offline {
+		if err := refusePostponed(ctx, m, t); err != nil {
+			return "", err
+		}
+	}
 	switch t.Target {
 	case TargetEmptyServer:
 		return "runs offline with `crewship recover` into an empty data directory; nothing on this server changes", nil
 	case TargetIsolated:
 		return "runs offline with `crewship backup drill` in a throwaway directory; nothing on this server changes", nil
 	case "":
-		return "restores under the backup's own names", nil
+		return "adds what is missing to the workspace the backup was made of; what is there stays as it is today", nil
 	case TargetReplace:
 		if m.Scope != ScopeWorkspace {
 			return "", refuse(ErrInvalidScope, "--replace is only supported for workspace-scope bundles; this is a %s backup", m.Scope)

@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -68,6 +69,10 @@ import (
 type PageHandler struct {
 	designOnce sync.Once
 	design     *designHTTP
+	// tickets checks which session a page's Design socket belongs to.
+	tickets interface {
+		ValidateWS(ticket string) (*auth.Claims, error)
+	}
 
 	peopleOnce  sync.Once
 	peopleGuard *documentPeopleGuard

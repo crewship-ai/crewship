@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/hooks"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory"
@@ -91,6 +92,9 @@ func (c *Consolidator) Run(ctx context.Context, cfg Config) (ConsolidationResult
 		Types:       append([]journal.EntryType(nil), candidateTypes...),
 		Since:       now.Add(-cfg.Since),
 		Limit:       500,
+		// The whole crew reads its memory, so a verdict on a run from a
+		// person's chat is not material for it.
+		SourceAudienceSQL: chataudience.ChatContentRecallSQL("journal_entries"),
 	}
 	entries, _, err := journal.List(ctx, c.DB, q)
 	if err != nil {
@@ -114,6 +118,8 @@ func (c *Consolidator) Run(ctx context.Context, cfg Config) (ConsolidationResult
 		Priorities:  []journal.Priority{journal.PriorityPin, journal.PriorityPermanent},
 		Since:       now.Add(-cfg.Since),
 		Limit:       500,
+		// Pinning does not widen who may read a person's chat either.
+		SourceAudienceSQL: chataudience.ChatContentRecallSQL("journal_entries"),
 	}
 	prioEntries, _, err := journal.List(ctx, c.DB, pq)
 	if err != nil {
@@ -527,7 +533,7 @@ func snapshotPins(cfg Config, entries []journal.Entry) (wrote bool, err error) {
 	// appended to. pins.md stays an append-only human-curated
 	// reference: `prior` goes back out verbatim, nothing is rewritten
 	// or deduped, so operators' hand annotations survive.
-	prior, readErr := root.ReadFile(name)
+	prior, readErr := memory.ReadPlainFileRoot(root, name)
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 		// "Not there yet" is the normal first-run case. Any other read
 		// failure means we do not know what we would be replacing, and
@@ -661,7 +667,7 @@ func (c *Consolidator) appendRules(outputDir string, now time.Time, rules []Lear
 	// prefix for the whole-file replace below.
 	var prior []byte
 	if exists {
-		prior, err = root.ReadFile(fname)
+		prior, err = memory.ReadPlainFileRoot(root, fname)
 		if err != nil {
 			return "", nil, fmt.Errorf("read %s: %w", path, err)
 		}

@@ -30,6 +30,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/buildinfo"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -128,7 +129,16 @@ func testNativeVaultCrewContainer(t *testing.T, keeperMode bool) {
 	keeperExecutor := &nativeKeeperRuntimeProxy{}
 	options := []api.RouterOption{api.WithInternalToken(master)}
 	if keeperMode {
-		options = append(options, api.WithKeeperConfig(&config.KeeperConfig{Enabled: true}), api.WithKeeperGatekeeper(gatekeeper.New(nativeCrewKeeperJudge{}, "fixture", logger)), api.WithKeeperSecrets(nativeCrewKeeperEmptyCache{}), api.WithKeeperContainer(keeperExecutor))
+		// Each agent was asked for this work in its own chat, which its runs belong to.
+		chats := conversation.NewStore(t.TempDir(), logger)
+		t.Cleanup(chats.Close)
+		for _, id := range []string{agent, peer} {
+			seed(`INSERT INTO chats(id,agent_id,workspace_id,created_by,status) VALUES(?,?,?,'native-owner','ACTIVE')`, "chat-"+id, id, workspace)
+			if err := chats.Append(ctx, "chat-"+id, conversation.Message{ID: "asked-" + id, ChatID: "chat-" + id, AgentID: id, Role: conversation.RoleUser, AuthorUserID: "native-owner", Timestamp: time.Now(), Content: "Sign in to the isolated GitLab fixture with the assigned account and tell me which account it is."}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		options = append(options, api.WithKeeperConfig(&config.KeeperConfig{Enabled: true}), api.WithKeeperGatekeeper(gatekeeper.New(nativeCrewKeeperJudge{}, "fixture", logger)), api.WithKeeperSecrets(nativeCrewKeeperEmptyCache{}), api.WithKeeperContainer(keeperExecutor), api.WithKeeperConversations(nativeCrewKeeperChats{chats}))
 	}
 	router, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger, options...)
 	if err != nil {

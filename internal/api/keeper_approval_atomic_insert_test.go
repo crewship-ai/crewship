@@ -29,11 +29,7 @@ func TestKeeperApprovalSpendRollsBackWithPendingInsertFailure(t *testing.T) {
 				t.Fatalf("fixture escalation failed: %d %s %v", initial.Code, result.Decision, err)
 			}
 			approval := result.RequestID
-			var owner string
-			if err := db.QueryRow(`SELECT created_by FROM credentials WHERE id=?`, credential).Scan(&owner); err != nil {
-				t.Fatal(err)
-			}
-			if resolved := resolveDecision(t, h, ws, approval, "ALLOW", owner); resolved.Code != http.StatusOK {
+			if resolved := resolveDecision(t, h, ws, approval, "ALLOW", "user-approver"); resolved.Code != http.StatusOK {
 				t.Fatalf("fixture resolve failed: %d", resolved.Code)
 			}
 			execOrFatal(t, db, `CREATE TRIGGER fixture_pending_failure BEFORE INSERT ON keeper_requests WHEN NEW.approval_consumed_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture pending insertion failed'); END`)

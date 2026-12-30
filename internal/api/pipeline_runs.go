@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // CancelRun POST /workspaces/{wsId}/pipelines/runs/{runId}/cancel
@@ -254,6 +256,9 @@ func (h *PipelineHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "runId required")
 		return
 	}
+	if !h.requireRunRead(w, r, workspaceID, runID) {
+		return
+	}
 
 	var (
 		id, wsID, pipelineID, pipelineSlug, status, mode string
@@ -357,6 +362,10 @@ func (h *PipelineHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	errorMessage.String = setupfail.RunText(errorMessage.String)
+	for i := range warnings {
+		warnings[i].Message = setupfail.RunText(warnings[i].Message)
+	}
 	resp := map[string]interface{}{
 		"id":              id,
 		"workspace_id":    wsID,
@@ -397,6 +406,9 @@ func (h *PipelineHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 	resp["step_outputs_available"] = outputsAvailable
 	dsl := h.enrichRunDefinition(r.Context(), workspaceID, runID, resp)
 	h.enrichRunFailure(r.Context(), runID, status, outcome.String, errorMessage.String, failedAtStep.String, currentStepID.String, dsl, stepOutputs, resp)
+	if !h.recordRunReads(w, r, workspaceID, []string{runID}) {
+		return
+	}
 	writeCostAwareJSON(w, r, http.StatusOK, resp)
 }
 
@@ -578,6 +590,10 @@ func (h *PipelineHandler) RunLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.requireRunRead(w, r, workspaceID, runID) {
+		return
+	}
+
 	// Existence + workspace scope check — masks cross-tenant lookups as
 	// 404 the same way GetRun does.
 	var exists int
@@ -606,14 +622,21 @@ func (h *PipelineHandler) RunLogs(w http.ResponseWriter, r *http.Request) {
 	// either so the console works for both. `run_id` is the VIRTUAL generated
 	// column (v120) over payload.run_id, indexed via idx_journal_ws_run, so
 	// both OR arms are index-unionable instead of full-scanning the journal.
-	// ORDER BY ts ASC → oldest-first.
+	// ORDER BY ts ASC → oldest-first. Entries follow the same source audience
+	// as every other journal read.
+	viewerID := ""
+	if user := UserFromContext(r.Context()); user != nil {
+		viewerID = user.ID
+	}
+	args := append([]any{workspaceID, runID, runID}, chataudience.DecisionJournalReadArgs(viewerID)...)
 	rows, err := h.db.QueryContext(r.Context(), `
-		SELECT ts, severity, entry_type, summary
+		SELECT ts, severity, entry_type, summary, COALESCE(payload,'{}'), COALESCE(agent_id,''), actor_type
 		FROM journal_entries
 		WHERE workspace_id = ?
 		  AND (trace_id = ? OR run_id = ?)
+		  AND `+chataudience.DecisionJournalReadSQL+`
 		ORDER BY ts ASC
-		LIMIT ?`, workspaceID, runID, runID, limit)
+		LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		h.logger.Error("run logs: query", "error", err, "run_id", runID)
 		replyError(w, http.StatusInternalServerError, "load logs")
@@ -623,8 +646,8 @@ func (h *PipelineHandler) RunLogs(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]runLogEntry, 0, limit)
 	for rows.Next() {
-		var ts, severity, entryType, summary string
-		if err := rows.Scan(&ts, &severity, &entryType, &summary); err != nil {
+		var ts, severity, entryType, summary, payload, agentID, actorType string
+		if err := rows.Scan(&ts, &severity, &entryType, &summary, &payload, &agentID, &actorType); err != nil {
 			h.logger.Error("run logs: scan", "error", err, "run_id", runID)
 			replyError(w, http.StatusInternalServerError, "load logs")
 			return
@@ -635,7 +658,7 @@ func (h *PipelineHandler) RunLogs(w http.ResponseWriter, r *http.Request) {
 		out = append(out, runLogEntry{
 			TS:      ts,
 			Level:   severity,
-			Message: summary,
+			Message: journal.KeeperSummary(entryType, summary, payload, agentID, actorType),
 			Type:    entryType,
 		})
 	}
@@ -643,6 +666,9 @@ func (h *PipelineHandler) RunLogs(w http.ResponseWriter, r *http.Request) {
 		// Don't present a half-streamed log as complete.
 		h.logger.Error("run logs: rows", "error", err, "run_id", runID)
 		replyError(w, http.StatusInternalServerError, "load logs")
+		return
+	}
+	if !h.recordRunReads(w, r, workspaceID, []string{runID}) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -698,6 +724,10 @@ func (h *PipelineHandler) ListWorkspaceRuns(w http.ResponseWriter, r *http.Reque
 		where = append(where, "r.created_at >= ?")
 		args = append(args, since)
 	}
+
+	withheld := h.runsWithheld(r, strings.Join(where, " AND "), args, limit)
+	where = append(where, chataudience.RoutineRunReadSQL("r.id", "r.workspace_id"))
+	args = append(args, chataudience.RoutineRunReadArgs(runViewer(r))...)
 
 	// LEFT JOIN pipelines for the human name + LEFT JOIN missions on
 	// triggered_by_id (when triggered_via='issue') for the issue
@@ -790,7 +820,7 @@ func (h *PipelineHandler) ListWorkspaceRuns(w http.ResponseWriter, r *http.Reque
 			"invoking_crew_id":  invokingCrewID.String,
 			"invoking_agent_id": invokingAgentID.String,
 			"invoking_user_id":  invokingUserID.String,
-			"error_message":     pipelineErrorScrubber.Scrub(errorMessage.String),
+			"error_message":     pipelineErrorScrubber.Scrub(setupfail.RunText(errorMessage.String)),
 			"failed_at_step":    failedAtStep.String,
 			"issue_identifier":  issueIdentifier.String,
 			// outcome (§9.6, work package B6, #2349) — empty for a
@@ -798,9 +828,19 @@ func (h *PipelineHandler) ListWorkspaceRuns(w http.ResponseWriter, r *http.Reque
 			"outcome": outcome.String,
 		})
 	}
+	_ = rows.Close()
+	ids := make([]string, len(out))
+	for i, row := range out {
+		ids[i] = row["id"].(string)
+	}
+	if !h.recordRunReads(w, r, workspaceID, ids) {
+		return
+	}
 	writeCostAwareJSON(w, r, http.StatusOK, map[string]interface{}{
 		"rows":  out,
 		"count": len(out),
+		// Some of these runs are not listed: the viewer may not read them.
+		"withheld": withheld,
 	})
 }
 
@@ -872,6 +912,30 @@ func (h *PipelineHandler) ListActiveRuns(w http.ResponseWriter, r *http.Request)
 					"cancel_requested": false,
 				})
 			}
+		}
+	}
+	// The key is filled in from the inputs, so it follows the readers of the run.
+	// The rest of a row says only that the run is there.
+	var read []string
+	for _, row := range resp {
+		if row["concurrency_key"] == "" {
+			continue
+		}
+		readable, err := chataudience.CanReadRoutineRun(r.Context(), h.db, workspaceID, row["run_id"].(string), runViewer(r))
+		if err != nil {
+			h.logger.Warn("list active runs: run audience", "error", err)
+		}
+		if err != nil || !readable {
+			row["concurrency_key"] = ""
+			continue
+		}
+		read = append(read, row["run_id"].(string))
+	}
+	// The cancel buttons need this list, so without a record it goes out without keys.
+	if err := chataudience.RecordRunReads(r.Context(), h.db, workspaceID, runViewer(r), read); err != nil {
+		h.logger.Warn("list active runs: record reading runs", "error", err)
+		for _, row := range resp {
+			row["concurrency_key"] = ""
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

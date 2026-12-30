@@ -41,7 +41,7 @@ func TestIncludedTables_ReturnsOnlyInclude(t *testing.T) {
 		}
 	}
 	// Spot-check known Exclude entries are absent.
-	for _, mustNot := range []string{"audit_logs", "backup_locks", "user_sessions", "agent_status"} {
+	for _, mustNot := range []string{"audit_logs", "backup_locks", "user_sessions", "browser_sign_ins", "agent_status"} {
 		if gotSet[mustNot] {
 			t.Errorf("IncludedTables contains excluded entry %q", mustNot)
 		}

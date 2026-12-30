@@ -11,7 +11,26 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
-// runStepWithRetry wraps runStep with the per-step retry policy.
+// runStepWithRetry runs the step and tells the people behind its approval when it
+// was approved and then stopped.
+func (e *Executor) runStepWithRetry(
+	ctx context.Context,
+	step Step,
+	renderedPrompt string,
+	primary AdapterModel,
+	fallback []AdapterModel,
+	in RunInput,
+	runID, pipelineID string,
+	emit *pipelineEmitContext,
+	parentRender RenderContext,
+	depth int,
+	priorCostUSD float64,
+) (string, float64, int64, error) {
+	out, cost, took, err := e.tryStep(ctx, step, renderedPrompt, primary, fallback, in, runID, pipelineID, emit, parentRender, depth, priorCostUSD)
+	return out, cost, took, e.reportNotSent(ctx, step, in, runID, depth, err)
+}
+
+// tryStep wraps runStep with the per-step retry policy.
 // Distinct concern from OnFail (which handles validation failure):
 // retry covers EXECUTION error — the step's runner returned an
 // error before we could even validate. HTTP 5xx, code timeout,
@@ -26,7 +45,7 @@ import (
 // We don't retry on context cancellation — ctx.Err() short-circuits
 // out so a Cancel takes effect immediately rather than sleeping
 // through the backoff.
-func (e *Executor) runStepWithRetry(
+func (e *Executor) tryStep(
 	ctx context.Context,
 	step Step,
 	renderedPrompt string,
@@ -92,7 +111,7 @@ func (e *Executor) runStepWithRetry(
 		// A suspend (wait-step park) is not a retryable failure — return it
 		// immediately so the run parks instead of minting duplicate waitpoints.
 		var susp *suspendError
-		if errors.As(err, &susp) {
+		if errors.As(err, &susp) || errors.Is(err, errClosedEvent) {
 			return out, costSum, dur, err
 		}
 		lastOut, lastDur, lastErr = out, dur, err

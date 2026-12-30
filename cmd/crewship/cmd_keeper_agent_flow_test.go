@@ -28,6 +28,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
 	"github.com/crewship-ai/crewship/internal/llm"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -55,6 +56,24 @@ func (nativeKeeperJudge) Complete(_ context.Context, req llm.Request) (*llm.Resp
 }
 func (j nativeKeeperJudge) Stream(ctx context.Context, req llm.Request, _ func(llm.StreamEvent) error) (*llm.Response, error) {
 	return j.Complete(ctx, req)
+}
+
+// nativeKeeperChats gives the Keeper the stored chat, as the server does.
+type nativeKeeperChats struct{ store *conversation.Store }
+
+func (c nativeKeeperChats) Read(ctx context.Context, chat string, offset, limit int) ([]api.ConversationMessage, error) {
+	said, err := c.store.Read(ctx, chat, offset, limit)
+	return c.view(said), err
+}
+func (c nativeKeeperChats) ReadTail(ctx context.Context, chat string, last int) ([]api.ConversationMessage, error) {
+	said, err := c.store.ReadTail(ctx, chat, last)
+	return c.view(said), err
+}
+func (nativeKeeperChats) view(said []conversation.Message) (out []api.ConversationMessage) {
+	for _, m := range said {
+		out = append(out, api.ConversationMessage{Role: string(m.Role), Content: m.Content})
+	}
+	return out
 }
 
 type nativeKeeperEmptyCache struct{}
@@ -142,7 +161,7 @@ func TestKeeperAgentCLIVaultSidecarStandardTool(t *testing.T) {
 		seed(`INSERT INTO agents(id,workspace_id,crew_id,name,slug,agent_role,status,cli_adapter,llm_provider,llm_model,tool_profile,timeout_seconds,memory_enabled,created_at) VALUES(?,?,?,?,?,'AGENT','IDLE','CLAUDE_CODE','ANTHROPIC','fixture','CODING',60,0,datetime('now'))`, id, ws, crew, id, id)
 	}
 	now := tsformat.Format(time.Now())
-	for i, run := range []string{"native-live", "native-peer", "native-ended"} {
+	for i, run := range []string{"native-live", "native-peer", "native-ended", "native-unattended"} {
 		id, state := agent, "running"
 		var terminal any
 		if i == 1 {
@@ -151,9 +170,13 @@ func TestKeeperAgentCLIVaultSidecarStandardTool(t *testing.T) {
 		if i == 2 {
 			state, terminal = "succeeded", now
 		}
+		start := `{"chat_id":"chat-` + id + `"}`
+		if run == "native-unattended" {
+			start = `{}` // nobody asked for it in a chat
+		}
 		seed(`INSERT INTO work_items(id,workspace_id,source,source_ref,agent_id,crew_id,session_id,class,input_json,input_sha256,target_revision,state,generation,attempts,priority,eligible_at,created_at,updated_at,terminal_at) VALUES(?,?,'manual','',?,?,'','background','{}','sha','rev',?,1,0,0,?,?,?,?)`, "work-"+run, ws, id, crew, state, now, now, now, terminal)
 		seed(`INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,runtime_phase,ended_at) VALUES(?,?,1,1,'fixture',?,?,?,'confirmed',?)`, run, "work-"+run, tsformat.Format(time.Now().Add(time.Hour)), now, now, terminal)
-		seed(`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,'run.started','orchestrator','fixture run','{}',?)`, "journal-"+run, ws, crew, id, run)
+		seed(`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,'run.started','orchestrator','fixture run',?,?)`, "journal-"+run, ws, crew, id, start, run)
 		if terminal != nil {
 			seed(`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,'run.completed','orchestrator','fixture end','{}',?)`, "journal-end-"+run, ws, crew, id, run)
 		}
@@ -175,10 +198,19 @@ func TestKeeperAgentCLIVaultSidecarStandardTool(t *testing.T) {
 	u, _ := url.Parse(upstream.URL)
 	executor := &nativeKeeperToolExecutor{home: t.TempDir(), host: u.Host}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// Each agent was asked for this work in its own chat, which its runs belong to.
+	chats := conversation.NewStore(t.TempDir(), logger)
+	t.Cleanup(chats.Close)
+	for _, id := range []string{agent, peer} {
+		seed(`INSERT INTO chats(id,agent_id,workspace_id,created_by,status) VALUES(?,?,?,'native-owner','ACTIVE')`, "chat-"+id, id, ws)
+		if err := chats.Append(t.Context(), "chat-"+id, conversation.Message{ID: "asked-" + id, ChatID: "chat-" + id, AgentID: id, Role: conversation.RoleUser, AuthorUserID: "native-owner", Timestamp: time.Now(), Content: "Sign in to the isolated GitLab fixture with the assigned account and tell me which account it is."}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	judge := gatekeeper.New(nativeKeeperJudge{}, "fixture", logger)
 	router, err := api.NewRouter(db, strings.Repeat("keeper-fixture-jwt-", 3), logger,
 		api.WithInternalToken(master), api.WithKeeperConfig(&config.KeeperConfig{Enabled: true}),
-		api.WithKeeperGatekeeper(judge), api.WithKeeperSecrets(nativeKeeperEmptyCache{}), api.WithKeeperContainer(executor))
+		api.WithKeeperGatekeeper(judge), api.WithKeeperSecrets(nativeKeeperEmptyCache{}), api.WithKeeperContainer(executor), api.WithKeeperConversations(nativeKeeperChats{chats}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +313,13 @@ func TestKeeperAgentCLIVaultSidecarStandardTool(t *testing.T) {
 	request, code := call(capability, "", "keeper", "request", created.ID, "--id", "--intent", intent)
 	var decision keeperAgentReply
 	if code != 0 || json.Unmarshal(request, &decision) != nil || decision.Decision != "ALLOW" || decision.RequestID == "" {
-		t.Fatalf("native request was not allowed: exit=%d", code)
+		t.Fatalf("native request was not allowed: exit=%d decision=%s reason=%s", code, decision.Decision, decision.Reason)
+	}
+	// The same request of a run without a chat waits for a person, although the judge allows it.
+	unattended, code := call(internaltoken.DeriveAgentRunToken(runKey, ws, agent, "native-unattended"), "", "keeper", "request", created.ID, "--id", "--intent", intent)
+	var waiting keeperAgentReply
+	if code != 5 || json.Unmarshal(unattended, &waiting) != nil || waiting.Decision != "ESCALATE" || !strings.Contains(waiting.Reason, "no conversation") {
+		t.Fatalf("request of a run without a chat: exit=%d decision=%s reason=%s", code, waiting.Decision, waiting.Reason)
 	}
 	peerCap := internaltoken.DeriveAgentRunToken(runKey, ws, peer, "native-peer")
 	require("", "credential", "assign", created.ID, peer, "--env-var-name", "GITLAB_TOKEN", "--ttl", "30m")

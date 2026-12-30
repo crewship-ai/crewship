@@ -290,6 +290,7 @@ export const TYPE_TO_GROUP: Record<string, EntryGroup> = {
   "chat.agent_response": "chat",
   // Agent runtime errors (panic, provider stream errors, etc.).
   "agent.error": "system",
+  "agent.caller_unproven": "system",
 
   // ── Routines. pipeline.* IS the routine engine, and automation.* is the
   // substrate that fires it: internal/journal/types.go says of both
@@ -558,6 +559,7 @@ export const TYPE_PILL_LABEL: Record<string, string> = {
   "chat.user_message": "chat·u",
   "chat.agent_response": "chat·a",
   "agent.error": "agent·err",
+  "agent.caller_unproven": "agent·who",
 }
 
 export function groupOf(entryType: string): EntryGroup {

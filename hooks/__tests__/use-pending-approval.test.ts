@@ -11,6 +11,7 @@ vi.mock("@/hooks/use-realtime", () => ({
 
 import { renderHook, act } from "@testing-library/react"
 import { usePendingApproval } from "@/hooks/use-pending-approval"
+import type { DecisionResult } from "@/lib/approval-outcome"
 
 async function flushAsync() {
   for (let i = 0; i < 6; i++) await Promise.resolve()
@@ -38,6 +39,14 @@ describe("usePendingApproval", () => {
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it.each([[{ queue_paused: true }, { queuePaused: true }], [{ queue_paused: false }, { queuePaused: false }], [{}, true]])("a decision answered with %o returns %o", async (body, want) => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [wp()] })
+    const { result } = renderHook(() => usePendingApproval("ws-1", RUN))
+    await act(async () => { await flushAsync() })
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => body })
+    await act(async () => { expect(await result.current.decide(true)).toEqual(want) })
   })
 
   it("T2 sends a flat typed decision with false and zero", async () => {
@@ -162,7 +171,7 @@ describe("usePendingApproval", () => {
     expect(result.current.waitpoint?.token).toBe("tok_1")
 
     mockFetch.mockResolvedValueOnce({ ok: true, text: async () => "" })
-    let ok = false
+    let ok: DecisionResult = false
     await act(async () => {
       ok = await result.current.decide(true, "LGTM")
       await flushAsync()
@@ -206,7 +215,7 @@ describe("usePendingApproval", () => {
         finish = resolve
       }),
     )
-    let decision!: Promise<boolean>
+    let decision!: Promise<DecisionResult>
     await act(async () => {
       decision = result.current.decide(true)
       expect(await result.current.decide(false)).toBe(false)

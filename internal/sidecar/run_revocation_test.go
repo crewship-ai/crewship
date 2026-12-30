@@ -626,3 +626,27 @@ func TestRunJournal_RecordFormat(t *testing.T) {
 		t.Error("no end record for the run that was ended")
 	}
 }
+
+func TestRunAuthorityEscapesBothProbePaths(t *testing.T) {
+	t.Setenv(runAuthorityEnv, "1")
+	const id = "a/b?c#d%2F"
+	for _, suffix := range []string{"status", "executing"} {
+		t.Run(suffix, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if want := "/api/v1/internal/runs/a%2Fb%3Fc%23d%252F/" + suffix; r.RequestURI != want || r.Method != http.MethodGet {
+					t.Errorf("probe = %s %s, want GET %s", r.Method, r.RequestURI, want)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"run_id": id, "active": true})
+			}))
+			defer srv.Close()
+			ipc := &IPCConfig{BaseURL: srv.URL + "/", Token: "test"}
+			a := newHostRunAuthority(ipc, nil)
+			if suffix == "executing" {
+				a = newGitHubRunAuthority(ipc)
+			}
+			if active, err := a.runIsActive(t.Context(), id); err != nil || !active {
+				t.Fatalf("active=%v, err=%v", active, err)
+			}
+		})
+	}
+}

@@ -22,7 +22,7 @@ default; everything else on this page is off by default. Each surface needs thes
 
 | Surface | Needs |
 | --- | --- |
-| **+** › **New artifact…** › **App** in the composer | Workspace flag `artifact_projects`, on by default. A workspace manager can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
+| **+** › **New artifact…** › **App** in the composer | Workspace flag `artifact_projects`, on by default. A workspace owner or admin can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
 | Progress cards, artifact cards and the side viewer | The workspace flag `artifact_projects`. |
 | Live data in an **App** on a card | Nothing more than the row above for the card itself. The data needs the workspace flag `artifact_dashboard_data`, on by default. |
 | **Slides** on a card | Nothing more. A deck whose format is not supported shows as **Artifact** with **Can't show this version here**. |
@@ -66,8 +66,8 @@ permission is not a setting and does not carry over to later messages.
    message.
 
 Remove the **New App** chip before sending to withdraw the permission. The
-agent creates a private App owned by you. Nobody else sees it until you share a
-version.
+agent creates a private App owned by you. Workspace owners and admins can
+read it before you share a version.
 
 If the agent's crew is not on the workspace artifact policy, the agent cannot
 create the App, even when you allowed it.

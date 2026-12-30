@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/mentions"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // ── 10. ListComments — GET /api/v1/crews/{crewId}/issues/{identifier}/comments
@@ -76,6 +77,7 @@ func (h *IssueHandler) ListComments(w http.ResponseWriter, r *http.Request) {
 			internalError(w, r, h.logger, "scan comment", err)
 			return
 		}
+		c.Body = setupfail.AgentWorkText(c.AuthorType, c.Body)
 		result = append(result, c)
 	}
 	if err := rows.Err(); err != nil {

@@ -68,7 +68,7 @@ var ErrExecutionStopConfirmed = errors.New("run execution stop confirmed")
 // may a cancellation be confirmed to the requester; a base-context shutdown
 // or an agent-initiated stop ends the run for a different reason.
 func (o *Orchestrator) explicitStopCaused(ctx context.Context, runID string) bool {
-	return errors.Is(context.Cause(ctx), ws.ErrExplicitStopRequested) && !o.agentStopRequested(runID)
+	return ws.StopRequested(ctx) && !o.agentStopRequested(runID)
 }
 
 // awaitExecTerminalWithLogger inspects an exec whose stream has ended and, when the
@@ -184,6 +184,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.ensureRunID(&req); err != nil {
 		return fmt.Errorf("run agent: %w", err)
 	}
+	if err := o.brokerGitHubTokens(&req); err != nil {
+		return err
+	}
 
 	if err := o.configureHostOutput(&req); err != nil {
 		return err
@@ -199,7 +202,14 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 	defer func() {
 		if errors.Is(err, context.Canceled) && o.agentStopRequested(req.RunID) {
+			neverStarted := errors.Is(err, provider.ErrExecNotStarted)
 			err = fmt.Errorf("%w: %v", ErrAgentStopped, err)
+			if neverStarted {
+				err = errors.Join(err, provider.ErrExecNotStarted) // the owner of the work needs this proof
+			}
+		}
+		if errors.Is(err, ErrAgentStopped) && o.StopLeftCommands(req.RunID) {
+			err = errors.Join(err, ErrStoppedCommandMayFinish)
 		}
 		finishTrackedRun()
 	}()
@@ -465,6 +475,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if heldRun, held := o.detachedHoldRunID(req.AgentID); held {
 		return fmt.Errorf("%w: run %s", ErrAgentDetachedBusy, heldRun)
 	}
+	if err := o.admitAfterRecoveredStarts(ctx, req.AgentID); err != nil {
+		return err
+	}
 
 	// P1 (HIGH, 2026-06 audit): bound concurrent agent-run exec fan-outs.
 	// Acquire a runSem token before any container.Exec (sidecar start, the
@@ -571,6 +584,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	spans.Mark("runtime_checks")
 	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
+		MemoryRevision: req.MemoryRevision,
+		MemoryAllowed:  req.MemoryEnabled && !req.withoutMemory && !req.strictContentPrivacy,
 		ManagedLaunch:  req.managedLaunch,
 		WorkspaceID:    req.WorkspaceID,
 		CrewID:         req.CrewID,
@@ -621,6 +636,27 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if runState.Output != nil {
 			return fmt.Errorf("persist durable execution before launch: %w", err)
 		}
+		// The record is tried again right before the start, see noteStarting.
+		// Until then a stop needs one more than ever.
+		ws.OnStopRequest(ctx, func() (bool, error) {
+			// The record may exist by now and name the process about to
+			// start, so it is completed, never replaced.
+			err := o.changeRunRecord(runState.ID, func(raw []byte) ([]byte, error) {
+				run := runState
+				if raw != nil {
+					run = RunState{}
+					if err := json.Unmarshal(raw, &run); err != nil {
+						return nil, err
+					}
+				}
+				run.StopRequest = &RunStopRequest{Origin: ChatStopOrigin, At: time.Now().UTC()}
+				return json.Marshal(run)
+			})
+			if err == nil {
+				o.stopRequests.request(runState.ID)
+			}
+			return err == nil, err
+		})
 	}
 
 	spans.Mark("run_state")
@@ -638,6 +674,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 	env = appendGeminiAgentTokenAlias(env, req)
+	env = githubBrokerEnv(env, req.Credentials)
 	spans.Mark("sidecar")
 
 	// Log auth mode for debugging
@@ -782,6 +819,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 
+	o.noteRunCommand(req.RunID, execCfg.Cmd)
+
 	timeout := time.Duration(req.TimeoutSecs) * time.Second
 	if timeout == 0 {
 		timeout = 30 * time.Minute
@@ -910,14 +949,34 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if req.HostOutputDir != "" {
 		result, err = o.startHostExec(execCtx, req, runState, execCfg, secretValues)
 	} else {
+		execCfg.BeforeStart = func(execID string) error { return o.noteStarting(runState, execID) }
 		result, err = o.container.Exec(execCtx, execCfg)
+		if err == nil && result != nil {
+			o.noteStarted(req, result.ExecID)
+		}
 	}
 	if result != nil {
 		privateExecID = result.ExecID
 	}
+	if errors.Is(err, provider.ErrExecNotStarted) {
+		privateExecMayLive, launched = false, false
+		return o.endUnstartedRun(ctx, req, runState.ID, journalCmd, execStart, err)
+	}
 	if err != nil {
 		if req.strictContentPrivacy {
 			return ErrPrivateRunUnqualified
+		}
+		var unknown *provider.ExecStartUnknownError
+		if errors.As(err, &unknown) {
+			agentExecStillRunning, slotTransferredToHold = true, true
+			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: unknown.ExecID, req: req, startUnknown: true, release: releaseRunSlot, startedAt: execStart, finalize: func() {
+				releaseRunHome(req.ContainerID, req.AgentSlug, req.RunID)
+				o.cleanupRunHomeWithLogger(req.ContainerID, req.AgentSlug, req.RunID, runEndToken, o.loggerForRun(req))
+				if fileCreds && o.releaseAgentSecrets(req.ContainerID, req.AgentSlug, req.RunID) {
+					o.cleanupAgentSecretsWithLogger(req.ContainerID, req.AgentSlug, req.RunID, o.loggerForRun(req))
+				}
+			}}
+			return o.holdUnknownStart(ctx, req, hold, err)
 		}
 		if req.HostOutputDir != "" && errors.Is(err, ErrHostCaptureUnconfirmed) {
 			transferHostHold("")
@@ -1160,14 +1219,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if len(responseSummary) > 240 {
 			responseSummary = responseSummary[:240] + "…"
 		}
-		// Emit fires regardless of cancellation — context.Background
-		// guarantees the entry lands even on a stop. The truncation
+		// Emit fires regardless of cancellation, so the entry lands even on a
+		// stop. WithoutCancel keeps what the context says about the run (its
+		// ids and the chat it belongs to). The truncation
 		// happens at the buffer level upstream, so length_chars is the
 		// true reply size while `content` is the captured prefix.
-		emitCtx := ctx
-		if emitCtx.Err() != nil {
-			emitCtx = context.Background()
-		}
+		emitCtx, cancelEmit := context.WithTimeout(context.WithoutCancel(ctx), endOfStreamEmitTimeout)
+		defer cancelEmit()
 		_, _ = o.journalForRun(req).Emit(emitCtx, JournalEntry{
 			WorkspaceID: req.WorkspaceID,
 			CrewID:      req.CrewID,
@@ -1212,7 +1270,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			o.failRun(cleanCtx, req, runState.ID, "cancelled")
 			o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn", fmt.Sprintf("%s: explicit stop confirmed", req.AgentSlug), execStart, map[string]any{"cancelled": true, "exit_code": snapshot.Result.ExitCode})
 			o.markAgentOnline(cleanCtx, req, map[string]any{"reason": "explicit_stop_confirmed"})
-			return errors.Join(context.Canceled, ErrExecutionStopConfirmed)
+			o.noteRunGone(req.RunID)
+			o.awaitStoppedRoutines(req.RunID)
+			var left error
+			if o.StopLeftCommands(req.RunID) {
+				left = ErrStoppedCommandMayFinish
+			}
+			return errors.Join(context.Canceled, ErrExecutionStopConfirmed, left)
 		}
 		// A late success, an unrelated failure or missing protected terminal
 		// evidence belongs to recovery; it is never a cancellation receipt.
@@ -1268,9 +1332,33 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cleanCancel()
 		location := RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}
+		if o.explicitStopCaused(ctx, req.RunID) {
+			o.recordStopRequest(req.RunID, ChatStopOrigin)
+			// The note of the request itself may still be on its way. Without it
+			// the stop would neither end nor look for what the run detached.
+			o.stopRequests.request(req.RunID)
+		}
 		stopped, stoppedExit, stopErr := o.confirmLegacyRunStop(cleanCtx, location, result.ExecID)
+		var endedByRuntime bool
+		if errors.Is(stopErr, ErrStopRefused) {
+			if _, stopErr = o.endRefusedRun(req, location, result.ExecID); stopErr == nil {
+				// The runtime dropped the exec's record with its exit code.
+				stopped, endedByRuntime, stoppedExit = true, true, -1
+			}
+			// The runtime may have used up the time the bookkeeping below needs.
+			var endCancel context.CancelFunc
+			cleanCtx, endCancel = context.WithTimeout(context.Background(), preflightExecTimeout)
+			defer endCancel()
+		}
 		if stopErr != nil || !stopped {
 			agentExecStillRunning = true
+			// Only the attempt that a stop itself caused has a result to note. When
+			// the server is going down, the attempt was not that stop's, and one
+			// that is accepted right now belongs to the next server: a result
+			// written over it would keep that server from finishing it.
+			if errors.Is(context.Cause(ctx), ws.ErrExplicitStopRequested) || !ws.StopRequested(ctx) && o.agentStopRequested(req.RunID) {
+				o.noteStopState(req.RunID, stopStateOf(stopErr))
+			}
 			o.updateRunStatusForRun(context.Background(), req, runState.ID, "running")
 			heldReq := req
 			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, release: releaseRunSlot, startedAt: execStart, finalize: func() {
@@ -1284,9 +1372,14 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 				o.loggerForRun(req).Error("cancel stop hold registration failed; retaining ownership", "run_id", req.RunID, "error", err)
 			}
 			slotTransferredToHold = true
-			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %v", ErrDetachedStillRunning, stopErr)
+			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %w", ErrDetachedStillRunning, stopErr)
 		}
-		if isStopExit(stoppedExit, o.stopInterrupted(req.RunID)) {
+		// The end of the process is proven here. After a person's stop the code
+		// may still say nothing: a CLI may close its turn and exit cleanly, Codex
+		// always exits with 1, and Podman reports -1 for an exec whose client has let go of it. An end
+		// that no delivered signal preceded stays what it was.
+		endedByStop := (o.explicitStopCaused(ctx, req.RunID) || o.agentStopRequested(req.RunID)) && o.stopDelivered(req.RunID)
+		if endedByStop || endedByRuntime || isStopExit(stoppedExit, o.stopInterrupted(req.RunID)) {
 			stoppedAt := time.Now().UTC()
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
@@ -1319,10 +1412,16 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			// stop request may receive a confirmation: a hub or server
 			// shutdown, or a concurrent agent stop, ended it for another
 			// reason.
-			if o.explicitStopCaused(ctx, req.RunID) {
-				return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), ErrExecutionStopConfirmed))
+			o.noteRunGone(req.RunID)
+			o.awaitStoppedRoutines(req.RunID)
+			var left error
+			if o.StopLeftCommands(req.RunID) {
+				left = ErrStoppedCommandMayFinish
 			}
-			return fmt.Errorf("run cancelled: %w", ctx.Err())
+			if o.explicitStopCaused(ctx, req.RunID) {
+				return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), ErrExecutionStopConfirmed, left))
+			}
+			return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), left))
 		}
 		// Exact termination is known, but its exit is not a stop signal.
 		// Continue the original success/failure/in-band classification; do
@@ -1353,6 +1452,17 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			req.CapturedExit(snapshot.Result.CompletedAt)
 		}
 		exitCode = snapshot.Result.ExitCode
+	}
+	if inspErr != nil && req.HostOutputDir == "" && !req.strictContentPrivacy {
+		// The runtime can lose the exec's record while the agent works on.
+		// Its recorded process says so, and then the run is not over.
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+		alive, probeErr := o.RunIsAliveAt(probeCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
+		probeCancel()
+		if probeErr == nil && alive {
+			o.loggerForRun(req).Warn("the exec's record is lost while its process is alive; holding the run", "exec_id", result.ExecID, "error", inspErr)
+			running, exitCode, inspErr = true, 0, nil
+		}
 	}
 	if inspErr != nil {
 		// ExecInspect itself failed — daemon unreachable, exec id already
@@ -1544,7 +1654,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// over a generic adapter exit so callers retain the failure class.
 		status = "error"
 		execErr = inBandErr
-	} else if exitCode == 143 && o.agentStopRequested(req.RunID) {
+	} else if o.agentStopRequested(req.RunID) && (exitCode == 143 || exitCode == 137 || (exitCode != 0 && o.stopDelivered(req.RunID))) {
 		// An agent stop is a separate request (POST /agents/{id}/stop); it
 		// never confirms a chat cancellation someone else asked for.
 		status = "cancelled"
@@ -1918,8 +2028,9 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		runToken := agentRunAuthToken(runKey, req.WorkspaceID, req.AgentID, req.RunID, o.loggerForRun(*req))
 		routeKey := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		llmRouteToken := internaltoken.DeriveLLMRunRouteToken(routeKey, req.AgentID, req.RunID)
+		sidecarCredentials := o.crewGitHubCredentials(req.ContainerID, req.AgentID, req.Credentials)
 		configFingerprint := o.mcpGatewaySidecarFingerprint(ipcToken,
-			gridcraftSidecarFingerprint(ipcToken, req.Credentials, o.gridCraftEnabled), *req, true)
+			gridcraftSidecarFingerprint(ipcToken, sidecarCredentials, o.gridCraftEnabled), *req, true)
 		if credentialIsolationFailedOpen(configFingerprint, req.Credentials) {
 			o.warnCredentialIsolationFailOpenOnce(req.AgentID)
 		}
@@ -1979,21 +2090,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			"env_count", len(env),
 		)
 		o.loggerForRun(*req).Info("sidecar proxy starting", "agent_id", req.AgentID)
-		var memoryCfg *SidecarMemoryConfig
-		if req.MemoryEnabled {
-			memoryCfg = &SidecarMemoryConfig{
-				TrustedStorageRoot: "/crew",
-				Enabled:            true,
-				BasePath:           path.Join("/crew", "agents", req.AgentSlug, ".memory"),
-				AgentSlug:          req.AgentSlug,
-				AgentRole:          strings.ToLower(req.AgentRole),
-			}
-			// Lead agents own the crew shared memory FTS5 index
-			if req.CrewID != "" {
-				// Container path: handed to the in-container sidecar.
-				memoryCfg.CrewMemoryPath = memory.ContainerCrewMemoryRoot
-			}
-		}
+		memoryCfg := crewServiceMemory(*req)
 		// Every agent needs IPC for usage accounting and credential reaping,
 		// including a lone non-lead without peers. Role-specific handlers still
 		// authorize assignment requests independently.
@@ -2042,12 +2139,13 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		var sidecarMembers []SidecarCrewMember
 		for _, m := range req.CrewMembers {
 			sidecarMembers = append(sidecarMembers, SidecarCrewMember{
-				ID:        m.ID,
-				Slug:      m.Slug,
-				Name:      m.Name,
-				RoleTitle: m.RoleTitle,
-				ChatID:    m.ChatID,
-				AuthToken: agentAuthToken(ipcToken, req.WorkspaceID, m.ID, o.loggerForRun(*req)),
+				SkipMemoryPrep: !m.MemoryEnabled,
+				ID:             m.ID,
+				Slug:           m.Slug,
+				Name:           m.Name,
+				RoleTitle:      m.RoleTitle,
+				ChatID:         m.ChatID,
+				AuthToken:      agentAuthToken(ipcToken, req.WorkspaceID, m.ID, o.loggerForRun(*req)),
 			})
 		}
 		// Build network policy for sidecar.
@@ -2107,7 +2205,8 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			configFingerprint:  configFingerprint,
 			restartFingerprint: configFingerprint,
 			runID:              req.RunID,
-			creds:              req.Credentials,
+			creds:              sidecarCredentials,
+			githubBroker:       brokersAnyGitHub(sidecarCredentials),
 			memoryCfg:          memoryCfg,
 			ipcCfg:             ipcCfg,
 			routeAuth:          routeAuth,
@@ -2126,7 +2225,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 				// re-normalizes ownership of files written since the last
 				// prep, keeping the agent(1001)/sidecar(1002) dual-writer
 				// arrangement healthy.
-				if memoryCfg != nil && memoryCfg.Enabled && memoryCfg.BasePath != "" {
+				if req.MemoryEnabled && memoryCfg != nil {
 					prepMemoryDirs(ctx, o.container, req.ContainerID,
 						memoryPrepPaths(memoryCfg, nil), o.loggerForRun(*req))
 				}
@@ -2687,6 +2786,7 @@ func collectSecretValues(req AgentRunRequest) []string {
 	}
 	for _, c := range req.Credentials {
 		addSecret(c.PlainValue)
+		addSecret(c.brokeredValue)
 		addSecret(credpolicy.FileValue(c.Type, c.PlainValue))
 		for _, field := range c.Fields {
 			if field.IsSecret {

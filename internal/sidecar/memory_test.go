@@ -552,7 +552,8 @@ func TestNewServer_CrewMemoryInitForLead(t *testing.T) {
 	}
 }
 
-func TestNewServer_CrewMemoryNotInitForAgent(t *testing.T) {
+// The crew has one sidecar, whoever's run started it.
+func TestNewServer_CrewMemoryInitForAgent(t *testing.T) {
 	srv := NewServer(ServerConfig{
 		Addr:   "127.0.0.1:0",
 		Logger: slog.Default(),
@@ -566,9 +567,10 @@ func TestNewServer_CrewMemoryNotInitForAgent(t *testing.T) {
 		},
 	})
 
-	if srv.crewMemoryEngine != nil {
+	if srv.crewMemoryEngine == nil {
+		t.Error("crew memory engine should be initialized for a non-lead agent too")
+	} else {
 		srv.crewMemoryEngine.Close()
-		t.Error("crew memory engine should NOT be initialized for non-lead agent")
 	}
 	if srv.memoryEngine != nil {
 		srv.memoryEngine.Close()

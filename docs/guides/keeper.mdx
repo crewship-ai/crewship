@@ -17,7 +17,7 @@ Before the detail, the shape of the thing — every section below is a refinemen
 - **It gates two sidecar routes and nothing else** — `POST /keeper/request` and `POST /keeper/execute` (`internal/sidecar/server.go`). Ordinary tool calls (`Bash`, `Read`, an MCP tool) never pass through it, and there is no pre-dispatch tool-call hook anywhere: Crewship drives an external CLI and reads its stream, so a tool has already run by the time Crewship sees it. The [behaviour watchdog](#watchdog-governance-per-workspace) is detection, not prevention.
 - **Only `SECRET` is withheld.** Which credential types Keeper withholds from boot delivery is one table, `internal/credpolicy`, and today it has one gated row. A `CLI_TOKEN`, `SSH_KEY` or `API_KEY` marked L4 is still delivered at boot; the tier governs what happens on the two Keeper routes, not whether the value reaches the container.
 - **The reply is a decision, never a value.** `/keeper/request` returns `ALLOW` / `DENY` / `ESCALATE` and nothing more; the only way an agent *uses* a Keeper-gated credential is `/keeper/execute`, which runs one command with the value injected and returns scrubbed output. There is no YAML ruleset and no per-tool matching — the judge is a model, and the credential's tier decides how far it is trusted.
-- **L4's human step is the default, not a law.** The tier table turns a judge `ALLOW` at L4 into an `ESCALATE`; `crewship keeper profile set --escalate-from 5` (`HumanApprovalNever`) removes it. See [taking the human out entirely](#…and-taking-the-human-out-entirely).
+- **L4's human step is the default, not a law.** The tier table turns a judge `ALLOW` at L4 into an `ESCALATE`; `crewship keeper profile set --escalate-from 5` (`HumanApprovalNever`) removes it. A request at L3 or L4 without a [conversation of the run](#what-the-judge-reads) still goes to a person. See [taking the human out entirely](#…and-taking-the-human-out-entirely).
 
 ## Architecture
 
@@ -52,8 +52,8 @@ it — not just what the request is labelled.
 |------|---------------|------------------|
 | **L1 · low** | Read-only or low-value: npm read token, public API key | Auto-allowed when the agent states an intent (≥10 chars, ≥5 distinct, not injection-shaped), on `/keeper/request` only, and only while the workspace has no active [watch policy](#watch-rules). No model call, no cost. An intent under 10 chars, or any `/keeper/execute`, goes to the judge instead. |
 | **L2 · medium** | Write access to a non-production system: GitHub write, staging DB | Judged by the model. An intent under 15 chars is refused before the model is called. |
-| **L3 · high** | Admin access to real infrastructure: SSH, database admin, cloud account | Judged with four extra checks. Intent under 25 chars refused without a model call. Risk score floored at 4. [Auto-leases](#approval-issues-a-lease) when the workspace has opted in, rather than granting standing access. |
-| **L4 · critical** | Production administration, payments, customer data at scale | **In the default profile the model cannot grant it.** An `ALLOW` is turned into an `ESCALATE`, so a person rules on every request — unless the operator has set `--escalate-from 5`, which removes that step ([below](#…and-taking-the-human-out-entirely)). Five extra checks. Intent under 35 chars refused without a model call. Risk floored at 7 — the default DENY-notify threshold, so a critical refusal always clears it. Four-eyes forced on resolution whatever the workspace toggle says. |
+| **L3 · high** | Admin access to real infrastructure: SSH, database admin, cloud account | Judged with four extra checks, one of them that the conversation supports the request. Without a [conversation of the run](#what-the-judge-reads) an `ALLOW` becomes an `ESCALATE`, so a person decides. Intent under 25 chars refused without a model call. Risk score floored at 4. [Auto-leases](#approval-issues-a-lease) when the workspace has opted in, rather than granting standing access. |
+| **L4 · critical** | Production administration, payments, customer data at scale | **In the default profile the model cannot grant it.** An `ALLOW` is turned into an `ESCALATE`, so a person rules on every request — unless the operator has set `--escalate-from 5`, which removes that step for a request with a [conversation of the run](#what-the-judge-reads) ([below](#…and-taking-the-human-out-entirely)). Five extra checks. Intent under 35 chars refused without a model call. Risk floored at 7 — the default DENY-notify threshold, so a critical refusal always clears it. Four-eyes forced on resolution whatever the workspace toggle says. |
 
 <Note>
   The tier decides what Keeper does with a request **that reaches it**. Whether a
@@ -98,6 +98,37 @@ this work is underway", and at L4 "would you be comfortable defending this grant
 an incident review". Lower tiers deliberately do **not** get the higher tiers'
 questions: interrogating every npm token read about production blast radius is how
 a judge learns to ignore the block.
+
+### What the judge reads
+
+The judge reads the end of the chat in which the asking run was started, and no
+other chat of the agent. An agent talks with several people, and what one of them
+wrote is no support for the request of another. These runs give the judge no
+conversation:
+
+- an assignment or a question from another agent, because the chat belongs to
+  that agent,
+- an agent that a webhook started directly, because the text of the event is not
+  written into its chat,
+- a request you try yourself in the console or with `crewship keeper ask`.
+
+A step of a routine and a scheduled run have a chat of their own. It holds the task
+they were given, so the judge can compare the request with it.
+
+Without a conversation, or when none of it fits the
+[prompt budget](#the-prompt-budget-and-why-it-protects-the-policy-first), an `ALLOW`
+for an L3 or L4 credential becomes an `ESCALATE`. The checks of these tiers look
+for support in the conversation, and there was nothing to find it in. This holds
+with `--escalate-from 5` too. L1 and L2 are decided from the stated intent.
+
+The run does not wait for the person. The agent is told that the answer is pending
+and goes on without the credential, so a step of a routine can end as successful
+although a part of its work is missing. The request stays in the Inbox until
+somebody rules on it. An approval answers that one request of the agent, for 15
+minutes; the next run asks again. For work that nobody watches, use an `http` step of
+a routine whose destination an `OWNER` or `ADMIN` approved, or let a schedule or a
+routine start the agent instead of a webhook. If the credential can do less than its
+level says, lower the level.
 
 ### Thin intents are refused without a model call
 
@@ -180,7 +211,7 @@ Check, at this tier:
 
 [BACKGROUND -- CONVERSATION HISTORY]
 --- {random-delimiter} begin ---
-{last 10 messages of the agent's active chat, tool messages skipped, 300 chars each, secrets scrubbed}
+{last 10 messages of the chat the run was started in, tool messages skipped, 300 chars each, secrets scrubbed}
 --- {random-delimiter} end ---
 
 ========== CURRENT REQUEST TO EVALUATE ==========
@@ -263,7 +294,9 @@ The `/keeper/execute` endpoint allows agents to run shell commands with credenti
 The Keeper secrets store (`internal/keeper/secrets/store.go`) is a boot-time
 cache of `type='SECRET'` rows. On a miss — a credential that became `ACTIVE`
 after boot, or one of any other type — the handler decrypts the value from the
-vault at request time, the same read every other delivery path does. The
+vault at request time, the same read every other delivery path does. A cached
+value is compared with the stored one on every use, so a rotation applies to the
+next request without a restart. The
 credential must still be `ACTIVE`, granted to the requesting agent and inside
 its lease; on a miss the store is bypassed, never trusted over that check.
 
@@ -401,9 +434,9 @@ views, and lists the instance settings, the activity and every workspace.
   watchdog, alerts, lease or judge in all of them; nothing is written until a
   preview has shown, workspace by workspace, what is overwritten.
 - **Activity**: every credential request and every Phase-2 review in one list,
-  narrowed by kind, by decision and by workspace. A row opens its intent,
-  reason, command and the judge's prompt and answer, with known secret formats
-  redacted.
+  narrowed by kind, by decision and by workspace. A row opens the
+  decision, its risk and its history. What the agent wrote and what the judge read
+  and answered are not shown.
 
 Every view is deep-linkable: `/admin/security?section=judge`,
 `?view=workspaces`, `?ws=<slug>` for one workspace's profile,
@@ -517,6 +550,12 @@ than the model.
     down), the approval is spent — refunding it would turn a flaky container
     into an unlimited retry oracle.
 
+  Your note goes to the run that raised the escalation. Another run of the same
+  agent can poll the decision and use the approval, but it does not get the note,
+  because it may be working in a chat with somebody else. What the judge wrote
+  follows the same rule. For a request made before `v0.1.0-rc.6` there is no record of which
+  chat the judge read, so the run gets the decision only.
+
   The retry's audit row credits the **approver** (`user` actor in the ledger)
   and its journal entry references the escalation it consumed, so the chain
   from your click to the executed command stays readable.
@@ -535,8 +574,10 @@ crewship keeper ask --agent riley --crew ops \
 
 It travels the **same path** an agent's request does: the tier floors apply, the
 decision lands on the audit trail, an escalation reaches the inbox, and the
-health window records it. So the verdict you see is the verdict an agent would
-have got.
+health window records it. The one difference is the conversation: no run asks, so
+the judge reads none, and an agent asking in its chat can get another verdict. A
+request the judge would allow for an L3 or L4 credential goes to a person. You get
+the decision, the level and the risk. The reason is not shown.
 
 Two uses beyond curiosity. **Tuning** — change the judge profile, re-ask, and
 compare; the profile in force is stamped on each decision, so `keeper requests`
@@ -677,9 +718,11 @@ The dial goes the other way too:
 crewship keeper profile set --escalate-from 5
 ```
 
-`5` means **never**: no tier is escalated on the model's behalf, L4 included. An
-agent that satisfies the judge gets production admin without a person in the
-loop.
+`5` means that no request goes to a person **only because of its tier**, L4
+included. An agent that satisfies the judge gets production admin without a person
+in the loop. At L3 and L4 this needs a [conversation](#what-the-judge-reads) that
+the judge was shown: without one an `ALLOW` still becomes an `ESCALATE`. The judge
+can also answer `ESCALATE` itself.
 
 That is a real choice and it is yours to make — this is your instance and your
 credentials, and a product that refused would not be safer, it would be wrong
@@ -691,7 +734,8 @@ about whose decision this is. Two things are worth knowing before you make it:
   guessing.
 - **It does not turn the Keeper off.** A `DENY` is still a `DENY`, the per-tier
   intent minimums still refuse a thin justification before the model is asked,
-  an unbound credential is still refused before the judge, and every decision is
+  an unbound credential is still refused before the judge, an L3 or L4 request
+  without a [conversation](#what-the-judge-reads) still goes to a person, and every decision is
   still on the audit trail. `escalate-from 5` removes the *human confirmation
   step*, not the gate.
 - **It changes the floor, not the prompt.** The tier block the judge reads still
@@ -911,7 +955,7 @@ measurement, not a rule, so nothing here is wired shut.
 | `evidence` | a block of **computed facts** — is this credential bound to this agent, how many prior grants, how many denials in the last 7 days, is there open assigned work — placed **above** the conversation history, so facts outrank what the history claims | on |
 | `evidence-facts` | which of those facts to include | all |
 | `hard-gate` | refuse an L3/L4 credential the agent has no binding to **without calling the model at all**. Independent of `evidence`: turning the block off to save context does not stop the refusals. Defence in depth today: both Keeper routes already answer `404` for a credential the agent is not granted before the judge is reached, so this toggle changes nothing on them unless that check is ever bypassed. | on |
-| `escalate-from` | where human approval starts. A judge ALLOW at this tier **and above** becomes an ESCALATE, so a person confirms it. `5` = **never** — the judge may grant every tier including L4. `0` leaves the tier table alone (L4 only). | 0 |
+| `escalate-from` | where human approval starts. A judge ALLOW at this tier **and above** becomes an ESCALATE, so a person confirms it. `5` = never because of the tier — the judge may grant every tier including L4, but at L3 and L4 only when it was shown the [conversation of the run](#what-the-judge-reads). `0` leaves the tier table alone (L4 only). | 0 |
 | `precedent` | *(reserved — accepted and stored, not yet implemented)* attach the closest past decisions that a **human** resolved, as worked examples | off |
 | `precedent-n` | *(reserved — see `precedent`)* how many examples | 3 |
 | `consistency-samples` | *(reserved — accepted and stored, not yet implemented)* take this many verdicts on L3/L4 and use the majority; `1` means one verdict, i.e. sampling off | 1 |
@@ -1206,7 +1250,7 @@ server restart needed:
 | **Review one in every N tool calls** | How often the monitor reviews a tool call, counted per crew. 1–100; each review is a governance-model call | 5 |
 | **Security contact** | A named OWNER/ADMIN the escalation is highlighted for (via the inbox item's target) | Unset — findings go to all MANAGER+ members |
 | **Notify on DENY at risk ≥ N** | High-risk DENY decisions (1–10 scale) also land in the inbox as non-blocking items — ESCALATE always does | 7 |
-| **Require a second approver** | Four-eyes: a `CREDENTIAL` escalation can't be resolved by the person who owns the requesting agent (segregation of duties, #1084) | **Off (opt-in)** — but see below: the toggle is not the whole rule |
+| **Require a second approver** | Four-eyes: a request for a credential can't be approved by anybody who had a part in it, for example the person who created the agent (segregation of duties, #1084) | **Off (opt-in)** — but see below: the toggle is not the whole rule |
 
 #### How often it looks
 
@@ -1269,12 +1313,13 @@ exempts an L4 credential from four-eyes; the way to make one resolvable by a
 single person is to give it a lower tier, which is a decision about blast radius,
 not about approvals.
 
-The rule compares the approver against the **recorded owner of the agent that
-raised the escalation** (`agents.created_by_user_id`). An agent with no recorded
-owner (a legacy row) has no identity to compare against, and the rule **fails
-closed**: while it is in force, resolving or supplying that agent's `CREDENTIAL`
-escalations is refused with a `403` naming the unknown initiator — never waved
-through as if a second person had looked.
+The rule refuses the approval to everybody who had a part in the request: who started
+the run, who set up and last changed the schedule, webhook or automation that started
+it, and who answers for the agent. It applies the same way to a Keeper request and to a
+`CREDENTIAL` escalation. Where one of these was not recorded when the agent asked, the
+rule **fails closed** and nobody can approve the request. Rejecting it is always
+possible. See [Credentials → Segregation of
+duties](/guides/credentials#segregation-of-duties-second-approver) for what to do then.
 
 Whether an ask reaches a human at all is decided earlier, by the judge: see
 [Asking a human for a credential](/guides/credentials#asking-a-human-for-a-credential)
@@ -1301,15 +1346,15 @@ go stale in the direction that matters: a one-click Approve still offered for a
 credential somebody has since marked critical.
 
 <Warning>
-Four-eyes needs a **second person who can resolve**, and resolving is
-OWNER/ADMIN. A workspace whose only admin also created the requesting agent has
-nobody left to approve an L4 request — the rule is doing its job, but there is
+Four-eyes needs a **second person who can approve**. For a Keeper request that is
+an OWNER or ADMIN, for an escalation also a MANAGER. A workspace where every one of
+them had a part in the request has nobody left to approve an L4 request — the rule is doing its job, but there is
 no one for it to hand the decision to. Promote a second person to ADMIN before
 you need one: `crewship workspace member role <member-id> ADMIN`.
 
-A refusal is **not** a permissions problem, and the message says so. If you see
-*"requires a second approver: this escalation was raised by an agent you own"*,
-changing your own role will not help — somebody else has to rule on it.
+A refusal is **not** a permissions problem, and the message says why you cannot
+approve. Changing your own role will not help: somebody else has to approve it, or
+you can reject it.
 </Warning>
 
 ```text
@@ -1364,8 +1409,8 @@ crewship keeper threshold 6
 crewship keeper requests
 crewship keeper history <request-id>
 
-# Require a different human to resolve a CREDENTIAL escalation than the one
-# who owns the agent that raised it (segregation of duties, issue #1084)
+# Require somebody who had no part in a request for a credential to approve it
+# (segregation of duties, issue #1084)
 crewship keeper second-approver enable
 crewship keeper second-approver disable
 
@@ -1769,7 +1814,8 @@ Backed by `POST /api/v1/admin/keeper/review/{slot}/run` (OWNER/ADMIN). It calls
 the same handler the scheduler and the sidecars call, so a manual run is not a
 second-class event: same policy resolution, same `keeper_requests` row, same
 inbox escalation on DENY/ESCALATE, same realtime push. The response carries the
-`request_id`, which is how you find the run in `crewship keeper requests`.
+decision, the risk and not what the judge wrote, because that can repeat a chat
+of the agent. It also carries the `request_id`, which is how you find the run in `crewship keeper requests`.
 
 <Note>
   The workspace comes from your session, never from the body — a `workspace_id`
@@ -1843,8 +1889,8 @@ crewship keeper requests --format json | jq '.[] | select(.decision=="DENY")'
 
 Backed by `GET /api/v1/admin/keeper/requests` (ADMIN/OWNER only), scoped to
 agents in the current workspace — same rows the in-app Keeper reviews panel
-shows. Each row carries the agent, credential, intent, decision, risk score,
-and timestamps.
+shows. Each row carries the agent, credential, decision, risk score and
+timestamps.
 
 ## Decisions
 

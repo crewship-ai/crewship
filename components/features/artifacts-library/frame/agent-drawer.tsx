@@ -73,18 +73,46 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
   const scopes = support.scopes ?? [{ id: "all", label: `Whole ${kindNoun}` }]
   const [scope, setScope] = React.useState(scopes[0].id)
   const [prompt, setPrompt] = React.useState("")
-  const [draftKey] = React.useState(randomUUIDv4)
+  const [draftKey, setDraftKey] = React.useState(randomUUIDv4)
   const [sending, setSending] = React.useState(false)
   const [result, setResult] = React.useState<string>()
   const asking = useAskAdvice(support.ask?.advice, open)
   const [picked, setPicked] = React.useState<string>()
+  const askLink = React.useRef<HTMLAnchorElement>(null)
+  const [notKept, setNotKept] = React.useState(false)
+  const question = prompt.trim()
+  const keepDraft = React.useRef(support.ask?.keepDraft)
+  keepDraft.current = support.ask?.keepDraft
+  // On window, before a document with unsaved work asks and leaves by itself (use-navigation-guard): the question is
+  // kept however the link is followed, in this tab or a new one. A browser that cannot keep it does not leave.
+  React.useEffect(() => {
+    setNotKept(false)
+    if (!question) return
+    const follow = (event: MouseEvent) => {
+      if (!(event.target instanceof Node) || !askLink.current?.contains(event.target)) return
+      // Each opening gets its own key, even if the question has not changed.
+      // Update the actual link before the browser or navigation guard reads it.
+      if (event.type === "auxclick" && event.button !== 1) return
+      const key = randomUUIDv4()
+      const kept = keepDraft.current?.(key, question) !== false
+      if (kept) {
+        const url = new URL(askLink.current.href)
+        url.searchParams.set("ask", key)
+        askLink.current.href = url.href
+        setDraftKey(key)
+      }
+      setNotKept(!kept)
+      if (!kept) { event.preventDefault(); event.stopPropagation() }
+    }
+    const ways = ["click", "auxclick", "contextmenu"] as const
+    ways.forEach(way => window.addEventListener(way, follow, true))
+    return () => ways.forEach(way => window.removeEventListener(way, follow, true))
+  }, [question])
   if (!mode) return null
   const advice = asking.state === "ready" ? asking.advice : null
   const askAgent = advice?.agents.find(agent => agent.slug === picked) ?? advice?.agents[0]
   const askRefused = mode === "ask" && advice !== null && !askAgent
   const askReady = asking.state === "ready" && !askRefused
-  const question = prompt.trim()
-  const keepQuestion = () => { if (question) support.ask?.keepDraft?.(draftKey, question) }
   const send = mode === "propose" ? support.propose : mode === "edit" ? support.edit : undefined
   const form = mode !== "ask" && !send
   const submit = async () => {
@@ -120,11 +148,12 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
       {mode === "ask" && asking.state === "failed" && <p role="status" className="text-xs text-muted-foreground">
         Which agents can read this could not be checked. <button type="button" className="underline coarse:min-h-[44px]" onClick={asking.retry}>Try again</button>
       </p>}
+      {mode === "ask" && notKept && <p role="alert" className="text-xs text-destructive">This browser could not keep your question, so the chat was not opened. Copy the question, open a new chat and paste it there.</p>}
       <div className="flex items-center justify-end gap-2">
-        {mode === "ask" && askAgent && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{askAgent.name} answers in a new chat.</span>}
+        {mode === "ask" && askAgent && <span className="min-w-0 flex-1 text-xs text-muted-foreground">Review your question in a new chat, then send it to {askAgent.name}.</span>}
         {mode === "ask" && support.ask
           ? askReady
-            ? <Button asChild size="sm"><a href={support.ask.chatHref(askAgent?.slug, question ? draftKey : undefined)} onClick={keepQuestion} onAuxClick={keepQuestion}><MessageSquare aria-hidden />Ask in chat</a></Button>
+            ? <Button asChild size="sm"><a href={support.ask.chatHref(askAgent?.slug, question ? draftKey : undefined)} ref={askLink}><MessageSquare aria-hidden />Ask in chat</a></Button>
             : <Button type="button" size="sm" disabled><MessageSquare aria-hidden />{asking.state === "checking" ? "Checking access…" : "Ask in chat"}</Button>
           : <Button type="button" size="sm" disabled={!prompt.trim() || sending} onClick={() => void submit()}>
             <Send aria-hidden />{mode === "propose" ? "Ask for a proposal" : "Start editing"}

@@ -113,7 +113,7 @@ function Note({ doc, onDelete }: { doc: MemoryDocument; onDelete?: DeleteMemoryE
       ? <div tabIndex={0} role="region" aria-label={`${memoryNoteLabel(doc)} note`} className="max-h-48 overflow-y-auto rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <MarkdownContent className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere] [&_ul]:list-disc [&_ol]:list-decimal">{doc.content || "This note is empty."}</MarkdownContent>
       </div>
-      : <p className="text-xs text-muted-foreground">This note is unavailable right now.</p>}
+      : <p className="text-xs text-muted-foreground">{doc.state === "restricted" ? "Agents write this from conversations, also private ones. Owners, admins and managers can read it." : "This note is unavailable right now."}</p>}
   </li>
 }
 

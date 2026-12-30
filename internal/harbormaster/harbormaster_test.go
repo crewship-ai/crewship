@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -135,6 +136,12 @@ func TestEnqueueRoundtrip(t *testing.T) {
 		t.Fatalf("expected approval.request entry, got %v", rec.typesEmitted())
 	}
 
+	for _, e := range rec.entries {
+		if e.Type == journal.EntryApprovalRequest && strings.Contains(e.Summary, newReq().Reason) {
+			t.Errorf("the journal repeats the reason: %q", e.Summary)
+		}
+	}
+
 	got, err := Get(ctx, db, "ws_test", id)
 	if err != nil {
 		t.Fatalf("get: %v", err)
@@ -218,6 +225,7 @@ func TestSweepTimeouts(t *testing.T) {
 	if !rec.hasType(journal.EntryApprovalTimeout) {
 		t.Fatalf("expected timeout entry, got %v", rec.typesEmitted())
 	}
+	expiredWithoutReason(t, rec, req.Reason)
 
 	got, err := Get(ctx, db, "ws_test", id)
 	if err != nil {
@@ -405,6 +413,7 @@ func TestGateSyncTimeout(t *testing.T) {
 	if !rec.hasType(journal.EntryApprovalTimeout) {
 		t.Errorf("expected timeout journal entry, got %v", rec.typesEmitted())
 	}
+	expiredWithoutReason(t, rec, dec.Reason)
 }
 
 func TestGateModeNoneSkipsRules(t *testing.T) {
@@ -471,5 +480,16 @@ func TestListFiltersByStatus(t *testing.T) {
 	}
 	if len(all) != 2 {
 		t.Errorf("all list len: %d", len(all))
+	}
+}
+
+// Everybody in the workspace reads that an approval ran out, so the entry leaves
+// out why it was asked for.
+func expiredWithoutReason(t *testing.T, rec *recorderEmitter, reason string) {
+	t.Helper()
+	for _, e := range rec.entries {
+		if e.Type == journal.EntryApprovalTimeout && (reason == "" || strings.Contains(e.Summary, reason) || e.Summary != "approval timed out: "+e.Payload["kind"].(string)) {
+			t.Errorf("the entry says %q, the reason was %q", e.Summary, reason)
+		}
 	}
 }

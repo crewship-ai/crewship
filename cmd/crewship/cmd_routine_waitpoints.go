@@ -20,18 +20,29 @@ import (
 )
 
 type waitpointRow struct {
-	DecisionForm   *pipeline.DecisionForm `json:"decision_form,omitempty" yaml:"decision_form,omitempty"`
-	Token          string                 `json:"token" yaml:"token"`
-	PipelineRunID  string                 `json:"pipeline_run_id" yaml:"pipeline_run_id"`
-	StepID         string                 `json:"step_id" yaml:"step_id"`
-	Kind           string                 `json:"kind" yaml:"kind"`
-	Prompt         string                 `json:"prompt" yaml:"prompt"`
-	InvokingCrewID string                 `json:"invoking_crew_id,omitempty" yaml:"invoking_crew_id,omitempty"`
-	TimeoutAt      string                 `json:"timeout_at" yaml:"timeout_at"`
-	CreatedAt      string                 `json:"created_at" yaml:"created_at"`
+	DecisionForm  *pipeline.DecisionForm `json:"decision_form,omitempty" yaml:"decision_form,omitempty"`
+	Token         string                 `json:"token" yaml:"token"`
+	PipelineRunID string                 `json:"pipeline_run_id" yaml:"pipeline_run_id"`
+	StepID        string                 `json:"step_id" yaml:"step_id"`
+	Kind          string                 `json:"kind" yaml:"kind"`
+	Prompt        string                 `json:"prompt" yaml:"prompt"`
+	// PromptWithheld: the caller may neither read the run nor decide, so the
+	// server left the prompt and the form out.
+	PromptWithheld bool   `json:"prompt_withheld,omitempty" yaml:"prompt_withheld,omitempty"`
+	InvokingCrewID string `json:"invoking_crew_id,omitempty" yaml:"invoking_crew_id,omitempty"`
+	TimeoutAt      string `json:"timeout_at" yaml:"timeout_at"`
+	CreatedAt      string `json:"created_at" yaml:"created_at"`
 	// CallbackAvailable: `callback-url <token>` can mint a public URL for
 	// this waitpoint. The URL itself is never listed (#1910).
 	CallbackAvailable bool `json:"callback_available" yaml:"callback_available"`
+}
+
+// promptText is the prompt for a person, or why there is none.
+func (r waitpointRow) promptText() string {
+	if r.PromptWithheld {
+		return "(shown to people who can read the run or decide)"
+	}
+	return r.Prompt
 }
 
 var routineWaitpointsCmd = &cobra.Command{
@@ -105,7 +116,7 @@ var routineWaitpointsListCmd = &cobra.Command{
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "TOKEN\tRUN ID\tSTEP\tKIND\tCREATED\tTIMEOUT\tPROMPT")
 		for _, r := range rows {
-			prompt := r.Prompt
+			prompt := r.promptText()
 			if len(prompt) > 60 {
 				prompt = prompt[:57] + "..."
 			}
@@ -176,7 +187,7 @@ var routineWaitpointsShowCmd = &cobra.Command{
 					fmt.Printf("  crewship routine waitpoints callback-url %s\n", r.Token)
 				}
 				fmt.Println("\nPrompt:")
-				fmt.Println(r.Prompt)
+				fmt.Println(r.promptText())
 			})
 		}
 		return cli.NotFoundf("waitpoint not found (already decided, expired, or wrong token)")
@@ -185,7 +196,7 @@ var routineWaitpointsShowCmd = &cobra.Command{
 
 var routineWaitpointsApproveCmd = &cobra.Command{
 	Use:   "approve <token>",
-	Short: "Approve a pending waitpoint (run resumes with the accepted decision)",
+	Short: "Approve a pending waitpoint (the run resumes with the decision, or waits while the queue is paused)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		comment, _ := cmd.Flags().GetString("comment")
@@ -202,6 +213,10 @@ var routineWaitpointsRejectCmd = &cobra.Command{
 		return decideWaitpointWithForm(cmd, args[0], false, comment)
 	},
 }
+
+// approvedQueuePaused is said wherever an approval is saved while the run it
+// releases waits for the instance queue.
+const approvedQueuePaused = "Approved. Waiting for an administrator to resume the queue."
 
 func decideWaitpointWithForm(cmd *cobra.Command, token string, approved bool, comment string) error {
 	action, _ := cmd.Flags().GetString("action")
@@ -256,7 +271,14 @@ func postWaitpointDecision(token string, approved bool, comment, action string, 
 	if err := cli.CheckError(resp); err != nil {
 		return err
 	}
-	if approved {
+	// An older server does not say whether the queue is paused.
+	var answer struct {
+		QueuePaused bool `json:"queue_paused" yaml:"queue_paused"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&answer)
+	if approved && answer.QueuePaused {
+		fmt.Println(approvedQueuePaused)
+	} else if approved {
 		fmt.Println("Approved waitpoint.")
 	} else {
 		fmt.Println("Rejected waitpoint.")

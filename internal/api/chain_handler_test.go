@@ -224,7 +224,7 @@ func TestChainHandler_LimitQueryParamTruncates(t *testing.T) {
 
 func TestChainHandler_DepthQueryParamTruncates(t *testing.T) {
 	r := newChainRig(t)
-	r.exec(t, `INSERT INTO chats (id, workspace_id, agent_id) VALUES ('c1', ?, ?)`, r.ws, r.agent)
+	r.exec(t, `INSERT INTO chats (id, workspace_id, agent_id, created_by) VALUES ('c1', ?, ?, ?)`, r.ws, r.agent, r.user)
 	parent := any(nil)
 	for _, id := range []string{"a0", "a1", "a2"} {
 		r.exec(t, `

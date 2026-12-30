@@ -91,50 +91,23 @@ The Next.js frontend handles credentials via `POST /api/auth/callback/credential
 
 ### 6. Add a colleague
 
-Adding someone needs no mail server. The workspace admin creates the account and hands over a one-time setup link; the new person sets their own password with it.
+A setup link sets the password of an account, and an account can belong to more than one workspace. So only an instance administrator ever gets one. What happens after **Settings → Members → Add member** depends on who you are:
 
-<Tabs>
-  <Tab title="UI">
-    **Settings → Members → Add member.** Enter their email and role. Crewship creates the account if the email is new, adds it to the workspace, and shows a setup link. Copy it and send it however you like — Slack, SMS, in person.
-
-    The link is shown **once**. The token is stored hashed, so it cannot be displayed again; if it goes astray before it is used, add the person again to issue a fresh one (which invalidates the old). Once they have set a password the account is claimed, and re-adding stops issuing links — see below.
-  </Tab>
-  <Tab title="CLI">
-    ```bash
-    crewship workspace member invite alice@example.com --role MANAGER
-    ```
-
-    Prints the setup link on its own line so it survives a copy-paste or a pipe.
-  </Tab>
-</Tabs>
-
-The link lands on `/reset-password`, the same page a forgotten-password flow uses, and expires after **7 days** — long enough to send on a Friday and be opened on Monday. (An ordinary password-reset link is 30 minutes, because the person requesting it is waiting at the screen.)
-
-If the email already belongs to a **claimed** account, that person is added to the workspace and **no setup link is issued** — they sign in with the credential they already have. Issuing one would hand whoever holds the link the ability to change that credential, and creating a workspace is self-serve.
-
-An account counts as claimed if any one of these is true:
-
-| Signal | Meaning |
+| You are | What happens |
 |---|---|
-| A password is set | Ordinary credential login |
-| A linked OAuth row exists | Somebody signs in through a provider — this is what covers legacy Google-only accounts, which never had a password |
-| The email address is verified | The address was proven at some point |
+| Instance administrator, also when you run the workspace | Crewship creates the account if the email is new, adds it to the workspace and shows a setup link once. Send it however you like. |
+| Owner or admin of the workspace, and the server sends email | The invited address gets an invitation. The person signs in with that address and accepts. |
+| Owner or admin of the workspace, and the server sends no email | The invitation waits. Crewship tells you which instance administrator to ask. |
 
-An account with **none** of them is unclaimed — that is exactly what this endpoint creates. Adding an unclaimed person issues a fresh link and invalidates the previous one, which is how you recover a link that went astray before it was used.
-
-<Warning>
-Recovering a link takes two steps, because membership is checked before any of this: adding someone who is **already a member** returns `409` and issues nothing, whatever their account looks like.
-
-So remove them from the workspace first, then add them again:
+You are never told whether the address already has an account. An invited person has no access until they accept.
 
 ```bash
-crewship workspace member list                  # find their member id
-crewship workspace member remove <member-id>
-crewship workspace member invite them@example.com --role MEMBER
+crewship workspace member invite alice@example.com --role MANAGER
 ```
 
-They keep the same user account throughout — only the membership row is recreated.
-</Warning>
+**Without email**, an instance administrator opens **Admin → People & workspaces**, checks the person outside Crewship and approves the invitation. If they have no account yet, the administrator gets the setup link and hands it over. The person signs in, opens `/join` and accepts. The same in the CLI: `crewship admin instance invitations` and `crewship admin instance approve-invitation <invitation-id> --yes`.
+
+The setup link lands on `/reset-password` and expires after **7 days**. An account that somebody already uses gets none: it has a password, a linked sign-in or a verified address. A link that went astray is replaced by `crewship admin instance setup-link <email>`.
 
 Requires **ADMIN** or **OWNER**. Only an **OWNER** may provision an account with the **ADMIN** role, matching invitation and membership role assignment. An **ADMIN** may provision MANAGER, MEMBER and VIEWER accounts. A refused ADMIN assignment creates no account, membership or setup link and preserves an existing account's setup link.
 
@@ -146,14 +119,10 @@ This is the one place the origin is *not* taken from `CREWSHIP_PUBLIC_URL` first
 A `/forgot` reset link is built for an **unauthenticated** request and then **mailed to somebody else**, so trusting the `Host` header would let an attacker POST `/forgot` and have Crewship mail the victim a working link pointing at an attacker-controlled domain. Setup links have neither property: the request is ADMIN-authenticated, and the link is returned in the response to that same admin's own browser. A forged `Host` there only corrupts the link the forger receives — there is nobody else to mislead and nothing to escalate. Requiring an env var for it would mean a self-hosted install could not add a user without editing the environment first, which is the whole point of this flow.
 </Note>
 
-<Note>
-Once a mailer is configured, the same action can also email the link. The copyable link stays as the fallback that works on an air-gapped or mail-less instance.
-</Note>
-
 <Warning>
-`crewship workspace invite <email>` records a pending invitation and prints a link for the intended recipient; it sends no email. Save that creation response: invitation listing contains metadata only, without the redemption token. If the link is lost or expired, a current authorized issuer can run `workspace invite reissue <invitation-id>`; `workspace invite revoke <invitation-id>` withdraws it. The recipient opens `/join#invitation_token=…`, signs in with the invited email, and explicitly accepts. A new user can choose Create an account; signup presents the same token and joins only its matching workspace. Ordinary signup without a token creates its own workspace.
+`crewship workspace invite <email>` sends an invitation in the same way. If the mail was lost or the invitation expired, a current authorized issuer can run `workspace invite reissue <invitation-id>`; `workspace invite revoke <invitation-id>` withdraws it. The recipient opens the link from the mail, signs in with the invited email, and explicitly accepts. When sign-up is allowed, a new user can choose Create an account; signup presents the same code and joins only its matching workspace. Ordinary signup without a code creates its own workspace.
 
-Existing accounts may also run `crewship workspace invite accept --token-stdin` with an unrestricted credential. This does not require an active workspace. A successful same-account retry changes no membership or role. Wrong-account, expired, withdrawn or unavailable invitations do not create membership. Signup keeps its generic `202` response and never reveals whether an account exists. `workspace member invite` remains the separate direct provisioning/setup-link flow above.
+Existing accounts may also run `crewship workspace invite accept --token-stdin` with an unrestricted credential. This does not require an active workspace. A successful same-account retry changes no membership or role. Wrong-account, expired, withdrawn or unavailable invitations do not create membership. Signup keeps its generic `202` response and never reveals whether an account exists.
 </Warning>
 
 Invitation upgrade and downgrade precautions are documented in [Upgrades → Rollback / downgrade](/guides/upgrades#rollback-/-downgrade). A binary rollback alone does not restore withdrawn legacy invitation links.
@@ -252,7 +221,7 @@ The Admin console runs the server itself, so it belongs to **instance administra
 
 1. the account whose email is `CREWSHIP_OWNER_EMAIL` on the server (break-glass; cannot be removed or suspended over the API);
 2. anyone named in **Admin › People & workspaces** or with `crewship admin instance add-admin`;
-3. on an install that has neither, the OWNERs of the oldest workspace — named once, the first time anyone's status is asked, recorded in the instance audit (`instance.admin_bootstrapped`), and never again. From then on the list is explicit: removing every named admin later does not bring the rule back.
+3. on an install that has neither, the OWNERs of the oldest workspace — named once, the first time anyone's status is asked, recorded in the instance audit (`instance.admin_bootstrapped`), and never again. A suspended administrator still counts as named. The upgrade to `v0.1.0-rc.6` leaves only those who were such owners before it and whom it does not suspend. From then on the list is explicit: removing every named admin later does not bring the rule back.
 
 Only an instance administrator sees Admin in the navigation and can change instance-wide settings: log level, rate limits, re-encryption, legacy resource pruning, Keeper's judge and evaluator models, notification providers, instance settings and feature-flag definitions. The same holds for everything under `/api/v1/admin/instance/`: adding people, giving or taking access in any workspace, creating, handing over and deleting workspaces, suspending accounts. A CLI token reaches those routes with the `instance:admin` scope or no scope restriction. `GET /api/auth/session` returns `is_instance_admin`. If nobody can sign in to do it, `crewship admin instance add-admin <email> --local` on the database host names one.
 
@@ -317,7 +286,7 @@ crewship workspace member invite alice@example.com --role MANAGER
 crewship workspace member invite bob@example.com   --role MEMBER
 ```
 
-Each prints a one-time setup link on its own line. Send them however you like — the link is valid for 7 days and the person chooses their own password with it. Nothing is emailed, so no mailer is required.
+Run by an instance administrator, each prints a one-time setup link on its own line. Send them however you like — the link is valid for 7 days and the person chooses their own password with it. Nothing is emailed, so no mailer is required.
 
 ### CI bootstrap with no mailer configured
 
@@ -386,6 +355,7 @@ or session; `403` CSRF/origin failure; `405` wrong method; `500` server failure.
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/auth/callback/credentials` | NextAuth-compatible credential sign-in. Sets the session cookie. |
+| `POST` | `/api/auth/signin/withdraw` | Ends exactly one sign-in, named by the browser's secret. Reads and clears no cookie. |
 | `POST` | `/api/auth/signout` | Clears the session cookie and revokes the server-side row. |
 | `GET`  | `/api/auth/session` | NextAuth-compatible "who am I" probe. Returns user + expiry, or `null`. |
 | `GET`  | `/api/auth/csrf` | NextAuth CSRF token. Required by NextAuth client before credential POST. |
@@ -459,6 +429,7 @@ state JSON. **Statuses:** `200` success; `400` invalid step; `401` unauthenticat
 - **Google sign-in cannot be re-enabled by configuration.** The routes are unregistered in code, not gated on env vars, so leftover `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` on an upgraded box cannot quietly switch it back on.
 - **Signup is OFF by default for self-hosted installs.** The `CREWSHIP_ALLOW_SIGNUP` server flag gates it. On a multi-tenant SaaS deployment you'd set it to `true`; for a self-hosted single-org install, leaving `/api/v1/auth/signup` returning **403** (`Registration is disabled. Set CREWSHIP_ALLOW_SIGNUP=true to enable.`) is correct.
 - **NextAuth clients require the CSRF dance.** A frontend that POSTs `/api/auth/callback/credentials` without first GETting `/api/auth/csrf` and sending the token gets 401. This is the NextAuth contract — not optional even when you "trust" the origin.
+- **Signing in needs the browser's storage.** The web app keeps a random secret and a number for the server's address in IndexedDB, so that of two sign-ins sent at the same time only one counts. A browser that does not let the site keep data cannot sign in; the page says so. See [One sign-in at a time](/api-reference/auth#one-sign-in-at-a-time).
 - **Bcrypt cost factor must match across signup, admin CLI, and pairing redemption.** All three paths produce hashes the same verifier reads. If you change the cost factor in one place and not the others, you've just made some users' passwords slower to verify than others — measurable timing oracle.
 - **Don't store the session cookie in `localStorage`.** It's intentionally `HttpOnly` + `Secure` + `SameSite=Lax`. Anything that lifts it into JS-readable storage breaks the XSS-resistance promise of server-side sessions.
 

@@ -122,22 +122,23 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 	if h.channelAuth == nil {
 		return nil, ErrRerunForbidden
 	}
-	if ok, err := h.channelAuth.CanSubscribe(ctx, userID, "session:"+chatID); err != nil || !ok {
+	if ok, err := h.canAct(ctx, userID, chatID); err != nil || !ok {
 		return nil, ErrRerunForbidden
 	}
 
-	runCtx, runCancelCause := context.WithCancelCause(h.baseRunContext())
-	runCancel := func() { runCancelCause(ErrExplicitStopRequested) }
+	runCtx, runStop := NewRunStop(h.baseRunContext())
+	runCancel := func() { runStop.cancel(ErrExplicitStopRequested) }
 	cancelKey := userID + ":" + chatID
 	h.cancelMu.Lock()
 	if _, exists := h.cancelFns[cancelKey]; exists {
 		h.cancelMu.Unlock()
-		runCancelCause(nil)
+		runStop.End()
 		return nil, &RerunRefusal{Reason: RerunRunActive, Message: "A reply is still running in this chat."}
 	}
 	runDone := &cancelCompletion{done: make(chan struct{})}
 	h.cancelFns[cancelKey] = runCancel
 	h.cancelDone[cancelKey] = runDone
+	h.runStops[cancelKey] = runStop
 	h.cancelMu.Unlock()
 
 	results := make(chan RerunResult, 1)
@@ -150,11 +151,12 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 	})
 
 	go func() {
-		defer runCancelCause(nil)
+		defer runStop.End()
 		defer func() {
 			h.cancelMu.Lock()
 			delete(h.cancelFns, cancelKey)
 			delete(h.cancelDone, cancelKey)
+			delete(h.runStops, cancelKey)
 			close(runDone.done)
 			h.cancelMu.Unlock()
 		}()
@@ -189,7 +191,7 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 			NativeAttachments:  req.NativeAttachments,
 			StreamReasoning:    req.StreamReasoning,
 		})
-		runDone.cancelled = errors.Is(err, ErrRunCancelled)
+		runDone.settle(err)
 		if !admitted.Load() {
 			if err == nil {
 				err = errors.New("rerun was not admitted")
@@ -197,10 +199,10 @@ func (h *Hub) StartChatRerun(ctx context.Context, userID, chatID, content string
 			deliver(RerunResult{Err: err, Message: refusalText})
 			return
 		}
-		if err == nil {
+		if err == nil || StreamAlreadyEnded(err) {
 			return
 		}
-		if runCtx.Err() == context.Canceled || errors.Is(err, ErrRunCancelled) {
+		if runCtx.Err() == context.Canceled || EndedByStop(err) {
 			streamFn(ChatEvent{Type: "done"})
 			return
 		}

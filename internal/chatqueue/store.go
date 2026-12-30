@@ -415,7 +415,9 @@ const chatMayStart = `NOT EXISTS (
 // when another item of the chat is starting, or when a message of the chat
 // waits for a model credential. The conditional update is the claim: a
 // concurrent caller that picked the same row, or claimed another row of the
-// chat first, affects zero rows.
+// chat first, affects zero rows. A caller that runs out of time or goes away
+// after the update claims nothing: it would otherwise leave a starting item
+// that nobody runs, which holds the chat's queue.
 func (s *Store) ClaimNext(ctx context.Context, chatID string) (Item, bool, error) {
 	for range 4 {
 		var id string
@@ -426,16 +428,39 @@ func (s *Store) ClaimNext(ctx context.Context, chatID string) (Item, bool, error
 		if err != nil {
 			return Item{}, false, fmt.Errorf("claim queued message: %w", err)
 		}
-		res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'starting', updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart, formatTime(s.now()), id, chatID)
+		it, ok, err := s.claim(ctx, chatID, id)
 		if err != nil {
 			return Item{}, false, fmt.Errorf("claim queued message: %w", err)
 		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			it, err := s.Get(ctx, chatID, id)
-			return it, err == nil, err
+		if ok {
+			return it, true, nil
 		}
 	}
 	return Item{}, false, nil
+}
+
+// claim moves one queued item to starting and reads it, both or neither.
+func (s *Store) claim(ctx context.Context, chatID, id string) (Item, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Item{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'starting', updated_at = ? WHERE id = ? AND chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart, formatTime(s.now()), id, chatID)
+	if err != nil {
+		return Item{}, false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return Item{}, false, nil
+	}
+	it, err := getItem(ctx, tx, chatID, id)
+	if err != nil {
+		return Item{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Item{}, false, err
+	}
+	return it, true, nil
 }
 
 // Release returns a starting item to state (queued or paused), keeping its

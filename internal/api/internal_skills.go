@@ -71,8 +71,7 @@ func (h *SkillInternalAdapter) SetAutonomyGate(r *policy.Resolver, prop *SkillPr
 // MANAGER role into the context, then calls the public Generate
 // path.
 //
-// Dual-path: when X-Caller-User-Id is present (user-initiated
-// slash command from chat-bridge / CLI repl), gates on
+// Dual-path: when a signed X-Caller-User-Id proves a person, gates on
 // skill.create capability before the LLM bill fires.
 //
 // #1768 — the autonomous-agent path used to "fall through" here on the claim
@@ -106,7 +105,7 @@ func (h *SkillInternalAdapter) Generate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	callerID := CallerUserIDFromRequest(r)
+	callerID := CallerUserIDFromRequest(r, wsID)
 	if callerID != "" {
 		if !requireCapabilityOrForbid(w, r, h.gen.logger, h.gen.db,
 			wsID, callerID,

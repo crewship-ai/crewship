@@ -44,7 +44,7 @@ func seedInboxAndFeedback(t *testing.T, db *sql.DB, workspaceID string) {
 func forkBackup(t *testing.T, db *sql.DB, path, passphrase, slug string) *backup.RestoreResult {
 	t.Helper()
 	actor := backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"}
-	res, err := backup.RestoreBackup(context.Background(), db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(context.Background(), db, backup.RestoreOptions{
 		Path:        path,
 		Passphrase:  passphrase,
 		Actor:       actor,

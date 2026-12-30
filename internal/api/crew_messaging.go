@@ -177,6 +177,10 @@ func (h *CrewMessagingHandler) ListMessages(w http.ResponseWriter, r *http.Reque
 	if !h.assertBoundCrewWorkspace(w, r, crewID, peerCrewID) {
 		return
 	}
+	// A crew reads its own mailbox only.
+	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &crewID) {
+		return
+	}
 
 	var query string
 	var args []interface{}
@@ -350,13 +354,26 @@ func (h *CrewMessagingHandler) ReadFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Limit file size to 10MB for streaming
-	if info.Size() > 10<<20 {
-		replyError(w, http.StatusBadRequest, "file too large (max 10MB)")
+	// The entry can change after the Stat above, so the size and the type are
+	// taken from the opened file, and the read stops at the limit even when
+	// the file grows meanwhile.
+	const maxCrewFileBytes = 10 << 20
+	file, info, err := safepath.OpenRegularFile(target.root, target.rel)
+	if errors.Is(err, safepath.ErrNotRegular) {
+		replyError(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
-
-	data, err := target.root.ReadFile(target.rel)
+	var data []byte
+	if err == nil {
+		defer file.Close()
+		if info.Size() <= maxCrewFileBytes {
+			data, err = io.ReadAll(io.LimitReader(file, maxCrewFileBytes+1))
+		}
+		if err == nil && (info.Size() > maxCrewFileBytes || len(data) > maxCrewFileBytes) {
+			replyError(w, http.StatusBadRequest, "file too large (max 10MB)")
+			return
+		}
+	}
 	if err != nil {
 		h.logger.Error("read crew file", "error", err)
 		replyError(w, http.StatusInternalServerError, "internal error")
@@ -365,12 +382,12 @@ func (h *CrewMessagingHandler) ReadFile(w http.ResponseWriter, r *http.Request) 
 
 	h.logAudit(r, workspaceID, "file_read", requesterCrewID, targetCrewID, "", map[string]string{
 		"path": filePath,
-		"size": strconv.FormatInt(info.Size(), 10),
+		"size": strconv.Itoa(len(data)),
 	})
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-File-Name", filepath.Base(target.abs))
-	w.Header().Set("X-File-Size", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("X-File-Size", strconv.Itoa(len(data)))
 	w.Write(data)
 }
 
@@ -491,7 +508,7 @@ func (h *CrewMessagingHandler) WriteFile(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	h.logAudit(r, writeWorkspaceID, "file_written", requesterCrewID, targetCrewID, "", map[string]string{
+	h.logAudit(r, writeWorkspaceID, "file_written", requesterCrewID, targetCrewID, provenCallerFromContext(r.Context()).AgentID, map[string]string{
 		"path":          destPath,
 		"original_name": header.Filename,
 		"size":          strconv.FormatInt(written, 10),

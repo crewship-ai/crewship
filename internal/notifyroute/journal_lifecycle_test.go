@@ -39,6 +39,7 @@ func TestObservedJournalRoutesCommittedFactWithoutRetainingEntrySlice(t *testing
 		{ID: "unscoped", Type: journal.EntryPipelineRunCompleted},
 		{ID: "committed-event", WorkspaceID: "ws1", Type: journal.EntryPipelineRunCompleted, Summary: "Routine finished", Severity: journal.SeverityInfo, Payload: map[string]any{"pipeline_slug": "nightly"}},
 	}
+	insertJournalEntry(t, r, "committed-event", "pipeline.run.completed", "info", "Routine finished", `{"pipeline_slug":"nightly"}`)
 	r.ObserveJournal(entries)
 	for i := range entries {
 		entries[i] = journal.Entry{Summary: "reused writer buffer"}
@@ -85,7 +86,7 @@ func TestDeliveryJournalScrubsEveryOutcomeAndPreservesScope(t *testing.T) {
 			}
 			r.SetJournal(sink)
 			channel := notify.Channel{ID: "channel", WorkspaceID: "workspace", Type: notify.ChannelWebhook, Provider: outcome.provider}
-			r.emitDeliveryJournal(t.Context(), outcome.kind, journal.SeverityNotice, channel, notify.CategorySystemHealth, "diagnostic "+secret, outcome.detail)
+			r.emitDeliveryJournal(t.Context(), outcome.kind, journal.SeverityNotice, channel, notify.CategorySystemHealth, "diagnostic "+secret, outcome.detail, "")
 			event := <-sink.entries
 			encoded, err := json.Marshal(event)
 			if err != nil {

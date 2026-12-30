@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,17 +21,10 @@ const migrationVersionMCPBindingCredentialApproval = 20261205151434
 // crew server, whose endpoint a MANAGER may have chosen (second review, #8).
 func TestMigrate_MCPBindingCredentialApproval_Backfill(t *testing.T) {
 	t.Parallel()
-	db, err := Open("file:" + filepath.Join(t.TempDir(), "mcp_binding_approval.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, migrationVersionMCPBindingCredentialApproval)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
-	if err := applyMigrationsUpTo(ctx, db.DB, migrationVersionMCPBindingCredentialApproval-1, logger); err != nil {
-		t.Fatalf("apply migrations before the approval column: %v", err)
-	}
 	if found, _ := columnInfo(t, db.DB, "agent_mcp_bindings", "credential_approved_by"); found {
 		t.Fatal("credential_approved_by present before its migration — the version pin is wrong")
 	}

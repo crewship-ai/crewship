@@ -69,7 +69,7 @@ func runHeldCrewship(t *testing.T) (*Executor, *RunStore, *SQLWaitpointStore, *h
 	actions := &heldCrewshipActions{db: db}
 	exec := NewExecutor(store, NewResolver(db), newMockRunner(), &captureEmitter{}).
 		WithRunStore(runStore).WithWaitpointStore(wp).WithCrewshipActions(actions)
-	res, err := exec.Run(context.Background(), RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun})
+	res, err := exec.Run(context.Background(), RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestCrewshipStep_ApprovalIsPerForeachItem(t *testing.T) {
 	}
 	finished := make(chan outcome, 1)
 	go func() {
-		res, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun})
+		res, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook})
 		finished <- outcome{res, err}
 	}()
 	approved := map[string]bool{}
@@ -216,6 +216,70 @@ func TestCrewshipStep_ApprovalIsPerForeachItem(t *testing.T) {
 	db.QueryRow(`SELECT COUNT(*) FROM pipeline_waitpoints`).Scan(&cards)
 	if cards != 2 {
 		t.Fatalf("approval cards = %d, want one per item", cards)
+	}
+}
+
+// The server goes away while an item waits for a person. The run goes on in the
+// next server with the same card, also when it was answered in between.
+func TestCrewshipStep_ForeachApprovalSurvivesTheServer(t *testing.T) {
+	for _, answered := range []string{"before the next server", "in the next server"} {
+		t.Run(answered, func(t *testing.T) {
+			db := openResumeTestDB(t)
+			seedHeldActionMembers(t, db)
+			t.Cleanup(func() { db.Close() })
+			store, runStore, wp := NewStore(db), NewRunStore(db), NewSQLWaitpointStore(db)
+			t.Cleanup(wp.Close)
+			p := saveResumePipeline(t, store, "each-restart", `{"dsl_version":"1.0","name":"each-restart","steps":[
+ {"id":"each","type":"foreach","foreach":{"items":"[\"a\"]","as":"host","parallelism":1,"steps":[
+  {"id":"create","type":"crewship","action":"issue.create","args":{"title":"Status {{ inputs.host }}"}}
+ ]}}
+]}`)
+			actions := &heldCrewshipActions{db: db}
+			executor := func(runs *RunRegistry) *Executor {
+				return NewExecutor(store, NewResolver(db), newMockRunner(), &captureEmitter{}).WithRunRegistry(runs).
+					WithRunStore(runStore).WithWaitpointStore(wp).WithCrewshipActions(actions)
+			}
+			runs := NewRunRegistry()
+			waits, over := make(chan string, 1), make(chan *RunResult, 1)
+			go func() {
+				res, _ := executor(runs).Run(context.Background(), RunInput{PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun, TriggeredVia: TriggeredViaWebhook,
+					RunIDOverride: "run_each", OnHumanWait: func(_, _, token string) { waits <- token }})
+				over <- res
+			}()
+			token := <-waits
+			runs.ServerLeaves()
+			if res := <-over; res == nil || res.Status != "RUNNING" {
+				t.Fatalf("result = %+v, want RUNNING", res)
+			}
+			answer := func() {
+				if err := wp.CompleteApproval(t.Context(), "ws_test", token, true, "u_admin", ""); err != nil {
+					t.Fatalf("the card is gone: %v", err)
+				}
+			}
+			if answered == "before the next server" {
+				answer()
+			}
+			if n, _, err := executor(NewRunRegistry()).ResumeInterruptedRuns(t.Context(), nil); err != nil || n != 1 {
+				t.Fatalf("resumed %d: %v", n, err)
+			}
+			if answered == "in the next server" {
+				answer()
+			}
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				rec, err := runStore.Get(t.Context(), "run_each")
+				if err == nil && rec.Status == RunStatusCompleted {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("run: %+v %v", rec, err)
+				}
+			}
+			var cards int
+			db.QueryRow(`SELECT COUNT(*) FROM pipeline_waitpoints`).Scan(&cards)
+			if cards != 1 || len(actions.done) != 1 {
+				t.Fatalf("%d cards, %d actions; want one of each", cards, len(actions.done))
+			}
+		})
 	}
 }
 

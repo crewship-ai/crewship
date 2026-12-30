@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -213,7 +212,7 @@ func DeletePeerCardBySlug(p PeerPaths, userSlug string) error {
 // agent-card UI showing "this agent has cards for N peers".
 // Returns nil slice when peers/ does not exist.
 func ListPeerSlugs(p PeerPaths) ([]string, error) {
-	entries, err := os.ReadDir(p.PeersDir())
+	entries, err := readPlainDir(p.PeersDir())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -234,7 +233,7 @@ func ListPeerSlugs(p PeerPaths) ([]string, error) {
 
 // loadPeerFile is the shared "ENOENT → empty string" wrapper.
 func loadPeerFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadPlainFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

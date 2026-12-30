@@ -132,7 +132,7 @@ func TestRoutineArtifactRun_ExecutorCarriesTheStarter(t *testing.T) {
 		{"manual run by a person", resumeLinearDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineRunAuthority, TriggeredVia: TriggeredViaManual}, TriggeredViaManual, true},
 		{"schedule", resumeLinearDSL, "", RunInput{TriggeredVia: TriggeredViaSchedule, TriggeredByID: "sched_1"}, TriggeredViaSchedule, false},
 		{"schedule run now by a person", resumeLinearDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineBatchAuthority, TriggeredVia: TriggeredViaSchedule, TriggeredByID: "sched_1"}, TriggeredViaSchedule, false},
-		{"replay of a run that is not recorded", resumeLinearDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineBatchAuthority, TriggeredVia: TriggeredViaManual, IsReplay: true}, TriggeredViaManual, false},
+		{"replay of a run that is not recorded", fixedTextDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineBatchAuthority, TriggeredVia: TriggeredViaManual, IsReplay: true}, TriggeredViaManual, false},
 		{"person's run, nested call_pipeline step", parentDSL, "", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineRunAuthority, TriggeredVia: TriggeredViaManual}, TriggeredViaCallPipeline, false},
 		{"agent-authored routine a person runs", resumeLinearDSL, "agent_lead", RunInput{InvokingUserID: "human", InvocationAuthority: RoutineRunAuthority, TriggeredVia: TriggeredViaManual}, TriggeredViaManual, false},
 	}
@@ -143,6 +143,7 @@ func TestRoutineArtifactRun_ExecutorCarriesTheStarter(t *testing.T) {
 			mustExec(t, db, `INSERT INTO users(id) VALUES('human')`)
 			mustExec(t, db, `CREATE TABLE workspace_members (workspace_id TEXT, user_id TEXT, access_mode TEXT NOT NULL DEFAULT 'trusted', role TEXT NOT NULL DEFAULT 'MANAGER', capabilities TEXT)`)
 			mustExec(t, db, `INSERT INTO workspace_members(workspace_id,user_id) VALUES ('ws_test','human')`)
+			mustExec(t, db, `INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr) VALUES('sched_1','ws_test','daily','p','0 9 * * *')`)
 			mock := newMockRunner()
 			deps := fullExecutorDeps(t, db, mock)
 			child := fakePipeline(t, "artifact-child", childDSL, "crew_a", "", deps.Store)
@@ -163,6 +164,9 @@ func TestRoutineArtifactRun_ExecutorCarriesTheStarter(t *testing.T) {
 			}
 			if len(mock.calls) == 0 {
 				t.Fatal("no step ran")
+			}
+			if want := map[bool]int{true: 3, false: 1}[tc.dsl != parentDSL]; len(mock.calls) != want {
+				t.Fatalf("%d steps ran, want %d", len(mock.calls), want)
 			}
 			adb := routineArtifactDB(t)
 			for i, c := range mock.calls {

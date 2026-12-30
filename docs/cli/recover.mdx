@@ -47,14 +47,16 @@ What it does, in order:
    under another key would write wrong data). Without a kit, every migration
    that does not read the vault keys still runs; only the oldest key-reading
    ones wait.
-7. Drops every sign-in session and CLI pairing, deletes pending account setup,
+7. Drops every sign-in session and CLI pairing, revokes every CLI token
+   (counted in the report, the records stay), deletes pending account setup,
    password reset and e-mail verification links, clears locks and leases,
    rewrites the memory version paths to the new data directory, moves
    unfinished memory writes to it (or marks them conflicted), and rotates the
    session signing key (a new `NEXTAUTH_SECRET` and
-   `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` in `<data-dir>/secrets.env`). Ordinary CLI
-   tokens and capability links (invitation, webhook, public page and port
-   exposure links) are stored as unkeyed digests and keep working; see
+   `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` in `<data-dir>/secrets.env`). Issue new
+   CLI tokens for your automations before you resume them. Capability links
+   (invitation, webhook, public page and port exposure links) are stored as
+   unkeyed digests and keep working; see
    [What stops working](/guides/backup#recovering-an-instance).
 8. Writes the recovery kit's vault keys to `<data-dir>/recovered-keys.env`
    (mode `0600`) as `ENCRYPTION_KEY=…`, `ENCRYPTION_KEY_V2=…` lines, exactly as

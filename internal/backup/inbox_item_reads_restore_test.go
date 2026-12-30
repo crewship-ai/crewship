@@ -52,7 +52,7 @@ func TestRestore_InboxItemReads_LandWithTheirItem(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, Actor: actor,
 	})
 	if err != nil {
@@ -91,7 +91,7 @@ func TestForkedRestore_InboxItemReads_SkippedAndReported(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, Actor: actor,
 		AsWorkspace: "inbox-reads-fork",
 	})

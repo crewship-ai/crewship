@@ -15,12 +15,11 @@ package api
 //   - ALLOW    → stage the REQUESTED credential and route to the inbox as before.
 //   - DENY     → nothing is staged, no inbox row, no human interrupted; the
 //                agent gets the judge's reason.
-//   - ESCALATE → stage + route to the inbox WITH the judge's note attached, so
-//                the human sees why it was flagged.
+//   - ESCALATE → stage + route to the inbox, saying that the judge flagged it.
 //
 // The judge NEVER sees or stores a value — there is none at ask time. It reasons
-// only over the declared name/type/tier/purpose and the agent's conversation,
-// exactly the inputs the access judge already weighs.
+// only over the declared name/type/tier/purpose and the conversation of
+// the run that asks, exactly the inputs the access judge already weighs.
 
 import (
 	"context"
@@ -49,6 +48,8 @@ type CredentialAskInput struct {
 	CredentialName string
 	Purpose        string
 	SecurityLevel  int
+	// RunID is the run that asks, proven by its token. Empty when there is none.
+	RunID string
 }
 
 // CredentialAskJudge decides whether an agent's credential ASK should be raised.
@@ -100,13 +101,15 @@ func (h *KeeperHandler) JudgeCredentialAsk(ctx context.Context, in CredentialAsk
 		RequestType:       keeper.RequestTypeAccess,
 	}
 
+	history, _ := h.conversationHistory(ctx, in.WorkspaceID, in.AgentID, in.RunID)
 	resp, err := h.gatekeeper.Evaluate(ctx, gatekeeper.EvalRequest{
 		Request:            req,
 		CredentialName:     in.CredentialName,
 		SecurityLevel:      level,
 		AgentName:          in.AgentName,
 		CrewName:           crewName,
-		ConvHistory:        h.loadConversationHistory(ctx, in.AgentID),
+		ConvHistory:        history,
+		NeedsConversation:  true,
 		Command:            "", // an ask runs nothing
 		Evidence:           nil,
 		HardGate:           false, // no binding exists for a credential not yet staged
@@ -130,11 +133,10 @@ func (h *QueryHandler) SetCredentialAskJudge(j CredentialAskJudge) { h.askJudge 
 type askDecision struct {
 	// deny is set when the judge refused the ask outright — nothing is staged.
 	deny bool
-	// reason is the judge's explanation (shown to the agent on deny, or to the
-	// human as a note on escalate).
+	// reason is the judge's explanation, shown to the asking run on deny.
 	reason string
 	// note, when non-empty, is prepended to the escalation context/inbox so the
-	// human sees why the judge flagged it (ESCALATE, or a judge outage).
+	// human knows the judge did not allow it (ESCALATE, or a judge outage).
 	note string
 }
 
@@ -165,7 +167,9 @@ func (h *QueryHandler) judgeAsk(ctx context.Context, in CredentialAskInput) askD
 	case keeper.DecisionDeny:
 		return askDecision{deny: true, reason: resp.Reason}
 	case keeper.DecisionEscalate:
-		return askDecision{note: "The Keeper flagged this request for your review: " + resp.Reason, reason: resp.Reason}
+		// Not why: the judge's words can repeat the chat, and the people who answer
+		// need not be in it. What is asked for, and what for, is on the card.
+		return askDecision{note: "The Keeper flagged this request for your review."}
 	default: // ALLOW (and any unexpected value already floored by the tier policy)
 		return askDecision{}
 	}

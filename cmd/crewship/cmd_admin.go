@@ -19,6 +19,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
@@ -185,6 +186,8 @@ func init() {
 
 	adminResetPasswordCmd.Flags().String("email", "", "Email of the user to reset (required)")
 	adminResetPasswordCmd.Flags().String("password", "", "New password (leaks to shell history; prefer --password-stdin in CI)")
+	adminResetPasswordCmd.Flags().Bool("restore-access", false, "Also lift the suspension by the upgrade, after you have checked the person. Use it when no instance administrator can sign in")
+	adminResetPasswordCmd.Flags().Bool("reactivate", false, "Like --restore-access, and lift a suspension that an administrator decided too")
 	adminResetPasswordCmd.Flags().Bool("password-stdin", false, "Read new password from stdin (preferred for CI / scripts — avoids argv leak)")
 	_ = adminResetPasswordCmd.MarkFlagRequired("email")
 
@@ -223,7 +226,7 @@ func runAdminSessionsList(cmd *cobra.Command, _ []string) error {
 	email, _ := cmd.Flags().GetString("email")
 	activeOnly, _ := cmd.Flags().GetBool("active-only")
 	limit, _ := cmd.Flags().GetInt("limit")
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	if email == "" {
 		return errors.New("--email is required")
 	}
@@ -464,7 +467,7 @@ func shortAdminTime(raw string) string {
 // "log out from all devices" in the UI, typically 'user_logout').
 func runAdminInvalidateSessions(cmd *cobra.Command, _ []string) error {
 	email, _ := cmd.Flags().GetString("email")
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	if email == "" {
 		return errors.New("--email is required")
 	}
@@ -547,7 +550,7 @@ func runAdminResetPassword(cmd *cobra.Command, _ []string) error {
 	email, _ := cmd.Flags().GetString("email")
 	passwordFlag, _ := cmd.Flags().GetString("password")
 	passwordStdin, _ := cmd.Flags().GetBool("password-stdin")
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	if email == "" {
 		return errors.New("--email is required")
 	}
@@ -583,10 +586,11 @@ func runAdminResetPassword(cmd *cobra.Command, _ []string) error {
 	}
 
 	var userID, fullName string
-	if err := lookupLocalUser(ctx, db, "SELECT id, COALESCE(full_name, '') FROM users", email, &userID, &fullName); err != nil {
+	if err := lookupLocalUser(ctx, db, "SELECT id, email, COALESCE(full_name, '') FROM users", email, &userID, &email, &fullName); err != nil {
 		return err
 	}
 
+	fmt.Fprintf(cmd.OutOrStdout(), "Resetting password for %q (account ID %q).\n", email, userID)
 	if password == "" {
 		pw, err := promptPasswordTwice()
 		if err != nil {
@@ -669,8 +673,26 @@ func runAdminResetPassword(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("audit local password reset: %w", err)
 	}
 
+	restore, _ := cmd.Flags().GetBool("restore-access")
+	reactivate, _ := cmd.Flags().GetBool("reactivate")
+	if restore || reactivate {
+		if err := api.RestoreLocalAccessTx(ctx, tx, userID, now, reactivate); err != nil {
+			return fmt.Errorf("lift the suspension: %w", err)
+		}
+	}
+	var suspended, otherwise bool
+	var reason string
+	if err := tx.QueryRowContext(ctx, `SELECT suspended_at IS NOT NULL,`+database.OtherwiseSuspended+`,COALESCE(NULLIF(suspended_reason,''),'none given') FROM users WHERE id=?`, userID).Scan(&suspended, &otherwise, &reason); err != nil {
+		return fmt.Errorf("read the account: %w", err)
+	}
+
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
+	}
+	if otherwise {
+		fmt.Fprintf(cmd.ErrOrStderr(), "An administrator suspended this account, not the upgrade, so it still cannot sign in. Reason: %s. To lift that as well, add --reactivate.\n", reason)
+	} else if suspended {
+		fmt.Fprintln(cmd.ErrOrStderr(), "This account is suspended and still cannot sign in. Check the person, then add --restore-access.")
 	}
 
 	displayName := fullName
@@ -1001,7 +1023,7 @@ func runAdminPromote(cmd *cobra.Command, _ []string) error {
 	role, _ := cmd.Flags().GetString("role")
 	workspaceSlug, _ := cmd.Flags().GetString("workspace")
 
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = strings.TrimSpace(email)
 	role = strings.ToUpper(strings.TrimSpace(role))
 
 	switch role {
@@ -1144,7 +1166,7 @@ func lookupLocalUser(ctx context.Context, db emailidentity.Querier, selectFrom, 
 	case emailidentity.None:
 		return fmt.Errorf("no user with email %q", email)
 	case emailidentity.Ambiguous:
-		return fmt.Errorf("more than one account has the address %q in different letter case; merge or rename them first", email)
+		return fmt.Errorf("more than one account matches %q. Run crewship admin list-users --local and enter the exact stored address, including letter case", email)
 	}
 	return nil
 }

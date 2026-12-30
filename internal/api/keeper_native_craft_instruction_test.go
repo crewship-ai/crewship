@@ -29,6 +29,7 @@ func TestKeeperHistoryLeavesOutNativeCraftInstruction(t *testing.T) {
 	db := setupTestDB(t)
 	wsID, _, agentID, _ := seedKeeperFixture(t, db)
 	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, status) VALUES ('keeper-instruction-chat', ?, ?, 'ACTIVE')`, agentID, wsID)
+	seedRunInChat(t, db, wsID, agentID, "history-run", "keeper-instruction-chat")
 	store := conversation.NewStore(t.TempDir(), newTestLogger())
 	defer store.Close()
 	for _, m := range []conversation.Message{
@@ -40,7 +41,7 @@ func TestKeeperHistoryLeavesOutNativeCraftInstruction(t *testing.T) {
 		}
 	}
 	h := newKeeperHandler(t, db).WithConversations(keeperStoreReader{store: store})
-	got := h.loadConversationHistory(context.Background(), agentID)
+	got, _ := h.conversationHistory(context.Background(), wsID, agentID, "history-run")
 	if strings.Contains(got, "merger") || !strings.Contains(got, "Please fetch the report") {
 		t.Fatalf("judge history = %q", got)
 	}

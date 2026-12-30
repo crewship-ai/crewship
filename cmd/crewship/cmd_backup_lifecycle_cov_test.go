@@ -478,10 +478,9 @@ func TestBackupRestoreRunE_DryRun(t *testing.T) {
 func TestBackupRestoreRunE_DockerPhaseSkippedWarning(t *testing.T) {
 	stub := covSetupCli5(t)
 	covResetBackupRestoreFlags(t)
-	covSetFlagCli5(t, backupRestoreCmd, "as-workspace", "acme-copy")
 	covSetFlagCli5(t, backupRestoreCmd, "passphrase-file", covPassphraseFile(t, "pw"))
 	stub.OnPost("/api/v1/admin/backups/restore", clitest.JSONResponse(200, map[string]any{
-		"restored_ws": "acme-copy", "crews_count": 1, "rows_inserted": 9,
+		"restored_ws": "acme", "crews_count": 1, "rows_inserted": 9,
 		"docker_phase_skipped": true,
 	}))
 
@@ -497,7 +496,7 @@ func TestBackupRestoreRunE_DockerPhaseSkippedWarning(t *testing.T) {
 	}
 	var body map[string]any
 	clitest.MustDecodeJSONBody(stub.CallsFor("POST", "/api/v1/admin/backups/restore")[0].Body, &body)
-	if body["as_workspace"] != "acme-copy" || body["passphrase"] != "pw" {
+	if body["passphrase"] != "pw" {
 		t.Errorf("restore body = %v", body)
 	}
 }

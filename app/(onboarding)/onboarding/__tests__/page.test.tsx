@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("motion/react", async (original) => ({ ...await original<typeof import("motion/react")>(), useReducedMotion: () => mocks.reducedMotion }))
 vi.mock("next/navigation", () => ({ useRouter: () => mocks.router }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: mocks.api }))
-vi.mock("@/lib/server-base", () => ({ serverFetch: mocks.server }))
+// The pairing poll answers from the test's own fetch; everything else from mocks.server.
+vi.mock("@/lib/server-base", () => ({ serverFetch: (path: string, ...rest: unknown[]) =>
+  path.startsWith("/api/v1/auth/pair/poll?") ? (fetch as (...args: unknown[]) => Promise<Response>)(path, ...rest) : mocks.server(path, ...rest) }))
 vi.mock("@/components/features/onboarding/setup-agent-api", () => ({
   loadOnboardingResumeState: mocks.resume, resolveOnboardingWorkspaceId: mocks.resolve,
   updateOnboardingWorkspace: mocks.workspace, validateWorkspaceModelCredential: mocks.validate,
@@ -338,6 +340,7 @@ it("expires pairing locally, copies the complete command, and stops polling in b
   await act(async () => { click("New code") })
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Chat in browser/ })) })
   const count = fetchMock.mock.calls.length
+  expect(count).toBeGreaterThan(0)
   await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
   expect(fetchMock).toHaveBeenCalledTimes(count)
 })
@@ -367,7 +370,9 @@ it("ignores a credential response after leaving CLI mode", async () => {
   let finish!: (value: unknown) => void
   mocks.resume.mockReturnValue(new Promise((resolve) => { finish = resolve }))
   await act(async () => { click("Also pair my CLI Optional — signs your terminal in too.") })
+  const asked = mocks.resume.mock.calls.length
   await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+  expect(mocks.resume.mock.calls.length).toBeGreaterThan(asked)
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Chat in browser/ })) })
   await act(async () => { finish({ ok: true, state: { ...snapshot, savedCredential: { id: "late", provider: "ANTHROPIC" } } }) })
   expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()

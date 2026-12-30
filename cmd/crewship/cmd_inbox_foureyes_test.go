@@ -1,11 +1,13 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-// The four-eyes notice names the agent whose OWNER is refused, and on a keeper
-// credential escalation that is not the sender: the keeper raises the item, so
-// SenderName reads "Keeper" while the server compares the approver against
-// agents.created_by_user_id of the agent that ASKED.
+// The four-eyes notice names the agent that ASKED, and on a keeper credential
+// escalation that is not the sender: the keeper raises the item, so SenderName
+// reads "Keeper".
 //
 // On dev2 the CLI printed "whoever owns Keeper cannot resolve it", which names
 // nobody — the Keeper has no owner, and Riley does. A security notice pointing
@@ -54,5 +56,21 @@ func TestFourEyesAgent(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestFourEyesNote(t *testing.T) {
+	for _, tc := range []struct {
+		noRequester, nobody bool
+		want, not           string
+	}{
+		{false, false, "answers for casey cannot approve it, only reject it", "nobody can approve"},
+		{false, true, "crewship agent approval-owner set", "someone else has to approve"},
+		{true, false, "save it again first", "approval-owner"},
+		{true, true, "save it again first", "approval-owner"},
+	} {
+		if got := fourEyesNote("casey", tc.noRequester, tc.nobody); !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
+			t.Errorf("%v/%v: %s", tc.noRequester, tc.nobody, got)
+		}
 	}
 }

@@ -154,6 +154,16 @@ const (
 	// and the fingerprint of the stored value; never the value or the
 	// provider's text.
 	AuditEventRunRejected CredentialAuditEvent = "RUN_REJECTED"
+
+	// AuditEventAccessChanged records a change of who receives the credential
+	// or under which Keeper tier: its scope, crews, type or tier (PATCH), a
+	// slot binding, or an agent assignment. Metadata carries the action, the
+	// old and new values and the actor.
+	AuditEventAccessChanged CredentialAuditEvent = "ACCESS_CHANGED"
+
+	// AuditEventFieldChanged records a custom field written or removed.
+	// Metadata carries the key, never the value.
+	AuditEventFieldChanged CredentialAuditEvent = "FIELD_CHANGED"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -181,6 +191,8 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 	AuditEventAgentDeliveryException: {},
 	AuditEventMCPBinding:             {},
 	AuditEventRunRejected:            {},
+	AuditEventAccessChanged:          {},
+	AuditEventFieldChanged:           {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call

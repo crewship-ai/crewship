@@ -50,7 +50,7 @@ func TestAcceptance_DemoRBACMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execSQL(`INSERT INTO users(id,email,full_name,hashed_password) VALUES('matrix-owner','owner@matrix.invalid','Owner',?)`, string(ownerHash))
+	execSQL(`INSERT INTO users(id,email,full_name,hashed_password,instance_role) VALUES('matrix-owner','owner@matrix.invalid','Owner',?,'ADMIN')`, string(ownerHash))
 	execSQL(`INSERT INTO workspaces(id,name,slug,credential_reveal_enabled) VALUES('matrix-ws','RBAC target','matrix-ws',1),('matrix-other','Other tenant','matrix-other',1)`)
 	execSQL(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('matrix-owner-member','matrix-ws','matrix-owner','OWNER')`)
 	const token = "crewship_cli_matrix00000000000000000000000000"

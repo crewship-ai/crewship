@@ -40,12 +40,12 @@ and setup link were created; it never includes the setup link itself.
 | `workspace logo remove` | Remove the logo; the workspace is drawn with its initial again (ADMIN+). |
 | `workspace logo get --output <path>` | Download the current logo; the destination is replaced only after a complete download. |
 | `workspace member list` | List members of the active workspace. |
-| `workspace member add <user-id>` | Add an existing user to the workspace. Takes a **user** id. |
+| `workspace member add <user-id>` | Add an existing user to the workspace. Takes a **user** id. For instance administrators; everybody else uses `member invite`. |
 | `workspace member role <member-id-or-user-id> <ROLE>` | Change a member's role (`MANAGER+`, ladder-guarded). |
 | `workspace member remove <member-id-or-user-id>` | Remove a member (prompts unless `-y`). |
-| `workspace member invite <email>` | Add someone by email, creating an account if needed, and print a one-time setup link. |
+| `workspace member invite <email>` | Add someone by email. An instance administrator gets a setup link, anybody else sends an invitation. |
 | `workspace member capabilities ...` | Manage per-member capability grants (aliases: `caps`, `capability`). See [below](#workspace-member-capabilities). |
-| `workspace invite [email]` | Record an invitation row by email (shortcut for `invite create`; no email is sent). |
+| `workspace invite [email]` | Invite someone by email (shortcut for `invite create`). |
 | `workspace invite create <email>` | Create an invitation. |
 | `workspace invite list` | List pending invitations. |
 
@@ -224,32 +224,42 @@ be granted again. See
 | `--access-mode <mode>` | `trusted` | Use `restricted` for Guest access across the account. |
 | `--rights-file <file>` | — | Initial rights JSON array (file or `-` for stdin); requires restricted mode. |
 
-The role flag is mirrored on the parent `invite` command so the shortcut form (`workspace invite alice@example.com --role ADMIN`) works without an explicit `create`. No mailer is wired for this command.
+The role flag is mirrored on the parent `invite` command so the shortcut form (`workspace invite alice@example.com --role ADMIN`) works without an explicit `create`.
 
 ## `crewship workspace invite create <email>`
 
-Record a workspace invitation for an email address. No email is sent; use
-`workspace member invite` when account provisioning and a setup link are
-needed.
+Invite somebody by email address. They have no access until they accept while
+signed in with that address. You never see the code of the invitation:
+
+- When the server [sends email](/configuration/environment) and
+  `CREWSHIP_PUBLIC_URL` is set, the invited address gets the link.
+- Otherwise an instance administrator checks the person and runs
+  [`crewship admin instance approve-invitation`](/cli/admin#crewship-admin-instance).
+  The command names whom to ask.
+
+The answer is the same whether or not the address has an account.
 
 ```bash
 crewship workspace invite create alice@acme.com
-crewship workspace invite create alice@acme.com --role ADMIN
+crewship workspace invite create alice@acme.com --role ADMIN --confirm-admin
 ```
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--role <ROLE>` | `MEMBER` | Role recorded on the invitation: `ADMIN`, `MANAGER`, `MEMBER`, or `VIEWER`. |
+| `--confirm-admin` | `false` | Required with `--role ADMIN`: that person will administer the workspace. |
 | `--access-mode <mode>` | `trusted` | `restricted` creates a Guest invitation with account-wide restrictions. |
 | `--rights-file <file>` | — | Initial rights JSON array; use `-` for stdin. Requires restricted mode. |
 
-On success the CLI prints `Invitation recorded for <email> (<role> role).` and the recipient's invitation link. Save and share that creation response privately; invitation lists expose metadata without the redemption token.
-followed by a warning that no email was sent.
+On success the CLI prints whom it invited and what happens next. `workspace invite list` shows
+invitations that an upgrade cancelled as `cancelled by the upgrade, invite again`.
 
 ### `workspace member invite`
 
-This provisioning command is distinct from `workspace invite`: it creates the
-account when needed, adds the membership, and prints a one-time setup link.
+Run by an instance administrator, it creates the account when needed, adds the
+membership and prints a one-time setup link. Run by anybody else who may add
+people, it sends the same invitation as `workspace invite create`: no
+membership, no link, and the person joins after they accept.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
@@ -257,7 +267,8 @@ account when needed, adds the membership, and prints a one-time setup link.
 | `--role <ROLE>` | `MEMBER` | Role to grant: `ADMIN`, `MANAGER`, `MEMBER`, or `VIEWER`. |
 | `--access-mode <mode>` | `trusted` | Use `restricted` for Guest access. Claimed accounts must accept an invitation instead. OWNER/ADMIN accounts are refused. |
 | `--rights-file <file>` | — | Initial rights JSON array (file or `-` for stdin); requires restricted mode. |
-| `--create-only` | `false` | Require a new account. If the email already exists, return `409` before changing membership, role or setup tokens. |
+| `--confirm-admin` | `false` | Required with `--role ADMIN` when the command sends an invitation. |
+| `--create-only` | `false` | Instance administrators only. Require a new account. If the email already exists, return `409` before changing membership, role or setup tokens. |
 
 Use `--create-only` for isolated demo provisioning when an existing person must
 remain untouched. The default provisioning behavior is unchanged when omitted;
@@ -322,7 +333,7 @@ not the `OWNER`.
 
 ```bash
 crewship workspace member list
-crewship workspace member add usr_abc123 --role ADMIN
+crewship workspace member add usr_abc123 --role ADMIN   # instance administrators
 crewship workspace member remove usr_abc123 --yes   # user id or MEMBER ID both work
 crewship workspace member invite alice@acme.com --full-name "Alice Chen" --role MEMBER
 ```
@@ -433,9 +444,9 @@ Unknown capability strings are rejected server-side (`400`, typo guard). Revokin
 ### Invitations
 
 ```bash
-crewship workspace invite alice@acme.com --role ADMIN
-# ✓ Invitation recorded for alice@acme.com (ADMIN role).
-# ! No email was sent — no mailer is wired. Use `crewship workspace member invite` to create the account and get a setup link.
+crewship workspace invite alice@acme.com --role ADMIN --confirm-admin
+# ✓ Invited alice@acme.com as ADMIN. They have no access until they accept.
+# ! This server sends no email. Ask Jana (jana@acme.com) to check the person and approve the invitation: crewship admin instance invitations
 
 crewship workspace invite list
 # ID            EMAIL                ROLE     EXPIRES               CREATED
@@ -520,7 +531,8 @@ crewship workspace invite accept --token-stdin < /path/to/private-invitation-pro
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--token-stdin` | `false` | Read invitation proof from stdin (required). |
+| `--token-stdin` | `false` | Read invitation proof from stdin. Required unless you give `--id`. |
+| `--id` | | Accept the invitation with this ID, which an instance administrator approved for you. No proof is needed. |
 | `--switch` | `false` | Save the accepted workspace as the default for the active profile. |
 | `--confirm-account-restriction` | `false` | Explicitly accept Guest restrictions across all workspaces. OWNER/ADMIN accounts are refused even with consent. |
 
@@ -534,7 +546,7 @@ Proof is read from standard input, never a positional argument or secret-valued 
 
 ## `crewship workspace invite reissue <invitation-id>`
 
-Rotate an unaccepted invitation and print a new recipient link. Requires a live trusted workspace OWNER/ADMIN; an ADMIN invitation requires OWNER. The previous link immediately stops working. No email is sent. Expired or lost links can be replaced; an existing membership is not changed.
+Send an unaccepted invitation again. Requires a live trusted workspace OWNER/ADMIN; an ADMIN invitation requires OWNER. The previous link stops working and an approval by an instance administrator ends. The new link goes to the invited address, or the invitation waits for an instance administrator. An existing membership is not changed.
 
 ```bash
 crewship workspace invite list

@@ -190,9 +190,15 @@ func TestAcceptance_AdminInstanceBackupAlertChannels(t *testing.T) {
 		t.Fatalf("no backup alert reached the channel; got %v", received())
 	}
 	body, _ := alert["body"].(string)
-	for _, want := range []string{"Plan: Nightly", "no off-site copy", "Last good backup: "} {
+	for _, want := range []string{"A backup has no verified off-site copy.", "Last good backup: "} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("alert body lacks %q:\n%s", want, body)
+		}
+	}
+	// The channel gets a prompt. Names and addresses stay in Crewship.
+	for _, private := range []string{"Nightly", "People", broken.URL} {
+		if strings.Contains(body, private) {
+			t.Fatalf("alert body names %q:\n%s", private, body)
 		}
 	}
 	if alert["url"] != "https://crewship.example.com/admin/backups" {

@@ -94,6 +94,7 @@ func TestFolderAgents_NeverWrite(t *testing.T) {
 	}
 	own := g.create(t, g.f.a.HumanUserID, "MEMBER", "folder-own")
 	mustExec(t, g.f.rig.db, `UPDATE pages SET private_audience=0 WHERE id=?`, own)
+	mustExec(t, g.f.rig.db, `UPDATE artifact_version_heads SET shared_version=latest_version WHERE page_id=?`, own)
 	g.folder(t, "own", g.f.a.CrewID, "propose", own)
 	g.start(t)
 	if w := g.tool("artifact_versions", "folder-own", `{}`); w.Code != 200 {

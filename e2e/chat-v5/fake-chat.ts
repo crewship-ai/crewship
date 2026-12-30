@@ -13,7 +13,7 @@ import type { Page, Route, WebSocketRoute } from "@playwright/test"
  * a run is "running" until the test calls finishRun().
  */
 
-export interface FixtureAgent { id: string; slug: string; name: string }
+export interface FixtureAgent { id: string; slug: string; name: string; crewId?: string }
 export interface FixtureScope { agent: FixtureAgent; humanId: string; workspaceId: string }
 
 type Role = "user" | "assistant" | "system"
@@ -52,7 +52,7 @@ export async function fixtureScope(page: Page): Promise<FixtureScope> {
   if (!agents.ok()) throw new Error(`agents: ${agents.status()}`)
   const agent = (await agents.json()).find((a: { id?: string; slug?: string; current_user_can_chat?: boolean }) => a.id && a.slug && a.current_user_can_chat !== false)
   if (typeof humanId !== "string" || typeof workspaceId !== "string" || !agent) throw new Error("the offline seed must have a user, a workspace and a chat-capable agent")
-  return { agent: { id: agent.id, slug: agent.slug, name: agent.name ?? agent.slug }, humanId, workspaceId }
+  return { agent: { id: agent.id, slug: agent.slug, name: agent.name ?? agent.slug, crewId: agent.crew_id }, humanId, workspaceId }
 }
 
 export class FakeChat {
@@ -178,9 +178,11 @@ export class FakeChat {
       const request = route.request(), path = new URL(request.url()).pathname
       if (path === `/api/v1/agents/${this.scope.agent.id}/chats` && request.method() === "GET") {
         // The server's title search (`q`): a case-insensitive match on the session title.
-        const q = new URL(request.url()).searchParams.get("q")?.toLowerCase()
+        const params = new URL(request.url()).searchParams
+        const chatId = params.get("chat_id")
+        const q = params.get("q")?.toLowerCase()
         if (q) this.titleSearches.push(q)
-        return route.fulfill({ status: 200, json: group.filter(chat => !q || chat.title.toLowerCase().includes(q)).map(chat => chat.listRow()) })
+        return route.fulfill({ status: 200, json: group.filter(chat => (!chatId || chat.chatId === chatId) && (!q || chat.title.toLowerCase().includes(q))).map(chat => chat.listRow()) })
       }
       if (path === `/api/v1/agents/${this.scope.agent.id}/chats/start` && request.method() === "POST") {
         await (group.find(chat => chat.acceptStart) ?? this).onRequest(route)
@@ -195,7 +197,12 @@ export class FakeChat {
   }
 
   private listRow() {
-    return { id: this.chatId, title: this.title, mode: "CHAT", kind: "direct", origin: "UI", visibility: "private", created_by: this.scope.humanId, status: this.run ? "RUNNING" : "IDLE", message_count: this.live().length, started_at: "2026-12-02T00:00:00Z" }
+    return {
+      id: this.chatId, agent_id: this.scope.agent.id, workspace_id: this.scope.workspaceId,
+      title: this.title, mode: "CHAT", kind: "direct", origin: "UI", visibility: "private",
+      created_by_caller: true, caller_participates: true, caller_can_write: true,
+      status: this.run ? "RUNNING" : "IDLE", message_count: this.live().length, started_at: "2026-12-02T00:00:00Z",
+    }
   }
 
   // ── runs ────────────────────────────────────────────────────────────────
@@ -383,11 +390,23 @@ export class FakeChat {
         estimate_usd: null, estimate_state: "unknown", constraints: [],
       })
     }
+    const workspaceId = url.searchParams.get("workspace_id") || request.headers()["x-workspace-id"]
     if (path === `${agentChat}/attachments` && method === "POST") {
-      const name = /filename="([^"]+)"/.exec(request.postDataBuffer()?.toString("latin1") ?? "")?.[1] ?? "file"
-      this.uploads.push(name)
-      const stored = `/output/${this.scope.agent.slug}/attachments/${this.chatId}/${name}`
-      return json(200, { path: stored, agent_path: stored })
+      if (workspaceId !== this.scope.workspaceId) return json(400, { error: "workspace_id is required" })
+      const data = await new Response(new Uint8Array(request.postDataBuffer() ?? []), {
+        headers: { "content-type": request.headers()["content-type"] },
+      }).formData()
+      const file = data.get("file")
+      if (!file || typeof file === "string") return json(400, { error: "file is required" })
+      const crew = data.get("share") === "crew"
+      if (crew && !this.scope.agent.crewId) return json(400, { error: "this chat's agent has no crew to share the file with" })
+      this.uploads.push(file.name)
+      const id = `att_${randomUUID()}`
+      return json(201, {
+        id, filename: file.name, size: file.size, storage: "blob", agent_path: "",
+        path: `attachments/${this.chatId}/${id}/${file.name}`,
+        audience: crew ? { kind: "crew", crew_id: this.scope.agent.crewId } : { kind: "chat" },
+      })
     }
     if (path === agentChat && method === "PATCH") {
       // Rename: the server keeps the trimmed title and answers with the session.
@@ -407,7 +426,7 @@ export class FakeChat {
     const attachment = path.startsWith(`${agentChat}/attachments/`) ? this.attachments.find(a => path === `${agentChat}/attachments/${a.id}`) : undefined
     if (attachment && method === "GET") {
       // Like the server: the route needs the workspace (query or header).
-      if (!url.searchParams.get("workspace_id") && !request.headers()["x-workspace-id"]) return json(400, { error: "workspace_id is required" })
+      if (workspaceId !== this.scope.workspaceId) return json(400, { error: "workspace_id is required" })
       this.previewReads.push(attachment.id)
       // A 1×1 PNG for images, a one-page PDF for PDFs (the page draws its first page).
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")

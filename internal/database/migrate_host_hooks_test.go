@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ func TestHostHookUpgradeRequiresAuditedReview(t *testing.T) {
 	for _, fault := range []string{"", "ABORT", "IGNORE", "UPDATE_IGNORE"} {
 		auditFailure := fault != ""
 		t.Run("upgrade/"+fault, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "upgrade.db"))
+			db, err := Open(beforeNamedMigrationPath(t, "host_hook_authorization"))
 			if err != nil {
 				t.Fatal(err)
 			}

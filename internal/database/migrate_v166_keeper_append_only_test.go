@@ -130,17 +130,7 @@ func TestMigrate_V166_KeeperEventsDuplicateSeqRejected(t *testing.T) {
 // that is still pending.
 func TestMigrate_V166_BackfillsExistingDecisions(t *testing.T) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:?_pragma=foreign_keys(0)")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	if err := applyMigrationsUpTo(ctx, db, 165, logger); err != nil {
-		t.Fatalf("migrate to 165: %v", err)
-	}
+	db := openBoundaryCopy(t, beforeMigrationPath(t, 166), false)
 
 	// Written the pre-v166 way: PENDING then UPDATEd in place to the decision, so
 	// only the end state survives in keeper_requests.
@@ -261,17 +251,7 @@ func backfillOnly(migrationSQL string) string {
 // was already edited.
 func TestMigrate_V166_PriorityAtEmitSeeded(t *testing.T) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:?_pragma=foreign_keys(0)")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	if err := applyMigrationsUpTo(ctx, db, 165, logger); err != nil {
-		t.Fatalf("migrate to 165: %v", err)
-	}
+	db := openBoundaryCopy(t, beforeMigrationPath(t, 166), false)
 	// A legacy row an operator had pinned, and one left at the default.
 	mustExec(t, db, `INSERT INTO journal_entries
 		(id, workspace_id, ts, entry_type, severity, actor_type, summary, priority)
@@ -338,17 +318,7 @@ func TestMigrate_V166_PriorityAtEmitSeeded(t *testing.T) {
 // compromised.
 func TestMigrate_V166_LegacyPinnedRowReconciles(t *testing.T) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", ":memory:?_pragma=foreign_keys(0)")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	if err := applyMigrationsUpTo(ctx, db, 165, logger); err != nil {
-		t.Fatalf("migrate to 165: %v", err)
-	}
+	db := openBoundaryCopy(t, beforeMigrationPath(t, 166), false)
 	mustExec(t, db, `INSERT INTO journal_entries
 		(id, workspace_id, ts, entry_type, severity, actor_type, summary, priority)
 		VALUES ('je_legacy_pin','ws1','2026-07-25T10:00:00Z','run.started','info','agent','s','permanent')`)

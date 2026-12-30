@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ admin: true, mobile: false, success: vi.fn(), 
 vi.mock("@/lib/toast", () => ({ toast: { success: mocks.success, error: mocks.error } }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ abilities: { can: () => mocks.admin } }) }))
-vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "me" } } }) }))
+vi.mock("@/hooks/use-auth", () => ({ useSession: () => ({ data: { user: { id: "me" } } }), useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "me" } } }) }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => mocks.mobile }))
 vi.mock("@/lib/stale-cache", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/stale-cache")>(), invalidate: mocks.invalidate }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn() }))

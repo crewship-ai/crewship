@@ -294,6 +294,7 @@ func TestDecryptOrder_ComposioDefaultKey(t *testing.T) {
 			agentID := seedAgentRow(t, db, "agCmpM01", wsID, "", "Cmp", "cmpm01", "AGENT")
 			dcSeedDefaults(t, db, wsID, "user-x", "mcp_x")
 			covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live_m01")
+			mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 			if tc.set != "" {
 				execOrFatal(t, db, `UPDATE credentials SET `+tc.set+` WHERE id = 'mkc'`)
 			}

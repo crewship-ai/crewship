@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
@@ -134,12 +136,53 @@ guide). Forward-only migrations mean a newer schema won't boot under an older
 binary until the snapshot is restored.
 
   crewship db restore-snapshot --list        # show available snapshots
-  crewship db restore-snapshot               # restore the most recent one
+  crewship db restore-snapshot               # restore the one from before the last upgrade
   crewship db restore-snapshot <file>.bak    # restore a specific snapshot
 
+Without a name the command takes the snapshot from before the last upgrade, and
+only when it can prove that. An upgrade that was interrupted and started again
+keeps that one. Otherwise the command stops and lists the snapshots. One that
+an older version left without a record needs its name and "--unknown-origin". An
+incomplete copy is never restored.
+
 Stop crewshipd before restoring — a running server holds the database open.
-The current database is copied aside to "<db>.before-restore-<ts>-<unique>" first, so
-the restore is itself reversible.
+The current database is copied aside to "<db>.before-restore-<ts>-<unique>" first.
+No command puts it back, and a later upgrade does not merge it.
+
+The command first compares who and what can get in: accounts with their
+passwords, roles and suspensions, workspace and crew members, direct, file,
+page and folder grants, invitations, account and client links, webhooks,
+public links, open ports, standing approvals, stored secrets, integrations,
+the limits of crews and agents, routines and automations. Set
+CREWSHIP_OWNER_EMAIL to the value the server has, or to an empty one, because it
+decides who administers the instance. When the snapshot would bring back anything that was removed or changed since, or the two databases cannot be
+compared, it stops before it changes anything and lists what would return.
+Neither "--yes" nor "--force" overrides that. Access that exists only in the
+current database is listed and goes away with the restore.
+
+The older server deletes attachments, files of routines and pages and memory
+versions that its database does not name. Before the restore the command copies
+those files to "<db>.files-before-restore-<id>". It reads their paths from the
+configuration of the server: pass the same "--config" and "--data-dir" as to
+"crewship start". It stops when they are not there or do not fit on the disk.
+
+It also deletes the home and tools volumes of crews that its database does not
+have or has as deleted. The command asks Docker or Podman for them and stops
+until a container outside of Crewship keeps each one. It prints the commands.
+An engine that does not answer stops the restore too.
+
+A version from before each workspace had only its own Composio key uses a key of
+the server for all of them. Going back to one, the command has to read the
+configuration of the server and find no such key there, and it needs
+"--composio-key-revoked".
+
+Browser sign-ins stored in the snapshot are removed, so everybody signs in
+again.
+
+A CLI token keeps working only when it is active and unchanged both in the
+snapshot and in the current database. Every other token in the snapshot is
+revoked. When the tokens of either database cannot be read for certain, all of
+them are, and the command says so.
 
 Before overwriting, and again immediately before the swap, the command checks
 whether anything still has the database open, by locking the file itself. If
@@ -148,7 +191,7 @@ would be restoring a snapshot in the first place — it stops and tells you what
 the check hit. "--force" continues past THAT, and only that: it is your
 statement that no crewshipd is running. It does not override a database that
 is definitely in use; that answer is knowable, and restoring under a live
-server tears the file.`,
+server tears the file. It does not make a damaged database comparable either.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// `db` is host-side maintenance on the LOCAL SQLite file, and this one
@@ -157,6 +200,11 @@ server tears the file.`,
 		// restoring a snapshot over the wrong database is not undone by a
 		// warning. (Contrast: `nuke` acts through the remote API and is the
 		// model for remote-destructive commands.)
+		putBack, err := useDataDirFlag(cmd)
+		if err != nil {
+			return err
+		}
+		defer putBack()
 		localDB, err := requireLocalDB(cmd, "crewship db restore-snapshot", "")
 		if err != nil {
 			return err
@@ -178,6 +226,7 @@ server tears the file.`,
 				fmt.Printf("  %s\n    v%d → v%d   %s   %.1f MB\n",
 					s.Name, s.FromVersion, s.ToVersion,
 					s.TakenAt.Format(time.RFC3339), float64(s.Size)/(1<<20))
+				fmt.Printf("    %s\n", snapshotOrigin(cmdContext(cmd), dbPath, s.Path))
 			}
 			return nil
 		}
@@ -207,7 +256,14 @@ server tears the file.`,
 			return err
 		}
 
-		// Pick the snapshot: explicit arg, else the most recent.
+		release, err := database.CopyCurrent(dbPath)
+		if err != nil {
+			return fmt.Errorf("restore stopped, the database was not changed: %w", err)
+		}
+		defer func() { release() }()
+
+		// Pick the snapshot: explicit arg, else the one from before the last
+		// upgrade. The newest one is not it when an upgrade was interrupted.
 		var target string
 		switch {
 		case len(args) == 1:
@@ -219,11 +275,79 @@ server tears the file.`,
 		case len(snaps) == 0:
 			return fmt.Errorf("no pre-migration snapshots found next to %s (nothing to restore)", dbPath)
 		default:
-			target = snaps[0].Path
+			if target, err = database.DefaultSnapshot(cmdContext(cmd), dbPath); err != nil {
+				if damage := database.DatabaseDamage(cmdContext(cmd), dbPath); damage != nil {
+					return damagedDatabaseStop(dbPath, damage)
+				}
+				return unreadDatabaseStop(cmdContext(cmd), dbPath, err, snapshotChoiceStop(cmdContext(cmd), dbPath, snaps, err))
+			}
+		}
+		if err := checkSnapshotOrigin(cmd, dbPath, target); err != nil {
+			return err
 		}
 
 		fmt.Printf("Restore %s\n     ← %s\n", dbPath, target)
+		// Before the question: nobody should agree to a restore that then stops.
+		// RestoreSnapshotReport compares again, right before the swap.
+		// The services of crews can be encrypted with the key of the server. When
+		// it is not there, the comparison says so.
+		root, err := database.ResolveDataDirRoot("") // where the server keeps its key
+		if err == nil {
+			err = adoptPersistedMasterKeys(root)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "WARNING: the stored key of the server could not be read: %v\n", err)
+		}
+		access, err := database.CompareSnapshotAccess(dbPath, target)
+		if err != nil || len(access.Returns) > 0 {
+			return unreadDatabaseStop(cmdContext(cmd), dbPath, err, snapshotAccessStop(&database.SnapshotAccessError{Returns: access.Returns, Err: err}))
+		}
+		fmt.Print(sideDamage(access.Damaged))
+		if len(access.Lost) > 0 {
+			fmt.Println("This access was given after the snapshot was taken and goes away:")
+			for _, lost := range access.Lost {
+				fmt.Printf("  - %s\n", lost)
+			}
+		}
+		for _, note := range access.Notes {
+			fmt.Println(note)
+		}
+		fmt.Print(keptChatsNotice(access.Chats))
+		fmt.Print(endedLinksNotice(access.Ended))
+		fmt.Print(suspendedAccountsNotice(access.Suspended))
+		fmt.Print(snapshotWorkBefore(access.Work))
+		fmt.Print(composioOffNotice(access.Composio))
+		if err := checkComposioServerKey(cmd, access.Composio); err != nil {
+			return err
+		}
+		volumes, err := checkCrewVolumes(cmd, dbPath, target)
+		if err != nil {
+			return unreadDatabaseStop(cmdContext(cmd), dbPath, err, err)
+		}
+		if accepted, _ := cmd.Flags().GetBool("accept-kept-volumes"); len(volumes) > 0 && restoreSnapshotYes && !accepted {
+			return fmt.Errorf("restore stopped, the database was not changed: the older server will not know the crews of these volumes, and only the named containers keep them:\n%sAgree with --accept-kept-volumes; --yes is not enough", volumes)
+		}
+		options, err := snapshotFileOptions(cmd)
+		if err != nil {
+			// Only a restore that has files to copy needs the paths.
+			fmt.Fprintf(os.Stderr, "WARNING: the paths of the server could not be read: %v\n", err)
+		}
+		files, err := database.PlanSnapshotFiles(dbPath, target, options)
+		if err != nil {
+			return unreadDatabaseStop(cmdContext(cmd), dbPath, err, snapshotFilesStop(err))
+		}
+		fmt.Print(snapshotFilesReport(files, false))
+		fmt.Println("What happened after the snapshot is not in the restored history. It stays only in the copy of the current database.")
 		fmt.Println("The current database will be copied aside to a .before-restore-* file first.")
+		fmt.Println("Sign-ins stored in the snapshot will be removed: everybody signs in again.")
+		fmt.Println("CLI tokens that were revoked, changed or have expired since then will not work.")
+		fmt.Print(lostWorkNotice(cmd, dbPath, target, access.Damaged, len(files.Missing) > 0))
+		if len(volumes) > 0 {
+			fmt.Printf("The older server will not know the crews of these volumes. Only the named containers keep them, and that is not a backup:\n%s", volumes)
+			if !restoreSnapshotYes && !dbConfirm("Will you leave these containers there until you are back on the newer version?") {
+				return fmt.Errorf("aborted (pass --yes --accept-kept-volumes to skip confirmation)")
+			}
+		}
 		if !restoreSnapshotYes && !dbConfirm("Proceed?") {
 			return fmt.Errorf("aborted (pass --yes to skip confirmation)")
 		}
@@ -249,18 +373,197 @@ server tears the file.`,
 		if err := guard.check(false); err != nil {
 			return err
 		}
+		// A server that ran while the question waited changed the database, and
+		// the copy from before the question does not have that.
+		release()
+		release = func() {}
+		again, err := database.CopyCurrent(dbPath)
+		if err != nil {
+			return fmt.Errorf("restore stopped, the database was not changed: %w", err)
+		}
+		release = again
 
-		if err := database.RestoreSnapshot(dbPath, target); err != nil {
+		// Copying the files can take long, and somebody can remove a container.
+		var volumeStop error
+		options.BeforeSwap = func() error {
+			current, err := checkCrewVolumes(cmd, dbPath, target)
+			volumeStop = err
+			if err == nil && !slices.Equal(volumes, current) {
+				volumeStop = errors.New("restore stopped, the database was not changed: the crew volume holders changed during the restore. Run the command again to review the current list")
+			}
+			return volumeStop
+		}
+		restored, err := database.RestoreSnapshotWithFiles(dbPath, target, options)
+		if volumeStop != nil {
+			return volumeStop
+		}
+		var stop *database.SnapshotAccessError
+		if errors.As(err, &stop) {
+			return unreadDatabaseStop(cmdContext(cmd), dbPath, err, snapshotAccessStop(stop))
+		}
+		var store *database.SnapshotStoreError
+		if errors.As(err, &store) {
+			return snapshotFilesStop(err)
+		}
+		if err != nil {
 			// RestoreSnapshot does all fallible prep before the atomic swap,
 			// so the live DB file is left in place on error — but a
 			// .before-restore-* copy may already have been written, so point
 			// there rather than promising nothing changed.
-			return fmt.Errorf("restore failed — database file left in place; a .before-restore-* copy may exist beside it: %w", err)
+			return unreadDatabaseStop(cmdContext(cmd), dbPath, err, fmt.Errorf("restore failed — database file left in place; a .before-restore-* copy may exist beside it: %w", err))
 		}
+		if restored.Unsynced != nil {
+			fmt.Fprintf(os.Stderr, "WARNING: the snapshot is in place, but its folder could not be written to the disk for certain: %v\nCheck the disk before you start the server. After a power failure the database from before the restore can be there again.\n", restored.Unsynced)
+		}
+		tokens := restored.Tokens
 		fmt.Printf("Restored %s from %s\n", dbPath, filepath.Base(target))
+		fmt.Println("Sign-ins stored in the snapshot were removed: everybody signs in again.")
+		fmt.Printf("CLI tokens: %d still work, %d revoked.\n", tokens.Kept, tokens.Revoked)
+		if tokens.Warning != "" {
+			fmt.Fprintf(os.Stderr, "WARNING: %s. Issue new tokens for your automations.\n", tokens.Warning)
+		}
+		fmt.Print(keptChatsNotice(restored.Chats))
+		fmt.Print(endedLinksNotice(restored.Ended))
+		fmt.Print(suspendedAccountsNotice(restored.Suspended))
+		// The result names only what was switched off. The key matters without it too.
+		composio := restored.Composio
+		composio.Before = access.Composio.Before
+		fmt.Print(composioNextSteps(composio, target))
+		fmt.Print(snapshotWorkAfter(restored.Work))
+		fmt.Print(snapshotFilesReport(restored.Files, true))
+		fmt.Printf("The replaced database, with everything after the snapshot: %s\n", restored.Previous)
+		fmt.Print(replacedDatabaseNotice(restored.Previous, len(access.Damaged) > 0))
+		fmt.Printf("The record of this restore, with the ID of everything it stopped: %s\n", restored.Record)
+		fmt.Println("Keep them, together with the copied files. The restored history does not mention this restore.")
 		fmt.Println("Start the matching (older) crewship binary now; it will boot against the restored schema.")
 		return nil
 	},
+}
+
+// snapshotWorkBefore says, before the question, what becomes of unfinished work.
+func snapshotWorkBefore(work database.SnapshotWork) string {
+	var b strings.Builder
+	list := func(title string, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		fmt.Fprintln(&b, title)
+		for _, line := range lines {
+			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+	}
+	list("This unfinished work ends for good. Whoever needs it has to start it again:", work.Stopped)
+	list("These chat messages will not run by themselves. Their authors have to send them again:", work.Resend)
+	list("This waits until an administrator resumes it:", work.Held)
+	list("These services of crews stay stopped until somebody starts them:", serviceLines(work.Services))
+	list("These backup plans are switched off until somebody switches them on:", work.Backups)
+	list("These schedules ran or changed their time after the snapshot. They go on from their next time and do not repeat what ran:", work.Moved)
+	list("These schedules are switched off until somebody switches them on:", work.Schedules)
+	list("The check before these runs had started, so they are skipped. The run itself may not have happened:", work.Skipped)
+	list("The instructions or settings of these agents changed after the snapshot. Their schedules run with those of the snapshot:", work.Agents)
+	b.WriteString(retentionLines(work.Retention))
+	if len(work.Holds) > 0 {
+		fmt.Fprintf(&b, "Automations will start on hold: %s.\n", strings.Join(work.Holds, ", "))
+	}
+	if work.Repeats() {
+		b.WriteString("WARNING: some of this may have finished after the snapshot. Doing it again repeats what it did outside, such as messages, payments or commits.\n")
+	}
+	return b.String()
+}
+
+// retentionLines says how long data is kept after the restore where that
+// differs. Going on accepts it, also when it is longer than today.
+func retentionLines(windows []database.SnapshotRetention) string {
+	if len(windows) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, group := range []struct {
+		title string
+		in    func(database.SnapshotRetention) bool
+	}{
+		{"This data will be kept FOREVER after the restore, although it is deleted by age today:", func(r database.SnapshotRetention) bool { return r.Restored == 0 && r.Today != 0 }},
+		{"This data will be kept longer after the restore than today:", func(r database.SnapshotRetention) bool { return r.Restored != 0 && r.Restored != r.Today }},
+		{"The snapshot keeps this data for a shorter time. The longer time of today stays:", func(r database.SnapshotRetention) bool { return r.Restored == r.Today }},
+	} {
+		title := group.title + "\n"
+		for _, window := range windows {
+			if group.in(window) {
+				b.WriteString(title + "  - " + window.String() + "\n")
+				title = ""
+			}
+		}
+	}
+	b.WriteString("Going on accepts these times. They do not promise that nothing is deleted: the restored server deletes what is older as soon as it starts, and a hold does not stop that. Old memory versions are also removed after 30 days whatever the time is, except the latest few of each file. Change the times on the running server:\n  crewship admin instance retention get\n  crewship admin instance retention set --ws <workspace> --chats-days <days or forever>\n")
+	return b.String()
+}
+
+func serviceLines(services []database.SnapshotService) []string {
+	var lines []string
+	for _, service := range services {
+		lines = append(lines, service.String())
+	}
+	return lines
+}
+
+// snapshotWorkAfter says how to let held work go in the older server.
+func snapshotWorkAfter(work database.SnapshotWork) string {
+	var b strings.Builder
+	if len(work.Stopped) > 0 {
+		b.WriteString("Unfinished work was ended and is shown as failed or interrupted. A mention of an agent that was not delivered may show the reason \"unknown\"; this restore is the reason.\n")
+	}
+	if len(work.Services) > 0 {
+		b.WriteString("These services of crews stay stopped. Check the configuration of each one before you start it:\n")
+		for _, line := range serviceLines(work.Services) {
+			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+		b.WriteString("  crewship crew service-states <crew>\n  crewship crew service-state <crew> <service> running <version>\n")
+	}
+	if len(work.Backups) > 0 {
+		b.WriteString("These backup plans are switched off. Check what each one copies and where to, then switch it on:\n")
+		for _, line := range work.Backups {
+			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+		b.WriteString("  crewship admin instance backup plans list\n  crewship admin instance backup plans update <id> --disabled=false\n")
+	}
+	if len(work.Schedules) > 0 {
+		b.WriteString("These schedules are switched off. Check what each one does and when, then switch it on in the app:\n")
+		for _, line := range work.Schedules {
+			fmt.Fprintf(&b, "  - %s\n", line)
+		}
+	}
+	if len(work.Holds) == 0 {
+		return b.String()
+	}
+	b.WriteString("Automations are on hold. After the server starts, check what would run and resume one at a time:\n  crewship admin instance holds list\n")
+	for _, key := range work.Holds {
+		if key != "all" {
+			fmt.Fprintf(&b, "  crewship admin instance holds resume %s\n", key)
+		}
+	}
+	if work.HeldAll() {
+		b.WriteString("Everything is on hold, so nothing runs before this one is resumed. It removes the other holds too:\n  crewship admin instance holds resume all\n")
+	} else {
+		b.WriteString("\"resume all\" would remove every hold at once.\n")
+	}
+	return b.String()
+}
+
+// snapshotAccessStop is the answer when a restore would bring old access back.
+// It names what would return and the way on, never a secret.
+func snapshotAccessStop(stop *database.SnapshotAccessError) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "restore stopped, the snapshot has not replaced the database: %v\n", stop)
+	for _, item := range stop.Returns {
+		fmt.Fprintf(&b, "  - %s\n", item)
+	}
+	b.WriteString(`Neither --yes nor --force overrides this.
+The supported way on is forward: keep the current database and install a newer release that fixes the problem.
+An instance backup taken before the upgrade can be recovered into a new data directory (crewship recover), but it
+is not safe by itself: invitations, webhook addresses, public page links and open ports in it work again, and so do
+old passwords. Keep that server isolated, incoming and outgoing, until an administrator has checked accounts,
+passwords and rights and revoked every link that is not verified. Only then let people in, and automations last.`)
+	return errors.New(b.String())
 }
 
 func init() {
@@ -275,6 +578,12 @@ func init() {
 	restoreSnapshotCmd.Flags().BoolVar(&restoreSnapshotYes, "yes", false, "skip the confirmation prompt")
 	restoreSnapshotCmd.Flags().BoolVar(&restoreSnapshotForce, "force", false,
 		"restore even though the in-use check could not answer (corrupt or unreadable database); never overrides a database that IS in use")
+	restoreSnapshotCmd.Flags().String("config", "", "Path to server configuration file (YAML), as passed to \"crewship start --config\"")
+	restoreSnapshotCmd.Flags().String("data-dir", "", "Absolute installation data directory, with its database (same as start)")
+	restoreSnapshotCmd.Flags().Bool("accept-kept-volumes", false, "with --yes: the volumes of crews that the snapshot does not have are kept only by the containers that the command names")
+	restoreSnapshotCmd.Flags().Bool("composio-key-revoked", false, "confirm that the service has no Composio key and that every key it ever had is revoked in Composio, or that it never had one; --yes is not enough")
+	restoreSnapshotCmd.Flags().Bool("skip-missing-files", false, "restore although none of the files to copy is where the configuration says; check the paths first")
+	restoreSnapshotCmd.Flags().Bool("unknown-origin", false, "restore the named snapshot although it is not proven to be from before an upgrade")
 	dbCmd.AddCommand(restoreSnapshotCmd)
 	rootCmd.AddCommand(dbCmd)
 }
@@ -365,6 +674,15 @@ func databaseInUse(dbPath string) (bool, error) {
 		// Permissions, a directory in the way, a broken mount: a real
 		// error, and emphatically not "a server is running".
 		return false, fmt.Errorf("stat database file: %w", err)
+	}
+
+	// A killed server leaves a -wal file. The probe below would write it into
+	// the database when it closes, and a restore that stops must not change
+	// anything. So only ask for the lock that every open connection holds.
+	if left, err := database.UnfinishedFiles(dbPath); err != nil {
+		return false, err
+	} else if left {
+		return writerlease.SQLiteInUse(dbPath)
 	}
 
 	// Same naive path+"?"+pragmas concatenation internal/database.Open uses,

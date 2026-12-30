@@ -171,9 +171,10 @@ type AgentRunRequest struct {
 	// re-sending context every turn. 0 means "use DefaultMaxTurns". Routine /
 	// scheduled runs set RoutineMaxTurns — lower, because an unattended job
 	// with no human watching is exactly where a stuck loop goes unnoticed.
-	MaxTurns      int
-	MemoryEnabled bool
-	CrewMembers   []CrewMember // Populated by bridge for LEAD agents
+	MaxTurns       int
+	MemoryEnabled  bool
+	MemoryRevision int64
+	CrewMembers    []CrewMember // Populated by bridge for LEAD agents
 	// ConnectedCrews lists the crews this crew is linked to, for LEAD agents.
 	// Without it a link is invisible to the model: it cannot learn another
 	// crew is reachable, so it refuses the work or guesses a crew-local
@@ -218,6 +219,7 @@ type AgentRunRequest struct {
 	RecordChatAudit      func(context.Context, string, []byte) error
 	strictContentPrivacy bool // Host-only; JSON cannot create or clear this policy.
 	withoutMemory        bool // Host-only: no memory read, no memory tools (WithoutMemory).
+	agentMemory          bool // Host-only: the agent has memory on, whatever this run may use.
 	memoryOnRequest      bool // Host-only: told to save only what a person asks for (savesMemoryOnRequest).
 	mooringDocumentTools bool // Host-only actual D1 task: fixed MCP surface, no builtin tools.
 	nativeCraftTools     bool // Host-only confirmed whole-native-document task.
@@ -389,7 +391,10 @@ type Credential struct {
 	ID             string `json:"id,omitempty"`
 	EnvVarName     string `json:"env_var"`
 	PlainValue     string `json:"value"`
-	Priority       int    `json:"priority"`
+	// brokeredValue is the real GitHub token when PlainValue is a placeholder
+	// (github_broker.go). Only the sidecar payload and the scrubber read it.
+	brokeredValue string
+	Priority      int `json:"priority"`
 	// Type is one of: AI_CLI_TOKEN, API_KEY, CLI_TOKEN, SECRET, OAUTH2,
 	// USERPASS, SSH_KEY, CERTIFICATE, GENERIC_SECRET, ENDPOINT_URL. See
 	// internal/api/credentials_types.go for the closed enum.
@@ -537,6 +542,9 @@ func (c Credential) loginMode() string {
 // RunState tracks the runtime state of an active agent run, persisted in the
 // state provider for crash recovery.
 type RunState struct {
+	// MemoryAllowed is an upper bound persisted before launch. Older records grant nothing.
+	MemoryAllowed  bool  `json:"memory_allowed,omitempty"`
+	MemoryRevision int64 `json:"memory_revision,omitempty"`
 	// Non-nil marks a replay-capable transport. Process absence alone must not
 	// terminalize it before its retained output/result has been reconciled.
 	Output        *RunOutputState           `json:"output,omitempty"`
@@ -567,6 +575,18 @@ type RunState struct {
 	StopJournalPending bool `json:"stop_journal_pending,omitempty"`
 	// StopOrigin distinguishes detected absence from an explicit user stop.
 	StopOrigin string `json:"stop_origin,omitempty"`
+	// CommandMayFinish: the agent was stopped, a command it had started was not.
+	CommandMayFinish bool `json:"command_may_finish,omitempty"`
+	// StopRequest is the last stop a person asked for while the run was live.
+	StopRequest *RunStopRequest `json:"stop_request,omitempty"`
+	// StartingExecID names the process the runtime was asked to start, until the
+	// start is confirmed. A server that finds it knows that the process may still
+	// appear, see startRuledOut. StartRuledOut: the runtime has excluded that.
+	StartingExecID string `json:"starting_exec_id,omitempty"`
+	StartRuledOut  bool   `json:"start_ruled_out,omitempty"`
+	// StartReleased: that start is over for good, so a restart does not hold the
+	// agent for it again. How the run ended, and its stop, are told elsewhere.
+	StartReleased bool `json:"start_released,omitempty"`
 }
 
 type RunOutputState struct {
@@ -667,6 +687,7 @@ type Orchestrator struct {
 	// stop_signal.go); stopNow overrides its clock in tests.
 	stopEscalations sync.Map
 	stopNow         func() time.Time
+	stopRequests    runStopRequests
 
 	agentInboxEnabled        func(string) bool
 	gridCraftEnabled         bool // startup-only, experimental offline workbook tools
@@ -678,7 +699,9 @@ type Orchestrator struct {
 	managedLaunchCrews       map[string]bool
 	managedLaunchResolver    ManagedLaunchResolver
 	runRecoveryMu            sync.Mutex // serializes recovered publication with local admission
-	agentRuns                sync.Map   // run id -> *agentRunControl; independent of credential HOME cleanup
+	recoveredStarts          recoveredStarts
+	unknownStarts            sync.Map // run id -> struct{}; the runtime has not ruled out a late start
+	agentRuns                sync.Map // run id -> *agentRunControl; independent of credential HOME cleanup
 	userModelReader          func(context.Context, string, string) (string, error)
 	feedbackPreferenceReader func(context.Context, string, string, string) (string, error)
 	personalizationAllowed   func(context.Context, string, string) (bool, error)
@@ -711,6 +734,10 @@ type Orchestrator struct {
 	// SetCredentialDeliveryFlags.
 	credDeliveryV2 bool
 	mcpGatewayV1   bool
+	// githubBroker mirrors config.CredentialsConfig.GitHubBroker; crewGitHub
+	// is the per-container union of the tokens it holds (github_broker.go).
+	githubBroker bool
+	crewGitHub   sync.Map // containerID -> *crewGitHubState
 	// crewMCPGateway is the per-container union of gateway-routed MCP server
 	// identities, keyed by agent, folded into the sidecar config fingerprint.
 	crewMCPGateway sync.Map // containerID -> *crewMCPGatewayState

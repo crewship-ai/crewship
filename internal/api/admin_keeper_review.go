@@ -264,7 +264,9 @@ func (h *AdminKeeperReviewHandler) Run(w http.ResponseWriter, r *http.Request) {
 
 	h.logger.Info("keeper review: manual run",
 		"slot", slot, "workspace_id", workspaceID, "actor", actorIDForReview(r))
-	dispatch(w, inner)
+	answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+	dispatch(answer, inner)
+	writeKeeperOutcome(w, answer, nil)
 }
 
 // actorIDForReview names the operator in the run log. Manual runs cost money

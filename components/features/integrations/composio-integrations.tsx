@@ -24,6 +24,7 @@ import type {
   ToolkitInfo,
   ToolkitsResp,
   ComposioSettings,
+  ReconnectApp,
   AgentLite,
   AgentBindingsMap,
   TabKey,
@@ -61,8 +62,11 @@ const TABS: { key: TabKey; label: string }[] = [
 export interface ComposioStatus {
   loading: boolean
   configured: boolean
-  /** "env" or the key's label; null when no key is set. */
+  /** The key's label, or "set"; null when no key is set. */
   keyLabel: string | null
+  /** Apps an upgrade switched off have to be connected again. */
+  reconnect?: boolean
+  reconnectApps?: ReconnectApp[]
   counts: {
     apps: number
     accounts: number
@@ -80,6 +84,7 @@ export interface ComposioStatus {
   /** Agents + their bindings, so a detail can answer "who can act through it". */
   agents: AgentLite[]
   bindings: AgentBindingsMap
+  originalBindings?: AgentBindingsMap
   /** The catalog page for the current search, and Composio's total. */
   catalog?: ToolkitInfo[]
   catalogLoading?: boolean
@@ -259,7 +264,10 @@ export function ComposioIntegrations({
 
   // ── Agents + their Composio bindings (agent-access + MCP + KPI) ──
   const [agents, setAgents] = React.useState<AgentLite[]>([])
-  const [bindings, setBindings] = React.useState<AgentBindingsMap>({})
+  const [originalBindings, setBindings] = React.useState<AgentBindingsMap>({})
+  const bindings = React.useMemo(() => Object.fromEntries(
+    Object.entries(originalBindings).map(([id, apps]) => [id, apps.filter((app) => !app.suspended)]),
+  ) as AgentBindingsMap, [originalBindings])
   const [agentsLoading, setAgentsLoading] = React.useState(true)
 
   const loadAgents = React.useCallback(async (wid: string) => {
@@ -447,10 +455,10 @@ export function ComposioIntegrations({
   // on the object, which would be a fresh identity every render and would loop
   // the host straight back into this effect.
   const keyLabel = settings?.configured
-    ? settings.source === "env"
-      ? "env"
-      : settings.label ?? "set"
+    ? settings.label || "set"
     : null
+  const reconnect = settings?.reconnect === true
+  const reconnectApps = settings?.reconnect_apps
   const endpointCount = React.useMemo(
     () => agents.filter((a) => (bindings[a.id]?.length ?? 0) > 0).length,
     [agents, bindings],
@@ -460,6 +468,8 @@ export function ComposioIntegrations({
       loading: busy,
       configured,
       keyLabel,
+      reconnect,
+      reconnectApps,
       counts: {
         apps: total,
         accounts: connectedCount,
@@ -473,6 +483,7 @@ export function ComposioIntegrations({
       accounts: allAccounts,
       agents,
       bindings,
+      originalBindings,
       catalog: toolkits,
       catalogLoading: tkLoading,
       error,
@@ -485,12 +496,15 @@ export function ComposioIntegrations({
     busy,
     configured,
     keyLabel,
+    reconnect,
+    reconnectApps,
     total,
     connectedCount,
     userCount,
     agentsBound,
     agents,
     bindings,
+    originalBindings,
     allAccounts,
     endpointCount,
     toolkitCounts,
@@ -514,7 +528,7 @@ export function ComposioIntegrations({
             <span className="text-[11px] text-muted-foreground">· powered by Composio</span>
             {settings?.configured && (
               <span className="ml-1 inline-flex items-center gap-1 rounded-full border border-success/30 bg-success/[0.08] px-2 py-0.5 text-[10px] text-success">
-                ● key set{settings.source === "env" ? " (env)" : settings.label ? ` · ${settings.label}` : ""}
+                ● key set{settings.label ? ` · ${settings.label}` : ""}
               </span>
             )}
           </div>
@@ -784,7 +798,8 @@ function ApiKeyModal({
         title="Composio API key"
         description={
           <>
-            Stored encrypted for this workspace. We validate it against Composio before saving.
+            Use a key from this workspace&apos;s own Composio project: everyone who works with
+            Composio here sees every account in that project. Stored encrypted, checked with Composio before saving.
             From app.composio.dev → your project → Settings → API keys.
           </>
         }
@@ -812,11 +827,22 @@ function ApiKeyModal({
             className="w-full rounded-lg border border-foreground/10 bg-background px-3 py-2 text-sm focus:border-primary/50 focus:outline-none"
           />
         </div>
+        {current?.source === "workspace" && (
+          <p className="text-xs text-muted-foreground">
+            Replacing the key disconnects all agent apps and the default connector. Connect them again after saving.
+          </p>
+        )}
+        {current?.suspended_key && (
+          <p className="text-xs text-muted-foreground">
+            A key from before the upgrade is still stored here. It is not used, because it may be a copy of a key
+            shared with other workspaces. Revoke it in Composio, then save your own key or remove this one.
+          </p>
+        )}
         {err && <div className="text-xs text-destructive">{err}</div>}
       </CreateSurfaceBody>
       <CreateSurfaceFooter
         lead={
-          current?.source === "workspace" ? (
+          current?.source === "workspace" || current?.suspended_key ? (
             <Button variant="ghost" size="sm" onClick={() => setConfirmRemove(true)} disabled={saving} className="h-8 text-xs">
               Remove key
             </Button>
@@ -833,8 +859,8 @@ function ApiKeyModal({
         onOpenChange={setConfirmRemove}
         title="Remove the Composio key?"
         consequences={[
-          { tone: "lost", text: "Connected apps stop working for every agent" },
-          { tone: "kept", text: "Connected accounts stay at Composio; adding a key again brings them back" },
+          { tone: "lost", text: "Crewship stops using this key for new runs and disconnects all agent apps and the default connector" },
+          { tone: "kept", text: "The key and accounts remain at Composio. To revoke the key, do so in Composio." },
         ]}
         confirmLabel="Remove key"
         destructive

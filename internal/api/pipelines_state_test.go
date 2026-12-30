@@ -228,3 +228,21 @@ func TestClearState_IsBucketScoped(t *testing.T) {
 		t.Errorf("sched_2 bucket should survive, got %+v", got)
 	}
 }
+
+// Everybody sees which keys a routine keeps, owners, admins and managers also
+// what is in them.
+func TestGetState_ValuesFollowTheRole(t *testing.T) {
+	h, userID, wsID := newPipelineHandlerForCRUDTest(t)
+	seedPipelineWithVersions(t, h, wsID, "pln-r", "state-role", 1)
+	seedRoutineState(t, h, "pln-r", "", "cursor", journalMark)
+	for role, reads := range map[string]bool{"OWNER": true, "ADMIN": true, "MANAGER": true, "MEMBER": false, "VIEWER": false} {
+		req := withWorkspaceUser(httptest.NewRequest("GET", "/x", nil), userID, wsID, role)
+		req.SetPathValue("slug", "state-role")
+		rr := httptest.NewRecorder()
+		h.GetState(rr, req)
+		body := rr.Body.String()
+		if rr.Code != http.StatusOK || !strings.Contains(body, `"cursor"`) || strings.Contains(body, journalMark) != reads || strings.Contains(body, `"withheld":true`) == reads {
+			t.Errorf("%s: %d %s", role, rr.Code, body)
+		}
+	}
+}

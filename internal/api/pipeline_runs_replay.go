@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -108,6 +109,12 @@ func (h *PipelineHandler) replayRun(r *http.Request, workspaceID, runID string, 
 	if orig.WorkspaceID != workspaceID {
 		return nil, http.StatusNotFound, errors.New("run not found")
 	}
+	// The answer carries the original inputs through to the new outputs.
+	if code, why, err := h.mayChangeRun(r, workspaceID, runID); err != nil {
+		return nil, http.StatusInternalServerError, err
+	} else if code != 0 {
+		return nil, code, errors.New(why)
+	}
 
 	p, err := h.store.GetBySlug(r.Context(), workspaceID, orig.PipelineSlug)
 	if errors.Is(err, pipeline.ErrNotFound) {
@@ -175,6 +182,13 @@ func (h *PipelineHandler) replayRun(r *http.Request, workspaceID, runID string, 
 		triggeredVia = pipeline.TriggeredViaIssue
 	}
 
+	// The answer follows from the inputs of the run that is repeated. Record that
+	// first: once started, the work cannot be taken back.
+	if err := chataudience.RecordRunReplay(r.Context(), h.db, workspaceID, user.ID, runID); err != nil {
+		h.logger.Error("record repeating a run", "error", err, "run_id", runID)
+		return nil, http.StatusInternalServerError, errors.New("the replay could not be recorded, so nothing was started; try again")
+	}
+
 	exec := h.newExecutor()
 	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
 		PipelineID:     p.ID,
@@ -208,7 +222,7 @@ func (h *PipelineHandler) replayRun(r *http.Request, workspaceID, runID string, 
 		// Never fall back to executing HEAD silently: a backtest that
 		// silently compared HEAD against itself would misreport as a
 		// clean pass.
-		if errors.Is(err, pipeline.ErrPinnedVersionNotFound) {
+		if errors.Is(err, pipeline.ErrPinnedVersionNotFound) || errors.Is(err, pipeline.ErrVersionNotApproved) || errors.Is(err, pipeline.ErrVersionUnreadable) || errors.Is(err, pipeline.ErrRoutineChanged) {
 			return nil, http.StatusConflict, err
 		}
 		return nil, http.StatusInternalServerError, err
@@ -253,7 +267,9 @@ func (h *PipelineHandler) ReplayRun(w http.ResponseWriter, r *http.Request) {
 	}
 	res, code, err := h.replayRun(r, workspaceID, runID, body)
 	if err != nil {
-		replyError(w, code, err.Error())
+		if !writeStartCheckFailed(w, err) {
+			replyError(w, code, err.Error())
+		}
 		return
 	}
 	writeCostAwareJSON(w, r, code, res) // MANAGER may replay; cost stays OWNER/ADMIN (#3590)
@@ -293,7 +309,7 @@ func (h *PipelineHandler) BulkReplayRuns(w http.ResponseWriter, r *http.Request)
 	}
 	ids := body.RunIDs
 	if body.Fingerprint != "" {
-		groups, err := h.runStore.FailureGroups(r.Context(), workspaceID, 200)
+		groups, err := h.runStore.ReadableBy(runViewer(r)).FailureGroups(r.Context(), workspaceID, 200)
 		if err != nil {
 			replyError(w, http.StatusInternalServerError, "load failure groups")
 			return
@@ -365,10 +381,18 @@ func (h *PipelineHandler) ListErrorGroups(w http.ResponseWriter, r *http.Request
 			limit = n
 		}
 	}
-	groups, err := h.runStore.FailureGroups(r.Context(), workspaceID, limit)
+	groups, err := h.runStore.ReadableBy(runViewer(r)).FailureGroups(r.Context(), workspaceID, limit)
 	if err != nil {
 		h.logger.Error("list error groups", "error", err)
 		replyError(w, http.StatusInternalServerError, "load failure groups")
+		return
+	}
+	// Of the other runs of a group only the id is there.
+	var ids []string
+	for _, g := range groups {
+		ids = append(ids, g.SampleRunID)
+	}
+	if !h.recordRunReads(w, r, workspaceID, ids) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"groups": groups})

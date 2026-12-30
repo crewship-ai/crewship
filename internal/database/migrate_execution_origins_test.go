@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,16 +12,13 @@ import (
 )
 
 func TestExecutionOriginsUpgradeFencesUnknownQueuedWork(t *testing.T) {
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "upgrade.db")+"?_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", "file:"+beforeMigrationPath(t, 20261013174958)+"?_pragma=foreign_keys(ON)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := applyMigrationsUpTo(t.Context(), db, 20261013174958-1, logger); err != nil {
-		t.Fatal(err)
-	}
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.ExecContext(t.Context(), q, args...); err != nil {

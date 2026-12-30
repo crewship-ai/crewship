@@ -3,23 +3,58 @@ package database
 import (
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func upgradeFixture(t *testing.T) (*DB, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "source.db")
+	if err := copyTemplateFile(rc5TemplatePath(t), path); err != nil {
+		t.Fatal(err)
+	}
 	db, err := Open("file:" + path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	return db, path
+}
+
+// The empty database of the released version is built once. Every test has a
+// copy of its own and runs the upgrade itself on it.
+var rc5Template struct {
+	sync.Mutex
+	path string
+}
+
+func rc5TemplatePath(t *testing.T) string {
+	t.Helper()
+	rc5Template.Lock()
+	defer rc5Template.Unlock()
+	if rc5Template.path != "" {
+		return rc5Template.path
+	}
+	db, err := Open("file:"+filepath.Join(t.TempDir(), "work.db"), WithSynchronous(SynchronousNormal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	if err := applyMigrationsUpTo(t.Context(), db.DB, rc5Version, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
-	return db, path
+	out := filepath.Join(templateDir, "rc5.db")
+	if _, err := db.ExecContext(t.Context(), "VACUUM INTO ?", out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(out, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	rc5Template.path = out
+	return out
 }
 
 func TestUpgradeCheckSource(t *testing.T) {
@@ -84,6 +119,7 @@ func TestUpgradeCheckConflicts(t *testing.T) {
 func TestUpgradeCheckOnlyPendingChanges(t *testing.T) {
 	db, path := upgradeFixture(t)
 	ctx := t.Context()
+	mustExec(t, db.DB, `INSERT INTO users(id,email,hashed_password,instance_role) VALUES('admin','admin@example.test','h','ADMIN')`)
 	// Existing imported settings can match the seed exactly. Overrides must stay separate.
 	mustExec(t, db.DB, `INSERT INTO feature_flags(id,key,description,enabled,percentage,created_at,updated_at)
  VALUES('ff_craft_agent_tools_deckcraft','craft_agent_tools_deckcraft','example',0,100,'then','then'),
@@ -164,6 +200,81 @@ func TestUpgradeCheckIntermediateNightly(t *testing.T) {
 	for code := range read() {
 		if strings.HasPrefix(code, "unconfirmed_") || code == "email_collisions" || strings.HasPrefix(code, "new_") {
 			t.Errorf("stale %s", code)
+		}
+	}
+}
+
+func TestUpgradeWarnsWithoutNewSuspensions(t *testing.T) {
+	t.Setenv("CREWSHIP_OWNER_EMAIL", "")
+	db, path := upgradeFixture(t)
+	mustExec(t, db.DB, `INSERT INTO users(id,email,hashed_password,instance_role,suspended_at)
+		VALUES('admin','admin@example.test','h','ADMIN','2026-12-01T00:00:00Z')`)
+	check := func(pending bool) {
+		t.Helper()
+		warned := false
+		for _, f := range CheckUpgrade(t.Context(), db.DB, path).Findings {
+			switch f.Code {
+			case "no_administrator_left":
+				if strings.Contains(f.Action, "After the upgrade") != pending {
+					t.Errorf("wrong warning timing: %s", f.Action)
+				}
+				warned = f.Severity == "warning" && strings.Contains(f.Action, RestoreAccountCommand)
+			case "suspended_accounts":
+				t.Error("reported a new suspension")
+			}
+		}
+		if !warned {
+			t.Error("missing administrator recovery warning")
+		}
+	}
+	check(true)
+	var log strings.Builder
+	if err := Migrate(t.Context(), db.DB, slog.New(slog.NewTextHandler(&log, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), RestoreAccountCommand) {
+		t.Error("migration omitted recovery instructions")
+	}
+	check(false)
+	lines, err := OpenAccountReviews(t.Context(), db.DB)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], RestoreAccountCommand) {
+		t.Errorf("expected only the recovery warning, got %v, %v", lines, err)
+	}
+}
+
+func TestExternalAdministratorWarningRequiresSuspension(t *testing.T) {
+	t.Setenv("CREWSHIP_OWNER_EMAIL", "")
+	db, path := upgradeFixture(t)
+	mustExec(t, db.DB, `INSERT INTO users(id,email,instance_role) VALUES('admin','admin@example.test','ADMIN'),('other','other@example.test',NULL);
+		INSERT INTO accounts(id,userId,type,provider,providerAccountId) VALUES('oauth','admin','oauth','google','g')`)
+	check := func(want bool) {
+		t.Helper()
+		warned := false
+		for _, f := range CheckUpgrade(t.Context(), db.DB, path).Findings {
+			if f.Code == "administrator_unconfirmed" {
+				warned = true
+			}
+		}
+		if warned != want {
+			t.Errorf("external sign-in warning = %v, want %v", warned, want)
+		}
+	}
+	check(false)
+	var log strings.Builder
+	if err := Migrate(t.Context(), db.DB, slog.New(slog.NewTextHandler(&log, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), RestoreAccountCommand) {
+		t.Error("migration warned without suspensions")
+	}
+	for _, suspended := range []bool{false, true} {
+		if suspended {
+			mustExec(t, db.DB, `UPDATE users SET suspended_at='2026-12-01T00:00:00Z' WHERE id='other'`)
+		}
+		check(suspended)
+		lines, err := OpenAccountReviews(t.Context(), db.DB)
+		if err != nil || strings.Contains(strings.Join(lines, " "), RestoreAccountCommand) != suspended {
+			t.Errorf("suspended=%v, got %v, %v", suspended, lines, err)
 		}
 	}
 }

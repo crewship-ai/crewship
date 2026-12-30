@@ -22,9 +22,6 @@ func (b *blockedRecorder) Flush(context.Context) error { return nil }
 // blocked promotion is journaled (#5045).
 func TestPromoteProposalSkills_LockedSlugIsNotStaged(t *testing.T) {
 	db := openDB(t)
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS skills (slug TEXT, locked INTEGER NOT NULL DEFAULT 0)`); err != nil {
-		t.Fatal(err)
-	}
 	rec := &blockedRecorder{}
 	c := &Consolidator{DB: db, Journal: rec, Logger: quietLogger()}
 	rules := []LearnedRule{{Pattern: "high-recall stable rule", Action: "do canonical thing", Evidence: []string{"e1"}}}
@@ -46,7 +43,7 @@ func TestPromoteProposalSkills_LockedSlugIsNotStaged(t *testing.T) {
 			if _, err := db.Exec(`DELETE FROM skills`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Exec(`INSERT INTO skills (slug, locked) VALUES (?, ?)`, slug, tc.locked); err != nil {
+			if _, err := db.Exec(`INSERT INTO skills (id, name, display_name, slug, locked) VALUES ('s1', ?1, ?1, ?1, ?2)`, slug, tc.locked); err != nil {
 				t.Fatal(err)
 			}
 			out := t.TempDir()

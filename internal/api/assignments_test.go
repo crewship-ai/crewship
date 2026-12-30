@@ -208,9 +208,9 @@ func TestAssignmentList_ReturnsCrewAssignments(t *testing.T) {
 
 	// Chats
 	execOrFatal(t, db,
-		`INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat1', 'ag1', ?, 'CHAT', 'ACTIVE')`, wsID)
+		`INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat1', 'ag1', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, wsID)
 	execOrFatal(t, db,
-		`INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat2', 'ag3', ?, 'CHAT', 'ACTIVE')`, wsID)
+		`INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat2', 'ag3', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, wsID)
 
 	// Assignment in crew1
 	execOrFatal(t, db,
@@ -227,7 +227,7 @@ func TestAssignmentList_ReturnsCrewAssignments(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew1/assignments?workspace_id="+wsID, nil)
 	req.SetPathValue("crewId", "crew1")
 	ctx := context.WithValue(req.Context(), ctxWorkspaceID, wsID)
-	req = req.WithContext(ctx)
+	req = req.WithContext(withUser(ctx, &AuthUser{ID: userID}))
 	w := httptest.NewRecorder()
 
 	h.List(w, req)
@@ -270,7 +270,7 @@ func TestAssignmentList_Pagination(t *testing.T) {
 	execOrFatal(t, db,
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES ('ag2', 'crew1', ?, 'A2', 'a2')`, wsID)
 	execOrFatal(t, db,
-		`INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('chat1', 'ag1', ?, 'CHAT', 'ACTIVE')`, wsID)
+		`INSERT INTO chats (id, agent_id, workspace_id, mode, status, origin) VALUES ('chat1', 'ag1', ?, 'CHAT', 'ACTIVE', 'ROUTINE')`, wsID)
 
 	// Insert 3 assignments
 	for i := 1; i <= 3; i++ {
@@ -287,7 +287,7 @@ func TestAssignmentList_Pagination(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew1/assignments?workspace_id="+wsID+"&limit=2", nil)
 	req.SetPathValue("crewId", "crew1")
 	ctx := context.WithValue(req.Context(), ctxWorkspaceID, wsID)
-	req = req.WithContext(ctx)
+	req = req.WithContext(withUser(ctx, &AuthUser{ID: userID}))
 	w := httptest.NewRecorder()
 
 	h.List(w, req)
@@ -307,7 +307,7 @@ func TestAssignmentList_Pagination(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew1/assignments?workspace_id="+wsID+"&limit=2&offset=2", nil)
 	req2.SetPathValue("crewId", "crew1")
 	ctx2 := context.WithValue(req2.Context(), ctxWorkspaceID, wsID)
-	req2 = req2.WithContext(ctx2)
+	req2 = req2.WithContext(withUser(ctx2, &AuthUser{ID: userID}))
 	w2 := httptest.NewRecorder()
 
 	h.List(w2, req2)

@@ -93,7 +93,7 @@ func TestForkedRestore_RecordsThatTheChainWasResigned(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -168,7 +168,7 @@ func TestPlainRestore_DoesNotClaimAResign(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       created.Path,
 		Passphrase: passphrase,
 		Actor:      actor,
@@ -262,7 +262,7 @@ func TestForkedRestore_DoesNotDuplicateSourceCheckpoints(t *testing.T) {
 	// Fork twice: one duplicate is a bug, and a per-restore duplicate is
 	// unbounded growth in the table that records deletions.
 	for i, slug := range []string{"e2e-ws-amp-1", "e2e-ws-amp-2"} {
-		res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+		res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 			Path:        created.Path,
 			Passphrase:  passphrase,
 			Actor:       actor,
@@ -353,7 +353,7 @@ func TestForkedRestore_DoesNotLaunderAForgedCheckpoint(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -411,7 +411,7 @@ func TestForkedDryRun_ReportsWhatWouldBeResigned(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,

@@ -118,7 +118,16 @@ type GatekeeperResponse struct {
 	// blocking one — and did, when the timeout message was reworded to name the
 	// budget. A flag the producer sets cannot be broken by rewording.
 	InfraFailure bool `json:"-"`
+	// Conversation says whether the prompt had the conversation of the run. It is
+	// empty when the judge was not asked.
+	Conversation string `json:"-"`
 }
+
+// The values of GatekeeperResponse.Conversation.
+const (
+	ConversationShown   = "shown"
+	ConversationLeftOut = "left_out"
+)
 
 // ExecuteResult is returned by /keeper/execute after the command has been
 // evaluated and (if allowed) executed inside the agent container.

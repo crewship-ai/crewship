@@ -266,6 +266,7 @@ func TestEveryCredentialLoader_SplitsTheEndpointObject(t *testing.T) {
 		// Outside internal/api — the half this guard could not see before.
 		"internal/backup/keyring.go":                                       "backup keyring material, not a vault credential",
 		"internal/database/migrate_consts_v140_encrypt_webhook_secrets.go": "one-shot migration re-encrypting webhook secrets at rest",
+		"internal/database/migrate_composio_own_keys.go":                   "compares stored Composio keys inside the upgrade; the plaintext never leaves the process",
 		"internal/keeper/secrets/store.go":                                 "the secret store itself; splitting here would be splitting twice",
 		"internal/notify/channels.go":                                      "notification channel token (Slack, email), never an LLM provider",
 		// Pins provider = 'ANTHROPIC' in SQL, so an endpoint-backed row can

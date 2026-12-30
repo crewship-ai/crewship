@@ -9,8 +9,8 @@ import (
 )
 
 // TestRoutineAdapter_DualPath_UserWithoutCapabilityDenied is the
-// central dual-path test: the slash-action path (X-Caller-User-Id
-// present) hits the capability gate. A MEMBER without
+// central dual-path test: the slash-action path (a signed
+// X-Caller-User-Id) hits the capability gate. A MEMBER without
 // routine.create grant gets 403 — even though the adapter would
 // otherwise inject MANAGER role and clear canRole("create").
 func TestRoutineAdapter_DualPath_UserWithoutCapabilityDenied(t *testing.T) {
@@ -29,7 +29,7 @@ func TestRoutineAdapter_DualPath_UserWithoutCapabilityDenied(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodPost,
 		"/?workspace_id="+wsID, strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", ludmilaID)
+	stampSignedCaller(r, forgedTestMaster, wsID, ludmilaID)
 	w := httptest.NewRecorder()
 	adapter.CreateSchedule(w, r)
 
@@ -84,7 +84,7 @@ func TestRoutineAdapter_DualPath_UserWithCapabilityFallsThrough(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodPost,
 		"/?workspace_id="+wsID, strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", ludmilaID)
+	stampSignedCaller(r, forgedTestMaster, wsID, ludmilaID)
 	w := httptest.NewRecorder()
 	adapter.CreateSchedule(w, r)
 
@@ -110,7 +110,7 @@ func TestSkillAdapter_DualPath_DenyOnMissingSkillCapability(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodPost,
 		"/?workspace_id="+wsID, strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", ludmilaID)
+	stampSignedCaller(r, forgedTestMaster, wsID, ludmilaID)
 	w := httptest.NewRecorder()
 	adapter.Generate(w, r)
 

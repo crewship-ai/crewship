@@ -831,3 +831,37 @@ func TestRoutinesMCP_WorkspaceOverview_ForwardsScopedRead(t *testing.T) {
 		t.Fatalf("overview body not returned to the agent: %s", w.Body.String())
 	}
 }
+
+// The question about a run and a deliberate second start reach the server as the
+// agent wrote them, and an ordinary start names neither.
+func TestRoutinesMCP_RunRoutine_ForwardsRunAndPredecessor(t *testing.T) {
+	var got map[string]any
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"run_id":"run-1","status":"RUNNING"}`))
+	}))
+	defer mock.Close()
+	s := newRoutineMCPTestServer(t, &IPCConfig{BaseURL: mock.URL, Token: "t", WorkspaceID: "ws", CrewID: "crew", AgentID: "agent", RunID: "run", RunChatID: "chat"})
+	for args, want := range map[string]map[string]any{
+		`{"slug":"a"}`:                       {},
+		`{"slug":"a","run_id":"run-1"}`:      {"run_id": "run-1"},
+		`{"slug":"a","again_after":"run-1"}`: {"again_after": "run-1"},
+		`{"slug":"a","again_after":""}`:      {"again_after": ""},
+	} {
+		req := httptest.NewRequest("POST", "/mcp/routines", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_routine","arguments":`+args+`}}`))
+		req.Host = "127.0.0.1:9119"
+		w := httptest.NewRecorder()
+		s.handleRoutinesMCP(w, req)
+		if !strings.Contains(w.Body.String(), "RUNNING") || strings.Contains(w.Body.String(), `"isError":true`) {
+			t.Errorf("%s: %s", args, w.Body)
+		}
+		for _, field := range []string{"run_id", "again_after"} {
+			value, sent := got[field]
+			if expected, ok := want[field]; sent != ok || value != expected {
+				t.Errorf("%s: sent %s=%v (%t)", args, field, value, sent)
+			}
+		}
+	}
+}

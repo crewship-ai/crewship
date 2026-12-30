@@ -42,6 +42,9 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | POST | [/api/v1/agents/{agentId}/persona/suggest](#suggest-persona) | Agent-initiated persona proposal |
 | GET | [/api/v1/agents/{agentId}/learning](#get-self-learning) | Get the self-learning flag and audit triple |
 | PATCH | [/api/v1/agents/{agentId}/learning](#set-self-learning) | Flip the self-learning flag |
+| GET | [/api/v1/agents/{agentId}/approval-owner](#get-approval-owner) | Who is responsible for the agent's approvals |
+| PUT | [/api/v1/agents/{agentId}/approval-owner](#set-approval-owner) | Set the person responsible for approvals |
+| DELETE | [/api/v1/agents/{agentId}/approval-owner](#remove-approval-owner) | Remove the person responsible for approvals |
 | GET | [/api/v1/agents/{agentId}/inbox](#agent-inbox-summary) | Consolidated "what's waiting on this agent" payload |
 | GET | [/api/v1/agents/{agentId}/peers](#list-agent-peers) | List the agent's peer-card index |
 | GET | [/api/v1/agents/{agentId}/peers/{userId}](#get-agent-peer-card) | Get one peer card's full content |
@@ -1050,6 +1053,64 @@ approval** in the inbox (`enabled = false`). Orthogonal to the crew's
 is the upstream authority — this flag only decides what happens to
 already-ALLOWed decisions. See [Autonomy & self-learning](/guides/autonomy-and-self-learning).
 
+### Get Approval Owner
+
+```
+GET /api/v1/agents/{agentId}/approval-owner
+```
+
+Returns who is responsible for the agent's approvals. That person cannot approve the
+credentials the agent asks for, and has no other right to the agent. See [Segregation of
+duties](/guides/credentials#the-person-responsible-for-approvals).
+
+**Auth:** `OWNER` or `ADMIN`. **Status:** `401` when unauthenticated, `403` for another
+role, `404` for an unknown agent.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "creator_known": false,
+  "user_id": "user-uuid",
+  "user_name": "Alex Novak",
+  "user_email": "alex@example.com",
+  "set_by_user_id": "admin-uuid",
+  "set_at": "2026-12-27T19:14:22Z"
+}
+```
+
+`creator_known` is `true` for an agent with a recorded creator. The creator answers for it,
+and nobody else can be set. The other fields are `null` when nobody is set.
+
+### Set Approval Owner
+
+```
+PUT /api/v1/agents/{agentId}/approval-owner
+Content-Type: application/json
+```
+
+```json
+{ "user_id": "user-uuid" }
+```
+
+Sets or replaces the person. It counts for requests made from then on. Setting the same
+person again changes nothing.
+
+**Auth:** `OWNER` or `ADMIN`. **Response:** `200 OK` with the body of
+[Get Approval Owner](#get-approval-owner). **Status:** `400` when the person is not an
+active member of the workspace, `409` when the agent has a recorded creator, and `401`,
+`403` and `404` as above.
+
+### Remove Approval Owner
+
+```
+DELETE /api/v1/agents/{agentId}/approval-owner
+```
+
+Removes the person. New requests of the agent can then only be rejected where a second
+approver is required. **Auth**, **Response** and **Status** are as above.
+
 ### Get Self-Learning
 
 ```
@@ -1824,7 +1885,8 @@ GET /api/v1/agents/{agentId}/chats?workspace_id={workspaceId}
 | `unread_count` | int | Messages the caller has not seen and did not write. |
 | `visibility` | string | `private` or `group`. |
 | `created_by_caller` | bool | The caller created this chat. |
-| `caller_participates` | bool | The caller created this chat or was added to it. `false` for a chat an ADMIN or OWNER can read only through their role; the chat page never opens such a chat by itself. |
+| `caller_participates` | bool | The caller created this chat or was added to it. `false` for a chat an OWNER, ADMIN or MANAGER can read only through their role; the chat page never opens such a chat by itself. |
+| `caller_can_write` | bool | The caller may send messages in this chat. `false` for a MANAGER reading somebody else's chat. |
 | `source` | object or null | Only with `source=1`: the chat's persisted provenance, never guessed from the title. `{kind, id, name, slug?, run_id?, step_id?}` — `kind` is `routine` (with the pipeline's id/name/slug and, when known, the `run_id` and `step_id` the chat was minted for) or `issue` (with the issue's id, title and identifier). `null` when the chat has no persisted source; the object is omitted entirely without `source=1`. |
 | `started_at`, `ended_at`, `created_at`, `last_activity_at` | string | Timestamps; `ended_at` is null while the session is open. |
 
@@ -2003,8 +2065,9 @@ DELETE /api/v1/agents/{agentId}/chats/{chatId}
 ```
 
 The chat creator may delete their own chat; an agent editor may delete any
-chat for that agent. Chats with assignments cannot be deleted (`409`). A
-successful deletion returns `204 No Content`.
+chat for that agent. Chats with assignments cannot be deleted (`409`), and
+neither can a chat that was used to make a private artifact: it is needed to
+check who may read the saved copies. A successful deletion returns `204 No Content`.
 
 **Auth:** The chat creator may delete their own chat; an agent editor may
 delete any chat for that agent.
@@ -2015,8 +2078,8 @@ delete any chat for that agent.
 documented JSON deletion result).
 
 **Status:** `401` unauthenticated, `403` denied, `404` for an unknown or
-mis-nested chat, `409` when assignments prevent deletion, and `500` for
-cleanup failure.
+mis-nested chat, `409` when assignments or a private artifact prevent deletion,
+and `500` for cleanup failure.
 
 ### Chat Attachments
 
@@ -2474,6 +2537,7 @@ group; tmux runs use their per-run session.
 | `outcome` | Meaning |
 |---|---|
 | `stopped` | At least one invocation existed; its termination is confirmed. |
+| `stopped_command_may_finish` | The agent's end is confirmed, but a command or routine step it had started could not be stopped and may still finish, with its effects. |
 | `already_stopped` | Nothing was running. Established only when the daemon owns no invocation of the agent, its run store lists without error, every record is readable or names another agent, and none of this agent's records is non-terminal. |
 
 Otherwise the API returns `502` `{"error", "code"}` and leaves the stored
@@ -2481,6 +2545,8 @@ agent status unchanged:
 
 | `code` | `error` | Meaning |
 |---|---|---|
+| `stop_refused` | `runtime stop refused` | The container's security rules refused the stop signal. The agent goes on working. |
+| `stop_unsupported` | `runtime stop refused` | So they did, and no way to stop this kind of agent on this container runtime is verified. The agent goes on working. See [Stop on rootful Podman with AppArmor](/configuration/providers). |
 | `stop_not_confirmed` | `runtime stop not confirmed` | A process of the agent exists or may exist (a live run this daemon does not own, a record without a runtime location, an unreadable record, an unrecognised non-terminal status) and its end was not confirmed within the bounded wait. |
 | `runtime_unavailable` | `runtime stop unavailable` | The daemon, its run store or the container runtime could not be reached, so nothing could be established. |
 
@@ -2494,7 +2560,7 @@ The request does not disable the agent or prevent a separate new submission.
 | `PUT /api/v1/agents/{agentId}/files/save` | PUT | Save/upload a file |
 | `GET /api/v1/agents/{agentId}/container-files` | GET | List files inside the running container (see below) |
 | `GET /api/v1/agents/{agentId}/git-log` | GET | Recent git commits from the container workspace (see below) |
-| `GET /api/v1/agents/{agentId}/logs` | GET | Get agent logs |
+| `GET /api/v1/agents/{agentId}/logs` | GET | Get agent logs. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
 | `POST /api/v1/agents/{agentId}/stop` | POST | Stop a running agent |
 
 ### Container Files

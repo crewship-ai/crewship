@@ -1,7 +1,6 @@
-import { setPublicOrigin } from "@/lib/public-address"
 import { describe, it, expect, vi, beforeEach } from "vitest"
 
-import { invitationLink, reissueInvitation, revokeInvitation } from "../use-invitations"
+import { reissueInvitation, revokeInvitation } from "../use-invitations"
 
 // The server can reissue and revoke a pending invitation
 // (POST …/invitations/{id}/reissue, DELETE …/invitations/{id}); Members
@@ -17,12 +16,11 @@ function json(status: number, body: unknown) {
 beforeEach(() => apiFetch.mockReset())
 
 describe("invitation lifecycle", () => {
-  it("reissue returns the new link and when it runs out", async () => {
-    apiFetch.mockResolvedValue(json(200, { id: "i1", email: "eva@acme.dev", role: "MEMBER", token: "wi1_abc", expires_at: "2026-10-24T00:00:00Z" }))
+  it("reissue says where the invitation went and when it runs out", async () => {
+    apiFetch.mockResolvedValue(json(200, { id: "i1", email: "eva@acme.dev", role: "MEMBER", delivery: "email", expires_at: "2026-10-24T00:00:00Z" }))
     const out = await reissueInvitation("ws 1", "i1")
     expect(apiFetch).toHaveBeenCalledWith("/api/v1/workspaces/ws%201/invitations/i1/reissue?workspace_id=ws%201", { method: "POST" })
-    expect(out).toEqual({ link: invitationLink("wi1_abc"), expiresAt: "2026-10-24T00:00:00Z" })
-    expect(out.link).toBe(`${window.location.origin}/join#invitation_token=wi1_abc`)
+    expect(out).toEqual({ next: expect.stringContaining("on its way to that address"), expiresAt: "2026-10-24T00:00:00Z" })
   })
 
   it("revoke removes the invitation on the server", async () => {
@@ -65,10 +63,4 @@ describe("invitation status", () => {
     expect(invitationNeedsLook({ status: "pending", expires_at: at(5) }, now)).toBe(false)
     expect(invitationNeedsLook({ status: "revoked", expires_at: "1970-01-01T00:00:00Z" }, now)).toBe(false)
   })
-})
-
-it("the invitation link starts with the server's public address", () => {
-  setPublicOrigin("https://crew.example.com")
-  try { expect(invitationLink("wi1_abc")).toBe("https://crew.example.com/join#invitation_token=wi1_abc") }
-  finally { setPublicOrigin("") }
 })

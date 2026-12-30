@@ -407,7 +407,12 @@ func TestDeviceLogin_StatusIsOwnerOnly(t *testing.T) {
 	f := newDeviceLoginFixture(t)
 	rr := f.start(t, `{"provider":"OPENAI"}`)
 	var started deviceLoginStartResponse
-	_ = json.Unmarshal(rr.Body.Bytes(), &started)
+	if err := json.Unmarshal(rr.Body.Bytes(), &started); err != nil || started.DeviceID == "" {
+		t.Fatalf("start: %d %s (%v)", rr.Code, rr.Body, err)
+	}
+	if got := f.status(t, started.DeviceID, f.userID); got.Status != "pending" {
+		t.Errorf("the owner's read = %+v, want pending", got)
+	}
 	if got := f.status(t, started.DeviceID, "someone-else"); got.Status != "404" {
 		t.Errorf("another user's read = %+v, want 404", got)
 	}

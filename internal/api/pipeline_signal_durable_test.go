@@ -54,6 +54,8 @@ func TestSignalRun_DeliversDurably_ResumesParkedRun(t *testing.T) {
 		PipelineID:  "pln_evt",
 		WorkspaceID: wsID,
 		Mode:        pipeline.ModeRun,
+		// Only a run of a known start may be signalled.
+		TriggeredVia: pipeline.TriggeredViaManual, InvokingUserID: userID,
 	})
 	if err != nil {
 		t.Fatalf("start run: %v", err)
@@ -129,9 +131,9 @@ func TestSignalRun_NoWaitingRun_Returns404(t *testing.T) {
 		t.Fatalf("seed pipeline: %v", err)
 	}
 	if _, err := db.Exec(`
-		INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, mode, started_at, step_outputs_json, inputs_json, triggered_via, created_at, updated_at)
-		VALUES ('run_idle', ?, 'pln_x', 'x', 'running', 'run', ?, '{}', '{}', 'manual', ?, ?)`,
-		wsID, now, now, now); err != nil {
+		INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, mode, started_at, step_outputs_json, inputs_json, triggered_via, invoking_user_id, created_at, updated_at)
+		VALUES ('run_idle', ?, 'pln_x', 'x', 'running', 'run', ?, '{}', '{}', 'manual', ?, ?, ?)`,
+		wsID, now, userID, now, now); err != nil {
 		t.Fatalf("seed run: %v", err)
 	}
 
@@ -151,6 +153,9 @@ func TestSignalRun_ExpiredEventWaitRejectsDelivery(t *testing.T) {
 	h, wsID := newTopicSignalHandler(t)
 	seedTopicPipeline(t, h, "pln_expired_signal", wsID)
 	runID := parkRun(t, h, "pln_expired_signal", wsID)
+	if _, err := h.db.Exec(`UPDATE pipeline_runs SET triggered_via='manual',invoking_user_id=(SELECT user_id FROM workspace_members WHERE workspace_id=?) WHERE id=?`, wsID, runID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.db.Exec(`UPDATE pipeline_signal_waits SET timeout_at=? WHERE run_id=?`, tsformat.Format(time.Now().Add(-time.Minute)), runID); err != nil {
 		t.Fatal(err)
 	}

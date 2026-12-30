@@ -543,11 +543,11 @@ func TestPipelinesAPI_ListRunRecords_HappyPath(t *testing.T) {
 	now := time.Now().UTC()
 	// Seed three runs: one running, one completed, one failed.
 	for _, r := range []*pipeline.RunRecord{
-		{ID: "run_a", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo",
+		{ID: "run_a", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo", InvokingUserID: "user_1",
 			Status: pipeline.RunStatusRunning, StartedAt: now.Add(-1 * time.Minute)},
-		{ID: "run_b", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo",
+		{ID: "run_b", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo", InvokingUserID: "user_1",
 			Status: pipeline.RunStatusCompleted, StartedAt: now.Add(-2 * time.Minute), Output: "ok"},
-		{ID: "run_c", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo",
+		{ID: "run_c", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo", InvokingUserID: "user_1",
 			Status: pipeline.RunStatusFailed, StartedAt: now.Add(-3 * time.Minute), ErrorMessage: "boom"},
 	} {
 		if err := store.Insert(context.Background(), r); err != nil {
@@ -597,11 +597,11 @@ func TestPipelinesAPI_ListRunRecords_FilterByStatus(t *testing.T) {
 	store := pipeline.NewRunStore(db)
 	now := time.Now().UTC()
 	for _, r := range []*pipeline.RunRecord{
-		{ID: "r1", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo",
+		{ID: "r1", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo", InvokingUserID: "user_1",
 			Status: pipeline.RunStatusRunning, StartedAt: now},
-		{ID: "r2", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo",
+		{ID: "r2", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo", InvokingUserID: "user_1",
 			Status: pipeline.RunStatusCompleted, StartedAt: now},
-		{ID: "r3", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo",
+		{ID: "r3", WorkspaceID: "ws_smoke", PipelineID: saved.ID, PipelineSlug: "demo", InvokingUserID: "user_1",
 			Status: pipeline.RunStatusCompleted, StartedAt: now},
 	} {
 		if err := store.Insert(context.Background(), r); err != nil {

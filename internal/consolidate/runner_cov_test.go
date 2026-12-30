@@ -28,11 +28,11 @@ func TestListCrews_FiltersDeleted(t *testing.T) {
 	// Second live crew + one soft-deleted crew. The seed schema already
 	// holds (crew_test, ws_test, crew-test).
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO crews (id, workspace_id, slug) VALUES ('crew_b', 'ws_test', 'crew-b')`); err != nil {
+		`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew_b', 'ws_test', 'B', 'crew-b')`); err != nil {
 		t.Fatalf("insert crew_b: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO crews (id, workspace_id, slug, deleted_at) VALUES ('crew_gone', 'ws_test', 'crew-gone', '2026-01-01')`); err != nil {
+		`INSERT INTO crews (id, workspace_id, name, slug, deleted_at) VALUES ('crew_gone', 'ws_test', 'Gone', 'crew-gone', '2026-01-01')`); err != nil {
 		t.Fatalf("insert crew_gone: %v", err)
 	}
 
@@ -71,7 +71,7 @@ func TestListWorkspaces_ReturnsAll(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, `INSERT INTO workspaces (id) VALUES ('ws_two')`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO workspaces (id, name, slug) VALUES ('ws_two', 'Two', 'two')`); err != nil {
 		t.Fatalf("insert ws_two: %v", err)
 	}
 	ws, err := listWorkspaces(ctx, db)
@@ -224,7 +224,7 @@ func TestConsolidateAllCrews_CtxCancelledMidLoop(t *testing.T) {
 	// Two crews, each above MinEntries, so whichever the loop hits first
 	// invokes the summarizer; the summarizer cancels the context, and the
 	// loop must bail out with ctx.Err() before reaching the second crew.
-	if _, err := db.Exec(`INSERT INTO crews (id, workspace_id, slug) VALUES ('crew_b', 'ws_test', 'crew-b')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew_b', 'ws_test', 'B', 'crew-b')`); err != nil {
 		t.Fatalf("insert crew_b: %v", err)
 	}
 	seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
@@ -232,7 +232,7 @@ func TestConsolidateAllCrews_CtxCancelledMidLoop(t *testing.T) {
 		ts := time.Now().UTC().Add(-time.Duration(i) * time.Minute)
 		if _, err := db.Exec(
 			`INSERT INTO journal_entries (id, workspace_id, crew_id, ts, entry_type, severity, actor_type, actor_id, summary, payload, refs)
-			 VALUES (?, 'ws_test', 'crew_b', ?, 'peer.escalation', 'info', 'agent', 'a', 's', '{}', '{}')`,
+			 VALUES (?, 'ws_test', 'crew_b', ?, 'peer.escalation', 'info', 'agent', 'a', 's', '{}', '{"chat_id":"`+openChat+`"}')`,
 			"j_b_"+itoa3(i), ts.Format(time.RFC3339Nano)); err != nil {
 			t.Fatalf("seed crew_b: %v", err)
 		}
@@ -267,7 +267,7 @@ func TestCompactAllWorkspaces_HappyPath(t *testing.T) {
 
 	// A second workspace with NO aged entries exercises the
 	// zero-buckets continue branch in the same pass.
-	if _, err := db.Exec(`INSERT INTO workspaces (id) VALUES ('ws_idle')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES ('ws_idle', 'Idle', 'idle')`); err != nil {
 		t.Fatalf("insert ws_idle: %v", err)
 	}
 
@@ -324,33 +324,9 @@ func TestCompactAllWorkspaces_ListError(t *testing.T) {
 
 // --- snapshotAllWorkspaces ----------------------------------------------------
 
-// healthExtras adds the tables ComputeHealth/PersistSnapshot need on top
-// of the base openDB schema (which already has workspaces + journal_entries).
-const healthExtras = `
-CREATE TABLE journal_embeddings (
-	entry_id TEXT PRIMARY KEY, workspace_id TEXT, crew_id TEXT, agent_id TEXT,
-	model TEXT, dim INTEGER, vector BLOB, indexed_at TEXT,
-	importance_score REAL DEFAULT 0.5, reference_count INTEGER DEFAULT 0,
-	last_referenced_at TEXT);
-CREATE TABLE memory_relations (
-	entry_id TEXT, related_entry_id TEXT, relation_kind TEXT,
-	score REAL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')),
-	PRIMARY KEY(entry_id, related_entry_id, relation_kind));
-CREATE TABLE journal_entries_archived (
-	id TEXT PRIMARY KEY, workspace_id TEXT, crew_id TEXT, agent_id TEXT, mission_id TEXT,
-	ts TEXT, archived_at TEXT, entry_type TEXT, severity TEXT, priority TEXT DEFAULT 'normal',
-	actor_type TEXT, actor_id TEXT, summary TEXT, compressed_payload TEXT, original_size_bytes INTEGER);
-CREATE TABLE memory_health_snapshots (
-	id TEXT PRIMARY KEY, workspace_id TEXT, crew_id TEXT, computed_at TEXT,
-	freshness REAL, coverage REAL, coherence REAL, efficiency REAL, reachability REAL, overall REAL, details TEXT);
-`
-
 func TestSnapshotAllWorkspaces_PersistsSnapshot(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(healthExtras); err != nil {
-		t.Fatalf("health schema: %v", err)
-	}
 	err := snapshotAllWorkspaces(context.Background(), db, applyDefaults(RunnerOptions{Logger: quietLogger()}))
 	if err != nil {
 		t.Fatalf("snapshotAllWorkspaces: %v", err)
@@ -369,9 +345,6 @@ func TestSnapshotAllWorkspaces_PersistsSnapshot(t *testing.T) {
 func TestSnapshotAllWorkspaces_PersistFailureIsNonFatal(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(healthExtras); err != nil {
-		t.Fatalf("health schema: %v", err)
-	}
 	// Compute succeeds, persist fails: snapshots table dropped.
 	if _, err := db.Exec(`DROP TABLE memory_health_snapshots`); err != nil {
 		t.Fatalf("drop: %v", err)

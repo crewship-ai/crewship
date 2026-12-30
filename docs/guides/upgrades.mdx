@@ -15,7 +15,7 @@ and a backup before changing it.
 
 | Installed with | How to upgrade |
 |---|---|
-| Installer or archive | Use `crewship self-update`. For an archive managed by systemd, `crewship self-update --systemd` also handles the service restart and health check. |
+| Installer or archive | Use `crewship self-update`. From one release candidate to the next, see [Move to a release candidate](#move-to-a-release-candidate). For an archive managed by systemd, `crewship self-update --systemd` also handles the service restart and health check. |
 | Homebrew | Use `brew upgrade crewship` and restart the server. |
 | Debian or RPM package | Verify the new package and use [the package manager](/guides/install#debian-/-rpm-packages). A running service can restart during installation. |
 | Container image | Verify the new image, select its digest and recreate the container with the existing data volume. Keep the previous digest. |
@@ -27,7 +27,7 @@ check alone cannot tell you whether the database changed.
 | Database state | What to do before starting the previous release |
 |---|---|
 | The new server never started, or you confirmed that no migrations ran | Reinstall the previous release through the same channel. Leave the database in place. |
-| The new server applied migrations | Use the current binary to restore the matching pre-upgrade snapshot first. Then return to the previous release. Follow [Rollback / downgrade](#rollback-downgrade). |
+| The new server applied migrations | Use the current binary to restore the matching pre-upgrade snapshot first. Then return to the previous release. Follow [Rollback / downgrade](#rollback-/-downgrade). |
 | You cannot establish what ran, or the required snapshot is missing | Keep the server stopped while you check the migration history and available copies. Avoid starting an older binary against an unknown schema. |
 
 A **pre-migration snapshot** is a local copy of the entire database.
@@ -35,6 +35,107 @@ Restoring it rolls back database changes across workspaces, including
 writes made since that snapshot. A **[workspace backup](/guides/backup)**
 bundles the selected workspace data and files for import into a compatible
 installation. Importing it does not reverse database migrations.
+
+## Before and after upgrading to v0.1.0-rc.6
+
+Before the update:
+
+1. **Make an [instance backup](/guides/backup#instance-backup-and-recovery) and check that you can open it.**
+   Recover it with your key into an empty folder and read the report:
+   `crewship recover --bundle <backup> --identity <key> --data-dir <empty-dir>`.
+   You need it when the database is [damaged](/guides/backup#recover-after-damage).
+   Keep this backup even after a successful upgrade. The automatic database
+   snapshot cannot replace a full backup. A restore may be refused if the
+   database is damaged or access has changed. See [Rollback / downgrade](#rollback-/-downgrade).
+2. **Check the database.** Run
+   [`crewship db upgrade-check --local`](/cli/db#crewship-db-upgrade-check) with the
+   new version, on the server, while the server runs. Do not upgrade when it ends
+   with `5` (a conflict) or `1` (a check did not finish) before you know why.
+   For this and the next two checks on a container installation, see
+   [Check a container installation first](#check-a-container-installation-first).
+3. Run [`crewship doctor automation-stops`](/cli/doctor#crewship-doctor-automation-stops)
+   with the new version of the CLI, on the server. It lists automations
+   affected by the new rules for private events. It changes nothing. Check the totals. By default
+   the report lists up to 200 automations and 200 agent and routine pairs.
+   Use `--limit 1000` for a longer list.
+4. **Check which accounts will be suspended.** Run
+   [`crewship doctor setup-links`](/cli/doctor#crewship-doctor-setup-links) with
+   the new version, on the server. It changes nothing. Read
+   [Accounts suspended by the upgrade](#accounts-suspended-by-the-upgrade) and
+   tell those people. If it says that no instance administrator can sign in
+   afterwards, make sure you can sign in to the server machine.
+   Review pending invitations. The upgrade cancels all unaccepted invitations
+   and unused account setup links.
+5. **Look for crews with volumes of their own.** A crew whose configuration mounts
+   a volume with a name that does not end with `${devcontainerId}` does not start
+   after the upgrade. Nothing is deleted. List the mounts of each crew:
+   `crewship crew config <crew> --show -f json | jq '.devcontainer_config.mounts'`.
+   Read [which mounts are allowed](/guides/devcontainers#extra-mounts), and
+   [move the data](/guides/devcontainers#moving-data-from-an-older-volume-mount) of
+   the crews that need it.
+6. Tell your team that managers will be able to read ordinary private and group chats, see
+   [who can read a private chat](/security/rbac#who-can-read-a-private-chat).
+7. Save open Design canvases, check that they are saved, and close them.
+   Check that browsers allow site data for Crewship so people can sign in again.
+8. If a reverse proxy logs request headers, leave out `Sec-WebSocket-Protocol`.
+
+To install this version, follow [Move to a release candidate](#move-to-a-release-candidate).
+
+<Warning>
+**Allow extra time for the first start. Do not interrupt it.** Crewship checks
+the entire database snapshot, including its indexes, before migrating.
+Look for `checking the whole pre-migration snapshot` in the log. A large
+database can take longer than the default 60 seconds allowed by
+`self-update --systemd`. Increase `--health-timeout` before updating if needed.
+When the time runs out, `self-update --systemd` stops the new version and puts
+the old one back. If any newer migration had completed, the old version cannot
+start until you [restore the snapshot](#rollback-/-downgrade).
+Check any automatic restart timeouts too.
+</Warning>
+
+After the update:
+
+1. **Reload open Crewship pages.** Sign in and check **Admin → People & workspaces**.
+   An instance administrator should verify each suspended person's identity
+   outside Crewship before choosing **Renew access**. Send fresh invitations to
+   people who still need them. Only instance administrators can issue new setup links.
+2. **Reconnect Composio apps** before agents use them again. The upgrade
+   disconnects every app. Revoke all current and former server keys in Composio
+   and review their usage. In each workspace, an owner or admin should check
+   the workspace's own project key, replace it if needed, reconnect accounts
+   and assign apps to agents again. [Reconnect Composio](/guides/integrations#after-an-upgrade-connect-the-apps-again).
+3. **Close the credential requests that need a second approver.** Where one is
+   required, a request that was already waiting can only be rejected. The agent
+   then has to ask again. Save every schedule, webhook and automation once, even
+   without a change: until then their new requests can only be rejected as well.
+   For an agent without a recorded creator, an Owner or Admin sets
+   [who is responsible for its approvals](/guides/credentials#the-person-responsible-for-approvals).
+4. **Review routine versions.** On the server, run
+   [`crewship admin routine-approvals --local`](/cli/admin#crewship-admin-routine-approvals).
+   The current version of an active routine can keep running until replaced.
+   Review also applies to replays and runs that name an older version.
+   A schedule or webhook pinned to another version that
+   needs review cannot start it without approval. In the correct workspace,
+   review the version and its destinations before approving it with
+   `crewship routine approve <slug> --version <n>`. Retry missed one-time starts manually.
+5. Run [`crewship db upgrade-report --local`](/cli/db#crewship-db-upgrade-report)
+   to see which saved choices were kept. Existing agents get the built-in Craft
+   skill unless it was disabled or removed. Automations may ask for confirmation again after that.
+6. Look at approvals that waited during the update. A step may not be carried out
+   even after you approve it; a message in the Inbox then says why.
+7. Add people to the crews whose terminal they use.
+8. Review `pins.md` and learned rules. Text that is already there stays until you
+   remove it.
+9. **Give a new container to crews that do not get one by themselves.** On Docker and
+   Podman an idle crew gets it at its next start. A crew that is always busy keeps the
+   old container, and with it the old sidecar, the part that controls what its agents
+   can reach. So does every crew on Apple containers. For these crews run
+   [`crewship crew restart-agents <crew>`](/cli/crew#crewship-crew-restart-agents).
+   It is refused while the crew works: wait until the work ends and run it again. On
+   Apple containers only `/workspace`, `/output` and `/crew` are kept.
+10. **Make and check a new [instance backup](/guides/backup#instance-backup-and-recovery)**
+   with Docker or Podman connected. Older backups may lack crew files and are
+   not checked again. Keep the backup from before the update too.
 
 ## Diagnostics after upgrading
 
@@ -109,6 +210,159 @@ means trusting the download origin alone.
 e.g. `go run ./cmd/crewship`) refuses — there's nothing to compare against.
 </Note>
 
+### Move to a release candidate
+
+On a release candidate, `crewship self-update` looks for the highest published
+version, a newer release candidate as well as a stable release. It checks at most
+the five highest version tags. If none of them has a published release, it ends
+with an error and changes nothing: install the version by hand, as below. A
+stable installation is never offered a release candidate.
+
+**From `v0.1.0-rc.5` this does not work reliably.** Its `self-update` looks only
+at the newest entry in the list of releases, and nightly builds are in the same
+list. Ask first:
+
+```bash
+crewship self-update --check
+```
+
+If it names the version you want, run `crewship self-update`, or
+`sudo crewship self-update --systemd` for an archive managed by systemd. If it
+ends with `latest release tag "nightly-…" is not valid semver`, nothing was
+changed. Install the exact version by hand, as below. The examples use
+`v0.1.0-rc.6` on Linux amd64. Take the version and architecture you need from
+the [list of releases](https://github.com/crewship-ai/crewship/releases).
+
+**Installer or archive.** For a `.deb` or `.rpm` installation use the package
+below instead. First find the binary the service starts:
+
+```bash
+systemctl show -p ExecStart --value crewship   # the path after "path="
+```
+
+Without a systemd service it is the one `command -v crewship` prints. Set `bin` to
+that path, then stop the server and install into the same directory:
+
+```bash
+bin=/usr/local/bin/crewship      # the path from above
+sudo systemctl stop crewship     # or stop `crewship start` yourself
+```
+
+Keep a copy of `crewship` and of the `crewship-sidecar`, `crewship-agent-cli` and
+`entrypoint.sh` beside it: unlike `self-update`, the installer leaves no `.bak`.
+
+```bash
+curl -fsSL -o install.sh https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh &&
+  CREWSHIP_VERSION=v0.1.0-rc.6 CREWSHIP_INSTALL_DIR="$(dirname "$bin")" bash install.sh &&
+  "$bin" version
+```
+
+**Do not start the service** if a command failed or the version printed by the last
+one is not `0.1.0-rc.6`. Put all the copied files back, or solve the error and run the
+installer again. When the version is right and `$bin` is still the path in
+`ExecStart`, start it:
+
+```bash
+sudo systemctl start crewship
+crewship version --remote
+```
+
+**Debian and Ubuntu.** Download `crewship_0.1.0-rc.6_linux_amd64.deb`,
+[verify its signature](/guides/install#verifying-package-signatures) and install
+the file. A running service restarts by itself:
+
+```bash
+sudo apt-get install ./crewship_0.1.0-rc.6_linux_amd64.deb
+```
+
+**Fedora and RHEL.** The same with the `.rpm`:
+
+```bash
+sudo dnf install ./crewship_0.1.0-rc.6_linux_amd64.rpm
+```
+
+**Docker Compose.** The Compose file builds the image from the checked-out
+source. Read
+[Upgrading from an earlier Compose file](/guides/install#upgrading-from-an-earlier-compose-file)
+first, then in the clone:
+
+```bash
+git fetch --tags
+git checkout v0.1.0-rc.6
+docker compose -f docker/docker-compose.prod.yml build crewship
+# now the checks below, then:
+docker compose -f docker/docker-compose.prod.yml stop -t 90 crewship
+docker compose -f docker/docker-compose.prod.yml up -d
+```
+
+The `stop` gives the old server time to finish. `up -d` alone stops it with the limit
+its container was created with, which is 10 seconds with the Compose file of
+`v0.1.0-rc.5`. The build does not touch the running server. If you start Compose with more `-f`
+files, use the same ones in every command here.
+
+**Published image.** `:latest` never points at a release candidate. Use
+`ghcr.io/crewship-ai/crewship:v0.1.0-rc.6`,
+[verify it and deploy its digest](/guides/install#published-images-and-how-to-verify-one),
+run [the checks below](#check-a-container-installation-first), and recreate the
+container with the same data volume. Without Compose, stop the server with
+`docker stop -t 90 crewship` and start the new container with `--stop-timeout 90`.
+See [Time to stop](/guides/install#time-to-stop).
+
+**Homebrew.** The formulas change only with stable releases, so `brew upgrade`
+does not bring a release candidate. Use the installer for it.
+
+### Check a container installation first
+
+The checks need the new version, and `docker compose exec` runs the old one, which
+is in the running container. Start the new image next to it instead, on the same
+volumes and without a network. The server is called `crewship` here, as in the
+Compose file:
+
+```bash
+new="ghcr.io/crewship-ai/crewship@sha256:<digest>"   # the image you verified
+# After a build from source, the name for "crewship" that this prints:
+#   docker compose -f docker/docker-compose.prod.yml config --images
+
+# CREWSHIP_OWNER_EMAIL that the new version will start with: the final value, also
+# when the environment overrides .env. Leave it empty when you set none.
+owner=""
+
+# The database of the running server. Its folder must be in the list of volumes.
+db="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' crewship | sed -n 's/^DATABASE_URL=//p')"
+echo "$db"
+docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' crewship
+
+check() {
+  docker run --rm --network none --volumes-from=crewship \
+    --user "$(docker inspect -f '{{.Config.User}}' crewship)" \
+    -e DATABASE_URL="$db" -e CREWSHIP_OWNER_EMAIL="$owner" "$new" "$@"
+}
+check version
+check db upgrade-check --local
+check doctor automation-stops
+check doctor setup-links
+```
+
+- If `db` is empty, or the new server would open a different database, stop and check
+  the volume and configuration first.
+- **The owner matters.** `--volumes-from` brings the volumes, not the settings of
+  the server. With a wrong `owner`, the checks can name the wrong administrators.
+  The Compose file of `v0.1.0-rc.5` did not pass `CREWSHIP_OWNER_EMAIL` to the
+  server, the new one passes it from `.env` or from
+  the environment of the shell, which wins. Use the value the new version will get.
+- **Run them on the same host as the server, while it runs.** The database must be
+  on a local volume, not on a network share, and the checks must run as the same
+  user as the server. Its `-wal` and `-shm` files must exist next to it.
+- The checks do not change the database. SQLite can note a reader in the `-shm` file.
+- **When a check fails to open the database, stop there.** Never use `--offline-copy`
+  on the database of a running server, and do not check a copy of the `.db` file
+  alone: the newest changes are in the `-wal` file.
+- Never run `start` this way.
+
+When the new version starts, it first converts the database. It does not answer
+until that is done, so Docker can show the container as `unhealthy`. Do not
+restart it. Follow `docker logs -f crewship`.
+
 ### Nightly builds
 
 If you're tracking `main` and running a `nightly-<date>-r<n>` build (a dev
@@ -163,6 +417,13 @@ applied: a migration numbered below it (one that reached this build later
 than its neighbours) and post-deploy migrations count too. For such an
 upgrade the snapshot's `v<from>` and `v<to>` can be the same number.
 
+Before the first migration the server checks the whole snapshot, with its
+indexes. On a large database this makes the first start take longer. If the
+database is damaged, the start stops and no migration runs, because such a
+snapshot could not be restored. With a package update, the service does not go back to the older version by itself.
+To go back, reinstall the older package and start the service.
+See [Recover after damage](/guides/backup#recover-after-damage).
+
 Until that start has run, commands that open the database file directly to
 write to it (such as `crewship telemetry`) refuse a database with pending
 migrations and tell you to run `crewship start` first; they never apply the
@@ -170,19 +431,14 @@ migrations themselves. `crewship doctor` only reads, and reports the gap as `vX 
 lists any applied migration this CLI does not know as "newer than CLI knows
 about".
 
-An upgrade does not switch the other Artifacts kinds on. The migrations that
-add the Artifacts flags (`artifact_projects`, `artifact_dashboard_data`,
-`artifact_slides`, `artifacts_design`, and `gridcraft_editor` for live workbook
-editing) seed them with the instance default **off**, and an existing flag of
-the same key keeps its value. The exception is Projects:
-`20261105094324_artifact_projects_default_on` turns the `artifact_projects`
-default on, unless an administrator had changed or recreated that flag, and
-leaves workspace overrides alone (see
-[Turning Projects off](/configuration/artifacts#turning-projects-off)). The
-other flags stay off until you enable them; see
-[Operate Artifacts](/guides/artifacts/operations#turning-artifacts-on). Other
-migrations may seed their own flags on, so check
-[the Migrations Catalog](/guides/migrations) for a specific flag.
+**Check saved artifact settings.** The upgrade does not turn on new Slides,
+Design or live workbook editing. Projects are turned on unless an administrator
+had changed that setting. On an existing rc.5 installation, disabled
+App data and agent access to artifacts stay disabled, even where new
+installations default to on. Workspace overrides still apply. A saved limit
+of three documents per chat run stays at three. Workspaces without a saved
+policy get a limit of 25. Check `crewship db upgrade-report --local` and
+[review artifact settings](/guides/artifacts/operations#turning-artifacts-on).
 
 ### Server installs (systemd): `self-update --systemd`
 
@@ -234,7 +490,7 @@ crewship db restore-snapshot --list --local  # identify the matching snapshot be
 ```
 
 This only lists the snapshots. Stop the service, then follow
-[Rollback / downgrade](#rollback-downgrade) to restore the matching one with
+[Rollback / downgrade](#rollback-/-downgrade) to restore the matching one with
 `crewship db restore-snapshot <file>.bak --local` before you start it again.
 
 <Note>
@@ -267,6 +523,12 @@ restore the pre-migration snapshot with `crewship db restore-snapshot` (see
 "Rollback / downgrade" below). An orchestrated launchd flow that automates this
 stop/swap/start/rollback (the macOS analogue of `--systemd`) is not yet
 available.
+
+## Signing in after the upgrade
+
+- Reload Crewship pages that were open during the upgrade. An older page cannot sign in and says `Reload this page to sign in.`
+- Signing in now needs the browser to keep data for the site (IndexedDB). Before you upgrade, check browsers that your organization has set to block site data, and allow it for the Crewship address. Otherwise the page says `This browser does not let Crewship keep data for this site.` and does not sign in.
+- Scripts that send an `Origin` or `Referer` header to `POST /api/auth/callback/credentials` have to add a [slot](/api-reference/auth#one-sign-in-at-a-time) or leave those headers out.
 
 ## Verify the upgrade actually landed
 
@@ -325,13 +587,14 @@ knows to step aside for the ones a package manager owns.
 | **Homebrew** | `brew install crewship-ai/tap/crewship` | `crewship self-update` (delegates to `brew upgrade`) |
 | **Installer / tarball** | `curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh \| bash` | `crewship self-update` (checksum-verified in-place swap) |
 | **Debian / Ubuntu (`.deb`)** | `apt-get install ./crewship_<ver>_linux_amd64.deb` | `apt-get install ./crewship_<new-version>_linux_amd64.deb` |
-| **Fedora / RHEL (`.rpm`)** | `dnf install ./crewship_<ver>_linux_amd64.rpm` | `dnf upgrade crewship` |
+| **Fedora / RHEL (`.rpm`)** | `dnf install ./crewship_<ver>_linux_amd64.rpm` | `dnf install ./crewship_<new-version>_linux_amd64.rpm` |
 | **Docker** | `docker pull ghcr.io/crewship-ai/crewship:latest` | `docker pull …` the new tag, recreate the container |
 
 On a package-managed install, `crewship self-update` **refuses to overwrite the
 binary** (the package manager owns it) and prints the matching `apt`/`dnf`/
 `docker` command instead — so you never end up with a binary your package
-database doesn't know about.
+database doesn't know about. There is no hosted APT or DNF repository yet, so
+download the new package and install the file as in the table.
 
 For Docker the verification `self-update` does for you is yours to do: every
 published tag (`:vX.Y.Z`, `:latest`, `:vX.Y.Z-beta.N`, and the trunk channel
@@ -383,29 +646,96 @@ doesn’t offer to recover spreadsheet drafts stored by the newer web app.
 It leaves them in the browser. Upgrading again makes them available in
 the same browser profile if the site data is still there.
 
+Open **Needs you** in Activity. Check every agent whose start is unconfirmed,
+including any whose work you already settled. Settling the work can remove
+its card. In rc.6, the agent stays reserved even after you settle the work
+and restart the server.
+
+- **If you stay on rc.6**, stop the crew's container and verify that it has
+  stopped. Leave it stopped until Crewship releases the agent. Crewship can
+  miss a quick restart of the same Docker container. Crewship checks about
+  every 30 seconds. Before you start the crew again, look in the server log for
+  `agent released: its unconfirmed start can no longer happen` with the
+  `agent_id` and `run_id` of that agent and run. For Docker Compose, use
+  `docker logs crewship`. For the Linux packages, use
+  `sudo journalctl -u crewship`. A line that says the agent stays reserved for
+  another run is not a release. There is no release line if the run had already
+  ended in the run history.
+- **Before rolling back to rc.5**, stopping or restarting the crew's container
+  is enough. Verify that the original process has ended. The older version
+  cannot tell that the process might otherwise still start.
+
+Both actions interrupt every agent in the crew. Once you have completed the
+applicable steps, settle any remaining work without **Retry**.
+
+### Accounts suspended by the upgrade
+
+Earlier versions gave the link that sets a person's first password to whoever
+added them to a workspace. If the person was later in another workspace too,
+the first one could have kept a way in. The upgrade to `v0.1.0-rc.6` closes it:
+
+- Setup links that nobody used and invitations that nobody accepted stop
+  working. Workspaces invite again. Only an instance administrator gets setup
+  links from now on.
+- Crewship **suspends** an account with sign-in access if it has belonged to
+  at least two workspaces and either a workspace received a setup link or
+  the origin of a membership is unknown. Its sessions and CLI tokens are revoked.
+- A **listed** account keeps its access. Being listed alone does not require
+  a password reset.
+
+This also reaches people who did nothing wrong. To let one in again, open
+**Admin → People & workspaces**, check outside Crewship who they are, and
+choose **Renew access**. Everything that signed in before ends, and you get a
+new setup link to hand over. If an administrator had suspended the account for
+another reason, it stays suspended until you also reactivate it. In the CLI:
+
+```bash
+crewship admin instance account-reviews
+crewship admin instance renew-access lucie@acme.example --yes
+```
+
+The upgrade does not stop because of them. It writes the number of suspended
+accounts to the log at every start, and `crewship doctor` warns, until each is
+settled. A suspended person with the right password is told to contact the
+person who administers the server.
+
+**When no instance administrator is left,** the log says so first. It also warns
+when the ones who are left sign in only through another service such as Google,
+because the upgrade cannot check that it works. If nobody gets in, stop the
+server and run on that machine, as the account that runs Crewship:
+
+```bash
+crewship admin reset-password --email <email> --restore-access --local
+```
+
+This returns the role to a suspended administrator. Suspending the last named
+administrator does not promote another owner of the oldest workspace.
+If nobody had been named yet, the server can still choose from the owners whom the upgrade did not suspend.
+If no owner of the oldest workspace qualifies, the log says **NO INSTANCE ADMINISTRATOR IS LEFT**. Then name one as well:
+
+```bash
+crewship admin instance add-admin <email> --local
+```
+
 <Warning>
-Invitation proof handling changed in #3075. New invitations store a versioned
-SHA-256 digest rather than a reusable raw link token. Migration
-`20261013164106` withdraws only legacy **unaccepted raw-token** invitations;
-accepted history and already-versioned digest invitations are preserved.
-Recipients need a newly created or explicitly reissued link for withdrawn rows.
+**After you return to an older release, its workspace administrators can get
+setup links for accounts again.** The restore keeps the suspended accounts
+suspended without a usable password, also those you renewed since, and keeps
+cancelled links and invitations cancelled. The older release has no command
+that reactivates an account without a running server. When no administrator can
+sign in there, stop the server and run the command above with the new release's
+binary against that database, so keep that binary when you go back. Upgrade again as soon as you can.
+</Warning>
 
-Do not run an older invitation implementation against the upgraded database,
-or remove migration records to force it to start. Older signup implementations
-used email-matching invitation admission rather than requiring the link proof;
-returning to that behavior restores a weaker admission contract. Digest-valued
-pending rows are not a compatibility boundary that makes such a downgrade safe.
-A binary-only rollback also cannot restore withdrawn legacy links.
-
-If a downgrade is unavoidable, stop the service and follow the matching
-pre-upgrade database snapshot procedure below, reviewing the restored version's
-signup policy before exposing it. A snapshot restore discards subsequent database
-changes and can restore old pending invitations; reconcile invitation metadata
-and withdraw unwanted invitations only if the restored version supports that
-operation before reopening signup. Older releases may have no invitation revoke
-endpoint; in that case keep signup closed and roll forward to a fixed current
-build. Never manually convert digests back to tokens or weaken admission
-to recover links.
+<Warning>
+**Do not reopen signup on an older release without checking its invitation rules.**
+Some older versions admitted people by matching an email address alone.
+The rc.6 upgrade cancels **all** pending invitations, including those that
+already used a hashed code. Restoring the pre-upgrade snapshot with the
+rc.6 `db restore-snapshot` command keeps those invitations cancelled.
+An older full backup can still contain valid links. Review them before
+reopening access. If the restored version cannot revoke unwanted invitations,
+keep signup closed until you upgrade again.
 </Warning>
 
 <Warning>
@@ -431,10 +761,9 @@ deleting migration records. The snapshot predates every artifact, version and
 dataset created after the upgrade, so those are lost.
 </Warning>
 
-Migrations are **forward-only**. An older binary will **refuse to start**
-against a database a newer binary already migrated — with an error naming
-both versions — rather than silently corrupt data it doesn't understand. It
-refuses a database that holds **any** migration it does not know, even when
+Migrations are **forward-only**. After the upgrade, `v0.1.0-rc.5` **refuses to start**
+against the upgraded database, because its newest migration is newer than rc.5 knows.
+The rc.6 binary is stricter: it refuses a database that holds **any** migration it does not know, even when
 that migration is numbered below the binary's newest one (for example one
 applied by a sibling nightly build), and the error lists those versions:
 
@@ -475,7 +804,7 @@ before you replace it:
 
 ```bash
 crewship db restore-snapshot --list --local     # show snapshots (newest first, with v<from>→v<to>)
-crewship db restore-snapshot --local            # restore the most recent, or
+crewship db restore-snapshot --local            # restore the one from before the last upgrade, or
 crewship db restore-snapshot <file>.bak --local # restore a specific one
 ```
 
@@ -483,9 +812,22 @@ crewship db restore-snapshot <file>.bak --local # restore a specific one
 If your CLI is configured for a server (`--server`, `CREWSHIP_SERVER`, a profile, or a previous `crewship login`), `crewship db` refuses to run until you add **`--local`** — it acts on the database file on this host and cannot tell whether that server uses it. See [CLI: db](/cli/db).
 </Note>
 
+Without a name the command takes only a snapshot that is proven to be from before
+the last upgrade. When there is none, it stops and lists them. See
+[Which snapshot is restored](/cli/db#which-snapshot-is-restored).
+
 The restore **prompts for confirmation** before touching the database; pass
 `--yes` to skip the prompt in scripts (without it, a run with closed stdin
 reads EOF and aborts with `aborted (pass --yes to skip confirmation)`).
+If the older version is from before each workspace had only its own Composio
+key, `--yes` alone stops: see
+[Composio connections stay off](/cli/db#composio-connections-stay-off).
+
+If the snapshot omits crews, follow the instructions to
+[protect their volumes](/cli/db#volumes-of-crews-that-the-snapshot-does-not-have).
+Keep the listed containers in place. Removing them can cost you the data.
+For a scripted restore, review the list before adding `--accept-kept-volumes`
+to `--yes`.
 
 3. **Reinstall the older binary.** Homebrew: `brew install crewship-ai/tap/crewship@<version>` (or `brew uninstall` + install the pinned tag). For the installer, replace `vX.Y.Z` with the previous release tag. Pass the version to the shell running the installer.
 
@@ -494,18 +836,68 @@ curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/i
 ```
 
 4. **Start the older binary** — it boots against the restored schema.
+5. **Resume automations.** Work that was not finished in the snapshot does not
+   start by itself. Runs, missions and assignments are ended, and queued work,
+   schedules and webhooks wait on hold. Check what may have finished after the
+   snapshot, then resume one at a time:
+
+```bash
+crewship admin instance holds list
+crewship admin instance holds resume queue      # then routines, webhooks
+```
+
+The command prints what it ended and what it holds. See
+[Unfinished work](/cli/db#unfinished-work).
 
 `restore-snapshot` checks whether the database file itself is in use and
 refuses if it is — twice, once up front and once immediately before the swap,
 since the confirmation prompt is unbounded and a supervised `crewshipd` can
 come back while you read it. **Stop `crewshipd` yourself first** regardless.
-If the probe cannot answer at all — a database too corrupt to open, which is
-a state you may well be rolling back *from* — the restore refuses and names
-the error; `--force` overrides that case only, never a database that is
-definitely in use. See [`crewship db`](/cli/db#when-the-in-use-check-cannot-answer).
+If the probe cannot answer at all, the restore refuses and names the error.
+`--force` overrides that answer only, never a database that is definitely in
+use, and it does not make a damaged database restorable. See
+[`crewship db`](/cli/db#when-the-in-use-check-cannot-answer).
 It only accepts a genuine `*.pre-migrate-*.bak` snapshot of your database, and
 copies the current database aside to `<db>.before-restore-<ts>` before the
-swap, so the restore is itself reversible.
+swap. That copy is not a way back: no command puts it in place again, and a later
+upgrade does not merge it. Make an instance backup first, see
+[Work since the upgrade](/cli/db#work-since-the-upgrade). Files that the older server would
+delete, such as attachments added after the upgrade, are copied to
+`<db>.files-before-restore-<id>` first. See
+[Files that the older server deletes](/cli/db#files-that-the-older-server-deletes).
+
+Automations keep their CLI tokens across a rollback when the tokens did not
+change since the snapshot. A token that was revoked, changed or has expired
+since then is revoked in the restored database.
+
+**The restore stops when it would bring old access back.** It compares
+accounts, passwords, roles, memberships, grants, credentials, invitations,
+webhooks and links in both databases before it changes anything. If somebody
+was removed, a role was lowered or a password changed since the snapshot, or if
+the current database cannot be read, it lists the reason and stops. `--yes` and
+`--force` do not override that. An upgrade that failed in the middle does not
+cause it by itself. See
+[Old access does not come back](/cli/db#old-access-does-not-come-back).
+
+If the restore stops, keep the current database and go forward to a newer
+release that fixes the problem. That is the only supported way in place.
+
+An [instance backup](/guides/backup) from before the upgrade is the other way,
+into a new data directory. It is as old as the snapshot, so links and passwords
+in it work again:
+
+1. Cut the new server off from the network before its first start, incoming and
+   outgoing. Listening on localhost is not enough: automations reach out.
+2. Check accounts, passwords, roles and memberships. Remove who should not be
+   there and set new passwords where they changed.
+3. Revoke every invitation, webhook, public link and open port you cannot
+   verify.
+4. Open the server to people, and resume automations last.
+
+To rescue data from a current database that has other access than the snapshot,
+stop the server, keep a copy of its folders and write to us. Do not start the copy:
+it can send messages and run routines by itself. Never overwrite the active
+database.
 
 Skipping step 2 leaves the newer schema in place. A binary from 2026-07-08 or
 later rejects that on start, by design — but that rejection is a safety net
@@ -525,10 +917,12 @@ the package manager install the older version:
 sudo systemctl stop crewship
 
 # 2. Restore the matching pre-migration snapshot with the CURRENT binary.
+#    If it stops, the database was not replaced. Do not continue with step 3.
 sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
   crewship db restore-snapshot --list --local
 sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
   crewship db restore-snapshot <file>.bak --local --yes
+#    It says when it also needs --config, --composio-key-revoked or --accept-kept-volumes.
 
 # 3. Install the older package.
 sudo dnf downgrade crewship-<version>                   # Fedora / RHEL, from a repository
@@ -557,6 +951,46 @@ from a nightly to a release as a downgrade: restore the snapshot taken before
 the nightly first, or stay on nightlies until a release includes everything
 the nightly applied.
 </Warning>
+
+### Rolling back a container install
+
+Putting the old image back is not enough once the new version has started. Restore
+the snapshot with the **new** image first, on the volumes of the server. With
+Compose, keep the new image selected until step 3:
+
+```bash
+# 1. Stop the server only. The restore needs the socket proxy running.
+docker compose -f docker/docker-compose.prod.yml stop crewship
+
+# 2. Restore the matching pre-migration snapshot with the NEW image.
+#    If it stops, the database was not replaced. Do not continue with step 3.
+docker compose -f docker/docker-compose.prod.yml run --rm --no-deps \
+  crewship db restore-snapshot --list --local
+docker compose -f docker/docker-compose.prod.yml run --rm --no-deps \
+  crewship db restore-snapshot --local
+
+# 3. Select the old version: put the previous digest back, or for a build from source
+git checkout v0.1.0-rc.5
+docker compose -f docker/docker-compose.prod.yml build crewship
+
+# 4. Start it.
+docker compose -f docker/docker-compose.prod.yml up -d
+```
+
+- When the restore lists volumes of crews and prints `docker --host '…' create …`
+  for each, run these commands on the Docker host **without** the `--host '…'` part.
+  The address in it is the one inside the Compose network. Then repeat step 2. See
+  [Volumes of crews that the snapshot does not have](/cli/db#volumes-of-crews-that-the-snapshot-does-not-have).
+- Without Compose, start the new image with `docker run --rm -it`, with the same
+  volumes, environment, network and user as the server, and with
+  `db restore-snapshot --local` as its arguments. It needs the `DOCKER_HOST` of the
+  server, or the same Docker socket.
+- The Compose file of `v0.1.0-rc.5` does not run agents, and it does not keep the
+  audit signing key when the container is recreated. See
+  [Upgrading from an earlier Compose file](/guides/install#upgrading-from-an-earlier-compose-file).
+- Keep the new image. You need it for `admin reset-password --restore-access --local`,
+  see [Accounts suspended by the upgrade](#accounts-suspended-by-the-upgrade), and to
+  upgrade again.
 
 ## Related
 

@@ -5,6 +5,7 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 import { AuthProvider, useAuth, sessionRetryPolicy } from "@/hooks/use-auth"
 import { AUTH_EVENT, AUTH_CHANNEL } from "@/lib/api-fetch"
 import { noteUnsentDraft, readSignedOut } from "@/lib/signed-out"
+import { keepAskDraft, readAskDraft } from "@/components/features/chat/ask-draft"
 
 // #3787 (wireframe round 64, Spojení §4): the auth provider tells the login
 // page WHICH signed-out screen to show — expired, revoked elsewhere, or a
@@ -42,6 +43,8 @@ describe("AuthProvider → signed-out screens", () => {
     sessionStorage.clear()
     // vitest.setup.ts stubs localStorage with no-op mocks; give it a memory.
     const store = new Map<string, string>()
+    Object.defineProperty(localStorage, "length", { configurable: true, get: () => store.size })
+    localStorage.key = i => [...store.keys()][i] ?? null
     vi.mocked(localStorage.getItem).mockImplementation((k: string) => store.get(k) ?? null)
     vi.mocked(localStorage.setItem).mockImplementation((k: string, v: string) => { store.set(k, String(v)) })
     sessionRetryPolicy.baseMs = 1
@@ -62,6 +65,18 @@ describe("AuthProvider → signed-out screens", () => {
     return hook
   }
   const target = () => new URL(replaceSpy.mock.calls[0][0] as string, "http://localhost")
+
+  it("signing out erases the person's question on its way to a chat; an expired session keeps it", async () => {
+    vi.mocked(localStorage.removeItem).mockImplementation((k: string) => { vi.mocked(localStorage.setItem)(k, "null") })
+    const { result } = await signedIn()
+    keepAskDraft("k", "What is this?", "u1")
+    act(() => { window.dispatchEvent(new CustomEvent(AUTH_EVENT, { detail: { reason: "session_expired" } })) })
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledTimes(1))
+    expect(readAskDraft("k", "u1")).toEqual({ text: "What is this?" })
+    mockFetch.mockResolvedValue(okJSON({}))
+    await act(async () => { await result.current.signOut() })
+    expect(readAskDraft("k", "u1")).toEqual({ lost: "missing" })
+  })
 
   it("an expired session goes to reason=expired with the way back, and remembers who was signed in", async () => {
     await signedIn()

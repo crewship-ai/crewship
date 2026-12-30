@@ -20,9 +20,6 @@ type keeperRequestEvent struct {
 	RequestType  *string `json:"request_type,omitempty" yaml:"request_type,omitempty"`
 	AgentName    string  `json:"agent_name,omitempty" yaml:"agent_name,omitempty"`
 	CredName     string  `json:"credential_name,omitempty" yaml:"credential_name,omitempty"`
-	Intent       *string `json:"intent,omitempty" yaml:"intent,omitempty"`
-	Command      *string `json:"command,omitempty" yaml:"command,omitempty"`
-	Reason       *string `json:"reason,omitempty" yaml:"reason,omitempty"`
 	RiskScore    *int    `json:"risk_score,omitempty" yaml:"risk_score,omitempty"`
 	ExitCode     *int    `json:"exit_code,omitempty" yaml:"exit_code,omitempty"`
 	ActorType    string  `json:"actor_type" yaml:"actor_type"`
@@ -82,7 +79,7 @@ Examples:
 			})
 		}
 
-		headers := []string{"SEQ", "STATE", "ACTOR", "RISK", "EXIT", "RECORDED AT", "REASON"}
+		headers := []string{"SEQ", "STATE", "ACTOR", "RISK", "EXIT", "RECORDED AT"}
 		var rows [][]string
 		for _, e := range events {
 			actor := e.ActorType
@@ -97,12 +94,8 @@ Examples:
 			if e.ExitCode != nil {
 				exit = fmt.Sprintf("%d", *e.ExitCode)
 			}
-			reason := "-"
-			if e.Reason != nil && *e.Reason != "" {
-				reason = truncateString(*e.Reason, 48)
-			}
 			rows = append(rows, []string{
-				fmt.Sprintf("%d", e.Seq), e.State, actor, risk, exit, e.RecordedAt, reason,
+				fmt.Sprintf("%d", e.Seq), e.State, actor, risk, exit, e.RecordedAt,
 			})
 		}
 		return newFormatter().Auto(events, headers, rows)

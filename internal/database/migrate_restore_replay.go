@@ -73,10 +73,25 @@ func NewRestoreReplayScope(workspaceIDs []string, versions []int) RestoreReplayS
 			for _, table := range []string{"agent_credentials", "credential_bindings", "credential_crews", "agent_mcp_bindings"} {
 				scope.Inserted[table] = nil
 			}
+		case 20261225021448:
+			scope.Inserted["pipelines"] = nil
 		case 20261222003000:
 			scope.Inserted["pipeline_run_artifacts"] = nil
+		case 20261224080000:
+			scope.Inserted["workspace_artifact_creation_policy"] = nil
 		case 20261224145858:
 			scope.Inserted["agents"] = nil
+		case 20261228094048:
+			scope.Inserted["composio_settings"] = nil
+			scope.Inserted["credentials"] = nil
+		case composioOwnKeysVersion:
+			for _, table := range []string{"composio_settings", "credentials", "workspace_mcp_servers", "agent_mcp_bindings"} {
+				scope.Inserted[table] = nil
+			}
+		case privateArtifactGroupChatsVersion:
+			scope.Inserted["chats"] = nil
+		case invitationApprovalVersion:
+			scope.Inserted["workspace_invitations"] = nil
 		}
 	}
 	return scope
@@ -124,6 +139,66 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261222003000: replayRoutineOutputCrew,
 	20261224080000: replayChatRunCreateCap,
 	20261224145858: replayCraftSkillForExistingAgents,
+	20261225021448: replayRoutineVersionApprovals,
+	20261228094048: replayComposioManagedCredential,
+
+	privateArtifactGroupChatsVersion: replayPrivateArtifactGroupChats,
+	composioOwnKeysVersion:           replayComposioOwnKeys,
+	invitationApprovalVersion:        replayWithdrawInvitations,
+}
+
+// Only link a restored settings row to a credential inserted by the same restore.
+func replayComposioManagedCredential(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	if len(scope.Inserted["credentials"]) == 0 || len(scope.Inserted["composio_settings"]) == 0 {
+		return nil
+	}
+	workspaces, ok, err := workspaceScopeJSON(scope.WorkspaceIDs)
+	if !ok || err != nil {
+		return err
+	}
+	settings, err := json.Marshal(scope.Inserted["composio_settings"])
+	if err != nil {
+		return err
+	}
+	ids, err := json.Marshal(scope.Inserted["credentials"])
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE composio_settings SET managed_credential_id = (
+    SELECT c.id FROM credentials c JOIN credential_audit ca ON ca.credential_id = c.id
+    WHERE c.workspace_id = composio_settings.workspace_id AND ca.workspace_id = c.workspace_id
+      AND c.rowid IN (SELECT value FROM json_each(?3)) AND c.name = 'composio-managed-key' AND c.deleted_at IS NULL AND ca.event_type = 'COMPOSIO_COPY'
+)
+WHERE managed_credential_id IS NULL AND workspace_id IN (SELECT value FROM json_each(?1)) AND rowid IN (SELECT value FROM json_each(?2))`, workspaces, string(settings), string(ids))
+	return err
+}
+
+const invitationApprovalVersion = 20261227200000
+
+// replayWithdrawInvitations restates 20261227200000_invitation_approval for
+// invitations from an older bundle: the people who ran the workspace were
+// handed their codes. Invitations the target had stay open.
+func replayWithdrawInvitations(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return scope.runInserted(ctx, tx, "workspace_invitations", `UPDATE workspace_invitations SET token = CASE WHEN token LIKE 'revoked:%' THEN token ELSE 'revoked:upgrade:' || id END, expires_at='1970-01-01T00:00:00Z'
+		WHERE accepted_at IS NULL
+		  AND workspace_id IN (SELECT value FROM json_each(?1)) AND rowid IN (SELECT value FROM json_each(?2))`)
+}
+
+// replayRoutineVersionApprovals restates the backfill of
+// 20261225021448_routine_version_approvals for the routines a restore just
+// inserted from an older bundle: their live version runs as after an upgrade,
+// every other version waits for an approval. Routines the target had stay as
+// they are.
+func replayRoutineVersionApprovals(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return scope.runInserted(ctx, tx, "pipelines", `INSERT OR IGNORE INTO routine_version_approvals
+		    (pipeline_id, workspace_id, version, definition_hash, author_crew_id, decision, approved_by, approved_at)
+		SELECT id, workspace_id, COALESCE((SELECT v.version FROM pipeline_versions v
+				WHERE v.pipeline_id = pipelines.id AND v.definition_hash = pipelines.definition_hash
+				  AND v.authority_fingerprint = pipelines.publication_authority_fingerprint), head_version),
+		       definition_hash, COALESCE(author_crew_id, ''), 'before_approvals', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		FROM pipelines
+		WHERE workspace_id IN (SELECT value FROM json_each(?1)) AND rowid IN (SELECT value FROM json_each(?2))
+		  AND deleted_at IS NULL AND COALESCE(status, 'active') = 'active'`)
 }
 
 // RestoreReplayFor returns the scoped restore replay registered for the given
@@ -165,17 +240,13 @@ func runScopedReplay(ctx context.Context, tx *sql.Tx, version int, workspaceIDs 
 	return nil
 }
 
-// replayChatRunCreateCap restates 20261224080000: a bundle from before it
-// carries a chosen create limit only in the older column. A number the
-// destination already holds in the new one is left alone.
+// Legacy bundles store the limit in one column. Keep even an ambiguous
+// three on newly inserted policies. Existing destination choices stay intact.
 func replayChatRunCreateCap(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
-	return runScopedReplay(ctx, tx, 20261224080000, scope.WorkspaceIDs,
+	return scope.runInserted(ctx, tx, "workspace_artifact_creation_policy",
 		`UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=chat_run_create_limit
- WHERE chat_run_create_cap IS NULL AND (chat_run_create_limit<>3 OR EXISTS(SELECT 1 FROM audit_logs l
-  WHERE l.workspace_id=workspace_artifact_creation_policy.workspace_id AND l.action='workspace.artifact_creation_policy.update'
-  AND CASE WHEN json_valid(l.metadata) THEN json_extract(l.metadata,'$.previous.limits.chat_run_create_limit')<>3
-   AND json_extract(l.metadata,'$.current.limits.chat_run_create_limit')=3 ELSE 0 END))
- AND workspace_id IN (SELECT value FROM json_each(?1))`)
+ WHERE chat_run_create_cap IS NULL AND workspace_id IN (SELECT value FROM json_each(?1))
+ AND rowid IN (SELECT value FROM json_each(?2))`)
 }
 
 // replayRetirePageGrantsOfGoneOwnerCrews restates the one-time sweep of

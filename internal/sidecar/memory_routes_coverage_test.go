@@ -148,39 +148,36 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	// would be writing a panel it does not own.
 	"PUT /pages/": guardHandlerIdentity,
 
-	// --- no per-agent identity decision --------------------------------
-	// Crew-scoped routes: they act on a resource owned by the CREW, forward
-	// to crewshipd with the crew's IPC credentials, and record no per-agent
-	// attribution. Any member of the crew may drive them — that is the
-	// existing (unchanged) trust boundary, not something this table papers
-	// over. Note it explicitly so a future reader does not read guardNone as
-	// "checked and safe for per-agent isolation".
+	// --- routes that act with the crew's own token ---------------------
+	// routeCaller admits the agent and carries its run token on. What each of
+	// them may reach is decided on the server and written down in
+	// crewTokenRoutes (route_caller_test.go).
 	"POST /mission/ /start":       guardHandlerIdentity,
-	"POST /pipelines/ /dry_run":   guardNone,
-	"GET /connections/ /messages": guardNone,
-	"GET /connections/ /files":    guardNone,
-	"POST /connections/ /files":   guardNone,
+	"POST /pipelines/ /dry_run":   guardHandlerIdentity,
+	"GET /connections/ /messages": guardHandlerIdentity,
+	"GET /connections/ /files":    guardHandlerIdentity,
+	"POST /connections/ /files":   guardHandlerIdentity,
 
-	"GET /results/":                   guardNone,
-	"GET /standup":                    guardNone,
+	"GET /results/":                   guardHandlerIdentity,
+	"GET /standup":                    guardHandlerIdentity,
 	"GET /mission/templates":          guardNone,
-	"GET /mission/":                   guardNone,
-	"GET /crews":                      guardNone,
-	"GET /crews/telemetry":            guardNone,
-	"POST /crew/create":               guardNone,
-	"POST /agent/create":              guardNone,
-	"POST /spawn":                     guardNone,
-	"GET /credentials":                guardNone,
-	"GET /crew-connections":           guardNone,
-	"GET /manifest":                   guardNone,
-	"PATCH /manifest":                 guardNone,
-	"GET /pipelines":                  guardNone,
-	"GET /pipelines/":                 guardNone,
+	"GET /mission/":                   guardHandlerIdentity,
+	"GET /crews":                      guardHandlerIdentity,
+	"GET /crews/telemetry":            guardHandlerIdentity,
+	"POST /crew/create":               guardHandlerIdentity,
+	"POST /agent/create":              guardHandlerIdentity,
+	"POST /spawn":                     guardHandlerIdentity,
+	"GET /credentials":                guardHandlerIdentity,
+	"GET /crew-connections":           guardHandlerIdentity,
+	"GET /manifest":                   guardHandlerIdentity,
+	"PATCH /manifest":                 guardHandlerIdentity,
+	"GET /pipelines":                  guardHandlerIdentity,
+	"GET /pipelines/":                 guardHandlerIdentity,
 	"POST /routines/schedules/create": guardHandlerIdentity,
-	"POST /skills/generate":           guardNone,
-	"POST /skills/author":             guardNone,
-	"POST /credentials/create":        guardNone,
-	"POST /credentials/ /rotate":      guardNone,
+	"POST /skills/generate":           guardHandlerIdentity,
+	"POST /skills/author":             guardHandlerIdentity,
+	"POST /credentials/create":        guardHandlerIdentity,
+	"POST /credentials/ /rotate":      guardHandlerIdentity,
 	// Legacy MCP gateway: acting identity required; gone when v1 is on.
 	"GET /mcp/tools":  guardHandlerIdentity,
 	"POST /mcp/call":  guardHandlerIdentity,
@@ -189,7 +186,7 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	"POST /mcp/gateway/v1/": guardHandlerIdentity,
 	// OAuth discovery probes get a definite 404; nothing is served.
 	"GET /.well-known/": guardNone,
-	"GET /connections":  guardNone,
+	"GET /connections":  guardHandlerIdentity,
 }
 
 // A NOTE ON THE OTHER QUESTION, and where it is answered.

@@ -38,14 +38,18 @@ How it upgrades depends on how crewship was installed:
 
 Use --check to see whether a newer release exists without changing anything.
 
-For a long-running install managed by systemd (a VM or bare-metal server),
-add --systemd: crewship stops the service, swaps the binary, starts it again,
-and health-checks the new server — automatically rolling back to the previous
-binary if it fails to start or comes up unhealthy.
+With --systemd, Crewship stops the service, replaces the binary, starts the
+service and checks its health. If startup or the health check fails, Crewship
+puts the previous binary back. This does not restore the database.
 
-Database migrations run on the NEXT 'crewship start'; a pre-migration
-snapshot is taken automatically, so a bad upgrade is a one-step rollback
-(reinstall the old version + restore the snapshot). See the upgrades guide.`,
+On the next 'crewship start', Crewship takes and checks a database snapshot
+before applying migrations. Allow enough time for this with --health-timeout.
+
+If any newer migration has completed, the older version cannot start without a restore.
+To roll back, stop the service. First use the NEW version to restore the
+pre-upgrade snapshot with 'crewship db restore-snapshot --local'. Only after
+the restore succeeds, reinstall the older version and start the service.
+See the upgrades guide.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runSelfUpdate(cmd.Context(), selfUpdateCheckOnly)
 	},
@@ -59,7 +63,7 @@ func init() {
 	// use (it talks to GitHub + the local service manager). Reusing the name
 	// would shadow that global flag on this command.
 	selfUpdateCmd.Flags().BoolVar(&selfUpdateSystemd, "systemd", false,
-		"orchestrate a systemd-managed upgrade: stop → swap → start → health-check, with auto-rollback")
+		"orchestrate a systemd-managed upgrade: stop → swap → start → health-check, with automatic binary rollback")
 	selfUpdateCmd.Flags().StringVar(&selfUpdateService, "service", "crewship",
 		"systemd unit to orchestrate with --systemd")
 	selfUpdateCmd.Flags().DurationVar(&selfUpdateHealthWait, "health-timeout", 60*time.Second,

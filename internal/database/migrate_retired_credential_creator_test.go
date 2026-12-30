@@ -4,13 +4,12 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"reflect"
 	"testing"
 )
 
 func TestRetiredCredentialCreatorMigration(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "upgrade.db"))
+	db, err := Open(beforeNamedMigrationPath(t, "retired_credential_creator"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +138,7 @@ func TestRetiredCredentialCreatorMigration(t *testing.T) {
 func TestRetiredCredentialCreatorCopyMustBeAcknowledged(t *testing.T) {
 	for _, fault := range []string{"copy-ignore", "copy-deletes-parent"} {
 		t.Run(fault, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "copy.db"))
+			db, err := Open(beforeNamedMigrationPath(t, "retired_credential_creator"))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -94,17 +95,22 @@ func (e *Executor) runHooksAround(ctx context.Context, in RunInput, runID, pipel
 	// resume-gated — a resumed run still reaches its terminal outcome, and a
 	// teardown/failure hook that never fires on the resume path leaves
 	// credentials unreleased and failures unannounced.
-	if !in.resume && hooks.BeforeAll != nil {
+	// A run cancelled before it began sets nothing up; its body records it as
+	// cancelled.
+	if !in.resume && hooks.BeforeAll != nil && ctx.Err() == nil {
 		if _, err := e.runRoutineHook(ctx, hooks.BeforeAll, in, runID, pipelineSlug); err != nil {
+			err = e.reportNotSent(ctx, *hooks.BeforeAll, in, runID, 0, err)
 			e.persistWarn("hook before_all", runID, err)
-			return &RunResult{
+			res := &RunResult{
 				RunID:        runID,
 				PipelineID:   in.PipelineID,
 				PipelineSlug: pipelineSlug,
 				Status:       "FAILED",
 				FailedAtStep: hooks.BeforeAll.ID,
 				ErrorMessage: fmt.Sprintf("before_all hook failed: %v", err),
-			}, nil
+			}
+			_ = errors.As(err, &res.refusedCall)
+			return res, nil
 		}
 	}
 
@@ -117,6 +123,7 @@ func (e *Executor) runHooksAround(ctx context.Context, in RunInput, runID, pipel
 		case "COMPLETED":
 			if hooks.AfterAll != nil {
 				if _, herr := e.runRoutineHook(ctx, hooks.AfterAll, in, runID, pipelineSlug); herr != nil {
+					herr = e.reportNotSent(ctx, *hooks.AfterAll, in, runID, 0, herr)
 					e.persistWarn("hook after_all", runID, herr)
 					// A failed teardown hook (credential-release,
 					// cost-meter-close, ...) must not flip a COMPLETED

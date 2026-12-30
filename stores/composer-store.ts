@@ -268,6 +268,22 @@ export function draftSendId(userId: string | undefined, chatId: string, text: st
   if (!window.confirm("This browser could not verify whether this draft was already sent. Send it anyway?")) return false
 }
 
+// Use map entries for external IDs. Persist ordinary records for existing tabs.
+function withDraftEntry<T>(entries: Record<string, T>, key: string, value: T): Record<string, T> {
+  const next = new Map(Object.entries(entries))
+  next.set(key, value)
+  return Object.fromEntries(next)
+}
+
+/** A question and its artifact belong to one user and chat, in a single write. */
+export function setAskedDraft(userId: string, sessionId: string, context: DraftPageContext, text?: string): void {
+  const key = composerDraftKey(userId, sessionId)
+  useComposerStore.setState((s) => ({
+    pageContexts: withDraftEntry(s.pageContexts, key, context),
+    ...(text && !s.drafts[key]?.trim() ? { drafts: withDraftEntry(s.drafts, key, text) } : {}),
+  }))
+}
+
 /** Keeps the stored copy of a sent message, which leaves its box on screen, until `releaseDraft`. */
 export function holdDraft(id: string, key: string, text: string): void {
   persistence.hold(id, key, text)

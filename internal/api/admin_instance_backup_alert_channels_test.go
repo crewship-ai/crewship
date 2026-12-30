@@ -94,7 +94,7 @@ func TestInstanceBackupAlertChannels(t *testing.T) {
 	}
 
 	// A failed drill raises an incident: the inbox gets it, and so does the
-	// channel, with the Overview link made absolute.
+	// channel, with the Overview link made absolute and the detail left out.
 	f.r.backupPlans.RecordDrillOutcome(ctx, "", "failed", "the restore could not open attachments")
 	if !waitForBackgroundWork(30 * time.Second) {
 		t.Fatal("background work did not finish")
@@ -104,7 +104,7 @@ func TestInstanceBackupAlertChannels(t *testing.T) {
 	n := len(posts)
 	mu.Unlock()
 	if n != 2 || last["title"] != backupplan.AlertTitleRaised || last["url"] != "https://crewship.example.com"+backupplan.AlertLink ||
-		!strings.Contains(last["body"].(string), "the restore could not open attachments") {
+		!strings.Contains(last["body"].(string), "A test restore failed") || strings.Contains(last["body"].(string), "open attachments") {
 		t.Fatalf("channel got %d posts, last %v", n, last)
 	}
 	got = decodeAs[alertSettingsView](t, f.do(f.boss, "GET", "/api/v1/admin/instance/backups/settings", "").Body.Bytes())

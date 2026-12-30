@@ -826,7 +826,7 @@ func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Req
 	// model survives. Validation stays where it already is, on the credential
 	// branch above.
 	ovProvider, _ := resolveLLMProvider(req.LlmProvider)
-	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, noopEmitter{}, workspaceID, req.CrewTemplateSlug, crewName, "",
+	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, noopEmitter{}, workspaceID, userID, req.CrewTemplateSlug, crewName, "",
 		deployOverrides{LLMModel: strings.TrimSpace(req.LlmModel), Provider: ovProvider.provider})
 	if err != nil {
 		// Roll back the onboarding_completed=1 flag we claimed above

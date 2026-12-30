@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // Publish only explicitly declared shared deliverables. OpenRoot confines all
@@ -103,16 +104,15 @@ func (h *AssignmentHandler) publishIssueDeliverables(ctx context.Context, assign
 // readDeclaredDeliverable returns nil data for a file that exists but may not
 // be published (not regular, too large).
 func readDeclaredDeliverable(root *os.Root, relative string) ([]byte, error) {
-	file, err := root.Open(relative)
+	file, info, err := safepath.OpenRegularFile(root, relative)
+	if errors.Is(err, safepath.ErrNotRegular) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > agentAttachmentUploadBytes {
+	if info.Size() > agentAttachmentUploadBytes {
 		return nil, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(file, agentAttachmentUploadBytes+1))

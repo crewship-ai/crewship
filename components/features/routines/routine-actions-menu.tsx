@@ -40,6 +40,7 @@ import { useAbilities } from "@/hooks/use-abilities"
 import { extractProblemDetail } from "@/lib/problem-details"
 import { routinePermissions } from "@/lib/routine-governance"
 import { saveRoutineDraft, RoutineDraftError } from "@/lib/routine-drafts"
+import { warnAboutDraft } from "./draft-warning"
 import { SLUG_RE, slugFromName } from "@/lib/routine-wizard"
 import { fullLink } from "@/lib/public-address"
 import type { RoutineDetail } from "./routines-detail-panel"
@@ -127,7 +128,7 @@ export function RoutineActionsMenu({
     setBusy(true)
     setRefusal(null)
     try {
-      await saveRoutineDraft(
+      const saved = await saveRoutineDraft(
         workspaceId,
         { id: "", slug: copySlug, revision: 0, base_pipeline_id: "", base_revision: 0, document: {} },
         duplicateDraftDocument(routine, { slug: copySlug, name: copyName }),
@@ -135,6 +136,7 @@ export function RoutineActionsMenu({
       toast.success(`${copyName.trim()} is saved as a draft · not live`, {
         description: "Schedules, webhooks and run history stay with the original.",
       })
+      warnAboutDraft(saved)
       setDialog(null)
       onChanged()
       onOpenRoutine?.(copySlug)

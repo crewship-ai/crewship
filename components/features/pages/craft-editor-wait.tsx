@@ -70,16 +70,20 @@ export function CraftEditorWait({ state, application, answered, onAsk }: {
 
   const label = nativeAppLabel(application) ?? "The editor", it = nativeAppLabel(application) ?? "the editor"
   const title = waitTitle(state, label)
+  // Word also waits here for the earlier version a document was written with, while Word itself runs.
+  const failed = application === "wordcraft"
+    ? "Your document is safe. It needs a version of Word that isn’t on this server. An administrator can add it. After that, the document opens here by itself."
+    : `Your document is safe. An administrator needs to finish installing ${it}. After that, the document opens here by itself.`
   const member = {
     preparing: `The server is preparing ${it} after an update. Your document is safe and opens here by itself. If you leave, try again in a few minutes.`,
-    failed: `Your document is safe. An administrator needs to finish installing ${it}. After that, the document opens here by itself.`,
+    failed,
     off: `Your document is safe. Ask an administrator to turn ${it} on. After that, the document opens here by itself.`,
   }[state]
   const file = application ? `crewship-craft-${application}.craftpkg` : "the .craftpkg file"
   const administrator = {
     preparing: member,
     failed: `Your document is safe. Open Admin, Artifacts, where the ${label} card says why. Install ${it} again there. If this server has no internet access, choose “Install ${it} from file” and use ${file} from this Crewship release.`
-      + (application === "wordcraft" ? " If the card says Word is ready, this document needs an earlier Word package; see the server log." : ""),
+      + (application === "wordcraft" ? " If the card says Word is ready, this document needs an earlier Word version. The server log says why it could not be added." : ""),
     off: `The document is safe. Turn ${it} on in Admin, Artifacts. After that, it opens here by itself.`,
   }[state]
   return <section role="status" data-craft-editor-wait={state} className="grid min-h-72 flex-1 place-items-center p-4">

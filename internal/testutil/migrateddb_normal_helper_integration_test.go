@@ -7,7 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,11 +25,22 @@ import (
 // column is compared. The run-failure activation cutoff is also the real
 // migration clock and is not stable across fresh installs.
 var fixtureMigrationClockColumns = map[string]map[string]bool{
-	"_migrations":              {"applied_at": true},
-	"feature_flags":            {"created_at": true, "updated_at": true},
-	"instance_config":          {"installed_at": true},
-	"run_failure_notice_state": {"enabled_at": true},
+	"_migrations":                       {"applied_at": true},
+	"feature_flags":                     {"created_at": true, "updated_at": true},
+	"instance_config":                   {"installed_at": true},
+	"run_failure_notice_state":          {"enabled_at": true},
+	"private_artifact_chat_repair_runs": {"finished_at": true},
 }
+
+// The summary of the repair of closed chats has an id of its own in every
+// database. Going back to an earlier version tells by it which upgrade made the
+// repair, so it has to be random. Its index is sampled by ANALYZE.
+const (
+	repairRunsTable = "private_artifact_chat_repair_runs"
+	repairRunsIndex = "sqlite_autoindex_private_artifact_chat_repair_runs_1"
+)
+
+var repairRunID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func snapshotFixtureRows(t *testing.T, db *sql.DB) map[string][]string {
 	t.Helper()
@@ -69,6 +82,15 @@ func snapshotFixtureRows(t *testing.T, db *sql.DB) map[string][]string {
 				t.Fatal(err)
 			}
 			for i, column := range columns {
+				if table == repairRunsTable && column == "repair_id" {
+					if id, _ := values[i].(string); !repairRunID.MatchString(id) {
+						t.Fatalf("the repair has the id %v", values[i])
+					}
+					values[i] = "<id of the repair>"
+				}
+				if table == "sqlite_stat4" && column == "sample" && slices.Contains(values, any(repairRunsIndex)) {
+					values[i] = "<sample with the id of the repair>"
+				}
 				if !fixtureMigrationClockColumns[table][column] {
 					continue
 				}

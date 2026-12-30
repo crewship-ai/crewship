@@ -77,6 +77,11 @@ func coreResourceSchemas() map[string]any {
 		"logo_url", "preferred_language", "pages_theme", "appearance_default", "run_retention_days", "credential_audit_retention_days", "audit_log_retention_days",
 		"approvals_retention_days", "guest_routine_max_run_minutes")
 
+	crewTool := object(map[string]any{"name": stringSchema(), "version": stringSchema()}, "name", "version")
+	crewEnvironment := object(map[string]any{
+		"configuration_visible": boolSchema(), "configured": boolSchema(), "privileged": boolSchema(),
+		"features": arrayOf(stringSchema()), "tools": arrayOf(crewTool),
+	}, "configuration_visible", "configured", "privileged", "features", "tools")
 	crew := object(map[string]any{
 		"id": stringSchema(), "workspace_id": stringSchema(), "name": stringSchema(), "slug": stringSchema(),
 		"description": nullableString(), "color": nullableString(), "icon": nullableString(), "avatar_style": nullableString(),
@@ -85,6 +90,7 @@ func coreResourceSchemas() map[string]any {
 		"network_apply_state": stringSchema(), "network_apply_error": stringSchema(), "allowed_domains": arrayOf(stringSchema()), "allow_private_endpoints": boolSchema(),
 		"mcp_config_json": nullableString(), "escalation_config": nullableString(), "runtime_image": nullableString(),
 		"devcontainer_config": nullableString(), "mise_config": nullableString(), "services_json": nullableString(),
+		"environment":  ref("CrewEnvironmentSummary"),
 		"cached_image": nullableString(), "config_hash": nullableString(), "issue_prefix": nullableString(),
 		"max_ephemeral_agents": intSchema(), "created_at": stringSchema(), "updated_at": stringSchema(),
 		"_count": ref("CrewCounts"),
@@ -137,7 +143,8 @@ func coreResourceSchemas() map[string]any {
 
 	return map[string]any{
 		"Workspace": workspace, "WorkspaceList": arrayOf(ref("Workspace")), "WorkspaceCounts": workspaceCounts,
-		"Crew": crew, "CrewList": arrayOf(ref("Crew")), "CrewCounts": crewCounts,
+		"CrewEnvironmentSummary": crewEnvironment,
+		"Crew":                   crew, "CrewList": arrayOf(ref("Crew")), "CrewCounts": crewCounts,
 		"Agent": agent, "AgentList": arrayOf(ref("Agent")), "AgentCrew": agentCrew, "AgentCounts": agentCounts,
 		"Project": project, "ProjectList": arrayOf(ref("Project")),
 		// ProjectListItem is retained as an alias for the name used by the

@@ -14,8 +14,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -51,41 +53,64 @@ func routineThreadKey(workspaceID, slug string) string {
 // integrations_required the author crew can't currently satisfy. Returns the
 // risk reasons for the audit / inbox payload.
 //
-// The integration factor reuses the W0 resolver (resolveCrewIntegrations) and
-// is FAIL-OPEN exactly like the run gate: if there's no author crew, no DB, or
-// the resolver errors, we don't treat the integration as a risk factor (a
-// resolver hiccup must not wedge every save into the review queue). The static
-// factors still apply.
+// The start of a run asks the same question (pipeline.RiskReasons). When the
+// crew's integrations cannot be read, each declared one counts as missing: the
+// save goes to a person instead of live.
 func (h *PipelineHandler) classifyRoutineRisk(ctx context.Context, workspaceID, crewID string, dsl *pipeline.DSL) (bool, []string) {
-	reasons := dsl.StaticRiskReasons()
-	reasons = append(reasons, h.unmetIntegrationReasons(ctx, workspaceID, crewID, dsl)...)
+	reasons, err := pipeline.RiskReasons(ctx, h.db, workspaceID, crewID, dsl)
+	if err != nil {
+		h.logger.Warn("routine risk: the crew's integrations cannot be read, asking for a review",
+			"workspace_id", workspaceID, "crew_id", crewID, "error", err)
+		reasons = dsl.StaticRiskReasons()
+		for _, want := range dsl.NormalizedIntegrationsRequired() {
+			reasons = append(reasons, pipeline.RiskUnmetIntegration+":"+want)
+		}
+	}
 	return len(reasons) > 0, reasons
 }
 
-// unmetIntegrationReasons returns a RiskUnmetIntegration:<slug> reason for each
-// declared integration the author crew hasn't connected. Fail-open on missing
-// crew/db/resolver-error and under the default-connector wildcard.
-func (h *PipelineHandler) unmetIntegrationReasons(ctx context.Context, workspaceID, crewID string, dsl *pipeline.DSL) []string {
-	required := dsl.NormalizedIntegrationsRequired()
-	if len(required) == 0 || h.db == nil || crewID == "" {
-		return nil
+const secretApproverMessage = "This routine hands a stored secret to a step. An OWNER, an ADMIN, or a MANAGER who is a member of the routine's crew approves that."
+
+// mayApproveSecrets answers whether the caller may let a routine with these
+// reasons use the secrets it names. A secret reaches the crew the routine works
+// in, so a MANAGER decides only for a crew of their own.
+func (h *PipelineHandler) mayApproveSecrets(r *http.Request, crewID string, reasons []string) (bool, error) {
+	if !slices.ContainsFunc(reasons, func(reason string) bool {
+		return strings.HasPrefix(reason, pipeline.RiskSecretReference+":")
+	}) {
+		return true, nil
 	}
-	available, err := resolveCrewIntegrations(ctx, h.db, workspaceID, crewID)
+	return callerReachesCrew(r, h.db, crewID)
+}
+
+// requireSecretApprover writes the refusal and returns false when the caller
+// may not approve the secrets.
+func (h *PipelineHandler) requireSecretApprover(w http.ResponseWriter, r *http.Request, crewID string, reasons []string) bool {
+	ok, err := h.mayApproveSecrets(r, crewID, reasons)
 	if err != nil {
-		h.logger.Warn("routine risk: integration resolve failed, treating as satisfiable (fail-open)",
-			"workspace_id", workspaceID, "crew_id", crewID, "error", err)
-		return nil
+		h.logger.Error("routine secrets: check approver", "error", err, "crew", crewID)
+		replyError(w, http.StatusInternalServerError, "Failed to check crew access")
+		return false
 	}
-	if available[crewIntegrationsWildcard] {
-		return nil
+	if !ok {
+		replyCode(w, http.StatusForbidden, "secret_approver_required", secretApproverMessage)
 	}
-	var out []string
-	for _, want := range required {
-		if !available[want] {
-			out = append(out, pipeline.RiskUnmetIntegration+":"+want)
-		}
+	return ok
+}
+
+// requireLiveSecretApprover is requireSecretApprover for a change to a routine
+// that is live: it asks about the crew the routine has now and the crew it
+// would get, and about the secrets of both definitions.
+func (h *PipelineHandler) requireLiveSecretApprover(w http.ResponseWriter, r *http.Request, live *pipeline.Pipeline, crewID string, reasons ...[]string) bool {
+	if live == nil || live.Status != "active" {
+		return true
 	}
-	return out
+	all := slices.Concat(reasons...)
+	if !h.requireSecretApprover(w, r, live.AuthorCrewID, all) {
+		return false
+	}
+	// A save that names no crew keeps the one the routine has.
+	return crewID == "" || h.requireSecretApprover(w, r, crewID, all)
 }
 
 // statusForRisk maps the risk verdict onto a persisted status.
@@ -327,6 +352,10 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "load routine")
 		return
 	}
+	if reviewed.version > 0 {
+		h.approveStoredVersion(w, r, workspaceID, p, reviewed)
+		return
+	}
 	// Approve only acts on the maker-checker queue. Without this, a MANAGER+
 	// could approve a 'disabled' routine straight back to 'active', bypassing
 	// the OWNER/ADMIN-only enable gate (the disable airbag).
@@ -340,11 +369,22 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	if reviewedDefinitionChanged(w, p, reviewed.hash) {
 		return
 	}
+	dsl, err := pipeline.Parse([]byte(p.DefinitionJSON))
+	if err != nil {
+		replyError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if !h.requireSecretApprover(w, r, p.AuthorCrewID, dsl.StaticRiskReasons()) {
+		return
+	}
 	approval, ok := h.reviewedCredentialDestinations(w, r, workspaceID, p, reviewed)
 	if !ok {
 		return
 	}
-	if err := h.store.SetStatus(r.Context(), p.ID, "active"); err != nil {
+	if err := h.store.ActivateReviewed(r.Context(), p, governanceActor(r)); err != nil {
+		if replyRoutineChanged(w, err) {
+			return
+		}
 		if errors.Is(err, pipeline.ErrNotFound) {
 			replyError(w, http.StatusNotFound, "routine not found")
 			return
@@ -363,6 +403,54 @@ func (h *PipelineHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		inbox.KindEscalation, routineProposalInboxSource(workspaceID, slug), routineThreadKey(workspaceID, slug), "approved", actorID)
 	h.broadcastInboxUpdated(workspaceID, "routine_approved")
 	h.broadcastRoutinesChanged(workspaceID, "approved")
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func governanceActor(r *http.Request) string {
+	if user := UserFromContext(r.Context()); user != nil {
+		return user.ID
+	}
+	return ""
+}
+
+// approveStoredVersion records the caller's approval of one version of p, with
+// the same questions Approve asks about a proposal.
+func (h *PipelineHandler) approveStoredVersion(w http.ResponseWriter, r *http.Request, workspaceID string, p *pipeline.Pipeline, reviewed reviewedRoutine) {
+	v, err := h.store.GetVersion(r.Context(), p.ID, reviewed.version)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		replyError(w, http.StatusNotFound, "recipe version not found")
+		return
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "routine approve: load version", err)
+		return
+	}
+	stored := *p
+	stored.DefinitionJSON, stored.DefinitionHash = v.DefinitionJSON, v.DefinitionHash
+	if reviewedDefinitionChanged(w, &stored, reviewed.hash) {
+		return
+	}
+	dsl, err := pipeline.Parse([]byte(v.DefinitionJSON))
+	if err != nil {
+		replyError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if !h.requireSecretApprover(w, r, p.AuthorCrewID, dsl.StaticRiskReasons()) {
+		return
+	}
+	approval, ok := h.reviewedCredentialDestinations(w, r, workspaceID, &stored, reviewed)
+	if !ok {
+		return
+	}
+	if err := h.store.ApproveVersion(r.Context(), workspaceID, p.ID, reviewed.version, reviewed.hash, p.AuthorCrewID, governanceActor(r)); err != nil {
+		if replyRoutineChanged(w, err) {
+			return
+		}
+		replyInternalError(w, h.logger, "routine approve: record version", err)
+		return
+	}
+	resp := map[string]any{"slug": p.Slug, "status": p.Status, "approved_version": reviewed.version}
+	h.approveReviewedCredentialSteps(r, workspaceID, &stored, approval, "approve_version", resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -497,7 +585,10 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.store.SetStatus(r.Context(), p.ID, "active"); err != nil {
+	if err := h.store.ActivateReviewed(r.Context(), p, governanceActor(r)); err != nil {
+		if replyRoutineChanged(w, err) {
+			return
+		}
 		if errors.Is(err, pipeline.ErrNotFound) {
 			replyError(w, http.StatusNotFound, "routine not found")
 			return
@@ -521,12 +612,17 @@ func (h *PipelineHandler) Enable(w http.ResponseWriter, r *http.Request) {
 type governanceReview struct {
 	ExpectedDefinitionHash string   `json:"expected_definition_hash,omitempty"`
 	ExpectedCredentialIDs  []string `json:"expected_credential_ids,omitempty"`
+	// Version approves one stored version of the routine instead of the
+	// proposal: a schedule or a webhook pinned to it may run it. It needs
+	// ExpectedDefinitionHash. The routine and its status stay as they are.
+	Version int `json:"version,omitempty"`
 }
 
 // reviewedRoutine is a validated governanceReview. credentialIDs is nil when
 // the request named none.
 type reviewedRoutine struct {
 	hash          string
+	version       int
 	credentialIDs []string
 }
 
@@ -558,7 +654,11 @@ func readGovernanceReview(w http.ResponseWriter, r *http.Request) (reviewedRouti
 			return reviewedRoutine{}, false
 		}
 	}
-	return reviewedRoutine{hash: hash, credentialIDs: body.ExpectedCredentialIDs}, true
+	if body.Version < 0 || (body.Version > 0 && hash == "") {
+		replyError(w, http.StatusBadRequest, "version must be positive and needs expected_definition_hash")
+		return reviewedRoutine{}, false
+	}
+	return reviewedRoutine{hash: hash, version: body.Version, credentialIDs: body.ExpectedCredentialIDs}, true
 }
 
 // credentialStepApproval is what approve or enable may record for a
@@ -746,33 +846,104 @@ func reasonsSubset(next, prior []string) bool {
 	return true
 }
 
-// currentRiskProfile returns a routine's persisted status and the risk
-// factors of the definition as STORED.
+// currentRiskProfile returns a routine as stored and the risk factors of its
+// definition.
 //
 // The stored definition is what a reviewer last accepted, so its risk
 // factors are the baseline a save is judged against. Classifying it
 // costs one parse; the alternative is a column that records what was
 // approved and then drifts from the definition it describes.
 //
-// Returns ("", nil) for a routine that does not exist yet — a new
-// routine has no accepted baseline and must be judged on its own.
-func (h *PipelineHandler) currentRiskProfile(ctx context.Context, workspaceID, slug string) (string, []string) {
+// No routine and no error means it does not exist yet: a new routine has no
+// accepted baseline and is judged on its own. A failed read is an error, and a
+// definition that cannot be read as steps is errStoredDefinition.
+func (h *PipelineHandler) currentRiskProfile(ctx context.Context, workspaceID, slug string) (*pipeline.Pipeline, []string, error) {
 	if h.store == nil {
-		return "", nil
+		return nil, nil, nil
 	}
 	p, err := h.store.GetBySlug(ctx, workspaceID, slug)
-	if err != nil || p == nil {
-		return "", nil
+	if errors.Is(err, pipeline.ErrNotFound) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	dsl, err := pipeline.Parse([]byte(p.DefinitionJSON))
 	if err != nil {
-		// An unparseable stored definition means no trustworthy
-		// baseline. Returning no reasons makes any risk look new, which
-		// sends the save for review — the safe direction.
-		return p.Status, nil
+		return p, nil, fmt.Errorf("%w: %w", errStoredDefinition, err)
 	}
 	_, reasons := h.classifyRoutineRisk(ctx, workspaceID, p.AuthorCrewID, dsl)
-	return p.Status, reasons
+	return p, reasons, nil
+}
+
+var errStoredDefinition = errors.New("the stored routine cannot be read")
+
+// loadRiskProfile is currentRiskProfile for a write. It answers the request
+// and returns false when the routine's present state is unknown: which secrets
+// a live routine uses must be known before someone replaces it. OWNER and
+// ADMIN approve every secret, so they can still replace a damaged one.
+func (h *PipelineHandler) loadRiskProfile(w http.ResponseWriter, r *http.Request, workspaceID, slug string) (*pipeline.Pipeline, []string, bool) {
+	live, reasons, err := h.currentRiskProfile(r.Context(), workspaceID, slug)
+	if errors.Is(err, errStoredDefinition) {
+		if role := RoleFromContext(r.Context()); role == "OWNER" || role == "ADMIN" {
+			return live, nil, true
+		}
+		replyError(w, http.StatusConflict, "The stored routine can't be read, so its secrets are unknown. An OWNER or ADMIN can replace it.")
+		return nil, nil, false
+	}
+	if err != nil {
+		h.logger.Error("routine save: load the current routine", "error", err, "slug", slug)
+		replyError(w, http.StatusInternalServerError, "load routine")
+		return nil, nil, false
+	}
+	return live, reasons, true
+}
+
+// agentMayReplace answers whether an agent's save may take the place of the
+// routine as it stands. An agent approves nothing, so once a routine is live
+// and it, or what the agent wrote, needs a person's review, the save is
+// refused: storing it as proposed would stop the live routine. The agent keeps
+// its version as a draft.
+func (h *PipelineHandler) agentMayReplace(w http.ResponseWriter, r *http.Request, workspaceID, slug string, riskReasons []string) (*pipeline.Pipeline, bool) {
+	live, liveReasons, err := h.currentRiskProfile(r.Context(), workspaceID, slug)
+	switch {
+	case errors.Is(err, errStoredDefinition):
+		replyCode(w, http.StatusConflict, "routine_needs_review", "The stored routine can't be read. An OWNER or ADMIN has to replace it.")
+	case err != nil:
+		h.logger.Error("agent routine save: load the current routine", "error", err, "slug", slug)
+		replyError(w, http.StatusInternalServerError, "load routine")
+	case live != nil && live.Status == "active" && len(riskReasons)+len(liveReasons) > 0:
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":        "This routine is live and needs a person's review to change. It was not changed. Use get_routine_draft and save_routine_draft, then ask someone to review and publish the draft.",
+			"code":         "routine_needs_review",
+			"risk_reasons": slices.Concat(liveReasons, riskReasons),
+		})
+	default:
+		return live, true
+	}
+	return nil, false
+}
+
+// auditRoutineRepair records that a stored routine nobody could read was
+// replaced, which only an OWNER or ADMIN may do.
+func (h *PipelineHandler) auditRoutineRepair(r *http.Request, before, saved *pipeline.Pipeline) {
+	if before == nil || saved == nil {
+		return
+	}
+	if _, err := pipeline.Parse([]byte(before.DefinitionJSON)); err == nil {
+		return
+	}
+	auditFromRequest(r, h.db, "routine.unreadable_replaced", "PIPELINE", saved.ID, map[string]interface{}{
+		"slug": saved.Slug, "previous_definition_hash": before.DefinitionHash, "definition_hash": saved.DefinitionHash,
+	})
+}
+
+func replyRoutineChanged(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, pipeline.ErrRoutineChanged) {
+		return false
+	}
+	replyCode(w, http.StatusConflict, "routine_changed", "The routine changed in the meantime. Load it again, then repeat the change.")
+	return true
 }
 
 // routineAsks pulls the concrete declarations out of a routine's DSL so

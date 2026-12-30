@@ -11,6 +11,12 @@ services:
       dockerfile: Dockerfile
     container_name: crewship
     restart: unless-stopped
+    # On stop the server ends the scripts of running routines and writes what is
+    # left to the database. Its own limits for these steps add up to about 80
+    # seconds with the default shutdown_timeout of 10s, which counts three times.
+    # Docker's default would kill it after 10. It exits as soon as it is done.
+    # Keep this the same as TimeoutStopSec in packaging/crewship.service.
+    stop_grace_period: 90s
     ports:
       - "${CREWSHIP_PORT:-8080}:8080"
     environment:

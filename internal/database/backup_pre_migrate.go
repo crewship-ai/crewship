@@ -8,22 +8,23 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
-	"time"
 
 	"modernc.org/sqlite"
 )
 
 // MigrationBackupRetention is the number of pre-migration snapshots to keep
-// per database file. Older snapshots are pruned after each successful backup.
+// per database file. Older ones are deleted after an upgrade is complete.
 const MigrationBackupRetention = 10
 
-// SnapshotBeforeMigrate takes a hot-copy snapshot of the SQLite database if
-// any migrations are pending, so the operator has a one-step rollback if a
-// migration corrupts data or the new binary refuses to start. Snapshots are
-// written next to the database file as
-// "<db>.pre-migrate-v<from>-to-v<to>-<UTC-RFC3339>.bak".
+// snapshotBytesKept limits together the snapshots that are kept only for their
+// number. The way back from the last upgrade does not count.
+const snapshotBytesKept = 20 << 30
+
+// SnapshotBeforeMigrate makes sure, before pending migrations run, that the
+// database can go back to the version it has now. On the first start of an
+// upgrade it writes "<db>.pre-migrate-v<from>-to-v<to>-<UTC-RFC3339>.bak"
+// beside the database. When an upgrade was interrupted, later starts keep that
+// one and make no other; see protectUpgrade.
 //
 // Skips silently when:
 //   - CREWSHIP_SKIP_MIGRATION_BACKUP=1 (operator opt-out)
@@ -35,18 +36,9 @@ const MigrationBackupRetention = 10
 // Silently continuing would leave the operator without a rollback point
 // exactly when they need one most.
 func SnapshotBeforeMigrate(ctx context.Context, db *DB, logger *slog.Logger) error {
-	if os.Getenv("CREWSHIP_SKIP_MIGRATION_BACKUP") == "1" {
-		logger.Info("skipping pre-migration backup (CREWSHIP_SKIP_MIGRATION_BACKUP=1)")
+	path := databaseFile(db)
+	if path == "" {
 		return nil
-	}
-
-	path := db.Path()
-	if path == "" || path == ":memory:" || strings.HasPrefix(path, "file::memory:") {
-		return nil
-	}
-	// Strip query string from DSN-style paths.
-	if i := strings.IndexByte(path, '?'); i >= 0 {
-		path = path[:i]
 	}
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -54,43 +46,21 @@ func SnapshotBeforeMigrate(ctx context.Context, db *DB, logger *slog.Logger) err
 		}
 		return fmt.Errorf("stat database file: %w", err)
 	}
-
-	fromVersion, toVersion, pending, err := pendingMigrationRange(ctx, db.DB)
+	_, _, pending, err := pendingMigrationRange(ctx, db.DB)
 	if err != nil {
 		return fmt.Errorf("inspect migration state: %w", err)
+	}
+	if err := continuesUpgrade(ctx, db.DB); err != nil {
+		return err
 	}
 	if pending == 0 {
 		return nil
 	}
-
-	backupPath := fmt.Sprintf(
-		"%s.pre-migrate-v%d-to-v%d-%s.bak",
-		path,
-		fromVersion,
-		toVersion,
-		time.Now().UTC().Format("20060102T150405Z"),
-	)
-
-	logger.Info(
-		"creating pre-migration snapshot",
-		"from_version", fromVersion,
-		"to_version", toVersion,
-		"pending", pending,
-		"backup", backupPath,
-	)
-
-	if err := snapshotDatabase(ctx, db.DB, backupPath); err != nil {
-		return fmt.Errorf("snapshot database: %w", err)
+	skip := os.Getenv("CREWSHIP_SKIP_MIGRATION_BACKUP") == "1"
+	if skip {
+		logger.Info("skipping pre-migration backup (CREWSHIP_SKIP_MIGRATION_BACKUP=1)")
 	}
-	if err := os.Chmod(backupPath, 0600); err != nil {
-		logger.Warn("chmod snapshot failed", "path", backupPath, "error", err)
-	}
-
-	if err := pruneOldSnapshots(path, MigrationBackupRetention, logger); err != nil {
-		// Non-fatal: the snapshot we just took is the one that matters.
-		logger.Warn("prune old snapshots failed", "error", err)
-	}
-	return nil
+	return protectUpgrade(ctx, db.DB, path, skip, logger)
 }
 
 // SnapshotTo copies the whole live database into dstPath with SQLite's online
@@ -357,44 +327,42 @@ func pendingMigrationRange(ctx context.Context, db *sql.DB) (from, to, pending i
 	return from, to, pending, nil
 }
 
-// pruneOldSnapshots keeps the most recent `keep` snapshots and deletes the
-// rest. Snapshots are matched by the prefix "<db>.pre-migrate-" so we never
-// touch unrelated files even if they happen to live in the same directory.
-func pruneOldSnapshots(dbPath string, keep int, logger *slog.Logger) error {
-	dir := filepath.Dir(dbPath)
-	base := filepath.Base(dbPath)
-	prefix := base + ".pre-migrate-"
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-
-	type snap struct {
-		path  string
-		mtime time.Time
-	}
-	var snaps []snap
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ".bak") {
+// pruneOldSnapshots deletes the oldest snapshots beyond the limits. It deletes
+// only what an upgrade recorded in this database made: attempts are oldest
+// first, and the last one is the way back that always stays. A snapshot with a
+// "<snapshot>.keep" file beside it stays too. Copies that are not whole do not
+// count, so they cannot push out a good one.
+func pruneOldSnapshots(ctx context.Context, dbPath string, attempts []upgradeAttempt, keep int, keepBytes int64, logger *slog.Logger) {
+	count, bytes := 1, int64(0) // the way back is one of the kept
+	for i := len(attempts) - 2; i >= 0; i-- {
+		if attempts[i].Snapshot == "" || filepath.Base(attempts[i].Snapshot) != attempts[i].Snapshot {
 			continue
 		}
-		info, err := e.Info()
+		path := filepath.Join(filepath.Dir(dbPath), attempts[i].Snapshot)
+		info, err := os.Lstat(path)
 		if err != nil {
 			continue
 		}
-		snaps = append(snaps, snap{path: filepath.Join(dir, e.Name()), mtime: info.ModTime()})
-	}
-	if len(snaps) <= keep {
-		return nil
-	}
-	sort.Slice(snaps, func(i, j int) bool { return snaps[i].mtime.After(snaps[j].mtime) })
-	for _, s := range snaps[keep:] {
-		if err := os.Remove(s.path); err != nil {
-			logger.Warn("remove old snapshot failed", "path", s.path, "error", err)
+		if _, err := os.Lstat(path + KeepSnapshotSuffix); !errors.Is(err, os.ErrNotExist) {
+			continue
 		}
+		// Only the very file that the upgrade made: its name, its digest in the
+		// database and in the manifest. One that is proven also has the
+		// attempt inside of it; a copy from the middle of an upgrade has not.
+		if attempts[i].SHA256 == "" || checkAttemptSnapshot(ctx, filepath.Dir(dbPath), attempts[i]) != nil {
+			continue
+		}
+		if count < keep && bytes+info.Size() <= keepBytes {
+			count, bytes = count+1, bytes+info.Size()
+			continue
+		}
+		for _, name := range []string{path, manifestPath(path)} {
+			if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+				logger.Warn("remove old snapshot failed", "path", name, "error", err)
+			}
+		}
+		logger.Info("removed an old snapshot", "path", path)
 	}
-	return nil
 }
 
 // PendingMigrations reports the schema upgrade a Migrate call would perform:

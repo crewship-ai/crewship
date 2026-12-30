@@ -128,7 +128,8 @@ type addMemberRequest struct {
 	Role   string `json:"role"`
 }
 
-// AddMember adds a user to the workspace with a specified role.
+// AddMember adds an existing account to the workspace with a specified role.
+// Only for an instance administrator; everybody else invites by address.
 // POST /api/v1/workspaces/{workspaceId}/members
 
 func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +138,21 @@ func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 
 	if !canRole(role, "manage") {
 		replyError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	actor := UserFromContext(r.Context())
+	if actor == nil {
+		replyError(w, 401, "Authentication required")
+		return
+	}
+	// An account joins a workspace after its person agrees, so everybody else
+	// invites. Decided before the id is looked at: the answer is the same
+	// whether an account has it or not.
+	if admin, _, err := instanceAdminStatus(r.Context(), h.db, actor.ID); err != nil {
+		replyInternalError(w, h.logger, "authorize member creation", err)
+		return
+	} else if !admin || !canScope(r.Context(), scopeInstanceAdmin) {
+		replyError(w, http.StatusForbidden, "Only an instance administrator can add an account by its ID. Invite the person by email address instead.")
 		return
 	}
 
@@ -177,11 +193,6 @@ func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actor := UserFromContext(r.Context())
-	if actor == nil {
-		replyError(w, 401, "Authentication required")
-		return
-	}
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		replyInternalError(w, h.logger, "begin member creation", err)
@@ -224,6 +235,11 @@ func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	memberID := generateCUID()
 
+	// First, because ending a place changes the revision of a membership.
+	if err := leaveGroupChatsTx(r.Context(), tx, workspaceID, req.UserID); err != nil {
+		replyInternalError(w, h.logger, "add member", err)
+		return
+	}
 	result, err := tx.ExecContext(r.Context(),
 		"INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
 		memberID, workspaceID, req.UserID, req.Role, now, now)
@@ -397,11 +413,18 @@ type invitationResponse struct {
 	Email       string       `json:"email"`
 	Role        string       `json:"role"`
 	InvitedBy   string       `json:"invited_by"`
-	Token       string       `json:"token"`
 	ExpiresAt   string       `json:"expires_at"`
 	AcceptedAt  *string      `json:"accepted_at"`
 	CreatedAt   string       `json:"created_at"`
 	Inviter     *inviterUser `json:"inviter,omitempty"`
+	// Approved: an instance administrator has checked the person.
+	Approved bool `json:"approved"`
+	// Delivery (creation and reissue): "email" or "administrator". Contacts
+	// are the instance administrators to ask in the second case.
+	Delivery string   `json:"delivery,omitempty"`
+	Contacts []string `json:"contacts,omitempty"`
+	// CancelledByUpgrade: the invitation has to be sent again.
+	CancelledByUpgrade bool `json:"cancelled_by_upgrade,omitempty"`
 }
 
 type inviterUser struct {
@@ -418,7 +441,7 @@ func (h *WorkspaceHandler) ListInvitations(w http.ResponseWriter, r *http.Reques
 
 	rows, err := h.db.QueryContext(r.Context(), `
 		SELECT wi.id, wi.workspace_id, wi.email, wi.role, wi.invited_by, wi.token,
-			wi.expires_at, wi.accepted_at, wi.created_at,
+			wi.expires_at, wi.accepted_at, wi.created_at, wi.approved_at IS NOT NULL,
 			u.id, u.email, u.full_name
 		FROM workspace_invitations wi
 		JOIN users u ON u.id = wi.invited_by
@@ -435,20 +458,20 @@ func (h *WorkspaceHandler) ListInvitations(w http.ResponseWriter, r *http.Reques
 	for rows.Next() {
 		var inv invitationResponse
 		var inviter inviterUser
+		var proof string
 		if err := rows.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role,
-			&inv.InvitedBy, &inv.Token, &inv.ExpiresAt, &inv.AcceptedAt, &inv.CreatedAt,
+			&inv.InvitedBy, &proof, &inv.ExpiresAt, &inv.AcceptedAt, &inv.CreatedAt, &inv.Approved,
 			&inviter.ID, &inviter.Email, &inviter.FullName); err != nil {
 			replyInternalError(w, h.logger, "scan invitation", err)
 			return
 		}
 		inv.Status = "pending"
-		if strings.HasPrefix(inv.Token, "revoked:") {
+		if strings.HasPrefix(proof, "revoked:") {
 			inv.Status = "revoked"
+			inv.CancelledByUpgrade = strings.HasPrefix(proof, invitationRevokedByUpgrade)
 		} else if expires, e := time.Parse(time.RFC3339, inv.ExpiresAt); e != nil || !expires.After(time.Now().UTC()) {
 			inv.Status = "expired"
 		}
-		// Redemption proof is issued only by creation/reissue, never roster reads.
-		inv.Token = ""
 		inv.Inviter = &inviter
 		result = append(result, inv)
 	}
@@ -469,6 +492,8 @@ type createInvitationRequest struct {
 	Rights     []access.Right `json:"rights"`
 	Email      string         `json:"email"`
 	Role       string         `json:"role"`
+	// ConfirmAdmin repeats that the invited person is to administer the workspace.
+	ConfirmAdmin bool `json:"confirm_admin"`
 }
 
 func generateToken() (string, error) {
@@ -483,24 +508,37 @@ func generateToken() (string, error) {
 // POST /api/v1/workspaces/{workspaceId}/invitations
 
 func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Request) {
-	workspaceID := WorkspaceIDFromContext(r.Context())
-	role := RoleFromContext(r.Context())
-	user := UserFromContext(r.Context())
-
-	if !canRole(role, "manage") {
+	if !canRole(RoleFromContext(r.Context()), "manage") {
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
-
 	var req createInvitationRequest
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
 
+	if inv, ok := h.createInvitation(w, r, req); ok {
+		// The code is never part of the answer: see deliverInvitation.
+		writeJSON(w, http.StatusCreated, inv)
+	}
+}
+
+// createInvitation records a pending invitation for this workspace. When it
+// reports false it has already answered the request.
+func (h *WorkspaceHandler) createInvitation(w http.ResponseWriter, r *http.Request, req createInvitationRequest) (inv invitationResponse, ok bool) {
+	workspaceID := WorkspaceIDFromContext(r.Context())
+	role := RoleFromContext(r.Context())
+	user := UserFromContext(r.Context())
+
+	if !canRole(role, "manage") {
+		replyError(w, http.StatusForbidden, "Forbidden")
+		return inv, false
+	}
+
 	if req.Email == "" {
 		replyError(w, http.StatusBadRequest, "email is required")
-		return
+		return inv, false
 	}
 	if req.Role == "" {
 		req.Role = "MEMBER"
@@ -510,11 +548,18 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	validInviteRoles := map[string]bool{"ADMIN": true, "MANAGER": true, "MEMBER": true, "VIEWER": true}
 	if !validInviteRoles[req.Role] {
 		replyError(w, http.StatusBadRequest, "role must be ADMIN, MANAGER, MEMBER, or VIEWER")
-		return
+		return inv, false
 	}
 	if req.Role == "ADMIN" && role != "OWNER" {
 		replyError(w, http.StatusForbidden, "Only workspace owner can invite with ADMIN role")
-		return
+		return inv, false
+	}
+	if req.Role == "ADMIN" && !req.ConfirmAdmin {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "An Admin manages people, crews, credentials and settings of this workspace. Confirm that this person should.",
+			"code":  "admin_confirmation_required",
+		})
+		return inv, false
 	}
 
 	if req.AccessMode == "" {
@@ -522,7 +567,7 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	}
 	if req.AccessMode != "trusted" && req.AccessMode != "restricted" || req.AccessMode == "trusted" && len(req.Rights) > 0 || req.AccessMode == "restricted" && req.Role == "ADMIN" {
 		replyError(w, 400, "Guest invitations require a non-administrator role")
-		return
+		return inv, false
 	}
 	if req.Rights == nil {
 		req.Rights = []access.Right{}
@@ -530,42 +575,42 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 
 	if user == nil {
 		replyError(w, http.StatusUnauthorized, "Authentication required")
-		return
+		return inv, false
 	}
 	ctx, publishAudit := withInvitationAudit(r.Context(), h.invitationJournal)
 	r = r.WithContext(ctx)
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		replyInternalError(w, h.logger, "begin invitation creation", err)
-		return
+		return inv, false
 	}
 	defer tx.Rollback()
 	liveRole, err := invitationIssuerRole(r.Context(), tx, user.ID, workspaceID)
 	if err == sql.ErrNoRows {
 		replyError(w, http.StatusForbidden, "Forbidden")
-		return
+		return inv, false
 	}
 	if err != nil {
 		replyInternalError(w, h.logger, "check live invitation issuer", err)
-		return
+		return inv, false
 	}
 	if req.Role == "ADMIN" && liveRole != "OWNER" {
 		replyError(w, http.StatusForbidden, "Only workspace owner can invite with ADMIN role")
-		return
+		return inv, false
 	}
 	if err = access.ValidateRights(r.Context(), tx, workspaceID, req.Rights); err != nil {
 		h.memberAccessError(w, err)
-		return
+		return inv, false
 	}
 
 	if h.license != nil {
 		if err := h.license.CheckMemberLimit(r.Context(), tx, workspaceID); err != nil {
 			if license.IsLimitError(err) {
 				replyError(w, http.StatusPaymentRequired, err.Error())
-				return
+				return inv, false
 			}
 			replyInternalError(w, h.logger, "check member limit for invitation", err)
-			return
+			return inv, false
 		}
 	}
 
@@ -577,11 +622,11 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	`, workspaceID, req.Email).Scan(&existingMemberID)
 	if err == nil {
 		replyError(w, http.StatusConflict, "User is already a member of this workspace")
-		return
+		return inv, false
 	}
 	if err != sql.ErrNoRows {
 		replyInternalError(w, h.logger, "check existing member by email", err)
-		return
+		return inv, false
 	}
 
 	var existingInviteID string
@@ -591,21 +636,21 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	`, workspaceID, req.Email).Scan(&existingInviteID)
 	if err == nil {
 		replyError(w, http.StatusConflict, "An active invitation already exists for this email")
-		return
+		return inv, false
 	}
 	if err != sql.ErrNoRows {
 		replyInternalError(w, h.logger, "check existing invitation", err)
-		return
+		return inv, false
 	}
 
 	now := time.Now().UTC()
-	expiresAt := now.Add(7 * 24 * time.Hour)
+	expiresAt := now.Add(invitationTTL)
 	invID := generateCUID()
 	token, err := generateToken()
 	token = "wi1_" + token
 	if err != nil {
 		replyInternalError(w, h.logger, "generate invitation token", err)
-		return
+		return inv, false
 	}
 
 	_, err = tx.ExecContext(r.Context(), `
@@ -615,26 +660,25 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 		expiresAt.Format(time.RFC3339), now.Format(time.RFC3339), req.AccessMode, marshalInvitationRights(req.Rights))
 	if err != nil {
 		replyInternalError(w, h.logger, "insert invitation", err)
-		return
+		return inv, false
 	}
 
 	if err := appendInvitationAudit(r.Context(), tx, journal.EntryInvitationCreated, workspaceID, user.ID, invID, req.Role, ""); err != nil {
 		replyInternalError(w, h.logger, "audit invitation creation", err)
-		return
+		return inv, false
 	}
 	if err = tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit invitation creation", err)
-		return
+		return inv, false
 	}
 	publishAudit()
-	writeJSON(w, http.StatusCreated, invitationResponse{
+	inv = invitationResponse{
 		Status:      "pending",
 		ID:          invID,
 		WorkspaceID: workspaceID,
 		Email:       req.Email,
 		Role:        req.Role,
 		InvitedBy:   user.ID,
-		Token:       token,
 		ExpiresAt:   expiresAt.Format(time.RFC3339),
 		CreatedAt:   now.Format(time.RFC3339),
 		Inviter: &inviterUser{
@@ -642,7 +686,9 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 			Email:    user.Email,
 			FullName: &user.Name,
 		},
-	})
+	}
+	h.deliverInvitation(r.Context(), &inv, token)
+	return inv, true
 }
 
 // departWorkspaceAuthorized removes a person from a workspace: their pages move first
@@ -740,6 +786,9 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 		  AND crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)
 	`, memberUserID, workspaceID); err != nil {
 		return false, fmt.Errorf("purge departing member's crew memberships: %w", err)
+	}
+	if err := leaveGroupChatsTx(ctx, tx, workspaceID, memberUserID); err != nil {
+		return false, err
 	}
 	if err := recordMemberRemovalTx(ctx, tx, workspaceID, memberUserID, actorID); err != nil {
 		return false, err

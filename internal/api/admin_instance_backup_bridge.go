@@ -82,7 +82,7 @@ func (e *instanceExecutor) Run(ctx context.Context, spec backupplan.RunSpec, pro
 		ServiceSnapshots: cfg.ServiceSnapshots,
 		OutputDir:        cfg.OutputDir, CrewshipVersion: cfg.CrewshipVersion, Actor: spec.Actor, Level: spec.ScopeLevel(),
 		Passphrase: spec.Passphrase, Recipients: spec.Recipients, Paths: cfg.Paths, RecoveryKit: kit,
-		DockerOps: cfg.DockerOps, CrewContainerName: cfg.CrewContainerName,
+		DockerOps: cfg.DockerOps, AppleContainers: cfg.AppleContainers, CrewContainerName: cfg.CrewContainerName,
 		Quiesce: e.h.quiesceController(), HoldCap: spec.HoldCap, BusyWait: instanceDrainWait,
 		Window: window, Progress: progress,
 		EnvMode: spec.EnvMode(), EnvInline: backup.EnvironmentInlineDefault(),

@@ -36,6 +36,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -47,7 +48,7 @@ import (
 //
 // Dual-path enforcement (PRD-SLASH-CAPABILITIES-2026 §6.5):
 //
-//   - User-initiated slash command (X-Caller-User-Id present): gate
+//   - A person proven by a signed X-Caller-User-Id: gate
 //     on the caller's routine.create capability. Denies with 403 and
 //     a user-attributed audit entry.
 //   - Autonomous-agent tool call (X-Caller-User-Id absent): gated HERE
@@ -167,6 +168,11 @@ func (h *RoutineInternalAdapter) CreateSchedule(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	crewID := r.URL.Query().Get("crew_id")
+	if !h.pipes.provenAgentCrew(w, r, wsID, &crewID) {
+		return
+	}
+
 	raw, e := io.ReadAll(http.MaxBytesReader(w, r.Body, maxExecBodyBytes))
 	if e != nil {
 		replyError(w, 400, "invalid schedule body")
@@ -182,11 +188,7 @@ func (h *RoutineInternalAdapter) CreateSchedule(w http.ResponseWriter, r *http.R
 		return
 	}
 	if source.Run != "" {
-		crew := InternalTokenCrewFromContext(r.Context())
-		if crew == "" {
-			crew = r.URL.Query().Get("crew_id")
-		}
-		key := internaltoken.DeriveAgentRunKey(h.runTokenSecret, wsID, crew)
+		key := internaltoken.DeriveAgentRunKey(h.runTokenSecret, wsID, crewID)
 		ws, agent, run, valid := internaltoken.ValidateAgentRunToken(key, r.Header.Get("X-Crewship-Run-Token"))
 		if !valid || ws != wsID || agent != source.Agent || run != source.Run {
 			replyError(w, 403, "source_run_identity_mismatch")
@@ -211,11 +213,9 @@ func (h *RoutineInternalAdapter) CreateSchedule(w http.ResponseWriter, r *http.R
 		}
 		r = r.WithContext(runauthority.WithOriginID(r.Context(), o.ID))
 	}
-	// Dual-path: user-attributed slash command vs autonomous-agent.
-	// CallerUserIDFromRequest returns non-empty when the chat-bridge /
-	// CLI repl propagated X-Caller-User-Id; empty for the agent
-	// tool-call surface.
-	callerID := CallerUserIDFromRequest(r)
+	// Dual-path: a person the request proves vs. the agent itself.
+	// CallerUserIDFromRequest is empty for the agent.
+	callerID := CallerUserIDFromRequest(r, wsID)
 	if callerID != "" {
 		if !requireCapabilityOrForbid(w, r, h.pipes.logger, h.pipes.db,
 			wsID, callerID,
@@ -225,7 +225,7 @@ func (h *RoutineInternalAdapter) CreateSchedule(w http.ResponseWriter, r *http.R
 	}
 
 	gate, ok := gateInternalAction(w, r, h.policy, h.pipes.logger,
-		r.URL.Query().Get("crew_id"), policy.ActionRoutineScheduleCreate, "Routine schedule creation")
+		crewID, policy.ActionRoutineScheduleCreate, "Routine schedule creation")
 	if !ok {
 		return
 	}
@@ -247,6 +247,7 @@ func (h *RoutineInternalAdapter) CreateSchedule(w http.ResponseWriter, r *http.R
 	// underlying CreateSchedule reads UserFromContext for attribution.
 	ctx := context.WithValue(r.Context(), ctxWorkspaceID, wsID)
 	ctx = context.WithValue(ctx, ctxRole, "MANAGER")
+	ctx = context.WithValue(ctx, ctxScheduleAgent{}, &pipeline.ScheduleAgent{Crew: crewID})
 	if callerID != "" {
 		// Real user identity for audit. Email is a debug-friendly
 		// placeholder; downstream code paths that need name/email

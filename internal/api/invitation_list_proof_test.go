@@ -31,7 +31,7 @@ func TestInvitationListingDoesNotDiscloseProof(t *testing.T) {
 	if json.Unmarshal(response.Body.Bytes(), &listed) != nil || len(listed) != 1 {
 		t.Fatal(response.Body.String())
 	}
-	if listed[0].Token != "" {
+	if strings.Contains(response.Body.String(), "sha256:") || strings.Contains(response.Body.String(), "tok-") {
 		t.Fatal("listing disclosed invitation redemption proof")
 	}
 	var stored string
@@ -40,7 +40,7 @@ func TestInvitationListingDoesNotDiscloseProof(t *testing.T) {
 	}
 }
 
-func TestInvitationIssuerReceivesProofOnlyOnCreation(t *testing.T) {
+func TestInvitationIssuerNeverReceivesTheCode(t *testing.T) {
 	db := setupTestDB(t)
 	inviter, workspace := seedInviter(t, db)
 	handler := NewWorkspaceHandler(db, newTestLogger())
@@ -57,8 +57,11 @@ func TestInvitationIssuerReceivesProofOnlyOnCreation(t *testing.T) {
 		}
 		if role == "OWNER" {
 			var invitation invitationResponse
-			if json.Unmarshal(rr.Body.Bytes(), &invitation) != nil || invitation.Token == "" {
-				t.Fatal("issuer missing creationproof")
+			if json.Unmarshal(rr.Body.Bytes(), &invitation) != nil || invitation.ID == "" || invitation.Delivery != invitationByAdministrator {
+				t.Fatalf("invitation = %s", rr.Body.String())
+			}
+			if body := rr.Body.String(); strings.Contains(body, "wi1_") || strings.Contains(body, `"token"`) {
+				t.Fatalf("the issuer was handed the code: %s", body)
 			}
 		}
 	}

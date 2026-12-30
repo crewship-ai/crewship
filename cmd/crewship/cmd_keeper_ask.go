@@ -19,9 +19,13 @@ var (
 type keeperAskResult struct {
 	RequestID string `json:"request_id" yaml:"request_id"`
 	Decision  string `json:"decision" yaml:"decision"`
-	Reason    string `json:"reason" yaml:"reason"`
 	RiskScore int    `json:"risk_score" yaml:"risk_score"`
+	// SecurityLevel is the level of the credential that was asked for.
+	SecurityLevel int `json:"security_level,omitempty" yaml:"security_level,omitempty"`
 }
+
+// keeperReasonHidden stands where the judge's own words would be.
+const keeperReasonHidden = "The reason is not shown."
 
 var keeperAskCmd = &cobra.Command{
 	Use:   "ask --agent <id> --crew <id> --credential <name> --intent <text>",
@@ -35,8 +39,9 @@ wording.
 
 It is the SAME path an agent's request travels: the tier floors apply, the
 decision lands on the audit trail, an escalation reaches the inbox, and the
-health window records it. So the verdict you see is the verdict an agent would
-have got, not an approximation of it.
+health window records it. One thing differs: no run asks, so the judge gets no
+conversation to read. An agent that asks in its chat can get another verdict, and
+a request the judge would allow for an L3 or L4 credential goes to a person.
 
 Two things it is good for beyond curiosity:
 
@@ -141,10 +146,12 @@ Examples:
 			case "ESCALATE":
 				colour = cli.Yellow
 			}
-			fmt.Printf("%s%s%s  risk %d\n", colour, out.Decision, cli.Reset, out.RiskScore)
-			if out.Reason != "" {
-				fmt.Printf("  %s\n", out.Reason)
+			level := ""
+			if out.SecurityLevel > 0 {
+				level = fmt.Sprintf(" · level %d", out.SecurityLevel)
 			}
+			fmt.Printf("%s%s%s  risk %d%s\n", colour, out.Decision, cli.Reset, out.RiskScore, level)
+			fmt.Printf("  %s%s%s\n", cli.Dim, keeperReasonHidden, cli.Reset)
 			if out.RequestID != "" {
 				fmt.Printf("  %sid %s — full record: crewship keeper history %s%s\n",
 					cli.Dim, out.RequestID, out.RequestID, cli.Reset)

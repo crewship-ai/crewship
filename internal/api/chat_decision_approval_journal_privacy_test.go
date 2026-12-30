@@ -47,8 +47,8 @@ func TestVerifiedRunApprovalJournalKeepsCurrentAudienceAndRetiredClassification(
 			t.Fatalf("hidden approval%s%d %s", tc.name, hidden.Code, hidden.Body.String())
 		}
 		if tc.name == "count" {
-			var count map[string]int
-			if json.Unmarshal(hidden.Body.Bytes(), &count) != nil || count["total"] != 0 {
+			var count struct{ Total int }
+			if json.Unmarshal(hidden.Body.Bytes(), &count) != nil || count.Total != 0 {
 				t.Fatalf("hidden approval count%s", hidden.Body.String())
 			}
 		}
@@ -57,8 +57,8 @@ func TestVerifiedRunApprovalJournalKeepsCurrentAudienceAndRetiredClassification(
 			t.Fatalf("allowed approval%s%d %s", tc.name, allowed.Code, allowed.Body.String())
 		}
 		if !tc.direct && tc.name == "count" {
-			var count map[string]int
-			if json.Unmarshal(allowed.Body.Bytes(), &count) != nil || count["total"] != 1 {
+			var count struct{ Total int }
+			if json.Unmarshal(allowed.Body.Bytes(), &count) != nil || count.Total != 1 {
 				t.Fatalf("allowed count%s", allowed.Body.String())
 			}
 		}

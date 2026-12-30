@@ -369,6 +369,10 @@ INSERT INTO pipeline_waitpoints (
 		// route's MANAGER tier: address who can act, not who gets a 403.
 		card.TargetRole = "ADMIN"
 	}
+	if req.OnlyUserID != "" {
+		card.TargetUserID, card.TargetRole = req.OnlyUserID, ""
+		card.Payload["who_can_act"] = []string{"user:" + req.OnlyUserID}
+	}
 	inbox.Insert(ctx, s.db, slog.Default(), card)
 	// Pre-create the listener channel so a fast CompleteApproval
 	// (somehow racing the WaitFor) doesn't get lost. Buffered 1

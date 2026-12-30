@@ -56,9 +56,32 @@ func (e *Executor) runCrewshipStep(ctx context.Context, step Step, render Render
 		}
 	}
 
+	if err := in.closedEvent.refuseAction(step); err != nil {
+		key := CrewshipApprovalStepKey(step.ID, CrewshipApprovalBinding(routineOperationKey(ctx, runID, step.ID), step.Action, args))
+		return "", 0, 0, stoppedApproval{stepKey: key, error: err}
+	}
+
 	if e.crewship == nil {
 		return "", 0, 0, fmt.Errorf("crewship step %q: no CrewshipActions wired on this executor "+
 			"(production wiring is ExecutorDeps.Crewship in cmd_start.go)", step.ID)
+	}
+
+	// Asked again before every call: another decision may take days.
+	agree := func() error { return nil }
+	if in.chatText != nil && carriesRunValues(templatesIn(step.Args, nil)...) {
+		sent, err := json.MarshalIndent(args, "", "  ")
+		if err != nil {
+			return "", 0, 0, fmt.Errorf("crewship step %q: %w", step.ID, err)
+		}
+		agree = func() error {
+			return e.agreeToSend(ctx, step, in, runID, depth, sending{
+				where: "Crewship, " + step.Action, readers: "Everybody in this workspace.", text: string(sent),
+			})
+		}
+		if err := agree(); err != nil {
+			// The action may have been approved before its values were asked about.
+			return "", 0, time.Since(stepStart).Milliseconds(), ofApproval(CrewshipApprovalStepKey(step.ID, CrewshipApprovalBinding(routineOperationKey(ctx, runID, step.ID), step.Action, args)), err)
+		}
 	}
 
 	req := CrewshipRequest{
@@ -101,7 +124,7 @@ func (e *Executor) runCrewshipStep(ctx context.Context, step Step, render Render
 	out, err := e.crewship.Do(ctx, req)
 	var held *CrewshipApprovalRequired
 	if errors.As(err, &held) {
-		return e.awaitCrewshipApproval(ctx, step, in, runID, depth, req, held, stepStart)
+		return e.awaitCrewshipApproval(ctx, step, in, runID, depth, req, held, stepStart, agree)
 	}
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("crewship step %q (%s): %w", step.ID, step.Action, err)
@@ -122,15 +145,15 @@ func (e *Executor) runCrewshipStep(ctx context.Context, step Step, render Render
 // that records the operation key with its write (#5332, routine step effects
 // in internal/api), so that second call is answered from the first write and
 // one approval authorises at most one write.
-func (e *Executor) awaitCrewshipApproval(ctx context.Context, step Step, in RunInput, runID string, depth int, req CrewshipRequest, held *CrewshipApprovalRequired, stepStart time.Time) (string, float64, int64, error) {
+func (e *Executor) awaitCrewshipApproval(ctx context.Context, step Step, in RunInput, runID string, depth int, req CrewshipRequest, held *CrewshipApprovalRequired, stepStart time.Time, agree func() error) (string, float64, int64, error) {
 	elapsed := func() int64 { return time.Since(stepStart).Milliseconds() }
 	if e.waitpoints == nil || runID == "" {
 		return "", 0, elapsed(), fmt.Errorf("crewship step %q: %w — no approval store is wired, so the routine cannot wait", step.ID, held)
 	}
 	token := req.ApprovalToken
+	binding := CrewshipApprovalBinding(req.OperationKey, req.Verb, req.Args)
 	if token == "" {
 		argsJSON, _ := json.Marshal(req.Args)
-		binding := CrewshipApprovalBinding(req.OperationKey, req.Verb, req.Args)
 		created, err := e.waitpoints.CreateApproval(ctx, WaitpointApprovalRequest{
 			WorkspaceID:   in.WorkspaceID,
 			PipelineRunID: runID,
@@ -149,43 +172,19 @@ func (e *Executor) awaitCrewshipApproval(ctx context.Context, step Step, in RunI
 			// The run may have died while the waitpoint was being written:
 			// whatever of it was stored must not stay actionable.
 			if ctx.Err() != nil {
-				e.cancelRunWaitpoints(runID)
+				e.cancelRunWaitpoints(ctx, runID)
 			}
 			return "", 0, elapsed(), fmt.Errorf("crewship step %q create approval: %w", step.ID, err)
 		}
 		token = created
 	}
-	if depth == 0 && in.Mode == ModeRun && e.runStore != nil && in.pipeline != nil {
-		park := true
-		if reader, ok := e.waitpoints.(WaitpointStatusReader); ok {
-			if st, serr := reader.WaitpointStatus(ctx, token); serr == nil && st != "pending" {
-				park = false
-			}
-		}
-		if park {
-			if err := e.runStore.MarkWaiting(ctx, runID, step.ID); err != nil {
-				return "", 0, elapsed(), fmt.Errorf("crewship step %q mark waiting: %w", step.ID, err)
-			}
-			return "", 0, elapsed(), &suspendError{token: token, stepID: step.ID}
-		}
-	}
-	e.signalHumanWait(ctx, in, runID, step.ID, token)
-	approved, err := e.waitpoints.WaitFor(ctx, token)
-	if ctx.Err() != nil {
-		// The run died mid-wait: cancel its waitpoints so the card stops
-		// being actionable, as the wait step does. Detached context — ctx
-		// is already cancelled.
-		e.cancelRunWaitpoints(runID)
-		return "", 0, elapsed(), ctx.Err()
-	}
+	approved, state, err := e.awaitDecision(ctx, step, in, runID, depth, token)
 	if err != nil {
-		return "", 0, elapsed(), fmt.Errorf("crewship step %q wait for approval: %w", step.ID, err)
+		return "", 0, elapsed(), err
 	}
 	if !approved {
-		if reader, ok := e.waitpoints.(WaitpointStatusReader); ok {
-			if st, serr := reader.WaitpointStatus(ctx, token); serr == nil && (st == "timed_out" || st == "cancelled") {
-				return "", 0, elapsed(), fmt.Errorf("crewship step %q (%s): approval %s", step.ID, step.Action, strings.ReplaceAll(st, "_", " "))
-			}
+		if state == "timed_out" || state == "cancelled" {
+			return "", 0, elapsed(), fmt.Errorf("crewship step %q (%s): approval %s", step.ID, step.Action, strings.ReplaceAll(state, "_", " "))
 		}
 		return "", 0, elapsed(), fmt.Errorf("crewship step %q (%s): approval denied", step.ID, step.Action)
 	}
@@ -195,12 +194,52 @@ func (e *Executor) awaitCrewshipApproval(ctx context.Context, step Step, in RunI
 	if err := e.checkStillAllowedToContinue(ctx, in); err != nil {
 		return "", 0, elapsed(), fmt.Errorf("crewship step %q (%s) after approval: %w", step.ID, step.Action, err)
 	}
+	if err := agree(); err != nil {
+		return "", 0, elapsed(), ofApproval(CrewshipApprovalStepKey(step.ID, binding), err)
+	}
 	req.ApprovalToken = token
 	out, err := e.crewship.Do(ctx, req)
 	if err != nil {
 		return "", 0, elapsed(), fmt.Errorf("crewship step %q (%s) after approval: %w", step.ID, step.Action, err)
 	}
 	return out, 0, elapsed(), nil
+}
+
+// awaitDecision parks a top-level run on token, or blocks a called one until it is
+// decided. state is the waitpoint's own when it was not approved.
+func (e *Executor) awaitDecision(ctx context.Context, step Step, in RunInput, runID string, depth int, token string) (approved bool, state string, err error) {
+	status := func() string {
+		if reader, ok := e.waitpoints.(WaitpointStatusReader); ok {
+			if st, serr := reader.WaitpointStatus(ctx, token); serr == nil {
+				return st
+			}
+		}
+		return ""
+	}
+	if depth == 0 && in.Mode == ModeRun && e.runStore != nil && in.pipeline != nil {
+		if st := status(); st == "" || st == "pending" {
+			if err := e.runStore.MarkWaiting(ctx, runID, step.ID); err != nil {
+				return false, "", fmt.Errorf("%s step %q mark waiting: %w", step.Type, step.ID, err)
+			}
+			return false, "", &suspendError{token: token, stepID: step.ID}
+		}
+	}
+	e.signalHumanWait(ctx, in, runID, step.ID, token)
+	approved, err = e.waitpoints.WaitFor(ctx, token)
+	if ctx.Err() != nil {
+		// The run died mid-wait: cancel its waitpoints so the card stops
+		// being actionable, as the wait step does. Detached context — ctx
+		// is already cancelled.
+		e.cancelRunWaitpoints(ctx, runID)
+		return false, "", ctx.Err()
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("%s step %q wait for approval: %w", step.Type, step.ID, err)
+	}
+	if !approved {
+		state = status()
+	}
+	return approved, state, nil
 }
 
 // approvalArgsShown bounds the arguments printed on the approval card.
@@ -317,8 +356,13 @@ func (e *Executor) checkStillAllowedToContinue(ctx context.Context, in RunInput)
 }
 
 // cancelRunWaitpoints cancels the run's pending waitpoints on a detached
-// context, for a run whose own context is already gone.
-func (e *Executor) cancelRunWaitpoints(runID string) {
+// context, for a run whose own context is already gone. A run that goes on in
+// the next server finds its card there again; a called routine starts anew,
+// under another id, and asks again.
+func (e *Executor) cancelRunWaitpoints(ctx context.Context, runID string) {
+	if registered, _ := ctx.Value(registeredRunKey{}).(string); registered == runID && e.runs.EndsWithServer(ctx) {
+		return
+	}
 	if wc, ok := e.waitpoints.(WaitpointCanceller); ok {
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, _ = wc.CancelWaitpointsForRun(cctx, runID)

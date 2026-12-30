@@ -13,6 +13,10 @@ import (
 // OpenPlainFile, a file that also has another name (a hard link).
 var ErrLink = errors.New("path is a link")
 
+// ErrNotRegular reports a folder, a named pipe, a socket or a device where a
+// regular file is required.
+var ErrNotRegular = errors.New("not a regular file")
+
 // afterPlainOpen is a test seam: it runs between an open and its check.
 var afterPlainOpen func(name string)
 
@@ -42,6 +46,26 @@ func OpenUnlinkedPath(root *os.Root, name string) (*os.File, error) {
 	return file, err
 }
 
+// OpenRegularFile opens the regular file at name below root for reading. Links
+// that stay inside root are followed, root refuses the others. Anything that
+// is not a regular file is refused, and a named pipe is refused without
+// waiting for a writer: whoever can write to the folder can create one.
+func OpenRegularFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
+	file, err := root.OpenFile(name, os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = ErrNotRegular
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	return file, info, nil
+}
+
 func openPlain(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	if !filepath.IsLocal(name) {
 		return nil, nil, fmt.Errorf("path is not local: %w", fs.ErrInvalid)
@@ -66,7 +90,7 @@ func openPlainLeaf(dir *os.Root, leaf string, flag int) (*os.File, fs.FileInfo, 
 		err = checkPlainEntry(dir, leaf, info)
 	}
 	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("not a regular file")
+		err = ErrNotRegular
 	}
 	if err != nil {
 		_ = file.Close()

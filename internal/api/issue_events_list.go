@@ -28,6 +28,8 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // maxIssueEventsPage bounds one response to a fixed, non-user-controlled
@@ -172,6 +174,7 @@ func (h *IssueHandler) ListEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if details.Valid {
+			details.String = setupfail.AgentWorkText(e.ActorType, details.String)
 			e.Details = &details.String
 		}
 		if payload.Valid {

@@ -88,7 +88,7 @@ func TestBackupLedgerReadFailure(t *testing.T) {
 			res, err := CreateBackup(t.Context(), db, CreateOptions{Scope: ScopeWorkspace, WorkspaceID: ws, OutputDir: dir, Actor: covAdminActor(), NoEncrypt: true})
 			if err == nil {
 				target := openMigratedDBCov(t)
-				restored, restoreErr := RestoreBackup(t.Context(), target, RestoreOptions{Path: res.Path, Actor: covAdminActor()})
+				restored, restoreErr := RestoreConfirmed(t.Context(), target, RestoreOptions{Path: res.Path, Actor: covAdminActor()})
 				t.Fatalf("published versions=%v restore success=%t error=%v imported=%d", res.Manifest.SchemaMigrationVersions, restored != nil, restoreErr, countRows(t, target, "SELECT count(*) FROM workspaces WHERE id=?", ws))
 			}
 			if res != nil || !strings.Contains(err.Error(), tc.want) || (tc.setup == "" && !errors.Is(err, errLedgerInterrupted)) {
@@ -134,7 +134,7 @@ func TestRestoreLedgerRead(t *testing.T) {
 			db := openMigratedDBCov(t)
 			target, c := interruptLedger(t, db, tc.failAt)
 			path := plaintextBundleFromDump(t, dump, tc.versions)
-			res, err := RestoreBackup(t.Context(), target, RestoreOptions{Path: path, Actor: covAdminActor()})
+			res, err := RestoreConfirmed(t.Context(), target, RestoreOptions{Path: path, Actor: covAdminActor()})
 			var name string
 			readErr := db.QueryRow("SELECT name FROM workspaces WHERE id=?", ws).Scan(&name)
 			if tc.want == "" {

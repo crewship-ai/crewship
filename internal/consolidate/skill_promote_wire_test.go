@@ -55,14 +55,13 @@ func TestWriteProposal_SkipsSkillStagingOnFirstRun(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
-	ids := seedEntries(t, db, w, "ws_x", "crew_y", 12, journal.EntryPeerEscalation)
+	ids := seedEntries(t, db, w, "ws_test", "crew_y", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"fresh","action":"a","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.95}]`
 	c := &Consolidator{DB: db, Journal: w, Summarizer: &stubSummarizer{Reply: reply}, Logger: quietLogger()}
 	tmp := t.TempDir()
 	cfg := Config{
-		WorkspaceID: "ws_x", CrewID: "crew_y", Since: time.Hour,
+		WorkspaceID: "ws_test", CrewID: "crew_y", Since: time.Hour,
 		MinEntries: 10, OutputDir: tmp, ProposalMode: true,
 	}
 	res, err := c.Run(context.Background(), cfg)

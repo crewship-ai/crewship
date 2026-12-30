@@ -17,7 +17,7 @@ The library at `/artifacts`, where the sidebar **Artifacts** link points, is alw
 
 | What | Needs |
 |---|---|
-| Apps made by an agent: the viewer, versions, history and restore | the workspace flag `artifact_projects` (on by default, unless a manager turned it off; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on) |
+| Apps made by an agent: the viewer, versions, history and restore | the workspace flag `artifact_projects` (on by default, unless disabled; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on) |
 | Live data in an App, and the templates that use it | the switch above, plus the workspace flag `artifact_dashboard_data` (on by default; `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` forces it on). Without it, the App opens and shows no live numbers. |
 | Slide decks in the viewer | the first switch above. **New artifact** does not offer new decks at present. |
 | Designs: editing. An existing Design is listed and opens read-only without them. **New artifact** does not offer new Designs at present. | build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`, and the workspace flag `artifacts_design` (or `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`) |
@@ -326,8 +326,9 @@ the library shows **This artifact is not available.**
      screen. **Presentation** stays **Off** until
      DeckCraft is installed. Slides you already have keep opening.
 
-A new artifact starts as **Only you until you share it**. If you picked a
-folder, it starts as **People with access to** that folder.
+Without a folder, you and the workspace owners and admins can open the
+new artifact. Others can open it only after you share it. If you pick a
+folder, the dialog shows **People with access to** that folder.
 
 Who can create: an Owner, Admin or Manager, or a member with the
 `page.create` capability. The server checks this on every create. A member
@@ -492,7 +493,7 @@ archived items, except a blank item you created yourself.
 
 | You see | Why | What to do |
 |---|---|---|
-| A project does not open | Projects are turned off for this workspace | Run `crewship feature-flag inherit artifact_projects` (or `enable`) |
+| A project does not open | Projects are turned off for this workspace | Ask a workspace owner or admin to run `crewship feature-flag enable artifact_projects` |
 | The **New artifact** menu shows a kind as **Off**, or lacks it | That kind's build flag or workspace switch is off, or you can't create artifacts | See the table at the top of this page |
 | **This artifact isn't available** | The artifact was archived, or you are not allowed to see that version | Ask the owner to share it with you |
 | **Saving is paused** | The history or a single version reached its limit | Ask an agent to make the artifact smaller, or save a copy |

@@ -44,11 +44,7 @@ import (
 func openFactoryTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db := openResumeTestDB(t)
-	installSchedulePendingSchema(t, db)
 	installExecutionSchema(t, db)
-	if _, err := db.ExecContext(context.Background(), scheduleSchemaSQL); err != nil {
-		t.Fatalf("schedule schema: %v", err)
-	}
 	// A factory-wired executor wires the idempotency store whenever DB != nil
 	// (NewWiredExecutor), so the rig must carry the idempotency table to match
 	// production — the cron/deferred trigger paths now always set a key.
@@ -125,6 +121,7 @@ func fullExecutorDeps(t *testing.T, db *sql.DB, runner AgentRunner) ExecutorDeps
 			return &stubVerdictProviderForFactoryTest{}, "claude-haiku-4-5", 0
 		},
 		VerdictWG: &sync.WaitGroup{},
+		Lifetime:  context.Background(),
 	}
 }
 
@@ -215,6 +212,8 @@ func TestNewWiredExecutor_WiresEveryDependency(t *testing.T) {
 		// production reads or needs it, and wiring it in the factory
 		// would mean shipping a hook that fires on every busy resume.
 		"onResumeSlotBusy":           "test-only resume-retry rendezvous; production never sets it",
+		"beforeResumeClaim":          "test-only rendezvous before a parked run is claimed; production never sets it",
+		"afterLeft":                  "test-only rendezvous for a cancel just after a run was left for the next server; production never sets it",
 		"afterResumeRegistryAcquire": "test-only cancel/resume rendezvous (#2910); production never sets it",
 	}
 	v := reflect.ValueOf(exec).Elem()
@@ -295,16 +294,11 @@ func TestSchedulerFire_WaitApprovalStep_ParksAsWaiting(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	scheduler := NewPipelineScheduler(NewScheduleStore(db), store, exec, logger)
 
+	sched := saveTestFireSchedule(t, scheduler, p.ID)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scheduler.fireOne(ctx, &Schedule{
-			ID:               "psched_wait",
-			WorkspaceID:      "ws_test",
-			TargetPipelineID: p.ID,
-			CronExpr:         "0 8 * * *",
-			Timezone:         "UTC",
-		})
+		scheduler.fireOne(ctx, sched)
 	}()
 	select {
 	case <-done:

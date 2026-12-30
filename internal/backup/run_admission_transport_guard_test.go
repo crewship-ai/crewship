@@ -82,7 +82,7 @@ func TestRunAdmissionClosedBundleBeforeForkReplace(t *testing.T) {
 				if mode == "replace" {
 					opts.Replace = true
 				}
-				_, e = RestoreBackup(t.Context(), db, opts)
+				_, e = RestoreConfirmed(t.Context(), db, opts)
 				after, re := os.ReadFile(path)
 				if !errors.Is(e, ErrRunAdmissionTransportClosed) || re != nil || !bytes.Equal(original, after) || before != admissionGuardSnapshot(t, db) {
 					t.Fatalf("closed bundle modified source/target: %v read=%v", e, re)
@@ -193,7 +193,7 @@ func TestRunAdmissionNativeEmptyBundleCompatibility(t *testing.T) {
 			if mode == "replace" {
 				opts.Replace = true
 			}
-			result, e := RestoreBackup(t.Context(), db, opts)
+			result, e := RestoreConfirmed(t.Context(), db, opts)
 			after, re := os.ReadFile(path)
 			if e != nil || result == nil || re != nil || !bytes.Equal(original, after) || before != admissionGuardSnapshot(t, db) {
 				t.Fatalf("native empty bundle compatibility: %v read=%v", e, re)

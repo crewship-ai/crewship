@@ -16,6 +16,7 @@ before I file an issue?" workflow.
 crewship doctor [--codex-crew ID] [--fix] [--json] [--no-color]
 crewship doctor cleanup
 crewship doctor execution-origins
+crewship doctor automation-stops
 ```
 
 Any other word after `doctor` is an error (`unknown command`). Earlier
@@ -28,6 +29,26 @@ like an answer about Codex.
 | `--fix` | `bool` | `false` | Attempt safe auto-repairs while running the checks. Currently creates the missing data directory; future checks may opt in. |
 | `--json` | `bool` | `false` | Emit machine-readable JSON to stdout instead of the colored human table. Each check lands as a `snake_case`-keyed object — ideal for piping into `jq` or a healthcheck. |
 | `--no-color` | `bool` | `false` | Disable ANSI colours. **Global root flag** (not doctor-specific), available on every command. Automatically enabled when stdout is not a TTY (no need to pass the flag in CI / log-collection scripts). |
+
+## `crewship doctor setup-links`
+
+Shows which accounts the upgrade to `v0.1.0-rc.6` suspends or lists, and why. It
+reads the local database and changes nothing. Run it with the new version before you
+upgrade, as the account that runs Crewship:
+
+```bash
+crewship doctor setup-links
+crewship doctor setup-links -f json
+```
+
+When the upgrade would leave no instance administrator who can sign in, the
+first lines say so and show the command that helps. In JSON `administrator_left`
+is then `no`, or `none_named` when nobody was ever named administrator and
+renewed access alone does not help. An installation with no users reports
+`no_accounts` without a recovery warning. After the upgrade, the
+*suspended accounts* row of `crewship doctor` warns until each of these people
+is settled. See
+[Accounts suspended by the upgrade](/guides/upgrades#accounts-suspended-by-the-upgrade).
 
 ## Exit codes
 
@@ -387,9 +408,22 @@ environment variable's value or a message body.
 | `CREDENTIAL_NOT_DELIVERED` | WARN | Agents have a credential granted or linked to them that their runs do not receive: its name cannot be an environment variable, another credential already uses the variable, or the crew's network allowlist does not cover its approved hosts. | `crewship agent credential-readiness <slug>` |
 | `NETWORK_REQUESTS_OK` | PASS | No network request has waited for approval longer than 15 minutes. | |
 | `NETWORK_REQUESTS_PENDING` | WARN | Network requests waiting longer than that; the agents cannot reach those hosts. | `crewship crew network requests <crew>` |
+| `GITHUB_BROKER_OFF` | INFO | Agents receive GitHub tokens in their environment: `credentials.github_broker` is off. | |
+| `GITHUB_BROKER_ON` | PASS | The broker keeps the workspace's GitHub tokens out of agents. | |
+| `GITHUB_BROKER_PARTIAL` | WARN | The broker is on, but credentials that look like GitHub ones are of a type it does not cover. They are named. | Store the token as a CLI token |
+| `GITHUB_BROKER_NOT_READ` | INFO | The GitHub credentials or the routines that use them could not be read. | |
+| `GITHUB_ROUTINES_AFFECTED` | INFO or WARN | Saved routines use a GitHub token. INFO while the broker is off: turning it on would stop them. WARN while it is on: they are refused. Routines that belong to one crew or chat are counted, not named. | Let an agent step use `gh` or `git` |
+| `CREW_NETWORKS_SEPARATE` | PASS | Every crew was to have its own network and every running crew is on it. | |
+| `CREW_NETWORKS_SHARED` | WARN | Crews are to share one network, all of them or all but the picked ones. The message says who chose that, which running crews are on it now and, where separate networks are not available, why. | Set `CREWSHIP_CREW_NETWORK_ALL=true` and restart the server. |
+| `CREW_NETWORKS_PENDING` | WARN | Running crews are not on the network they should be on: not on their own yet, or still on it after the setting was turned off. | `crewship crew restart-agents <crew>` |
+| `CREW_NETWORKS_UNAVAILABLE` | FAIL | Every crew, or the picked ones, must have their own network, but this deployment cannot create one, so they do not start. | Fix the reason in the message, or set `CREWSHIP_CREW_NETWORK_ALL=false` and empty `CREWSHIP_CREW_NETWORK_CREWS`. |
+| `CREW_NETWORKS_NOT_PROBED` | INFO | The runtime does not report crew networks, or did not answer. | |
 | `CREW_CONTAINERS_OK` | PASS | No crew container is in an error state. A stopped crew is idle, not broken. | |
 | `CREW_CONTAINER_ERROR` | FAIL | A crew or sidecar container is in an error state. | `crewship crew containers <crew>` |
 | `CREW_CONTAINERS_NOT_PROBED` | INFO | The runtime does not list crew containers. | |
+| `COMPOSIO_SERVER_KEY_UNUSED` | WARN | `COMPOSIO_API_KEY` (or `composio.api_key`) is set, but every workspace uses its own key. | Revoke the key in Composio, together with every earlier one, and remove it from the server. |
+| `COMPOSIO_OLD_KEYS` | WARN | An upgrade suspended stored Composio keys that may be copies of a key shared by every workspace. The warning stays while they are stored, because the server can't check whether that key was revoked. | Revoke every key the server ever had in Composio. |
+| `COMPOSIO_OLD_KEYS_UNKNOWN` | INFO | No such key is set now. Whether one was set earlier can't be checked. | If there was one, revoke it in Composio. |
 
 The CLI adds its own codes when it cannot ask the server: `SERVER_NOT_SIGNED_IN`,
 `SERVER_ROLE_REQUIRED`, `SERVER_TOO_OLD`, `SERVER_UNREACHABLE`, `SERVER_WORKSPACE_NOT_FOUND`, `SERVER_ERROR`
@@ -522,3 +556,33 @@ NULL origins whose autonomy cannot be inferred, and unavailable validation.
 executor and action-specific permissions are still unchecked. This inventory
 is not an exact deployment-impact prediction or approval to deploy. Re-admission
 requires the existing authorized workflow; this command cannot perform it.
+
+## `crewship doctor automation-stops`
+
+Lists the automations whose routine would stop, or do less, when an event that
+not everybody may read starts it. Run it before an upgrade with the new version
+of the CLI, or any time after. See
+[what such a run still does](/guides/automations).
+
+```bash
+crewship doctor automation-stops
+crewship doctor automation-stops --json --limit 1000
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--limit` | `200` | Maximum automations, and pairs of an agent and a routine, to list, from 1 to 1000 of each. The totals count all of them. |
+| `--json` | `false` | Emit the list as JSON. Global output format flags also work. |
+
+It opens the local database read-only and changes nothing. The list has the names
+of automations, agents, routines and steps, and a reason for each. It has no
+prompts, inputs, messages or credentials.
+
+| Field | Meaning |
+| --- | --- |
+| `automations` | Enabled rules on an event that can be private. The same rule runs as before when its event is open to the workspace. |
+| `unattended_agents` | Agents with a schedule, a webhook or an open issue, and routines they started before that hand on values. One record for each pair of an agent and a routine, so an agent can be listed more than once. Nothing stops them now. |
+| `effect` | `stops`: the run ends at that step. `without_text`: the notice or issue is made without the text. `not_saved`: the value is not kept for the next run. `unknown`: the rule or the routine is missing or cannot be read. |
+
+The list comes from the rules and routines as they are now. It cannot tell how
+often an event will be private, or what an agent will start for the first time.

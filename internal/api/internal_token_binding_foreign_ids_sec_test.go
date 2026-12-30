@@ -23,6 +23,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 )
 
 // foreignIDsHandlers builds every handler under test against the shared
@@ -188,35 +190,6 @@ func TestSecBinding_SameWorkspaceBodyIDsOK(t *testing.T) {
 			},
 			wantCode: http.StatusCreated,
 		},
-		{
-			name: "pipeline internal save own author crew",
-			body: func(ids scopeIDs) map[string]any {
-				def := map[string]any{
-					"name": "legit-pipe",
-					"steps": []map[string]any{
-						{"id": "a", "type": "agent_run", "agent_slug": "aagent", "prompt": "hi"},
-					},
-				}
-				// #1371: mint a save_token over the exact definition bytes the
-				// body will carry (json.Marshal is deterministic for maps, so
-				// the standalone hash matches the RawMessage the handler decodes)
-				// + the author crew. A master token leaves author_crew_id as
-				// supplied, so the subject binds to ids.crewA.
-				defBytes, _ := json.Marshal(def)
-				token := signSaveToken([]byte(testSaveTokenSecret1371), ids.wsA,
-					definitionHashHex(defBytes), internalSaveTokenSubject(ids.crewA), time.Now())
-				return map[string]any{
-					"workspace_id": ids.wsA, "slug": "legit-pipe", "name": "Legit",
-					"author_crew_id": ids.crewA,
-					"save_token":     token,
-					"definition":     def,
-				}
-			},
-			handler: func(_ *AssignmentHandler, _ *QueryHandler, ph *PipelineHandler) http.HandlerFunc {
-				return ph.InternalSave
-			},
-			wantCode: http.StatusCreated,
-		},
 	}
 
 	for _, tc := range cases {
@@ -234,6 +207,56 @@ func TestSecBinding_SameWorkspaceBodyIDsOK(t *testing.T) {
 			}
 			if rr.Code == http.StatusForbidden {
 				t.Fatalf("same-workspace request hit the binding 403 — over-blocking; body=%s", rr.Body.String())
+			}
+		})
+	}
+}
+
+// Only runs with a crew receive a crew-bound token. The same saved
+// definition and author must be accepted only in that scope.
+func TestSecBinding_InternalSaveAuthorCrew(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		crewBound bool
+		want      int
+	}{
+		{"crew token", true, http.StatusCreated},
+		{"workspace token", false, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ids, _, _, ph := foreignIDsHandlers(t)
+			def := json.RawMessage(`{"name":"legit-pipe","steps":[{"id":"a","type":"agent_run","agent_slug":"aagent","prompt":"hi"}]}`)
+			body, err := json.Marshal(map[string]any{
+				"workspace_id": ids.wsA, "slug": "legit-pipe", "name": "Legit",
+				"author_crew_id": ids.crewA, "definition": def,
+				"save_token": signSaveToken([]byte(testSaveTokenSecret1371), ids.wsA, definitionHashHex(def), internalSaveTokenSubject(ids.crewA), time.Now()),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := boundReq(http.MethodPost, "/x", body, scopeMaster, ids.wsA)
+			if tc.crewBound {
+				req.Header.Set("X-Internal-Token", internaltoken.DeriveCrewToken(scopeMaster, ids.wsA, ids.crewA))
+			}
+			rr := httptest.NewRecorder()
+			h.requireInternal(http.HandlerFunc(ph.InternalSave)).ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("status %d, want %d: %s", rr.Code, tc.want, rr.Body)
+			}
+			if !tc.crewBound {
+				var detail struct {
+					Code string `json:"code"`
+				}
+				if json.Unmarshal(rr.Body.Bytes(), &detail) != nil || detail.Code != "other_crew" {
+					t.Fatalf("unexpected denial: %s", rr.Body)
+				}
+			}
+			var n int
+			if err := h.db.QueryRow(`SELECT count(*) FROM pipelines WHERE workspace_id=? AND slug='legit-pipe' AND author_crew_id=?`, ids.wsA, ids.crewA).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if tc.crewBound && n != 1 || !tc.crewBound && n != 0 {
+				t.Fatalf("saved rows = %d", n)
 			}
 		})
 	}

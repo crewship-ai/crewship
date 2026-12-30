@@ -45,10 +45,38 @@ it.each([
  expect(screen.getByRole("alert")).not.toHaveTextContent("unavailable")
  expect(window.sessionStorage.getItem("crewship.pending-invitation")).toBe("synthetic-proof");expect(router.replace).not.toHaveBeenCalled()
 })
-it("does not send a request without a token and says the link is incomplete",()=>{
+it("says so when there is neither a link nor an approved invitation",async()=>{
+ vi.mocked(serverFetch).mockResolvedValue(new Response("[]"))
  window.history.replaceState({},"","/join");render(<JoinPage/>)
- expect(screen.getByRole("heading",{name:"This invitation link is incomplete"})).toBeVisible()
- expect(screen.queryByRole("button",{name:"Accept invitation"})).not.toBeInTheDocument();expect(serverFetch).not.toHaveBeenCalled()
+ expect(await screen.findByRole("heading",{name:"No invitation to accept"})).toBeVisible()
+ expect(screen.queryByRole("button",{name:"Accept invitation"})).not.toBeInTheDocument();expect(serverFetch).toHaveBeenCalledTimes(1)
+})
+it.each([
+ ["a server error",async()=>new Response('{"error":"x"}',{status:500})],
+ ["no connection",async()=>{throw new TypeError("offline")}],
+])("tells %s apart from having no invitation and reads again",async(_name,answer)=>{
+ vi.mocked(serverFetch).mockImplementationOnce(answer)
+  .mockResolvedValueOnce(new Response('[{"id":"i1","workspace_name":"First","role_meaning":"m","guest":false}]'))
+ window.history.replaceState({},"","/join");render(<JoinPage/>)
+ expect(await screen.findByText(/could not be read/)).toBeVisible()
+ expect(screen.queryByText("No invitation to accept")).not.toBeInTheDocument()
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Try again"}))})
+ expect(await screen.findByLabelText(/First/)).toBeVisible()
+ expect(screen.getByRole("button",{name:"Accept invitation"})).toBeEnabled()
+})
+it("without a link offers what was approved for the account and accepts the chosen one",async()=>{
+ vi.mocked(serverFetch).mockImplementation(async(url)=>String(url).endsWith("/invitations")
+  ?new Response(JSON.stringify([{id:"i1",workspace_name:"First",role_meaning:"Member",guest:false},{id:"i2",workspace_name:"Second",role_meaning:"Manager",guest:false}]))
+  :new Response('{"error":"Invitation unavailable"}',{status:404}))
+ window.history.replaceState({},"","/join");render(<JoinPage/>)
+ fireEvent.click(await screen.findByLabelText(/Second/))
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Accept invitation"}))})
+ expect(JSON.parse(String(vi.mocked(serverFetch).mock.calls[1][1]?.body))).toEqual({invitation_id:"i2"})
+})
+it("without a link asks a signed-out person to sign in",async()=>{
+ vi.mocked(serverFetch).mockResolvedValue(new Response("{}",{status:401}))
+ window.history.replaceState({},"","/join");render(<JoinPage/>)
+ expect(await screen.findByText("Sign in first. You'll come back here.")).toBeVisible()
 })
 it("401 shows Sign in as primary and keeps the token for return",async()=>{
  vi.mocked(serverFetch).mockResolvedValue(new Response('{}',{status:401}))

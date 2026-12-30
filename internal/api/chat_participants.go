@@ -115,6 +115,8 @@ ORDER BY p.joined_at ASC, p.user_id ASC`, chatID)
 	writeJSON(w, http.StatusOK, map[string]any{"participants": out})
 }
 
+const privateArtifactChatStaysPrivate = "This chat was used for a private artifact, so nobody can be added to it. Start a new chat to work together. Nothing was changed."
+
 func (h *ChatParticipantsHandler) Add(w http.ResponseWriter, r *http.Request) {
 	chatID := r.PathValue("chatId")
 	user := UserFromContext(r.Context())
@@ -164,6 +166,24 @@ func (h *ChatParticipantsHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// A chat with a private artifact is readable only while it is private, and
+	// that mark never goes away. As a group it would close for everybody, its
+	// author included. Checked inside the transaction that makes the change, so
+	// that no artifact can start in between.
+	private, err := chataudience.ResolvePrivateArtifactContext(r.Context(), tx, ws, chatID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		replyError(w, http.StatusNotFound, "chat not found")
+		return
+	case errors.Is(err, chataudience.ErrPrivateArtifactContext), err == nil && private.Sealed:
+		replyError(w, http.StatusConflict, privateArtifactChatStaysPrivate)
+		return
+	case err != nil:
+		h.logger.Error("add participant: private artifact context", "err", err)
+		replyError(w, http.StatusInternalServerError, "internal")
+		return
+	}
 
 	// Make sure the chat creator is recorded as an owner participant too, so a
 	// freshly promoted group lists everyone (the owner is otherwise implicit).

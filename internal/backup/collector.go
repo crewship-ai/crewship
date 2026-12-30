@@ -27,12 +27,41 @@ type CrewTarget struct {
 	ConfigHash         string
 	AgentCount         int
 	// ContainerMissing is set by CreateBackup's daemon probe when a
-	// crew that HAD a provisioned container (CachedImageDigest set)
-	// has none on the daemon. It feeds the manifest's per-crew
+	// crew that HAD a container (see provisioned) has none on the daemon. It feeds the manifest's per-crew
 	// container_missing flag so an operator reading a bundle can tell
 	// "files omitted because the container is gone" from "files
 	// omitted because this crew never had any" (#2612).
 	ContainerMissing bool
+	// HasRun: the journal holds a completed run of this crew. A crew on a
+	// ready-made image has no CachedImageDigest, so when its container is not
+	// read this is the only sign that there was one.
+	HasRun bool
+	// RunUnknown: the journal could not be read, which is not the same as a
+	// journal without a run.
+	RunUnknown bool
+}
+
+// provisioned reports whether files may be missing when the crew's container
+// is not read: it had a container, or it cannot be told that it had none.
+func (c CrewTarget) provisioned() bool {
+	return c.CachedImageDigest != "" || c.HasRun || c.RunUnknown
+}
+
+// loadCrewRan fills HasRun, or RunUnknown when the journal cannot be read. The
+// read error becomes a named gap of the bundle, never "has not run".
+func loadCrewRan(ctx context.Context, db *sql.DB, c *CrewTarget) error {
+	err := db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM journal_entries WHERE crew_id = ? AND entry_type = 'run.completed')`, c.ID,
+	).Scan(&c.HasRun)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	c.HasRun, c.RunUnknown = false, true
+	slog.Warn("backup: cannot read whether this crew ever ran", "crew", c.Slug, "error", err)
+	return nil
 }
 
 // WorkspaceTarget describes the workspace being backed up along with
@@ -43,6 +72,13 @@ type WorkspaceTarget struct {
 	Slug        string
 	Name        string
 	CrewTargets []CrewTarget
+	// NoContainerRuntime: the server had no connection to a container
+	// runtime, so no crew container could be looked at (as opposed to one
+	// that was looked for and is gone).
+	NoContainerRuntime bool
+	// AppleContainers: the crews run in Apple containers, which a backup
+	// cannot read at all. Nothing the operator does changes that.
+	AppleContainers bool
 }
 
 // Paths inside the crew container that the collector harvests. These
@@ -355,6 +391,9 @@ func LoadWorkspaceTarget(ctx context.Context, db *sql.DB, workspaceID string, cr
 		_ = db.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM agents WHERE crew_id = ?`, c.ID,
 		).Scan(&c.AgentCount)
+		if err := loadCrewRan(ctx, db, &c); err != nil {
+			return nil, err
+		}
 		wt.CrewTargets = append(wt.CrewTargets, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -388,6 +427,9 @@ func LoadCrewTarget(ctx context.Context, db *sql.DB, crewID string, crewContaine
 	_ = db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM agents WHERE crew_id = ?`, crew.ID,
 	).Scan(&crew.AgentCount)
+	if err := loadCrewRan(ctx, db, &crew); err != nil {
+		return nil, err
+	}
 
 	var wt WorkspaceTarget
 	wt.CrewTargets = []CrewTarget{crew}

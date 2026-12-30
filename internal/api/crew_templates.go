@@ -24,6 +24,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 )
 
 // errTemplateNotFound is returned by deployCrewTemplate when the slug doesn't exist.
@@ -118,7 +119,7 @@ func (o deployOverrides) modelFor(agentProvider, templateModel string) string {
 	return m
 }
 
-func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j journal.Emitter, wsID, templateSlug, crewName, crewSlugInput string, overrides deployOverrides) (*deployCrewResult, error) {
+func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j journal.Emitter, wsID, creatorID, templateSlug, crewName, crewSlugInput string, overrides deployOverrides) (*deployCrewResult, error) {
 	crewSlug := crewSlugInput
 	if crewSlug == "" {
 		crewSlug = slugify(crewName)
@@ -179,6 +180,9 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 		crewID, wsID, crewName, crewSlug, icon, color, database.DefaultCrewNetworkMode, now, now); err != nil {
 		return nil, fmt.Errorf("create crew: %w", err)
 	}
+	if err = addCrewCreatorTx(ctx, tx, wsID, crewID, creatorID, now); err != nil {
+		return nil, err
+	}
 
 	var agentIDs []string
 	for _, a := range agents {
@@ -203,15 +207,18 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 		if _, err = tx.ExecContext(ctx, `
 			INSERT INTO agents (id, workspace_id, crew_id, name, slug, role_title, agent_role,
 				cli_adapter, llm_provider, llm_model, tool_profile, system_prompt_legacy,
-				timeout_seconds, memory_enabled, webhook_secret, avatar_seed, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				timeout_seconds, memory_enabled, webhook_secret, avatar_seed, created_by_user_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
 			agentID, wsID, crewID, a.Name, agentSlug, a.RoleTitle, a.AgentRole,
 			a.CLIAdapter, a.LLMProvider, overrides.modelFor(a.LLMProvider, a.LLMModel), a.ToolProfile, a.SystemPrompt,
-			1800, true, webhookSecret, avatarstyle.Seed(nil, agentSlug), now, now); err != nil {
+			1800, true, webhookSecret, avatarstyle.Seed(nil, agentSlug), creatorID, now, now); err != nil {
 			return nil, fmt.Errorf("create agent %s: %w", a.Name, err)
 		}
 		if err := bundled.AssignDefaultCraftSkill(ctx, tx, agentID); err != nil {
 			return nil, fmt.Errorf("assign default Craft skill to %s: %w", a.Name, err)
+		}
+		if err := triggerauthor.Save(ctx, tx, triggerauthor.AgentWebhook, agentID, wsID, creatorID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -662,7 +669,11 @@ func (h *CrewTemplateHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 		}
 		overrides = deployOverrides{Provider: provider.provider, CLIAdapter: body.CLIAdapter, LLMModel: strings.TrimSpace(body.LLMModel)}
 	}
-	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, h.journal, wsID, slug, body.CrewName, body.CrewSlug, overrides)
+	creatorID := ""
+	if u := UserFromContext(r.Context()); u != nil {
+		creatorID = u.ID
+	}
+	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, h.journal, wsID, creatorID, slug, body.CrewName, body.CrewSlug, overrides)
 	if err != nil {
 		if errors.Is(err, errTemplateNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "Template not found")

@@ -240,7 +240,8 @@ var TableCategory = map[string]string{
 	"crew_file_grants": CategoryAgents,
 	"crew_file_events": CategoryAgents, "crew_file_trash": CategoryAgents,
 	"agents": CategoryAgents, "crew_connections": CategoryAgents, "crew_mcp_servers": CategoryAgents,
-	"agent_skills": CategoryAgents, "agent_mcp_bindings": CategoryAgents, "agent_config_history": CategoryAgents, "agent_slug_reservations": CategoryAgents,
+	"agent_approval_owners": CategoryAgents,
+	"agent_skills":          CategoryAgents, "agent_mcp_bindings": CategoryAgents, "agent_config_history": CategoryAgents, "agent_slug_reservations": CategoryAgents,
 	"crew_templates": CategoryAgents, "workspace_members": CategoryAgents, "access_grants": CategoryAgents,
 	"access_preset_selections":      CategoryAgents,
 	"crew_access_preset_selections": CategoryAgents,
@@ -278,7 +279,7 @@ var TableCategory = map[string]string{
 	"pipeline_step_executions": CategoryRoutines, "pipeline_run_artifacts": CategoryRoutines,
 	"pipeline_run_step_outputs": CategoryRoutines, "routine_step_effects": CategoryRoutines, "pipeline_routine_state": CategoryRoutines,
 	"pending_runs": CategoryRoutines, "pipeline_tags": CategoryRoutines, "pipeline_waitpoints": CategoryRoutines,
-	"waitpoint_trust_grants": CategoryRoutines, "run_tags": CategoryRoutines, "routine_step_overrides": CategoryRoutines, "routine_http_credential_approvals": CategoryRoutines,
+	"waitpoint_trust_grants": CategoryRoutines, "run_tags": CategoryRoutines, "routine_step_overrides": CategoryRoutines, "routine_http_credential_approvals": CategoryRoutines, "routine_version_approvals": CategoryRoutines,
 	"scheduled_jobs": CategoryRoutines, "recurring_issues": CategoryRoutines, "workflow_templates": CategoryRoutines,
 	"workflow_states": CategoryRoutines, "eval_runs": CategoryRoutines, "gate_reward_history": CategoryRoutines,
 

@@ -61,7 +61,7 @@ func TestCovMVList_LimitParsing(t *testing.T) {
 
 	// limit=1 honoured.
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions?path=crew:c1/l.md&limit=1", nil)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 	if rr.Code != http.StatusOK {
@@ -73,7 +73,7 @@ func TestCovMVList_LimitParsing(t *testing.T) {
 
 	// Invalid limit falls back to default (all 3 visible).
 	req2 := httptest.NewRequest("GET", "/api/v1/memory/versions?path=crew:c1/l.md&limit=bogus", nil)
-	req2 = withWorkspaceUser(req2, userID, wsID, "MEMBER")
+	req2 = withWorkspaceUser(req2, userID, wsID, "MANAGER")
 	rr2 := httptest.NewRecorder()
 	h.List(rr2, req2)
 	if rr2.Code != http.StatusOK {
@@ -88,7 +88,7 @@ func TestCovMVList_DBError500(t *testing.T) {
 	h, db, userID, wsID, _ := newMemVerHandlerTest(t)
 	db.Close()
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions?path=crew:c1/l.md", nil)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 	if rr.Code != http.StatusInternalServerError {
@@ -112,7 +112,7 @@ func TestCovMVShow_Guards(t *testing.T) {
 
 	t.Run("missing sha 400", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/memory/versions/?path=x", nil)
-		req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+		req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 		rr := httptest.NewRecorder()
 		h.Show(rr, req)
 		if rr.Code != http.StatusBadRequest {
@@ -123,7 +123,7 @@ func TestCovMVShow_Guards(t *testing.T) {
 	t.Run("missing path 400", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/memory/versions/abc", nil)
 		req.SetPathValue("sha", "abc")
-		req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+		req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 		rr := httptest.NewRecorder()
 		h.Show(rr, req)
 		if rr.Code != http.StatusBadRequest {
@@ -137,7 +137,7 @@ func TestCovMVShow_DBError500(t *testing.T) {
 	db.Close()
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions/abc?path=crew:c1/l.md", nil)
 	req.SetPathValue("sha", "abc")
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Show(rr, req)
 	if rr.Code != http.StatusInternalServerError {

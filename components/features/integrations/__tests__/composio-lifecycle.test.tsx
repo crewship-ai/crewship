@@ -63,10 +63,16 @@ describe("managed integration lifecycle", () => {
   await waitFor(() => expect(state.fetch.mock.calls.filter(([url]) => String(url).includes("/inventory")).length).toBe(3))
   expect(screen.queryByRole("heading", { name: "Integrations" })).not.toBeInTheDocument()
  })
- it.each(["env", "workspace"])("reports a configured %s key without a label", async source => {
-  settings = { ...settings, source, label: undefined }
+ it.each([undefined, ""])("reports a configured key without a label (%o)", async label => {
+  settings = { ...settings, label }
   const status = vi.fn(); render(<ComposioIntegrations onStatus={status} />)
-  await waitFor(() => expect(latest(status).keyLabel).toBe(source === "env" ? "env" : "set"))
+  await waitFor(() => expect(latest(status).keyLabel).toBe("set"))
+ })
+ it("reports the apps to connect again", async () => {
+  const apps = [{ agent_id: "a1", agent_name: "Mia", agent_slug: "mia", toolkit: "gmail", mode: "read" as const }]
+  settings = { ...settings, reconnect: true, reconnect_apps: apps }
+  const status = vi.fn(); render(<ComposioIntegrations onStatus={status} />)
+  await waitFor(() => expect(latest(status)).toMatchObject({ reconnect: true, reconnectApps: apps }))
  })
  it("opens the key editor from the unconfigured state and closes without writing", async () => {
   settings = { configured: false, source: "" }; inventory.enabled = false
@@ -103,7 +109,8 @@ describe("managed integration lifecycle", () => {
   await screen.findByRole("region", { name: "Catalog content" }); fireEvent.click(screen.getByRole("button", { name: "API key" }))
   fireEvent.click(screen.getByRole("button", { name: "Remove key" }))
   const confirm = await screen.findByRole("alertdialog")
-  expect(confirm).toHaveTextContent("Connected apps stop working for every agent")
+  expect(confirm).toHaveTextContent("Crewship stops using this key for new runs")
+  expect(confirm).toHaveTextContent("The key and accounts remain at Composio")
   fireEvent.click(within(confirm).getByRole("button", { name: "Remove key" }))
   if (outcome === "success") await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
   else await screen.findByText(outcome === "http" ? "Failed (503)" : "Failed to remove")

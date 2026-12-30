@@ -147,7 +147,7 @@ func TestCompatFixtures(t *testing.T) {
 			if backup.IsCompatible(v) {
 				restoreAndCheck(t, work, v, id)
 			} else {
-				_, err := backup.RestoreBackup(context.Background(), openMigratedDB(t), restoreOpts(work, id, t.TempDir()))
+				_, err := restoreConfirmed(context.Background(), openMigratedDB(t), restoreOpts(work, id, t.TempDir()))
 				var cre *backup.ConvertRequiredError
 				if !errors.As(err, &cre) || !strings.Contains(err.Error(), backup.ConvertCommand(work)) {
 					t.Fatalf("restoring a v%d bundle outside the direct-read window must name the convert command, got %v", v, err)
@@ -207,8 +207,15 @@ func restoreAndCheck(t *testing.T, path string, v int, id age.Identity) {
 	ctx := context.Background()
 	c := carriedBy(v)
 	target := openMigratedDB(t)
+	if _, err := target.Exec(`INSERT INTO workspaces(id,name,slug) VALUES(?,?,?)`, fxWorkspace, fxWorkspaceSlug, fxWorkspaceSlug); err != nil {
+		t.Fatal(err)
+	}
+	// The crew is here, so its files are not put off until it is.
+	if _, err := target.Exec(`INSERT INTO crews(id,workspace_id,name,slug) VALUES(?,?,?,?)`, fxCrew, fxWorkspace, fxCrewSlug, fxCrewSlug); err != nil {
+		t.Fatal(err)
+	}
 	blobRoot := filepath.Join(t.TempDir(), "versions")
-	res, err := backup.RestoreBackup(ctx, target, restoreOpts(path, id, blobRoot))
+	res, err := restoreConfirmed(ctx, target, restoreOpts(path, id, blobRoot))
 	if err != nil {
 		t.Fatalf("restore %s: %v", filepath.Base(path), err)
 	}

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Check, Copy, TriangleAlert, UserPlus } from "lucide-react"
 
 import { InitialResourceGrants, type InitialRight } from "./initial-resource-grants"
-import { GuestSignupNote, HttpLinkNote } from "./invitation-notes"
+import { GuestSignupNote, HttpLinkNote, invitationNextStep } from "./invitation-notes"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
 import { inviteMemberSchema } from "@/lib/validations"
 import { useLateEdits } from "@/hooks/use-late-edits"
@@ -25,7 +25,6 @@ import { CAPABILITY_BUNDLES, Capability, type CapabilityBundle } from "@/lib/cap
 import { ACCESS_PROFILES, ASSIGNABLE_ROLES, ROLE_LABEL, ROLE_SUMMARY_BY_ROLE } from "@/components/features/settings/members/members-model"
 import { RadioOption } from "@/components/features/settings/members/member-bits"
 import { Segmented } from "@/components/ui/segmented"
-import { fullLink } from "@/lib/public-address"
 
 /**
  * Add someone to the workspace.
@@ -35,10 +34,10 @@ import { fullLink } from "@/lib/public-address"
  * returned was never rendered anywhere. The invitee heard nothing, the admin
  * had nothing to pass on, and the dialog closed itself claiming success.
  *
- * It now provisions the account and hands back a setup link the admin
- * delivers themselves — Slack, SMS, in person. The invitee sets their own
- * password through the reset-password page, so no password is ever chosen
- * by, or visible to, anyone but them.
+ * An instance administrator gets the account and a setup link to deliver
+ * themselves — Slack, SMS, in person. Anybody else sends an invitation: the
+ * server answers without a link, and without saying whether the address has
+ * an account, and the person joins only by accepting.
  *
  * The admin also says, up front, what the person may do: the role's default,
  * or one of the three presets (`{"set"}` PATCH on their capabilities right
@@ -59,7 +58,8 @@ interface InviteMemberDialogProps {
 }
 
 interface ProvisionResult {
-  invitation?: boolean
+  /** Set when the person was invited, not added: what happens next. */
+  invitation?: string
   setup_url: string
   created_user: boolean
   email: string
@@ -82,6 +82,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
   const [fullName, setFullName] = useState("")
   const [role, setRole] = useState("MEMBER")
   const [guest, setGuest] = useState(false)
+  const [adminConfirmed, setAdminConfirmed] = useState(false)
   const [rights, setRights] = useState<InitialRight[]>([])
   const [access, setAccess] = useState<Access>("")
   const [status, setStatus] = useState<"idle" | "saving" | "error">("idle")
@@ -137,6 +138,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
     setFullName("")
     setRole("MEMBER")
     setGuest(false)
+    setAdminConfirmed(false)
     setRights([])
     setAccess("")
     setStatus("idle")
@@ -161,6 +163,12 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
       return
     }
 
+    if (role === "ADMIN" && !adminConfirmed) {
+      setStatus("error")
+      setError("Confirm that this person is to administer the workspace.")
+      return
+    }
+
     sending()
     sent.current = { email, fullName }
     try {
@@ -175,6 +183,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
           body: JSON.stringify({
             email: email.trim(),
             role,
+            ...(role === "ADMIN" ? { confirm_admin: true } : {}),
             ...(guest ? {access_mode:"restricted",rights} : {}),
             ...(!guest && fullName.trim() ? { full_name: fullName.trim() } : {}),
           }),
@@ -197,11 +206,12 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
         return
       }
       const response = await res.json()
-      if (guest && (typeof response.token !== "string" || typeof response.email !== "string")) throw new Error("Invalid invitation response")
-      const created: ProvisionResult = guest
-        ? {invitation:true,created_user:false,email:response.email,setup_url:fullLink(`/join#invitation_token=${encodeURIComponent(response.token)}`)}
+      const invited = guest || res.status === 202
+      if (invited && typeof response.email !== "string") throw new Error("Invalid invitation response")
+      const created: ProvisionResult = invited
+        ? { invitation: invitationNextStep(response.delivery, response.contacts), created_user: false, email: response.email, setup_url: "" }
         : response as ProvisionResult
-      if (!guest && access && created.user_id) {
+      if (!invited && access && created.user_id) {
         const ws = encodeURIComponent(workspaceId)
         const set = await apiFetch(`/api/v1/workspaces/${ws}/members/${encodeURIComponent(created.user_id)}/capabilities?workspace_id=${ws}`, {
           method: "PATCH",
@@ -209,7 +219,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
           body: JSON.stringify({ set: [...CAPABILITY_BUNDLES[access]] }),
         }).then((r) => r.ok || (uncertainWrite(r) ? "unknown" as const : false), () => "unknown" as const)
         created.access_applied = set
-      } else if (!guest && access) {
+      } else if (!invited && access) {
         created.access_applied = false
       }
       setResult(created)
@@ -274,13 +284,15 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
         <CreateSurfaceHeader
           icon={result ? Check : UserPlus}
           accent={result ? "green" : "blue"}
-          title={!result ? "Add member" : result.setup_url ? "Send them this link" : "Member added"}
+          title={!result ? "Add member" : result.invitation ? "Invitation created" : result.setup_url ? "Send them this link" : "Member added"}
           description={
             result
-              ? result.setup_url
+              ? result.invitation
+                ? "They have no access until they accept it."
+                : result.setup_url
                 ? "This is the only time the link is shown — the token is stored hashed and cannot be displayed again."
                 : "They already have an account, so nothing needs setting up."
-              : guest ? "Creates a Guest invitation with your initial shares. Existing accounts change only after acceptance." : "Creates the account if the email is new, then gives you a setup link to send them."
+              : guest ? "Creates a Guest invitation with your initial shares. Existing accounts change only after acceptance." : "Invites them to this workspace. An instance administrator gets a setup link to hand over instead."
           }
           onClose={() => dismiss("close")}
         />
@@ -297,13 +309,14 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                   former printed "no setup link is issued" directly above the
                   setup link. */}
               {result.invitation
-                ? `Guest invitation created for ${result.email}. They join with the link and explicitly accept the account-wide restriction. No existing account has been changed.`
+                ? `${result.email}: ${result.invitation}`
                 : result.created_user
                 ? `Account created for ${result.email}. They set their own password through this link.`
                 : result.setup_url
                   ? `${result.email} already had an account here but had never set it up, so this link is a fresh one. The previous link, if any, no longer works.`
                   : `${result.email} already had an account and has been added to this workspace. They sign in with the credential they already have — no setup link is issued, because one would let anybody holding it take the account over.`}
             </p>
+            {result.invitation && access && !guest && <p className="text-label text-muted-foreground">Set their abilities in Members once they have joined.</p>}
             {result.access_applied === "unknown" && <p role="status">We couldn’t confirm the preset. Check their abilities in Members after closing.</p>}
             {result.access_applied === false && (
               <p role="status" className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/[0.07] px-3 py-2 text-label">
@@ -313,7 +326,7 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
             )}
             {result.setup_url ? (
             <div className="space-y-2">
-              <Label htmlFor="setup-link">{result.invitation ? "Invitation link" : "Setup link"}</Label>
+              <Label htmlFor="setup-link">Setup link</Label>
               <div className="flex gap-2">
                 <Input ref={linkRef} id="setup-link" readOnly value={result.setup_url} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
                 <Button type="button" variant="outline" onClick={copyLink} aria-label="Copy setup link">
@@ -322,9 +335,9 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
               </div>
               {copyFailed && <p role="alert" className="text-label text-destructive">Couldn’t copy the link. Select it and copy it by hand.</p>}
               <HttpLinkNote link={result.setup_url} />
-              {!result.invitation && <p className="text-label text-muted-foreground">
+              <p className="text-label text-muted-foreground">
                 If the link is lost or runs out, a server administrator can issue a new one in Admin, People &amp; workspaces.
-              </p>}
+              </p>
             </div>
             ) : null}
             <div className="flex justify-end gap-2">
@@ -376,6 +389,12 @@ export function InviteMemberDialog({ workspaceId, callerRole, onInvited }: Invit
                     onSelect={() => setRole(r)} />
                 ))}
               </div>
+              {role === "ADMIN" && (
+                <label className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" checked={adminConfirmed} onChange={(e) => setAdminConfirmed(e.target.checked)} />
+                  <span>This person is to administer the workspace, including its people and settings</span>
+                </label>
+              )}
               {callerRole !== "OWNER" && <p className="text-label text-muted-foreground">Only an Owner can add an Admin.</p>}
             </fieldset>
 

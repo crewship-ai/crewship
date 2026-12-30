@@ -126,6 +126,7 @@ type RecoverReport struct {
 	SecretsFile       string                  `json:"secrets_file,omitempty" yaml:"secrets_file,omitempty"`
 	VaultEnvelopes    map[string]int          `json:"vault_envelopes,omitempty" yaml:"vault_envelopes,omitempty"`
 	SessionsDropped   int                     `json:"sessions_dropped" yaml:"sessions_dropped"`
+	CLITokensRevoked  int                     `json:"cli_tokens_revoked" yaml:"cli_tokens_revoked"`
 	AuthKeysRotated   bool                    `json:"auth_keys_rotated" yaml:"auth_keys_rotated"`
 	RuntimeReset      []string                `json:"runtime_reset" yaml:"runtime_reset"`
 	Holds             []quiesce.Hold          `json:"holds" yaml:"holds"`
@@ -1168,11 +1169,13 @@ func kitEnv(kit *RecoveryKit) (map[string]string, error) {
 // source's instance_holds are replaced as soon as the database lands
 // (holdLandedDatabase), not here.
 var runtimeResets = []struct{ table, what string }{
+	{"_upgrade_attempts", "records of upgrades, whose snapshots stay with the old database"},
 	{"gridcraft_intents", "workbook run intents"},
 	{"gridcraft_sessions", "workbook editor sessions"},
 	{"mooring_session_owners", "Mooring session owner leases"},
 	{"document_creation_consents", "document creation consents"},
 	{"document_iteration_intents", "document iteration intents"},
+	{"craft_agent_confirmations", "confirmations of a change by an agent"},
 	{"artifact_project_message_intents", "artifact project message permissions"},
 	{"artifact_project_run_consents", "artifact project run permissions"},
 	{"artifact_content_requests", "requests to add content to Apps"},
@@ -1186,6 +1189,7 @@ var runtimeResets = []struct{ table, what string }{
 	{"artifact_message_refs", "artifact chat references"},
 	{"sessions", "sign-in sessions"},
 	{"user_sessions", "sign-in sessions"},
+	{"browser_sign_ins", "sign-in numbers of browsers"},
 	{"cli_pairings", "CLI pairings"},
 	{"backup_locks", "backup locks"},
 	{"scheduler_leader", "scheduler lease"},
@@ -1352,6 +1356,15 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 		}
 		if ended > 0 {
 			rep.RuntimeReset = append(rep.RuntimeReset, fmt.Sprintf("client and public links to Apps (%d); their owners make new ones", ended))
+		}
+		revoked, err := revokeRecoveredCLITokens(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		rep.CLITokensRevoked = revoked
+		if revoked > 0 {
+			rep.RuntimeReset = append(rep.RuntimeReset, fmt.Sprintf("CLI tokens (%d)", revoked))
+			rep.Notes = append(rep.Notes, fmt.Sprintf("%d CLI token(s) from the source were revoked: issue new tokens for your automations before you resume them", revoked))
 		}
 		if err := resetRecoveredGridCraft(ctx, db.DB); err != nil {
 			return err

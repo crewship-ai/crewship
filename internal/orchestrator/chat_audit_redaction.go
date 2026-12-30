@@ -336,7 +336,11 @@ func scrubAuditJSON(scrub *scrubber.Scrubber, value any) any {
 			case "password", "secret", "token", "api_key", "apikey", "secret_key":
 				clean[cleanKey] = "[REDACTED]"
 			default:
-				clean[cleanKey] = scrubAuditJSON(scrub, item)
+				if redacted, hit := redactFieldValue(cleanKey, item); hit && secretFieldName(cleanKey) {
+					clean[cleanKey] = redacted
+				} else {
+					clean[cleanKey] = scrubAuditJSON(scrub, item)
+				}
 			}
 		}
 		return clean

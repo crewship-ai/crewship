@@ -293,20 +293,6 @@ func AlertDeliveryFailures(ctx context.Context, db *sql.DB) []AttentionItem {
 
 // ── The message ─────────────────────────────────────────────────────────────
 
-// alertPlanLabel names what an incident is about.
-func alertPlanLabel(ctx context.Context, db *sql.DB, inc *Incident) string {
-	switch {
-	case inc.PlanID != nil:
-		if p, err := GetPlan(ctx, db, *inc.PlanID); err == nil {
-			return p.Name
-		}
-		return *inc.PlanID
-	case inc.Kind == IncidentDrill:
-		return "Test restores"
-	}
-	return "Manual backups"
-}
-
 // alertLastGood is how long ago the incident's plan (or, for an incident of
 // no plan, any backup) last succeeded.
 func alertLastGood(ctx context.Context, db *sql.DB, inc *Incident, now time.Time) string {
@@ -320,65 +306,54 @@ func alertLastGood(ctx context.Context, db *sql.DB, inc *Incident, now time.Time
 	return Ago(optTime(ended), now)
 }
 
-// alertDetailCap bounds the failure detail carried in a message.
-const alertDetailCap = 500
+// alertCauses say what happened by the kind of incident, and nothing else.
+var alertCauses = map[string]string{
+	IncidentFailed:     "A backup failed.",
+	IncidentIncomplete: "A backup finished with gaps.",
+	IncidentStale:      "The newest good backup is too old.",
+	IncidentOffsite:    "A backup has no verified off-site copy.",
+	IncidentDrill:      "A test restore failed or is overdue.",
+}
 
 // AlertMessage composes the message a channel receives for an incident
-// state change (AlertEventOpened, a repeat, AlertEventResolved): the plan,
-// what happened, how often, how long ago the last good backup was, and a
-// link to Backups › Overview. detail is the failure's own text (a run
-// error), optional.
-func AlertMessage(ctx context.Context, db *sql.DB, inc *Incident, event, detail string, now time.Time) notify.CategoryMessage {
-	plan := alertPlanLabel(ctx, db, inc)
+// state change (AlertEventOpened, a repeat, AlertEventResolved): the kind of
+// failure, how often, how long ago the last good backup was, and a link to
+// Backups › Overview.
+//
+// A channel is outside Crewship, and the text of a failure can hold what a
+// storage service answered, names and paths included. So the plan and the error
+// stay in the app, and no record is named.
+func AlertMessage(ctx context.Context, db *sql.DB, inc *Incident, event string, now time.Time) notify.CategoryMessage {
 	last := alertLastGood(ctx, db, inc, now)
+	cause := alertCauses[inc.Kind]
+	if cause == "" {
+		cause = "Backups need attention."
+	}
 	var b strings.Builder
 	title, priority := AlertTitleRaised, "high"
 	if inc.Kind == IncidentIncomplete || inc.Kind == IncidentStale {
 		priority = "medium"
 	}
-	fmt.Fprintf(&b, "Plan: %s\n", plan)
 	if event == AlertEventResolved {
 		title, priority = AlertTitleResolved, "low"
-		fmt.Fprintf(&b, "Resolved: %s\n", inc.Message)
+		fmt.Fprintf(&b, "Resolved: %s\n", cause)
 		fmt.Fprintf(&b, "It happened %s since %s.\n", plural(inc.Count, "time", "times"), inc.FirstAt)
 	} else {
-		fmt.Fprintf(&b, "What happened: %s\n", inc.Message)
-		if d := strings.TrimSpace(detail); d != "" {
-			if len(d) > alertDetailCap {
-				d = d[:alertDetailCap] + "…"
-			}
-			fmt.Fprintf(&b, "Detail: %s\n", d)
-		}
+		fmt.Fprintf(&b, "What happened: %s\n", cause)
 		if inc.Count > 1 {
 			fmt.Fprintf(&b, "Repeats: %s since %s · one incident\n", plural(inc.Count, "time", "times"), inc.FirstAt)
 		}
 	}
 	fmt.Fprintf(&b, "Last good backup: %s", last)
-	vars := map[string]any{
-		"incident_id": inc.ID, "incident_kind": inc.Kind, "event": event, "plan": plan,
-		"count": inc.Count, "first_at": inc.FirstAt, "last_good_backup": last,
-	}
-	if inc.PlanID != nil {
-		vars["plan_id"] = *inc.PlanID
-	}
-	if inc.RunID != nil {
-		vars["run_id"] = *inc.RunID
-	}
 	return notify.CategoryMessage{
 		Category: notify.CategorySystemHealth, Title: title, Body: b.String(), Priority: priority,
-		SourceKind: AlertSourceKind, SourceID: inc.ID,
-		Links: []notify.Link{{Label: "Open Backups", Path: AlertLink}}, Vars: vars,
+		SourceKind: AlertSourceKind,
+		Links:      []notify.Link{{Label: "Open Backups", Path: AlertLink}},
+		Vars: map[string]any{
+			"incident_kind": inc.Kind, "event": event,
+			"count": inc.Count, "first_at": inc.FirstAt, "last_good_backup": last,
+		},
 	}
-}
-
-// runError is the recorded error of a run ("" when none).
-func runError(ctx context.Context, db *sql.DB, runID *string) string {
-	if runID == nil || *runID == "" {
-		return ""
-	}
-	var e sql.NullString
-	_ = db.QueryRowContext(ctx, `SELECT error FROM backup_runs WHERE id = ?`, *runID).Scan(&e)
-	return e.String
 }
 
 // deriveAlert is the recovery sweep's SourceDeriver for AlertSourceKind: it
@@ -419,7 +394,7 @@ func deriveAlert(ctx context.Context, db *sql.DB, d notifyroute.Delivery) (notif
 	if why := alertUnusable(ctx, db, ref.ch); why != "" {
 		return notify.CategoryMessage{}, notifyroute.SourceGone(why)
 	}
-	msg := AlertMessage(ctx, db, inc, event, runError(ctx, db, inc.RunID), time.Now())
+	msg := AlertMessage(ctx, db, inc, event, time.Now())
 	msg.WorkspaceID = d.WorkspaceID
 	return msg, nil
 }
@@ -467,7 +442,7 @@ func (c *ChannelAlerter) Wait() { c.wg.Wait() }
 
 // Raised sends the incident's opening (or its repeat) to every channel on
 // the route.
-func (c *ChannelAlerter) Raised(ctx context.Context, inc *Incident, opened bool, detail string) {
+func (c *ChannelAlerter) Raised(ctx context.Context, inc *Incident, opened bool) {
 	if c == nil || inc == nil {
 		return
 	}
@@ -479,7 +454,34 @@ func (c *ChannelAlerter) Raised(ctx context.Context, inc *Incident, opened bool,
 	if !opened {
 		event = alertEventRepeat(inc.Count)
 	}
-	c.fanOut(ctx, set.Channels, inc, event, AlertMessage(ctx, c.DB, inc, event, detail, c.now()))
+	c.fanOut(ctx, set.Channels, inc, event, AlertMessage(ctx, c.DB, inc, event, c.now()))
+}
+
+// Unchanged sends the repeat only to the channels on the route whose newest
+// message about the incident was not delivered: one that failed, is still
+// waiting, or was never written because the channel joined the route later.
+func (c *ChannelAlerter) Unchanged(ctx context.Context, inc *Incident) {
+	if c == nil || inc == nil {
+		return
+	}
+	set, err := LoadSettings(ctx, c.DB)
+	if err != nil {
+		return
+	}
+	var untold []string
+	for _, id := range set.Channels {
+		var status string
+		err := c.DB.QueryRowContext(ctx, `SELECT status FROM notification_deliveries WHERE channel_id = ? AND source_kind = ?
+			AND source_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, id, AlertSourceKind, inc.ID).Scan(&status)
+		if err != nil || status != "sent" {
+			untold = append(untold, id)
+		}
+	}
+	if len(untold) == 0 {
+		return
+	}
+	event := alertEventRepeat(inc.Count)
+	c.fanOut(ctx, untold, inc, event, AlertMessage(ctx, c.DB, inc, event, c.now()))
 }
 
 // Resolved sends "resolved" to the channels on the route that were told the
@@ -505,7 +507,7 @@ func (c *ChannelAlerter) Resolved(ctx context.Context, inc *Incident) {
 	if len(told) == 0 {
 		return
 	}
-	c.fanOut(ctx, told, inc, AlertEventResolved, AlertMessage(ctx, c.DB, inc, AlertEventResolved, "", c.now()))
+	c.fanOut(ctx, told, inc, AlertEventResolved, AlertMessage(ctx, c.DB, inc, AlertEventResolved, c.now()))
 }
 
 // fanOut writes one outbox row per channel for this state change and sends

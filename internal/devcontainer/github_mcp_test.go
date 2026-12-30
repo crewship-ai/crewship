@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 func TestGitHubMCPServerOptIn(t *testing.T) {
@@ -35,9 +37,9 @@ func TestGitHubMCPServerInstallCommand(t *testing.T) {
 				t.Fatalf("installer command omitted %q", required)
 			}
 		}
-		return "release archive checksum mismatch", 1, nil
+		return "GitHub MCP release archive checksum mismatch MARK", 1, nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+	if err == nil || !strings.Contains(err.Error(), "github_mcp_server, exit code 1") || !strings.HasSuffix(err.Error(), setupfail.KindText(setupfail.Checksum)) || strings.Contains(err.Error(), "MARK") {
 		t.Fatalf("installer failed without reporting the failure: %v", err)
 	}
 }

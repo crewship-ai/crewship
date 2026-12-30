@@ -22,12 +22,14 @@ import (
 const VisibleSQL = `EXISTS (
 	SELECT 1 FROM workspace_members wm
 	WHERE wm.workspace_id = c.workspace_id AND wm.user_id = ?
-	  AND (wm.access_mode = 'trusted' OR (wm.access_mode = 'restricted' AND EXISTS (
-	    SELECT 1 FROM live_access_grants g WHERE g.member_id = wm.id
-	      AND g.resource_kind = 'agent' AND g.agent_id = c.agent_id AND g.operation = 'chat'
-	  )))
+	  AND (wm.access_mode = 'trusted' OR (wm.access_mode = 'restricted' AND ` + guestAgentSQL + `))
 	  AND (` + visibleChatToMemberSQL + `)
 )`
+
+const guestAgentSQL = `EXISTS (
+	    SELECT 1 FROM live_access_grants g WHERE g.member_id = wm.id
+	      AND g.resource_kind = 'agent' AND g.agent_id = c.agent_id AND g.operation = 'chat'
+	  )`
 
 // Correlate a chat c with its authorized workspace membership wm. Callers
 // bind the same viewer identity for both personal and participant checks.

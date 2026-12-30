@@ -1,6 +1,7 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch } from "@/lib/api-fetch"
 import { listAnswer } from "@/lib/list-answer"
 import { amend, expire, invalidate, readThrough } from "@/lib/stale-cache"
@@ -17,29 +18,37 @@ export interface AgentChannel {
 const NO_TOOLS: AgentBinding[] = []
 const NO_CHANNELS: AgentChannel[] = []
 
-const toolsKey = (workspaceId: string, agentId: string) => `composio:${workspaceId}:bind:${agentId}`
-const channelsKey = (workspaceId: string, agentId: string) => `notify:${workspaceId}:agent-channels:${agentId}`
+// Every key names the person it was read for, so an answer that arrives after
+// somebody else signed in stays with the one who asked.
+const toolsKey = (person: string, workspaceId: string, agentId: string) => `composio:${workspaceId}:bind:${agentId}:${person}`
+const channelsKey = (person: string, workspaceId: string, agentId: string) => `notify:${workspaceId}:agent-channels:${agentId}:${person}`
+const usePerson = () => useSessionSafe().data?.user?.id ?? ""
 
 /** Every reader on screen: the overview and a card over it show the same agent. */
 const readers = new Set<{ scope: string; load: () => Promise<void> }>()
-const scopeOf = (workspaceId: string | null | undefined, agentId: string | null) => `${workspaceId}:${agentId}`
+const scopeOf = (person: string, workspaceId: string | null | undefined, agentId: string | null) => `${person}:${workspaceId}:${agentId}`
 function readAgain(scope: string, except?: () => Promise<void>) {
   for (const reader of [...readers]) if (reader.scope === scope && reader.load !== except) void reader.load()
 }
 
-/** The server confirmed this channel was granted or revoked: show that now, then check it. */
-export function confirmAgentChannel(workspaceId: string, agentId: string, channel: AgentChannel, granted: boolean) {
-  amend<AgentChannel[]>(channelsKey(workspaceId, agentId), (known) => {
-    const others = known?.filter((c) => c.id !== channel.id)
-    return others && granted ? [...others, channel] : others
-  })
-  readAgain(scopeOf(workspaceId, agentId))
-}
-
-/** The server confirmed this is the agent's whole set of tools; null = changed, but ask what to. */
-export function confirmAgentTools(workspaceId: string, agentId: string, bindings: AgentBinding[] | null) {
-  amend<AgentBinding[]>(toolsKey(workspaceId, agentId), () => bindings ?? undefined)
-  readAgain(scopeOf(workspaceId, agentId))
+/** What a write by the person signed in now reports once the server confirmed it. */
+export function useConfirmAgentReach() {
+  const person = usePerson()
+  return useMemo(() => ({
+    /** This channel was granted or revoked: show that now, then check it. */
+    confirmAgentChannel(workspaceId: string, agentId: string, channel: AgentChannel, granted: boolean) {
+      amend<AgentChannel[]>(channelsKey(person, workspaceId, agentId), (known) => {
+        const others = known?.filter((c) => c.id !== channel.id)
+        return others && granted ? [...others, channel] : others
+      })
+      readAgain(scopeOf(person, workspaceId, agentId))
+    },
+    /** This is the agent's whole set of tools; null = changed, but ask what to. */
+    confirmAgentTools(workspaceId: string, agentId: string, bindings: AgentBinding[] | null) {
+      amend<AgentBinding[]>(toolsKey(person, workspaceId, agentId), () => bindings ?? undefined)
+      readAgain(scopeOf(person, workspaceId, agentId))
+    },
+  }), [person])
 }
 
 /** The server says this list is not (or no longer) ours to see. */
@@ -68,13 +77,14 @@ async function readList<T>(key: string, url: string, what: string, field: string
  * `toolkitsKnown` / `channelsKnown` are false while the server has not said.
  */
 export function useAgentReach(workspaceId: string | null | undefined, agentId: string | null) {
+  const person = usePerson()
   const [toolkits, setToolkits] = useState<AgentBinding[] | null>(null)
   const [channels, setChannels] = useState<AgentChannel[] | null>(null)
   const [toolkitsError, setToolkitsError] = useState<string | null>(null)
   const [channelsError, setChannelsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const generation = useRef(0)
-  // The workspace and agent the lists on screen belong to.
+  // The person, workspace and agent the lists on screen belong to.
   const shown = useRef("")
   const cancelPending = useCallback(() => { generation.current++ }, [])
 
@@ -84,7 +94,7 @@ export function useAgentReach(workspaceId: string | null | undefined, agentId: s
     setChannelsError(null)
     setLoading(true)
     // Only another agent starts empty; a refresh keeps the lists until a good answer replaces them.
-    const scope = scopeOf(workspaceId, agentId)
+    const scope = scopeOf(person, workspaceId, agentId)
     if (shown.current !== scope) {
       shown.current = scope
       setToolkits(null)
@@ -97,8 +107,8 @@ export function useAgentReach(workspaceId: string | null | undefined, agentId: s
     const ws = encodeURIComponent(workspaceId)
     const id = encodeURIComponent(agentId)
 
-    const tk = toolsKey(workspaceId, agentId)
-    const ck = channelsKey(workspaceId, agentId)
+    const tk = toolsKey(person, workspaceId, agentId)
+    const ck = channelsKey(person, workspaceId, agentId)
     const bind = readThrough(tk, () =>
       readList<AgentBinding>(tk, `/api/v1/integrations/composio/agents/${id}/bind?workspace_id=${ws}`, "tools", "bindings"))
     const chans = readThrough(ck, () =>
@@ -121,26 +131,26 @@ export function useAgentReach(workspaceId: string | null | undefined, agentId: s
       if (c.reason instanceof Denied) setChannels(null)
     }
     setLoading(false)
-  }, [workspaceId, agentId])
+  }, [person, workspaceId, agentId])
 
   const refresh = useCallback(() => {
     if (workspaceId && agentId) {
-      expire(toolsKey(workspaceId, agentId))
-      expire(channelsKey(workspaceId, agentId))
+      expire(toolsKey(person, workspaceId, agentId))
+      expire(channelsKey(person, workspaceId, agentId))
     }
     const mine = load()
-    readAgain(scopeOf(workspaceId, agentId), load)
+    readAgain(scopeOf(person, workspaceId, agentId), load)
     return mine
-  }, [workspaceId, agentId, load])
+  }, [person, workspaceId, agentId, load])
   useEffect(() => {
-    const reader = { scope: scopeOf(workspaceId, agentId), load }
+    const reader = { scope: scopeOf(person, workspaceId, agentId), load }
     readers.add(reader)
     void load()
     return () => {
       readers.delete(reader)
       cancelPending()
     }
-  }, [workspaceId, agentId, load, cancelPending])
+  }, [person, workspaceId, agentId, load, cancelPending])
 
   return {
     toolkits: toolkits ?? NO_TOOLS,

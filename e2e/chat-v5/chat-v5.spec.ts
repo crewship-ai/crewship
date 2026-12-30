@@ -361,6 +361,7 @@ test.describe("Chat v5 browser contract", () => {
     const [imageId, pdfId] = chat.attachmentIds
     await openChat(page, chat)
     await expect(replies(page, "Both received.")).toHaveCount(1, { timeout: 20_000 })
+    chat.previewReads.length = 0
     await page.reload()
     await expect(replies(page, "Both received.")).toHaveCount(1, { timeout: 20_000 })
 
@@ -374,12 +375,16 @@ test.describe("Chat v5 browser contract", () => {
     expect(await preview.getAttribute("src")).toMatch(/^blob:/)
     await expect(thread(page).locator('img[src^="/api/"]')).toHaveCount(0)
     expect(chat.previewReads).toContain(imageId)
-    // The PDF's first page is drawn from its bytes, read the same way.
+    // Unlike the image, the PDF loads only when its tile intersects the
+    // scrollable thread. The private chat notice can push it above the clip.
+    const tile = files.getByRole("listitem", { name: /Loan book\.pdf/ })
+    await tile.scrollIntoViewIfNeeded()
+    await expect(tile).toBeInViewport()
+    await expect.poll(() => chat.previewReads).toContain(pdfId)
     const pdf = files.getByTestId("v5-attachment-pdf-thumb")
     await expect(pdf).toBeVisible({ timeout: 20_000 })
     await expect(pdf).toHaveAttribute("alt", "First page of Loan book.pdf")
     expect(await pdf.getAttribute("src")).toMatch(/^blob:/)
-    expect(chat.previewReads).toContain(pdfId)
   })
 
   test("queue: a send during a run waits, starts after the run, and Stop pauses the rest", async ({ page }) => {
@@ -540,9 +545,13 @@ test.describe("Chat v5 browser contract", () => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
 
+    // The thread can already be visible while write access is being checked.
+    // The tools install the column drop listener after mounting in the footer.
+    const composer = page.getByTestId("v5-composer")
+    await expect(composer.getByTestId("v5-composer-tools")).toBeVisible()
+    await afterPaint(page)
     await dropFile(page, "#chat-conversation-column", "dropped.txt", "from a drop\n")
     await expect.poll(() => chat.uploads).toEqual(["dropped.txt"])
-    const composer = page.getByTestId("v5-composer")
     await pasteFile(composer.getByRole("textbox").first(), "pasted.txt", "from a paste\n")
     await expect.poll(() => chat.uploads).toEqual(["dropped.txt", "pasted.txt"])
     await expect(composer.getByText("dropped.txt")).toBeVisible()

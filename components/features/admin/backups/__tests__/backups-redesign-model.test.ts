@@ -98,7 +98,7 @@ describe("runNow and the manifest", () => {
 describe("restore: the two switches the server accepts", () => {
   beforeEach(() => { h.api.mockReset(); h.api.mockResolvedValue(new Response(JSON.stringify({ result: "ok" }), { status: 200 })) })
   it("sends recover_services on any online restore when it is on", async () => {
-    await restore({ path: "/b/x", target: "new_workspace", as_workspace: "Copy", dry_run: false, recover_services: true }, "ws-1")
+    await restore({ path: "/b/x", target: "in_place", dry_run: false, recover_services: true }, "ws-1")
     expect(body(h.api.mock.calls[0]).recover_services).toBe(true)
     expect(body(h.api.mock.calls[0]).discard_workbooks).toBeUndefined()
   })
@@ -106,7 +106,7 @@ describe("restore: the two switches the server accepts", () => {
     await restore({ path: "/b/x", target: "replace", dry_run: false, discard_workbooks: true }, "ws-1")
     expect(body(h.api.mock.calls[0])).toMatchObject({ replace: true, discard_workbooks: true })
     h.api.mockClear()
-    await restore({ path: "/b/x", target: "new_workspace", as_workspace: "Copy", dry_run: false, discard_workbooks: true }, "ws-1")
+    await restore({ path: "/b/x", target: "in_place", dry_run: false, discard_workbooks: true }, "ws-1")
     expect(body(h.api.mock.calls[0]).discard_workbooks).toBeUndefined()
   })
 })

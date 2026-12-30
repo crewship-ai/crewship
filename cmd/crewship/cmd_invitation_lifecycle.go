@@ -3,15 +3,20 @@ package main
 import (
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/spf13/cobra"
 )
 
+// changedInvite is the answer to sending an invitation again or revoking it.
+type changedInvite struct {
+	PendingInvite `yaml:",inline"`
+	OK            bool `json:"ok,omitempty" yaml:"ok,omitempty"`
+}
+
 func init() {
 	for _, action := range []string{"reissue", "revoke"} {
-		command := &cobra.Command{Use: action + " <invitation-id>", Short: map[string]string{"reissue": "Rotate a pending invitation and return a new recipient link", "revoke": "Revoke a pending invitation without changing memberships"}[action], Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		command := &cobra.Command{Use: action + " <invitation-id>", Short: map[string]string{"reissue": "Send a pending invitation again; the earlier link stops working", "revoke": "Revoke a pending invitation without changing memberships"}[action], Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireAuth(); err != nil {
 				return err
 			}
@@ -20,13 +25,7 @@ func init() {
 			}
 			client := newAPIClient()
 			path := "/api/v1/workspaces/" + url.PathEscape(client.GetWorkspaceID()) + "/invitations/" + url.PathEscape(args[0])
-			var result struct {
-				ID    string `json:"id,omitempty" yaml:"id,omitempty"`
-				Token string `json:"token,omitempty" yaml:"token,omitempty"`
-				Email string `json:"email,omitempty" yaml:"email,omitempty"`
-				Role  string `json:"role,omitempty" yaml:"role,omitempty"`
-				OK    bool   `json:"ok,omitempty" yaml:"ok,omitempty"`
-			}
+			var result changedInvite
 			var response *http.Response
 			var err error
 			if action == "reissue" {
@@ -49,8 +48,7 @@ func init() {
 					cli.PrintSuccess("Pending invitation revoked. Existing memberships are unchanged.")
 					return
 				}
-				cli.PrintWarning("Previous link revoked. No email was sent; share the new link only with its intended recipient.")
-				cmd.Println("Invitation link: " + strings.TrimRight(client.BaseURL, "/") + "/join#invitation_token=" + url.QueryEscape(result.Token))
+				result.print()
 			})
 		}}
 		if action == "reissue" {

@@ -143,6 +143,7 @@ var reportingVerbs = map[string]bool{
 // reportingCommands names the reporting commands whose leaf verb does not say
 // so — the top-level ones mostly, where the noun IS the command.
 var reportingCommands = map[string]bool{
+	"crewship doctor automation-stops":  true,
 	"crewship doctor execution-origins": true,
 	"crewship issue deliveries failed":  true,
 	"crewship chat refs":                true,
@@ -156,6 +157,7 @@ var reportingCommands = map[string]bool{
 	"crewship logs":                    true,
 	"crewship activity":                true,
 	"crewship db upgrade-check":        true,
+	"crewship db upgrade-report":       true,
 	"crewship db migration-status":     true,
 	"crewship paymaster subscriptions": true,
 	"crewship crew config":             true,

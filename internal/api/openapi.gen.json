@@ -504,6 +504,9 @@
           "as_workspace": {
             "type": "string"
           },
+          "confirm_people": {
+            "type": "string"
+          },
           "discard_workbooks": {
             "type": "boolean"
           },
@@ -12482,6 +12485,9 @@
             "nullable": true,
             "type": "string"
           },
+          "environment": {
+            "$ref": "#/components/schemas/CrewEnvironmentSummary"
+          },
           "escalation_config": {
             "nullable": true,
             "type": "string"
@@ -12975,6 +12981,51 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "CrewEnvironmentSummary": {
+        "properties": {
+          "configuration_visible": {
+            "type": "boolean"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "privileged": {
+            "type": "boolean"
+          },
+          "tools": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "version"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "configuration_visible",
+          "configured",
+          "privileged",
+          "features",
+          "tools"
+        ],
         "type": "object"
       },
       "CrewGitDiffResponseV1": {
@@ -16073,6 +16124,16 @@
             "nullable": true,
             "type": "array"
           },
+          "artifacts_kept": {
+            "type": "integer"
+          },
+          "artifacts_renamed": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "attachments_already_present": {
             "type": "integer"
           },
@@ -16092,8 +16153,81 @@
             "nullable": true,
             "type": "object"
           },
+          "changes": {
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "names": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "next": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "not_restored",
+                    "off",
+                    "restricted"
+                  ],
+                  "type": "string"
+                },
+                "what": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "what",
+                "state",
+                "count",
+                "next"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "columns_dropped": {
             "type": "integer"
+          },
+          "confirm_people": {
+            "type": "string"
+          },
+          "crew_files": {
+            "items": {
+              "properties": {
+                "added": {
+                  "type": "integer"
+                },
+                "crew": {
+                  "type": "string"
+                },
+                "kept": {
+                  "type": "integer"
+                },
+                "memory_added": {
+                  "type": "integer"
+                },
+                "memory_files": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "crew",
+                "added",
+                "kept",
+                "memory_added",
+                "memory_files"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "crews_count": {
             "type": "integer"
@@ -16210,6 +16344,9 @@
             "type": "array"
           },
           "instance_roles_dropped": {
+            "type": "integer"
+          },
+          "invitations_waiting": {
             "type": "integer"
           },
           "issue_counters_migrated": {
@@ -16414,6 +16551,40 @@
             "nullable": true,
             "type": "array"
           },
+          "people_to_confirm": {
+            "items": {
+              "properties": {
+                "bundle_email": {
+                  "type": "string"
+                },
+                "bundle_id": {
+                  "type": "string"
+                },
+                "roles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "nullable": true,
+                  "type": "array"
+                },
+                "server_email": {
+                  "type": "string"
+                },
+                "server_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "bundle_id",
+                "bundle_email",
+                "server_id",
+                "server_email",
+                "roles"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "report_id": {
             "type": "string"
           },
@@ -16427,6 +16598,20 @@
             "type": "string"
           },
           "revoked_rows_kept": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "rights_not_restored": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "rows_here": {
             "additionalProperties": {
               "type": "integer"
             },
@@ -16483,7 +16668,13 @@
             "nullable": true,
             "type": "array"
           },
+          "switched_off": {
+            "type": "integer"
+          },
           "users_created": {
+            "type": "integer"
+          },
+          "work_ended": {
             "type": "integer"
           }
         },
@@ -16515,9 +16706,20 @@
           "users_created",
           "instance_roles_dropped",
           "revoked_rows_kept",
+          "rights_not_restored",
+          "invitations_waiting",
+          "switched_off",
+          "work_ended",
           "environment_rebuilds",
           "migration_replays",
           "addresses_kept_out",
+          "people_to_confirm",
+          "confirm_people",
+          "artifacts_kept",
+          "artifacts_renamed",
+          "changes",
+          "crew_files",
+          "rows_here",
           "result",
           "report_id"
         ],
@@ -17230,13 +17432,13 @@
           "confirm_account_restriction": {
             "type": "boolean"
           },
+          "invitation_id": {
+            "type": "string"
+          },
           "token": {
             "type": "string"
           }
         },
-        "required": [
-          "token"
-        ],
         "type": "object"
       },
       "FinalAuthInvitationAcceptResponse": {
@@ -17400,6 +17602,9 @@
           "properties": {
             "agent_id": {
               "type": "string"
+            },
+            "caller_can_write": {
+              "type": "boolean"
             },
             "caller_participates": {
               "type": "boolean"
@@ -17583,6 +17788,9 @@
                   "type": "string"
                 },
                 "toolkit": {
+                  "type": "string"
+                },
+                "tools_hash": {
                   "type": "string"
                 },
                 "user_id": {
@@ -17788,6 +17996,27 @@
             "pattern": "^[a-f0-9]{64}$",
             "type": "string",
             "writeOnly": true
+          },
+          "sign_in": {
+            "properties": {
+              "attempt": {
+                "type": "string",
+                "writeOnly": true
+              },
+              "n": {
+                "type": "integer"
+              },
+              "slot": {
+                "type": "string",
+                "writeOnly": true
+              }
+            },
+            "required": [
+              "slot",
+              "n",
+              "attempt"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -17880,6 +18109,9 @@
               "restricted"
             ],
             "type": "string"
+          },
+          "confirm_admin": {
+            "type": "boolean"
           },
           "email": {
             "type": "string"
@@ -17984,6 +18216,9 @@
               "restricted"
             ],
             "type": "string"
+          },
+          "confirm_admin": {
+            "type": "boolean"
           },
           "create_only": {
             "description": "Reject existing accounts without changing membership or setup tokens.",
@@ -18169,6 +18404,9 @@
           "read_at": {
             "type": "string"
           },
+          "requesting_agent_slug": {
+            "type": "string"
+          },
           "resolved_action": {
             "type": "string"
           },
@@ -18178,10 +18416,19 @@
           "resolved_by_user_id": {
             "type": "string"
           },
+          "routine_name": {
+            "type": "string"
+          },
           "second_approver_by_tier": {
             "type": "boolean"
           },
           "second_approver_by_workspace": {
+            "type": "boolean"
+          },
+          "second_approver_owner_unknown": {
+            "type": "boolean"
+          },
+          "second_approver_requester_unknown": {
             "type": "boolean"
           },
           "second_approver_required": {
@@ -18221,6 +18468,9 @@
             "type": "string"
           },
           "updated_at": {
+            "type": "string"
+          },
+          "warning": {
             "type": "string"
           },
           "workspace_id": {
@@ -18320,6 +18570,9 @@
                 "read_at": {
                   "type": "string"
                 },
+                "requesting_agent_slug": {
+                  "type": "string"
+                },
                 "resolved_action": {
                   "type": "string"
                 },
@@ -18329,10 +18582,19 @@
                 "resolved_by_user_id": {
                   "type": "string"
                 },
+                "routine_name": {
+                  "type": "string"
+                },
                 "second_approver_by_tier": {
                   "type": "boolean"
                 },
                 "second_approver_by_workspace": {
+                  "type": "boolean"
+                },
+                "second_approver_owner_unknown": {
+                  "type": "boolean"
+                },
+                "second_approver_requester_unknown": {
                   "type": "boolean"
                 },
                 "second_approver_required": {
@@ -18372,6 +18634,9 @@
                   "type": "string"
                 },
                 "updated_at": {
+                  "type": "string"
+                },
+                "warning": {
                   "type": "string"
                 },
                 "workspace_id": {
@@ -19064,6 +19329,7 @@
             "type": "string"
           },
           "tools": {
+            "description": "The tools of a custom app. Left out, the app keeps the list the agent has; an empty list or null is refused with 400.",
             "items": {
               "type": "string"
             },
@@ -19082,6 +19348,35 @@
             "items": {
               "$ref": "#/components/schemas/IntegrationsAuthComposioAppScope"
             },
+            "type": "array"
+          },
+          "expected": {
+            "description": "The agent's apps this request started from. If the agent holds other apps, nothing is saved and the answer is 409 with code changed_elsewhere and its apps in current. Without it the save is unconditional.",
+            "items": {
+              "properties": {
+                "mode": {
+                  "type": "string"
+                },
+                "toolkit": {
+                  "type": "string"
+                },
+                "tools_hash": {
+                  "description": "As the bindings listing gave it. Left out, the tool list of a custom grant is not compared.",
+                  "nullable": true,
+                  "type": "string"
+                },
+                "user_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "toolkit",
+                "mode",
+                "user_id"
+              ],
+              "type": "object"
+            },
+            "nullable": true,
             "type": "array"
           },
           "toolkits": {
@@ -22471,7 +22766,6 @@
         "required": [
           "peers",
           "color",
-          "editing",
           "ttl_ms",
           "interval_ms"
         ],
@@ -22507,7 +22801,7 @@
             "type": "integer"
           },
           "user_id": {
-            "description": "The person's user id, or agent: and the agent's id.",
+            "description": "Opaque participant identifier scoped to this document.",
             "type": "string"
           }
         },
@@ -22517,8 +22811,7 @@
           "name",
           "color",
           "tabs",
-          "kind",
-          "editing"
+          "kind"
         ],
         "type": "object"
       },
@@ -24997,6 +25290,9 @@
               "$ref": "#/components/schemas/PipelineRun"
             },
             "type": "array"
+          },
+          "withheld": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -25787,6 +26083,59 @@
         },
         "type": "object"
       },
+      "RemainingAgentApprovalOwnerRequestV1": {
+        "properties": {
+          "user_id": {
+            "description": "An active member of the workspace.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "type": "object"
+      },
+      "RemainingAgentApprovalOwnerV1": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "creator_known": {
+            "type": "boolean"
+          },
+          "set_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "set_by_user_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "user_email": {
+            "nullable": true,
+            "type": "string"
+          },
+          "user_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "user_name": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "creator_known",
+          "user_id",
+          "user_name",
+          "user_email",
+          "set_by_user_id",
+          "set_at"
+        ],
+        "type": "object"
+      },
       "RemainingAgentAttachmentListV1": {
         "items": {
           "properties": {
@@ -26569,6 +26918,7 @@
           "outcome": {
             "enum": [
               "stopped",
+              "stopped_command_may_finish",
               "already_stopped"
             ],
             "type": "string"
@@ -27178,6 +27528,51 @@
           "devcontainer_config_defaulted": {
             "type": "boolean"
           },
+          "environment": {
+            "properties": {
+              "configuration_visible": {
+                "type": "boolean"
+              },
+              "configured": {
+                "type": "boolean"
+              },
+              "features": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "privileged": {
+                "type": "boolean"
+              },
+              "tools": {
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "version"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "configuration_visible",
+              "configured",
+              "privileged",
+              "features",
+              "tools"
+            ],
+            "type": "object"
+          },
           "error": {
             "type": "string"
           },
@@ -27381,7 +27776,7 @@
           }
         },
         "required": [
-          "devcontainer_config",
+          "environment",
           "devcontainer_config_defaulted",
           "cached_image",
           "config_hash",
@@ -27773,7 +28168,23 @@
       },
       "RemainingWorkspaceInvitationCreatedV1": {
         "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "contacts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "created_at": {
+            "type": "string"
+          },
+          "delivery": {
+            "enum": [
+              "email",
+              "administrator"
+            ],
             "type": "string"
           },
           "email": {
@@ -27789,9 +28200,6 @@
             "type": "string"
           },
           "status": {
-            "type": "string"
-          },
-          "token": {
             "type": "string"
           }
         },
@@ -27830,13 +28238,38 @@
       },
       "RemainingWorkspaceMemberProvisionedV1": {
         "properties": {
+          "contacts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_user": {
+            "type": "boolean"
+          },
+          "delivery": {
+            "enum": [
+              "email",
+              "administrator"
+            ],
+            "type": "string"
+          },
           "email": {
             "type": "string"
           },
-          "setup_token": {
+          "expires_at": {
+            "type": "string"
+          },
+          "invitation_id": {
+            "type": "string"
+          },
+          "role": {
             "type": "string"
           },
           "setup_url": {
+            "type": "string"
+          },
+          "status": {
             "type": "string"
           },
           "user_id": {
@@ -29208,6 +29641,9 @@
           "updated_by": {
             "type": "string"
           },
+          "warning": {
+            "type": "string"
+          },
           "workspace_id": {
             "type": "string"
           }
@@ -30490,6 +30926,9 @@
       },
       "Schedule": {
         "properties": {
+          "activation_revision": {
+            "type": "string"
+          },
           "artifact_access": {
             "enum": [
               "active",
@@ -31228,6 +31667,9 @@
           },
           "value": {
             "type": "string"
+          },
+          "withheld": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -31347,6 +31789,9 @@
           },
           "prompt": {
             "type": "string"
+          },
+          "prompt_withheld": {
+            "type": "boolean"
           },
           "step_id": {
             "type": "string"
@@ -33002,6 +33447,14 @@
         },
         "type": "object"
       },
+      "WorkflowScheduleActivateRequest": {
+        "properties": {
+          "revision": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "WorkflowScheduleRequest": {
         "properties": {
           "catchup_policy": {
@@ -33407,6 +33860,25 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "WorkflowWaitpointDecidedV1": {
+        "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "queue_paused": {
+            "description": "Sent only as true, and only for an approved run: it stays parked until an administrator resumes the queue.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "approved"
+        ],
         "type": "object"
       },
       "Workspace": {
@@ -34343,6 +34815,12 @@
       "WorkspaceInvitationsResponseV1": {
         "items": {
           "properties": {
+            "approved": {
+              "type": "boolean"
+            },
+            "cancelled_by_upgrade": {
+              "type": "boolean"
+            },
             "created_at": {
               "type": "string"
             },
@@ -34598,6 +35076,9 @@
             "description": "Read-only preset projection: safe primitives, type markers for credential/file/redacted values, empty containers for structured values. Not replay inputs.",
             "type": "object"
           },
+          "inputs_withheld": {
+            "type": "boolean"
+          },
           "last_error": {
             "type": "string"
           },
@@ -34676,6 +35157,9 @@
               "additionalProperties": true,
               "description": "Read-only preset projection: safe primitives, type markers for credential/file/redacted values, empty containers for structured values. Not replay inputs.",
               "type": "object"
+            },
+            "inputs_withheld": {
+              "type": "boolean"
             },
             "last_error": {
               "type": "string"
@@ -37739,6 +38223,368 @@
           "admin"
         ],
         "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/admin/instance/account-reviews": {
+      "get": {
+        "description": "List admin instance account reviews (GET /api/v1/admin/instance/account-reviews).",
+        "operationId": "get_api_v1_admin_instance_account-reviews",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "properties": {
+                      "email": {
+                        "type": "string"
+                      },
+                      "evidence": {
+                        "enum": [
+                          "workspace_link",
+                          "administrator_link",
+                          "unrecorded"
+                        ],
+                        "type": "string"
+                      },
+                      "full_name": {
+                        "type": "string"
+                      },
+                      "instance_administrator": {
+                        "type": "boolean"
+                      },
+                      "otherwise_suspended": {
+                        "type": "boolean"
+                      },
+                      "result": {
+                        "enum": [
+                          "suspended",
+                          "listed"
+                        ],
+                        "type": "string"
+                      },
+                      "suspended_reason": {
+                        "type": "string"
+                      },
+                      "user_id": {
+                        "type": "string"
+                      },
+                      "workspaces": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "user_id",
+                      "email",
+                      "full_name",
+                      "result",
+                      "evidence",
+                      "instance_administrator",
+                      "workspaces",
+                      "otherwise_suspended",
+                      "suspended_reason"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List admin instance account reviews",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/admin/instance/account-reviews/{userId}": {
+      "post": {
+        "description": "Submit admin instance account review (POST /api/v1/admin/instance/account-reviews/{userId}).",
+        "operationId": "post_api_v1_admin_instance_account-reviews_userId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "renew",
+                      "keep"
+                    ],
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "email",
+                  "decision"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "email": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "string"
+                    },
+                    "setup_url": {
+                      "type": "string"
+                    },
+                    "suspended": {
+                      "type": "boolean"
+                    },
+                    "user_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "user_id",
+                    "email",
+                    "setup_url",
+                    "expires_at",
+                    "suspended"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit admin instance account review",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": false
       }
     },
     "/api/v1/admin/instance/admins/{userId}": {
@@ -50941,6 +51787,356 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/admin/instance/invitations": {
+      "get": {
+        "description": "List admin instance invitations (GET /api/v1/admin/instance/invitations).",
+        "operationId": "get_api_v1_admin_instance_invitations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "properties": {
+                      "account": {
+                        "enum": [
+                          "none",
+                          "not_set_up",
+                          "active",
+                          "suspended"
+                        ],
+                        "type": "string"
+                      },
+                      "approved": {
+                        "type": "boolean"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      },
+                      "email": {
+                        "type": "string"
+                      },
+                      "expires_at": {
+                        "type": "string"
+                      },
+                      "guest": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "invited_by": {
+                        "type": "string"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "role_meaning": {
+                        "type": "string"
+                      },
+                      "workspace_id": {
+                        "type": "string"
+                      },
+                      "workspace_name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "workspace_id",
+                      "workspace_name",
+                      "email",
+                      "role",
+                      "role_meaning",
+                      "guest",
+                      "invited_by",
+                      "created_at",
+                      "expires_at",
+                      "approved",
+                      "account"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List admin instance invitations",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/admin/instance/invitations/{invitationId}/approve": {
+      "post": {
+        "description": "Approve admin instance invitation (POST /api/v1/admin/instance/invitations/{invitationId}/approve).",
+        "operationId": "post_api_v1_admin_instance_invitations_invitationId_approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invitationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "workspace_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workspace_id",
+                  "email",
+                  "role"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "email": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "setup_url": {
+                      "type": "string"
+                    },
+                    "user_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "user_id",
+                    "email",
+                    "setup_url",
+                    "expires_at"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Approve admin instance invitation",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/admin/instance/keeper/governance": {
       "get": {
         "description": "Get admin instance keeper governance (GET /api/v1/admin/instance/keeper/governance).",
@@ -52165,10 +53361,6 @@
                           "agent_name": {
                             "type": "string"
                           },
-                          "command": {
-                            "nullable": true,
-                            "type": "string"
-                          },
                           "created_at": {
                             "type": "string"
                           },
@@ -52196,22 +53388,10 @@
                           "id": {
                             "type": "string"
                           },
-                          "intent": {
-                            "type": "string"
+                          "judge_answered": {
+                            "type": "boolean"
                           },
                           "judge_profile": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "ollama_prompt": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "ollama_raw_response": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "reason": {
                             "nullable": true,
                             "type": "string"
                           },
@@ -53089,6 +54269,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -56240,13 +57438,13 @@
                     "decision": {
                       "type": "string"
                     },
-                    "reason": {
-                      "type": "string"
-                    },
                     "request_id": {
                       "type": "string"
                     },
                     "risk_score": {
+                      "type": "integer"
+                    },
+                    "security_level": {
                       "type": "integer"
                     }
                   },
@@ -60743,24 +61941,14 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "data": {
-                      "additionalProperties": true,
-                      "type": "object"
-                    },
                     "decision": {
                       "type": "string"
                     },
-                    "error": {
+                    "request_id": {
                       "type": "string"
                     },
-                    "lesson": {
-                      "type": "string"
-                    },
-                    "reason": {
-                      "type": "string"
-                    },
-                    "slot": {
-                      "type": "string"
+                    "risk_score": {
+                      "type": "integer"
                     }
                   },
                   "type": "object"
@@ -66341,6 +67529,332 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/agents/{agentId}/approval-owner": {
+      "delete": {
+        "description": "Delete agent approval owner (DELETE /api/v1/agents/{agentId}/approval-owner).",
+        "operationId": "delete_api_v1_agents_agentId_approval-owner",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemainingAgentApprovalOwnerV1"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Delete agent approval owner",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      },
+      "get": {
+        "description": "Get agent approval owner (GET /api/v1/agents/{agentId}/approval-owner).",
+        "operationId": "get_api_v1_agents_agentId_approval-owner",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemainingAgentApprovalOwnerV1"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get agent approval owner",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": true
+      },
+      "put": {
+        "description": "Update agent approval owner (PUT /api/v1/agents/{agentId}/approval-owner).",
+        "operationId": "put_api_v1_agents_agentId_approval-owner",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemainingAgentApprovalOwnerRequestV1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemainingAgentApprovalOwnerV1"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Update agent approval owner",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/agents/{agentId}/approve-hire": {
       "post": {
         "description": "Submit agent approve hire (POST /api/v1/agents/{agentId}/approve-hire).",
@@ -67927,6 +69441,9 @@
                   "properties": {
                     "agent_id": {
                       "type": "string"
+                    },
+                    "caller_can_write": {
+                      "type": "boolean"
                     },
                     "caller_participates": {
                       "type": "boolean"
@@ -80703,6 +82220,107 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/auth/invitations": {
+      "get": {
+        "description": "List auth invitations (GET /api/v1/auth/invitations).",
+        "operationId": "get_api_v1_auth_invitations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "properties": {
+                      "expires_at": {
+                        "type": "string"
+                      },
+                      "guest": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "role_meaning": {
+                        "type": "string"
+                      },
+                      "workspace_name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "workspace_name",
+                      "role",
+                      "role_meaning",
+                      "guest",
+                      "expires_at"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List auth invitations",
+        "tags": [
+          "auth"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/auth/pair/poll": {
       "get": {
         "description": "Get auth pair poll (GET /api/v1/auth/pair/poll).",
@@ -81503,6 +83121,10 @@
                           "name": {
                             "type": "string"
                           },
+                          "notice": {
+                            "description": "Set when the event type can carry text from a person's chat: says what the rule will not receive.",
+                            "type": "string"
+                          },
                           "updated_at": {
                             "format": "date-time",
                             "type": "string"
@@ -81778,6 +83400,10 @@
                     "name": {
                       "type": "string"
                     },
+                    "notice": {
+                      "description": "Set when the event type can carry text from a person's chat: says what the rule will not receive.",
+                      "type": "string"
+                    },
                     "updated_at": {
                       "format": "date-time",
                       "type": "string"
@@ -81876,6 +83502,10 @@
                       "type": "integer"
                     },
                     "name": {
+                      "type": "string"
+                    },
+                    "notice": {
+                      "description": "Set when the event type can carry text from a person's chat: says what the rule will not receive.",
                       "type": "string"
                     },
                     "updated_at": {
@@ -82051,6 +83681,10 @@
                     },
                     "matched": {
                       "type": "integer"
+                    },
+                    "notice": {
+                      "description": "Set when the event type can carry text from a person's chat: says what the rule will not receive.",
+                      "type": "string"
                     },
                     "samples": {
                       "items": {
@@ -82497,6 +84131,10 @@
                     "name": {
                       "type": "string"
                     },
+                    "notice": {
+                      "description": "Set when the event type can carry text from a person's chat: says what the rule will not receive.",
+                      "type": "string"
+                    },
                     "updated_at": {
                       "format": "date-time",
                       "type": "string"
@@ -82780,6 +84418,9 @@
                           "created_at": {
                             "type": "integer"
                           },
+                          "kept_for_rollback": {
+                            "type": "boolean"
+                          },
                           "referenced_by": {
                             "items": {
                               "type": "string"
@@ -82791,6 +84432,9 @@
                           },
                           "tag": {
                             "type": "string"
+                          },
+                          "used_by_another_workspace": {
+                            "type": "boolean"
                           }
                         },
                         "type": "object"
@@ -84384,7 +86028,15 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "X-Crewship-Queue-Paused": {
+                "description": "For a waitpoint: true when the run stays parked until an administrator resumes the queue, false when the queue is not paused. Left out when the server cannot tell.",
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -86469,6 +88121,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -105217,6 +106887,12 @@
                         "type": "boolean"
                       },
                       "second_approver_by_workspace": {
+                        "type": "boolean"
+                      },
+                      "second_approver_owner_unknown": {
+                        "type": "boolean"
+                      },
+                      "second_approver_requester_unknown": {
                         "type": "boolean"
                       },
                       "second_approver_required": {
@@ -132902,6 +134578,10 @@
                     "id": {
                       "type": "string"
                     },
+                    "queue_paused": {
+                      "description": "Sent only as true, and only for an answer: the agent starts when an administrator resumes the queue.",
+                      "type": "boolean"
+                    },
                     "receipt": {
                       "properties": {
                         "acted_at": {
@@ -135562,6 +137242,58 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "changed_elsewhere when a field named in expected changed since. Nothing was saved.",
+                      "type": "string"
+                    },
+                    "current": {
+                      "additionalProperties": false,
+                      "description": "With changed_elsewhere: what the fields that differ hold now.",
+                      "properties": {
+                        "apps": {
+                          "items": {
+                            "properties": {
+                              "endpoint": {
+                                "type": "string"
+                              },
+                              "mode": {
+                                "type": "string"
+                              },
+                              "toolkit": {
+                                "type": "string"
+                              },
+                              "tools_hash": {
+                                "type": "string"
+                              },
+                              "user_id": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -140071,6 +141803,9 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "capped": {
+                      "type": "boolean"
+                    },
                     "total": {
                       "type": "integer"
                     }
@@ -178222,7 +179957,7 @@
     },
     "/api/v1/pages/{slug}/craft/presence": {
       "post": {
-        "description": "Say that this tab has a native Word or Sheet open, and get who else has it open, who holds the edit lease now (a person or an agent) and which version is current. Every heartbeat is authorized like a read at that moment and kept in memory only. Without read access it answers 404 and removes the caller. `version` is present only for a caller who may read the latest version.",
+        "description": "Report an open native Word or Sheet tab and list other people present. Only editors also see who holds the edit lease. Every heartbeat is authorized like a read at that moment and kept in memory only. Without read access it answers 404 and removes the caller. `version` is present only for a caller who may read the latest version.",
         "operationId": "post_api_v1_pages_slug_craft_presence",
         "parameters": [
           {
@@ -221316,24 +223051,6 @@
             },
             "description": "Forbidden"
           },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "error"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
           "422": {
             "content": {
               "application/json": {
@@ -221351,24 +223068,6 @@
               }
             },
             "description": "Unprocessable Entity"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "error"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Internal Server Error"
           }
         },
         "security": [
@@ -222944,6 +224643,16 @@
               }
             },
             "description": "Created"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemainingWorkspaceMemberProvisionedV1"
+                }
+              }
+            },
+            "description": "Accepted"
           },
           "400": {
             "content": {
@@ -228667,6 +230376,24 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -228749,7 +230476,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WorkflowEmptyRequest"
+                "$ref": "#/components/schemas/WorkflowScheduleActivateRequest"
               }
             }
           }
@@ -233624,7 +235351,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RemainingworkspacesV1"
+                  "$ref": "#/components/schemas/WorkflowWaitpointDecidedV1"
                 }
               }
             },

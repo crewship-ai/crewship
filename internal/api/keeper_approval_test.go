@@ -79,8 +79,8 @@ func seedL4Fixture(t *testing.T, db *sql.DB) (wsID, crewID, agentID, credID stri
 
 	agentID = "l4-agent-" + wsID
 	execOrFatal(t, db,
-		`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES (?, ?, ?, 'L4Bot', 'l4-bot')`,
-		agentID, crewID, wsID)
+		`INSERT INTO agents (id, crew_id, workspace_id, name, slug, created_by_user_id) VALUES (?, ?, ?, 'L4Bot', 'l4-bot', ?)`,
+		agentID, crewID, wsID, userID)
 
 	credID = "l4-cred-" + wsID
 	execOrFatal(t, db,
@@ -95,10 +95,24 @@ func seedL4Fixture(t *testing.T, db *sql.DB) (wsID, crewID, agentID, credID stri
 	return
 }
 
-// resolveAllow resolves reqID as decision through HandleResolve, as the
+// proveKeeperAsked records that the agent's creator started the run that asked,
+// so somebody else may approve. The fixtures ask without a run.
+func proveKeeperAsked(t *testing.T, db *sql.DB, wsID, reqID string) {
+	t.Helper()
+	var agent string
+	if err := db.QueryRow(`SELECT requesting_agent_id FROM keeper_requests WHERE id = ?`, reqID).Scan(&agent); err != nil {
+		t.Fatal(err)
+	}
+	proveOwnerAsked(t, db, originKeeper, reqID, wsID, agent)
+}
+
+// resolveDecision resolves reqID as decision through HandleResolve, as the
 // operator surface does.
 func resolveDecision(t *testing.T, h *KeeperHandler, wsID, reqID, decision, userID string) *httptest.ResponseRecorder {
 	t.Helper()
+	if decision == "ALLOW" {
+		proveKeeperAsked(t, h.db, wsID, reqID)
+	}
 	rr := httptest.NewRecorder()
 	h.HandleResolve(rr, resolveReq(t, wsID, "ADMIN", userID, reqID,
 		map[string]any{"decision": decision, "reason": "change window is declared"}))
@@ -475,10 +489,16 @@ func TestL4Escalation_JudgeAllowIsNotAnApproval(t *testing.T) {
 		`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority)
 		 VALUES (?, ?, ?, 'STAGING_DB', 0)`, "l3-ac-"+wsID, agentID, l3Cred)
 
+	// The judge alone may allow it only when it was shown the chat of the run.
+	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_by, status)
+		VALUES ('l3-chat', ?, ?, (SELECT created_by FROM credentials WHERE id = ?), 'ACTIVE')`, agentID, wsID, credID)
+	seedRunInChat(t, db, wsID, agentID, "l3-run", "l3-chat")
+
 	h, _ := newL4Handler(t, db, nil, nil)
+	h = h.WithConversations(chatWords{"l3-chat": "run the staging migration tonight"})
 
 	w := doKeeperRequest(h, keeperRequestBody{
-		RequestingAgentID: agentID, RequestingCrewID: crewID, WorkspaceID: wsID,
+		RequestingAgentID: agentID, RequestingCrewID: crewID, RequestingRunID: "l3-run", WorkspaceID: wsID,
 		CredentialID: l3Cred, Intent: "run the staging migration for the orders service tonight",
 	})
 	var res keeper.RequestResult
@@ -491,7 +511,7 @@ func TestL4Escalation_JudgeAllowIsNotAnApproval(t *testing.T) {
 
 	// Presenting the machine's own ALLOW as an approval: refused.
 	aw := doKeeperRequest(h, keeperRequestBody{
-		RequestingAgentID: agentID, RequestingCrewID: crewID, WorkspaceID: wsID,
+		RequestingAgentID: agentID, RequestingCrewID: crewID, RequestingRunID: "l3-run", WorkspaceID: wsID,
 		CredentialID: l3Cred, Intent: "run the staging migration for the orders service tonight",
 		ApprovalRequestID: res.RequestID,
 	})
@@ -714,6 +734,7 @@ func TestL4Escalation_AdjudicatedAllowIsNotConsumable(t *testing.T) {
 	const cmd = "pg_dump --host prod-db --all"
 	esc, _ := escalateL4Execute(t, h, wsID, crewID, agentID, credID, cmd)
 
+	proveKeeperAsked(t, db, wsID, esc.RequestID)
 	rr := httptest.NewRecorder()
 	h.HandleResolve(rr, resolveReq(t, wsID, "ADMIN", "user-approver", esc.RequestID,
 		map[string]any{"decision": "ALLOW", "adjudicator": "reference-model-v1"}))

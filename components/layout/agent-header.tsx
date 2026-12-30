@@ -13,7 +13,7 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/toast"
-import { stopAgent } from "@/lib/agent-stop"
+import { stopAgent, stopSuccessMessage } from "@/lib/agent-stop"
 
 // Role label tone — neutral semantic tokens, no hardcoded palette shades.
 const AGENT_ROLE_TONE = "text-muted-foreground border-border bg-muted/40"
@@ -49,6 +49,7 @@ export function AgentHeader({ agentId }: AgentHeaderProps) {
       const result = await stopAgent(agentId, workspaceId)
       if (result.ok) {
         setAgent((prev) => prev ? { ...prev, status: result.status } : prev)
+        if (result.commandMayFinish) toast.warning(stopSuccessMessage(result))
       } else {
         toast.error(`Could not stop ${agent.name}`, { description: result.message })
       }

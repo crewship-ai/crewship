@@ -49,7 +49,8 @@ type RestoreReport struct {
 // landed nothing). partial: it committed (or, on a dry run, would commit)
 // but the report names something skipped, missing or lowered — crew files
 // not landed, credential tiers clamped, columns dropped, payload or insert
-// row counts short, attachment files missing or in conflict, or any gap the
+// row counts short, attachment files missing or in conflict, access with a
+// credential that is deleted here, or any gap the
 // bundle itself recorded, or a captured environment rebuilt or skipped.
 // Everything else is ok.
 //
@@ -70,6 +71,8 @@ func ClassifyRestore(res *RestoreResult, err error) string {
 		len(res.RowsInsertedShortfalls) > 0,
 		res.AttachmentsMissing > 0,
 		res.AttachmentsConflicts > 0,
+		res.StayInTrash > 0,
+		res.LinksOfDeletedKeys > 0,
 		len(res.Incomplete) > 0:
 		return RestoreResultPartial
 	}

@@ -78,6 +78,10 @@ func (d *Dispatcher) DeliverCategoryMessage(ctx context.Context, ch Channel, msg
 	// additionally keeps its length cap.
 	scrubMessage(&msg, d.scrubText)
 	msg.Body = capPreview(msg.Body)
+	return redactDeliveryError(ch, d.deliverCategory(ctx, ch, msg))
+}
+
+func (d *Dispatcher) deliverCategory(ctx context.Context, ch Channel, msg CategoryMessage) error {
 	switch ch.Type {
 	case ChannelWebhook:
 		return d.deliverCategoryWebhook(ctx, ch, msg)

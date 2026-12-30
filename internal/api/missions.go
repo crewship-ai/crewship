@@ -185,7 +185,15 @@ func (h *MissionHandler) loadTasksForMission(r *http.Request, missionID string) 
 		}
 		tasks = append(tasks, t)
 	}
-	return tasks, taskRows.Err()
+	if err := taskRows.Err(); err != nil {
+		return nil, err
+	}
+	// The connection goes back before the next query takes one.
+	if err := taskRows.Close(); err != nil {
+		return nil, err
+	}
+	h.withholdTaskText(r, tasks)
+	return tasks, nil
 }
 
 // getBatchTasksForMissions loads tasks for multiple missions in a single query,
@@ -221,7 +229,7 @@ func (h *MissionHandler) getBatchTasksForMissions(r *http.Request, missionIDs []
 	}
 	defer taskRows.Close()
 
-	result := make(map[string][]missionTaskResponse, len(missionIDs))
+	var tasks []missionTaskResponse
 	for taskRows.Next() {
 		var t missionTaskResponse
 		if err := taskRows.Scan(
@@ -237,9 +245,20 @@ func (h *MissionHandler) getBatchTasksForMissions(r *http.Request, missionIDs []
 		); err != nil {
 			return nil, err
 		}
+		tasks = append(tasks, t)
+	}
+	if err := taskRows.Err(); err != nil {
+		return nil, err
+	}
+	if err := taskRows.Close(); err != nil {
+		return nil, err
+	}
+	h.withholdTaskText(r, tasks)
+	result := make(map[string][]missionTaskResponse, len(missionIDs))
+	for _, t := range tasks {
 		result[t.MissionID] = append(result[t.MissionID], t)
 	}
-	return result, taskRows.Err()
+	return result, nil
 }
 
 func (h *MissionHandler) getTaskStats(r *http.Request, missionID string) (*taskStats, error) {

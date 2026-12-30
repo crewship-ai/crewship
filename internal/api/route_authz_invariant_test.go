@@ -249,8 +249,9 @@ var mutationRoutesOutsideTheRoleGate = map[string]string{
 	"POST /api/v1/auth/reset": "redeems a recovery token — the token IS the credential (router_auth.go:43)",
 	"POST /api/auth/callback/credentials": "NextAuth credential login; this is the route that MINTS the session " +
 		"the role gate would otherwise read",
-	"POST /api/auth/token/refresh": "NextAuth refresh; authenticates on the presented refresh token",
-	"POST /api/auth/signout":       "destroys the caller's own session; nothing to authorise beyond holding it",
+	"POST /api/auth/token/refresh":   "NextAuth refresh; authenticates on the presented refresh token",
+	"POST /api/auth/signin/withdraw": "ends only the session named by the browser secret in the body; reads no cookie",
+	"POST /api/auth/signout":         "destroys the caller's own session; nothing to authorise beyond holding it",
 
 	// Token-scoped: the credential is in the request, and it names exactly one
 	// resource. A role gate would need a workspace membership these callers do

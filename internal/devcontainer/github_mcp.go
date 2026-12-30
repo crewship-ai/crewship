@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // GitHubMCPServerPath is the installed stdio launcher on a provisioned image.
@@ -99,7 +101,7 @@ func installGitHubMCPServer(ctx context.Context, containerID string, exec ExecFu
 		return fmt.Errorf("install pinned GitHub MCP server: %w", err)
 	}
 	if code != 0 {
-		return fmt.Errorf("install pinned GitHub MCP server exited %d: %s", code, strings.TrimSpace(stdout))
+		return setupfail.Exit("github_mcp_server", "", code, stdout, nil)
 	}
 	return nil
 }

@@ -86,7 +86,7 @@ func TestInvitationReviewNewProofIsHashedAtRest(t *testing.T) {
 	if err := db.QueryRow(`SELECT token FROM workspace_invitations WHERE id=?`, inv.ID).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored == inv.Token || !strings.HasPrefix(stored, "sha256:") {
+	if !strings.HasPrefix(stored, "sha256:v1:") {
 		t.Fatal("new invitation stores raw proof instead of tagged hash")
 	}
 }
@@ -114,11 +114,11 @@ func TestInvitationReviewReissueAndRevokeHTTP(t *testing.T) {
 		t.Fatalf("reissue=%d body=%s", rr.Code, rr.Body.String())
 	}
 	var inv invitationResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || inv.Token == "" || inv.Token == "tok-review-rotate" {
-		t.Fatal("missing fresh issuer proof", err)
+	if err := json.Unmarshal(rr.Body.Bytes(), &inv); err != nil || strings.Contains(rr.Body.String(), "wi1_") {
+		t.Fatal("reissue answered with the code", err)
 	}
 	var stored string
-	if err := db.QueryRow(`SELECT token FROM workspace_invitations WHERE id='review-rotate'`).Scan(&stored); err != nil || stored == "tok-review-rotate" || stored == inv.Token {
+	if err := db.QueryRow(`SELECT token FROM workspace_invitations WHERE id='review-rotate'`).Scan(&stored); err != nil || stored == invitationTokenHash("tok-review-rotate") || !strings.HasPrefix(stored, "sha256:v1:") {
 		t.Fatal("rotation failed to retire old proof or hashed storage", err)
 	}
 	rr = request("DELETE", base)
@@ -173,7 +173,7 @@ func TestInvitationReviewStoredDigestIsNotBearerProof(t *testing.T) {
 			t.Fatal("denied proof changed DB", effects, err)
 		}
 	}
-	if rr := request(inv.Token); rr.Code != 200 {
+	if rr := request(mailedInvitationCode(t, db, inv.ID)); rr.Code != 200 {
 		t.Fatal("actual raw proof rejected", rr.Code, rr.Body.String())
 	}
 }

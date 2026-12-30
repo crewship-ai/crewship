@@ -10,11 +10,12 @@ import type { AgentStripAgent } from "../agent-strip"
 import type { ChatKind } from "../chat-kind"
 import { VirtualConversation } from "../virtual-conversation"
 import { V5ChatSurface } from "./v5-chat-surface"
+import { PrivateChatNote } from "./private-chat-note"
 import { useDrawerStore } from "@/stores/drawer-store"
 import { V5Composer } from "./composer/v5-composer"
 import { V5ConnectionLost } from "./states/v5-connection-lost"
 import { V5EmptySession } from "./states/v5-empty-session"
-import { V5InterruptedBlock, V5StoppedLabel } from "./states/v5-run-states"
+import { V5InterruptedBlock, V5StoppedLabel, V5StopNotice } from "./states/v5-run-states"
 import { V5ModelRetryLive } from "./states/v5-model-retry-live"
 import type { ContextReport, ModelRetry } from "@/lib/chat-v5-api"
 import { V5ContextMeter } from "./composer/v5-context-meter"
@@ -173,7 +174,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   // a spent budget is waiting, not working. The thread, header and announcer
   // say nothing about working; the block above the composer says why. The
   // composer keeps the server's run state (Stop, queueing).
-  const isStreaming = runActive && !cannotRun
+  // A held run may be over: the thread says so (V5StopNotice) instead of "working".
+  const isStreaming = runActive && !cannotRun && (runView.kind !== "held" || stopping)
   // An expired provider login leaves the agent without a usable model
   // credential: the queue and the cards say it as the missing credential.
   const held: V5RunHeld = cannotRun ? (runBlock === "login_expired" ? "missing_credential" : runBlock) : null
@@ -225,6 +227,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       : runView.kind === "interrupted" ? <V5InterruptedBlock agentName={name} partialSaved={!!runView.savedNote} onContinue={runView.canContinue ? onContinue : undefined} cause={runView.cause} at={runView.at} />
       : null
     : null
+  const stopNotice = !stopping && (runView.kind === "held" || (runView.kind === "stopped" && runView.stopState)) ? <V5StopNotice stopState={runView.stopState} /> : null
   // The person's message that opened each exchange, for the cards anchored to it.
   const triggers: (string | undefined)[] = []
   let trigger: string | undefined
@@ -343,7 +346,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0 max-md:in-data-typing:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0 max-md:in-data-typing:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{stopNotice}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -355,7 +358,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       stopping={stopping}
       empty={empty}
       header={routineOrigin}
-      footer={<>{orphanRunState}{strayCards}{threadFooter}</>}
+      footer={<>{orphanRunState}{stopNotice}{strayCards}{threadFooter}</>}
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
       historyLoading={historyLoading}
@@ -389,10 +392,11 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       ) : (
         <header className="flex min-h-[52px] shrink-0 items-center border-b px-4 text-body font-semibold">{name}</header>
       )}
-      notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p> : null}
+      notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
       composer={hideComposer ? null : (
         <AttachmentAudienceContext.Provider value={agentMeta?.crew?.name ? { crewName: agentMeta.crew.name } : null}>
+        {isPrivate && canChat && <div className={`${V5_COLUMN} pb-2`}><PrivateChatNote userId={currentUserId} /></div>}
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}

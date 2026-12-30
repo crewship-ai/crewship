@@ -48,7 +48,6 @@ function api(status: (id: string) => Promise<Response>) {
 }
 async function toChecks() {
   render(<RestoreWizard ctx={ctx()} />)
-  fireEvent.change(screen.getByLabelText("New workspace name"), { target: { value: "B restored" } })
   fireEvent.click(screen.getByRole("button", { name: "Next" }))
   fireEvent.change(screen.getByLabelText("AGE identity"), { target: { value: "AGE-SECRET-KEY-1TEST" } })
   fireEvent.click(screen.getByRole("button", { name: "Run the checks" }))

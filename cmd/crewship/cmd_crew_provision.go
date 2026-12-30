@@ -14,15 +14,35 @@ import (
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 )
 
+// crewEnvironment is the part of a crew's environment every reader gets. The
+// full configuration is returned only to someone who may change the crew.
+type crewEnvironment struct {
+	ConfigurationVisible bool     `json:"configuration_visible" yaml:"configuration_visible"`
+	Configured           bool     `json:"configured" yaml:"configured"`
+	Privileged           bool     `json:"privileged" yaml:"privileged"`
+	Features             []string `json:"features" yaml:"features"`
+	Tools                []struct {
+		Name    string `json:"name" yaml:"name"`
+		Version string `json:"version" yaml:"version"`
+	} `json:"tools" yaml:"tools"`
+}
+
+const crewConfigHiddenNote = "Only an owner, an admin or a manager of this crew can see the full configuration."
+
+// hidden reports that the server left the configuration out. A server that
+// predates the summary always sent it.
+func (e *crewEnvironment) hidden() bool { return e != nil && !e.ConfigurationVisible }
+
 // provisionStatusResponse mirrors what GET /api/v1/crews/{id}/provision returns.
 // All progress fields are optional — only present while a job is in flight or
 // has just completed.
 type provisionStatusResponse struct {
-	Status             string  `json:"status" yaml:"status"`
-	Error              string  `json:"error,omitempty" yaml:"error,omitempty"`
-	CachedImage        *string `json:"cached_image" yaml:"cached_image"`
-	ConfigHash         *string `json:"config_hash" yaml:"config_hash"`
-	DevcontainerConfig *string `json:"devcontainer_config" yaml:"devcontainer_config"`
+	Status             string           `json:"status" yaml:"status"`
+	Error              string           `json:"error,omitempty" yaml:"error,omitempty"`
+	CachedImage        *string          `json:"cached_image" yaml:"cached_image"`
+	ConfigHash         *string          `json:"config_hash" yaml:"config_hash"`
+	DevcontainerConfig *string          `json:"devcontainer_config,omitempty" yaml:"devcontainer_config,omitempty"`
+	Environment        *crewEnvironment `json:"environment,omitempty" yaml:"environment,omitempty"`
 	// DevcontainerConfigDefaulted is true when the crew has no devcontainer
 	// config of its own and is running on the server's default instead —
 	// surfaced so that's visible rather than looking identical to a crew an
@@ -149,7 +169,7 @@ var crewProvisionStatusCmd = &cobra.Command{
 			configHash = *result.ConfigHash
 		}
 		hasConfig := "no"
-		if result.DevcontainerConfig != nil {
+		if result.DevcontainerConfig != nil || result.Environment != nil {
 			hasConfig = "yes"
 			if result.DevcontainerConfigDefaulted {
 				hasConfig = "yes (default)"

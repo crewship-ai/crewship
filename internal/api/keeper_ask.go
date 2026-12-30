@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 )
@@ -45,6 +46,8 @@ func (h *KeeperHandler) HandleAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.WorkspaceID = wsID
+	// A person asks, not a run, so the judge gets no conversation to read.
+	body.RequestingRunID = ""
 
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -60,7 +63,54 @@ func (h *KeeperHandler) HandleAsk(w http.ResponseWriter, r *http.Request) {
 	inner.Body = http.NoBody
 	inner.Body = readCloser(raw)
 	inner.ContentLength = int64(len(raw))
-	h.HandleRequest(w, inner)
+	answer := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
+	h.HandleRequest(answer, inner)
+	writeKeeperOutcome(w, answer, func(out map[string]any) {
+		var level sql.NullInt64
+		if err := h.db.QueryRowContext(r.Context(), `SELECT c.security_level FROM keeper_requests kr JOIN credentials c ON c.id=kr.credential_id WHERE kr.id=? AND c.workspace_id=?`,
+			out["request_id"], wsID).Scan(&level); err != nil {
+			h.logger.Warn("keeper ask: read the level of the credential", "error", err)
+		} else if level.Valid {
+			out["security_level"] = level.Int64
+		}
+	})
+}
+
+// writeKeeperOutcome answers a person who asked the judge with how it ended: the
+// decision and the risk. What the judge wrote can repeat a chat of the agent the
+// question was about, and asking is no right to that chat. It stays with the
+// request in the database. For refusals, only the error text and retry
+// interval belong to the caller. Never relay the inner response verbatim.
+func writeKeeperOutcome(w http.ResponseWriter, answer *bufferedResponse, add func(map[string]any)) {
+	if answer.status != http.StatusOK {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(answer.body.Bytes(), &refusal); err != nil || refusal.Error == "" {
+			refusal.Error = "the refusal of the Keeper could not be read"
+		}
+		if retry := answer.header.Get("Retry-After"); retry != "" {
+			w.Header().Set("Retry-After", retry)
+		}
+		replyError(w, answer.status, refusal.Error)
+		return
+	}
+	var full map[string]any
+	_ = json.Unmarshal(answer.body.Bytes(), &full)
+	if ruling, _ := full["decision"].(string); ruling == "" {
+		replyError(w, http.StatusInternalServerError, "the decision of the Keeper could not be read")
+		return
+	}
+	out := map[string]any{}
+	for _, field := range []string{"request_id", "decision", "risk_score"} {
+		if v, ok := full[field]; ok {
+			out[field] = v
+		}
+	}
+	if add != nil {
+		add(out)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // readCloser wraps a byte slice as a request body.

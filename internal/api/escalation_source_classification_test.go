@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -60,45 +61,41 @@ func TestVerifiedTextClassificationCannotBeForgedBySidecar(t *testing.T) {
 	}
 }
 
+// A backup cannot become a second workspace, so the text gets no copy there.
+// TestVerifiedTextRestoreCannotDeclassifyMissingSource proves that it stays
+// private when its workspace is restored without the source.
 func TestVerifiedTextForkKeepsMissingSourcePrivate(t *testing.T) {
 	d := newDecisionTestRig(t)
 	if err := d.router.queryHandler.journal.(*journal.Writer).Flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	actor := backup.Actor{UserID: d.f.user, Role: "ADMIN"}
-	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Passphrase: "synthetic-text-source-backup"})
+	recipients, identities := restoreFixtureKeys(t)
+	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fork, err := backup.RestoreBackup(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Passphrase: "synthetic-text-source-backup", Actor: actor, AsWorkspace: "private-text-fork"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inboxID, journalID string
-	if err = d.f.h.db.QueryRow(`SELECT id FROM inbox_items WHERE workspace_id=? AND source_id=? AND kind='escalation'`, fork.RestoredWorkspaceID, d.id).Scan(&inboxID); err != nil {
-		t.Fatal(err)
-	}
-	if err = d.f.h.db.QueryRow(`SELECT id FROM journal_entries WHERE workspace_id=? AND entry_type='peer.escalation' AND json_extract(refs,'$.escalation_id')=?`, fork.RestoredWorkspaceID, d.id).Scan(&journalID); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ name, id string }{{"inbox", inboxID}, {"journal", journalID}} {
-		req := withWorkspaceUser(httptest.NewRequest("GET", "/", nil), d.f.user, fork.RestoredWorkspaceID, "OWNER")
-		req.SetPathValue("id", tc.id)
-		rr := httptest.NewRecorder()
-		if tc.name == "inbox" {
-			NewInboxHandler(d.f.h.db, newTestLogger(), nil).Get(rr, req)
-		} else {
-			NewJournalHandler(d.f.h.db, newTestLogger(), nil).Get(rr, req)
+	count := func(query string, args ...any) (n int) {
+		t.Helper()
+		if err := d.f.h.db.QueryRow(query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
 		}
-		if rr.Code != 404 {
-			t.Fatalf("fork declassified source%s%d %s", tc.name, rr.Code, rr.Body.String())
-		}
+		return n
 	}
-	for _, workspace := range []string{d.f.workspace, fork.RestoredWorkspaceID} {
-		verified, err := journal.VerifyChain(t.Context(), d.f.h.db, workspace)
-		if err != nil || !verified.OK {
-			t.Fatalf("source/fork journal integrity%+v %v", verified, err)
-		}
+	inbox := `SELECT COUNT(*) FROM inbox_items WHERE source_id=? AND kind='escalation'`
+	text := `SELECT COUNT(*) FROM journal_entries WHERE entry_type='peer.escalation' AND json_extract(refs,'$.escalation_id')=?`
+	workspaces := count(`SELECT COUNT(*) FROM workspaces`)
+	if count(inbox, d.id) != 1 || count(text, d.id) != 1 {
+		t.Fatal("the fixture has no text to keep private")
+	}
+	if _, err := restoreConfirmed(t.Context(), d.f.h.db, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor, AsWorkspace: "private-text-fork"}); !errors.Is(err, backup.ErrRestorePostponed) {
+		t.Fatalf("a copy of the workspace: %v", err)
+	}
+	if count(`SELECT COUNT(*) FROM workspaces`) != workspaces || count(inbox, d.id) != 1 || count(text, d.id) != 1 {
+		t.Fatal("the refused copy left something behind")
+	}
+	if verified, err := journal.VerifyChain(t.Context(), d.f.h.db, d.f.workspace); err != nil || !verified.OK {
+		t.Fatalf("source journal integrity%+v %v", verified, err)
 	}
 }
 

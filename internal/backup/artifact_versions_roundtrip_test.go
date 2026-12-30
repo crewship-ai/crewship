@@ -78,7 +78,7 @@ func TestArtifactVersionBackupPreservesHistoryPinAndBinaryAssets(t *testing.T) {
 			if fork {
 				opts.AsWorkspace = "artifact-version-fork"
 			}
-			if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 				t.Fatal(err)
 			}
 			var restored artifacts.VersionKey

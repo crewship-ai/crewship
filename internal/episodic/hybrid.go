@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/journal"
 )
 
 // HybridRecall combines two retrieval signals — dense cosine (what
@@ -106,6 +109,11 @@ func bm25Lane(ctx context.Context, db *sql.DB, q Query, limit int) ([]Hit, error
 		return nil, err
 	}
 
+	conds = append(conds, chataudience.ChatContentRecallSQL("e"))
+	// How a crew was set up is not a memory. Entries of earlier versions quote the
+	// command and its output, and a match alone would confirm a guess about them.
+	conds = append(conds, `e.entry_type NOT IN ('provisioning.failed','provisioning.build_failed','provisioning.step')`, `NOT `+journal.SetupErrorSQL("e"))
+
 	query := `SELECT e.id, e.entry_type, e.summary, e.agent_id, e.payload, e.ts,
 	                 bm25(journal_entries_fts) AS score
 	            FROM journal_entries_fts
@@ -138,6 +146,7 @@ func bm25Lane(ctx context.Context, db *sql.DB, q Query, limit int) ([]Hit, error
 		h.AgentID = agentID.String
 		h.EntryType = entryTypeStr
 		h.Payload = decodeJSONMap(payloadStr)
+		h.Summary, h.Payload = keeperFacts(h)
 		if ts, ok := parseEpisodicTS(tsStr); ok {
 			h.Age = time.Since(ts)
 		}

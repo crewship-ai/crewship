@@ -165,6 +165,10 @@ func TestBuildMissionBrief_HandoffDepsCommentsAndRetry(t *testing.T) {
 	mustExec(t, db, `INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at)
 		VALUES ('c2', 'm1', 'user', 'u1', 'Please also update docs', ?, ?)`, now, now)
 
+	setup := "**Bob encountered an issue.** Error: preparing the crew container failed: provisioning crew c1 failed: "
+	mustExec(t, db, `INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at)
+		VALUES ('c3', 'm1', 'agent', 'agent-worker', ?, ?, ?)`, setup+"login --token zzcommandmark", now, now)
+
 	handoffOut := "noise\n---HANDOFF---\nsummary: implemented the parser\nconfidence: high\nartifacts: parser.go\n---END HANDOFF---"
 	dep := "t-dep"
 	workerSlug := "bob"
@@ -174,7 +178,7 @@ func TestBuildMissionBrief_HandoffDepsCommentsAndRetry(t *testing.T) {
 		{ID: "t-cur", MissionID: "m1", Title: "Integrate", Status: "IN_PROGRESS", TaskOrder: 2,
 			AgentSlug: &workerSlug, DependsOn: `["t-dep"]`},
 	}
-	desc := "Wire the parser into the pipeline"
+	desc := "Wire the parser into the pipeline\n" + setup + "login --token zzcommandmark"
 	task := TaskInfo{
 		ID: "t-cur", MissionID: "m1", Title: "Integrate", Description: &desc,
 		DependsOn: `["t-dep"]`, Iteration: 2, TaskOrder: 2, AgentSlug: &workerSlug,
@@ -182,6 +186,9 @@ func TestBuildMissionBrief_HandoffDepsCommentsAndRetry(t *testing.T) {
 
 	e := newLifecycleEngine(t, db)
 	brief := e.buildMissionBrief(context.Background(), ms, task, allTasks)
+	if strings.Contains(brief, "zzcommandmark") || strings.Count(brief, setup+"environment setup failed: ") != 2 {
+		t.Errorf("the brief quotes a setup command: %s", brief)
+	}
 
 	// The untrusted external fields — mission goal, issue-comment bodies, and
 	// the task description — are now routed through the ingress trust fence

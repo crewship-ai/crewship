@@ -237,17 +237,22 @@ func (h *PortExposeHandler) RequestExpose(w http.ResponseWriter, r *http.Request
 	url := h.exposeURL(token)
 
 	if h.hub != nil {
-		payload := map[string]string{
+		// Opening the address takes no sign-in, so it goes to the chat that asked
+		// for it. The workspace learns that a port is open, as from the list.
+		event := map[string]string{
 			"id":          id,
 			"agent_id":    body.AgentID,
 			"agent_slug":  agentSlug,
 			"crew_id":     body.CrewID,
 			"description": body.Description,
-			"url":         url,
 			"expires_at":  expiresAt.Format(time.RFC3339),
 		}
-		broadcastWorkspaceEvent(h.hub, body.WorkspaceID, "port_expose.created", payload)
+		broadcastWorkspaceEvent(h.hub, body.WorkspaceID, "port_expose.created", event)
 		if body.ChatID != "" {
+			payload := map[string]string{"url": url}
+			for k, v := range event {
+				payload[k] = v
+			}
 			broadcastChannelEvent(h.hub, "session", body.ChatID, "port_expose_created", payload)
 		}
 	}

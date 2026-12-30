@@ -190,7 +190,8 @@ crewship automation preview --event mission.status_change --payload-equals to=DO
 
 `from` and `to` appear only on a transition. A key that were always present
 and sometimes empty would be a predicate that silently matched nothing, which
-is the failure `automation preview` exists to surface.
+is the failure `automation preview` exists to surface. It looks only at entries
+you may read, so it can match fewer entries than the rule will see.
 
 To react to any status change rather than one target, match the action and let
 the routine decide:
@@ -263,6 +264,96 @@ use, against the entry that triggered the rule:
 | `{{ event.payload.<key> }}` | one field of the entry's payload |
 
 An unresolvable reference renders empty, exactly as it does inside a routine.
+
+### Who can read what a rule passes on
+
+A run started by a rule is read with the event that fired it. When the event
+comes from a private or group chat, only the people in that chat and the
+workspace's owners, admins and managers see the inputs, the outputs and the
+errors of the run. The same holds for the runs it calls and for its replays, and
+for a rule whose event was not recorded, which includes every run a rule started
+before this was kept. Other people see that the routine ran, and are told why
+they cannot open it.
+
+Some events are open to everybody although they come from a private chat, for
+example `run.started`. Everybody sees that the run started, but not in which chat,
+and a rule works with the same: `chat_id` and `length_chars` render empty, and a
+rule that asks for them does not fire.
+
+A `payload_equals` condition on such an event matches only on ids, flags,
+the status and figures of the run or command, for example `outcome`, `exit_code`
+or `total_bytes`. The id of the chat and the length of a message are not among
+them. A rule whose condition needs the text does not fire, so that a run does not
+reveal the text. The API returns a `notice` for the event types this concerns,
+and the CLI prints it when you create, update or preview a rule.
+
+Such a run does not hand the event on. What its steps still do:
+
+| Step | In a run started by a private event |
+|---|---|
+| `agent_run` | Runs only when its prompt has no value of the run. A step with `outcomes` does not run when the run has inputs, because the grader is told them. |
+| `http` | Is sent only when its address, headers and body have no value of the run. |
+| `crewship` | Writes only fixed text into an issue or a page. |
+| `script` | Runs only when the run has no inputs, because a script gets all of them. |
+| `notify` | Is sent. A notice that would repeat values of the run says only that the routine ran. |
+| `code`, `transform` | Run. They have no network. |
+
+A fixed prompt gives the agent no value of the run by itself. This limits what
+the run hands to the agent, not what the agent can reach with its own tools,
+files and memory.
+
+A step that may not run stops the run there, without trying again, and the run
+says why. Values from earlier steps count as values of the run. Credentials and
+the identity of the run do not.
+
+`state_write` saves no value of such a run. The run carries on and its warning
+says that the next run may go through the same data again. So that nothing goes
+out twice, a routine that keeps values also stops at an `agent_run`, `script` or
+`crewship` step and at an `http` step other than `GET` or `HEAD` when their text
+is fixed, and its notices say only that the routine ran.
+
+To let an agent work with such an event, start the routine yourself, or use a
+rule that listens to an event everybody may read.
+
+The same holds for the routines such a run calls, when it is repeated, and for a
+run whose start is no longer known, for example a planned one whose schedule is
+gone.
+
+An issue is open to everybody. A rule that opens one from such an event leaves
+the text of the event out and links to the event instead.
+
+### When an agent starts a routine from a chat
+
+An agent asked in a private or group chat can start a routine with what was said
+there. The person who asked decides what leaves the chat. The question is in
+their Inbox, and the run waits for it.
+
+| Step | When it has a value of the run |
+|---|---|
+| `http` | Asks before each request. The card shows the address and exactly what is sent, with credentials by name. A redirect is not followed. |
+| `crewship` | Asks before each action. The card shows the action and its text, which everybody in the workspace will see. |
+| `agent_run` | Asks once for the whole run. Before the first agent gets anything, one card names every agent of the run, also the one that was asked in the chat, the ones that check results and those in called routines, and what each gets. |
+| `script` | Does not run. |
+| `notify` | Is sent without the values. |
+| `state_write` | Saves nothing, with a warning on the run. |
+| `code`, `transform` | Run. |
+
+The answer about agents counts for that run only. If the routine or one it calls,
+its inputs, an agent's instructions, what it can do or who can read its work
+changes, the person is asked again. An
+agent can pass the text on with its own tools, and the card says so.
+
+Only an owner, admin or manager who asked for the run and may share the chat can
+agree. When the person who asked has another role, or nobody can be shown to have
+asked, the step stops and the run says why. A step with fixed text runs without a
+question. A routine you start yourself is not asked about.
+
+A routine may take longer than the agent's call. After about ten seconds the
+agent gets the ID of the run and asks for the result later, while the routine
+goes on. An agent that repeats its call, for example because the answer was
+lost, gets the same run, so nothing is sent twice. It starts the routine with
+the same inputs again only when it says so and names the previous run. Stopping
+the agent also stops the routine it is running.
 
 ## Burst control
 
@@ -363,11 +454,9 @@ folded into it in the run metadata, so a run can always explain why it exists.
 
 ## Permissions
 
-Reading the list is available to any workspace member — "what fires here" is
-the first thing anyone debugging an unexpected run needs. Creating, editing
-and deleting are **ADMIN or OWNER**: a rule grants autonomous routine
-execution across the workspace, on events its author may never produce
-themselves.
+Workspace members can list rules. A MANAGER, ADMIN or OWNER can preview
+a rule against journal entries they can read. Only an ADMIN or OWNER can
+create, edit or delete rules.
 
 ## Deleting
 
@@ -380,6 +469,7 @@ it — hard-deleting turns those runs into orphans.
 | Method | Route | Role |
 |---|---|---|
 | `GET` | `/api/v1/automations` | member |
+| `POST` | `/api/v1/automations/preview` | MANAGER+ |
 | `POST` | `/api/v1/automations` | ADMIN+ |
 | `PATCH` | `/api/v1/automations/{id}` | ADMIN+ |
 | `DELETE` | `/api/v1/automations/{id}` | ADMIN+ |

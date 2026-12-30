@@ -112,9 +112,15 @@ func (r *Router) registerAdminRoutes() {
 	inst.presence = r.documentPresenceHub
 	// openapi: responses 201,400,401,403,404,409,500,503
 	r.authedInstance("POST", "/api/v1/admin/instance/people", inst.CreatePerson)
+	r.authedInstance("GET", "/api/v1/admin/instance/invitations", inst.ListInvitations)
+	// openapi: responses 200,400,401,403,409,500,503
+	r.authedInstance("POST", "/api/v1/admin/instance/invitations/{invitationId}/approve", inst.ApproveInvitation)
+	r.authedInstance("GET", "/api/v1/admin/instance/account-reviews", inst.ListAccountReviews)
+	// openapi: responses 200,400,401,403,404,409,500,503
+	r.authedInstance("POST", "/api/v1/admin/instance/account-reviews/{userId}", inst.SettleAccountReview)
 	// openapi: responses 200,400,401,403,404,409,500
 	r.authedInstance("POST", "/api/v1/admin/instance/people/{userId}/suspend", inst.Suspend)
-	// openapi: responses 204,401,403,404,500
+	// openapi: responses 204,401,403,404,409,500
 	r.authedInstance("POST", "/api/v1/admin/instance/people/{userId}/reactivate", inst.Reactivate)
 	// openapi: responses 200,401,403,404,409,500,503
 	r.authedInstance("POST", "/api/v1/admin/instance/people/{userId}/setup-link", inst.IssueSetupLink)
@@ -502,6 +508,7 @@ func (r *Router) registerAdminRoutes() {
 		backupDockerOps = r.backupDockerOps(r.dockerClient)
 	}
 	backupH := NewBackupHandler(r.db, r.logger, backupDockerOps, os.Getenv("CREWSHIP_VERSION"))
+	backupH.appleContainers = r.runsAppleContainers()
 	backupH.mooringHTTPEnabled = r.mooringHTTPConfig.Enabled
 	backupH.notifyDatabaseRestore = r.refreshAgentInboxFlags
 	if transport, ok := r.keeperContainer.(backup.ServiceSnapshotRuntime); ok {
@@ -544,7 +551,7 @@ func (r *Router) registerAdminRoutes() {
 	// is set (admin_instance_backup_bridge.go).
 	svc := backupplan.New(r.db, r.logger)
 	svc.Workspace = &backupplan.WorkspaceExecutor{
-		DB: r.db, DockerOps: backupDockerOps, CrewContainerName: backupH.resolveCrewContainerName(),
+		DB: r.db, DockerOps: backupDockerOps, AppleContainers: backupH.appleContainers, CrewContainerName: backupH.resolveCrewContainerName(),
 		LockTranscripts:  backupH.createTranscriptLock(),
 		ServiceSnapshots: r.instanceRecoveryConfig().ServiceSnapshots,
 		BlobRoot:         r.memoryVersionsBlobRoot, AttachmentRoot: r.storagePath, PageProjectsPath: r.pageProjectsPath,

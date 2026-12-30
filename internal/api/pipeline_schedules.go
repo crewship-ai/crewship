@@ -88,6 +88,9 @@ type scheduleResponse struct {
 	// `.../activate` call, not `schedules enable`. Omitted for every
 	// ordinary schedule.
 	Activation string `json:"activation,omitempty"`
+	// ActivationRevision, on a draft only, names the schedule and the routine
+	// version as listed; activating sends it back.
+	ActivationRevision string `json:"activation_revision,omitempty"`
 	// CreatorKind is "human" or "agent": who created or last saved the
 	// schedule (#5339); omitted when unknown (saved before it was
 	// recorded). CreatorUserID is that person's id for "human".
@@ -180,6 +183,13 @@ func scheduleCreatorFromRequest(r *http.Request) (kind, userID string) {
 		return pipeline.ScheduleCreatorAgent, ""
 	}
 	return pipeline.ScheduleCreatorHuman, user.ID
+}
+
+// signedInSaver is the signed-in person behind a request that saves something
+// that will start work by itself, "" for an agent or an internal path.
+func signedInSaver(r *http.Request) string {
+	_, user := scheduleCreatorFromRequest(r)
+	return user
 }
 
 // nominalNextRun is the unshifted cron occurrence, reported only when a spread
@@ -403,6 +413,10 @@ func (h *PipelineHandler) gateSchedulePreset(w http.ResponseWriter, r *http.Requ
 	return false
 }
 
+// ctxScheduleAgent carries the *pipeline.ScheduleAgent of a request that came
+// through the agents' door, whatever caller header it has.
+type ctxScheduleAgent struct{}
+
 // CreateSchedule attaches a cron plan to a routine. See the slug/id
 // resolution note above resolveSchedulePipelineID's callers.
 func (h *PipelineHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
@@ -495,9 +509,19 @@ func (h *PipelineHandler) CreateSchedule(w http.ResponseWriter, r *http.Request)
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
 		in.CreateKey = pipeline.ScheduledFireIdempotencyKey("create", callerID, key)
 	}
+	in.Agent, _ = r.Context().Value(ctxScheduleAgent{}).(*pipeline.ScheduleAgent)
 	saved, err := h.schedules.SaveValidated(r.Context(), in)
 	if errors.Is(err, pipeline.ErrScheduleCreateConflict) {
 		replyError(w, http.StatusConflict, "This request ID belongs to a different or deleted schedule.")
+		return
+	}
+	var kept *pipeline.ScheduleKept
+	if errors.As(err, &kept) {
+		status := http.StatusConflict
+		if kept.Reason == pipeline.ScheduleKeptOtherCrew || kept.Reason == pipeline.ScheduleKeptStrict {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]string{"code": kept.Reason, "error": kept.Error()})
 		return
 	}
 	if err != nil {
@@ -576,10 +600,32 @@ func (h *PipelineHandler) ListSchedules(w http.ResponseWriter, r *http.Request) 
 			version := target.HeadVersion
 			row.EffectiveVersion = &version
 		}
+		if s.Activation == pipeline.TriggerActivationDraft {
+			if row, err = h.withDraftReview(r.Context(), row); err != nil {
+				h.logger.Warn("read a schedule that waits", "schedule_id", s.ID, "error", err)
+				replyError(w, http.StatusInternalServerError, "failed to list schedules")
+				return
+			}
+		}
 		out = append(out, h.withArtifactAccess(r, access, s, target.AuthorAgentID, row))
 	}
 	setRoutineListNextOffset(w, offset, limit, len(rows))
 	writeJSON(w, http.StatusOK, out)
+}
+
+// withDraftReview is row as it is now, with the revision of that moment. A
+// draft that somebody activated or deleted since keeps no revision.
+func (h *PipelineHandler) withDraftReview(ctx context.Context, row scheduleResponse) (scheduleResponse, error) {
+	review, err := h.schedules.ReviewDraft(ctx, row.ID)
+	if errors.Is(err, pipeline.ErrNotFound) || errors.Is(err, pipeline.ErrScheduleNotDraft) {
+		return row, nil
+	}
+	if err != nil {
+		return row, err
+	}
+	now := h.toScheduleResponse(review.Schedule, row.TargetPipelineSlug, row.WakePipelineSlug)
+	now.EffectiveVersion, now.ActivationRevision = &review.Version, review.Revision
+	return now, nil
 }
 
 // applyEffectiveVersions resolves effective_version for every unpinned row
@@ -915,7 +961,11 @@ func (h *PipelineHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request)
 	} else {
 		in.KeepCreator = true
 	}
-	saved, err := h.schedules.SaveValidated(r.Context(), in)
+	saved, err := h.schedules.PatchValidated(r.Context(), in, existing)
+	if errors.Is(err, pipeline.ErrScheduleChanged) {
+		replyError(w, http.StatusConflict, "Schedule changed. Reload it and retry your edit.")
+		return
+	}
 	if err != nil {
 		if writeRoutineOriginError(w, err) {
 			return
@@ -1021,7 +1071,22 @@ func (h *PipelineHandler) ActivateSchedule(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusNotFound, "schedule not found")
 		return
 	}
-	activated, err := h.schedules.ActivateValidated(r.Context(), scheduleID)
+	// What the person saw. Without it nobody can tell whether they saw this.
+	var body struct {
+		Revision string `json:"revision"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxExecBodyBytes)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		replyError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	activated, err := h.schedules.ActivateValidated(r.Context(), scheduleID, body.Revision)
+	if errors.Is(err, pipeline.ErrDraftChanged) {
+		if p, perr := h.store.GetByID(r.Context(), existing.TargetPipelineID); perr == nil {
+			h.proposeTriggerActivationInbox(r.Context(), workspaceID, p, existing, "Routine schedule")
+		}
+		replyCode(w, http.StatusConflict, "draft_changed", "The schedule or its routine changed since you opened it. Look at it again, then activate it.")
+		return
+	}
 	if errors.Is(err, pipeline.ErrInvalidTrigger) {
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1264,7 +1329,7 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
 		runKey = pipeline.ScheduledFireIdempotencyKey("schedule-now", sched.ID, user.ID+"\x00"+key)
 	}
-	res, receipt, err := h.runSynchronously(r, exec, pipeline.RunInput{
+	in := pipeline.RunInput{
 		IdempotencyKey:     runKey,
 		BindScheduleTarget: runKey != "",
 		PipelineID:         p.ID,
@@ -1286,13 +1351,14 @@ func (h *PipelineHandler) RunSchedule(w http.ResponseWriter, r *http.Request) {
 		// artifacts only when the schedule's creator is a person still in
 		// good standing; the person pressing run now lends nothing.
 		ArtifactScheduleID: sched.ID,
-	})
+	}
+	res, receipt, err := h.runSynchronously(r, exec, in.WithScheduleOrigin(sched))
 	if err != nil {
 		if errors.Is(err, pipeline.ErrScheduleTargetChanged) {
 			replyError(w, http.StatusConflict, "This request key belongs to another schedule target. Check the original run before starting a new one.")
 			return
 		}
-		if writeRoutineOriginError(w, err) {
+		if writeForeignAuthorCrew(w, err) || writeRoutineOriginError(w, err) {
 			return
 		}
 		if errors.Is(err, pipeline.ErrInvocationAuthorityRevoked) || errors.Is(err, pipeline.ErrInvokingUserNotMember) {

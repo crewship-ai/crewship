@@ -1,1 +1,1 @@
-- **HTTP server security patch:** build with Go 1.27.4 to fix the reachable MaxBytesReader header race (GO-2026-6859); keep the existing language floor and blocking vulnerability checks.
+- **HTTP server security fix (GO-2026-6859).** The Go update fixes the MaxBytesReader header race.

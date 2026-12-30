@@ -99,7 +99,7 @@ func TestProposed_Diff_HTTPContract(t *testing.T) {
 	}{
 		{
 			name:           "happy_path_first_time_canonical",
-			authRole:       "MEMBER",
+			authRole:       "MANAGER",
 			expectedStatus: http.StatusOK,
 			assertSuccessBody: func(t *testing.T, tc diffTestCtx, resp proposalDiffResponse) {
 				if resp.ProposalID != tc.proposalID || resp.WorkspaceID != tc.wsID || resp.CrewID != tc.crewID {
@@ -146,7 +146,7 @@ func TestProposed_Diff_HTTPContract(t *testing.T) {
 		},
 		{
 			name:           "append_case_diff_shows_section_divider",
-			authRole:       "MEMBER",
+			authRole:       "MANAGER",
 			seedCanonical:  true,
 			expectedStatus: http.StatusOK,
 			assertSuccessBody: func(t *testing.T, _ diffTestCtx, resp proposalDiffResponse) {
@@ -169,7 +169,7 @@ func TestProposed_Diff_HTTPContract(t *testing.T) {
 		},
 		{
 			name:           "missing_proposal_markdown_returns_410",
-			authRole:       "MEMBER",
+			authRole:       "MANAGER",
 			deleteMarkdown: true,
 			expectedStatus: http.StatusGone,
 		},
@@ -181,13 +181,13 @@ func TestProposed_Diff_HTTPContract(t *testing.T) {
 		},
 		{
 			name:           "missing_proposal_id_returns_400",
-			authRole:       "MEMBER",
+			authRole:       "MANAGER",
 			useEmptyPathID: true,
 			expectedStatus: http.StatusBadRequest,
 		},
 		{
 			name:           "unknown_proposal_id_returns_404",
-			authRole:       "MEMBER",
+			authRole:       "MANAGER",
 			useUnknownID:   true,
 			expectedStatus: http.StatusNotFound,
 		},
@@ -379,7 +379,7 @@ func TestProposed_Diff_OversizeProposalMarkdown_Returns413(t *testing.T) {
 	h.SetStorageBasePath(filepath.Dir(filepath.Dir(proposalPath)))
 	req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 	req.SetPathValue("id", proposalID)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Diff(rr, req)
 
@@ -412,7 +412,7 @@ func TestProposed_Diff_OversizeCanonical_Returns413(t *testing.T) {
 	h.SetStorageBasePath(filepath.Dir(filepath.Dir(proposalPath)))
 	req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 	req.SetPathValue("id", proposalID)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Diff(rr, req)
 

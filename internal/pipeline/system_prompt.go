@@ -65,7 +65,7 @@ func BuildSystemPromptBlock(ctx context.Context, store *Store, workspaceID strin
 	b.WriteString("[AVAILABLE ROUTINES]\n")
 	b.WriteString("Routines are saved, repeatable workspace recipes (declarative AI workflows). Invoke them instead of improvising repetitive work.\n\n")
 	b.WriteString("To LIST available routines:\n")
-	b.WriteString("  GET http://localhost:9119/pipelines\n\n")
+	b.WriteString("  Call the list_routines tool.\n\n")
 	b.WriteString("To INVOKE a routine:\n")
 	b.WriteString("  Call the run_routine tool — args: { slug, inputs }\n")
 	b.WriteString("  It runs the saved routine and returns the run result/status. Do NOT curl the run endpoint — use the tool.\n")
@@ -100,7 +100,7 @@ func BuildSystemPromptBlock(ctx context.Context, store *Store, workspaceID strin
 		// decide if a pipeline is the right fit; everything else
 		// is signal-of-trustworthiness.
 		var entry strings.Builder
-		fmt.Fprintf(&entry, "- slug: %s\n", p.Slug)
+		fmt.Fprintf(&entry, routineSlugLine+"%s\n", p.Slug)
 		if p.Description != "" {
 			fmt.Fprintf(&entry, "  description: %s\n", oneLine(p.Description))
 		}
@@ -109,7 +109,7 @@ func BuildSystemPromptBlock(ctx context.Context, store *Store, workspaceID strin
 			if name, ok := crewNameByID[p.AuthorCrewID]; ok && name != "" {
 				authorLabel = name
 			}
-			fmt.Fprintf(&entry, "  authored by: %s\n", authorLabel)
+			fmt.Fprintf(&entry, "  authored by: %s\n", oneLine(authorLabel))
 		}
 		if p.InvocationCount > 0 {
 			status := "completed"
@@ -221,7 +221,7 @@ func promptInputLines(definitionJSON string) string {
 		if typ == "" {
 			typ = "string"
 		}
-		fmt.Fprintf(&b, "    - %s (%s", in.Name, typ)
+		fmt.Fprintf(&b, "    - %s (%s", oneLine(in.Name), oneLine(typ))
 		if in.Required {
 			// Uppercase because it changes what the agent must do before
 			// calling the tool, and it is the one word here that does.

@@ -75,9 +75,30 @@ func NewAuthHandler(db *sql.DB, logger *slog.Logger, validator *auth.JWTValidato
 // instead — the signup is already on disk, the only thing we still
 // owe the client is the cookie write, and nothing useful comes from
 // abandoning that work just because the TCP connection went away.
-func (h *AuthHandler) setSessionCookies(ctx context.Context, w http.ResponseWriter, r *http.Request, userID, fullName, email string) error {
+//
+// A browser names its slot (browserSignIn): the session then opens only if no
+// other sign-in of this browser came first.
+func (h *AuthHandler) setSessionCookies(ctx context.Context, w http.ResponseWriter, r *http.Request, userID, fullName, email string, browser *browserSignIn) error {
 	if h.sessions == nil {
 		return errSessionsStoreUnconfigured
+	}
+	if browser != nil {
+		tx, err := h.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck // no-op after the commit
+		access, refresh, announce, err := NewNextAuthHandler(h.db, h.logger, h.validator, h.sessions).
+			openBrowserSessionTx(r.WithContext(ctx), tx, signinIdentity{userID: userID, fullName: fullName, email: email}, browser, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		announce()
+		setAuthCookies(w, r, access, refresh)
+		return nil
 	}
 	sess, err := h.sessions.Create(ctx, userID, r.UserAgent(), clientIP(r), auth.RefreshTokenTTL)
 	if err != nil {
@@ -336,18 +357,24 @@ func redeemPendingInvitations(ctx context.Context, tx *sql.Tx, userID, email, to
 	if !validInvitationProof(token) {
 		return 0, nil
 	}
+	return redeemInvitations(ctx, tx, userID, email, invitationTokenHash(token), token, now, admission...)
+}
+
+// redeemInvitations accepts the invitation stored under proof. legacy is the
+// same proof as very old rows store it, in the clear.
+func redeemInvitations(ctx context.Context, tx *sql.Tx, userID, email, proof, legacy, now string, admission ...func(context.Context, *sql.Tx, string) error) (int, error) {
 	// Compare parsed instants: RFC3339 TEXT and SQLite datetime TEXT sort
 	// differently within one date. julianday also handles offsets/fractions.
 	rows, err := tx.QueryContext(ctx, `
 		SELECT i.id, i.workspace_id, i.role,i.token,i.access_mode,i.rights_json,i.invited_by FROM workspace_invitations i
 		JOIN workspaces w ON w.id = i.workspace_id AND w.deleted_at IS NULL
-		WHERE LOWER(i.email) = LOWER(?) AND (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND i.accepted_at IS NULL
+		WHERE LOWER(i.email) = LOWER(?) AND i.token NOT LIKE 'revoked:%' AND (i.token=? OR (i.token NOT LIKE 'sha256:%' AND i.token=?)) AND i.accepted_at IS NULL
 		  AND julianday(i.expires_at) > julianday('now')
  AND i.role IN ('ADMIN','MANAGER','MEMBER','VIEWER')
  AND EXISTS(SELECT 1 FROM users inviter JOIN workspace_members grantor ON grantor.user_id=inviter.id AND grantor.workspace_id=i.workspace_id
  WHERE inviter.id=i.invited_by AND inviter.suspended_at IS NULL
  AND grantor.role IN ('OWNER','ADMIN') AND (i.role!='ADMIN' OR grantor.role='OWNER')
- AND NOT EXISTS(SELECT 1 FROM workspace_members restricted_member WHERE restricted_member.user_id=inviter.id AND restricted_member.access_mode='restricted'))`, email, invitationTokenHash(token), token)
+ AND NOT EXISTS(SELECT 1 FROM workspace_members restricted_member WHERE restricted_member.user_id=inviter.id AND restricted_member.access_mode='restricted'))`, email, proof, legacy)
 	if err != nil {
 		return 0, err
 	}
@@ -369,7 +396,7 @@ func redeemPendingInvitations(ctx context.Context, tx *sql.Tx, userID, email, to
 
 	if len(pending) == 0 {
 		var stale bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_invitations WHERE LOWER(email)=LOWER(?) AND (token=? OR token=?) AND accepted_at IS NULL AND access_mode='restricted')`, email, invitationTokenHash(token), token).Scan(&stale); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_invitations WHERE LOWER(email)=LOWER(?) AND token NOT LIKE 'revoked:%' AND (token=? OR (token NOT LIKE 'sha256:%' AND token=?)) AND accepted_at IS NULL AND access_mode='restricted')`, email, proof, legacy).Scan(&stale); err != nil {
 			return 0, err
 		}
 		if stale {
@@ -402,7 +429,7 @@ func redeemPendingInvitations(ctx context.Context, tx *sql.Tx, userID, email, to
 				}
 			}
 		}
-		claim, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET accepted_at=? WHERE id=? AND token=? AND accepted_at IS NULL AND julianday(expires_at)>julianday('now')`, now, inv.id, inv.storedToken)
+		claim, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET accepted_at=? WHERE id=? AND token=? AND token NOT LIKE 'revoked:%' AND accepted_at IS NULL AND julianday(expires_at)>julianday('now')`, now, inv.id, inv.storedToken)
 		if err != nil {
 			return 0, err
 		}
@@ -416,6 +443,9 @@ func redeemPendingInvitations(ctx context.Context, tx *sql.Tx, userID, email, to
 		if existingRole == "" {
 			memberID := generateCUID()
 			if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_members(id,workspace_id,user_id,role,created_at) VALUES(?,?,?,?,?)`, memberID, inv.workspaceID, userID, inv.role, now); err != nil {
+				return 0, err
+			}
+			if err := leaveGroupChatsTx(ctx, tx, inv.workspaceID, userID); err != nil {
 				return 0, err
 			}
 		}
@@ -556,10 +586,20 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		signupRequest
-		SetupToken string `json:"setup_token"`
+		SetupToken string          `json:"setup_token"`
+		SignIn     json.RawMessage `json:"sign_in"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	browser, err := parseBrowserSignIn(req.SignIn)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	// Before the account exists: this answer asks for a reload and another try.
+	if refuseOutdatedSignInPage(w, r, browser) {
 		return
 	}
 	if !h.authorizeBootstrap(w, req.SetupToken) {
@@ -728,7 +768,7 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	// sessions.Create doesn't roll back the user we just created.
 	authCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := h.setSessionCookies(authCtx, w, r, userID, req.FullName, req.Email); err != nil {
+	if err := h.setSessionCookies(authCtx, w, r, userID, req.FullName, req.Email, browser); err != nil {
 		h.logger.Error("bootstrap: set session cookies", "error", err)
 		// Don't roll back the admin row — bootstrap can't be retried
 		// once a user exists, and the user can always log in manually

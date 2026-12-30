@@ -12,19 +12,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/memory"
 )
 
-// execMigrationFile applies one production migration to the hand-built
-// consolidate test schema, so ledger writes meet the real constraints.
-func execMigrationFile(t *testing.T, exec func(string) error, name string) {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "database", "migrations", name))
-	if err != nil {
-		t.Fatalf("read migration %s: %v", name, err)
-	}
-	if err := exec(string(raw)); err != nil {
-		t.Fatalf("apply migration %s: %v", name, err)
-	}
-}
-
 // TestApproveProposal_AdvancesMutationLedger pins the study §6.4 1.0 bullet:
 // a HITL approve that merges into a learned-*.md file must advance that key's
 // revision in the mutation ledger. Before, approve took a bare FileLock and
@@ -36,24 +23,6 @@ func TestApproveProposal_AdvancesMutationLedger(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	if _, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS memory_versions (
-    id           TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    path         TEXT NOT NULL,
-    tier         TEXT NOT NULL,
-    sha256       TEXT NOT NULL,
-    bytes        INTEGER NOT NULL,
-    written_at   TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    written_by   TEXT,
-    parent_sha   TEXT,
-    payload_ref  TEXT NOT NULL
-);`); err != nil {
-		t.Fatalf("v90 schema: %v", err)
-	}
-	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
-		"20260910205604_memory_mutation_ledger.sql")
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	blobRoot := filepath.Join(outputDir, "versions")

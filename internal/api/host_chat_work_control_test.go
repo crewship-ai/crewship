@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,5 +197,34 @@ func TestHostChatCapacityRefusalCarriesCode(t *testing.T) {
 	seen = resolver.CreateRun(ctx, "msg_control_second", agent, "control-chat-2", rig.ws, "USER", nil)
 	if !errors.Is(seen, chatbridge.ErrChatCapacityUnavailable) {
 		t.Fatalf("want capacity refusal, got %v", seen)
+	}
+}
+
+// A stop that came while the process was being created: nothing was started, so
+// the turn is over and the agent takes the next message. A process that was
+// seen has started, whatever the caller says.
+func TestHostChatStoppedWhileItsProcessWasCreated(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, proof string
+		code               int
+		state              string
+	}{
+		{"never started", "requested", `"not_started":true`, 200, "cancelled"},
+		{"nobody knows", "requested", `"exec_refused":false`, 409, "needs_reconciliation"},
+		{"it had been seen", "confirmed", `"not_started":true`, 409, "needs_reconciliation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newHostChatControlRig(t)
+			execOrFatal(t, rig.h.db, `UPDATE work_attempts SET runtime_phase=? WHERE run_id=?`, tc.phase, rig.run)
+			request := httptest.NewRequest("PATCH", "/api/v1/internal/runs/"+rig.run, strings.NewReader(
+				`{"status":"CANCELLED","error_message":"cancelled","host_chat_proof":{"phase":"finish",`+tc.proof+`}}`))
+			request.RemoteAddr = "127.0.0.1:12345"
+			request.Header.Set("X-Internal-Token", "tok")
+			response := httptest.NewRecorder()
+			rig.mux.ServeHTTP(response, request)
+			if response.Code != tc.code || rig.state(t) != tc.state {
+				t.Fatalf("answer %d %s, work %s", response.Code, response.Body, rig.state(t))
+			}
+		})
 	}
 }

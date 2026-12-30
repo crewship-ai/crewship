@@ -91,7 +91,7 @@ func SweepTimeouts(ctx context.Context, db *sql.DB, j journal.Emitter) (int, err
 				Severity:    journal.SeverityWarn,
 				ActorType:   journal.ActorSystem,
 				ActorID:     "harbormaster",
-				Summary:     fmt.Sprintf("approval timed out: %s", s.reason),
+				Summary:     fmt.Sprintf("approval timed out: %s", s.kind),
 				Payload:     map[string]any{"approval_id": s.id, "kind": string(s.kind)},
 				Refs:        map[string]any{"approval_id": s.id},
 			})

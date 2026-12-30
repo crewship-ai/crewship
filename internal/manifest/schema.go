@@ -26,6 +26,8 @@
 package manifest
 
 import (
+	"gopkg.in/yaml.v3"
+
 	"github.com/crewship-ai/crewship/internal/manifest/crewfile"
 	"github.com/crewship-ai/crewship/internal/manifest/kinds"
 )
@@ -661,7 +663,9 @@ type ComposioToolkitGrant struct {
 	// implicitly is the read-only subset, not every tool on the app.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 
-	// Tools narrows a custom-mode grant to named tools. Ignored otherwise.
+	// Tools narrows a custom-mode grant to named tools. Ignored otherwise. Nil
+	// only when the field is left out, which keeps the agent's current list;
+	// `tools: []` and `tools: null` are empty, not nil, and do not validate.
 	Tools []string `yaml:"tools,omitempty" json:"tools,omitempty"`
 
 	// UserID is the Composio user the agent acts as — the identity that owns
@@ -676,6 +680,25 @@ type ComposioToolkitGrant struct {
 	// failing the apply. Fill it in once the account exists; the value is on
 	// Integrations → Tools → Connected accounts.
 	UserID string `yaml:"user_id,omitempty" json:"user_id,omitempty"`
+}
+
+// UnmarshalYAML keeps `tools: null` apart from a grant without tools; yaml.v3
+// decodes both to nil.
+func (g *ComposioToolkitGrant) UnmarshalYAML(n *yaml.Node) error {
+	type plain ComposioToolkitGrant
+	if err := n.Decode((*plain)(g)); err != nil {
+		return err
+	}
+	var sent struct {
+		Tools yaml.Node `yaml:"tools"`
+	}
+	if err := n.Decode(&sent); err != nil {
+		return err
+	}
+	if g.Tools == nil && sent.Tools.Kind != 0 {
+		g.Tools = []string{}
+	}
+	return nil
 }
 
 // AgentLLM is the LLM provider/model pair. Either field may be empty

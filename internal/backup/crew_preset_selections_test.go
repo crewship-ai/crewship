@@ -43,11 +43,20 @@ func TestCrewPresetSelectionsBackupRestoreAndFork(t *testing.T) {
 		t.Fatalf("CreateBackup must include crew preset metadata: %v", err)
 	}
 	target := openMigratedDB(t)
-	if _, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
+	if _, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
 		t.Fatal(err)
+	}
+	var rights int
+	if err := target.QueryRow(`SELECT (SELECT count(*) FROM crew_access_preset_selections)+(SELECT count(*) FROM access_grants)`).Scan(&rights); err != nil || rights != 0 {
+		t.Fatalf("the restore gave rights by itself: %d %v", rights, err)
 	}
 	dump, err := backup.DumpWorkspace(t.Context(), source, ws)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The rows themselves pass through a dump unchanged.
+	target = openMigratedDB(t)
+	if err := backup.RestoreDump(t.Context(), target, dump); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := backup.DumpWorkspace(t.Context(), target, ws)
@@ -55,7 +64,7 @@ func TestCrewPresetSelectionsBackupRestoreAndFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(dump.Tables["crew_access_preset_selections"]) != 2 || !reflect.DeepEqual(dump.Tables["crew_access_preset_selections"], restored.Tables["crew_access_preset_selections"]) {
-		t.Fatal("crew choice fields/history lost in sealed bundle roundtrip")
+		t.Fatal("crew choice fields/history lost in the roundtrip")
 	}
 	if !reflect.DeepEqual(dump.Tables["access_grants"], restored.Tables["access_grants"]) {
 		t.Fatal("canonical grant provenance changed")

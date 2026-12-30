@@ -10,7 +10,7 @@ import (
 )
 
 // keeper_cov_test.go covers keeper.go's remaining branches: SetJournal,
-// GetRequest's DB-error arm, and loadConversationHistory end to end.
+// GetRequest's DB-error arm, and conversationHistory end to end.
 // Helpers prefixed covKP.
 
 type covKPConvReader struct {
@@ -65,27 +65,28 @@ func TestCovKP_LoadConversationHistory(t *testing.T) {
 
 	// No conversations reader wired -> "".
 	h := newKeeperHandler(t, db)
-	if got := h.loadConversationHistory(context.Background(), agentID); got != "" {
+	if got, _ := h.conversationHistory(context.Background(), wsID, agentID, "history-run"); got != "" {
 		t.Errorf("no reader: %q, want empty", got)
 	}
 
 	// Reader wired but agent has no active chat -> "".
 	h = newKeeperHandler(t, db).WithConversations(covKPConvReader{msgs: []ConversationMessage{{Role: "user", Content: "hi"}}})
-	if got := h.loadConversationHistory(context.Background(), agentID); got != "" {
+	if got, _ := h.conversationHistory(context.Background(), wsID, agentID, "history-run"); got != "" {
 		t.Errorf("no chat: %q, want empty", got)
 	}
 
 	execOrFatal(t, db, `INSERT INTO chats (id, agent_id, workspace_id, mode, status) VALUES ('covkp-chat', ?, ?, 'CHAT', 'ACTIVE')`, agentID, wsID)
+	seedRunInChat(t, db, wsID, agentID, "history-run", "covkp-chat")
 
 	// Read error -> "".
 	h = newKeeperHandler(t, db).WithConversations(covKPConvReader{err: errors.New("covkp boom")})
-	if got := h.loadConversationHistory(context.Background(), agentID); got != "" {
+	if got, _ := h.conversationHistory(context.Background(), wsID, agentID, "history-run"); got != "" {
 		t.Errorf("read error: %q, want empty", got)
 	}
 
 	// Empty messages -> "".
 	h = newKeeperHandler(t, db).WithConversations(covKPConvReader{})
-	if got := h.loadConversationHistory(context.Background(), agentID); got != "" {
+	if got, _ := h.conversationHistory(context.Background(), wsID, agentID, "history-run"); got != "" {
 		t.Errorf("empty msgs: %q, want empty", got)
 	}
 
@@ -97,7 +98,7 @@ func TestCovKP_LoadConversationHistory(t *testing.T) {
 	}
 	msgs = append(msgs, ConversationMessage{Role: "assistant", Content: long})
 	h = newKeeperHandler(t, db).WithConversations(covKPConvReader{msgs: msgs})
-	got := h.loadConversationHistory(context.Background(), agentID)
+	got, _ := h.conversationHistory(context.Background(), wsID, agentID, "history-run")
 	if got == "" {
 		t.Fatalf("expected history text")
 	}

@@ -159,9 +159,11 @@ Packing and encryption run after the hold is released; the run records
 - deletes pending account setup, password reset and e-mail verification
   links, so links mailed by the source do not open the recovered instance;
 - writes a new `NEXTAUTH_SECRET` and `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` into
-  `<data-dir>/secrets.env`, so session tokens and ADMIN-tier CLI tokens issued
-  by the source do not work on the restored server (the rotation is
-  enforced, not advisory);
+  `<data-dir>/secrets.env`, so session tokens issued by the source do not
+  work on the restored server (the rotation is enforced, not advisory);
+- revokes every CLI token of both tiers, keeps the records and reports the
+  count. The bundle may be older than a revocation, so none of them comes back.
+  If they cannot be revoked, the recovery fails;
 - clears `instance_config.hostname`, which the new host fills in at first
   boot;
 - **holds** routines and schedules, inbound webhooks and queued work (including
@@ -170,10 +172,9 @@ Packing and encryption run after the hold is released; the run records
   so nothing fires, answers or retries until an instance admin resumes it
   (`crewship admin instance holds resume <key>`, audited).
 
-What recovery does **not** invalidate: ordinary CLI tokens (`crewship_cli_…`)
-and capability links (pending workspace invitations, pipeline webhook URLs,
+What recovery does **not** invalidate: capability links (pending workspace invitations, pipeline webhook URLs,
 page public links, port exposure links). They are stored as unkeyed digests,
-so they work on the recovered instance exactly as on the source. Anything
+so they work on the recovered instance exactly as on the source. Any of them
 revoked on the source after the bundle was taken is live again. If the bundle
 or the source host may have leaked, revoke and reissue them before resuming
 the holds.

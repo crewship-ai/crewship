@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mentions"
 	"github.com/crewship-ai/crewship/internal/missionactivity"
+	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -119,11 +120,14 @@ type claimedIssueMutation struct {
 func (h *IssueHandler) claimIssueMutation(ctx context.Context, workspace string) (claimedIssueMutation, error) {
 	var job claimedIssueMutation
 	now := tsformat.Format(time.Now())
+	// A mention starts an agent. While queued work is on hold it stays pending,
+	// with its attempts and authority, and the worker takes it after the resume.
+	mentions := h.mentionDispatch != nil && !quiesce.QueuePaused()
 	// BeginTx takes the single writer, and every drain ends with a claim that
 	// finds nothing. Ask on the pool first so an empty outbox costs no writer.
 	// The guarded UPDATE below rechecks the row, so a stale answer is safe.
 	var due bool
-	if err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_mutation_outbox WHERE (?='' OR workspace_id=?) AND (kind<>'mention' OR ?) AND ((state='pending' AND next_attempt_at<=?) OR (state='processing' AND lease_expires_at<=?)))`, workspace, workspace, h.mentionDispatch != nil, now, now).Scan(&due); err != nil {
+	if err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_mutation_outbox WHERE (?='' OR workspace_id=?) AND (kind<>'mention' OR ?) AND ((state='pending' AND next_attempt_at<=?) OR (state='processing' AND lease_expires_at<=?)))`, workspace, workspace, mentions, now, now).Scan(&due); err != nil {
 		return job, err
 	}
 	if !due {
@@ -135,7 +139,7 @@ func (h *IssueHandler) claimIssueMutation(ctx context.Context, workspace string)
 	}
 	defer tx.Rollback()
 	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT id,workspace_id,payload,attempts,max_attempts FROM issue_mutation_outbox WHERE (?='' OR workspace_id=?) AND (kind<>'mention' OR ?) AND ((state='pending' AND next_attempt_at<=?) OR (state='processing' AND lease_expires_at<=?)) ORDER BY next_attempt_at,created_at,id LIMIT 1`, workspace, workspace, h.mentionDispatch != nil, now, now).Scan(&job.id, &job.workspace, &raw, &job.attempts, &job.maxAttempts)
+	err = tx.QueryRowContext(ctx, `SELECT id,workspace_id,payload,attempts,max_attempts FROM issue_mutation_outbox WHERE (?='' OR workspace_id=?) AND (kind<>'mention' OR ?) AND ((state='pending' AND next_attempt_at<=?) OR (state='processing' AND lease_expires_at<=?)) ORDER BY next_attempt_at,created_at,id LIMIT 1`, workspace, workspace, mentions, now, now).Scan(&job.id, &job.workspace, &raw, &job.attempts, &job.maxAttempts)
 	if err != nil {
 		return job, err
 	}

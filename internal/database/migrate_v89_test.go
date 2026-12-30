@@ -5,20 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"sync/atomic"
 	"testing"
 
 	_ "modernc.org/sqlite"
 )
-
-// migrateV89Counter generates unique in-memory DB names so parallel test
-// runs don't share state. The bare `file::memory:?cache=shared` DSN
-// points every connection at the SAME global in-memory database, so
-// `t.Parallel()` was bleeding seed rows between sibling tests — same
-// pattern fix as internal/backup/catalog_test.go's catalogMemCounter.
-var migrateV89Counter atomic.Int64
 
 // applyMigrationsUpTo applies every migration with version ≤ max to db,
 // bypassing the package-level migrations slice's all-or-nothing Migrate()
@@ -98,18 +89,7 @@ func findMigration(version int) (*migration, error) {
 func TestMigration089_ChatAssignmentCascades(t *testing.T) {
 	t.Parallel()
 
-	name := fmt.Sprintf("crewship-migrate-v89-%d", migrateV89Counter.Add(1))
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_pragma=foreign_keys(ON)", name)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := Migrate(context.Background(), db, logger); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	db := openMigratedTestSQL(t)
 
 	// Minimal row chain: workspace → user → agent → chat → assignment.
 	exec := func(q string, args ...any) {
@@ -167,22 +147,8 @@ func TestMigration089_ChatAssignmentCascades(t *testing.T) {
 func TestMigration089_AppliesCleanlyAgainstPopulatedLegacyDB(t *testing.T) {
 	t.Parallel()
 
-	name := fmt.Sprintf("crewship-migrate-v89-upgrade-%d", migrateV89Counter.Add(1))
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_pragma=foreign_keys(ON)", name)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db := openBeforeMigration(t, 89).DB
 	ctx := context.Background()
-
-	// Step 1: land v01..v88 — the schema a v0.1.0-beta.1 install runs.
-	if err := applyMigrationsUpTo(ctx, db, 88, logger); err != nil {
-		t.Fatalf("apply v01..v88: %v", err)
-	}
-
 	// Step 2: seed legacy rows. Two chats (one owned, one anonymous —
 	// exercises the nullable created_by path) and two assignments with
 	// distinctive payload so post-migration assertions can confirm no

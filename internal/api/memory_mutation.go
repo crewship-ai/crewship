@@ -81,6 +81,7 @@ import (
 // content in — the SAME store memory_versions uses, so a recovered write and a
 // recorded version share their blobs.
 type MemoryMutationHandler struct {
+	runMemoryRevision     func(context.Context, string, string, string) (int64, error)
 	journal               journal.Emitter
 	masterToken           string
 	db                    *sql.DB
@@ -572,12 +573,22 @@ type MemoryWritePermission struct {
 	RunID    string `json:"run_id"`
 	MayWrite bool   `json:"may_write"`
 	Reason   string `json:"reason,omitempty"`
+	// Withheld: the run may not use memory at all, reading included.
+	Withheld bool `json:"withheld"`
+}
+
+func (h *MemoryMutationHandler) runMemoryWithheld(ctx context.Context, wsID, agentID, runID string) (bool, error) {
+	revision, err := h.runMemoryRevision(ctx, wsID, agentID, runID)
+	if err != nil {
+		return true, err
+	}
+	return memoryWithheldRun(ctx, h.db, agentID, runID, revision)
 }
 
 // WritePermission serves GET /api/v1/internal/memory/write-permission behind
-// requireInternal. The sidecar asks it before a write it performs itself (a
-// file the ledger does not hold), so such a write follows the same rule as
-// Mutate. A decision is a 200 either way; any other status is no answer.
+// requireInternal. The sidecar asks before each operation. A run with
+// standing artifact access can still read but cannot write. Only a 200
+// with an explicit decision authorizes access.
 func (h *MemoryMutationHandler) WritePermission(w http.ResponseWriter, r *http.Request) {
 	wsID, slug, ok := h.actingIdentity(w, r)
 	if !ok {
@@ -592,14 +603,17 @@ func (h *MemoryMutationHandler) WritePermission(w http.ResponseWriter, r *http.R
 		return
 	}
 	generation, err := h.attemptGeneration(r.Context(), runID)
+	if err == nil && h.runMemoryRevision == nil {
+		err = errors.New("run memory decision unavailable")
+	}
 	if err == nil {
 		err = h.authorizeRun(wsID, target.agentID, runID, generation)(r.Context())
 	}
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, MayWrite: true})
-	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun):
-		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Reason: err.Error()})
+	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryWithheld), errors.Is(err, errMemoryArtifactRun):
+		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Withheld: !errors.Is(err, errMemoryArtifactRun), Reason: err.Error()})
 	default:
 		if h.logger != nil {
 			h.logger.Warn("internal memory write permission: authority unavailable", "error", err, "agent_id", target.agentID)
@@ -846,7 +860,7 @@ func (h *MemoryMutationHandler) replyMutationFailure(w http.ResponseWriter, r *h
 	case errors.Is(err, errMemorySidecarUpgradeRequired):
 		replyErrorCode(w, http.StatusServiceUnavailable, errMemorySidecarUpgradeRequired.Error(), memorySidecarUpgradeCode, "")
 		return
-	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun), errors.Is(err, errMemoryEntryAgentGone):
+	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun), errors.Is(err, errMemoryWithheld), errors.Is(err, errMemoryEntryAgentGone):
 		replyError(w, http.StatusForbidden, err.Error())
 		return
 	case errors.Is(err, memory.ErrAuthorityUnavailable):
@@ -990,6 +1004,15 @@ func (h *MemoryMutationHandler) authorizeRun(wsID, agentID, runID string, genera
 			}
 			if err := h.authorizeJournalRun(ctx, wsID, agentID, runID); err != nil {
 				return err
+			}
+		}
+		if h.runMemoryRevision != nil {
+			withheld, err := h.runMemoryWithheld(ctx, wsID, agentID, runID)
+			if err != nil {
+				return fmt.Errorf("%w: verify run memory: %w", memory.ErrAuthorityUnavailable, err)
+			}
+			if withheld {
+				return errMemoryWithheld
 			}
 		}
 		scoped, err := artifactScopedRun(ctx, h.db, runID)
@@ -1142,6 +1165,8 @@ func memoryRunStateIsLive(state string) bool {
 	}
 	return false
 }
+
+var errMemoryWithheld = errors.New("memory is off for this run")
 
 // errMemoryArtifactRun refuses a memory write from a run a human message bound
 // to artifacts (artifact_run_scope): what the agent read there must not become

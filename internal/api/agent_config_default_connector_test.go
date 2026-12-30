@@ -29,8 +29,8 @@ func dcSeedComposioWSServer(t *testing.T, db *sql.DB, id, wsID, name, endpoint s
 func dcSeedDefaults(t *testing.T, db *sql.DB, wsID, userID, serverID string) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO composio_settings
-		(workspace_id, encrypted_api_key, base_url, default_user_id, default_mcp_server_id, created_at, updated_at)
-		VALUES (?, 'x', '', ?, ?, datetime('now'), datetime('now'))`,
+		(workspace_id, encrypted_api_key, base_url, label, default_user_id, default_mcp_server_id, created_at, updated_at)
+		VALUES (?, 'x', '', '', ?, ?, datetime('now'), datetime('now'))`,
 		wsID, userID, serverID); err != nil {
 		t.Fatalf("dcSeedDefaults: %v", err)
 	}
@@ -58,6 +58,7 @@ func TestDefaultConnector_FlagOff_Unchanged(t *testing.T) {
 	covCfgSeedWSServer(t, db, "lg1", wsID, "legacy", "streamable-http", "https://l.example.com", "", "", "")
 	dcSeedDefaults(t, db, wsID, "user-x", "mcp_x")
 	covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live")
+	mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 
 	req := httptest.NewRequest("GET", "/", nil)
 	d, _ := h.loadAgentData(req, agentID)
@@ -83,6 +84,7 @@ func TestDefaultConnector_FlagOn_InjectsDefault(t *testing.T) {
 
 	dcSeedDefaults(t, db, wsID, "user-d", "mcp_srv_d")
 	covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live")
+	mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 
 	req := httptest.NewRequest("GET", "/", nil)
 	d, _ := h.loadAgentData(req, agentID)
@@ -120,6 +122,7 @@ func TestDefaultConnector_FlagOn_PerAgentBindingOverrides(t *testing.T) {
 
 	dcSeedDefaults(t, db, wsID, "user-d", "mcp_srv_d")
 	covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live")
+	mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 
 	// Per-agent composio binding: workspace server named composio-<agentID>-gmail.
 	srvName := "composio-" + agentID + "-gmail"
@@ -150,6 +153,7 @@ func TestDefaultConnector_FlagOn_GatesLegacy(t *testing.T) {
 
 	dcSeedDefaults(t, db, wsID, "user-d", "mcp_srv_d")
 	covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live")
+	mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 	// Legacy open server (icon NULL) — must be gated off.
 	covCfgSeedWSServer(t, db, "lg1", wsID, "legacy", "streamable-http", "https://l.example.com", "", "", "")
 
@@ -213,6 +217,7 @@ func TestDefaultConnector_ManagedKeyHonoursHostGate(t *testing.T) {
 			agentID := seedAgentRow(t, db, "agB", wsID, "c1", "B", "b", "AGENT")
 			dcSeedDefaults(t, db, wsID, "user-d", "mcp_srv_d")
 			covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live")
+			mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 			if tc.hosts != "" {
 				execOrFatal(t, db, `UPDATE credentials SET allowed_hosts = ? WHERE id = 'mkc'`, tc.hosts)
 			}

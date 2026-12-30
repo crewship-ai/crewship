@@ -74,6 +74,19 @@ func (s *SQLWaitpointStore) decideTxClock(ctx context.Context, tx DecisionDBTX, 
 			return nil, ErrHeldActionDeciderNotAllowed
 		}
 	}
+	if IsSendApprovalStepKey(stepID) {
+		var run string
+		if err := tx.QueryRowContext(ctx, `SELECT pipeline_run_id FROM pipeline_waitpoints WHERE workspace_id=? AND token=?`, workspaceID, token).Scan(&run); err != nil {
+			return nil, err
+		}
+		allowed, err := sendDeciderAllowed(ctx, tx, workspaceID, run, decider.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed || decider.Kind != DeciderUser {
+			return nil, ErrSendDeciderNotAllowed
+		}
+	}
 	now := tsformat.Format(clock())
 	var formJSON, runID string
 	var expired bool

@@ -12,6 +12,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { roleAtLeast } from "@/lib/routine-governance"
 import { relTime } from "@/lib/time"
 import { discardRoutineDraft, loadRoutineDraft, saveRoutineDraft } from "@/lib/routine-drafts"
+import { warnAboutDraft } from "./draft-warning"
 import type { PipelineDraftSummary } from "@/hooks/use-pipelines"
 import { DetailCard } from "@/components/ui/detail"
 import { StatusPill } from "@/components/ui/status-pill"
@@ -170,6 +171,7 @@ export function RoutineVersionsTab({ workspaceId, slug, draft, routine, onPublis
       if (routine?.color) document.color = routine.color
       const saved = await saveRoutineDraft(workspaceId, { ...baseline, slug }, document)
       toast.success(`Draft r${saved.revision} restored from v${version} · publish to make it live`)
+      warnAboutDraft(saved)
       onChanged?.()
     } catch (e) {
       toast.error("Could not restore this version as a draft", { description: e instanceof Error ? e.message : String(e) })

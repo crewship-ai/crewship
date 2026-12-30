@@ -29,8 +29,32 @@ const HostChatInterruptedReason = "host chat turn interrupted: its server stoppe
 // outcome, and background work keeps its own reconciliation. The boolean
 // reports whether this call settled the turn.
 func (s *Store) SettleInterruptedHostChat(ctx context.Context, runID string) (bool, error) {
+	message := "The reply was interrupted because the server stopped while the agent was working."
+	return s.settleGoneRun(ctx, runID, true, HostChatInterruptedReason,
+		RunResult{ErrorMessage: &message, Metadata: map[string]any{"runtime_status": "INTERRUPTED"}})
+}
+
+// SettleStoppedRun cancels background work whose agent a person stopped, after
+// the server that was running it had gone. The caller has proven that nothing
+// of the run is left and that the stop was asked for on this very run; without
+// both the work stays for a person to decide. origin says what was stopped.
+// Asking again, or for an attempt that has an outcome, changes nothing.
+func (s *Store) SettleStoppedRun(ctx context.Context, runID, origin string) (bool, error) {
+	message := ReasonAgentStopped
+	return s.settleGoneRun(ctx, runID, false, ReasonAgentStopped,
+		RunResult{ErrorMessage: &message, Metadata: map[string]any{"reason": "canceled", "stop_origin": origin}})
+}
+
+// SettleCancelledRun is SettleStoppedRun for work that was cancelled itself.
+func (s *Store) SettleCancelledRun(ctx context.Context, runID, origin string) (bool, error) {
+	message := "runtime confirmed stopped after a cancel request"
+	return s.settleGoneRun(ctx, runID, false, message,
+		RunResult{ErrorMessage: &message, Metadata: map[string]any{"reason": "canceled", "stop_origin": origin}})
+}
+
+func (s *Store) settleGoneRun(ctx context.Context, runID string, hostChat bool, reason string, outcome RunResult) (bool, error) {
 	if runID == "" {
-		return false, fmt.Errorf("%w: interrupted chat turn needs a run", ErrNotBound)
+		return false, fmt.Errorf("%w: settling an ended run needs its id", ErrNotBound)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -42,7 +66,7 @@ func (s *Store) SettleInterruptedHostChat(ctx context.Context, runID string) (bo
 	var confirmed sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT a.work_id,a.generation,a.runtime_locator,a.run_status,a.runtime_end_confirmed_at
  FROM work_attempts a JOIN work_items w ON w.id=a.work_id
- WHERE a.run_id=? AND w.source=? AND w.domain_kind=?`, runID, string(SourceChat), DomainHostChatTurn).
+ WHERE a.run_id=? AND (w.source=? AND w.domain_kind=?)=?`, runID, string(SourceChat), DomainHostChatTurn, hostChat).
 		Scan(&workID, &generation, &locator, &status, &confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -68,26 +92,28 @@ func (s *Store) SettleInterruptedHostChat(ctx context.Context, runID string) (bo
 	if locator != "" && locator != "agent-run:"+runID {
 		return false, fmt.Errorf("%w: attempt %s runs at %q", ErrNotBound, runID, locator)
 	}
-	message := "The reply was interrupted because the server stopped while the agent was working."
-	result, err := json.Marshal(RunResult{ErrorMessage: &message, Metadata: map[string]any{"runtime_status": "INTERRUPTED"}})
+	result, err := json.Marshal(outcome)
 	if err != nil {
 		return false, err
 	}
 	now := s.now().UTC()
-	if err := s.setStateTx(ctx, tx, it, StateCancelled, runID, generation, HostChatInterruptedReason, now); err != nil {
+	if err := s.setStateTx(ctx, tx, it, StateCancelled, runID, generation, reason, now); err != nil {
 		return false, err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE work_attempts
  SET ended_at=COALESCE(ended_at,?),end_reason=?,exit_evidence=?,run_status='CANCELLED',
-     run_result_json=COALESCE(run_result_json,?),runtime_end_confirmed_at=?
+     run_result_json=COALESCE(run_result_json,?),runtime_end_confirmed_at=?,
+     cancel_requested_at=CASE WHEN ? THEN cancel_requested_at ELSE COALESCE(cancel_requested_at,?) END,
+     cancel_reason=CASE WHEN ? OR cancel_requested_at IS NOT NULL THEN cancel_reason ELSE ? END
  WHERE run_id=? AND work_id=? AND generation=? AND run_status='' AND runtime_end_confirmed_at IS NULL`,
-		tsformat.Format(now), HostChatInterruptedReason, "runtime_absent", string(result), tsformat.Format(now),
+		tsformat.Format(now), reason, "runtime_absent", string(result), tsformat.Format(now),
+		hostChat, tsformat.Format(now), hostChat, reason,
 		runID, workID, generation)
 	if err != nil {
 		return false, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return false, fmt.Errorf("%w: interrupted chat settlement changed binding", ErrNotBound)
+		return false, fmt.Errorf("%w: settlement of an ended run changed binding", ErrNotBound)
 	}
 	return true, commitAndWake(tx, it.AgentID)
 }

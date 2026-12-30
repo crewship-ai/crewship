@@ -361,8 +361,7 @@ export default function OnboardingPage() {
     if (mode !== "cli" || step !== 2 || !pairCode || pairStatus !== "pending") return
     const interval = setInterval(async () => {
       try {
-        // eslint-disable-next-line no-restricted-syntax -- CLI pairing poll during onboarding; auth endpoint, raw fetch by design
-        const res = await fetch(`/api/v1/auth/pair/poll?code=${encodeURIComponent(pairCode)}`)
+        const res = await serverFetch(`/api/v1/auth/pair/poll?code=${encodeURIComponent(pairCode)}`)
         if (!res.ok) return
         const data = await res.json()
         if (data.status === "consumed") setPairStatus("consumed")

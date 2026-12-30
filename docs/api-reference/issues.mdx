@@ -595,22 +595,27 @@ POST /api/v1/crews/{crewId}/issues/{identifier}/stop?workspace_id={workspaceId}&
 <Warning>
   Stop ships in two tiers (§10.3), both reachable from this one endpoint.
 
-  **Tier 1 — cooperative, always applied.** When the issue is
+  **Tier 1 — always applied.** When the issue is
   `IN_PROGRESS` or `REVIEW`, this happens in one transaction: every
   `PENDING`/`IN_PROGRESS`/`BLOCKED` mission task is marked `CANCELLED`,
   every assignment for the issue that has not reached a terminal state —
   running, pending, or still queued behind a busy agent or the crew budget —
   gets `cancel_requested_at` stamped,
   and the issue itself moves to `CANCELLED`. An assignment that hasn't
-  started its exec yet sees the stamp first and never starts. Without
-  `hard=true`, one already mid-exec finishes that exec, and only then is
-  recorded — as `CANCELLED`, never `COMPLETED` or `FAILED`, even if it
-  reports success or a late failure after Stop was called; the stamp
-  always wins. No further step is scheduled for the issue.
+  started its exec yet sees the stamp first and never starts. One that is
+  already working is asked to end, and ended if it does not, with or
+  without `hard=true`. It is recorded as `CANCELLED`, never `COMPLETED` or
+  `FAILED`, even if it reports success or a late failure after Stop was
+  called; the stamp always wins. When its end cannot be confirmed, or a
+  command may still finish, its work waits for a person to settle it. The
+  response does not wait for that end. No further step is scheduled for
+  the issue.
 
-  **Tier 2 — hard, opt in with `?hard=true`.** After the Tier 1 stamp
-  above has committed, every assignment it reached that is `RUNNING` gets
-  its own tmux session ended — `tmux kill-session -t agent-{slug}`, run as
+  **Tier 2 — hard, opt in with `?hard=true`.** Only for an assignment
+  without a work record, started by an older Crewship version; every other
+  one is ended by Tier 1 and skipped here. After the Tier 1 stamp above has
+  committed, such an assignment that is `RUNNING` gets its own tmux session
+  ended — `tmux kill-session -t agent-{slug}`, run as
   a brand-new exec into the *same* container the run lives in — escalating
   to a direct `kill -KILL` on that session's own pane process group if the
   run hasn't exited within a short grace period. Most agent runs own a

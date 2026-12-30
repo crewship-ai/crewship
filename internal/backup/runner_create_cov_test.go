@@ -205,7 +205,7 @@ func TestCreateBackup_RecipientsMode(t *testing.T) {
 	}
 	// Restorable with the matching identity.
 	targetDB := openMigratedDBCov(t)
-	restored, err := RestoreBackup(ctx, targetDB, RestoreOptions{
+	restored, err := RestoreConfirmed(ctx, targetDB, RestoreOptions{
 		Path:       res.Path,
 		Identities: []age.Identity{id},
 		Actor:      covAdminActor(),

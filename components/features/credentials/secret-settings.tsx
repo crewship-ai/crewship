@@ -386,7 +386,8 @@ export function SecretSettings({
   const [confirm, setConfirm] = React.useState(false)
   const quoted = JSON.stringify(credential.name)
   const consequences: Consequence[] = [
-    { tone: "lost", text: "The value is deleted for good. This cannot be undone." },
+    { tone: "lost", text: "Crewship deletes the value. This cannot be undone." },
+    { tone: "warn", text: "Older backups and upgrade snapshots may still contain the value. If it leaked, revoke it at the issuing service." },
   ]
   if (credential.agent_names.length > 0) {
     consequences.push({ tone: "warn", text: `${credential.agent_names.length} agent${credential.agent_names.length === 1 ? "" : "s"} lose it at the next run: ${credential.agent_names.slice(0, 5).join(", ")}.` })

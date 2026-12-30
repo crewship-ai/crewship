@@ -71,7 +71,7 @@ func TestManagedIPCConfigError(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*config.Config){
 		"custom crew network": func(c *config.Config) { c.Container.Network = "my-crews" },
-		"crew network all":    func(c *config.Config) { c.Container.CrewNetworkAll = true },
+		"crew network all":    func(c *config.Config) { c.Container.CrewNetworkAll = new(true) },
 		"per-crew networks":   func(c *config.Config) { c.Container.CrewNetworkCrews = []string{"a"} },
 		"no internal token":   func(c *config.Config) { c.Auth.InternalToken = "" },
 		"no stable instance":  func(c *config.Config) { c.Container.InstanceID = "" },

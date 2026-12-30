@@ -218,7 +218,7 @@ func readIssueTransition(resp *http.Response, identifier string) (issueTransitio
 
 var issueStopCmd = &cobra.Command{
 	Use:   "stop <identifier>",
-	Short: "Stop an issue — cooperative cancel; --hard also terminates the running process",
+	Short: "Stop an issue — asks its running agents to end; no further step starts",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -255,10 +255,10 @@ var issueStopCmd = &cobra.Command{
 		}
 		return resolvedFormatter(cmd).AutoHuman(result, func() {
 			if hard {
-				cli.PrintSuccess(fmt.Sprintf("Hard stop requested for %s — the running agent's tmux session is killed, then its process group is terminated (KILL)", identifier))
+				cli.PrintSuccess(fmt.Sprintf("Hard stop requested for %s — no further step will start; a running agent may take a moment to end", identifier))
 				return
 			}
-			cli.PrintSuccess(fmt.Sprintf("Stop requested for %s — the current step will finish; no further step will start", identifier))
+			cli.PrintSuccess(fmt.Sprintf("Stop requested for %s — no further step will start; a running agent may take a moment to end", identifier))
 		})
 	},
 }

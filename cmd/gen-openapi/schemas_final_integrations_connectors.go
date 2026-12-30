@@ -29,7 +29,7 @@ func finalIntegrationsConnectorsSchemaCatalog() (map[string]DomainSchema, map[st
 	composioPage := func(item map[string]any, field string) map[string]any {
 		return object(map[string]any{"enabled": boolean(), "total": integer(), field: array(item)})
 	}
-	composioBinding := object(map[string]any{"toolkit": str(), "mode": str(), "user_id": str(), "endpoint": str()})
+	composioBinding := object(map[string]any{"toolkit": str(), "mode": str(), "user_id": str(), "endpoint": str(), "tools_hash": str()})
 	channel := object(map[string]any{
 		"id": str(), "workspace_id": str(), "type": str(), "url": str(), "to": str(), "events": array(str()),
 		"enabled": boolean(), "created_by": str(), "created_at": str(), "provider": str(), "scope": str(),
@@ -43,12 +43,12 @@ func finalIntegrationsConnectorsSchemaCatalog() (map[string]DomainSchema, map[st
 		"id": str(), "workspace_id": str(), "kind": str(), "source_id": str(), "target_user_id": str(), "source_missing": map[string]any{"type": "boolean"}, "target_role": str(),
 		"title": str(), "body_md": str(), "sender_type": str(), "sender_id": str(), "sender_name": str(),
 		"avatar_seed": str(), "avatar_style": str(), "avatar_url": str(), "state": str(), "priority": str(), "blocking": boolean(),
-		"payload": anyObject(),
+		"payload": anyObject(), "warning": str(), "routine_name": str(),
 		// §12 attention contract (B10, #2364) — see internal/inbox.WriteThreaded.
 		"thread_key": str(), "attention_class": str(), "actions": array(inboxAction),
 		"read_at": str(), "resolved_at": str(), "resolved_by_user_id": str(), "resolved_action": str(),
 		"created_at": str(), "updated_at": str(), "second_approver_required": boolean(), "second_approver_by_workspace": boolean(),
-		"second_approver_by_tier": boolean(), "security_level_label": str(), "evidence": anyObject(),
+		"second_approver_by_tier": boolean(), "second_approver_owner_unknown": boolean(), "second_approver_requester_unknown": boolean(), "requesting_agent_slug": str(), "security_level_label": str(), "evidence": anyObject(),
 	},
 		// Only the fields inboxItemResponse emits unconditionally. Everything
 		// else on that struct carries `,omitempty` — target_user_id, body_md,
@@ -78,7 +78,7 @@ func finalIntegrationsConnectorsSchemaCatalog() (map[string]DomainSchema, map[st
 		"FinalNotificationTemplates":     object(map[string]any{"templates": array(object(map[string]any{"category": str(), "channel_id": str(), "title": str(), "body": str()}))}),
 		"FinalNotificationChannelAgents": object(map[string]any{"agents": array(object(map[string]any{"agent_id": str(), "agent_slug": str()}))}),
 		"FinalNotificationChannelAgent":  object(map[string]any{"channel_id": str(), "agent_id": str(), "allowed": boolean()}),
-		"FinalChatList":                  array(object(map[string]any{"id": str(), "agent_id": str(), "workspace_id": str(), "title": nullable("string"), "mode": str(), "status": str(), "message_count": integer(), "started_at": str(), "ended_at": nullable("string"), "created_at": str(), "origin": nullable("string"), "last_activity_at": str(), "unread_count": integer(), "kind": str(), "source": chatSource, "visibility": str(), "created_by_caller": boolean(), "caller_participates": boolean()})),
+		"FinalChatList":                  array(object(map[string]any{"id": str(), "agent_id": str(), "workspace_id": str(), "title": nullable("string"), "mode": str(), "status": str(), "message_count": integer(), "started_at": str(), "ended_at": nullable("string"), "created_at": str(), "origin": nullable("string"), "last_activity_at": str(), "unread_count": integer(), "kind": str(), "source": chatSource, "visibility": str(), "created_by_caller": boolean(), "caller_participates": boolean(), "caller_can_write": boolean()})),
 		"FinalChatSteer":                 object(map[string]any{"queued": boolean(), "in_flight": boolean()}),
 		"FinalChatParticipants":          object(map[string]any{"participants": array(participant)}),
 		"FinalInboxList": object(map[string]any{"rows": array(inboxItem), "count": integer(), "unread_count": integer(), "has_more": map[string]any{"type": "boolean"}, "next_cursor": str()},
@@ -126,7 +126,7 @@ func finalIntegrationsConnectorsSchemaCatalog() (map[string]DomainSchema, map[st
 		"PUT /api/v1/integrations/composio/settings":               {Response: ref("FinalComposioSettings")},
 		"DELETE /api/v1/integrations/composio/settings":            {Response: ref("FinalComposioSettings")},
 		"GET /api/v1/integrations/composio/agents/{agentId}/bind":  {Response: ref("FinalComposioBindings")},
-		"POST /api/v1/integrations/composio/agents/{agentId}/bind": {Response: ref("FinalComposioBind")},
+		"POST /api/v1/integrations/composio/agents/{agentId}/bind": {Response: ref("FinalComposioBind"), StatusResponses: changedElsewhereResponse(map[string]any{"apps": array(composioBinding)})},
 		"POST /api/v1/credentials/{credentialId}/reveal":           {Response: ref("FinalCredentialReveal")},
 		"GET /api/v1/notification-channels":                        {Response: ref("FinalNotificationChannels")},
 		"POST /api/v1/notification-channels":                       {Response: ref("FinalNotificationChannel")},

@@ -112,3 +112,10 @@ describe("exportCrewManifest: awkward text survives the round trip", () => {
     expect(doc.spec.agents.map((a) => a.suggested_prompts ?? "")).toEqual(tricky)
   })
 })
+
+describe("exportCrewManifest: hidden configuration", () => {
+  it("refuses instead of writing a manifest without it", async () => {
+    const crews = [{ id: "c1", name: "T", slug: "t", runtime_image: "x", environment: { configuration_visible: false } }]
+    await expect(exportCrewManifest("ws1", "t", {}, serve({ "/api/v1/crews": crews }).get)).rejects.toThrow("can export it")
+  })
+})

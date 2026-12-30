@@ -204,6 +204,7 @@ func TestMemberCreateAuditTrustedAdministrator(t *testing.T) {
 	for _, mode := range []string{"add", "claimed", "new"} {
 		t.Run(mode, func(t *testing.T) {
 			f, call := memberCreateFixture(t, mode)
+			execOrFatal(t, f.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, f.owner)
 			f.beforeBody = func() {
 				execOrFatal(t, f.db, `UPDATE workspace_members SET role='ADMIN' WHERE workspace_id=? AND user_id=?`, f.workspace, f.owner)
 			}

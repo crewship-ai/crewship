@@ -33,6 +33,9 @@ func TestCalledRoutineKeepsTheWebhookProtections(t *testing.T) {
 	} {
 		routines[slug] = fakePipeline(t, slug, `{"dsl_version":"1.0","name":"`+slug+`","egress_targets":["127.0.0.1"],"steps":[`+steps+`]}`, "crew_open", "agent_lead", store)
 	}
+	if _, err := db.Exec(`INSERT INTO routine_version_approvals SELECT id, workspace_id, head_version, definition_hash, author_crew_id, 'approved', 'user', '2026-12-25T00:00:00Z' FROM pipelines`); err != nil {
+		t.Fatal(err)
+	}
 	exec.WithPipelineResolver(pipeResolverFn(func(_ context.Context, _, slug string) (*Pipeline, error) { return routines[slug], nil }))
 
 	for via, protected := range map[TriggeredVia]bool{TriggeredViaWebhook: true, TriggeredViaSchedule: false} {

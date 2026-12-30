@@ -168,6 +168,21 @@ func (h *PageHandler) artifactRunReach(ctx context.Context, a *artifactRunAuthor
 	return standing, n == 0, nil
 }
 
+// runReadsSharedOnly reports whether the request is a run that reaches rec only
+// by the rule of its folder. The rule opens what readers of the folder see:
+// the shared version, without history or origin, even when the run works for
+// the owner or an editor. Every read that picks a version asks it, in the
+// transaction it reads in.
+func (h *PageHandler) runReadsSharedOnly(ctx context.Context, tx *sql.Tx, rec *pageRecord) (bool, error) {
+	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
+	a := h.artifactRunModesRun(ctx)
+	if a == nil || a.Unattended {
+		return false, nil // a run without a person has its own, narrower rule
+	}
+	reach, _, err := h.artifactRunReach(ctx, a, rec)
+	return reach == runReachFolder, err
+}
+
 // artifactRunWriteReach is the part of the run's reach that an attachment
 // neither gives nor takes away: consented, asked or created, or none.
 func (h *PageHandler) artifactRunWriteReach(ctx context.Context, a *artifactRunAuthority, rec *pageRecord) (string, error) {

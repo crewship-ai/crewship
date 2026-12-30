@@ -11,6 +11,7 @@ import { checkChatMessageSize } from "@/components/features/chat/hooks/use-messa
 import { encodeApiPathSegment, requireApiPathSegment } from "@/lib/api-path-segment"
 import { loadChatHistory } from "@/hooks/use-chat-history"
 import { apiFetch, AUTH_EVENT, tryRefresh } from "@/lib/api-fetch"
+import { SessionChangedError } from "@/lib/workspace-availability"
 import { projectInputVersionIds } from "@/components/features/chat/files/project-input-metadata"
 import { currentOpenDocument, hasSendMetadata, OPEN_DOCUMENT_METADATA_KEY } from "@/components/features/chat/artifact-context/open-document"
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
@@ -22,7 +23,7 @@ export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { ANSWER_WAIT_MS, answers, createUnconfirmedSends, MAX_RESEND_AGE_MS, RESEND_WINDOW_MS, type OtherCopy, type UnconfirmedSend, type UnconfirmedSends } from "@/lib/unconfirmed-sends"
 import { composerDraftKey, draftSendId, holdDraft, isDraftSaved, releaseDraft, useComposerStore } from "@/stores/composer-store"
-import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
+import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, stopStateOfReason, type ChatRunState, type ChatRunStatus, type ChatStopState } from "@/lib/chat-run-state"
 import { parseMessageQueued, parseMessageAccepted, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, createClientMessageIds, type ClientMessageIds, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
@@ -282,6 +283,7 @@ export type StreamEventType =
   | "image"
   | "crew_provisioning"
   | "user_message"
+  | "message_saved"
   | "agent_busy"
 
 /** WebSocket event types for agent-to-agent task assignment lifecycle. */
@@ -452,7 +454,9 @@ function historyPartToTurnPart(part: HistoryPart, id: string, timestamp: Date): 
  *  The legacy assistant-grouping branch at the bottom is left alone — it
  *  already forwards `msg.metadata` onto the PART, which the same reader also
  *  looks at, and several such messages can share one turn, so there is no
- *  single message whose metadata the turn could honestly claim. */
+ *  single message whose metadata the turn could honestly claim. Only that a
+ *  person stopped the reply is said of the turn, and only of its own run: a
+ *  reply stopped before its first word is saved without parts and comes here. */
 /** The transcript revision a done event stamped on the tail turn, if any. */
 function tailRevision(turns: ChatTurn[]): number | undefined {
   const revision = turns[turns.length - 1]?.metadata?.revision
@@ -514,7 +518,10 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
         ? msg.eventType
         : msg.eventType === "thinking" ? "thinking" : "text"
 
-      if (lastTurn?.role === "assistant" && !lastTurn.isStreaming && lastTurn.runId === msg.runId) {
+      const stopped = msg.metadata?.interrupted === true
+      const sameRun = lastTurn?.runId === msg.runId && (!!msg.runId || !(stopped || lastTurn?.metadata?.interrupted === true))
+      if (lastTurn?.role === "assistant" && !lastTurn.isStreaming && sameRun) {
+        if (stopped) lastTurn.metadata = { ...lastTurn.metadata, interrupted: true }
         lastTurn.parts.push({
           id: msg.id,
           type: partType,
@@ -536,6 +543,7 @@ export function messagesToTurns(messages: ChatMessage[]): ChatTurn[] {
           }],
           isStreaming: false,
           timestamp: msg.timestamp,
+          ...(stopped ? { metadata: { interrupted: true } } : {}),
         })
       }
     }
@@ -962,11 +970,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     setRunStateValue(state)
   }, [])
   /** A live server signal (run_begin, done, cancel_result) moved the run on. */
-  const patchRunStatus = useCallback((status: ChatRunStatus) => {
+  const patchRunStatus = useCallback((status: ChatRunStatus, stopState?: ChatStopState) => {
     if (status !== "running") setModelRetry(null)
     const known = runStateRef.current
-    if (known?.status === status) return
-    const next: ChatRunState = { ...(known ?? {}), status, partialSaved: false }
+    if (known?.status === status && known.stopState === stopState) return
+    const next: ChatRunState = { ...(known ?? {}), status, partialSaved: false, held: undefined, stopState }
     runStateRef.current = next
     setRunStateValue(next)
   }, [])
@@ -1766,6 +1774,26 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // per-type handlers. Text is coalesced per animation frame; every other event
   // first flushes buffered text so nothing renders ahead of the text it
   // followed on the wire.
+  // The server saved a stopped reply. One stopped before it had written
+  // anything has no turn here yet: without it the mark, drawn from the run's
+  // state until then, would be gone with the next message.
+  const handleStoppedReplySaved = useCallback((metadata?: Record<string, unknown>) => {
+    const id = metadata?.message_id
+    if (metadata?.interrupted !== true || typeof id !== "string" || !id) return
+    setTurns((prev) => {
+      if (prev.some(turn => turn.id === id || turn.originalMessageId === id)) return prev
+      const last = prev.at(-1)
+      const placeholder = last?.role === "assistant" && !!last.isStreaming && last.parts.every(part => part.type === "status")
+      if (last?.role !== "user" && !placeholder) {
+        return last?.role === "assistant" && last.isStreaming ? [...prev.slice(0, -1), { ...last, metadata: { ...last.metadata, interrupted: true } }] : prev
+      }
+      return [...(placeholder ? prev.slice(0, -1) : prev), {
+        id, role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date(), metadata: { interrupted: true },
+        ...(typeof metadata.run_id === "string" ? { runId: metadata.run_id } : {}),
+      }]
+    })
+  }, [])
+
   const applyChatEvent = useCallback(
     (eventType: StreamEventType | undefined, content: string, metadata?: Record<string, unknown>) => {
       streamProgressAtRef.current = Date.now()
@@ -1820,6 +1848,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           break
         }
         case "user_message": handleUserMessageEvent(content, metadata); break
+        case "message_saved": handleStoppedReplySaved(metadata); break
         case "error": {
           const saved = notRunMessage(metadata)
           const refused = saved && !metadata?.client_message_id ? undefined : refusedSend(metadata?.client_message_id)
@@ -1889,7 +1918,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
       scheduleTextFlush, flushPendingText, handleStatusEvent, handleThinkingEvent,
       handleToolCallEvent, handleToolResultEvent, handleImageEvent, handleResultEvent,
-      handleSystemEvent, handleDoneEvent, handleCrewProvisioningEvent, handleUserMessageEvent, handleNotRunEvent,
+      handleSystemEvent, handleDoneEvent, handleCrewProvisioningEvent, handleUserMessageEvent, handleNotRunEvent, handleStoppedReplySaved,
       handleErrorEvent,
     ],
   )
@@ -2038,7 +2067,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     })
   }, [])
 
-  const settleStopRequest = useCallback((id: string, cancelled: boolean) => {
+  const settleStopRequest = useCallback((id: string, cancelled: boolean, stopState?: ChatStopState, notTaken = false) => {
     if (stopRequestRef.current?.id !== id) return
     const pending = clearStopRequest()
     if (cancelled && canonicalActiveRef.current) return // The durable turn carries its own terminal state.
@@ -2058,8 +2087,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // The run may still be going: ask the server where it stands (its run_state answers every resume).
     sendRef.current?.({ type: "resume", payload: JSON.stringify({ session_id: sessionIdRef.current, last_seq: lastSeqRef.current }) })
     setTurns(previous => previous.map(turn => turn.cancelRequested ? { ...turn, cancelRequested: false } : turn))
-    toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
-  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent])
+    // A known outcome stays in the thread; a toast would be gone after a moment.
+    if (stopState) patchRunStatus("running", stopState)
+    else if (notTaken) toast.warning("The server could not take your Stop, for example because it is restarting. The agent may still be working. Press Stop again.")
+    else toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
+  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent, patchRunStatus])
 
   const handleMessage = useCallback(
     (msg: { type: string; payload?: string | Record<string, unknown>; channel?: string; [key: string]: unknown }) => {
@@ -2147,8 +2179,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (msg.type === "cancel_result") {
         const payload = typeof msg.payload === "object" && msg.payload
         if (payload && payload.session_id === sessionId && typeof payload.request_id === "string" && typeof payload.cancelled === "boolean") {
-          settleStopRequest(payload.request_id, payload.cancelled)
-          if (payload.cancelled) patchRunStatus("stopped")
+          const stopState = stopStateOfReason(payload.reason)
+          settleStopRequest(payload.request_id, payload.cancelled, stopState, payload.reason === "stop_not_taken")
+          if (payload.cancelled) patchRunStatus("stopped", stopState)
         }
         return
       }
@@ -2727,6 +2760,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         void (async () => {
           let done = false
           let busy = false
+          let otherSession = false
           let responding = false
           let answered = false
           try {
@@ -2762,9 +2796,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
             }
             if (!done) throw new Error("Restricted response incomplete or revoked")
           } catch (error) {
-            if (!controller.signal.aborted && isCurrentAuthority() && sessionIdRef.current === sessionId) applyChatEvent("error",!answered ? NO_ANSWER : error instanceof Error ? error.message : "Restricted text run failed",{[ERROR_OF]:turnId})
+            // Refused before anything ran, so the text is certainly unsent.
+            otherSession = error instanceof SessionChangedError
+            if (!controller.signal.aborted && isCurrentAuthority() && sessionIdRef.current === sessionId) applyChatEvent("error",otherSession ? NOT_SENT_OTHER_SESSION : !answered ? NO_ANSWER : error instanceof Error ? error.message : "Restricted text run failed",{[ERROR_OF]:turnId})
           } finally {
-            if (busy) refused()
+            if (busy || otherSession) refused()
             else if (!responding) answerLost()
             controller.abort()
             if (restrictedAbortRef.current === controller) restrictedAbortRef.current = null
@@ -3515,6 +3551,7 @@ export interface ChatQueueSurface {
 }
 
 /** A second send during a reply where no queue is available (restricted chat: server 409, no socket). */
+const NOT_SENT_OTHER_SESSION = "Your message was not sent, because another sign-in began in this browser. It is back in the message box."
 export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your previous message. Try again when it finishes."
 
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })

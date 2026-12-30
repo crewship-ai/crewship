@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sort"
 	"testing"
@@ -333,5 +334,93 @@ func TestRotatePlanKeepsLastCompleteSuccessfulRestore(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Errorf("%s deleted: %v", keep, err)
 		}
+	}
+}
+
+// A nightly run checks only the checksum. A string of nights with gaps, long
+// enough to fill every keep rule, must not delete the last complete bundle.
+func TestRotatePlanKeepsLastCompleteUncheckedBundle(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.MigratedSQLDB(t)
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	add := func(age int, gaps []IncompleteItem) string {
+		t.Helper()
+		at := now.AddDate(0, 0, -age)
+		p := writeBundleFile(t, dir, covManifestForWorkspace("nights-ws", at), fmt.Sprintf("night-%03d", age))
+		if err := UpsertCatalogEntry(ctx, db, CatalogEntry{FilePath: p, WorkspaceID: "nights-ws", Scope: string(ScopeWorkspace), PlanID: "nightly", CreatedAt: at, ProofLevel: ProofChecksum, Incomplete: gaps}); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	older, last := add(121, []IncompleteItem{}), add(120, []IncompleteItem{})
+	for age := 0; age < 120; age += 3 {
+		add(age, []IncompleteItem{{Kind: IncompleteContainerMissing, Count: 1}})
+	}
+	drop, err := RotatePlanWithPolicy(ctx, db, dir, "nights-ws", "nightly", RetentionPolicy{KeepMin: 3, Daily: 7, Weekly: 4, Monthly: 2}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(last); err != nil {
+		t.Fatalf("the last complete bundle was deleted: %v (dropped %d)", err, len(drop))
+	}
+	if _, err := os.Stat(older); err == nil {
+		t.Error("an older complete bundle is kept as well; the rule is the newest one")
+	}
+}
+
+// Each group (an instance, a workspace, a crew) keeps its own newest complete
+// bundle, also one whose contents were never checked.
+func TestPlanRetentionKeepsLastCompleteOfEveryGroup(t *testing.T) {
+	now := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	groups := []RetentionCandidate{
+		{Scope: ScopeInstance},
+		{Scope: ScopeWorkspace, WorkspaceID: "ws_1"},
+		{Scope: ScopeCrew, WorkspaceID: "ws_1", CrewID: "crew_1"},
+	}
+	var cands []RetentionCandidate
+	for g, c := range groups {
+		c.ProofLevel = ProofChecksum
+		for day := 0; day < 6; day++ {
+			c.Path = fmt.Sprintf("%d-%d", g, day)
+			c.CreatedAt = now.AddDate(0, 0, -day)
+			c.Complete, c.Incomplete = day >= 4, day < 4
+			cands = append(cands, c)
+		}
+	}
+	keep, _ := PlanRetention(cands, RetentionPolicy{KeepMin: 2}, now)
+	// The rule adds one bundle to a group, never more.
+	if len(keep) != 3*len(groups) {
+		t.Errorf("kept %d bundles, want two and the complete one in each of %d groups", len(keep), len(groups))
+	}
+	kept := map[string]bool{}
+	for _, c := range keep {
+		kept[c.Path] = true
+	}
+	for g := range groups {
+		if !kept[fmt.Sprintf("%d-4", g)] {
+			t.Errorf("group %d lost its newest complete bundle; kept %v", g, kept)
+		}
+		if kept[fmt.Sprintf("%d-5", g)] || kept[fmt.Sprintf("%d-2", g)] {
+			t.Errorf("group %d keeps more than the policy asks for: %v", g, kept)
+		}
+	}
+}
+
+// Bundles whose contents were checked have a floor of their own, so more than
+// one can remain beyond KeepMin.
+func TestPlanRetentionKeepsCheckedBundlesBeyondTheFloor(t *testing.T) {
+	now := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	var cands []RetentionCandidate
+	for day := 0; day < 7; day++ {
+		c := RetentionCandidate{Path: fmt.Sprint(day), Scope: ScopeInstance, CreatedAt: now.AddDate(0, 0, -day), ProofLevel: ProofChecksum}
+		if c.Incomplete = day < 2; !c.Incomplete {
+			c.Complete, c.ProofLevel = true, ProofContents
+		}
+		cands = append(cands, c)
+	}
+	keep, _ := PlanRetention(cands, RetentionPolicy{KeepMin: 2}, now)
+	if len(keep) != 4 {
+		t.Errorf("kept %d bundles, want the two newest and the two newest checked", len(keep))
 	}
 }

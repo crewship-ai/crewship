@@ -20,9 +20,13 @@ import (
 
 func withMetrics(m *handleMetrics) Option { return func(o *openOptions) { o.metrics = m } }
 
+// instrumentedTestDB counts no statement as slow until the case sets its own
+// threshold: on a busy machine creating the database is slow as well, and its
+// line would take the only one of the interval.
 func instrumentedTestDB(t *testing.T, opts ...Option) (*DB, *handleMetrics) {
 	t.Helper()
 	m := newHandleMetrics("test", true)
+	m.threshold = time.Hour
 	return checkpointTestDB(t, append(opts, withMetrics(m))...), m
 }
 
@@ -208,6 +212,10 @@ func TestWriteTransactionsRecordWaitAndHold(t *testing.T) {
 	expect("discarded connection", 5, 5)
 }
 
+// allowSlowLog lets the next slow statement write a line, whatever was logged
+// a moment ago.
+func (m *handleMetrics) allowSlowLog() { m.lastLog.Store(-int64(time.Hour)) }
+
 func captureDefaultLog(t *testing.T) *checkpointLogCapture {
 	t.Helper()
 	logs := &checkpointLogCapture{}
@@ -221,18 +229,17 @@ func TestSlowStatementsAreCountedAndLoggedWithoutContent(t *testing.T) {
 	db, m := instrumentedTestDB(t)
 	m.threshold = 0
 	logs := captureDefaultLog(t)
-	allowLog := func() { m.lastLog.Store(-int64(time.Hour)) }
 
-	allowLog()
+	m.allowSlowLog()
 	const secret = "customer-secret"
 	if _, err := db.Exec(`INSERT INTO t (id, blob) VALUES ('literal-secret', ?)`, secret); err != nil {
 		t.Fatal(err)
 	}
-	allowLog()
+	m.allowSlowLog()
 	if err := WithTx(t.Context(), db.DB, func(*sql.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	allowLog()
+	m.allowSlowLog()
 	if err := db.QueryRow(`SELECT blob FROM t WHERE blob = ?`, secret).Scan(new(string)); err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +281,7 @@ func TestSlowStatementsAreCountedAndLoggedWithoutContent(t *testing.T) {
 	if len(logs.records) != 3 || m.snapshot().Slow["delete"] != 2 {
 		t.Errorf("lines = %d, deletes = %d; want 3 and 2", len(logs.records), m.snapshot().Slow["delete"])
 	}
-	allowLog()
+	m.allowSlowLog()
 	if _, err := db.Exec(`DELETE FROM t`); err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +314,7 @@ func TestSlowStatementsLastUntilRowsAreClosed(t *testing.T) {
 	if got := m.snapshot().Slow["select"]; got != 0 {
 		t.Errorf("an open query was already counted: %d", got)
 	}
+	m.allowSlowLog()
 	m.threshold = 5 * time.Millisecond
 	for rows.Next() {
 	}

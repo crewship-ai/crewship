@@ -2,6 +2,7 @@ package apple
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -64,7 +65,18 @@ func (p *Provider) ContainerStats(_ context.Context, _ string) (*provider.Contai
 
 // Exec runs a command inside a container via the Apple Container CLI exec.
 // It returns a reader for stdout/stderr and tracks the exec process for ExecInspect.
+//
+// Its only failures come from before the CLI ran, so they all prove that no
+// process was started.
 func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	res, err := p.startExec(ctx, cfg)
+	if err != nil {
+		return nil, errors.Join(provider.ErrExecNotStarted, err)
+	}
+	return res, nil
+}
+
+func (p *Provider) startExec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	user, err := p.resolveExecUser(ctx, "exec", cfg.ContainerID, cfg.User, cfg.AllowPrivileged)
 	if err != nil {
 		return nil, err

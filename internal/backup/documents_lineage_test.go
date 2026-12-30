@@ -61,7 +61,7 @@ func TestDocumentBackupRestoreRotatesDatabaseIdentity(t *testing.T) {
 	t.Run("bundle restore", func(t *testing.T) {
 		target := openMigratedDB(t)
 		before := documentDatabaseIdentity(t, target)
-		if _, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: "document-lineage-passphrase", Actor: actor}); err != nil {
+		if _, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: "document-lineage-passphrase", Actor: actor}); err != nil {
 			t.Fatal(err)
 		}
 		after := documentDatabaseIdentity(t, target)

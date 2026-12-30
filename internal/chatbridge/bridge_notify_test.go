@@ -115,7 +115,7 @@ func (c *detachedReplyContainer) ExecInspect(_ context.Context, id string) (bool
 	return id == "agent-exec", 0, nil
 }
 func (c *detachedReplyContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
-	if !execHasHome(cfg.Env) && strings.Contains(strings.Join(cfg.Cmd, " "), "/bin/kill -TERM $group_separator") {
+	if !execHasHome(cfg.Env) && strings.Contains(strings.Join(cfg.Cmd, " "), "kill -TERM \"${crewship_p") {
 		if c.onStop != nil {
 			c.onStop()
 		}

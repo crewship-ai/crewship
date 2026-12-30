@@ -227,8 +227,8 @@ These are the trusted forward-targets for agent-authored pipelines and the sidec
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/v1/internal/pipelines/test_run` | Test-run an agent-authored pipeline before save (step 1 of the agent save flow). Same internal-token trust as save; the public `test_run` is JWT-authed. |
-| `POST` | `/api/v1/internal/pipelines/save` | Save an agent-authored pipeline definition. See [Pipeline save](#pipeline-save). |
-| `POST` | `/api/v1/internal/pipelines/run` | Run a saved routine — the sidecar→main forward for the `run_routine` MCP tool. The public run route rejects the internal token, so agents invoke saved routines through this surface (workspace + invoker identity injected from IPC). |
+| `POST` | `/api/v1/internal/pipelines/save` | Save an agent-authored pipeline definition. A slug that names another crew's routine is `403` ("published recipe belongs to another crew"). See [Pipeline save](#pipeline-save). |
+| `POST` | `/api/v1/internal/pipelines/run` | Run a saved routine — the sidecar→main forward for the `run_routine` MCP tool. The public run route rejects the internal token, so agents invoke saved routines through this surface (workspace + invoker identity injected from IPC). With the token of the agent's current run, the routine outlives the request: a run that takes longer than about 10 seconds answers `202` with `status: "RUNNING"`, its `run_id` and a `message`. When the start itself is not written in that time, the answer is `503` with `Retry-After` and no `run_id`: the start may still go through or be refused, and the same request sent again leads to the same run. The same agent run, routine and `inputs` always lead to the same run, also after an error, a lost answer or a restart. `run_id` returns the state of a run this agent run started and starts nothing. `again_after` with the id of the previous run starts the same routine with the same inputs once more. An empty or foreign `again_after` is refused with `400`, a foreign `run_id` with `404`; `410` means the run was already cleaned up. |
 | `POST` | `/api/v1/internal/pipelines/drafts/get` | Read the crew's unpublished draft of one routine — the forward for the `get_routine_draft` MCP tool. Body: `workspace_id`, `slug` (both required, `400`), `author_crew_id`, `author_agent_id`, optional `target_crew_slug` (setup-crew delegation only). The same draft CAS the user editor uses, scoped to the crew the token is bound to: a draft or published recipe owned by another crew is `403` ("draft belongs to another crew" / "published recipe belongs to another crew"). Returns `{"draft": {id, workspace_id, slug, revision, base_pipeline_id, base_revision, document, updated_by, created_at, updated_at}, "editor_url": "/routines?draft=…&draft_id=…&workspace=…", "published": false}`. |
 | `POST` | `/api/v1/internal/pipelines/drafts/save` | Save that draft — the forward for `save_routine_draft`. Same body plus `draft` (`slug` must equal the top-level `slug`, `revision` ≥ 0 is the CAS base, `document` must carry the same `slug` and an object `definition`). `save_token`, `skip_test_gate`, `skip_governance_gate`, `last_test_run_at` and `last_test_run_passed` are stripped from the document; `author_crew_id` / `author_agent_id` are stamped from the proven identity and `updated_by` is `agent:<id>` (or `crew:<id>`). **Never publishes** and mints no publication proof — a person publishes from the editor. `409` when the revision is stale or `draft.id` names a different draft; `400` on a malformed draft. Same response shape as `drafts/get`. |
 | `GET` | `/api/v1/internal/pipelines?workspace_id=…` | List the workspace's routines — the sidecar→main forward for the `list_routines` MCP tool. Wrapped in `internalWsCtx`, so `workspace_id` is **required** (`400`) and must match the token's binding (`403`). |
@@ -252,6 +252,7 @@ The fix is a second door onto the same handlers, **not** teaching `extractToken`
 | `POST` | `/api/v1/internal/runs` | Create a run row. Idempotent on `(workspace_id, trace_id)`. |
 | `PATCH` | `/api/v1/internal/runs/{runId}` | Update run status / metrics. |
 | `GET` | `/api/v1/internal/runs/{runId}/status` | Answers whether `runId` is the current, open attempt of live work in the durable work ledger: `200 {"run_id", "active": bool, "reason"}`. A run absent from the ledger is `200 active:false`, deliberately **not** `404` — on this surface a 404 is byte-identical to "unregistered path or refused caller". `503` when the ledger cannot answer. This is the host half of the sidecar's opt-in run authority (`CREWSHIP_SIDECAR_RUN_AUTHORITY`, see [Environment Reference](/configuration/environment#read-by-the-sidecar-inside-the-container)). |
+| `GET` | `/api/v1/internal/runs/{runId}/executing` | Answers whether the server is executing `runId` now, for every kind of run: `200 {"run_id", "active": bool}`. A run that ended, was asked to stop, belongs to another workspace or crew, or outlived a restart of the server is `active:false`. `503` when run state is not available. A sidecar that holds GitHub tokens asks before it uses one. |
 
 Since PR #234, runs are reconstructed from journal entries; these endpoints exist for transitional callers and emit a `run.*` journal entry as a side effect. New integrations should emit journal entries directly via `/api/v1/internal/journal/emit` instead.
 
@@ -263,7 +264,7 @@ The host side of the agent memory contract. `X-Internal-Token` authenticates the
 |---|---|---|
 | `POST` | `/api/v1/internal/memory/mutation` | Perform a memory write against the real ledger on the host side of the crew bind mount — the only route that can satisfy the **guaranteed** profile (caller-supplied `operation_id`, `expected_revision` + declared removals on a replace, durable ledger). Also requires the original per-run bearer capability, matched against workspace, agent and run; a live sibling run of the same agent does not authorize the caller. |
 | `GET` | `/api/v1/internal/memory/canonical?scope=agent\|crew&file=…` | Read one memory file with its current revision — the other half of the same contract, since a client cannot supply `expected_revision` without having been told the revision. |
-| `GET` | `/api/v1/internal/memory/write-permission` | Answers whether the run named by the caller's own run capability (`Authorization: Bearer`) may write memory: `200 {"run_id", "may_write": bool, "reason"}`. The sidecar asks before a write it performs inside the container instead of forwarding, and writes nothing on `false` or on any other status. `503` when the run's authority cannot be read. |
+| `GET` | `/api/v1/internal/memory/write-permission` | Answers whether the run named by the caller's own run capability (`Authorization: Bearer`) may write memory: `200 {"run_id", "may_write": bool, "withheld": bool, "reason"}`. `withheld` means the run was started without memory (its message attached artifacts, it runs without a person and may reach them, or its agent has memory off); the sidecar then refuses reads as well. The sidecar checks each memory operation. The host records the agent’s memory revision at dispatch. Disabling memory advances the revision in the same transaction. Turning it back on only benefits new runs. Runs with strict privacy or no recorded revision cannot use memory. Missing or inconsistent decisions block access. A write also requires `may_write`. `503` when the run's authority cannot be read. |
 | `POST` | `/api/v1/internal/memory/search/hybrid` | Hybrid (lexical + embedding) memory search resolved strictly inside the acting agent's workspace/crew. Registered only when the hybrid search handler is wired. |
 
 See [Agent memory](/guides/agent-memory) for the profiles and conflict vocabulary.
@@ -284,7 +285,7 @@ See [Agent memory](/guides/agent-memory) for the profiles and conflict vocabular
 | `POST` | `/api/v1/internal/assignments` | Create an assignment from inside a container. |
 | `GET` | `/api/v1/internal/assignments/{assignmentId}` | Fetch assignment status. |
 | `POST` | `/api/v1/internal/queries` | Free-form sub-query (e.g. agent asking another agent). Synchronous queries return `409` when the target agent or server execution capacity is busy, rather than waiting for a slot that may belong to the waiting parent. Retry after the active run finishes. |
-| `GET` | `/api/v1/internal/standup` | Fetch the standup digest the agent should read. |
+| `GET` | `/api/v1/internal/standup` | Fetch the standup digest the agent should read. It leaves out what started in a person's chat, because an agent talks to many people. |
 | `POST` | `/api/v1/internal/escalations` | Open an escalation. |
 | `GET` | `/api/v1/internal/escalations/{escalationId}/wait` | Long-poll for response. |
 | `POST` | `/api/v1/internal/report-confidence` | Report agent self-confidence after a turn. |
@@ -316,7 +317,7 @@ See [Agent memory](/guides/agent-memory) for the profiles and conflict vocabular
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/v1/internal/keeper/request` | Sidecar forwards a credential read request. Accepts an optional body field `approval_request_id` to present a previously approved escalation on the retry — see below. crewshipd reads only the body field; an agent that uses the sidecar's `X-Keeper-Approval` header has it translated into `approval_request_id` by the sidecar before the forward. |
-| `GET` | `/api/v1/internal/keeper/request/{requestId}` | Fetch the status / decision of a previously submitted request. Pinned to the acting agent (`?agent_id=` set by the sidecar; a mismatch answers `404`), so an agent can poll whether its escalation was approved. Carries `request_type` and, once consumed, `approval_consumed_at`. |
+| `GET` | `/api/v1/internal/keeper/request/{requestId}` | Fetch the status / decision of a previously submitted request. Pinned to the acting agent (`?agent_id=` set by the sidecar; a mismatch answers `404`), so an agent can poll whether its escalation was approved. Carries `request_type` and, once consumed, `approval_consumed_at`. `intent` and `reason` are filled only for the live run that made the request (`?run_id=`, also set by the sidecar from the run's token), and what the judge wrote only when the decision records which conversation it read, which requests made before 1.0 do not; otherwise they are `null` and `reason_withheld` is `true`. |
 | `POST` | `/api/v1/internal/keeper/execute` | Sidecar forwards a sealed credential-use request after gatekeeper approval. Accepts the same `approval_request_id` body field (the sidecar translates its `X-Keeper-Approval` header into it). See the [Keeper section](#keeper) for the full request flow. |
 
 **Presenting a human approval.** A request or execute retry may carry the id of
@@ -567,7 +568,9 @@ The internal entry for a LEAD agent spawning a short-lived "contractor" agent. T
 
 **Response:** mirrors the public Hire handler — `201 Created` (live ephemeral), `202 Accepted` (waiting on inbox approval), with a body carrying `id`, `slug`, `status`, `ephemeral`, `expires_at`, `decision`, and optionally `inbox_item_id`.
 
-**Errors:** `400` (missing `workspace_id` query param, or missing/invalid body fields), `403` (strict crew rejected the hire), `404` (crew or template not found), `429` (per-crew ephemeral quota reached), `500` (adapter not configured / DB error).
+A crew-bound token may hire into its own crew or a crew it has an active link to. For a linked crew the calling crew's `autonomy_level` applies as well: `strict` refuses, `guided` waits for approval.
+
+**Errors:** `400` (missing `workspace_id` query param, or missing/invalid body fields), `403` (strict crew rejected the hire, or no link to the target crew), `404` (crew or template not found), `429` (per-crew ephemeral quota reached), `500` (adapter not configured / DB error).
 
 ## Pipeline save
 
@@ -732,7 +735,7 @@ A field sent with an operation it does not apply to is `400` ("fields do not app
 
 Four internal routes mirror public handlers so the sidecar's slash-action surface (and, where noted, autonomous agent tool calls) have a trusted backend to proxy into. Each adapter reads `workspace_id` from the `?workspace_id=` query parameter and injects a role into the request context before dispatching to the shared public handler. They follow a **dual-path** model (PRD-SLASH-CAPABILITIES-2026 §6.5):
 
-- **User-initiated** (`X-Caller-User-Id` header present): the adapter gates on the caller's per-action capability (`routine.create`, `skill.create`, `credential.create`, `credential.rotate`) and stamps the real user id for audit attribution.
+- **For a person** (`X-Caller-User-Id` with a valid `X-Caller-Signature`): the adapter gates on the caller's per-action capability (`routine.create`, `skill.create`, `credential.create`, `credential.rotate`) and stamps the real user id for audit attribution. Chat, the CLI and the sidecar do not sign such requests. A person named without proof is refused with `403` and "This request names a person without proof." on every internal route, before anything happens, and the journal gets an `agent.caller_unproven` entry.
 - **Autonomous-agent** (`X-Caller-User-Id` absent): skips the capability gate — a capability belongs to a user and this path has none — and is instead gated on the calling crew's `autonomy_level`. See [Autonomy gate on agent-driven creation](#autonomy-gate-on-agent-driven-creation).
 
 | Route | Public handler | Injected role | `X-Caller-User-Id` | Capability |
@@ -751,7 +754,7 @@ Four internal routes mirror public handlers so the sidecar's slash-action surfac
 - `credentials` (create) → same body as [Create Credential](/api-reference/credentials#create-credential). Returns `201 Created`. (`internal/api/internal_credentials_mutate.go:49`)
 - `credentials/{credentialId}/rotate` → same body as [Rotate Credential](/api-reference/credentials#rotate-credential) (`value` required, `grace_seconds` optional). `credentialId` is read from the path. Returns `200 OK` with the rotation object. (`internal/api/internal_credentials_mutate.go:76`)
 
-Common errors across all four: `400` (missing `workspace_id` query param or body validation), `401` (credentials only: missing `X-Caller-User-Id`), `403` (capability denied), `500` (adapter not configured).
+Common errors across all four: `400` (missing `workspace_id` query param or body validation), `401` (credentials only: missing `X-Caller-User-Id`; any route: a person named together with a run token that is not valid), `403` (capability denied, or a person named without proof), `500` (adapter not configured).
 
 ## Autonomy gate on agent-driven creation
 

@@ -75,6 +75,7 @@ func chatDecisionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		routes[key] = route
 	}
 	answer := routes["POST /api/v1/chats/{chatId}/decisions/{sourceType}/{sourceId}/answer"]
+	answer.SuccessHeaders = map[string]any{"X-Crewship-Queue-Paused": map[string]any{"schema": map[string]any{"type": "boolean"}, "description": "For a waitpoint: true when the run stays parked until an administrator resumes the queue, false when the queue is not paused. Left out when the server cannot tell."}}
 	answer.ErrorMedia = []string{"application/json"}
 	answer.ErrorResponse = map[string]any{"anyOf": []any{errorSchema(), ref("ChatDecisionVersionConflict")}}
 	routes["POST /api/v1/chats/{chatId}/decisions/{sourceType}/{sourceId}/answer"] = answer

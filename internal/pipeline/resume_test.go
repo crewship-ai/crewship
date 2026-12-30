@@ -98,7 +98,31 @@ CREATE TABLE IF NOT EXISTS pipeline_waitpoints (
 );`); err != nil {
 		t.Fatalf("resume schema: %v", err)
 	}
+	installRunStartSchema(t, db)
 	return db
+}
+
+// installRunStartSchema adds what a run is asked about how it started. A resumed
+// run whose start cannot be read is protected, so it would not go on.
+func installRunStartSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	installSchedulePendingSchema(t, db)
+	if _, err := db.Exec(scheduleSchemaSQL); err != nil {
+		t.Fatalf("run start schema: %v", err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, workspace_id TEXT, identifier TEXT, created_at TEXT, chat_origin_id TEXT, authored_via TEXT, author_chat_id TEXT, created_by_user_id TEXT)`,
+		`CREATE TABLE IF NOT EXISTS _migrations (version INTEGER PRIMARY KEY, applied_at TEXT)`,
+		`CREATE TABLE IF NOT EXISTS assignments (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, chat_origin_id TEXT)`,
+		`CREATE TABLE IF NOT EXISTS page_panel_alerts (id TEXT PRIMARY KEY, issue_id TEXT)`,
+		`CREATE TABLE IF NOT EXISTS journal_entries (id TEXT PRIMARY KEY, workspace_id TEXT, entry_type TEXT, refs TEXT, payload TEXT)`,
+		`CREATE TABLE IF NOT EXISTS execution_origins (id TEXT PRIMARY KEY, workspace_id TEXT, root_run_id TEXT, chat_id TEXT, human_authority TEXT)`,
+		`CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, workspace_id TEXT, created_by TEXT, mode TEXT, origin TEXT, pipeline_run_id TEXT, pipeline_step_id TEXT)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("run start schema: %v", err)
+		}
+	}
 }
 
 // saveResumePipeline saves a pipeline whose DefinitionJSON is the
@@ -128,6 +152,10 @@ func insertInFlightRun(t *testing.T, runStore *RunStore, rec *RunRecord) {
 	}
 	if rec.Mode == "" {
 		rec.Mode = ModeRun
+	}
+	if rec.TriggeredVia == "" && rec.InvokingUserID == "" {
+		// A start that says nothing is protected.
+		rec.TriggeredVia = TriggeredViaWebhook
 	}
 	stepOutputsJSON := rec.StepOutputsJSON
 	if err := runStore.Insert(context.Background(), rec); err != nil {
@@ -538,9 +566,10 @@ func TestExecutor_PersistsStepStateMidRun(t *testing.T) {
 	done := make(chan *RunResult, 1)
 	go func() {
 		res, err := exec.Run(ctx, RunInput{
-			PipelineID:  p.ID,
-			WorkspaceID: "ws_test",
-			Mode:        ModeRun,
+			PipelineID:   p.ID,
+			WorkspaceID:  "ws_test",
+			Mode:         ModeRun,
+			TriggeredVia: TriggeredViaWebhook,
 		})
 		if err != nil {
 			t.Errorf("run: %v", err)

@@ -12,24 +12,26 @@ import (
 
 func init() {
 	var fromStdin, confirmGuest, switchWorkspace bool
+	var approvedID string
 	command := &cobra.Command{
-		Use: "accept --token-stdin", Short: "Accept an invitation with proof read from standard input", Args: cobra.NoArgs,
+		Use: "accept", Short: "Accept an invitation: one that was approved for you, or with the proof from its mail", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireAuth(); err != nil {
 				return err
 			}
-			if !fromStdin {
-				return fmt.Errorf("read invitation proof with --token-stdin; do not put it in command arguments")
+			if fromStdin == (approvedID != "") {
+				return fmt.Errorf("give the approved invitation with --id, or its proof on standard input with --token-stdin; never put the proof in command arguments")
 			}
-			input, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 8193))
-			if err != nil {
-				return fmt.Errorf("read invitation proof: %w", err)
+			body := map[string]any{"confirm_account_restriction": confirmGuest, "invitation_id": approvedID}
+			if fromStdin {
+				token, err := readInvitationProof(cmd)
+				if err != nil {
+					return err
+				}
+				delete(body, "invitation_id")
+				body["token"] = token
 			}
-			token := strings.TrimSpace(string(input))
-			if len(input) > 8192 || token == "" {
-				return fmt.Errorf("invitation proof must be non-empty and at most 8192 bytes")
-			}
-			response, err := newAPIClient().Post("/api/v1/auth/invitation/accept", map[string]any{"token": token, "confirm_account_restriction": confirmGuest})
+			response, err := newAPIClient().Post("/api/v1/auth/invitation/accept", body)
 			if err != nil {
 				return err
 			}
@@ -69,7 +71,20 @@ func init() {
 		},
 	}
 	command.Flags().BoolVar(&fromStdin, "token-stdin", false, "Read invitation proof from standard input (avoids shell history and process arguments)")
+	command.Flags().StringVar(&approvedID, "id", "", "The invitation an instance administrator approved for you")
 	command.Flags().BoolVar(&confirmGuest, "confirm-account-restriction", false, "Explicitly consent to Guest restrictions across all workspaces; OWNER/ADMIN accounts are refused")
 	command.Flags().BoolVar(&switchWorkspace, "switch", false, "Save the accepted workspace as the default for this profile")
 	workspaceInviteCmd.AddCommand(command)
+}
+
+func readInvitationProof(cmd *cobra.Command) (string, error) {
+	input, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 8193))
+	if err != nil {
+		return "", fmt.Errorf("read invitation proof: %w", err)
+	}
+	token := strings.TrimSpace(string(input))
+	if len(input) > 8192 || token == "" {
+		return "", fmt.Errorf("invitation proof must be non-empty and at most 8192 bytes")
+	}
+	return token, nil
 }

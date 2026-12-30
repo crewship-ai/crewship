@@ -282,7 +282,8 @@ func TestRRFFuse_AllEmpty(t *testing.T) {
 // FTS5 virtual table is missing (pre-migration-55 DB), HybridRecall
 // degrades to dense-only with a logged warning rather than failing.
 func TestHybridRecall_DenseLaneOnly_NoFTS(t *testing.T) {
-	db := openTestDB(t) // schema has no journal_entries_fts
+	db := openTestDB(t)
+	dropFTS(t, db)
 	defer db.Close()
 
 	insertEntry(t, db, journal.Entry{
@@ -355,6 +356,7 @@ func TestLinkSupports_HappyPath(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 
+	insertEntries(t, db, "rule_1", "ev_1", "ev_2", "ev_3")
 	if err := LinkSupports(ctx, db, "rule_1", []string{"ev_1", "ev_2", "ev_3"}); err != nil {
 		t.Fatalf("LinkSupports: %v", err)
 	}
@@ -407,6 +409,7 @@ func TestLinkSupports_Idempotent(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 
+	insertEntries(t, db, "r", "e1", "e2")
 	for i := 0; i < 3; i++ {
 		if err := LinkSupports(context.Background(), db, "r", []string{"e1", "e2"}); err != nil {
 			t.Fatalf("LinkSupports: %v", err)
@@ -444,6 +447,7 @@ func TestLinkSimilarOnIndex_BelowThreshold(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 
+	insertEntries(t, db, "e1", "e2")
 	// Seed two embeddings that are orthogonal — cosine = 0.
 	_, err := db.Exec(`INSERT INTO journal_embeddings
 		(entry_id, workspace_id, agent_id, model, dim, vector, indexed_at) VALUES
@@ -452,11 +456,6 @@ func TestLinkSimilarOnIndex_BelowThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	insertEntry(t, db, journal.Entry{
-		ID: "e1", WorkspaceID: "ws_test", AgentID: "a1",
-		Type: journal.EntryPeerEscalation, Severity: journal.SeverityWarn,
-		ActorType: journal.ActorAgent, Summary: "x",
-	})
 
 	// New entry with orthogonal vector.
 	if err := LinkSimilarOnIndex(ctx, db, "e2", "ws_test", "", []float32{1, 0, 0, 0}, 0.8); err != nil {

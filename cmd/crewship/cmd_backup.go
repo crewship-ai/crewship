@@ -279,19 +279,19 @@ func init() {
 	backupCreateCmd.Flags().String("recipient", "", "age public key (age1pq1… post-quantum, or classic age1…) for asymmetric encryption")
 	backupCreateCmd.Flags().String("output", "", "Override output directory (default: CREWSHIP_DATA_DIR/backups on the server, or ~/.crewship/backups if unset)")
 
-	backupRestoreCmd.Flags().String("as-workspace", "", "Restore the workspace under a new slug")
-	backupRestoreCmd.Flags().String("as-crew", "", "Restore the crew under a new slug (scope=crew only)")
+	backupRestoreCmd.Flags().String("as-workspace", "", "Refused in this version (kept so old scripts get a clear error)")
+	backupRestoreCmd.Flags().String("as-crew", "", "Refused in this version (kept so old scripts get a clear error)")
 	backupRestoreCmd.Flags().Bool("files-only", false,
 		"Land ONLY crew container state (workspace, memory, volumes) into the crews this workspace already has, changing no database rows. "+
-			"Step 3 of disaster recovery: restore --as-workspace/--as-crew, provision the new crews, then this. "+
-			"Permitted only for a workspace that was created by restoring this same bundle.")
+			"Permitted only for the workspace the bundle was made of.")
 	backupRestoreCmd.Flags().String("passphrase-file", "", "Read passphrase from file instead of prompting")
 	backupRestoreCmd.Flags().Bool("use-keyring", false, "Read the passphrase from the local backup keyring before prompting")
 	backupRestoreCmd.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1… or post-quantum AGE-SECRET-KEY-PQ-1…) for a bundle sealed with `backup create --recipient`; the key is sent to the server, which decrypts with it. Mutually exclusive with --passphrase-file and --use-keyring")
 	backupRestoreCmd.Flags().Bool("allow-plaintext-legacy", false, "Accept a bundle whose manifest says it is not encrypted. No Crewship release writes such a bundle, so it is refused without this flag: set it only for a legacy development bundle written before encryption was required")
+	backupRestoreCmd.Flags().String("confirm-people", "", "Confirm that the listed people in the bundle are the listed accounts on this server; the refused restore prints the code (instance administrators only)")
 	backupRestoreCmd.Flags().Bool("dry-run", false, "Verify compat, checksum and decryption without applying workspace/crew writes or docker changes (an audit row is still recorded)")
-	backupRestoreCmd.Flags().Bool("replace", false, "Wipe existing target rows matching the bundle's workspace (by id OR slug) BEFORE restore. Canonical disaster-recovery path: lands bundle data with original IDs after `dev.sh nuke` or a fresh-instance bootstrap re-took the slug under a new id. Mutually exclusive with --as-workspace / --as-crew.")
-	backupRestoreCmd.Flags().Bool("discard-workbooks", false, "With --replace only: acknowledge that the target workspace's workbooks are destroyed. Backups never contain workbooks, so --replace refuses a target holding any workbook unless this is set.")
+	backupRestoreCmd.Flags().Bool("replace", false, "Refused in this version (kept so old scripts get a clear error)")
+	backupRestoreCmd.Flags().Bool("discard-workbooks", false, "Applies only to --replace, which this version refuses")
 
 	backupRotateCmd.Flags().Int("keep-last", 0, "Keep only the N newest bundles (0 disables)")
 	backupRotateCmd.Flags().Int("keep-days", 0, "Drop bundles older than N days (0 disables)")

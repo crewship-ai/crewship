@@ -19,6 +19,7 @@ import { useRoutineHealth } from "@/hooks/use-routine-health"
 import { RoutinesDashboard, outcomeKpis, windowCoverage } from "./routines-dashboard"
 import { RoutinesOverviewBoard } from "./routines-overview-board"
 import { useAbilities } from "@/hooks/use-abilities"
+import { approvedText } from "@/lib/approval-outcome"
 import { useWorkspaceWaitpoints } from "@/hooks/use-workspace-waitpoints"
 import { useBudgetSummary } from "@/hooks/use-routine-budget"
 import { apiFetch } from "@/lib/api-fetch"
@@ -197,9 +198,9 @@ export function RoutinesWorkspace(props: RoutinesWorkspaceProps) {
                 role={role}
                 onDecide={async (runId, approved) => {
                   const ok = await decide(runId, approved)
-                  if (ok) toast.success(approved ? "Approved · the run continues" : "Rejected")
+                  if (ok) toast.success(approved ? approvedText(ok) : "Rejected")
                   else toast.error("The decision was not accepted", { description: "It may have been answered already. Open the run to see." })
-                  return ok
+                  return !!ok
                 }}
                 onStop={async (runId) => {
                   const res = await apiFetch(`/api/v1/workspaces/${encodeURIComponent(props.workspaceId)}/pipelines/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" })

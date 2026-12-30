@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useState, useEffect, type FormEvent } from "react"
+import { Suspense, useState, useEffect, type FormEvent, type ReactNode } from "react"
 import { useSetupStatus } from "../use-setup-status"
 import { useRouter, useSearchParams } from "next/navigation"
 import { User } from "lucide-react"
@@ -35,7 +35,7 @@ export default function LoginPage() {
 function LoginForm() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ReactNode>(null)
   const [loading, setLoading] = useState(false)
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -80,6 +80,11 @@ function LoginForm() {
 
     setLoading(false)
 
+    if (result.changed) {
+      // A new document reads the session again, so it opens as whoever is signed in now.
+      setError(<>{result.error}{" "}<a href={redirectTarget} className="underline underline-offset-2">See who is signed in</a></>)
+      return
+    }
     if (!result.ok) {
       setError(result.status === 429 ? tooManyAttempts(result.retryAfter) : (result.error ?? "Invalid email or password"))
       return

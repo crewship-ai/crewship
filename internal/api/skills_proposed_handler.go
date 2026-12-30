@@ -252,7 +252,9 @@ func (h *SkillProposedHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.importer.Import(r.Context(), wsID, actorID, skills.ImportRequest{
+	importer := *h.importer
+	importer.MayRewrite = mayRewriteSkill(actorID, RoleFromContext(r.Context()))
+	result, err := importer.Import(r.Context(), wsID, actorID, skills.ImportRequest{
 		Content: string(raw),
 		// Skills that came through the proposed queue were machine-originated
 		// (authored by an agent or promoted from memory), not hand-imported.
@@ -266,6 +268,10 @@ func (h *SkillProposedHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, skills.ErrSkillOwnedElsewhere) {
 			replyError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, errSkillInUse) {
+			replyError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		// Surface the importer's own error — typically a parser

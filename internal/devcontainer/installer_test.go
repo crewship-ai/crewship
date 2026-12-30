@@ -334,8 +334,8 @@ func TestInstallFeature_ExecCreateError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "executing install.sh") {
-		t.Errorf("error = %q, want it to contain 'executing install.sh'", err)
+	if !strings.Contains(err.Error(), "step install.sh (feature python)") {
+		t.Errorf("error = %q, want the step and the feature", err)
 	}
 }
 
@@ -363,8 +363,8 @@ func TestInstallFeature_NonZeroExitCode(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "exited with code 1") {
-		t.Errorf("error = %q, want it to contain 'exited with code 1'", err)
+	if !strings.Contains(err.Error(), "install.sh (feature fail), exit code 1: something it needs was not found") || strings.Contains(err.Error(), "foo") {
+		t.Errorf("error = %q, want the step, the code and the kind only", err)
 	}
 }
 

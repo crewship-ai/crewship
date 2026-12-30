@@ -35,6 +35,8 @@ type StateEntry struct {
 	Key       string `json:"key"`
 	Value     string `json:"value"`
 	UpdatedAt string `json:"updated_at"`
+	// Withheld says that Value was left out for this reader.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // StateBucket is one (pipeline, schedule) partition with its entries. The

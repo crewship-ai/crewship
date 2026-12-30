@@ -51,9 +51,12 @@ function write(name: string, state: PersistedComposer, prior: ReturnType<typeof 
     if (id && prior?.value.drafts[key]?.trim() === text.trim()) kept[key] = ids[key] = id
     else ids[key] = [randomUUIDv4(), Date.now()]
   }
-  const save = (attempts: DraftIds) => localStorage.setItem(name, JSON.stringify({
-    state, version, ids: Object.keys(attempts).length ? attempts : undefined,
-  }))
+  const save = (attempts: DraftIds) => {
+    const next = JSON.stringify({ state, version, ids: Object.keys(attempts).length ? attempts : undefined })
+    // Nothing of this tab's own to add. Another tab may already have stored more than this one can read yet,
+    // and writing the same words again would take that back.
+    if (localStorage.getItem(name) !== next) localStorage.setItem(name, next)
+  }
   try { save(ids) } catch (error) {
     // Never trade an existing id for extra space in a longer draft.
     if (Object.keys(ids).some((key) => prior?.ids?.[key] && !kept[key])) throw error
@@ -201,7 +204,7 @@ export function createComposerPersistence() {
       const stored = readBoxes(name)?.value ?? EMPTY
       const next = rebase(base, current(), stored)
       base = stored
-      // Adopting writes too, but the same bytes, which wakes no other tab.
+      // Adopting stores only what is this tab's own, see `write`.
       adopt(next)
     })
   }

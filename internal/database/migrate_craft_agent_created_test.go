@@ -37,7 +37,8 @@ func TestChatRunCreateCapMigrationOnAnInstallationWithData(t *testing.T) {
 		}
 	}
 	for range 2 { // a restart applies nothing twice
-		if err := Migrate(ctx, db.DB, logger); err != nil {
+		// Exercise the shipped migration before the later preservation step.
+		if err := MigrateBefore(ctx, db.DB, logger, "preserve_rc5_choices"); err != nil {
 			t.Fatalf("upgrade: %v", err)
 		}
 	}

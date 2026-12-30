@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react"
 
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
-import { onWorkspaceRefused, setWorkspaceRequestAvailability, setWorkspaceRequestSession } from "@/lib/workspace-availability"
+import { onWorkspaceRefused, setRequestSessionTag, setWorkspaceRequestAvailability, setWorkspaceRequestSession } from "@/lib/workspace-availability"
 import { apiFetch } from "@/lib/api-fetch"
 
 export interface WorkspaceData {
@@ -178,6 +178,18 @@ function failLoad(res?: Response) {
 
 let sessionIdentity: string | null | undefined
 let storeGeneration = 0
+let sessionHolds = 0
+/** Ends the read of an account that is no longer the one signed in. */
+let directoryRead: AbortController | null = null
+
+/**
+ * The shell calls this while it does not know yet who is signed in. A list read before that is dropped once the
+ * account is known and read again, so the first read waits for {@link bindWorkspaceSession}. Returns the release.
+ */
+export function holdWorkspaceLoad(): () => void {
+  sessionHolds++
+  return () => { sessionHolds = Math.max(0, sessionHolds - 1) }
+}
 
 /** A new authenticated identity must load its own directory, never reuse rows. */
 export function bindWorkspaceSession(userId: string | null) {
@@ -186,6 +198,7 @@ export function bindWorkspaceSession(userId: string | null) {
   directoryLoaded = false
   storeGeneration++
   resetFirstLoadRetry()
+  directoryRead?.abort()
   inflight = null
   fetched = false
   setWorkspaceRequestSession(userId)
@@ -195,12 +208,14 @@ export function bindWorkspaceSession(userId: string | null) {
 
 function loadWorkspaces(): Promise<boolean> {
   if (inflight) return inflight
+  if (sessionHolds > 0 && sessionIdentity === undefined) return Promise.resolve(false)
   // Background settings refresh must not unmount active Pages/forms.
   if (snapshot.workspaces.length === 0 && snapshot.currentId === null) setSnapshot({ ...snapshot, loading: true })
   const generation = storeGeneration
+  const { signal } = (directoryRead = new AbortController())
   inflight = (async () => {
     try {
-      const res = await apiFetch("/api/v1/workspaces")
+      const res = await apiFetch("/api/v1/workspaces", { signal, sessionIsCurrent: () => generation === storeGeneration })
       if (generation !== storeGeneration) return false
       if (!res.ok) {
         failLoad(res)
@@ -399,7 +414,10 @@ export function _resetWorkspaceStoreForTests() {
   sessionIdentity = undefined
   directoryLoaded = false
   storeGeneration++
+  sessionHolds = 0
   resetFirstLoadRetry()
+  directoryRead?.abort()
+  setRequestSessionTag(null, null)
   setWorkspaceRequestSession(null)
   setWorkspaceRequestAvailability(null, true)
   snapshot = INITIAL

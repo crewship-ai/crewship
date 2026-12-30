@@ -74,6 +74,10 @@ func notificationFacts(kind string, payload map[string]any) ([]notify.Link, map[
 		return nil, vars
 
 	case inbox.KindEscalation:
+		// Nothing waits on the approvals page for a routine version.
+		if str("subkind") == "routine_approval" {
+			return []notify.Link{{Label: "Open routines", Path: "/routines"}}, vars
+		}
 		// agent_id is the only filter /approvals supports.
 		if agent := str("agent_id"); agent != "" {
 			return []notify.Link{{Label: "Review", Path: "/approvals?agent_id=" + url.QueryEscape(agent)}}, vars

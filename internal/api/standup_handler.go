@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // standupConvEntry holds a single peer conversation for standup formatting.
@@ -22,16 +24,22 @@ type standupEscEntry struct {
 }
 
 // fetchStandupConversations queries peer conversations for a crew since the given time.
-func (h *QueryHandler) fetchStandupConversations(ctx context.Context, crewID, since string) ([]standupConvEntry, error) {
+// A person gets what they may read; an agent asking for its crew gets what the
+// whole workspace may, because it repeats the report to whoever it talks to next.
+func (h *QueryHandler) fetchStandupConversations(ctx context.Context, crewID, since string, viewer *string) ([]standupConvEntry, error) {
+	readable, args := chataudience.PeerConversationOpenSQL("pc"), []any{crewID, since}
+	if viewer != nil {
+		readable, args = chataudience.PeerConversationReadSQL("pc"), append(args, chataudience.HandedWorkReadArgs(*viewer)...)
+	}
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT pc.question, pc.response, pc.status, pc.escalated, pc.created_at,
 		       from_a.name, from_a.slug, to_a.name, to_a.slug
 		FROM peer_conversations pc
 		JOIN agents from_a ON from_a.id = pc.from_agent_id
 		JOIN agents to_a ON to_a.id = pc.to_agent_id
-		WHERE pc.crew_id = ? AND pc.created_at >= ?
+		WHERE pc.crew_id = ? AND pc.created_at >= ? AND `+readable+`
 		ORDER BY pc.created_at ASC
-	`, crewID, since)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -55,14 +63,18 @@ func (h *QueryHandler) fetchStandupConversations(ctx context.Context, crewID, si
 }
 
 // fetchStandupEscalations queries escalations for a crew since the given time.
-func (h *QueryHandler) fetchStandupEscalations(ctx context.Context, crewID, since string) ([]standupEscEntry, error) {
+func (h *QueryHandler) fetchStandupEscalations(ctx context.Context, crewID, since string, viewer *string) ([]standupEscEntry, error) {
+	readable, args := chataudience.EscalationOpenSQL, []any{crewID, since}
+	if viewer != nil {
+		readable, args = chataudience.EscalationReadSQL, append(args, chataudience.EscalationReadArgs(*viewer)...)
+	}
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT e.reason, e.status, e.created_at, from_a.name, from_a.slug
 		FROM escalations e
 		JOIN agents from_a ON from_a.id = e.from_agent_id
-		WHERE e.crew_id = ? AND e.created_at >= ?
+		WHERE e.crew_id = ? AND e.created_at >= ? AND e.deleted_at IS NULL AND `+readable+`
 		ORDER BY e.created_at ASC
-	`, crewID, since)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +165,12 @@ func (h *QueryHandler) Standup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// On the internal route the crew comes from the query, so a bound token has
+	// to own it.
+	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &crewID) {
+		return
+	}
+
 	// When accessed via the public (authenticated) route, validate that the crew
 	// belongs to the caller's workspace to prevent cross-workspace data access.
 	if wsID := WorkspaceIDFromContext(r.Context()); wsID != "" {
@@ -177,14 +195,20 @@ func (h *QueryHandler) Standup(w http.ResponseWriter, r *http.Request) {
 		since = t.UTC().Format(time.RFC3339)
 	}
 
-	// Fetch data
-	convs, err := h.fetchStandupConversations(r.Context(), crewID, since)
+	// A person reads what their chats allow. The agents of the crew ask through
+	// the internal route, which names no person.
+	var viewer *string
+	if WorkspaceIDFromContext(r.Context()) != "" {
+		id := runViewer(r)
+		viewer = &id
+	}
+	convs, err := h.fetchStandupConversations(r.Context(), crewID, since, viewer)
 	if err != nil {
 		replyInternalError(w, h.logger, "standup query conversations", err)
 		return
 	}
 
-	escs, err := h.fetchStandupEscalations(r.Context(), crewID, since)
+	escs, err := h.fetchStandupEscalations(r.Context(), crewID, since, viewer)
 	if err != nil {
 		h.logger.Error("standup query escalations", "error", err)
 		// Non-fatal: keep any partial results already read before the error

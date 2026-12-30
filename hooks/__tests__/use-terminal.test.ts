@@ -184,6 +184,25 @@ describe("useTerminal", () => {
     expect(doubles.terminals[0].writeln).toHaveBeenCalledWith(expect.stringContaining("Connection closed"))
   })
 
+  it("keeps a refusal apart from a lost connection, by its code and not its text", async () => {
+    const { result } = renderTerminal()
+    await waitFor(() => expect(sockets).toHaveLength(1))
+    act(() => {
+      sockets[0].open()
+      sockets[0].message(JSON.stringify({ type: "error", code: "access_denied", message: "reworded" }))
+      sockets[0].onerror?.()
+      sockets[0].onclose?.()
+    })
+    expect(result.current.status).toBe("denied")
+  })
+
+  it("treats an error without a code as a failure that can be retried", async () => {
+    const { result } = renderTerminal()
+    await waitFor(() => expect(sockets).toHaveLength(1))
+    act(() => { sockets[0].open(); sockets[0].message(JSON.stringify({ type: "error", message: "access denied" })) })
+    expect(result.current.status).toBe("error")
+  })
+
   it.each(["refused", "network", "invalid JSON"])("reports token acquisition failure: %s", async (kind) => {
     if (kind === "refused") vi.mocked(apiFetch).mockResolvedValue(new Response("denied", { status: 403 }))
     else if (kind === "network") vi.mocked(apiFetch).mockRejectedValue(new Error("offline"))

@@ -25,16 +25,21 @@ func TestEpisodicRecallAdapter_WithoutEmbedder_ServesSparseLane(t *testing.T) {
 		VALUES ('ws-sparse', 'WS', 'wssparse', ?, ?)`, now, now); err != nil {
 		t.Fatalf("seed workspace: %v", err)
 	}
+	// Only what belongs to the workspace is recalled, such as the chat of a schedule.
+	if _, err := db.Exec(`INSERT INTO agents (id, workspace_id, name, slug) VALUES ('agent-sparse', 'ws-sparse', 'Agent', 'agent-sparse');
+		INSERT INTO chats (id, workspace_id, agent_id, origin) VALUES ('shared-chat', 'ws-sparse', 'agent-sparse', 'CRON')`); err != nil {
+		t.Fatalf("seed shared chat: %v", err)
+	}
 	if _, err := db.Exec(`INSERT INTO journal_entries
 		(id, workspace_id, agent_id, ts, entry_type, severity, actor_type, summary, payload, refs)
 		VALUES ('je-sparse-1', 'ws-sparse', 'agent-sparse', ?, 'peer.escalation', 'warn', 'agent',
-		        'the harbour deployment rollback failed', '{}', '{}')`, now); err != nil {
+		        'the harbour deployment rollback failed', '{}', '{"chat_id":"shared-chat"}')`, now); err != nil {
 		t.Fatalf("seed journal entry: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO journal_entries
 		(id, workspace_id, agent_id, ts, entry_type, severity, actor_type, summary, payload, refs)
 		VALUES ('je-sparse-2', 'ws-sparse', 'agent-sparse', ?, 'peer.escalation', 'info', 'agent',
-		        'lunch order arrived', '{}', '{}')`, now); err != nil {
+		        'lunch order arrived', '{}', '{"chat_id":"shared-chat"}')`, now); err != nil {
 		t.Fatalf("seed journal entry: %v", err)
 	}
 

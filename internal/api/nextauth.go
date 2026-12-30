@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -215,7 +217,9 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 
 	claims, err := h.validator.ValidateAccess(cookie.Value)
 	if err != nil {
-		h.clearAuthCookies(w, r)
+		// Only the cookie that was read. The refresh cookie may still hold a
+		// live session, and the next sign-in has to see it to end it.
+		h.clearAccessCookies(w, r)
 		writeJSON(w, http.StatusOK, map[string]interface{}{})
 		return
 	}
@@ -226,21 +230,23 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 	// But a transient sessions.Get failure must NOT clear cookies —
 	// that's the same false-logout trap the middleware fixed: a DB
 	// hiccup would evict the user permanently. Only ErrNotFound (row
-	// gone) or sess.Active==false (revoked/expired) clear the cookies.
+	// gone) or sess.Active==false (revoked/expired) clear the cookie.
+	// Only the access cookie: the refresh cookie can be of another, live
+	// session, and refreshing it decides about it.
 	// On other errors return 500 and leave the cookies intact so the
 	// next /api/auth/session call after recovery proceeds normally.
 	if h.sessions != nil && claims.Sid != "" {
 		sess, err := h.sessions.Get(r.Context(), claims.Sid)
 		switch {
 		case errors.Is(err, sessions.ErrNotFound):
-			h.clearAuthCookies(w, r)
+			h.clearAccessCookies(w, r)
 			writeJSON(w, http.StatusOK, map[string]interface{}{})
 			return
 		case err != nil:
 			replyInternalError(w, h.logger, "session lookup in /auth/session", err)
 			return
 		case !sess.Active(time.Now()):
-			h.clearAuthCookies(w, r)
+			h.clearAccessCookies(w, r)
 			writeJSON(w, http.StatusOK, map[string]interface{}{})
 			return
 		}
@@ -290,6 +296,8 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 		},
 		"expires":    expires,
 		"public_url": publicURL,
+		// Sent back in X-Crewship-Session: which session this page is for.
+		"session_tag": h.validator.SessionTag(claims.Sid),
 	})
 }
 
@@ -319,6 +327,7 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	isJSON := strings.Contains(r.Header.Get("Content-Type"), "json")
 
 	var email, password, csrfToken string
+	var browser *browserSignIn
 	if isJSON {
 		var body map[string]interface{}
 		if err := readJSON(r, &body); err != nil {
@@ -333,6 +342,16 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 		}
 		if v, ok := body["csrfToken"].(string); ok {
 			csrfToken = v
+		}
+		if v, ok := body["sign_in"]; ok {
+			raw, err := json.Marshal(v)
+			if err == nil {
+				browser, err = parseBrowserSignIn(raw)
+			}
+			if err != nil {
+				replyError(w, http.StatusBadRequest, "Invalid request")
+				return
+			}
 		}
 	} else {
 		if err := r.ParseForm(); err != nil {
@@ -356,6 +375,10 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if refuseOutdatedSignInPage(w, r, browser) {
+		return
+	}
+
 	if email == "" || password == "" {
 		h.respondCredentialsError(w, r, wantJSON)
 		return
@@ -369,12 +392,24 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	now := time.Now()
 	var accessTok, refreshTok, credential string
 	var issueErr error
+	var announceEnded func()
 	userID, _, err := verifySignin(r.Context(), h.db, email, password, now, signinOriginFor(r, h.validator, now),
 		func(tx *sql.Tx, identity signinIdentity) error {
 			credential = identity.credential
-			accessTok, refreshTok, issueErr = h.issueSessionTx(r, tx, identity)
+			accessTok, refreshTok, announceEnded, issueErr = h.openBrowserSessionTx(r, tx, identity, browser, now)
 			return issueErr
 		})
+	// First: a superseded sign-in whose place could not be handed back is an
+	// outage, not an answer about the slot.
+	if errors.Is(err, errSigninUnavailable) {
+		h.logger.Error("sign in", "error", err)
+		replyError(w, http.StatusServiceUnavailable, "Sign-in is not available right now. Try again.")
+		return
+	}
+	if superseded := (*signInSuperseded)(nil); errors.As(err, &superseded) {
+		writeSignInSuperseded(w, superseded)
+		return
+	}
 	if issueErr != nil {
 		replyInternalError(w, h.logger, "issue session", issueErr)
 		return
@@ -386,12 +421,18 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 		} else if errors.Is(err, ErrAccountSuspended) {
 			h.logger.Warn("login blocked: account suspended",
 				"email", email, "ip", extractIP(r))
+			// Only somebody with the right password gets here, so this tells
+			// nobody else that the account exists.
+			respondSigninError(w, r, wantJSON, "AccountSuspended")
+			return
 		} else if !errors.Is(err, ErrInvalidCredentials) {
 			h.logger.Error("login lockout check", "error", err, "email", email)
 		}
 		h.respondCredentialsError(w, r, wantJSON)
 		return
 	}
+
+	announceEnded()
 
 	// Only the committed session and the password version that earned it
 	// may reach the browser. A later reset retires both.
@@ -435,10 +476,19 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 // that idled past access expiry would clear cookies but leave a stale
 // active row in user_sessions, polluting the "Active sessions" list.
 func (h *NextAuthHandler) SignOut(w http.ResponseWriter, r *http.Request) {
-	sid := h.findSessionID(r)
-	if sid != "" && h.sessions != nil {
-		if err := h.sessions.Revoke(r.Context(), sid, sessions.ReasonLogout); err != nil && !errors.Is(err, sessions.ErrNotFound) {
-			h.logger.Warn("signout revoke failed", "sid", sid, "error", err)
+	// Both cookies are cleared below, so both have to be the page's own. With no
+	// session in them there is nobody else's to end, and signing out works.
+	sids := h.browserSessionIDs(r)
+	if len(sids) > 0 && refuseOtherSession(w, r, h.validator, sids...) {
+		return
+	}
+	// Whatever loses its cookie here ends, so no late answer can bring it back.
+	// A session that goes on must not be reported as signed out.
+	if len(sids) > 0 && h.sessions != nil {
+		if err := h.endSessions(r.Context(), h.browserSessions(r), sessions.ReasonLogout); err != nil {
+			h.logger.Error("sign out", "error", err)
+			replyError(w, http.StatusServiceUnavailable, "Sign-out could not be completed. Try again.")
+			return
 		}
 	}
 
@@ -532,9 +582,16 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Before anything below clears a cookie or rotates the token: they may be
+	// of a session that began in another tab.
+	if sids := h.browserSessionIDs(r); len(sids) > 0 && refuseOtherSession(w, r, h.validator, sids...) {
+		return
+	}
+
 	claims, err := h.validator.ValidateRefresh(cookie.Value)
 	if err != nil {
-		h.clearAuthCookies(w, r)
+		// It names no session, so it says nothing about the access cookie's.
+		h.clearRefreshCookies(w, r)
 		writeAuthError(w, http.StatusUnauthorized, reasonSessionExpired)
 		return
 	}
@@ -554,7 +611,7 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	sess, err := h.sessions.Get(r.Context(), claims.Sid)
 	switch {
 	case errors.Is(err, sessions.ErrNotFound):
-		h.clearAuthCookies(w, r)
+		h.clearCookiesOf(w, r, claims.Sid)
 		writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
 		return
 	case err != nil:
@@ -562,12 +619,35 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
 	case !sess.Active(time.Now()):
-		h.clearAuthCookies(w, r)
+		h.clearCookiesOf(w, r, claims.Sid)
 		reason := reasonSessionExpired
 		if sess.RevokedAt != nil {
 			reason = reasonSessionRevoked
 		}
 		writeAuthError(w, http.StatusUnauthorized, reason)
+		return
+	}
+
+	// Two live sessions in one browser: nothing here says which one the person
+	// means, and renewing would quietly choose. End both; they sign in again.
+	for _, other := range h.browserSessions(r) {
+		if other.Sid == claims.Sid {
+			continue
+		}
+		row, err := h.sessions.Get(r.Context(), other.Sid)
+		if errors.Is(err, sessions.ErrNotFound) || (err == nil && !row.Active(time.Now())) {
+			continue
+		}
+		if err == nil {
+			err = h.endSessions(r.Context(), []*auth.Claims{other, claims}, sessions.ReasonNewSignIn)
+		}
+		if err != nil {
+			h.logger.Error("refresh: end two sessions of one browser", "error", err)
+			replyError(w, http.StatusInternalServerError, "Internal server error")
+			return
+		}
+		h.clearAuthCookies(w, r)
+		writeAuthError(w, http.StatusUnauthorized, reasonSessionExpired)
 		return
 	}
 
@@ -583,10 +663,12 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	var fullNameNS, emailNS sql.NullString
 	if err := h.db.QueryRowContext(r.Context(),
 		"SELECT full_name, email FROM users WHERE id = ? AND suspended_at IS NULL", claims.ID,
-	).Scan(&fullNameNS, &emailNS); err != nil {
-		h.clearAuthCookies(w, r)
-		_ = h.sessions.Revoke(r.Context(), claims.Sid, sessions.ReasonAdminForce)
-		writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
+	).Scan(&fullNameNS, &emailNS); errors.Is(err, sql.ErrNoRows) {
+		h.endRefusedRefresh(w, r, claims.Sid)
+		return
+	} else if err != nil {
+		h.logger.Error("refresh: account lookup", "error", err, "sid", claims.Sid)
+		replyError(w, http.StatusServiceUnavailable, "The session could not be renewed. Try again.")
 		return
 	}
 	fullName, email := fullNameNS.String, emailNS.String
@@ -639,20 +721,20 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 			"grace_uses", outcome.GraceUses, "grace_window", sessions.RefreshReuseGrace.String())
 	}
 	if err != nil {
-		h.clearAuthCookies(w, r)
 		if errors.Is(err, sessions.ErrJTIMismatch) {
 			h.logger.Warn("refresh token replay detected — revoking session", "event", "refresh_replay_revoke",
 				"sid", claims.Sid, "user_id", claims.ID, "ip", ip)
-			_ = h.sessions.Revoke(r.Context(), claims.Sid, sessions.ReasonAdminForce)
-			writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
+			h.endRefusedRefresh(w, r, claims.Sid)
 			return
 		}
 		if errors.Is(err, sessions.ErrNotFound) {
+			h.clearCookiesOf(w, r, claims.Sid)
 			writeAuthError(w, http.StatusUnauthorized, reasonSessionExpired)
 			return
 		}
+		// The store failed, which says nothing about the session.
 		h.logger.Error("rotate refresh jti", "error", err, "sid", claims.Sid)
-		replyError(w, http.StatusInternalServerError, "Internal server error")
+		replyError(w, http.StatusServiceUnavailable, "The session could not be renewed. Try again.")
 		return
 	}
 
@@ -715,24 +797,169 @@ func (h *NextAuthHandler) sameOriginRefresh(r *http.Request) bool {
 
 // issueSessionTx uses the stored spelling of the email resolved by the
 // verifier. Failure to mint either token rolls back the session with it.
-func (h *NextAuthHandler) issueSessionTx(r *http.Request, tx *sql.Tx, identity signinIdentity) (string, string, error) {
+func (h *NextAuthHandler) issueSessionTx(r *http.Request, tx *sql.Tx, identity signinIdentity) (sid, access, refresh string, err error) {
 	writer, ok := h.sessions.(sessions.TransactionCreator)
 	if !ok {
-		return "", "", errors.New("session store does not support atomic creation")
+		return "", "", "", errors.New("session store does not support atomic creation")
 	}
 	sess, err := writer.CreateTx(r.Context(), tx, identity.userID, r.UserAgent(), clientIP(r), auth.RefreshTokenTTL)
 	if err != nil {
-		return "", "", fmt.Errorf("create session: %w", err)
+		return "", "", "", fmt.Errorf("create session: %w", err)
 	}
-	access, err := h.validator.IssueAccessToken(identity.userID, sess.ID, identity.fullName, identity.email)
+	access, err = h.validator.IssueAccessToken(identity.userID, sess.ID, identity.fullName, identity.email)
 	if err != nil {
-		return "", "", fmt.Errorf("issue access: %w", err)
+		return "", "", "", fmt.Errorf("issue access: %w", err)
 	}
-	refresh, err := h.validator.IssueRefreshToken(identity.userID, sess.ID)
+	refresh, err = h.validator.IssueRefreshToken(identity.userID, sess.ID)
 	if err != nil {
-		return "", "", fmt.Errorf("issue refresh: %w", err)
+		return "", "", "", fmt.Errorf("issue refresh: %w", err)
 	}
-	return access, refresh, nil
+	return sess.ID, access, refresh, nil
+}
+
+// browserSessions returns the verified claims of every session the request's
+// cookies name: usually one, two when the access and the refresh cookie are of
+// different sessions. Both cookies reach /api/auth/ (refreshCookiePath), so a
+// session is found also after its access cookie ran out.
+func (h *NextAuthHandler) browserSessions(r *http.Request) []*auth.Claims {
+	var found []*auth.Claims
+	add := func(claims *auth.Claims, err error) {
+		if err != nil || claims.Sid == "" || claims.ID == "" {
+			return
+		}
+		for _, known := range found {
+			if known.Sid == claims.Sid {
+				return
+			}
+		}
+		found = append(found, claims)
+	}
+	prefixes := []string{"__Secure-"}
+	if !isHTTPS(r) { // An unprefixed cookie over HTTPS is not this server's.
+		prefixes = append(prefixes, "")
+	}
+	for _, prefix := range prefixes {
+		for _, c := range r.CookiesNamed(prefix + "authjs.session-token") {
+			add(h.validator.ValidateAccess(c.Value))
+		}
+		for _, c := range r.CookiesNamed(prefix + "authjs.refresh-token") {
+			add(h.validator.ValidateRefresh(c.Value))
+		}
+	}
+	return found
+}
+
+func (h *NextAuthHandler) browserSessionIDs(r *http.Request) []string {
+	var sids []string
+	for _, claims := range h.browserSessions(r) {
+		sids = append(sids, claims.Sid)
+	}
+	return sids
+}
+
+// endRefusedRefresh ends session sid and then its cookies. While the session
+// goes on, neither the answer nor the cookies may say that it ended.
+func (h *NextAuthHandler) endRefusedRefresh(w http.ResponseWriter, r *http.Request, sid string) {
+	if err := h.sessions.Revoke(r.Context(), sid, sessions.ReasonAdminForce); err != nil && !errors.Is(err, sessions.ErrNotFound) {
+		h.logger.Error("refresh: end the session", "error", err, "sid", sid)
+		replyError(w, http.StatusServiceUnavailable, "The session could not be renewed. Try again.")
+		return
+	}
+	h.clearCookiesOf(w, r, sid)
+	writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
+}
+
+// Which answer may expire which cookie. Everything else leaves both.
+//
+//	/session, access unreadable or expired, or its session missing or ended  access
+//	refresh, refresh cookie unreadable or expired                            refresh
+//	refresh, its session missing or ended, account gone or suspended,        refresh, and access unless
+//	  or a used refresh token presented again                                it is of another session
+//	refresh, two live sessions                                               both, once both have ended
+//	sign-out                                                                 both, once their sessions ended
+//	sign-in                                                                  none; it replaces them
+//	X-Crewship-Session names another session (409), store failure (5xx)      none
+//
+// What each read of the store takes for "not there"; any other error is a
+// failure, which answers 5xx, ends no session and expires no cookie.
+//
+//	/session      session: ErrNotFound. Account and admin flag: a failure falls
+//	              back to the token's name and to "not an admin"
+//	refresh       either cookie's session: ErrNotFound. Account: ErrNoRows.
+//	              Rotation: ErrNotFound; ErrJTIMismatch is a token used before.
+//	              Failing to end a session is a failure too
+//	sign-out      session to end: ErrNotFound
+//	sign-in       account: no row, answered like a wrong password. So is a failure
+//	              that only an existing address can meet (errSigninUnavailable)
+//	RequireAuth   CLI token: errInvalidCLIToken. Session: ErrNotFound. Credential
+//	              snapshot: originalCredentialAdmissionError. It sets no cookie
+//
+// clearCookiesOf expires the cookies after the refresh of session sid failed.
+// An access cookie of another session stays: that session has not failed.
+func (h *NextAuthHandler) clearCookiesOf(w http.ResponseWriter, r *http.Request, sid string) {
+	if c, err := r.Cookie(sessionCookieName(r)); err == nil {
+		if claims, err := h.validator.ValidateAccess(c.Value); err == nil && claims.Sid != sid {
+			h.clearRefreshCookies(w, r)
+			return
+		}
+	}
+	h.clearAuthCookies(w, r)
+}
+
+func (h *NextAuthHandler) clearRefreshCookies(w http.ResponseWriter, r *http.Request) {
+	for _, name := range []string{"authjs.refresh-token", "__Secure-authjs.refresh-token"} {
+		http.SetCookie(w, &http.Cookie{Name: name, Path: refreshCookiePath, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+}
+
+// endSessions ends all of them or none.
+func (h *NextAuthHandler) endSessions(ctx context.Context, ending []*auth.Claims, reason string) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after the commit
+	announce, err := h.endSessionsTx(ctx, tx, ending, reason)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	announce()
+	return nil
+}
+
+func (h *NextAuthHandler) endSessionsTx(ctx context.Context, tx *sql.Tx, ending []*auth.Claims, reason string) (func(), error) {
+	var notify []func()
+	for _, old := range ending {
+		store, ok := h.sessions.(sessions.SingleTransactionRevoker)
+		if !ok {
+			return nil, errors.New("session store does not support atomic revocation")
+		}
+		_, tell, err := store.RevokeSessionTx(ctx, tx, old.ID, old.Sid, reason)
+		if errors.Is(err, sessions.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("end session: %w", err)
+		}
+		if tell != nil {
+			notify = append(notify, tell)
+		}
+	}
+	return func() {
+		for _, tell := range notify {
+			tell()
+		}
+	}, nil
+}
+
+// clearAccessCookies expires the access cookie and leaves the refresh cookie.
+func (h *NextAuthHandler) clearAccessCookies(w http.ResponseWriter, r *http.Request) {
+	for _, name := range []string{"authjs.session-token", "__Secure-authjs.session-token"} {
+		http.SetCookie(w, &http.Cookie{Name: name, Path: "/", HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
 }
 
 // clearAuthCookies expires both cookies. Called on signOut, refresh
@@ -763,46 +990,19 @@ func (h *NextAuthHandler) clearAuthCookies(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *NextAuthHandler) respondCredentialsError(w http.ResponseWriter, r *http.Request, wantJSON bool) {
-	if wantJSON {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"error": "CredentialsSignin",
-			"ok":    false,
-			"url":   "/api/auth/error?error=CredentialsSignin",
-		})
-	} else {
-		http.Redirect(w, r, "/login?error=CredentialsSignin", http.StatusFound)
-	}
+	respondSigninError(w, r, wantJSON, "CredentialsSignin")
 }
 
-// findSessionID returns the user_sessions.id derivable from whichever
-// cookie the client still has. Tries access first (cheaper, no DB look-
-// ahead needed by callers), then refresh as a fallback. Returns "" when
-// neither cookie is present, decoded successfully, or carried a sid.
-//
-// Used by signOut, but suitable for any handler that needs to operate
-// on "the caller's session" without depending on access-cookie freshness.
-func (h *NextAuthHandler) findSessionID(r *http.Request) string {
-	if cookie, err := r.Cookie(sessionCookieName(r)); err == nil && cookie.Value != "" {
-		if claims, err := h.validator.ValidateAccess(cookie.Value); err == nil && claims.Sid != "" {
-			return claims.Sid
-		}
+func respondSigninError(w http.ResponseWriter, r *http.Request, wantJSON bool, code string) {
+	if wantJSON {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"error": code,
+			"ok":    false,
+			"url":   "/api/auth/error?error=" + code,
+		})
+	} else {
+		http.Redirect(w, r, "/login?error="+code, http.StatusFound)
 	}
-	// Over HTTPS read only the __Secure- refresh cookie, the one this
-	// server issues there; an unprefixed one was set by someone else and
-	// must not choose the session. Plain HTTP also accepts the __Secure-
-	// name, which a browser may still hold from an HTTPS visit.
-	names := []string{"__Secure-authjs.refresh-token"}
-	if !isHTTPS(r) {
-		names = []string{"authjs.refresh-token", "__Secure-authjs.refresh-token"}
-	}
-	for _, name := range names {
-		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
-			if claims, err := h.validator.ValidateRefresh(cookie.Value); err == nil && claims.Sid != "" {
-				return claims.Sid
-			}
-		}
-	}
-	return ""
 }
 
 // clientIP is the caller IP recorded in audit rows (user_sessions.ip, the

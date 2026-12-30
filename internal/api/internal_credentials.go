@@ -110,9 +110,13 @@ func (h *InternalHandler) ListCredentials(w http.ResponseWriter, r *http.Request
 	workspaceID := r.URL.Query().Get("workspace_id")
 	provider := r.URL.Query().Get("provider")
 
+	// A workspace- or crew-bound token is a sidecar's. Its address proves
+	// nothing (some container runtimes present host-bound traffic as loopback),
+	// so plaintext also needs the server's own unbound token.
+	boundToken := InternalTokenWorkspaceFromContext(r.Context()) != ""
 	includeValues := r.URL.Query().Get("include_values") == "true"
-	if includeValues && !requestIsLoopback(r) {
-		h.logger.Warn("internal credentials: include_values=true rejected from non-loopback caller",
+	if includeValues && (boundToken || !requestIsLoopback(r)) {
+		h.logger.Warn("internal credentials: include_values=true rejected from container-side caller",
 			"remote_addr", r.RemoteAddr, "workspace_id", workspaceID)
 		includeValues = false
 	}
@@ -141,6 +145,9 @@ func (h *InternalHandler) ListCredentials(w http.ResponseWriter, r *http.Request
 	typeClause := "(type IN ('AI_CLI_TOKEN', 'API_KEY', 'PROVIDER_LOGIN') AND provider != 'NONE' OR type = 'ENDPOINT_URL')"
 	if includeValues {
 		typeClause = "(type IN ('AI_CLI_TOKEN', 'API_KEY') AND provider != 'NONE')"
+	} else if r.URL.Query().Get("include_cli_tokens") == "true" {
+		// A sidecar that holds GitHub tokens asks which of them still exist.
+		typeClause = "(" + typeClause + " OR type = 'CLI_TOKEN')"
 	}
 
 	// rotation_grace_until (#1882): the end of this credential's open
@@ -287,6 +294,17 @@ func (h *InternalHandler) ListCredentials(w http.ResponseWriter, r *http.Request
 		h.logger.Warn("internal credentials: workspace-wide listing (no crew_id) from non-loopback caller",
 			"remote_addr", r.RemoteAddr, "workspace_id", workspaceID, "token_binding", binding)
 	}
+	// An agent that asks sees what is assigned to it: a grant of its own that
+	// still runs, its crew's credentials, or a binding that covers it. The
+	// sidecar's own cleanup names no agent and keeps the list of its crew.
+	if caller := provenCallerFromContext(r.Context()); caller.AgentID != "" {
+		query += ` AND EXISTS (SELECT 1 FROM agents asking WHERE asking.id = ? AND asking.workspace_id = credentials.workspace_id AND asking.deleted_at IS NULL AND (
+			EXISTS (SELECT 1 FROM agent_credentials ac WHERE ac.credential_id = credentials.id AND ac.agent_id = asking.id AND (ac.expires_at IS NULL OR ac.expires_at > ?))
+			OR (credentials.type != 'PROVIDER_LOGIN' AND EXISTS (SELECT 1 FROM credential_crews cc WHERE cc.credential_id = credentials.id AND cc.crew_id = asking.crew_id))
+			OR EXISTS (SELECT 1 FROM credential_bindings cb WHERE cb.credential_id = credentials.id AND cb.workspace_id = credentials.workspace_id
+				AND (cb.scope = 'WORKSPACE' OR (cb.scope = 'CREW' AND cb.crew_id = asking.crew_id) OR (cb.scope = 'AGENT' AND cb.agent_id = asking.id)))))`
+		args = append(args, caller.AgentID, now)
+	}
 	query += " ORDER BY type ASC, created_at ASC"
 
 	rows, err := h.db.QueryContext(r.Context(), query, args...)
@@ -328,6 +346,9 @@ func (h *InternalHandler) ListCredentials(w http.ResponseWriter, r *http.Request
 			&encValue, &encRefresh, &c.TokenExpires, &c.AccountLabel, &accountEmail, &c.Status, &graceUntil, &graceIDs); err != nil {
 			replyInternalError(w, h.logger, "scan internal credential", err)
 			return
+		}
+		if boundToken {
+			c.AccountLabel = nil // whose account it is stays outside the crew
 		}
 		if err := json.Unmarshal([]byte(graceIDs), &c.RotationGraceIDs); err != nil {
 			replyInternalError(w, h.logger, "decode active credential rotations", err)
@@ -420,6 +441,19 @@ func requestIsLoopback(r *http.Request) bool {
 func (h *InternalHandler) UpdateCredentialStatus(w http.ResponseWriter, r *http.Request) {
 	credID := r.PathValue("credentialId")
 	workspaceID := r.URL.Query().Get("workspace_id") // optional for backwards compat
+
+	// Only the server's own health monitor writes here, with the unbound
+	// token. A sidecar's bound token has no use for it and must not be able to
+	// replace a value or reactivate a revoked credential. Neither answer depends
+	// on whether the credential exists.
+	if InternalTokenCrewFromContext(r.Context()) != "" {
+		replyError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if InternalTokenWorkspaceFromContext(r.Context()) != "" {
+		replyError(w, http.StatusNotFound, "Credential not found")
+		return
+	}
 
 	var body struct {
 		Status       string  `json:"status"`

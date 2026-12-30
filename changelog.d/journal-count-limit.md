@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Counting journal entries stops at 10,000.** The answer then has `capped: true`.

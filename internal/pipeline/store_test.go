@@ -33,6 +33,21 @@ INSERT INTO crews (id, workspace_id) VALUES ('crew_a', 'ws_test'), ('crew_b', 'w
 CREATE TABLE agents (id TEXT PRIMARY KEY, crew_id TEXT NOT NULL);
 INSERT INTO agents (id, crew_id) VALUES ('agent_lead', 'crew_a'), ('agent_b_lead', 'crew_b');
 
+CREATE TABLE run_trigger_authors (
+    run_kind TEXT, run_ref TEXT, workspace_id TEXT, kind TEXT, trigger_id TEXT,
+    founder_user_id TEXT, editor_user_id TEXT, PRIMARY KEY (run_kind, run_ref)
+);
+
+CREATE TABLE trigger_authors (
+    kind            TEXT NOT NULL,
+    trigger_id      TEXT NOT NULL,
+    workspace_id    TEXT NOT NULL,
+    founder_user_id TEXT,
+    editor_user_id  TEXT,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (kind, trigger_id)
+);
+
 CREATE TABLE pipelines (
 chat_origin_id TEXT,
     id                       TEXT PRIMARY KEY,
@@ -80,6 +95,7 @@ CREATE TABLE journal_entries (
     ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     entry_type TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'info',
+    priority TEXT NOT NULL DEFAULT 'normal',
     actor_type TEXT NOT NULL DEFAULT 'system',
     actor_id TEXT,
     summary TEXT NOT NULL,
@@ -93,14 +109,18 @@ CREATE TABLE journal_entries (
     entry_hash TEXT NOT NULL DEFAULT '',
     -- v166: immutable priority the hash-chain commits to; the writer
     -- INSERTs it unconditionally, so a fixture missing it drops every row.
-    priority_at_emit TEXT
+    priority_at_emit TEXT,
+    chain_key_id TEXT,
+    chain_mac_version INTEGER
 );
 CREATE TABLE journal_chain_checkpoints (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     removed_json TEXT NOT NULL,
-    mac TEXT NOT NULL
+    mac TEXT NOT NULL,
+    chain_key_id TEXT,
+    chain_mac_version INTEGER
 );
 
 CREATE TABLE pipeline_routine_state (
@@ -139,6 +159,7 @@ func openStoreTestDB(t *testing.T) *sql.DB {
 		_ = db.Close()
 		t.Fatalf("schedule schema: %v", err)
 	}
+	installApprovalSchema(t, db)
 	return db
 }
 
@@ -159,6 +180,8 @@ func validSaveInput(slug string) SaveInput {
 		},
 		LastTestRunAt:     &now,
 		LastTestRunPassed: true,
+		// A person made it live, so a recipe that needs a review runs.
+		ApprovedBy: "user_reviewer",
 	}
 }
 

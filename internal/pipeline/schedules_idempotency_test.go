@@ -8,12 +8,26 @@ import (
 	"time"
 )
 
+// A fire rechecks the saved plan at admission. Tests can vary the nominal
+// occurrence on a copy while keeping the same stored schedule identity.
+func saveTestFireSchedule(t *testing.T, scheduler *PipelineScheduler, pipelineID string) *Schedule {
+	t.Helper()
+	sched, err := scheduler.store.Save(t.Context(), SaveScheduleInput{
+		WorkspaceID: "ws_test", Name: "Daily", TargetPipelineID: pipelineID,
+		CronExpr: "0 8 * * *", Timezone: "UTC", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sched
+}
+
 // TestScheduledFireIsIdempotent pins exactly-once semantics on the cron path.
 // The executor already dedupes on IdempotencyKey, but the scheduler never set
 // one — so a duplicate tick within the same minute, or a process restart before
 // next_run_at is advanced, re-fires the SAME occurrence and produces a second
 // run. Firing the same occurrence (same schedule ID + same NextRunAt) twice must
-// yield exactly one run. On current main this is 2 → RED.
+// yield exactly one run.
 func TestScheduledFireIsIdempotent(t *testing.T) {
 	db := openFactoryTestDB(t)
 	defer db.Close()
@@ -29,21 +43,12 @@ func TestScheduledFireIsIdempotent(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	scheduler := NewPipelineScheduler(NewScheduleStore(db), store, exec, logger)
 
+	sched := saveTestFireSchedule(t, scheduler, p.ID)
 	occ := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
-	mk := func() *Schedule {
-		o := occ // fresh pointer per call; same value = same occurrence identity
-		return &Schedule{
-			ID:               "psched_idem",
-			WorkspaceID:      "ws_test",
-			TargetPipelineID: p.ID,
-			CronExpr:         "0 8 * * *",
-			Timezone:         "UTC",
-			NextRunAt:        &o,
-		}
-	}
-
-	scheduler.fireOne(ctx, mk())
-	scheduler.fireOne(ctx, mk()) // same occurrence — must dedupe, not re-run
+	sched.NextRunAt = &occ
+	retry := *sched
+	scheduler.fireOne(ctx, sched)
+	scheduler.fireOne(ctx, &retry) // same occurrence — must dedupe, not re-run
 
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pipeline_runs WHERE workspace_id = ?`, "ws_test").Scan(&n); err != nil {
@@ -71,20 +76,13 @@ func TestScheduledFire_DistinctOccurrences_BothRun(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	scheduler := NewPipelineScheduler(NewScheduleStore(db), store, exec, logger)
 
-	mk := func(occ time.Time) *Schedule {
-		o := occ
-		return &Schedule{
-			ID:               "psched_idem2",
-			WorkspaceID:      "ws_test",
-			TargetPipelineID: p.ID,
-			CronExpr:         "0 8 * * *",
-			Timezone:         "UTC",
-			NextRunAt:        &o,
-		}
+	sched := saveTestFireSchedule(t, scheduler, p.ID)
+	for _, day := range []int{1, 2} {
+		occ := time.Date(2026, 1, day, 8, 0, 0, 0, time.UTC)
+		fire := *sched
+		fire.NextRunAt = &occ
+		scheduler.fireOne(ctx, &fire)
 	}
-
-	scheduler.fireOne(ctx, mk(time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)))
-	scheduler.fireOne(ctx, mk(time.Date(2026, 1, 2, 8, 0, 0, 0, time.UTC)))
 
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pipeline_runs WHERE workspace_id = ?`, "ws_test").Scan(&n); err != nil {

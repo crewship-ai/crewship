@@ -72,7 +72,7 @@ func TestInvitationLegacyInvalidationAndReplacement(t *testing.T) {
 			if rr := accept("tok-legacy-pending"); rr.Code != 404 {
 				t.Fatalf("old proof status%d want404", rr.Code)
 			}
-			if rr := accept("revoked:legacy:legacy-pending"); rr.Code != 404 {
+			if rr := accept("revoked:legacy:legacy-pending"); rr.Code != 400 {
 				t.Fatalf("migration marker accepted: %d", rr.Code)
 			}
 			path := "/api/v1/workspaces/" + ws + "/invitations"
@@ -88,10 +88,10 @@ func TestInvitationLegacyInvalidationAndReplacement(t *testing.T) {
 				t.Fatalf("replacement status%d want%d: %s", rr.Code, want, rr.Body.String())
 			}
 			var replacement invitationResponse
-			if err := json.Unmarshal(rr.Body.Bytes(), &replacement); err != nil || replacement.Token == "" {
-				t.Fatal("missing replacement proof", err)
+			if err := json.Unmarshal(rr.Body.Bytes(), &replacement); err != nil || replacement.ID == "" {
+				t.Fatal("missing replacement", err)
 			}
-			if rr := accept(replacement.Token); rr.Code != 200 {
+			if rr := accept(mailedInvitationCode(t, db, replacement.ID)); rr.Code != 200 {
 				t.Fatalf("replacement proof acceptance%d: %s", rr.Code, rr.Body.String())
 			}
 			if rr := accept("tok-legacy-pending"); rr.Code != 404 {

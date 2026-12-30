@@ -150,9 +150,10 @@ export function useChainGraph(workspaceId: string, runId: string): BranchGraph |
   return graph
 }
 
-/** How many journal events carry this run — the size of the technical record. */
-export function useRunEventCount(workspaceId: string, runId: string): number | null {
-  const [count, setCount] = React.useState<number | null>(null)
+/** How many journal events carry this run — the size of the technical record. The
+ * server stops counting at ten thousand and says so. */
+export function useRunEventCount(workspaceId: string, runId: string): string | null {
+  const [count, setCount] = React.useState<string | null>(null)
   React.useEffect(() => {
     const ctrl = new AbortController()
     setCount(null)
@@ -160,9 +161,9 @@ export function useRunEventCount(workspaceId: string, runId: string): number | n
       `/api/v1/journal/count?workspace_id=${encodeURIComponent(workspaceId)}&run_id=${encodeURIComponent(runId)}`,
       { signal: ctrl.signal },
     )
-      .then(async (r) => (r.ok ? ((await r.json()) as { total?: number }) : null))
+      .then(async (r) => (r.ok ? ((await r.json()) as { total?: number; capped?: boolean }) : null))
       .then((b) => {
-        if (!ctrl.signal.aborted && typeof b?.total === "number") setCount(b.total)
+        if (!ctrl.signal.aborted && typeof b?.total === "number") setCount(b.capped ? `${b.total.toLocaleString("en-US")}+` : String(b.total))
       })
       .catch(() => {})
     return () => ctrl.abort()

@@ -59,6 +59,10 @@ type sidecarFakeDaemon struct {
 	crewSource  string
 	homeVolume  string
 	toolsVolume string
+	failCreate  int // how many times creating the crew's container fails
+
+	createdWith  string   // the request that created the crew's container last
+	droppedStore []string // requests that would delete a volume
 }
 
 func (d *sidecarFakeDaemon) record(s string) {
@@ -105,6 +109,9 @@ func (d *sidecarFakeDaemon) handler() http.HandlerFunc {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(v)
 		}
+		if v := r.URL.Query().Get("v"); r.Method == http.MethodDelete && (strings.Contains(path, "/volumes/") || v == "1" || v == "true") || strings.HasSuffix(path, "/volumes/prune") {
+			d.droppedStore = append(d.droppedStore, r.URL.String())
+		}
 		switch {
 		case strings.HasSuffix(path, "/containers/json") && r.Method == http.MethodGet:
 			var items []map[string]any
@@ -123,6 +130,12 @@ func (d *sidecarFakeDaemon) handler() http.HandlerFunc {
 			raw, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(raw, &body)
 			name := r.URL.Query().Get("name")
+			if name == d.crewName && d.failCreate > 0 {
+				d.failCreate--
+				w.WriteHeader(http.StatusInternalServerError)
+				writeJSON(map[string]string{"message": "no space left on device"})
+				return
+			}
 			if name == d.crewName {
 				for _, id := range d.order {
 					if c := d.containers[id]; c != nil && c.name == name {
@@ -138,6 +151,7 @@ func (d *sidecarFakeDaemon) handler() http.HandlerFunc {
 			d.order = append(d.order, id)
 			if name == d.crewName {
 				d.record("create " + id)
+				d.createdWith = string(raw)
 			} else if name == "" {
 				d.record("helper create")
 			}
@@ -256,7 +270,12 @@ func writeFakeSidecar(t *testing.T, content string) (string, string) {
 // stamp ("" = no stamp, as on a container from before #3964) in state status.
 func newSidecarRefreshFixture(t *testing.T, stamp, status string) (*Provider, *sidecarFakeDaemon, string) {
 	t.Helper()
-	sidecarPath, hash := writeFakeSidecar(t, "new-sidecar-"+t.Name())
+	return sidecarRefreshWithBinary(t, stamp, status, "new-sidecar-"+t.Name())
+}
+
+func sidecarRefreshWithBinary(t *testing.T, stamp, status, binary string) (*Provider, *sidecarFakeDaemon, string) {
+	t.Helper()
+	sidecarPath, hash := writeFakeSidecar(t, binary)
 
 	d := &sidecarFakeDaemon{containers: map[string]*fakeCrewContainer{}}
 	srv := httptest.NewServer(d.handler())
@@ -475,33 +494,88 @@ func TestSidecarRefreshReconcile(t *testing.T) {
 // waiting for the holder), and nothing is stopped or removed. Once the holder
 // is gone, the next start replaces it.
 func TestSidecarRefreshNeverTouchesHeldRuntime(t *testing.T) {
+	for name, versions := range map[string][2]string{"upgrade": {"previous", "current"}, "rollback": {"current", "previous"}} {
+		t.Run(name, func(t *testing.T) {
+			_, old := writeFakeSidecar(t, versions[0])
+			p, d, hash := sidecarRefreshWithBinary(t, old, "running", versions[1])
+			p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return nil })
+
+			held, err := p.RetainCrewRuntimeUse(t.Context(), refreshCrewID, refreshOldID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			use, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
+			if err != nil {
+				t.Fatalf("acquire beside an active run: %v", err)
+			}
+			if use.ContainerID() != refreshOldID || d.count("stop ") != 0 || d.count("remove ") != 0 {
+				t.Fatalf("active runtime disturbed: id=%s calls=%v", use.ContainerID(), d.snapshot())
+			}
+			use.Release()
+			held.Release()
+
+			// Inside the warm TTL: the outdated runtime must not have been cached as
+			// ready, so this start reconciles and replaces it.
+			next, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
+			if err != nil {
+				t.Fatalf("acquire after the run ended: %v", err)
+			}
+			defer next.Release()
+			c := d.crewContainer()
+			if next.ContainerID() == refreshOldID || c == nil || c.id != next.ContainerID() || c.labels["crewship.sidecar-hash"] != hash {
+				t.Fatalf("idle outdated runtime not replaced: id=%s calls=%v", next.ContainerID(), d.snapshot())
+			}
+		})
+	}
+}
+
+// TestSidecarRefreshFailedReplacement: when the new container cannot be
+// created, the run gets an error and no runtime. The next start creates it.
+func TestSidecarRefreshFailedReplacement(t *testing.T) {
 	p, d, hash := newSidecarRefreshFixture(t, "0b6348e06bf8", "running")
 	p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return nil })
-
-	held, err := p.RetainCrewRuntimeUse(t.Context(), refreshCrewID, refreshOldID)
-	if err != nil {
-		t.Fatal(err)
+	d.failCreate = 1
+	var kept []string
+	for _, dir := range []string{"workspaces", "", "crews"} {
+		file := filepath.Join(p.cfg.OutputBasePath, dir, refreshCrewID, "work.txt")
+		if err := os.WriteFile(file, []byte("work of the crew"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, file)
 	}
+
 	use, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
-	if err != nil {
-		t.Fatalf("acquire beside an active run: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		use.Release()
+		t.Fatalf("a run was admitted without a runtime: id=%q err=%v calls=%v", use.ContainerID(), err, d.snapshot())
 	}
-	if use.ContainerID() != refreshOldID || d.count("stop ") != 0 || d.count("remove ") != 0 {
-		t.Fatalf("active runtime disturbed: id=%s calls=%v", use.ContainerID(), d.snapshot())
+	if use != nil {
+		use.Release()
 	}
-	use.Release()
-	held.Release()
-
-	// Inside the warm TTL: the outdated runtime must not have been cached as
-	// ready, so this start reconciles and replaces it.
 	next, err := p.AcquireCrewRuntimeUse(t.Context(), refreshCrew())
 	if err != nil {
-		t.Fatalf("acquire after the run ended: %v", err)
+		t.Fatalf("start after the failure: %v", err)
 	}
 	defer next.Release()
 	c := d.crewContainer()
-	if next.ContainerID() == refreshOldID || c == nil || c.id != next.ContainerID() || c.labels["crewship.sidecar-hash"] != hash {
-		t.Fatalf("idle outdated runtime not replaced: id=%s calls=%v", next.ContainerID(), d.snapshot())
+	if c == nil || c.id != next.ContainerID() || c.id == refreshOldID || c.status != "running" || c.labels[crewSidecarHashLabel] != hash {
+		t.Fatalf("crew did not recover: id=%s container=%+v calls=%v", next.ContainerID(), c, d.snapshot())
+	}
+	// What the crew made is still there and the new container has it.
+	for _, file := range kept {
+		if raw, err := os.ReadFile(file); err != nil || string(raw) != "work of the crew" {
+			t.Errorf("%s did not survive: %q %v", file, raw, err)
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.droppedStore) != 0 {
+		t.Errorf("the replacement deleted storage: %v", d.droppedStore)
+	}
+	for _, store := range []string{d.homeVolume, d.toolsVolume, filepath.Join(p.cfg.OutputBasePath, "workspaces", refreshCrewID)} {
+		if !strings.Contains(d.createdWith, store) {
+			t.Errorf("the new container does not mount %s: %s", store, d.createdWith)
+		}
 	}
 }
 

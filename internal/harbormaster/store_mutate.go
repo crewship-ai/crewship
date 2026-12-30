@@ -91,7 +91,8 @@ func EnqueueTx(ctx context.Context, tx DBTX, req Request) (Request, error) {
 }
 
 // JournalEnqueued records the approval.requested entry for a row written by
-// EnqueueTx, after its transaction has committed.
+// EnqueueTx, after its transaction has committed. The whole workspace reads the
+// entry, so the reason stays in the approvals queue with the people who decide.
 func JournalEnqueued(ctx context.Context, j journal.Emitter, req Request) {
 	if j != nil {
 		_, _ = j.Emit(ctx, journal.Entry{
@@ -103,7 +104,7 @@ func JournalEnqueued(ctx context.Context, j journal.Emitter, req Request) {
 			Severity:    journal.SeverityNotice,
 			ActorType:   journal.ActorAgent,
 			ActorID:     req.RequestedBy,
-			Summary:     fmt.Sprintf("approval requested: %s — %s", req.Kind, req.Reason),
+			Summary:     fmt.Sprintf("approval requested: %s", req.Kind),
 			Payload:     map[string]any{"approval_id": req.ID, "kind": string(req.Kind)},
 			Refs:        map[string]any{"approval_id": req.ID},
 		})
@@ -147,6 +148,7 @@ func Decide(ctx context.Context, db *sql.DB, j journal.Emitter, workspaceID, id 
 // fails (issue #1247).
 type DBTX interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
@@ -373,7 +375,7 @@ func Cancel(ctx context.Context, db *sql.DB, j journal.Emitter, workspaceID, id,
 				Severity:  journal.SeverityNotice,
 				ActorType: journal.ActorAgent,
 				ActorID:   row.RequestedBy,
-				Summary:   fmt.Sprintf("approval cancelled: %s", reason),
+				Summary:   journal.ApprovalCancelled,
 				Payload:   map[string]any{"approval_id": row.ID, "cancelled": true, "reason": reason},
 				Refs:      map[string]any{"approval_id": row.ID},
 			})

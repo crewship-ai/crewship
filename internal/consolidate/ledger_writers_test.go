@@ -16,29 +16,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/memory"
 )
 
-// applyLedgerSchema adds memory_versions and the real mutation-ledger
-// migration to the hand-built consolidate test schema.
-func applyLedgerSchema(t *testing.T, db *sql.DB) {
-	t.Helper()
-	if _, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS memory_versions (
-    id           TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    path         TEXT NOT NULL,
-    tier         TEXT NOT NULL,
-    sha256       TEXT NOT NULL,
-    bytes        INTEGER NOT NULL,
-    written_at   TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    written_by   TEXT,
-    parent_sha   TEXT,
-    payload_ref  TEXT NOT NULL
-);`); err != nil {
-		t.Fatalf("v90 schema: %v", err)
-	}
-	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
-		"20260910205604_memory_mutation_ledger.sql")
-}
-
 func anchorRevision(t *testing.T, db *sql.DB, workspaceID, auditPath string) int64 {
 	t.Helper()
 	var rev int64
@@ -75,8 +52,6 @@ func TestConsolidatorRun_AppendAdvancesLedgerRevision(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	applyLedgerSchema(t, db)
 
 	out := t.TempDir()
 	blobRoot := filepath.Join(out, "versions")
@@ -133,8 +108,6 @@ func TestApproveProposal_RetryAfterMergeIsIdempotent(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	applyLedgerSchema(t, db)
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	opts := ApprovalOptions{BlobRoot: filepath.Join(outputDir, "versions")}
@@ -188,8 +161,6 @@ func TestApproveProposal_ImportsACRLFLearnedFile(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	applyLedgerSchema(t, db)
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	var proposalPath string
@@ -235,8 +206,6 @@ func TestApproveProposal_DriftIsAConflict(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	applyLedgerSchema(t, db)
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	var proposalPath string

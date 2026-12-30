@@ -33,21 +33,22 @@ import (
 
 // agentConfigData holds the intermediate state during agent config resolution.
 type agentConfigData struct {
-	agentID       string
-	askForms      sql.NullString
-	agentSlug     string
-	agentName     string
-	agentStatus   string
-	roleTitle     sql.NullString
-	agentRole     sql.NullString
-	cliAdapter    string
-	toolProfile   string
-	wsID          string
-	systemPrompt  sql.NullString
-	llmModel      sql.NullString
-	llmProvider   sql.NullString
-	timeoutSecs   int
-	memoryEnabled bool
+	agentID        string
+	askForms       sql.NullString
+	agentSlug      string
+	agentName      string
+	agentStatus    string
+	roleTitle      sql.NullString
+	agentRole      sql.NullString
+	cliAdapter     string
+	toolProfile    string
+	wsID           string
+	systemPrompt   sql.NullString
+	llmModel       sql.NullString
+	llmProvider    sql.NullString
+	timeoutSecs    int
+	memoryEnabled  bool
+	memoryRevision int64
 
 	// preferredLanguage is the workspace's preferred language (e.g. "Czech").
 	// Resolved while building the system prompt and surfaced in the agent-config
@@ -90,14 +91,15 @@ type memberIntegrationEntry struct {
 
 // crewMemberEntry describes a peer agent within a crew.
 type crewMemberEntry struct {
-	ID           string                   `json:"id"`
-	Name         string                   `json:"name"`
-	Slug         string                   `json:"slug"`
-	RoleTitle    string                   `json:"role_title"`
-	Description  string                   `json:"description"`
-	Status       string                   `json:"status"`
-	ChatID       string                   `json:"chat_id,omitempty"`
-	Integrations []memberIntegrationEntry `json:"integrations,omitempty"`
+	ID            string                   `json:"id"`
+	Name          string                   `json:"name"`
+	Slug          string                   `json:"slug"`
+	RoleTitle     string                   `json:"role_title"`
+	Description   string                   `json:"description"`
+	Status        string                   `json:"status"`
+	ChatID        string                   `json:"chat_id,omitempty"`
+	Integrations  []memberIntegrationEntry `json:"integrations,omitempty"`
+	MemoryEnabled bool                     `json:"memory_enabled,omitempty"`
 }
 
 // mcpServerEntry describes a resolved MCP server for the agent.
@@ -470,6 +472,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		"workspace_id":       data.wsID,
 		"preferred_language": data.preferredLanguage,
 		"memory_enabled":     data.memoryEnabled,
+		"memory_revision":    data.memoryRevision,
 		"crew_members":       crewMembers,
 		"connected_crews":    connectedCrews,
 		// network_mode is the CONFIGURED policy; network_mode_enforced says
@@ -752,7 +755,7 @@ func (h *InternalHandler) loadAgentData(r *http.Request, agentID string) (*agent
 	d := &agentConfigData{agentID: agentID}
 	query := `
 		SELECT a.slug, a.name, a.status, a.role_title, a.agent_role, a.cli_adapter, a.system_prompt_legacy,
-			a.tool_profile, a.timeout_seconds, a.memory_enabled, a.ask_forms,
+			a.tool_profile, a.timeout_seconds, a.memory_enabled, a.memory_revision, a.ask_forms,
 			c2.id, c2.slug, c2.name, a.workspace_id, a.llm_model, a.llm_provider,
 			c2.network_mode, COALESCE(c2.network_runtime_domains,c2.allowed_domains), COALESCE(c2.allow_private_endpoints, 0),
 			c2.container_memory_mb, c2.container_cpus, c2.container_ttl_hours,
@@ -777,7 +780,7 @@ func (h *InternalHandler) loadAgentData(r *http.Request, agentID string) (*agent
 		args = append(args, crew)
 	}
 	err := h.db.QueryRowContext(r.Context(), query, args...).Scan(&d.agentSlug, &d.agentName, &d.agentStatus, &d.roleTitle, &d.agentRole, &d.cliAdapter, &d.systemPrompt,
-		&d.toolProfile, &d.timeoutSecs, &d.memoryEnabled, &d.askForms,
+		&d.toolProfile, &d.timeoutSecs, &d.memoryEnabled, &d.memoryRevision, &d.askForms,
 		&d.crewID, &d.crewSlug, &d.crewName, &d.wsID, &d.llmModel, &d.llmProvider,
 		&d.crewNetworkMode, &d.crewAllowedDomains, &d.crewAllowPrivateEndpoints,
 		&d.crewMemoryMB, &d.crewCPUs, &d.crewTTLHours,
@@ -1297,7 +1300,7 @@ func (h *InternalHandler) resolveCrewMembers(r *http.Request, data *agentConfigD
 
 	memberRows, err := h.db.QueryContext(r.Context(), `
 		SELECT a.id, a.name, a.slug, COALESCE(a.role_title, ''), COALESCE(a.description, ''), a.status,
-		       COALESCE((SELECT c.id FROM chats c WHERE c.agent_id = a.id AND c.status = 'ACTIVE' ORDER BY c.created_at DESC LIMIT 1), '')
+		       COALESCE((SELECT c.id FROM chats c WHERE c.agent_id = a.id AND c.status = 'ACTIVE' ORDER BY c.created_at DESC LIMIT 1), ''), a.memory_enabled
 		FROM agents a
 		WHERE a.crew_id = ? AND a.deleted_at IS NULL AND a.id != ?
 		ORDER BY a.name
@@ -1308,7 +1311,7 @@ func (h *InternalHandler) resolveCrewMembers(r *http.Request, data *agentConfigD
 	defer memberRows.Close()
 	for memberRows.Next() {
 		var m crewMemberEntry
-		if err := memberRows.Scan(&m.ID, &m.Name, &m.Slug, &m.RoleTitle, &m.Description, &m.Status, &m.ChatID); err != nil {
+		if err := memberRows.Scan(&m.ID, &m.Name, &m.Slug, &m.RoleTitle, &m.Description, &m.Status, &m.ChatID, &m.MemoryEnabled); err != nil {
 			h.logger.Error("scan crew member", "error", err)
 			continue
 		}
@@ -1672,7 +1675,8 @@ func (h *InternalHandler) defaultComposioConnector(ctx context.Context, workspac
 	}
 	var u, s sql.NullString
 	if err := h.db.QueryRowContext(ctx,
-		`SELECT default_user_id, default_mcp_server_id FROM composio_settings WHERE workspace_id = ?`, workspaceID).Scan(&u, &s); err != nil {
+		`SELECT default_user_id, default_mcp_server_id FROM composio_settings
+		  WHERE workspace_id = ? AND label IS NOT NULL AND encrypted_api_key <> ''`, workspaceID).Scan(&u, &s); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			h.logger.Warn("resolve default composio settings", "workspace_id", workspaceID, "error", err)
 		}
@@ -1918,6 +1922,12 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 		if defaultActive && (srv.icon == nil || *srv.icon != "composio") {
 			continue
 		}
+		// A Composio app without the workspace's key is suspended.
+		if srv.icon != nil && *srv.icon == "composio" {
+			if b := agentBindings[srv.id]; b == nil || b.credID == nil || *b.credID == "" || h.isComposioServerKey(credTokens[*b.credID]) {
+				continue
+			}
+		}
 		entry := mcpServerEntry{
 			ID: srv.id, Name: srv.name, DisplayName: srv.displayName,
 			Transport: srv.transport, Endpoint: srv.endpoint, Command: srv.command,
@@ -2076,8 +2086,10 @@ func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentI
 	var encVal string
 	meta, err := scanCredDeliveryMeta(h.db.QueryRowContext(r.Context(),
 		`SELECT `+credDeliveryMetaColumns+`, c.encrypted_value FROM credentials c
-		 WHERE c.workspace_id = ? AND c.name = ? AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
-		wsID, composioManagedKeyName), &encVal)
+		 WHERE c.workspace_id = ? AND c.id = (SELECT managed_credential_id FROM composio_settings
+        WHERE workspace_id=c.workspace_id AND default_user_id=? AND default_mcp_server_id=?)
+        AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
+		wsID, userID, serverID), &encVal)
 	credID := meta.ID
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -2126,8 +2138,8 @@ func (h *InternalHandler) buildDefaultComposioEntryGated(r *http.Request, agentI
 		return mcpServerEntry{}, false
 	}
 	token, derr := decryptCredential(encVal)
-	if derr != nil || token == "" || isPendingSentinel(token) {
-		h.logger.Warn("default composio: decrypt managed key", "workspace_id", wsID, "error", derr)
+	if derr != nil || token == "" || isPendingSentinel(token) || h.isComposioServerKey(token) {
+		h.logger.Warn("default composio: managed key not usable", "workspace_id", wsID, "error", derr)
 		return mcpServerEntry{}, false
 	}
 	entry.CredToken = token

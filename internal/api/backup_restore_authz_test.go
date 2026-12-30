@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,8 +18,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
-
-const replaceDeniedMsg = "replace requires the workspace OWNER or an instance administrator"
 
 // restoreAuthzRig is covBk2Rig with the one-time instance-admin bootstrap
 // already done. Otherwise the first admin lookup would promote the seeded
@@ -33,59 +30,25 @@ func restoreAuthzRig(t *testing.T) (h *BackupHandler, userID, wsID, dir string) 
 	return h, userID, wsID, dir
 }
 
-func TestRestore_ReplaceRequiresOwner(t *testing.T) {
+// Nobody can replace a workspace in this version, whoever asks and also in a
+// dry run. A plain restore by an administrator goes on.
+func TestRestore_ReplaceIsRefusedForEverybody(t *testing.T) {
 	h, userID, wsID, dir := restoreAuthzRig(t)
 	path := covBk2WriteBundle(t, dir, wsID)
-
-	t.Run("workspace ADMIN replace refused", func(t *testing.T) {
-		rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","replace":true}`)
-		if rr.Code != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403; body=%s", rr.Code, rr.Body.String())
+	for _, instanceAdmin := range []string{"NULL", "'ADMIN'"} {
+		mustExec(t, h.db, `UPDATE users SET instance_role=`+instanceAdmin+` WHERE id=?`, userID)
+		for _, role := range []string{"ADMIN", "OWNER"} {
+			for _, dry := range []string{"true", "false"} {
+				rr := covRestorePost(t, h, userID, wsID, role, `{"path":"`+path+`","replace":true,"dry_run":`+dry+`}`)
+				if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "cannot be replaced") {
+					t.Errorf("%s, instance role %s, dry run %s: %d %s", role, instanceAdmin, dry, rr.Code, rr.Body)
+				}
+			}
 		}
-		if !strings.Contains(rr.Body.String(), replaceDeniedMsg) {
-			t.Errorf("refusal should say who may replace; body=%s", rr.Body.String())
-		}
-	})
-	t.Run("workspace ADMIN replace dry run refused", func(t *testing.T) {
-		rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","replace":true,"dry_run":true}`)
-		if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), replaceDeniedMsg) {
-			t.Fatalf("status = %d, want 403 naming the replace rule; body=%s", rr.Code, rr.Body.String())
-		}
-	})
-	t.Run("workspace ADMIN plain restore passes the gate", func(t *testing.T) {
-		rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","dry_run":true}`)
-		if rr.Code == http.StatusForbidden {
-			t.Fatalf("a plain restore by ADMIN was refused; body=%s", rr.Body.String())
-		}
-	})
-	t.Run("OWNER replace passes the gate", func(t *testing.T) {
-		rr := covRestorePost(t, h, userID, wsID, "OWNER", `{"path":"`+path+`","replace":true,"dry_run":true}`)
-		if rr.Code == http.StatusForbidden || strings.Contains(rr.Body.String(), replaceDeniedMsg) {
-			t.Fatalf("OWNER replace was refused; status=%d body=%s", rr.Code, rr.Body.String())
-		}
-	})
-	t.Run("instance admin with ADMIN workspace role passes the gate", func(t *testing.T) {
-		if _, err := h.db.Exec(`UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, userID); err != nil {
-			t.Fatalf("promote: %v", err)
-		}
-		t.Cleanup(func() { _, _ = h.db.Exec(`UPDATE users SET instance_role = NULL WHERE id = ?`, userID) })
-		rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","replace":true,"dry_run":true}`)
-		if rr.Code == http.StatusForbidden || strings.Contains(rr.Body.String(), replaceDeniedMsg) {
-			t.Fatalf("instance admin replace was refused; status=%d body=%s", rr.Code, rr.Body.String())
-		}
-
-		// The same instance admin through a CLI token without the
-		// instance:admin scope keeps only the workspace ADMIN role.
-		req := httptest.NewRequest("POST", "/api/v1/admin/backups/restore",
-			strings.NewReader(`{"path":"`+path+`","replace":true,"dry_run":true}`))
-		req = withWorkspaceUser(req, userID, wsID, "ADMIN")
-		req = req.WithContext(context.WithValue(req.Context(), ctxTokenScopes, stringSet{"workspace:admin": {}}))
-		scoped := httptest.NewRecorder()
-		h.Restore(scoped, req)
-		if scoped.Code != http.StatusForbidden || !strings.Contains(scoped.Body.String(), replaceDeniedMsg) {
-			t.Fatalf("workspace-scoped token of an instance admin: status=%d body=%s, want 403 naming the replace rule", scoped.Code, scoped.Body.String())
-		}
-	})
+	}
+	if rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","dry_run":true}`); rr.Code == http.StatusForbidden {
+		t.Fatalf("a plain restore by ADMIN was refused; body=%s", rr.Body.String())
+	}
 }
 
 // writeAnchorlessBundle writes an inspectable bundle whose manifest has no

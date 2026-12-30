@@ -91,6 +91,24 @@ Pinning semantics:
 
 The schedules list shows the pin in the ROUTINE column as `slug@vN`.
 
+### Schedules and agents
+
+An agent plans only the routines of its own crew, and the same goes for a wake routine. An agent without a crew plans only routines without one. It can change the schedule it made for a routine, by saving the routine with a `trigger`, until a person steps in. From then on the schedule stays as the person left it:
+
+- a schedule a person made or changed, even if they put the old value back, is never changed by an agent. The same goes for one whose creator is not known, for example after a restore.
+- a schedule that is switched off stays off, and the agent cannot add another one for the same routine.
+- after a person deletes a schedule the agent cannot plan that routine again, until a person makes a schedule for it.
+
+In a crew with the `strict` autonomy level a schedule an agent makes is created switched off, and one inbox card asks a MANAGER to activate it. Once it is on, only a person changes it, and an agent cannot plan a single start (`needs_person`). In the other levels the schedule follows the routine: it runs once the routine is active.
+
+The routine itself is still saved. The answer to the agent carries `trigger.not_changed` with the reason (`changed_by_person`, `switched_off`, `deleted_by_person`, `other_crew` or `needs_person`) and a `message` in words. The direct way to add a schedule answers `409` or `403` with the same reason as `code`.
+
+An unpinned schedule runs the latest version, so a version an agent saves runs at the next time when it needs no review. Pin the version if that is not what you want.
+
+In a `strict` crew this happens by itself. When an agent saves a new version, the schedules of the routine are pinned to the version they ran, the agent's answer carries `pinned_schedules`, and MANAGERs get an inbox item. To use the new version, edit the schedule and choose the latest one. A routine that serves as the check before a start, or that either of them calls with `call_pipeline`, directly or through another routine, cannot be pinned. There an agent's save is refused with `routine_needs_review`, whichever crew the agent is in, and a person publishes its draft. The same goes for creating such a routine again after a person deleted it, and for a save that would make a scheduled routine act for another agent. The crew of the scheduled routine decides, and a schedule that is only paused counts too.
+
+Activating a waiting schedule switches on what the inbox item showed. If the schedule, its routine, the check before the start or a routine they call changed in the meantime, nothing is switched on and the item shows the present state.
+
 ### Fire outcomes (`last_status`)
 
 Each fire records one of:
@@ -101,6 +119,8 @@ Each fire records one of:
 | `FAILED` | The run errored (or the pinned version was missing). A `failed_run` inbox alert is raised for MANAGERs. |
 | `QUEUED` | The routine was at full capacity (`max_concurrent`), so this occurrence waits in the queue and starts when a slot frees. This is an admission result, not a failure: no alert is raised and the circuit breaker does not count it. The routine's Triggers tab shows **queued for capacity** after the last fire. The schedule records the outcome of the fire only, so it still says so after the queued start runs, expires or is cancelled; the start itself is under *One-time starts*. |
 | `SKIPPED` | Nothing started. The recorded `last_skip_reason` identifies capacity, catch-up, an inactive routine, or a busy previous run. Older rows with no reason, and unknown future reasons, show **skipped: reason unavailable**; neither the missed count nor today's routine state supplies a historical cause. A skip does not count toward the circuit breaker. Capacity and busy skips raise no alert; catch-up after downtime posts a *Schedule missed N occurrence(s)* inbox card for MANAGERs. The routine detail and `crewship routine pending list` show whether a run is actually waiting. |
+| `NEEDS_APPROVAL` | A routine version needs a person's approval. Either the schedule's own version does, and nothing started, or a routine it calls does, and the run failed at that call; the steps before it did run. The schedule stays on, the circuit breaker does not count it, and one inbox card for MANAGERs names the routine and the version. Approve it with `crewship routine approve <slug> --version <n>`. The refused occurrence is not repeated; the schedule runs again at its next time. ADMINs also see one card for the whole workspace that lists every enabled schedule and webhook in this state. It is refreshed every minute and closes by itself. |
+| `CHECK_FAILED` | Nothing started: Crewship could not read whether the routine may start. While the database is busy the same occurrence is tried again a few times first, without repeating a wake check that has already answered. If the schedule or the wake routine's version changed since that answer, this start is skipped. A different wake routine is asked for the first time, and one that was deleted counts as a broken check. The schedule stays on, the circuit breaker does not count it, and MANAGERs get an inbox card. |
 | `WAITING` | The run parked on a human approval gate (`wait` step). This is a **healthy, non-terminal** outcome -- the run resumes when the approval lands. No failure alert is raised; the waitpoint itself creates the approval inbox card. |
 
 The schedule stores `last_skip_reason` with that fire's timestamp: `capacity`

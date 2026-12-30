@@ -230,11 +230,25 @@ func (e *Executor) runNotifyStep(ctx context.Context, step Step, parentRender Re
 	// token regexes would miss) can never land in a broadcast inbox row.
 	title := inbox.CleanTitle(secrets.scrub(inbox.RedactSecrets(Render(step.Notify.Title, parentRender))), 120, senderName)
 	body := secrets.scrub(inbox.RedactSecrets(Render(step.Notify.Body, parentRender)))
+	if in.closedEvent.hidesNotice(step.Notify.Title, step.Notify.Body) {
+		title, body = inbox.CleanTitle(senderName+" ran", 120, senderName), in.closedEvent.notice()
+	}
+	if in.chatText != nil && carriesRunValues(step.Notify.Title, step.Notify.Body) && !e.onlyAsker(ctx, in, recipients) {
+		title, body = inbox.CleanTitle(senderName+" ran", 120, senderName), chatTextNotice
+	}
 	// baseSourceID keeps the historical one-item-per-(run, step) idempotency
 	// key. A crew fan-out writes one item per member, so each carries a
 	// per-recipient suffix — still fully deterministic, so re-running the
 	// same run id can't double-post to anyone.
-	baseSourceID := runID + ":" + step.ID
+	//
+	// A called routine has no run row, so nobody could tell who may read what
+	// it says, and its run could not be opened. Its message belongs to the run at
+	// the root of the call; its own run id only keeps the key apart.
+	recordedRun, noticeRun := runID, runID
+	if in.recordedRunID != "" {
+		recordedRun, noticeRun = in.recordedRunID, in.recordedRunID+":"+runID
+	}
+	baseSourceID := noticeRun + ":" + step.ID
 
 	if e.notifier == nil {
 		// Production always wires a notifier (NewWiredExecutor with a DB);
@@ -253,7 +267,7 @@ func (e *Executor) runNotifyStep(ctx context.Context, step Step, parentRender Re
 		// will carry. Best-effort: a counter error fails OPEN (deliver) —
 		// anti-spam is a courtesy, the update landing is the priority.
 		if e.noticeCounter != nil {
-			switch prior, cerr := e.noticeCounter(ctx, in.WorkspaceID, runID, r.UserID, r.Role); {
+			switch prior, cerr := e.noticeCounter(ctx, in.WorkspaceID, noticeRun, r.UserID, r.Role); {
 			case cerr != nil:
 				slog.Default().Warn("notify step: notice count failed — delivering uncapped",
 					"run", runID, "step", step.ID, "error", cerr)
@@ -286,9 +300,12 @@ func (e *Executor) runNotifyStep(ctx context.Context, step Step, parentRender Re
 				// subkind keeps routine updates in their own filterable lane
 				// so they don't drown approvals/escalations in the inbox.
 				"subkind":         "routine_update",
-				"pipeline_run_id": runID,
+				"pipeline_run_id": recordedRun,
 				"step_id":         step.ID,
 			},
+		}
+		if recordedRun != runID {
+			item.Payload["called_run_id"] = runID
 		}
 		if crewFanout {
 			item.Payload["crew_slug"] = crewSlug
@@ -368,7 +385,8 @@ func NewWorkspaceMemberChecker(db *sql.DB) func(ctx context.Context, workspaceID
 // NewRunNoticeCounter returns the production per-recipient notice counter
 // backing perRunNotifyCap. It counts routine-update `message` items already
 // written for this run (SourceID = "<run>:<step>", so the "<run>:" prefix
-// selects exactly this run's notices) to the same recipient the pending
+// selects this run's notices; a called routine passes "<root run>:<its run>" and
+// is counted apart from the run that called it) to the same recipient the pending
 // item will target. Recipient match mirrors resolveNotifyTarget's output:
 //   - user:  target_user_id = <id>
 //   - role:  target_role = <ROLE> with no user (a role notice)
@@ -390,9 +408,10 @@ func NewRunNoticeCounter(db *sql.DB) func(ctx context.Context, workspaceID, runI
 			WHERE workspace_id = ?
 			  AND kind = ?
 			  AND source_id LIKE ?
+			  AND (instr(?, ':') > 0 OR CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.called_run_id') END IS NULL)
 			  AND target_user_id IS ?
 			  AND target_role IS ?`,
-			workspaceID, inbox.KindMessage, prefix,
+			workspaceID, inbox.KindMessage, prefix, runID,
 			nullableStr(targetUserID), nullableStr(targetRole),
 		).Scan(&n)
 		if err != nil {

@@ -76,15 +76,16 @@ func TestIPCResolverResolveSession(t *testing.T) {
 
 func TestIPCResolverResolveChat_MemoryEnabled(t *testing.T) {
 	mockResp := chatResolveResponse{
-		AgentID:       "agent-mem-1",
-		AgentSlug:     "jarmila",
-		CrewID:        "crew-1",
-		CrewSlug:      "ops",
-		CLIAdapter:    "CLAUDE_CODE",
-		SystemPrompt:  "You are Jarmila.",
-		ToolProfile:   "CODING",
-		TimeoutSecs:   1800,
-		MemoryEnabled: true,
+		AgentID:        "agent-mem-1",
+		AgentSlug:      "jarmila",
+		CrewID:         "crew-1",
+		CrewSlug:       "ops",
+		CLIAdapter:     "CLAUDE_CODE",
+		SystemPrompt:   "You are Jarmila.",
+		ToolProfile:    "CODING",
+		TimeoutSecs:    1800,
+		MemoryEnabled:  true,
+		MemoryRevision: 7,
 	}
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +100,9 @@ func TestIPCResolverResolveChat_MemoryEnabled(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
+	if info.MemoryRevision != 7 || info.ToAgentRunRequest(AgentRunOverrides{}).MemoryRevision != 7 {
+		t.Fatal("memory revision lost during resolution or dispatch")
+	}
 	if !info.MemoryEnabled {
 		t.Error("expected MemoryEnabled=true")
 	}

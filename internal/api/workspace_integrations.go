@@ -17,6 +17,8 @@ type IntegrationHandler struct {
 	db     *sql.DB
 	logger *slog.Logger
 	hub    *ws.Hub
+	// mcpGatewayV1 mirrors Config.Credentials.MCPGatewayV1.
+	mcpGatewayV1 bool
 }
 
 // NewIntegrationHandler creates an IntegrationHandler with the given database and logger.
@@ -162,6 +164,9 @@ func (h *IntegrationHandler) CreateWorkspaceIntegration(w http.ResponseWriter, r
 	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
 		return
 	}
+	if h.rejectGitHubTokenIntegration(w, r, workspaceID, req.EnvJSON, req.ConfigJSON, req.ArgsJSON, req.Endpoint) {
+		return
+	}
 	if req.DisplayName == "" {
 		req.DisplayName = req.Name
 	}
@@ -276,6 +281,9 @@ func (h *IntegrationHandler) UpdateWorkspaceIntegration(w http.ResponseWriter, r
 	}
 
 	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
+		return
+	}
+	if h.rejectGitHubTokenIntegration(w, r, workspaceID, req.EnvJSON, req.ConfigJSON, req.ArgsJSON, req.Endpoint) {
 		return
 	}
 

@@ -11,7 +11,8 @@ import (
 // is written: "this target works". RestoreBackup is what then runs. When the
 // two disagree the page approves a restore that fails, or refuses one that
 // would have worked. This table pins both to the same answer for every
-// archive kind × target × name × server state (#2990).
+// archive kind × target × name × server state (#2990). This version restores
+// only in place, so every other online target is refused by both.
 func TestRestoreTargetContract(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedDBCov(t)
@@ -64,17 +65,17 @@ func TestRestoreTargetContract(t *testing.T) {
 		as     string
 		want   bool
 	}{
-		{"workspace archive replaces its live workspace", ws, wsPath, TargetReplace, "", true},
+		{"workspace archive replaces its live workspace", ws, wsPath, TargetReplace, "", false},
 		{"custom archive never replaces", custom, customPath, TargetReplace, "", false},
 		{"crew archive never replaces a workspace", crew, crewPath, TargetReplace, "", false},
 		{"instance archive never replaces online", inst, instPath, TargetReplace, "", false},
-		{"workspace archive under a free name", ws, wsPath, TargetNewWorkspace, "lab-restored", true},
-		{"custom archive under a free name", custom, customPath, TargetNewWorkspace, "lab-memory", true},
+		{"workspace archive under a free name", ws, wsPath, TargetNewWorkspace, "lab-restored", false},
+		{"custom archive under a free name", custom, customPath, TargetNewWorkspace, "lab-memory", false},
 		{"new name held by a live workspace", ws, wsPath, TargetNewWorkspace, "taken", false},
 		{"new name held by a deleted workspace", ws, wsPath, TargetNewWorkspace, "gone", false},
 		{"new name that is not a slug", ws, wsPath, TargetNewWorkspace, "Lab Restored!", false},
 		{"crew target from a workspace archive", ws, wsPath, TargetCrew, "ops-2", false},
-		{"crew archive under a free name", crew, crewPath, TargetCrew, "ops-2", true},
+		{"crew archive under a free name", crew, crewPath, TargetCrew, "ops-2", false},
 		{"crew archive under a name a workspace holds", crew, crewPath, TargetCrew, "taken", false},
 		{"crew archive under a deleted workspace's name", crew, crewPath, TargetCrew, "gone", false},
 		{"crew archive as a new workspace", crew, crewPath, TargetNewWorkspace, "ops-ws", false},
@@ -106,8 +107,9 @@ func TestRestoreTargetContract(t *testing.T) {
 			if tc.target == TargetEmptyServer || tc.target == TargetIsolated {
 				return
 			}
+			opts.InstanceAdmin = true
 			_, err := RestoreBackup(ctx, db, opts)
-			refused := errors.Is(err, ErrInvalidScope) || errors.Is(err, ErrRestoreNameTaken)
+			refused := errors.Is(err, ErrInvalidScope) || errors.Is(err, ErrRestoreNameTaken) || errors.Is(err, ErrRestorePostponed)
 			if refused == tc.want {
 				t.Errorf("restore: refused=%v (%v), want allowed=%v", refused, err, tc.want)
 			}

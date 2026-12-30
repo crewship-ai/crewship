@@ -38,6 +38,7 @@ import { outcomeKpis, type DashboardRun } from "./routines-dashboard"
 import { useRoutinePanelIndex } from "@/hooks/use-routine-panel-index"
 import { useRoutineStepSearch } from "@/hooks/use-routine-step-search"
 import { useRoutineFolders } from "@/hooks/use-routine-folders"
+import { approvedText } from "@/lib/approval-outcome"
 import { useWorkspaceWaitpoints } from "@/hooks/use-workspace-waitpoints"
 import { DETAIL_DEPTH_PREF, TAB_LABEL, parseTab, visibleTabs, type DetailDepth } from "@/lib/routine-page"
 import type { BreadcrumbItem } from "@/lib/store"
@@ -589,9 +590,9 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                           canApproveRoutine(role)
                             ? async (runId) => {
                                 const ok = await decide(runId, true)
-                                if (ok) toast.success("Approved · the run continues")
+                                if (ok) toast.success(approvedText(ok))
                                 else toast.error("The decision was not accepted", { description: "It may have been answered already. Open the run to see." })
-                                return ok
+                                return !!ok
                               }
                             : undefined
                         }

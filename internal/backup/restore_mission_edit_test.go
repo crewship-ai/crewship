@@ -22,7 +22,7 @@ func TestRestoreReplayKeepsLocalMissionEditOnSecondImport(t *testing.T) {
 	bundle := plaintextBundleFromDump(t, dump, withoutVersions(AppliedMigrationVersions(ctx, db), version))
 	restore := func() {
 		t.Helper()
-		res, err := RestoreBackup(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
+		res, err := RestoreConfirmed(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestRestoreReplayPreservesExistingCrewRows(t *testing.T) {
 		[]any{`DELETE FROM missions WHERE id='imported'`},
 	)
 	for pass := 1; pass <= 2; pass++ {
-		result, err := RestoreBackup(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
+		result, err := RestoreConfirmed(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
 		if err != nil {
 			t.Fatalf("restore %d: %v", pass, err)
 		}

@@ -357,8 +357,8 @@ func TestKeeperExecute_MirrorsDecisionIntoJournal(t *testing.T) {
 		t.Fatalf("keeper.decision journal entries for execute = %d, want 1 — the execute path must inherit the hash-chain", n)
 	}
 
-	// The chained entry must be self-sufficient: it carries the exit code and the
-	// command, so it stays meaningful if keeper_requests is later pruned.
+	// The chained entry carries the outcome. The command stays in the Keeper log:
+	// every member reads the journal.
 	var exit, cmd string
 	if err := db.QueryRow(`
 		SELECT COALESCE(json_extract(payload, '$.exit_code'), ''),
@@ -369,8 +369,8 @@ func TestKeeperExecute_MirrorsDecisionIntoJournal(t *testing.T) {
 	if exit != "0" {
 		t.Errorf("payload.exit_code = %q, want 0", exit)
 	}
-	if cmd != "gh pr list" {
-		t.Errorf("payload.command = %q, want the executed command", cmd)
+	if cmd != "" {
+		t.Errorf("payload.command = %q, want it only in the Keeper log", cmd)
 	}
 }
 

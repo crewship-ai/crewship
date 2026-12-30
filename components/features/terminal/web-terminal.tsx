@@ -36,6 +36,7 @@ function StatusIndicator({ status }: { status: TerminalStatus }) {
     case "connected":
       return <span className="h-2 w-2 rounded-full bg-success inline-block" />
     case "error":
+    case "denied":
       return <WifiOff className="h-3.5 w-3.5 text-destructive" />
     default:
       return <span className="h-2 w-2 rounded-full bg-muted-foreground inline-block" />

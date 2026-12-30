@@ -15,58 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/journal"
-	_ "modernc.org/sqlite"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
-
-// schemaSQL mirrors the subset of migration 52 the episodic tests need.
-// Kept inline so the test pulls in no migrate machinery.
-const schemaSQL = `
-CREATE TABLE workspaces (id TEXT PRIMARY KEY);
-INSERT INTO workspaces (id) VALUES ('ws_test');
-
-CREATE TABLE journal_entries (
-    id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    crew_id TEXT,
-    agent_id TEXT,
-    mission_id TEXT,
-    ts TEXT NOT NULL,
-    entry_type TEXT NOT NULL,
-    severity TEXT NOT NULL DEFAULT 'info',
-    priority TEXT NOT NULL DEFAULT 'normal',
-    actor_type TEXT NOT NULL,
-    actor_id TEXT,
-    summary TEXT NOT NULL,
-    payload TEXT NOT NULL DEFAULT '{}',
-    refs TEXT NOT NULL DEFAULT '{}',
-    trace_id TEXT,
-    span_id TEXT,
-    expires_at TEXT
-);
-
-CREATE TABLE journal_embeddings (
-    entry_id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    crew_id TEXT,
-    agent_id TEXT,
-    model TEXT NOT NULL,
-    dim INTEGER NOT NULL,
-    vector BLOB NOT NULL,
-    indexed_at TEXT NOT NULL,
-    importance_score REAL NOT NULL DEFAULT 0.5,
-    reference_count INTEGER NOT NULL DEFAULT 0,
-    last_referenced_at TEXT
-);
-
-CREATE TABLE memory_relations (
-    entry_id TEXT NOT NULL,
-    related_entry_id TEXT NOT NULL,
-    relation_kind TEXT NOT NULL,
-    score REAL NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY(entry_id, related_entry_id, relation_kind)
-);
-`
 
 type stubEmbedder struct {
 	model string
@@ -116,32 +66,70 @@ func stringHash(s string) uint64 {
 	return h
 }
 
+// openTestDB is a database as the server has it after its migrations, with a
+// workspace and an agent whose webhook chat everybody may read.
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	if _, err := db.Exec(schemaSQL); err != nil {
-		t.Fatalf("schema: %v", err)
+	db := testutil.MigratedSQLDB(t)
+	seedOwners(t, db, "ws_test", "", "a1")
+	if _, err := db.Exec(`INSERT INTO chats(id,agent_id,workspace_id,mode,origin) VALUES('` + openChat + `','a1','ws_test','CHAT','WEBHOOK')`); err != nil {
+		t.Fatalf("seed chat: %v", err)
 	}
 	return db
 }
 
+// openChat is a chat no person opened. What was said in it belongs to the
+// whole workspace, so recall may return it.
+const openChat = "c-webhook"
+
+func seedOwners(t *testing.T, db *sql.DB, workspace, crew, agent string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT OR IGNORE INTO workspaces(id,name,slug) VALUES(?1,?1,?1)`, workspace); err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if crew != "" {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO crews(id,workspace_id,name,slug) VALUES(?1,?2,?1,?1)`, crew, workspace); err != nil {
+			t.Fatalf("seed crew: %v", err)
+		}
+	}
+	if agent != "" {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO agents(id,workspace_id,name,slug) VALUES(?1,?2,?1,?1)`, agent, workspace); err != nil {
+			t.Fatalf("seed agent: %v", err)
+		}
+	}
+}
+
 func insertEntry(t *testing.T, db *sql.DB, e journal.Entry) {
 	t.Helper()
+	seedOwners(t, db, e.WorkspaceID, e.CrewID, e.AgentID)
 	ts := e.TS.Format("2006-01-02T15:04:05.000Z")
 	if e.TS.IsZero() {
 		ts = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+	payload := []byte("{}")
+	if e.Payload != nil {
+		var err error
+		if payload, err = json.Marshal(e.Payload); err != nil {
+			t.Fatalf("payload of the entry: %v", err)
+		}
 	}
 	_, err := db.Exec(`INSERT INTO journal_entries
 		(id, workspace_id, crew_id, agent_id, ts, entry_type, severity, actor_type, actor_id, summary, payload, refs)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.WorkspaceID, nullableStr(e.CrewID), nullableStr(e.AgentID),
 		ts, string(e.Type), string(e.Severity), string(e.ActorType), e.ActorID,
-		e.Summary, "{}", "{}")
+		e.Summary, string(payload), `{"chat_id":"`+openChat+`"}`)
 	if err != nil {
 		t.Fatalf("insert entry: %v", err)
+	}
+}
+
+// insertEntries adds plain entries for tests that only link them.
+func insertEntries(t *testing.T, db *sql.DB, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		insertEntry(t, db, journal.Entry{ID: id, WorkspaceID: "ws_test", AgentID: "a1", Type: journal.EntryPeerEscalation,
+			Severity: journal.SeverityWarn, ActorType: journal.ActorAgent, Summary: id})
 	}
 }
 
@@ -169,6 +157,15 @@ func TestIndexerSelectiveFilter(t *testing.T) {
 	insertEntry(t, db, journal.Entry{ID: "j3", WorkspaceID: "ws_test", AgentID: "a1",
 		Type: journal.EntryExecOutputChunk, Severity: journal.SeverityInfo, ActorType: journal.ActorSidecar, Summary: "stdout"})
 
+	// A verdict on a run from a person's chat gets a tombstone, not a vector.
+	insertEntry(t, db, journal.Entry{ID: "j4", WorkspaceID: "ws_test", AgentID: "a1",
+		Type: journal.EntrySummaryGenerated, Severity: journal.SeverityInfo, ActorType: journal.ActorSystem, Summary: "daily chat"})
+	if _, err := db.Exec(`INSERT INTO users(id,email,full_name) VALUES('u1','u1@example.test','Person');
+		INSERT INTO chats(id,agent_id,workspace_id,created_by,origin) VALUES('c1','a1','ws_test','u1','MANUAL');
+		UPDATE journal_entries SET payload='{"chat_id":"c1"}',refs='{}' WHERE id='j4'`); err != nil {
+		t.Fatal(err)
+	}
+
 	emb := &stubEmbedder{model: "test-embed", dim: 4,
 		vectors: map[string][]float32{
 			"deploy": {1, 0, 0, 0},
@@ -181,6 +178,10 @@ func TestIndexerSelectiveFilter(t *testing.T) {
 	_ = db.QueryRow(`SELECT COUNT(*) FROM journal_embeddings WHERE dim > 0`).Scan(&n)
 	if n != 2 {
 		t.Errorf("expected 2 real embeddings (escalation + summary), got %d", n)
+	}
+	var j4dim int
+	if err := db.QueryRow(`SELECT dim FROM journal_embeddings WHERE entry_id = 'j4'`).Scan(&j4dim); err != nil || j4dim != 0 {
+		t.Errorf("chat verdict embedding dim = %d, err %v; want a tombstone", j4dim, err)
 	}
 	// j3 (exec.output_chunk) must not have been selected at all — it's
 	// excluded by the SQL-level type filter, so no tombstone either.
@@ -230,9 +231,6 @@ func TestRecallTopK(t *testing.T) {
 func TestRecallWorkspaceIsolation(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO workspaces (id) VALUES ('ws_other')`); err != nil {
-		t.Fatal(err)
-	}
 	insertEntry(t, db, journal.Entry{ID: "j1", WorkspaceID: "ws_test", AgentID: "a1",
 		Type: journal.EntryPeerEscalation, Severity: journal.SeverityWarn, ActorType: journal.ActorAgent, Summary: "mine"})
 	insertEntry(t, db, journal.Entry{ID: "j2", WorkspaceID: "ws_other", AgentID: "a2",

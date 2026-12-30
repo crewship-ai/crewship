@@ -210,11 +210,28 @@ when a route registered there is not classified by whose identity guards it.
 | **Pages (legacy panels)** | `/pages/{page}/{panel}` (PUT — the producer door for Pages panels, see [Pages](/guides/pages)), `/page-webhooks/{token}` (POST — forwarded to crewshipd's page webhook; also served by a crew-only sidecar). Artifacts use MCP tools instead; see [Artifacts](#artifacts) |
 | **Connections** | `/connections`, `/connections/{id}` (`/message`, `/messages`, `/files`), `/crew-connections` |
 | **Keeper** | `/keeper/request`, `/keeper/request/{id}` (GET — the agent-facing poll), `/keeper/execute` |
-| **Credentials** | `/credentials` (GET), `/credentials/create`, `/credentials/{name}/rotate` |
+| **Credentials** | `/credentials` (GET — names and status of what is assigned to the calling agent, never values), `/credentials/create`, `/credentials/{name}/rotate` |
 | **Authoring** | `/skills/generate`, `/skills/author`, `/routines/schedules/create` |
-| **Management** | `/crews`, `/crews/telemetry` (GET — also served by a crew-only sidecar), `/crew/create`, `/agent/create`, `/spawn` |
+| **Management** | `/crews` (GET — this crew and the crews it is connected with), `/crews/telemetry` (GET — this crew only; also served by a crew-only sidecar), `/crew/create`, `/agent/create`, `/spawn` |
 | **Other** | `/manifest` (GET/PATCH), `/expose-port` |
 </Accordion>
+
+#### Calling the sidecar
+
+A call that acts for a crew needs the token of the agent that makes it. Every run gets its own in
+`CREWSHIP_AGENT_TOKEN`. Hand it to curl on a file descriptor, so it never shows in a process list:
+
+```bash
+curl -s http://localhost:9119/results/<assignment_id> -K /dev/fd/3 3<<AUTH
+header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
+AUTH
+```
+
+Without it the sidecar answers `403` and `unrecognized agent token`. Built-in instructions already
+send it. Add it to your own prompts and scripts that call these addresses.
+
+Four calls work without an agent: `/health`, `/mission/templates`, `/page-webhooks/{token}`, which
+carries its own token, and `/crews/telemetry`, which lets a routine's script read its own crew.
 
 `POST /agent-credentials` and `POST /crew-connections` were listed here until
 #1768 and never worked: both forwarded to an internal endpoint that is

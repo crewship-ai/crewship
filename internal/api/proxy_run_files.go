@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // ipcFileInfo mirrors the relevant fields of provider.FileInfo as returned
@@ -56,6 +58,15 @@ func (h *ProxyHandler) RunFiles(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
 	if !canRole(RoleFromContext(r.Context()), "read") {
 		writeProblem(w, r, http.StatusForbidden, "Forbidden")
+		return
+	}
+
+	if readable, err := chataudience.CanReadRoutineRun(r.Context(), h.db, workspaceID, runID, runViewer(r)); err != nil {
+		h.logger.Error("run audience", "error", err, "run_id", runID)
+		writeProblem(w, r, http.StatusInternalServerError, "Failed to resolve run")
+		return
+	} else if !readable {
+		writeProblem(w, r, http.StatusForbidden, runWithheldText)
 		return
 	}
 
@@ -145,6 +156,11 @@ func (h *ProxyHandler) RunFiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := chataudience.RecordRunReads(r.Context(), h.db, workspaceID, runViewer(r), []string{runID}); err != nil {
+		h.logger.Error("record reading runs", "error", err, "run_id", runID)
+		writeProblem(w, r, http.StatusInternalServerError, "Failed to resolve run")
+		return
+	}
 	writeJSON(w, http.StatusOK, runFilesResponse{CrewID: crewID.String, Files: produced})
 }
 

@@ -322,7 +322,10 @@ func auditOnePath(ctx context.Context, db *sql.DB, j journal.Emitter, cfg AuditW
 		return nil
 	}
 
-	content, err := os.ReadFile(fullPath)
+	// The Lstat above covers the last name only. A folder above it can be a
+	// link out of the crew, and the file can be swapped after the check, so the
+	// read resolves the whole path inside the crew directory.
+	content, err := ReadPlainFile(fullPath)
 	if err != nil {
 		return fmt.Errorf("read: %w", err)
 	}

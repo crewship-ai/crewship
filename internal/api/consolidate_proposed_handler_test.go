@@ -261,7 +261,7 @@ func TestProposed_Explain_HappyPath(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/explain", nil)
 	req.SetPathValue("id", proposalID)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Explain(rr, req)
 
@@ -296,18 +296,20 @@ func TestProposed_Explain_HappyPath(t *testing.T) {
 	}
 }
 
-func TestProposed_Explain_MemberRoleAllowed(t *testing.T) {
+func TestProposed_Explain_FollowsTheRole(t *testing.T) {
 	h, db, userID, wsID, crewID := newProposedHandlerTest(t)
 	proposalID, _ := seedProposalRow(t, db, wsID, crewID, "pending")
 
-	req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/explain", nil)
-	req.SetPathValue("id", proposalID)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
-	rr := httptest.NewRecorder()
-	h.Explain(rr, req)
+	for role, want := range map[string]int{"MANAGER": http.StatusOK, "MEMBER": http.StatusForbidden, "VIEWER": http.StatusForbidden} {
+		req := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/explain", nil)
+		req.SetPathValue("id", proposalID)
+		req = withWorkspaceUser(req, userID, wsID, role)
+		rr := httptest.NewRecorder()
+		h.Explain(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Errorf("MEMBER should be allowed to explain, got %d", rr.Code)
+		if rr.Code != want {
+			t.Errorf("%s asks for an explanation: %d, want %d", role, rr.Code, want)
+		}
 	}
 }
 
@@ -347,4 +349,21 @@ func TestProposed_ErrorMap_Sentinels(t *testing.T) {
 		t.Errorf("ErrProposalNotPending nil")
 	}
 	_ = context.Background()
+}
+
+// seedSharedChat is a chat that proves to belong to the workspace: a routine
+// that a webhook started. Memory is made only from such sources.
+func seedSharedChat(t *testing.T, db *sql.DB, workspace string) string {
+	t.Helper()
+	for _, q := range []string{
+		`INSERT INTO agents (id, workspace_id, name, slug) VALUES ('shared-agent', ?, 'Shared', 'shared-agent')`,
+		`INSERT INTO pipelines (id, workspace_id, slug, name, definition_json, definition_hash) VALUES ('shared-routine', ?, 'shared-routine', 'Shared', '{}', 'h')`,
+		`INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, triggered_via, started_at) VALUES ('shared-run', ?, 'shared-routine', 'shared-routine', 'COMPLETED', 'webhook', '2026-12-20T10:00:00Z')`,
+		`INSERT INTO chats (id, workspace_id, agent_id, mode, origin, pipeline_run_id) VALUES ('shared-chat', ?, 'shared-agent', 'CHAT', 'ROUTINE', 'shared-run')`,
+	} {
+		if _, err := db.Exec(q, workspace); err != nil {
+			t.Fatalf("seed shared chat: %v", err)
+		}
+	}
+	return "shared-chat"
 }

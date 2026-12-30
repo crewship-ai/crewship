@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -318,7 +317,7 @@ func resolvePersonaPath(p PersonaPaths, layer PersonaLayer) (string, error) {
 	}
 }
 
-// readPersonaFile is a small wrapper over os.ReadFile that treats
+// readPersonaFile is a small wrapper over ReadPlainFile that treats
 // ENOENT as "" (no error). Lets callers reason about "file content"
 // vs "real IO failure" without a fs.ErrNotExist check at every call
 // site.
@@ -326,7 +325,7 @@ func readPersonaFile(path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := ReadPlainFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

@@ -13,7 +13,7 @@ import (
 // 'T' at position 10, so the standup's `created_at >= since` dropped every
 // auto-escalation raised later on since's calendar day.
 func TestConfidenceAutoEscalation_CreatedAtIsRFC3339AndInStandup(t *testing.T) {
-	h, _, wsID, crewID, leadID, workerID := newQueryHandler(t)
+	h, userID, wsID, crewID, leadID, workerID := newQueryHandler(t)
 	missionID := generateCUID()
 	for _, q := range []struct {
 		sql  string
@@ -49,7 +49,7 @@ func TestConfidenceAutoEscalation_CreatedAtIsRFC3339AndInStandup(t *testing.T) {
 		t.Fatalf("created_at %q is not RFC 3339: %v", createdAt, err)
 	}
 
-	escs, err := h.fetchStandupEscalations(t.Context(), crewID, since)
+	escs, err := h.fetchStandupEscalations(t.Context(), crewID, since, &userID)
 	if err != nil {
 		t.Fatal(err)
 	}

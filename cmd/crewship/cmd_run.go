@@ -468,9 +468,6 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 		}
 		return stopEndedUnconfirmedError()
 	}
-	if stop.didTimeOut() {
-		return fmt.Errorf("stop was requested but the run did not confirm it within %s", runStopGrace)
-	}
 	if res.Cancelled {
 		// A confirmed stop: whatever text arrived is the answer, and an empty
 		// reply is not the "agent returned no text" failure below.
@@ -553,6 +550,13 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 		fmt.Fprintf(os.Stderr, "%s[error]%s %s\n", cli.Red, cli.Reset, streamErr)
 		return fmt.Errorf("agent error: %s", streamErr)
 	}
+	// Whatever arrived is printed above; it is not the whole reply.
+	if stop.didTimeOut() {
+		return fmt.Errorf("stop was requested but the run did not confirm it within %s", runStopGrace)
+	}
+	if !gotDone && stop.wasRequested() {
+		return stopLostError()
+	}
 	if text == "" {
 		if readErr != nil {
 			fmt.Fprintf(os.Stderr, "%s[error]%s connection closed before any output: %v\n",
@@ -565,6 +569,12 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 		}
 		fmt.Fprintln(os.Stderr, cli.Red+"[error]"+cli.Reset+" agent returned no text")
 		return fmt.Errorf("agent returned no text")
+	}
+	if !gotDone {
+		if readErr != nil {
+			return fmt.Errorf("connection closed before the reply was complete: %w", readErr)
+		}
+		return fmt.Errorf("stream ended before the reply was complete")
 	}
 	return nil
 }
@@ -711,6 +721,9 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 			if activeRunStop.didTimeOut() {
 				return joinErrs(fmt.Errorf("stop was requested but the run did not confirm it within %s", runStopGrace))
 			}
+			if activeRunStop.wasRequested() {
+				return joinErrs(stopLostError())
+			}
 			return joinErrs(fmt.Errorf("ws read: %w", err))
 		}
 
@@ -728,8 +741,15 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 			}
 			if matched, cancelled := cancellationResult(msg, activeRunStop.chatID, activeRunStop.requestID); matched {
 				flush()
+				why := stopReasonText[cancellationReason(msg)]
 				if !cancelled {
-					return joinErrs(fmt.Errorf("%w: server did not confirm cancellation", errStopUnconfirmed))
+					if why == "" {
+						why = "server did not confirm cancellation"
+					}
+					return joinErrs(fmt.Errorf("%w: %s", errStopUnconfirmed, why))
+				}
+				if why != "" {
+					fmt.Fprintf(os.Stderr, "\n%s[note]%s %s\n", cli.Yellow, cli.Reset, why)
 				}
 				if save != nil && saveErr == nil {
 					saveErr = save.Commit()

@@ -188,6 +188,9 @@ type HostChatResult struct {
 	Status       string
 	ObservedExit *int
 	ExecRefused  bool
+	// NotStarted: creation was admitted, and the runtime was provably never
+	// asked to start the process.
+	NotStarted bool
 }
 
 func (s *Store) FinishHostChat(ctx context.Context, runID string, r HostChatResult) error {
@@ -239,7 +242,9 @@ func (s *Store) FinishHostChat(ctx context.Context, runID string, r HostChatResu
 	if err = tx.QueryRowContext(ctx, `SELECT runtime_phase FROM work_attempts WHERE run_id=? AND work_id=? AND generation=?`, runID, b.WorkID, b.Generation).Scan(&phase); err != nil {
 		return err
 	}
-	known := phase == runtimePhasePlanned || phase == runtimePhaseStarting || r.ObservedExit != nil || r.ExecRefused
+	// A process that was seen has started, whatever the caller concluded.
+	r.NotStarted = r.NotStarted && phase != runtimePhaseConfirmed
+	known := phase == runtimePhasePlanned || phase == runtimePhaseStarting || r.ObservedExit != nil || r.ExecRefused || r.NotStarted
 	target := StateNeedsReconciliation
 	if known {
 		switch r.Status {
@@ -267,6 +272,9 @@ func (s *Store) FinishHostChat(ctx context.Context, runID string, r HostChatResu
 	} else if r.ExecRefused {
 		evidence = "creation_gate_refused"
 		reason = "agent creation gate refused before process creation"
+	} else if r.NotStarted {
+		evidence = "process_not_started"
+		reason = ReasonNotCreated
 	} else {
 		reason = "host turn returned before agent execution was requested"
 	}

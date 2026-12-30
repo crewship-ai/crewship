@@ -185,7 +185,7 @@ func remainingAdminSystemSchemaCatalogV2() map[string]DomainSchema {
 		"POST /api/v1/admin/keeper/judge/test":         {Request: json(map[string]any{"judge_endpoint_url": str(), "judge_model": str()}), Response: keeperTest},
 		"POST /api/v1/admin/keeper/judge/test-hosted":  {Request: json(map[string]any{"provider": str(), "model": str(), "credential_id": str()}), Response: keeperTest},
 		"POST /api/v1/admin/keeper/findings/test":      {Request: json(map[string]any{"workspace_id": str(), "crew_id": str(), "reason": str()}), Response: obj(map[string]any{"inbox_item_id": str(), "recipients": array(obj(map[string]any{"user_id": str(), "email": str(), "name": str(), "role": str()}))})},
-		"POST /api/v1/admin/keeper/review/{slot}/run":  {Request: json(map[string]any{"workspace_id": str(), "crew_id": str(), "agent_id": str(), "skill_id": str(), "tool_name": str(), "tool_args_snippet": str(), "recent_tool_calls": array(str()), "trigger": str(), "failure_snippet": str(), "prior_lesson": str()}), Response: obj(map[string]any{"slot": str(), "decision": str(), "reason": str(), "lesson": str(), "error": str(), "data": free()})},
+		"POST /api/v1/admin/keeper/review/{slot}/run":  {Request: json(map[string]any{"workspace_id": str(), "crew_id": str(), "agent_id": str(), "skill_id": str(), "tool_name": str(), "tool_args_snippet": str(), "recent_tool_calls": array(str()), "trigger": str(), "failure_snippet": str(), "prior_lesson": str()}), Response: obj(map[string]any{"request_id": str(), "decision": str(), "risk_score": integer()})},
 		"GET /api/v1/admin/journal/verify":             {Response: integrity},
 		"GET /api/v1/admin/instance/audit/verify":      {Response: integrity},
 		"GET /api/v1/admin/audit/head":                 {Response: auditHead},

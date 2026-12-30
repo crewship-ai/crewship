@@ -276,6 +276,7 @@ everyone rather than leaving the creator implicit. The chat is promoted to
 | 401 | Not authenticated. |
 | 403 | Caller is not the chat creator or a workspace OWNER/ADMIN. |
 | 404 | Unknown or cross-workspace chat. |
+| 409 | The chat was used for a private artifact. It has to stay private, so nobody can be added and nothing changes. |
 
 ### Remove participant
 
@@ -913,8 +914,8 @@ Authorization: Bearer <share-token>
 
 **Auth:** Dedicated `cshr_` bearer only. A normal session/CLI token and cookies
 do not satisfy this authentication. Each request checks token hash, expiry,
-revocation, current issuer membership/authority and the live chat/agent/crew/
-workspace binding. The token does not authenticate any ordinary API/WS route.
+revocation, current issuer membership/authority (the issuer is neither suspended
+nor a Guest) and the live chat/agent/crew/workspace binding. The token does not authenticate any ordinary API/WS route.
 
 **Request:** `shareId` path parameter. No body; all query parameters are rejected.
 
@@ -1022,9 +1023,9 @@ intent. Existing workspace automations still apply to created issues.
 
 Workspace bundle restores preserve source and operation receipts, so a same-key
 confirmation retry returns its original accepted outcome without repeating effects.
-A workspace fork remaps proposal/chat/agent/workspace and typed item/outcome
-references while retaining historical run/trigger IDs. Imported receipts grant
-no execution authority. Because fork IDs change request intent, an original
+This version does not restore a bundle as a copy. A copy an earlier release made
+has its own proposal/chat/agent/workspace and typed item/outcome references while retaining historical run/trigger IDs. Imported receipts grant
+no execution authority. Because its IDs change request intent, an original
 source key may return 409; terminal sources remain terminal and never create
 issues again.
 ## Source-backed decision cards

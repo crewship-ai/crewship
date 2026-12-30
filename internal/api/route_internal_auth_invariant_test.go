@@ -2,7 +2,6 @@ package api
 
 import (
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -59,23 +58,14 @@ type internalRouteMatch struct {
 	rawLine string // single line, for the error message
 }
 
-// findInternalRoutes scans every non-test router_*.go file for
-// /api/v1/internal/* registrations. Scanning all router_*.go files (not just
-// router_internal.go) mirrors TestNoLegacyAuthedMutationRegistration's glob:
-// today every internal route happens to live in router_internal.go, but the
-// invariant this test enforces is about the route table, not about which
-// file it's declared in — a future internal route wired from a different
-// router_*.go file must be caught the same way.
+// findInternalRoutes scans every file that registers routes, found by content
+// like the mutation and read invariants do. It used to glob router_*.go, which
+// missed the internal routes registered in pages_internal*.go, gridcraft.go and
+// mooring.go.
 func findInternalRoutes(t *testing.T) []internalRouteMatch {
 	t.Helper()
 
-	routerFiles, err := filepath.Glob("router_*.go")
-	if err != nil {
-		t.Fatalf("glob router files: %v", err)
-	}
-	if len(routerFiles) == 0 {
-		t.Fatal("no router_*.go files found — test is looking in the wrong directory")
-	}
+	routerFiles := routeRegistrarFiles(t)
 
 	var matches []internalRouteMatch
 	checked := 0
@@ -121,7 +111,7 @@ func findInternalRoutes(t *testing.T) []internalRouteMatch {
 		}
 	}
 	if checked == 0 {
-		t.Fatal("no non-test router_*.go files were scanned")
+		t.Fatal("no route-registering files were scanned")
 	}
 	return matches
 }
@@ -148,6 +138,44 @@ func TestEveryInternalRouteRequiresInternalAuth(t *testing.T) {
 	if len(offenders) > 0 {
 		t.Fatalf("%d /api/v1/internal/* route(s) registered without the internalAuth(...) wrapper — every internal route must run through requireInternal (the sidecar's X-Internal-Token gate) at registration:\n%s",
 			len(offenders), strings.Join(offenders, "\n"))
+	}
+}
+
+// internalAuthDefinition finds a local internalAuth wrapper. A file may build
+// its own (gridcraft.go and mooring.go do), and the route check above trusts the
+// name, so each definition has to reach requireInternal.
+var internalAuthDefinition = regexp.MustCompile(`internalAuth\s*(?::=|=)`)
+
+func TestEveryInternalAuthWrapperUsesRequireInternal(t *testing.T) {
+	found := 0
+	for _, f := range routeRegistrarFiles(t) {
+		lines := strings.Split(readPackageFile(t, f), "\n")
+		for i, line := range lines {
+			if !internalAuthDefinition.MatchString(line) || strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			found++
+			if !strings.Contains(strings.Join(lines[i:min(i+3, len(lines))], " "), ".requireInternal(") {
+				t.Errorf("%s:%d: internalAuth is defined without requireInternal: %s", f, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	if found < 3 {
+		t.Fatalf("found %d internalAuth definitions, expected at least 3; the pattern has stopped matching", found)
+	}
+}
+
+// The files outside router_*.go that register internal routes. If one of them
+// drops out of the scan, a route in it could lose its wrapper unnoticed.
+func TestInternalRouteScanCoversEveryRegistrar(t *testing.T) {
+	seen := map[string]bool{}
+	for _, m := range findInternalRoutes(t) {
+		seen[m.file] = true
+	}
+	for _, f := range []string{"router_internal.go", "pages_internal.go", "pages_internal_save.go", "gridcraft.go", "mooring.go"} {
+		if !seen[f] {
+			t.Errorf("no internal route found in %s", f)
+		}
 	}
 }
 

@@ -54,6 +54,9 @@ func (h *OAuthHandler) Initiate(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "credential_id is required")
 		return
 	}
+	if !h.requireOAuthFlowCredential(w, r, req.CredentialID) {
+		return
+	}
 
 	// Load credential OAuth config
 	cred, err := h.loadOAuthCredential(r.Context(), req.CredentialID, workspaceID)
@@ -242,6 +245,9 @@ func (h *OAuthHandler) Exchange(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "credential_id and code are required")
 		return
 	}
+	if !h.requireOAuthFlowCredential(w, r, req.CredentialID) {
+		return
+	}
 
 	// PKCE source. A request must carry a state from Initiate or Loopback, a
 	// code_verifier of its own, or both:
@@ -362,6 +368,9 @@ func (h *OAuthHandler) Loopback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &req); err != nil || req.CredentialID == "" {
 		replyError(w, http.StatusBadRequest, "credential_id is required")
+		return
+	}
+	if !h.requireOAuthFlowCredential(w, r, req.CredentialID) {
 		return
 	}
 

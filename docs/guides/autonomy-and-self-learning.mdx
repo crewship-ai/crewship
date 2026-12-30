@@ -129,8 +129,8 @@ Every arm — refused, held or allowed — writes an audit row carrying `decisio
 
 The F4.2 behavior monitor (Keeper Phase 2) samples tool calls — one in every N per crew, N from the workspace's [watchdog governance](/guides/keeper#watchdog-governance-per-workspace), default 5 — and runs them through a `behavior_evaluator`. The evaluator returns `ALLOW | WARN | DENY | ESCALATE`. `behavior_mode` controls what `DENY` means:
 
-- **`warn`** (default) — `DENY` is degraded to `WARN`; the agent's tool call has already run and nothing is interrupted. Recommended for new crews — false positives don't break workflows.
-- **`block`** — `DENY` is a *block* verdict. Recommended for crews with established behavior-monitor confidence (the operator has seen the warn-mode signal pattern for weeks and is ready to trust DENY as a real signal).
+- **`warn`** (default) — `DENY` is recorded and routed like `WARN`; the agent's tool call has already run and nothing is interrupted. Recommended for new crews — false positives don't break workflows.
+- **`block`** — `DENY` is flagged: a blocking inbox item at `strict` and `guided`, only a record at `trusted`. The agent is not stopped. The settings call it "Flag denials (agent continues)". Recommended for crews with established behavior-monitor confidence (the operator has seen the warn-mode signal pattern for weeks and is ready to trust DENY as a real signal).
 
 <Warning>
   **Detection, not authorization — but every verdict is recorded.** The
@@ -217,7 +217,7 @@ crewship agent update viktor --self-learning=false --learning-reason "drift obse
 Crew: `autonomy=trusted, behavior_mode=warn`
 Agent in crew: `self_learning_enabled=0`
 
-A tool call fires that the F4.2 behavior monitor flags as `DENY`. Because `behavior_mode=warn`, the DENY → non-blocking inbox + agent proceeds. Operator sees the warn later.
+A tool call fires that the F4.2 behavior monitor flags as `DENY`. Because `behavior_mode=warn`, the DENY → non-blocking inbox item, and the agent continues. Operator sees the warn later.
 
 Same agent later fails a task. The F4.4 negative-learning evaluator decides the failure is worth a `kind=negative` lesson. Crew autonomy is `trusted` → policy returns `auto_log_journal` (i.e. would auto-apply). BUT `self_learning_enabled=0` → demoted to blocking inbox. Operator reviews the proposed lesson, edits or approves.
 
@@ -230,7 +230,7 @@ Result: agent acts freely day-to-day (autonomy=trusted), the operator sees anti-
 Crew: `autonomy=full, behavior_mode=warn`
 Agent in crew: `self_learning_enabled=1`
 
-Everything auto-applies — tool calls, lessons, persona suggestions. The behavior monitor still warns on anti-patterns (operator sees them in the inbox) but nothing blocks. Use for power-team workflows where the operator has explicitly pre-approved the agent's mandate.
+Everything auto-applies — tool calls, lessons, persona suggestions. The behavior monitor still records anti-patterns (`crewship keeper` and the reviews panel show them), but a WARN or DENY adds no inbox item. Use for power-team workflows where the operator has explicitly pre-approved the agent's mandate.
 
 </Accordion>
 

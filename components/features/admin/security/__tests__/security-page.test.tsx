@@ -8,14 +8,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react"
 
-const h = vi.hoisted(() => ({ apiFetch: vi.fn(), resolve: null as null | ((u: string, i?: RequestInit) => unknown), ws: "ws-a" as string | null, admin: true as boolean | null }))
+const h = vi.hoisted(() => ({ apiFetch: vi.fn(), resolve: null as null | ((u: string, i?: RequestInit) => unknown), ws: "ws-a" as string | null, live: "connected", admin: true as boolean | null }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...a: unknown[]) => h.apiFetch(...a) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: h.ws, loading: false, workspaces: [{ id: "ws-a", name: "Dess", slug: "dess", currentUserRole: "OWNER" }] }) }))
 vi.mock("@/hooks/use-auth", () => ({ useIsInstanceAdmin: () => h.admin }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 vi.mock("@/app/(dashboard)/admin/hooks/use-admin-websocket", () => ({
-  useAdminWebSocket: () => ({ keeperLiveEvents: [], keeperWsStatus: "connected" }),
+  useAdminWebSocket: () => ({ keeperLiveEvents: [], keeperWsStatus: h.live }),
 }))
 vi.mock("@/components/features/admin/keeper-judge-card", () => ({ KeeperJudgeCard: () => <div data-testid="card-judge" /> }))
 vi.mock("@/components/features/admin/keeper-profile-card", () => ({ KeeperProfileCard: () => <div data-testid="card-rules" /> }))
@@ -85,7 +85,7 @@ const puts = () => h.apiFetch.mock.calls.filter(([, init]) => (init as RequestIn
 
 beforeEach(() => {
   cleanup()
-  h.ws = "ws-a"; h.admin = true; h.resolve = null
+  h.live = "connected"; h.ws = "ws-a"; h.admin = true; h.resolve = null
   window.history.replaceState(null, "", "/admin/security")
   h.apiFetch.mockReset()
   h.apiFetch.mockImplementation(defaultImpl)
@@ -124,7 +124,7 @@ async function defaultImpl(u: string, init?: RequestInit) {
     if (/\/api\/v1\/admin\/keeper\/requests\/[^/]+\/resolve/.test(url)) return h.resolve ? h.resolve(url, init) : res({ ok: true })
     if (url.startsWith("/api/v1/crews")) return res([{ id: "c1", name: "Research" }])
     if (url.startsWith("/api/v1/agents")) return res([{ id: "a1", name: "Scout", crew_id: "c1" }])
-    if (url.startsWith("/api/v1/admin/keeper/ask")) return res({ request_id: "kr9", decision: "ALLOW", risk_score: 2, reason: "Bound credential." })
+    if (url.startsWith("/api/v1/admin/keeper/ask")) return res({ request_id: "kr9", decision: "ALLOW", risk_score: 2, security_level: 2 })
     if (url.startsWith("/api/v1/admin/instance/keeper/health")) return res(HEALTH)
     return res({})
 }
@@ -260,7 +260,9 @@ describe("Overview", () => {
     const card = await screen.findByRole("region", { name: "Latest decisions" })
     await waitFor(() => expect(within(card).getAllByRole("button", { name: /POSTGRES_PASSWORD|Behaviour/ }).length).toBeGreaterThan(1))
     fireEvent.click(within(card).getAllByRole("button", { name: /POSTGRES_PASSWORD/ })[0])
-    expect(await screen.findByRole("region", { name: "Judge prompt" })).toBeInTheDocument()
+    expect(await screen.findByText(/they are not shown here/)).toBeInTheDocument()
+    // The fixture still carries them, as an older server would.
+    for (const words of [/PROMPT key/, /check the database/, /Low risk\./]) expect(screen.queryByText(words)).toBeNull()
   })
 })
 
@@ -318,17 +320,16 @@ describe("Activity", () => {
     await waitFor(() => expect(screen.getByText("All 30 shown")).toBeInTheDocument())
   })
 
-  it("opens a record with secrets redacted and the history of that request, asked in the request's own workspace", async () => {
+  it("opens a record without what the judge was given and answered, and with the history of that request, asked in the request's own workspace", async () => {
     await open()
     const table = await screen.findByRole("region", { name: "Activity" })
     await waitFor(() => expect(within(table).getAllByText("POSTGRES_PASSWORD").length).toBeGreaterThan(0))
     fireEvent.click(within(table).getAllByText("POSTGRES_PASSWORD")[0])
-    const prompt = await screen.findByRole("region", { name: "Judge prompt" })
-    expect(prompt).not.toHaveTextContent("abcdefghijklmnopqrstuvwxyz0123")
-    expect(prompt).toHaveTextContent("REDACTED")
     const history = await screen.findByRole("region", { name: "History of this request" })
     await waitFor(() => expect(history).toHaveTextContent("Waiting"))
     expect(history).toHaveTextContent("Allowed")
+    // An older server still sends both. Neither they nor a key in them is shown.
+    for (const words of ["abcdefghijklmnopqrstuvwxyz0123", "PROMPT key", '"decision"']) expect(document.body).not.toHaveTextContent(words)
     expect(h.apiFetch.mock.calls.map(([u]) => String(u)).some((u) => /\/keeper\/requests\/k\d\/events\?workspace_id=ws-/.test(u))).toBe(true)
   })
 
@@ -368,7 +369,8 @@ describe("Activity", () => {
       fireEvent.click(await screen.findByRole("radio", { name: "Allowed" }))
       await waitFor(() => expect(reqURLs().some((u) => u.includes("decision=ALLOW"))).toBe(true))
       fireEvent.click(within(table).getAllByText("POSTGRES_PASSWORD")[0])
-      await screen.findByRole("region", { name: "Judge prompt" })
+      const history = await screen.findByRole("region", { name: "History of this request" })
+      await waitFor(() => expect(history).toHaveTextContent("Allowed"))
       expect(screen.queryByRole("region", { name: "Decide" })).toBeNull()
     })
 
@@ -394,6 +396,7 @@ describe("Activity", () => {
       fireEvent.change(within(dialog).getByLabelText(/What the agent says/), { target: { value: "Check the database" } })
       fireEvent.click(within(dialog).getByRole("button", { name: "Ask the judge" }))
       expect(await within(dialog).findByTestId("ask-answer")).toHaveTextContent("Allowed")
+      expect(within(dialog).getByTestId("ask-answer")).toHaveTextContent("The reason is not shown.")
       const call = h.apiFetch.mock.calls.find(([u]) => String(u).startsWith("/api/v1/admin/keeper/ask"))!
       expect(String(call[0])).toContain("workspace_id=ws-a")
       expect(JSON.parse(String((call[1] as RequestInit).body))).toMatchObject({ requesting_agent_id: "a1", requesting_crew_id: "c1", credential_id: "cr1", intent: "Check the database" })
@@ -627,5 +630,15 @@ describe("New workspaces, an operation of its own", () => {
     saveBar()
     await screen.findByRole("alertdialog")
     expect(defaultsPuts()[0]).toEqual({ dry_run: true, set: { watch_presets: ["credentials"] } })
+  })
+})
+
+describe("live updates the person may not have", () => {
+  it.each([["denied", true], ["connected", false]])("%s", async (live, told) => {
+    h.live = live as string
+    window.history.replaceState(null, "", "/admin/security?view=activity")
+    render(<SecurityPage />)
+    await screen.findByRole("region", { name: "Activity" })
+    expect(screen.queryByText(/Live updates of the Keeper log are for owners and admins/) !== null).toBe(told)
   })
 })

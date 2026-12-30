@@ -120,7 +120,7 @@ func TestRestoreBackupReportsEnvironments(t *testing.T) {
 	}
 	restore := func(ops *fakeEnvOps) *RestoreResult {
 		t.Helper()
-		out, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+		out, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 			Path: res.Path, Actor: covAdminActor(), DryRun: true, DockerOps: ops,
 			ContainerFor: func(_, slug string) string { return "ctr-" + slug },
 		})

@@ -6,8 +6,18 @@ import (
 	"fmt"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+
 	"github.com/crewship-ai/crewship/internal/runoutput"
 )
+
+// ErrStopRefused reports a stop signal the container's system did not let
+// through. The agent goes on working; repeating the same signal changes nothing.
+var ErrStopRefused = errors.New("the container's security rules refused the stop signal")
+
+// ErrStopUnsupported joins ErrStopRefused when nothing outside the container is
+// verified to end this CLI on this runtime either, so nothing was tried.
+var ErrStopUnsupported = errors.New("stopping this agent is not verified on this container runtime")
 
 // confirmLegacyRunStop never treats a tmux acknowledgement as proof that the
 // original provider exec exited. Both identities must be confirmed under one
@@ -43,6 +53,11 @@ func (o *Orchestrator) legacyRunStoppedOnce(ctx context.Context, location RunLoc
 		return false, 0, err
 	}
 	running, code, err := o.container.ExecInspect(ctx, execID)
+	if cerrdefs.IsNotFound(err) && o.runIsRecorded(location.RunID) {
+		// The runtime has dropped the exec's record. The CLI's recorded process
+		// is proven gone; only its exit code is lost.
+		return true, -1, nil
+	}
 	if err != nil {
 		return false, 0, fmt.Errorf("inspect cancelled execution: %w", err)
 	}

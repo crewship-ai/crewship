@@ -1,5 +1,14 @@
 import { apiFetch } from "@/lib/api-fetch"
 
+// The server's codes for "this person may not approve this credential request".
+// Its other 403s (a role, a session) say nothing about the approval.
+const APPROVAL_REFUSALS = ["self_approval", "requester_unknown", "owner_unknown", "approver_unknown"]
+
+/** True when the server refused this person's approval, so asking again is no use. */
+export function isApprovalRefusal(status: number, body: { code?: unknown } | null): boolean {
+  return status === 403 && typeof body?.code === "string" && APPROVAL_REFUSALS.includes(body.code)
+}
+
 // escalationResolve — PATCHes the real escalation lifecycle endpoint
 // (the source of truth), NOT the inbox row. Used by the inbox detail so
 // an agent escalation gets a genuine approve/reject decision instead of
@@ -10,7 +19,7 @@ export async function escalationResolve(
   action: "approve" | "reject",
   resolution: string,
   workspaceID: string,
-): Promise<{ ok: true; note?: string } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; note?: string } | { ok: false; error: string; status: number; approvalRefused?: true }> {
   try {
     // workspace_id MUST be on the query string: the RequireWorkspace middleware
     // reads it from the URL (query/path), not the request body, and rejects with
@@ -24,11 +33,12 @@ export async function escalationResolve(
       },
     )
     if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as { error?: string } | null
+      const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null
       return {
         ok: false,
         error: body?.error ?? `Resolve failed (${res.status})`,
         status: res.status,
+        ...(isApprovalRefusal(res.status, body) ? { approvalRefused: true as const } : {}),
       }
     }
     // note: what the decision did not do, e.g. a rejected credential that was
@@ -53,7 +63,7 @@ export async function escalationSupplyCredential(
   opts: { name?: string; type?: string; securityLevel?: number } = {},
 ): Promise<
   | { ok: true; credential: { id: string; name: string; handle_only: boolean; granted: boolean } | null }
-  | { ok: false; error: string; status: number }
+  | { ok: false; error: string; status: number; approvalRefused?: true }
 > {
   try {
     const res = await apiFetch(
@@ -70,8 +80,9 @@ export async function escalationSupplyCredential(
       },
     )
     if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as { error?: string } | null
-      return { ok: false, error: body?.error ?? `Supply failed (${res.status})`, status: res.status }
+      const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null
+      return { ok: false, error: body?.error ?? `Supply failed (${res.status})`, status: res.status,
+        ...(isApprovalRefusal(res.status, body) ? { approvalRefused: true as const } : {}) }
     }
     const body = (await res.json().catch(() => null)) as {
       credential?: { id: string; name: string; handle_only: boolean; granted: boolean }

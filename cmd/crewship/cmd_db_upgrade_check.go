@@ -35,7 +35,7 @@ Exit 0 includes warnings, 5 means a proven conflict, 1 an incomplete check.`,
 		offline, _ := cmd.Flags().GetBool("offline-copy")
 		report := inspectUpgrade(cmdContext(cmd), target.Path, offline)
 		if err := newFormatter().AutoHuman(report, func() {
-			fmt.Printf("Upgrade check   complete=%t   blocked=%t\nDatabase bytes  %d   available bytes  %d\n", report.Complete, report.Blocked, report.DatabaseBytes, report.AvailableBytes)
+			fmt.Printf("Upgrade check   complete=%t   blocked=%t\nDatabase bytes  %d   required free bytes  %d   available bytes  %d\n", report.Complete, report.Blocked, report.DatabaseBytes, report.RequiredBytes, report.AvailableBytes)
 			for _, f := range report.Findings {
 				fmt.Printf("%-12s %-26s %d  %s\n", f.Severity, f.Code, f.Count, f.Action)
 			}

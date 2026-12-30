@@ -152,6 +152,9 @@ type Server struct {
 	bgStopsMu sync.Mutex
 	bgStops   []func()
 
+	// workDispatcher is the dispatcher of agent work, see OwnWorkDispatcher.
+	workDispatcher *workDispatcher
+
 	// fileJournalPtr is the pointer the file-watcher closure dereferences
 	// to emit file.written entries. Stored on the struct (instead of a
 	// local in New()) so Shutdown can clear it BEFORE journalWriter.Close
@@ -1235,7 +1238,7 @@ func (s *Server) mountAPIRouter(
 		// orchestrator's tappedHandler can pick it up via
 		// behaviorhook.Get() on the hot path. nil evaluator → hook
 		// no-ops (Hook.MaybeEvaluate guards), so absence is safe.
-		registerBehaviorHook(evals.behavior, apiRouter.PolicyResolver(), logger)
+		registerBehaviorHook(evals.behavior, apiRouter.PolicyResolver(), deps.DB, logger)
 		// Stash the evaluators so cmd_start.go can register the daily
 		// SkillReview + MemoryHealthCheck cron routines via
 		// Server.RegisterKeeperRoutines once the scheduler is up.
@@ -1356,6 +1359,7 @@ func buildOrchestrator(cfg *config.Config, logger *slog.Logger, ctr provider.Con
 	work.ConfigureServerTotal(orch.MaxConcurrentRuns())
 	orch.SetHostOutputRoot(cfg.Storage.RunOutputPath)
 	orch.SetCredentialDeliveryFlags(cfg.Credentials.DeliveryV2, cfg.Credentials.MCPGatewayV1)
+	orch.SetGitHubBroker(cfg.Credentials.GitHubBroker)
 	orch.SetHostOutputCapacity(cfg.Storage.RunOutputMaxBytes, cfg.Storage.RunOutputMaxRuns)
 	if managed, ok := ctr.(interface {
 		SetRuntimeIdleVerifier(func(context.Context, string, string) error)

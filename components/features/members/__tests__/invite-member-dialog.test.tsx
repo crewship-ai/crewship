@@ -1,4 +1,3 @@
-import { setPublicOrigin } from "@/lib/public-address"
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest"
 import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react"
 
@@ -357,7 +356,7 @@ describe("InviteMemberDialog — abilities", () => {
 it("creates a Guest with selected initial grants in one request", async () => {
   cleanup();apiFetch.mockReset()
   apiFetch.mockImplementation(async (_url:string,init?:RequestInit)=>init?.method==="POST"
-    ?jsonResponse({token:"test-token",email:"guest@example.test"},201)
+    ?jsonResponse({id:"i1",email:"guest@example.test",delivery:"email"},201)
     :jsonResponse([{id:"routine-1",name:"Shared routine"}]))
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   render(<QueryClientProvider client={client}><InviteMemberDialog workspaceId="ws1" /></QueryClientProvider>)
@@ -460,20 +459,33 @@ describe("the next person typed while one is being added", () => {
   })
 })
 
-it("gives a Guest a link with the server's public address", async () => {
+it.each([
+  ["by email", { delivery: "email" }, /on its way to that address/],
+  ["through an administrator", { delivery: "administrator", contacts: ["root@example.com"] }, /Ask root@example\.com to check the person/],
+])("an invitation shows where it goes %s, never a link or whether an account exists", async (_, extra, text) => {
   apiFetch.mockReset()
-  apiFetch.mockImplementation(async (_: string, init?: RequestInit) => init?.method === "POST"
-    ? jsonResponse({ token: "test-token", email: "guest@example.test" }, 201)
-    : jsonResponse([]))
-  setPublicOrigin("https://crew.example.com")
-  try {
-    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><InviteMemberDialog workspaceId="ws1" onInvited={vi.fn()} /></QueryClientProvider>)
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }))
-    fireEvent.change(await screen.findByLabelText(/Email address/), { target: { value: "guest@example.test" } })
-    fireEvent.click(screen.getByLabelText("Guest access"))
-    fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
-    expect(await screen.findByDisplayValue("https://crew.example.com/join#invitation_token=test-token")).toBeInTheDocument()
-  } finally { setPublicOrigin("") }
+  apiFetch.mockResolvedValue(jsonResponse({ status: "invited", invitation_id: "i1", email: "new@example.com", role: "MEMBER", ...extra }, 202))
+  await submit()
+  expect(await screen.findByText(text)).toBeInTheDocument()
+  expect(screen.getByRole("heading", { name: "Invitation created" })).toBeInTheDocument()
+  expect(screen.queryByLabelText("Setup link")).toBeNull()
+  expect(screen.queryByText(/account/i)).toBeNull()
+})
+
+it("asks before inviting an administrator", async () => {
+  apiFetch.mockReset()
+  apiFetch.mockResolvedValue(jsonResponse({ status: "invited", email: "boss@example.com", delivery: "email" }, 202))
+  render(<InviteMemberDialog workspaceId="ws1" callerRole="OWNER" />)
+  fireEvent.click(screen.getByRole("button", { name: "Add member" }))
+  fireEvent.change(await screen.findByLabelText(/Email address/), { target: { value: "boss@example.com" } })
+  fireEvent.click(screen.getByRole("radio", { name: "Admin" }))
+  fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
+  expect(await screen.findByText(/Confirm that this person/)).toBeInTheDocument()
+  expect(apiFetch).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByLabelText(/is to administer the workspace/))
+  fireEvent.click(screen.getByRole("button", { name: /^(add|create|send)/i }))
+  await waitFor(() => expect(apiFetch).toHaveBeenCalled())
+  expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toMatchObject({ role: "ADMIN", confirm_admin: true })
 })
 
 it("does not ask for a Guest's name, which the invitation would drop", () => {

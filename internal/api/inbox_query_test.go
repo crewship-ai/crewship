@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,7 +109,8 @@ func inboxQueryFixture(t *testing.T) (*InboxHandler, string, string) {
 }
 
 func TestInboxHandler_List_ServerFilters(t *testing.T) {
-	h, userID, wsID := inboxQueryFixture(t)
+	fixture, userID, wsID := inboxQueryFixture(t)
+	h := NewInboxHandler(readerDB(t, fixture.db), newTestLogger(), nil)
 	now := inboxQueryNow.Format(time.RFC3339)
 	dayEnd := inboxQueryNow.Add(10 * time.Hour).Format(time.RFC3339)
 	cases := []struct {
@@ -326,5 +328,32 @@ func TestInboxHandler_List_CursorPaging(t *testing.T) {
 	_ = json.Unmarshal(body, &p2)
 	if !reflect.DeepEqual(append(p1.ids(), p2.ids()...), []string{"old-0", "old-1", "old-2", "old-3", "old-4"}) || p2.NextCursor != "" {
 		t.Errorf("filtered walk = %v + %v (next %q)", p1.ids(), p2.ids(), p2.NextCursor)
+	}
+}
+
+// One item whose payload is not JSON must not take the list or the counts away
+// from everybody.
+func TestInboxWithAPayloadThatIsNotJSON(t *testing.T) {
+	db := setupTestDB(t)
+	owner := seedTestUser(t, db)
+	ws := seedTestWorkspace(t, db, owner)
+	for id, payload := range map[string]any{"cut": "{", "empty": "", "fine": `{"agent_slug":"atlas"}`} {
+		execOrFatal(t, db, `INSERT INTO inbox_items(id,workspace_id,kind,source_id,title,state,blocking,payload_json) VALUES(?,?,'escalation',?,'zebra','unread',1,?)`, id, ws, "source-"+id, payload)
+	}
+	h := NewInboxHandler(db, newTestLogger(), nil)
+	for _, query := range []string{"", "?q=zebra", "?q=atlas", "?space=action", "?space=updates", "?attention=input", "?deadline=today", "?deadline=none", "?crew=c1", "?agent=atlas"} {
+		for name, handler := range map[string]http.HandlerFunc{"list": h.List, "counts": h.Counts} {
+			rec := httptest.NewRecorder()
+			handler(rec, withWorkspaceUser(httptest.NewRequest(http.MethodGet, "/api/v1/inbox"+query, nil), owner, ws, "OWNER"))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s %s: %d %s", name, query, rec.Code, rec.Body)
+			}
+			if name == "list" && query == "?q=zebra" && strings.Count(rec.Body.String(), `"title":"zebra"`) != 3 {
+				t.Errorf("search finds %s", rec.Body)
+			}
+			if name == "list" && query == "" && !strings.Contains(rec.Body.String(), `"escalation":3`) {
+				t.Errorf("the list lost its counts: %s", rec.Body)
+			}
+		}
 	}
 }

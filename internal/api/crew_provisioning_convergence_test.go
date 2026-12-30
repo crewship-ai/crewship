@@ -233,7 +233,7 @@ func TestProvisioningLatestIndependentCrewsStopWhileRateLimited(t *testing.T) {
 		t.Fatal("pending builds did not stop")
 	}
 	for _, id := range ids {
-		if job := h.jobs[id]; job.Status != "failed" || !strings.Contains(job.Error, "canceled") {
+		if job := h.jobs[id]; job.Status != "failed" || !strings.Contains(job.Error, "it was stopped before it finished") {
 			t.Errorf("%s: %s %s", id, job.Status, job.Error)
 		}
 	}

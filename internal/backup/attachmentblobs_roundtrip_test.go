@@ -86,7 +86,7 @@ func TestBackupRestore_AttachmentBlobsRoundTrip(t *testing.T) {
 
 	target := openMigratedDB(t)
 	targetRoot := filepath.Join(t.TempDir(), "target-storage")
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:           created.Path,
 		Passphrase:     passphrase,
 		Actor:          backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
@@ -125,7 +125,7 @@ func TestBackupRestore_AttachmentBlobsLandUnderForkedWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
-	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: "fork-attachment-passphrase-123", AsWorkspace: "e2e-fork",
 		Actor:          backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 		AttachmentRoot: root,
@@ -178,7 +178,7 @@ func TestCreateBackup_MissingAttachmentBlobIsRecorded(t *testing.T) {
 
 	// The restore report says the same thing again.
 	target := openMigratedDB(t)
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path: created.Path, Passphrase: "missing-attachment-passphrase-1",
 		Actor:          backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 		AttachmentRoot: filepath.Join(t.TempDir(), "target"),
@@ -215,7 +215,7 @@ func TestRestore_AttachmentBlobNeverOverwritesADifferentFile(t *testing.T) {
 	if err := os.WriteFile(dst, []byte("something else"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path: created.Path, Passphrase: "conflict-attachment-passphrase",
 		Actor:          backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 		AttachmentRoot: targetRoot,
@@ -345,7 +345,7 @@ func TestBackupRestore_BlobChatAttachmentRoundTrip(t *testing.T) {
 	}
 	target := openMigratedDB(t)
 	targetRoot := filepath.Join(t.TempDir(), "target-storage")
-	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	if _, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, AttachmentRoot: targetRoot,
 		Actor: backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 	}); err != nil {

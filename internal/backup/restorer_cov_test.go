@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/testutil/emptycrew"
 )
 
 // payloadEntry describes one entry for buildPayloadTarZst.
@@ -396,6 +398,7 @@ func TestStorageOrDefault(t *testing.T) {
 // method was called" is now "which ExtractSpec.User the section was
 // extracted under" — the same distinction, recorded per call.
 type restoreRecOps struct {
+	emptycrew.Crew
 	copyToDst []string
 
 	copyPathDst  []string
@@ -424,10 +427,11 @@ func (r *restoreRecOps) CopyTo(_ context.Context, _ string, dst string, content 
 }
 func (r *restoreRecOps) CopyToPath(_ context.Context, _ string, spec ExtractSpec, content io.Reader) error {
 	_, _ = io.Copy(io.Discard, content)
-	if err := r.copyPathErr[spec.Dest]; err != nil {
+	dest := emptycrew.Dest(spec.Dest)
+	if err := r.copyPathErr[dest]; err != nil {
 		return err
 	}
-	r.copyPathDst = append(r.copyPathDst, spec.Dest)
+	r.copyPathDst = append(r.copyPathDst, dest)
 	r.copyPathUser = append(r.copyPathUser, spec.User)
 	return nil
 }

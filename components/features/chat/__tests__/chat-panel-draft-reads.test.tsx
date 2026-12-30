@@ -165,7 +165,7 @@ describe("ChatPanel — a draft is not read before it exists (#4369)", () => {
     profileAnswer = { mode: "restricted", audience: "group" }
     await sendFirst()
     await waitFor(() => expect(seen.profile).toBe("restricted"))
-    expect(await screen.findByText(/Shared conversation: messages are visible to the explicit participants/)).toBeInTheDocument()
+    expect(await screen.findByText(/Shared conversation: messages are visible to its participants and to workspace owners, admins and managers/)).toBeInTheDocument()
     expect(trustedOnlyReads()).toEqual([])
     expect(notFound).toEqual([])
   })
@@ -181,5 +181,30 @@ describe("ChatPanel — a draft is not read before it exists (#4369)", () => {
     await waitFor(() => expect(readsOf("draft-1", "execution-profile")).toHaveLength(1))
     expect(sendMessage).not.toHaveBeenCalled()
     expect(seen.profile).toBe("pending")
+  })
+
+  it("shows no message field until the right to write is known", async () => {
+    rows.add("draft-1")
+    const { rerender } = render(<ChatPanel {...panelProps} mayWrite="checking" />)
+    expect(await screen.findByText("Checking whether you can write in this chat…")).toBeInTheDocument()
+    expect(screen.queryByRole("textbox")).toBeNull()
+
+    const again = vi.fn()
+    rerender(<ChatPanel {...panelProps} mayWrite="failed" onRetryMayWrite={again} />)
+    expect(await screen.findByText(/We couldn’t check whether you can write in this chat/)).toBeInTheDocument()
+    expect(screen.queryByRole("textbox")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(again).toHaveBeenCalledTimes(1)
+
+    rerender(<ChatPanel {...panelProps} mayWrite="yes" />)
+    expect(await screen.findByRole("textbox")).toBeInTheDocument()
+  })
+
+  it("a chat read through a role says so and offers nothing to write with", async () => {
+    rows.add("draft-1")
+    render(<ChatPanel {...panelProps} mayWrite="no" />)
+    expect(await screen.findByText(/You can read this chat because you manage this workspace, and your reading is recorded/)).toBeInTheDocument()
+    expect(screen.queryByRole("textbox")).toBeNull()
+    expect(screen.queryByText(/Ask your administrator for chat access/)).toBeNull()
   })
 })

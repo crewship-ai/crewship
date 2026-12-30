@@ -142,13 +142,13 @@ func (f *controlLifecycleFake) Exec(_ context.Context, cfg provider.ExecConfig) 
 		if f.mode == "nonzero" {
 			run.exit = 7
 		}
-		run.groupLive = f.mode == "live-child" || f.mode == "cancel" || f.mode == "stop-unknown"
+		run.groupLive = f.mode == "live-child" || f.mode == "cancel" || f.mode == "stop-detached" || f.mode == "stop-unknown"
 		f.execs[id] = &controlFakeExec{kind: "run", run: run, code: run.exit}
 		if f.mode == "replacement" {
 			f.objects[dir+"-moved"] = f.objects[dir]
 			f.objects[dir] = &controlFakeDir{owner: "sibling", device: "7", inode: "100", files: map[string]string{"keep": "replacement preserved"}}
 		}
-		if f.mode == "cancel" || f.mode == "stop-unknown" {
+		if f.mode == "cancel" || f.mode == "stop-unknown" || f.mode == "stop-detached" {
 			pr, pw := io.Pipe()
 			// No writer goroutine: closing both pipe endpoints joins the reader.
 			blocking := controlFakeBlockingReader{reader: pr, once: &f.prefixOnce, ready: f.prefixDrained}
@@ -190,6 +190,9 @@ func (f *controlLifecycleFake) Exec(_ context.Context, cfg provider.ExecConfig) 
 		}
 		if f.mode == "stop-unknown" {
 			code = 1
+		} else if f.mode == "stop-detached" {
+			run.groupLive = false
+			code = scriptLeftProcess
 		} else {
 			run.groupLive = false
 		}
@@ -318,10 +321,12 @@ func TestRunScriptControlLifecycle(t *testing.T) {
 }
 
 func TestRunScriptControlCancellation(t *testing.T) {
-	for _, mode := range []string{"cancel", "stop-unknown"} {
+	for _, mode := range []string{"cancel", "stop-unknown", "stop-detached"} {
 		t.Run(mode, func(t *testing.T) {
 			fake := newControlLifecycleFake(mode)
 			ctx, cancel := context.WithCancel(context.Background())
+			left := false
+			ctx = WithLeftoverNotice(ctx, func() { left = true })
 			done := make(chan error, 1)
 			go func() {
 				_, err := newScriptTestRunner(fake).RunScript(ctx, ScriptRunRequest{AuthorCrewID: "crew_1", Interpreter: "sh", Path: "/crew/shared/owned.sh"})
@@ -333,6 +338,9 @@ func TestRunScriptControlCancellation(t *testing.T) {
 			owned, _, guards, removes, stops, illegal := fake.counts()
 			if err == nil || stops != 1 || illegal != "" {
 				t.Fatalf("cancel coordination: %v / %s", err, illegal)
+			}
+			if told := strings.Contains(err.Error(), "may still finish"); left != (mode != "cancel") || told != left {
+				t.Fatalf("leftover reported = %v, told = %v: %v", left, told, err)
 			}
 			if mode == "cancel" && (owned != 0 || removes != 1) {
 				t.Fatal("confirmed stop did not reclaim")

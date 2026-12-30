@@ -48,11 +48,11 @@ func (h *QueryHandler) PendingEscalationCount(w http.ResponseWriter, r *http.Req
 	if user := UserFromContext(r.Context()); user != nil {
 		viewerID = user.ID
 	}
-	countArgs := append([]any{workspaceID}, chataudience.VerifiedTextReadArgs(viewerID)...)
+	countArgs := append([]any{workspaceID}, chataudience.EscalationReadArgs(viewerID)...)
 	err := h.db.QueryRowContext(r.Context(),
 		`SELECT COUNT(*) FROM escalations e JOIN crews c ON c.id=e.crew_id
  WHERE c.workspace_id=? AND e.status='PENDING' AND c.deleted_at IS NULL
- AND (NOT (`+chataudience.VerifiedTextSourceSQL+`) OR (`+chataudience.VerifiedTextReadSQL+`))`, countArgs...).Scan(&count)
+ AND `+chataudience.EscalationReadSQL, countArgs...).Scan(&count)
 	if err != nil {
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
@@ -143,6 +143,7 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 	if !assertBoundChatWorkspaceDB(w, r, h.db, h.logger, body.ChatID) {
 		return
 	}
+	r = r.WithContext(withStepChatOrigin(r.Context(), h.db, h.logger, body.WorkspaceID, body.ChatID))
 
 	// Look up the from agent
 	var fromAgentID string
@@ -229,6 +230,7 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 					CredentialName: proposal.Name,
 					Purpose:        proposal.Purpose,
 					SecurityLevel:  int(proposal.SecurityLevel),
+					RunID:          body.SourceRunID,
 				})
 				if dec.deny {
 					h.logger.Info("credential ask denied by keeper",
@@ -250,7 +252,6 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 							"decision":        "deny",
 							"credential_name": proposal.Name,
 							"security_level":  int(proposal.SecurityLevel),
-							"reason":          dec.reason,
 							"from_slug":       body.FromSlug,
 						},
 						Refs: map[string]any{"chat_id": body.ChatID},
@@ -347,9 +348,14 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 		created["credential_requested"] = credentialRequested
 	}
 
+	var credentialOrigin *credentialOriginInput
+	if escalationType == "CREDENTIAL" {
+		credentialOrigin = &credentialOriginInput{agentID: fromAgentID, runID: body.SourceRunID}
+	}
+
 	// created is final before the insert: a routine step records it with the
 	// row (#5332), so a resumed step is answered with exactly this.
-	err = h.insertEscalationSource(r.Context(), body.WorkspaceID, escalationID, escalationType == "TEXT" && body.SourceRunID != "", created, `
+	err = h.insertEscalationSource(r.Context(), body.WorkspaceID, escalationID, escalationType == "TEXT" && body.SourceRunID != "", credentialOrigin, created, `
 		INSERT INTO escalations (id, workspace_id, crew_id, chat_id, from_agent_id, reason, context, type, metadata, credential_id, status, created_at, deadline_at, answer_deadline_at, source_run_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, NULLIF(?, ''))
 	`, []any{escalationID, body.WorkspaceID, body.CrewID, body.ChatID, fromAgentID, body.Reason, contextVal, escalationType, metadataVal, credentialID, now, deadlineAt, answerDeadlineAt, body.SourceRunID})
@@ -503,12 +509,10 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 		Refs: map[string]any{"escalation_id": escalationID, "chat_id": body.ChatID},
 	})
 
-	// Broadcast escalation event. Ephemeral (not stored), but distributed
-	// wider than either projection above: the workspace-scoped broadcast
-	// reaches every connected member, not just this escalation's audience
-	// — so `reason` gets the same redaction as everywhere else in this
-	// function even though, unlike the journal, it isn't the retention
-	// risk. See #2238.
+	// Broadcast escalation event. The chat's own channel gets the question,
+	// redacted like everywhere else in this function (#2238). The workspace
+	// channel reaches every connected member, so it only says that something
+	// was asked; readers fetch the text with their own rights.
 	broadcastReason := inbox.RedactSecrets(body.Reason)
 	broadcastChannelEvent(h.hub, "session", body.ChatID, "escalation_created",
 		map[string]string{
@@ -525,7 +529,6 @@ func (h *QueryHandler) CreateEscalation(w http.ResponseWriter, r *http.Request) 
 				"id":        escalationID,
 				"crew_id":   body.CrewID,
 				"from_slug": body.FromSlug,
-				"reason":    broadcastReason,
 			})
 	}
 
@@ -593,7 +596,7 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 	}
 
 	var status, chatID, crewID, fromSlug, escalationType string
-	var credentialID, initiatorUserID sql.NullString
+	var credentialID sql.NullString
 	// agentGaveUpAt is set when the agent's wait window closed before a human
 	// answered. It does NOT block the resolve — that is the whole point of the
 	// two clocks — but it changes what the operator is told about the effect.
@@ -603,12 +606,12 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 	// approval, and an approval is what issues a lease.
 	var fromAgentID, fromAgentName, sourceRunID string
 	err := h.db.QueryRowContext(r.Context(), `
-		SELECT e.status, e.chat_id, e.crew_id, a.slug, e.type, e.credential_id, a.created_by_user_id,
+		SELECT e.status, e.chat_id, e.crew_id, a.slug, e.type, e.credential_id,
 		       e.from_agent_id, COALESCE(a.name, ''), e.agent_gave_up_at,COALESCE(e.source_run_id,'')
 		FROM escalations e
 		JOIN agents a ON a.id = e.from_agent_id
 		WHERE e.id = ? AND e.workspace_id = ?
-	`, escalationID, workspaceID).Scan(&status, &chatID, &crewID, &fromSlug, &escalationType, &credentialID, &initiatorUserID,
+	`, escalationID, workspaceID).Scan(&status, &chatID, &crewID, &fromSlug, &escalationType, &credentialID,
 		&fromAgentID, &fromAgentName, &agentGaveUpAt, &sourceRunID)
 
 	// Validate redirect_to agent exists in the same crew (after we know crew_id).
@@ -677,33 +680,12 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Segregation of duties (issue #1084): a workspace can opt in to a strict
-	// four-eyes rule for CREDENTIAL escalations — the human recorded as the
-	// initiating agent's owner (agents.created_by_user_id, v100) may not also
-	// be the one who resolves it. This is checked BEFORE any mutation and
-	// applies to every action (approve/reject/redirect), not just approve:
-	// the point is that the same person can't unilaterally close out a
-	// credential request their own agent raised. Deliberately independent of
-	// role — canRole above already gated MANAGER+, and this is a strict
-	// approver-must-differ-from-initiator rule with NO OWNER bypass. If the
-	// agent has no recorded owner, strict requests fail closed because the
-	// independence of the approver cannot be established.
-	//
-	// KNOWN SCOPE LIMIT: "initiator" is proxied by agent *ownership*
-	// (created_by_user_id), not the human who actually drove the agent to raise
-	// the escalation. If user A owns the agent but user B drives it via chat to
-	// propose a credential, the rule blocks A, not B — so B could still
-	// self-approve. Tightening this to the actual requester needs the escalation
-	// to record the driving user at raise time (follow-up); until then this is a
-	// four-eyes control keyed on ownership, which covers the common case.
-	if h.refuseCredentialSelfApproval(w, r, secondApproverInput{
-		workspaceID: workspaceID, crewID: crewID, chatID: chatID, escalationID: escalationID,
-		escalationType: escalationType, fromSlug: fromSlug, action: body.Action,
-		credentialID: credentialID, initiatorUserID: initiatorUserID,
-	}) {
-		return
-	}
-
+	// Segregation of duties (issue #1084): where the workspace or the
+	// credential's tier asks for a second approver, whoever asked for the
+	// credential, whoever answers for the agent and whoever set up what started
+	// the run may not approve it, with no OWNER bypass. The decision's own
+	// transaction checks it (requireIndependentApprover). A reject gives nobody
+	// access, so everybody who may decide the request may reject it.
 	credentialDecided := false
 	if escalationType != "CREDENTIAL" {
 		replayed, resolveErr := h.resolveTextDecision(r, escalationID, workspaceID, resolverUserID, body.Resolution, body.Action, body.RedirectTo)
@@ -733,6 +715,11 @@ func (h *QueryHandler) ResolveEscalation(w http.ResponseWriter, r *http.Request)
 		switch {
 		case errors.Is(resolveErr, errEscalationNotPending), errors.Is(resolveErr, errProposalNotPending):
 			replyError(w, http.StatusConflict, resolveErr.Error())
+			return
+		case h.replyApprovalRefused(w, r, resolveErr, approvalAttempt{
+			workspaceID: workspaceID, crewID: crewID, chatID: chatID, escalationID: escalationID,
+			fromSlug: fromSlug, action: body.Action,
+		}):
 			return
 		case resolveErr != nil:
 			replyInternalError(w, h.logger, "resolve credential escalation", resolveErr)
@@ -1003,16 +990,19 @@ func (h *QueryHandler) ListEscalations(w http.ResponseWriter, r *http.Request) {
 		SecondApproverRequired    bool `json:"second_approver_required"`
 		SecondApproverByWorkspace bool `json:"second_approver_by_workspace"`
 		SecondApproverByTier      bool `json:"second_approver_by_tier"`
+		// Nobody answered for the agent when it asked, or it is not recorded who
+		// asked: approving is refused to everybody. Rejecting is not.
+		SecondApproverOwnerUnknown     bool `json:"second_approver_owner_unknown"`
+		SecondApproverRequesterUnknown bool `json:"second_approver_requester_unknown"`
 		// SecurityLevelLabel is the linked credential's tier ("L4 · critical"),
 		// from keeper's table so the console does not keep its own copy. Empty
 		// when the escalation has no credential behind it.
 		SecurityLevelLabel string `json:"security_level_label,omitempty"`
 
-		// initiatorUserID / securityLevel back the fields above and are not
-		// serialised: the owning user id is not the console's business, and
-		// the raw level is already carried as its label.
-		initiatorUserID sql.NullString
-		securityLevel   sql.NullInt64
+		// approvalGap / securityLevel back the fields above and are not
+		// serialised: the raw level is already carried as its label.
+		approvalGap   string
+		securityLevel sql.NullInt64
 	}
 
 	// LEFT JOIN, not JOIN: a CREDENTIAL escalation may carry no credential row
@@ -1022,19 +1012,19 @@ func (h *QueryHandler) ListEscalations(w http.ResponseWriter, r *http.Request) {
 		SELECT e.id, e.type, e.reason, e.context, e.metadata, e.peer_conversation_id, e.status,
 		       e.resolution, e.action, e.redirect_to, e.resolved_by, e.resolved_at, e.created_at,
 		       e.credential_id, e.deadline_at, e.answer_deadline_at, e.agent_gave_up_at,
-		       from_a.name, from_a.slug, from_a.created_by_user_id, c.security_level, c.status
+		       from_a.name, from_a.slug, ` + requestOriginGapSQL(originEscalation, "e.id") + `, ` + linkedCredentialLevelSQL + `, c.status
 		FROM escalations e
 		JOIN agents from_a ON from_a.id = e.from_agent_id
 		LEFT JOIN credentials c ON c.id = e.credential_id AND c.workspace_id = e.workspace_id
 		WHERE e.crew_id = ? AND e.workspace_id = ? AND e.deleted_at IS NULL`
-	query += ` AND (NOT (` + chataudience.VerifiedTextSourceSQL + `) OR (` + chataudience.VerifiedTextReadSQL + `))`
+	query += ` AND ` + chataudience.EscalationReadSQL
 	args := []interface{}{crewID, workspaceID}
 	user := UserFromContext(r.Context())
 	viewerID := ""
 	if user != nil {
 		viewerID = user.ID
 	}
-	args = append(args, chataudience.VerifiedTextReadArgs(viewerID)...)
+	args = append(args, chataudience.EscalationReadArgs(viewerID)...)
 	if statusFilter != "" {
 		query += ` AND e.status = ?`
 		args = append(args, statusFilter)
@@ -1058,7 +1048,7 @@ func (h *QueryHandler) ListEscalations(w http.ResponseWriter, r *http.Request) {
 			&item.RedirectTo, &item.ResolvedBy, &item.ResolvedAt, &item.CreatedAt,
 			&item.CredentialID, &item.DeadlineAt, &item.AnswerDeadlineAt, &item.AgentGaveUpAt,
 			&item.FromName, &item.FromSlug,
-			&item.initiatorUserID, &item.securityLevel, &item.CredentialStatus,
+			&item.approvalGap, &item.securityLevel, &item.CredentialStatus,
 		); err != nil {
 			replyInternalError(w, h.logger, "scan escalation", err)
 			return
@@ -1086,8 +1076,8 @@ func (h *QueryHandler) ListEscalations(w http.ResponseWriter, r *http.Request) {
 	// Four-eyes (#1559), mirroring ResolveEscalation's own reasoning:
 	//
 	//   - CREDENTIAL escalations only.
-	//   - The rule compares the approver against the agent's recorded owner, so
-	//     an agent with no owner fails closed when the rule is required.
+	//   - A request without a proven requester, or whose agent had nobody
+	//     answering for it, can only be rejected.
 	//   - The workspace toggle opts every tier in; the credential's own tier
 	//     forces it on the top tier regardless. Either is sufficient.
 	//
@@ -1111,6 +1101,8 @@ func (h *QueryHandler) ListEscalations(w http.ResponseWriter, r *http.Request) {
 				it.SecondApproverByTier = keeper.SecurityLevel(it.securityLevel.Int64).Tier().SecondApprover
 			}
 			it.SecondApproverRequired = it.SecondApproverByWorkspace || it.SecondApproverByTier
+			it.SecondApproverOwnerUnknown = it.SecondApproverRequired && it.approvalGap == refusedNoOwner
+			it.SecondApproverRequesterUnknown = it.SecondApproverRequired && it.approvalGap == refusedUnproven
 		}
 	}
 
@@ -1156,112 +1148,37 @@ func (h *QueryHandler) PurgeEscalations(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]int64{"deleted": deleted})
 }
 
-// secondApproverInput is what the four-eyes rule needs to know about the
-// escalation being decided. Both deciders — ResolveEscalation and
-// SupplyEscalationCredential — hand it the same row, so the rule is written
-// once and cannot drift between "approve the agent's value" and "type the
-// value yourself", which are the same act of trust.
-type secondApproverInput struct {
+// approvalAttempt names the decision a refused approver tried to make.
+type approvalAttempt struct {
 	workspaceID, crewID, chatID, escalationID string
-	escalationType, fromSlug, action          string
-	credentialID, initiatorUserID             sql.NullString
+	fromSlug, action                          string
 }
 
-// refuseCredentialSelfApproval enforces segregation of duties on a CREDENTIAL
-// escalation (issue #1084): the human recorded as the initiating agent's owner
-// may not also be the one who decides it, when the workspace opted in or the
-// credential's tier forces it. Writes the 403 and journals the blocked attempt;
-// returns true when the caller must stop. See the comment block at its call
-// site in ResolveEscalation for the known scope limit (ownership as a proxy
-// for the initiating human).
-func (h *QueryHandler) refuseCredentialSelfApproval(w http.ResponseWriter, r *http.Request, in secondApproverInput) bool {
-	if in.escalationType == "CREDENTIAL" {
-		gov := governance.Resolve(r.Context(), h.db, h.logger, in.workspaceID)
-		// The workspace toggle is the opt-in. The credential's tier can also demand
-		// it: an L4 credential is one an operator marked as production-critical, and
-		// "one person can close out a request their own agent raised" is exactly the
-		// hole four-eyes exists to close — so the tier forces the rule on whether or
-		// not the workspace opted in. A workspace that has NOT opted in still gets
-		// the rule for L4 only, which is the narrowest reading of what the level
-		// means (internal/keeper/tier.go).
-		// The tier is read here and the escalation is resolved by the
-		// compare-and-swap UPDATE further down, so a tier change committed in
-		// between would be decided against. Left as a read rather than folded into
-		// a transaction spanning the resolve, deliberately:
-		//
-		// changing a credential's tier needs roleManage — the same right this
-		// handler already requires — so an admin who wanted to escape their own
-		// four-eyes requirement can lower the tier and approve SERIALLY. The race
-		// grants nothing the actor cannot do without it, and the workspace toggle
-		// is unaffected either way. Making it atomic means a transaction around
-		// the resolve, the credential activation and the lease mint; worth doing,
-		// not worth doing inside this branch.
-		tierForces := false
-		if in.credentialID.Valid && in.credentialID.String != "" {
-			var lvl int
-			if err := h.db.QueryRowContext(r.Context(),
-				`SELECT `+credentialEffectiveLevelSQL("c")+` FROM credentials c WHERE c.id = ? AND c.workspace_id = ?`,
-				in.credentialID.String, in.workspaceID).Scan(&lvl); err == nil {
-				tierForces = keeper.SecurityLevel(lvl).Tier().SecondApprover
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				// A read failure must not silently drop a security control: treat an
-				// unreadable tier as the strict case, the same fail-closed default the
-				// tier table itself takes for an unknown level.
-				h.logger.Warn("resolve escalation: credential tier unreadable; enforcing four-eyes",
-					"error", err, "credential_id", in.credentialID.String)
-				tierForces = true
-			}
-		}
-		if gov.RequireSecondApprover || tierForces {
-			if !in.initiatorUserID.Valid || in.initiatorUserID.String == "" {
-				h.logger.Warn("credential approval denied: requester identity unavailable", "escalation_id", in.escalationID)
-				replyError(w, http.StatusForbidden, "A second approver is required, but the initiating identity is unknown. This request cannot be safely approved.")
-				return true
-			}
-			forcedBy := "workspace policy"
-			if tierForces {
-				// The tier is the more specific reason, so it is the one named.
-				forcedBy = "critical credential tier"
-			}
-			approverID := ""
-			if user := UserFromContext(r.Context()); user != nil {
-				approverID = user.ID
-			}
-			if approverID != "" && approverID == in.initiatorUserID.String {
-				// Audit the blocked self-approval. A user attempting to resolve a
-				// credential escalation their own agent raised is exactly the
-				// security event a four-eyes control exists to catch, so it must
-				// leave a trail — the successful resolution is journaled downstream,
-				// but the denial otherwise left none.
-				_, _ = h.journal.Emit(r.Context(), journal.Entry{
-					WorkspaceID: in.workspaceID,
-					CrewID:      in.crewID,
-					Type:        journal.EntryKeeperDecision,
-					Severity:    journal.SeverityError,
-					ActorType:   journal.ActorUser,
-					ActorID:     approverID,
-					Summary: fmt.Sprintf(
-						"blocked self-approval: user tried to %s a credential escalation raised by agent %s they own",
-						in.action, in.fromSlug),
-					Payload: map[string]any{
-						"rule":            "segregation_of_duties",
-						"action":          in.action,
-						"escalation_type": in.escalationType,
-						"from_slug":       in.fromSlug,
-						// Which of the two rules fired. An incident review asking "why
-						// was this blocked" should not have to infer it from the
-						// workspace settings as they stand weeks later.
-						"forced_by":         forcedBy,
-						"initiator_user_id": in.initiatorUserID.String,
-					},
-					Refs: map[string]any{"escalation_id": in.escalationID, "chat_id": in.chatID},
-				})
-				replyError(w, http.StatusForbidden,
-					"a second approver is required ("+forcedBy+"): you cannot resolve a credential escalation raised by an agent you own")
-				return true
-			}
-		}
+// replyApprovalRefused answers a decision that requireIndependentApprover
+// refused, and reports whether err was one. An attempt to approve one's own
+// request leaves a trail: it is what the rule exists to catch.
+func (h *QueryHandler) replyApprovalRefused(w http.ResponseWriter, r *http.Request, err error, in approvalAttempt) bool {
+	var refused *approvalRefusedError
+	if !errors.As(err, &refused) {
+		return false
 	}
-
-	return false
+	if refused.blockedSelf {
+		approver := ""
+		if user := UserFromContext(r.Context()); user != nil {
+			approver = user.ID
+		}
+		_, _ = h.journal.Emit(r.Context(), journal.Entry{
+			WorkspaceID: in.workspaceID, CrewID: in.crewID,
+			Type: journal.EntryKeeperDecision, Severity: journal.SeverityError,
+			ActorType: journal.ActorUser, ActorID: approver,
+			Summary: fmt.Sprintf("blocked self-approval: user tried to %s a credential escalation raised by agent %s", in.action, in.fromSlug),
+			Payload: map[string]any{
+				"rule": "segregation_of_duties", "action": in.action, "escalation_type": "CREDENTIAL",
+				"from_slug": in.fromSlug, "forced_by": refused.forcedBy, "excluded_as": refused.reason,
+			},
+			Refs: map[string]any{"escalation_id": in.escalationID, "chat_id": in.chatID},
+		})
+	}
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": refused.message, "code": refused.code})
+	return true
 }

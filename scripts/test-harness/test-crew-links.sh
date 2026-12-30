@@ -52,7 +52,7 @@ section "2. A lead knows which crews it can reach"
 
 info "Asking alex (engineering lead) what its sidecar reports as linked…"
 wait_agent_free alex "${XLINK_FREE_TIMEOUT:-360}" || finish  # a busy lead answers 429, which is not "sees no crews"
-seen="$(ask_agent alex "Run exactly: curl -s http://localhost:9119/connections — then reply with ONLY the crew slugs you found, comma separated, nothing else.")"
+seen="$(ask_agent alex "Call GET http://localhost:9119/connections with your sidecar token (see SIDECAR AUTH) — then reply with ONLY the crew slugs you found, comma separated, nothing else.")"
 seen_rc=$?
 if (( seen_rc != 0 )); then
   # A failed ask can leave a partial reply that happens to contain "ops".

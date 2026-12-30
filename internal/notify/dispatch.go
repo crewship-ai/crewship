@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -151,6 +152,9 @@ type NotificationEvent struct {
 	AuthorCrewID  string
 	OutputPreview string // raw; scrubbed + capped by the dispatcher
 	TriggeredBy   string
+
+	// link opens the run in the app. Set for a run whose output is left out.
+	link string
 }
 
 // webhookPayload is the JSON POSTed to a webhook channel and the bytes
@@ -162,6 +166,7 @@ type webhookPayload struct {
 	Status        string `json:"status"`
 	OutputPreview string `json:"output_preview,omitempty"`
 	TriggeredBy   string `json:"triggered_by,omitempty"`
+	URL           string `json:"url,omitempty"`
 }
 
 // ChannelLister is the slice of ChannelStore the dispatcher needs. An
@@ -200,6 +205,16 @@ type Dispatcher struct {
 	// nil = no gate (embedded use, tests): previous behaviour, everything
 	// delivers.
 	providerGate func(ctx context.Context, provider string) (bool, error)
+
+	// privateRun answers "is this run's content private to a person's chat".
+	// nil = nobody can tell, so with a database the output is left out.
+	privateRun func(ctx context.Context, workspaceID, runID string) (bool, error)
+}
+
+// SetPrivateRun wires the audience of a run into delivery. This package cannot
+// ask internal/chataudience itself without an import cycle.
+func (d *Dispatcher) SetPrivateRun(fn func(ctx context.Context, workspaceID, runID string) (bool, error)) {
+	d.privateRun = fn
 }
 
 // SetProviderGate wires the instance-wide provider toggle into delivery.
@@ -337,6 +352,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev NotificationEvent) {
 	if len(channels) == 0 {
 		return
 	}
+	ev = d.forChannels(ctx, ev)
 	ev.OutputPreview = d.scrubPreview(ev.OutputPreview)
 	for _, ch := range channels {
 		if !ch.Wants(ev.Type) {
@@ -347,6 +363,36 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev NotificationEvent) {
 				"error", err, "channel_id", ch.ID, "type", ch.Type, "run_id", ev.RunID)
 		}
 	}
+}
+
+// PrivateOutputNote stands in for output that a channel may not get.
+const PrivateOutputNote = "The output is not included, because it can come from a private conversation. Open the run in Crewship to read it."
+
+// forChannels leaves the output of a run from a person's chat out of its
+// notice: a channel reaches people nobody checked against that chat. They get
+// a link instead, and the app shows the run to those who may read it. A run
+// whose audience cannot be read is treated the same.
+func (d *Dispatcher) forChannels(ctx context.Context, ev NotificationEvent) NotificationEvent {
+	if d.db == nil || ev.RunID == "" {
+		return ev
+	}
+	private := true
+	if d.privateRun != nil {
+		var err error
+		if private, err = d.privateRun(ctx, ev.WorkspaceID, ev.RunID); err != nil {
+			d.logger.Warn("notify: run audience", "error", err, "run_id", ev.RunID)
+			private = true
+		}
+	}
+	if private {
+		if ev.OutputPreview != "" && !strings.HasPrefix(ev.OutputPreview, PrivateOutputNote) {
+			ev.OutputPreview = PrivateOutputNote
+		}
+		if link := AbsoluteLink(d.publicURL, "/activity?run="+url.QueryEscape(ev.RunID)); !strings.Contains(ev.OutputPreview, link) {
+			ev.link = link
+		}
+	}
+	return ev
 }
 
 // DispatchOne delivers to a single (already-resolved, decrypted) channel.
@@ -392,6 +438,10 @@ func capPreview(s string) string {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, ch Channel, ev NotificationEvent) error {
+	return redactDeliveryError(ch, d.deliverEvent(ctx, ch, ev))
+}
+
+func (d *Dispatcher) deliverEvent(ctx context.Context, ch Channel, ev NotificationEvent) error {
 	switch ch.Type {
 	case ChannelWebhook:
 		return d.deliverWebhook(ctx, ch, ev)
@@ -419,7 +469,7 @@ func (d *Dispatcher) deliverShoutrrr(ctx context.Context, ch Channel, ev Notific
 	url := ServiceURLForDelivery(ch.Secret)
 	message, params := shoutrrrMessage(url,
 		fmt.Sprintf("Crewship: routine %s %s (run %s)", ev.RoutineSlug, ev.Status, ev.RunID),
-		ev.OutputPreview)
+		cmp.Or(ev.OutputPreview, ev.link))
 
 	var lastErr error
 	for attempt := 0; attempt < d.maxAttempts; attempt++ {
@@ -448,6 +498,7 @@ func (d *Dispatcher) deliverWebhook(ctx context.Context, ch Channel, ev Notifica
 		Status:        ev.Status,
 		OutputPreview: ev.OutputPreview,
 		TriggeredBy:   ev.TriggeredBy,
+		URL:           ev.link,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal payload: %w", err)
@@ -515,6 +566,9 @@ func (d *Dispatcher) deliverEmail(ctx context.Context, ch Channel, ev Notificati
 	text := fmt.Sprintf("Routine: %s\nRun: %s\nStatus: %s\n", ev.RoutineSlug, ev.RunID, ev.Status)
 	if ev.OutputPreview != "" {
 		text += "\nOutput preview:\n" + ev.OutputPreview + "\n"
+	}
+	if ev.link != "" {
+		text += "\nOpen in Crewship: " + ev.link + "\n"
 	}
 	htmlBody := "<pre>" + html.EscapeString(text) + "</pre>"
 

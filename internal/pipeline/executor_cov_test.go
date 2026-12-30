@@ -60,7 +60,7 @@ func TestExecutor_Run_LoadAndParseErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	if _, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test"}); err == nil || !strings.Contains(err.Error(), "parse stored DSL") {
+	if _, err := exec.Run(ctx, RunInput{PipelineID: p.ID, WorkspaceID: "ws_test"}); !errors.Is(err, ErrVersionUnreadable) {
 		t.Errorf("parse: %v", err)
 	}
 }
@@ -699,7 +699,7 @@ func TestExecutor_CallPipeline_NestedBranches(t *testing.T) {
 	parent := RunInput{WorkspaceID: "ws_test", AuthorCrewID: "crew_a", Mode: ModeRun}
 	render := RenderContext{Inputs: map[string]any{"x": "rendered-val"}}
 
-	if _, _, _, err := exec.runCallPipelineStep(ctx, Step{ID: "s", Type: StepCallPipeline, PipelineSlug: "bad-child"}, parent, render, 0, "run_test", 0, nil); err == nil || !strings.Contains(err.Error(), "parse target") {
+	if _, _, _, err := exec.runCallPipelineStep(ctx, Step{ID: "s", Type: StepCallPipeline, PipelineSlug: "bad-child"}, parent, render, 0, "run_test", 0, nil); !errors.Is(err, ErrVersionUnreadable) {
 		t.Errorf("bad child: %v", err)
 	}
 

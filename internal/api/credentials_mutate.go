@@ -1223,6 +1223,18 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	access, permitted, err := h.planCredentialAccessChange(r, tx, credID, body, updateCrewIDs, crewIDs)
+	if err != nil {
+		tx.Rollback()
+		replyInternalError(w, h.logger, "load credential access", err)
+		return
+	}
+	if !permitted {
+		tx.Rollback()
+		replyError(w, http.StatusForbidden, msgAccessChangeNeedsManage)
+		return
+	}
+
 	if !ub.Empty() {
 		query, args := ub.Build("credentials", "id = ? AND workspace_id = ?", credID, workspaceID)
 		if _, err := tx.ExecContext(r.Context(), query, args...); err != nil {
@@ -1262,6 +1274,18 @@ func (h *CredentialHandler) Update(w http.ResponseWriter, r *http.Request) {
 		tx.Rollback()
 		replyInternalError(w, h.logger, "prune Bedrock crew account rules", err)
 		return
+	}
+
+	if len(access) > 0 {
+		access["action"] = "updated"
+		if u := UserFromContext(r.Context()); u != nil {
+			access["changed_by"] = u.ID
+		}
+		if recErr := RecordCredentialEventTx(r.Context(), tx, credID, AuditEventAccessChanged, "", clientIP(r), access); recErr != nil {
+			tx.Rollback()
+			replyInternalError(w, h.logger, "record credential access change", recErr)
+			return
+		}
 	}
 
 	// Inline value rewrite (Vercel-parity quick rotation) is logically

@@ -37,6 +37,7 @@ func newStandingFixture(t *testing.T, kind string, interval time.Duration) *stan
 	mustExec(t, db, `INSERT INTO users(id,email) VALUES('standing-owner','standing-owner@example.test')`)
 	mustExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('standing-owner-member','w1','standing-owner','OWNER')`)
 	mustExec(t, db, `UPDATE workspace_members SET role='MEMBER' WHERE id='wm1'`)
+	mustExec(t, db, `INSERT INTO crew_members(id,crew_id,user_id) SELECT 'terminal-crew-member',id,'u1' FROM crews WHERE workspace_id='w1' LIMIT 1`)
 	v := newTestValidator(t)
 	f := &standingFixture{db: db}
 	browser := func(id, email string) string {

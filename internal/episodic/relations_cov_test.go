@@ -44,6 +44,7 @@ func TestLinkSimilarOnIndex_TopThreeSymmetricEdges(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
+	insertEntries(t, db, "newE")
 
 	// Five candidates above the 0.8 threshold with distinct similarities;
 	// only the top three may be linked.
@@ -113,6 +114,7 @@ func TestLinkSimilarOnIndex_CrewScoping(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
+	insertEntries(t, db, "newE", "newE2")
 
 	// Identical vectors so similarity is 1.0 for every candidate — only
 	// scope decides inclusion.
@@ -149,6 +151,7 @@ func TestLinkSimilarOnIndex_IdempotentOnRerun(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
+	insertEntries(t, db, "newE")
 
 	v := []float32{1, 0, 0, 0}
 	seedEmbedding(t, db, "cand", "ws_test", "", "a1", v, 4, nil)

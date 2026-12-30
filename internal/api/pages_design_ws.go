@@ -341,6 +341,9 @@ func designAwarenessGone(c *designClient) []byte {
 	return append(out, p...)
 }
 func (h *PageHandler) DesignWebsocket(w http.ResponseWriter, r *http.Request) {
+	if h.refuseOtherDesignSession(w, r) {
+		return
+	}
 	k, r, ok := h.designKey(w, r)
 	if !ok {
 		return
@@ -405,7 +408,7 @@ func (h *PageHandler) DesignWebsocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), designAdmissionKey{}, designAdmission{WorkspaceID: k.WorkspaceID, Revision: admittedRevision}))
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }, ReadBufferSize: 8192, WriteBufferSize: 8192}
+	upgrader := websocket.Upgrader{Subprotocols: []string{designProtocol}, CheckOrigin: func(*http.Request) bool { return true }, ReadBufferSize: 8192, WriteBufferSize: 8192}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return

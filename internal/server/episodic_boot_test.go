@@ -105,7 +105,9 @@ func TestStartEpisodicIndexer_WarnsOnceWhenNoEmbedder(t *testing.T) {
 	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 
-	s.startEpisodicIndexer(context.Background())
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	s.startEpisodicIndexer(ctx)
 
 	out := buf.String()
 	if !strings.Contains(out, "sparse-only") {
@@ -113,6 +115,31 @@ func TestStartEpisodicIndexer_WarnsOnceWhenNoEmbedder(t *testing.T) {
 	}
 	if !strings.Contains(out, "KEEPER_OLLAMA_URL") {
 		t.Fatalf("WARN should tell the operator how to enable vector recall, got:\n%s", out)
+	}
+}
+
+// A server without an embedder still removes a vector an older version stored of
+// text whose source is not known.
+func TestStartEpisodicIndexer_RemovesClosedVectorsWithoutAnEmbedder(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	seedEmbeddableEntry(t, db, "je-closed")
+	if _, err := db.Exec(`INSERT INTO journal_embeddings(entry_id,workspace_id,model,dim,vector) VALUES('je-closed','w-epi','old',1,X'00000000')`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(silentCfg(), logging.New("error", "json", nil), &Deps{DB: db})
+	t.Cleanup(s.StopBackground)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	s.startEpisodicIndexer(ctx)
+	dim := -1
+	for deadline := time.Now().Add(10 * time.Second); dim != 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if err := db.QueryRow(`SELECT dim FROM journal_embeddings WHERE entry_id='je-closed'`).Scan(&dim); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dim != 0 {
+		t.Errorf("the vector is still there, dim %d", dim)
 	}
 }
 

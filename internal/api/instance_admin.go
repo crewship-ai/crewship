@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/emailidentity"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -47,7 +48,8 @@ const (
 )
 
 // ErrAccountSuspended is a sign-in refused because an instance admin
-// suspended the account. Answered on the wire exactly like bad credentials.
+// suspended the account, or the upgrade did. Only somebody with the right
+// password is told; everything else is answered like bad credentials.
 var ErrAccountSuspended = errors.New("account suspended")
 
 // accountSuspended reports whether the account is suspended. A lookup
@@ -77,15 +79,8 @@ type instanceOwnerQuerier = emailidentity.Querier
 // email — from a session claim or a row — is what let an address that
 // differed only in case count as the owner's.
 func instanceOwnerID(ctx context.Context, q instanceOwnerQuerier) (string, error) {
-	addr := backup.InstanceOwnerEmail()
-	if addr == "" {
-		return "", nil
-	}
-	id, ok, _, err := lookupUserIDByEmail(ctx, q, addr)
-	if err != nil || !ok {
-		return "", err
-	}
-	return id, nil
+	id, _, err := database.ConfiguredInstanceOwner(ctx, q)
+	return id, err
 }
 
 // isInstanceOwner reports whether userID is the account instanceOwnerID
@@ -141,7 +136,7 @@ func instanceAdminStatus(ctx context.Context, db *sql.DB, userID string) (bool, 
 
 // instanceAdminBootstrapKey is the app_settings row recording that the
 // one-time bootstrap has run (or was not needed).
-const instanceAdminBootstrapKey = "instance.admin_bootstrapped"
+const instanceAdminBootstrapKey = database.FirstAdministratorsChosen
 
 // ensureInstanceAdminBootstrap names the first instance admins, once.
 //
@@ -154,7 +149,9 @@ const instanceAdminBootstrapKey = "instance.admin_bootstrapped"
 // treated as admins, so nobody gains or loses anything — records that it did
 // (app_settings + the instance audit) and never runs again. An install that
 // already names someone, or has an env owner, is only marked done. An install
-// with no workspace yet waits for its first one.
+// with no workspace yet waits for its first one. After the upgrade that
+// suspends accounts only the owners it left can be named, see
+// database.FirstAdministrators.
 //
 // Recovery when nobody can sign in to administer: `crewship admin instance
 // add-admin --local`, which writes the database on the host.
@@ -177,41 +174,30 @@ func ensureInstanceAdminBootstrap(ctx context.Context, db *sql.DB) (map[string]b
 	if done > 0 {
 		return nil, nil
 	}
-	mark := func(how string) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)`,
-			instanceAdminBootstrapKey, how, time.Now().UTC().Format(time.RFC3339))
-		return err
-	}
-	var named int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE instance_role = 'ADMIN' AND suspended_at IS NULL`).Scan(&named); err != nil {
+	// A suspended administrator is named too: suspending the last one must not
+	// hand the instance to somebody else.
+	var named bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE instance_role = 'ADMIN')`).Scan(&named); err != nil {
 		return nil, err
 	}
-	if named > 0 || backup.InstanceOwnerConfigured() {
-		if err := mark("already named"); err != nil {
+	if named || backup.InstanceOwnerConfigured() {
+		if err := database.CloseFirstAdministrators(ctx, tx, "already named"); err != nil {
 			return nil, err
 		}
 		return nil, tx.Commit()
 	}
-	rows, err := tx.QueryContext(ctx, `
-		SELECT wm.user_id FROM workspace_members wm JOIN users u ON u.id = wm.user_id
-		WHERE wm.role = 'OWNER' AND u.suspended_at IS NULL AND wm.workspace_id = (
-			SELECT id FROM workspaces WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 1
-		)`)
+	owners, limited, err := database.FirstAdministrators(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	var owners []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+	if len(owners) == 0 {
+		if !limited {
+			return nil, nil // no workspace yet: ask again once there is one
+		}
+		if err := database.CloseFirstAdministrators(ctx, tx, "nobody left after the upgrade"); err != nil {
 			return nil, err
 		}
-		owners = append(owners, id)
-	}
-	rows.Close()
-	if len(owners) == 0 {
-		return nil, nil // no workspace yet: ask again once there is one
+		return nil, tx.Commit()
 	}
 	promoted := map[string]bool{}
 	for _, id := range owners {
@@ -220,7 +206,7 @@ func ensureInstanceAdminBootstrap(ctx context.Context, db *sql.DB) (map[string]b
 		}
 		promoted[id] = true
 	}
-	if err := mark("oldest workspace owners"); err != nil {
+	if err := database.CloseFirstAdministrators(ctx, tx, "oldest workspace owners"); err != nil {
 		return nil, err
 	}
 	if err := auditInstance(ctx, nil, tx, "instance.admin_bootstrapped", "instance", "", "", map[string]any{"user_ids": owners}); err != nil {

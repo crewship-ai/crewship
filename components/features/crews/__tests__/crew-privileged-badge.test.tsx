@@ -3,7 +3,16 @@ import { render, screen } from "@testing-library/react"
 import {
   CrewPrivilegedBadge,
   isCrewPrivileged,
+  isPrivilegedCrew,
 } from "@/components/features/crews/crew-privileged-badge"
+
+describe("isPrivilegedCrew", () => {
+  it("trusts the summary, and reads the configuration of an older server", () => {
+    expect(isPrivilegedCrew({ environment: { privileged: true } })).toBe(true)
+    expect(isPrivilegedCrew({ environment: { privileged: false } })).toBe(false)
+    expect(isPrivilegedCrew({ devcontainer_config: `{"image":"debian","privileged":true}` })).toBe(true)
+  })
+})
 
 describe("isCrewPrivileged", () => {
   it("reads privileged out of the stored devcontainer_config", () => {

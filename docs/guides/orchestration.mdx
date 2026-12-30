@@ -481,7 +481,7 @@ curl -s -X POST http://localhost:9119/assign \
 ```
 
 Omit `crew` for your own crew. Results come back from `/results/{assignment_id}` either way, and
-`curl -s http://localhost:9119/connections` lists the links as they stand right now.
+`GET /connections` lists the links as they stand right now. Both need the same token.
 
 Each hop is checked against the crew of the agent that dispatches it. A sub-agent in Ops that is
 working on Engineering's task may delegate onward to the crews **Ops** is linked to, so a link

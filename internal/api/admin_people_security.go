@@ -159,6 +159,9 @@ func (h *AdminUsersHandler) mutateSecurity(w http.ResponseWriter, r *http.Reques
 				if err == nil && n != 1 {
 					err = errors.New("unlock not acknowledged")
 				}
+				if err == nil {
+					sourceLockoutsFor(h.db).resetAccount(target) // While this is the only writer.
+				}
 			}
 		}
 	}

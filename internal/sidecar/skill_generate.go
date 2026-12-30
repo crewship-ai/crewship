@@ -7,8 +7,6 @@ package sidecar
 //
 //	POST http://localhost:9119/skills/generate
 //	Content-Type: application/json
-//	X-Caller-User-Id: <user id>
-//	X-Caller-Source:  chat-ui | cli-repl
 //	{
 //	  "slug": "extract-pdf-tables",
 //	  "prompt": "Use when the user asks to extract tables from PDFs...",
@@ -31,6 +29,10 @@ import (
 func (s *Server) handleSkillGenerate(w http.ResponseWriter, r *http.Request) {
 	if s.ipc == nil {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
+		return
+	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
 		return
 	}
 	q := url.Values{}

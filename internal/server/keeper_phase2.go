@@ -18,6 +18,7 @@ import (
 	"log/slog"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/keeper"
 	"github.com/crewship-ai/crewship/internal/keeper/behaviorhook"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
 	"github.com/crewship-ai/crewship/internal/keeper/governance"
@@ -235,6 +236,7 @@ func buildLLMProvider(m llm.AuxModel) (llm.Provider, error) {
 func registerBehaviorHook(
 	ev *gatekeeper.BehaviorEvaluator,
 	resolver *policy.Resolver,
+	db *sql.DB,
 	logger *slog.Logger,
 ) {
 	if ev == nil || resolver == nil {
@@ -251,7 +253,9 @@ func registerBehaviorHook(
 	// need a restart to change, which is #1601/#1556 in this same subsystem.
 	// The construction-time value stays behaviorhook.DefaultSampleEvery, which
 	// is what a workspace that never configured one runs on.
-	behaviorhook.Set(behaviorhook.New(ev, resolver, logger))
+	behaviorhook.Set(behaviorhook.New(ev, resolver, logger).WithJudged(func(ctx context.Context, workspaceID, crewID, agentID string) keeper.Judged {
+		return keeper.JudgedAgent(ctx, db, logger, workspaceID, crewID, agentID)
+	}))
 	logger.Info("keeper: behaviorhook installed (F4.2 sampling active on tool-call hot path)",
 		"default_sample_every", behaviorhook.DefaultSampleEvery)
 }

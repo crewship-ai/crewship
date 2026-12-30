@@ -101,12 +101,6 @@ func (v *validator) checkWorkspaceDoc(doc *WorkspaceDocument) {
 		}
 	}
 	v.checkNotificationChannels("workspace "+doc.Metadata.Slug, doc.Spec.NotificationChannels, agentSlugs)
-	for i := range doc.Spec.Crews {
-		for j := range doc.Spec.Crews[i].Agents {
-			a := &doc.Spec.Crews[i].Agents[j]
-			v.checkComposioGrants(fmt.Sprintf("agent %q", a.Slug), a.ComposioToolkits)
-		}
-	}
 
 	seen := map[string]bool{}
 	for i := range doc.Spec.Crews {
@@ -192,6 +186,7 @@ func (v *validator) checkCrewSpec(meta Metadata, spec *CrewSpec, wsCreds map[str
 		}
 		v.checkSuggestedPrompts(label, a.SuggestedPrompts)
 		v.checkAskForms(label, a.AskForms)
+		v.checkComposioGrants(label, a.ComposioToolkits)
 
 		for _, sk := range a.Skills {
 			if _, ok := skills[sk]; !ok {

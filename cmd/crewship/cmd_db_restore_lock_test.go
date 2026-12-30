@@ -43,11 +43,23 @@ func stageRestoreFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	if _, err := db.Exec(`CREATE TABLE marker (v TEXT)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE labels (v TEXT)`); err != nil {
 		t.Fatalf("create marker: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO marker (v) VALUES ('snapshot')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO labels (v) VALUES ('snapshot')`); err != nil {
 		t.Fatalf("insert marker: %v", err)
+	}
+	// The least a database needs for its access to be compared.
+	if _, err := db.Exec(`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, hashed_password TEXT);
+		CREATE TABLE workspaces (id TEXT PRIMARY KEY, slug TEXT NOT NULL, created_at TEXT, deleted_at TEXT);
+		CREATE TABLE crews (id TEXT PRIMARY KEY, slug TEXT NOT NULL);
+		CREATE TABLE workspace_members (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL);
+		CREATE TABLE crew_members (id TEXT PRIMARY KEY, crew_id TEXT NOT NULL, user_id TEXT NOT NULL);
+		INSERT INTO users VALUES ('u1', 'u1@example.test', 'hash-one'); INSERT INTO workspaces (id, slug) VALUES ('w1', 'team');
+		INSERT INTO workspace_members VALUES ('m1', 'w1', 'u1', 'ADMIN');
+		CREATE TABLE _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT);
+		INSERT INTO _migrations VALUES (1, 'one', '2026-01-01')`); err != nil {
+		t.Fatalf("create accounts: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close db: %v", err)
@@ -56,6 +68,7 @@ func stageRestoreFixture(t *testing.T) string {
 	// RestoreSnapshot only accepts a file matching this DB's pre-migrate
 	// naming, so the fixture has to use the real shape.
 	snap := dbPath + ".pre-migrate-v1-to-v2-20260101T000000Z.bak"
+	recordFixtureUpgrade(t, dbPath, filepath.Base(snap))
 	raw, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatalf("read db for snapshot: %v", err)
@@ -63,13 +76,14 @@ func stageRestoreFixture(t *testing.T) string {
 	if err := os.WriteFile(snap, raw, 0o600); err != nil {
 		t.Fatalf("write snapshot: %v", err)
 	}
+	sealFixtureSnapshot(t, snap)
 
 	// Now diverge the live DB from the snapshot.
 	db, err = database.Open("file:" + dbPath)
 	if err != nil {
 		t.Fatalf("reopen db: %v", err)
 	}
-	if _, err := db.Exec(`UPDATE marker SET v = 'live'`); err != nil {
+	if _, err := db.Exec(`UPDATE labels SET v = 'live'`); err != nil {
 		t.Fatalf("update marker: %v", err)
 	}
 	if err := db.Close(); err != nil {
@@ -88,7 +102,7 @@ func readMarker(t *testing.T, dbPath string) string {
 	}
 	defer db.Close()
 	var v string
-	if err := db.QueryRow(`SELECT v FROM marker`).Scan(&v); err != nil {
+	if err := db.QueryRow(`SELECT v FROM labels`).Scan(&v); err != nil {
 		t.Fatalf("read marker: %v", err)
 	}
 	return v
@@ -242,7 +256,7 @@ func TestRestoreSnapshotDatabaseInUseGuard(t *testing.T) {
 				// mapped, rather than one that happens to because this
 				// database was already in WAL mode on disk.
 				var marker string
-				if err := held.QueryRow(`SELECT v FROM marker`).Scan(&marker); err != nil {
+				if err := held.QueryRow(`SELECT v FROM labels`).Scan(&marker); err != nil {
 					t.Fatalf("holder query: %v", err)
 				}
 			}
@@ -322,7 +336,7 @@ func holdDatabase(t *testing.T, dbPath string) {
 	}
 	t.Cleanup(func() { _ = held.Close() })
 	var n int
-	if err := held.QueryRow(`SELECT COUNT(*) FROM marker`).Scan(&n); err != nil {
+	if err := held.QueryRow(`SELECT COUNT(*) FROM labels`).Scan(&n); err != nil {
 		t.Fatalf("holder query: %v", err)
 	}
 }
@@ -424,6 +438,10 @@ func TestRestoreSnapshotRechecksBeforeTheSwap(t *testing.T) {
 // running server, which is the defect this whole guard exists for.
 func TestRestoreSnapshotForce(t *testing.T) {
 	guardCLIState(t)
+	damagedAdvice := []string{
+		"has not replaced the database", "not a database", "Neither --yes nor --force", "Delete nothing",
+		"-wal and -shm", "crewship recover --bundle", "work again", "no instance backup",
+	}
 
 	tests := []struct {
 		name string
@@ -434,6 +452,8 @@ func TestRestoreSnapshotForce(t *testing.T) {
 		// definitely.
 		heldOpen     bool
 		force        bool
+		named        bool // the person names the snapshot
+		accepted     bool // and accepts its unknown origin
 		wantRefused  bool
 		wantErrParts []string
 		// wantWarning: the loud stderr paragraph naming what is being
@@ -453,11 +473,35 @@ func TestRestoreSnapshotForce(t *testing.T) {
 			},
 		},
 		{
-			name:        "corrupt database with --force: restore proceeds",
-			corrupt:     true,
-			force:       true,
-			wantRefused: false,
-			wantWarning: []string{"--force", "not a database", "crewship.db"},
+			// --force answers only whether somebody uses the file. Whose access
+			// would return is still unknown, so the restore stops.
+			name:         "corrupt database with --force and a named snapshot: past the probe, stopped by the comparison",
+			corrupt:      true,
+			force:        true,
+			named:        true,
+			accepted:     true,
+			wantRefused:  true,
+			wantErrParts: damagedAdvice,
+			wantWarning:  []string{"--force", "not a database", "crewship.db"},
+		},
+		{
+			name:         "corrupt database with --force and a named snapshot of unknown origin: the same advice",
+			corrupt:      true,
+			force:        true,
+			named:        true,
+			wantRefused:  true,
+			wantErrParts: damagedAdvice,
+			wantWarning:  []string{"--force", "not a database", "crewship.db"},
+		},
+		{
+			// A corrupt database cannot prove which snapshot is from before the
+			// upgrade, and --force does not choose one. The advice is the same.
+			name:         "corrupt database with --force and no name: past the probe, no snapshot is chosen",
+			corrupt:      true,
+			force:        true,
+			wantRefused:  true,
+			wantErrParts: damagedAdvice,
+			wantWarning:  []string{"--force", "not a database", "crewship.db"},
 		},
 		{
 			name:        "database genuinely in use, with --force: still refuse",
@@ -501,9 +545,24 @@ func TestRestoreSnapshotForce(t *testing.T) {
 				restoreSnapshotList, restoreSnapshotYes, restoreSnapshotForce = false, false, false
 			})
 
+			var args []string
+			if tt.named {
+				snaps, lerr := database.ListSnapshots(dbPath)
+				if lerr != nil || len(snaps) == 0 {
+					t.Fatalf("list snapshots: %d, %v", len(snaps), lerr)
+				}
+				args = []string{snaps[0].Name}
+			}
+			if tt.accepted {
+				if serr := restoreSnapshotCmd.Flags().Set("unknown-origin", "true"); serr != nil {
+					t.Fatal(serr)
+				}
+				t.Cleanup(func() { _ = restoreSnapshotCmd.Flags().Set("unknown-origin", "false") })
+			}
+
 			var err error
 			out := covCaptureAll(t, func() {
-				err = restoreSnapshotCmd.RunE(restoreSnapshotCmd, nil)
+				err = restoreSnapshotCmd.RunE(restoreSnapshotCmd, args)
 			})
 
 			switch {
@@ -533,6 +592,17 @@ func TestRestoreSnapshotForce(t *testing.T) {
 				}
 				if !bytes.Equal(raw, garbage) {
 					t.Errorf("refused restore rewrote the database file")
+				}
+				if snaps, lerr := database.ListSnapshots(dbPath); lerr != nil || len(snaps) == 0 {
+					t.Errorf("the snapshot is gone after a refusal: %d, %v", len(snaps), lerr)
+				}
+				if left, _ := filepath.Glob(dbPath + ".before-restore-*"); len(left) > 0 {
+					t.Errorf("a refusal left %v", left)
+				}
+				for _, wrong := range []string{"install a newer release", "--unknown-origin"} {
+					if strings.Contains(err.Error(), wrong) {
+						t.Errorf("%q is wrong advice for a damaged database: %v", wrong, err)
+					}
 				}
 			case tt.wantRefused:
 				if got := readMarker(t, dbPath); got != "live" {
@@ -799,5 +869,105 @@ func TestRestoreSnapshotRefusesTheWriterLeaseHolder(t *testing.T) {
 	}
 	if got := readMarker(t, dbPath); got != "live" {
 		t.Fatalf("marker = %q, want the live database left in place", got)
+	}
+}
+
+// What the restore changes is part of what the operator agrees to, so it is said
+// before the question and not only once the database has been replaced.
+func TestRestoreSnapshotSaysBeforeAskingWhatChanges(t *testing.T) {
+	dbPath := stageRestoreFixture(t)
+	changeAccess(t, dbPath, `INSERT INTO users VALUES ('u2', 'new@example.test', 'hash-two')`)
+	pinDeadPort(t)
+
+	origConfirm := dbConfirm
+	t.Cleanup(func() { dbConfirm = origConfirm })
+	dbConfirm = func(question string) bool {
+		fmt.Println(question)
+		return false
+	}
+	restoreSnapshotList, restoreSnapshotYes, restoreSnapshotForce = false, false, false
+
+	var err error
+	out := captureStdoutCovCli2(t, func() { err = restoreSnapshotCmd.RunE(restoreSnapshotCmd, nil) })
+	if err == nil || !strings.Contains(err.Error(), "aborted") {
+		t.Fatalf("a refused restore returned %v, want aborted", err)
+	}
+	before, _, asked := strings.Cut(out, "Proceed?")
+	if !asked {
+		t.Fatalf("the question was not asked:\n%s", out)
+	}
+	for _, want := range []string{"everybody signs in again", "goes away", `account "new@example.test"`} {
+		if !strings.Contains(before, want) {
+			t.Errorf("before the question the operator is not told %q:\n%s", want, before)
+		}
+	}
+	if got := readMarker(t, dbPath); got != "live" {
+		t.Errorf("the database holds %q after a refused restore, want live", got)
+	}
+}
+
+func changeAccess(t *testing.T, dbPath, change string) {
+	t.Helper()
+	db, err := database.Open("file:" + dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(change); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasSuffix(dbPath, ".bak") {
+		sealFixtureSnapshot(t, dbPath)
+	}
+}
+
+// Access that was taken away stops the restore before the question and before
+// any write, also in a script. The answer names the account and no secret.
+func TestRestoreSnapshotStopsBeforeOldAccessReturns(t *testing.T) {
+	guardCLIState(t)
+	for _, tc := range []struct{ name, change, want string }{
+		{"member removed", `DELETE FROM workspace_members`, `workspace member "u1@example.test in team" comes back`},
+		{"role lowered", `UPDATE workspace_members SET role = 'VIEWER'`, `role (now "VIEWER", snapshot "ADMIN")`},
+		{"password changed", `UPDATE users SET hashed_password = 'hash-new'`, `account "u1@example.test" changes back: password`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CREWSHIP_SERVER", "")
+			t.Setenv("CREWSHIP_PROFILE", "")
+			flagServer, flagProfile = "", ""
+			cliCfg = &cli.CLIConfig{}
+			dbPath := stageRestoreFixture(t)
+			changeAccess(t, dbPath, tc.change)
+			pinDeadPort(t)
+			origConfirm := dbConfirm
+			t.Cleanup(func() { dbConfirm = origConfirm })
+			dbConfirm = func(string) bool { t.Error("asked about a restore that has to stop"); return true }
+			restoreSnapshotList = false
+			t.Cleanup(func() { restoreSnapshotYes, restoreSnapshotForce = false, false })
+			for _, flags := range [][2]bool{{false, false}, {true, false}, {true, true}} {
+				restoreSnapshotYes, restoreSnapshotForce = flags[0], flags[1]
+				var err error
+				out := covCaptureAll(t, func() { err = restoreSnapshotCmd.RunE(restoreSnapshotCmd, nil) })
+				if err == nil {
+					t.Fatalf("yes=%v force=%v: old access was restored:\n%s", flags[0], flags[1], out)
+				}
+				for _, want := range []string{tc.want, "has not replaced the database", "newer release", "outgoing"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%q is missing from: %v", want, err)
+					}
+				}
+				if strings.Contains(out+err.Error(), "hash-") {
+					t.Errorf("a password hash was printed: %s %v", out, err)
+				}
+			}
+			if got := readMarker(t, dbPath); got != "live" {
+				t.Errorf("marker = %q, want live", got)
+			}
+			if copies, _ := filepath.Glob(dbPath + ".before-restore-*"); len(copies) != 0 {
+				t.Errorf("a stopped restore wrote %v", copies)
+			}
+		})
 	}
 }

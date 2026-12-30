@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/jitter"
 	"github.com/crewship-ai/crewship/internal/journal"
 )
@@ -135,7 +136,7 @@ func (x *Indexer) sweepOnce(ctx context.Context, batch int) {
 	args = append(args, batch)
 	rows, err := x.db.QueryContext(ctx, `
 		SELECT e.id, e.workspace_id, e.crew_id, e.agent_id, e.entry_type, e.severity, e.priority,
-		       e.summary, e.payload, e.refs, e.ts
+		       e.summary, e.payload, e.refs, e.ts, `+chataudience.ChatContentRecallSQL("e")+`
 		  FROM journal_entries e
 		  LEFT JOIN journal_embeddings em ON em.entry_id = e.id
 		 WHERE em.entry_id IS NULL
@@ -149,12 +150,14 @@ func (x *Indexer) sweepOnce(ctx context.Context, batch int) {
 	defer rows.Close()
 
 	var pending []journal.Entry
+	personal := map[string]bool{}
 	for rows.Next() {
 		var e journal.Entry
 		var payloadStr, refsStr, tsStr, kind, sev, prio string
 		var crewID, agentID sql.NullString
+		var recallable bool
 		if err := rows.Scan(&e.ID, &e.WorkspaceID, &crewID, &agentID, &kind, &sev, &prio,
-			&e.Summary, &payloadStr, &refsStr, &tsStr); err != nil {
+			&e.Summary, &payloadStr, &refsStr, &tsStr, &recallable); err != nil {
 			x.logger.Warn("episodic: scan row failed", "err", err)
 			continue
 		}
@@ -166,6 +169,7 @@ func (x *Indexer) sweepOnce(ctx context.Context, batch int) {
 		// Parse payload + refs lazily — only the conversation path uses them.
 		e.Payload = decodeJSONMap(payloadStr)
 		e.Refs = decodeJSONMap(refsStr)
+		personal[e.ID] = !recallable
 		pending = append(pending, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -173,7 +177,9 @@ func (x *Indexer) sweepOnce(ctx context.Context, batch int) {
 	}
 
 	for _, e := range pending {
-		if !x.qualifies(e) {
+		// Text from a person's chat never becomes a vector: recall would not
+		// return it anyway.
+		if personal[e.ID] || !x.qualifies(e) {
 			// Insert a tombstone embedding row so we don't reconsider this
 			// entry on every sweep — but only if the type is in the coarse
 			// filter. An empty vector with dim=0 serves as the marker.

@@ -175,3 +175,17 @@ func TestSendEvent(t *testing.T) {
 		})
 	}
 }
+
+// The error goes to the server log; the configured address may carry a key in
+// its query.
+func TestSendEventErrorHidesURLQuery(t *testing.T) {
+	err := SendEvent(context.Background(), WebhookConfig{
+		URL: "http://127.0.0.1:1/hook?key=query-secret-1", Secret: "s", Timeout: time.Second,
+	}, WebhookEvent{Event: "backup.completed"})
+	if err == nil {
+		t.Fatal("send to a closed port succeeded")
+	}
+	if strings.Contains(err.Error(), "query-secret-1") {
+		t.Fatalf("error carries the query: %v", err)
+	}
+}

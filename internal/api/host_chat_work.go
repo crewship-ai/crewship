@@ -20,6 +20,7 @@ type hostChatRunProof struct {
 	Phase        string `json:"phase"`
 	ObservedExit *int   `json:"observed_exit,omitempty"`
 	ExecRefused  bool   `json:"exec_refused,omitempty"`
+	NotStarted   bool   `json:"not_started,omitempty"`
 }
 
 func (h *InternalHandler) beginHostChatWork(w http.ResponseWriter, r *http.Request, request work.HostChatRequest) (managed, fresh bool, ok bool) {
@@ -161,7 +162,7 @@ func (h *InternalHandler) applyHostChatWorkProof(w http.ResponseWriter, r *http.
 				return true
 			}
 		}
-		err = store.FinishHostChat(r.Context(), runID, work.HostChatResult{Status: status, ObservedExit: proof.ObservedExit, ExecRefused: proof.ExecRefused, Result: work.RunResult{CompletedAt: completed, ExitCode: exit, ErrorMessage: message, Metadata: metadata}})
+		err = store.FinishHostChat(r.Context(), runID, work.HostChatResult{Status: status, ObservedExit: proof.ObservedExit, ExecRefused: proof.ExecRefused, NotStarted: proof.NotStarted, Result: work.RunResult{CompletedAt: completed, ExitCode: exit, ErrorMessage: message, Metadata: metadata}})
 		if err != nil {
 			replyError(w, 409, "host run terminal ownership is unconfirmed")
 			return true

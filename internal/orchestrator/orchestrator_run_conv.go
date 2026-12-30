@@ -6,6 +6,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,6 +138,10 @@ func (o *Orchestrator) buildConversationContextWithStats(ctx context.Context, se
 	if len(messages) > 0 && messages[len(messages)-1].Role == conversation.RoleUser {
 		messages = messages[:len(messages)-1]
 	}
+	// A reply stopped before its first word is only a mark for the person.
+	messages = slices.DeleteFunc(messages, func(m conversation.Message) bool {
+		return m.Role == conversation.RoleAssistant && m.Content == "" && m.ToolSummary == "" && len(m.Parts) == 0
+	})
 	if len(messages) == 0 {
 		return "", stats
 	}

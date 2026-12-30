@@ -102,6 +102,13 @@ func TestCrewDelete_AutoManagedCredentialOwnership(t *testing.T) {
 				mustExecT(t, f.db, `INSERT INTO credential_crews (credential_id, crew_id) VALUES ('cred', 'crew-other')`)
 			},
 		},
+		{
+			name: "linked as the workspace's Composio credential",
+			seed: func(t *testing.T, f fixture) {
+				seedCred(t, f.db, "cred", f.wsID, f.userID, "REDIS_PASSWORD", "AUTO_MANAGED", "system", "cache/redis")
+				mustExecT(t, f.db, `INSERT INTO composio_settings (workspace_id, encrypted_api_key, managed_credential_id) VALUES (?, 'enc', 'cred')`, f.wsID)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -167,7 +174,7 @@ func TestAutoCredentialConsumers_ClassifyEveryCredentialReference(t *testing.T) 
 		"agent_credentials": true, "agent_mcp_bindings": true, "credential_crews": true,
 		"credential_bindings": true, "keeper_governance_settings": true, "keeper_aux_settings": true,
 		"mission_code_links": true, "provider_login_pool_members": true,
-		"restricted_workflow_provider_policies": true,
+		"restricted_workflow_provider_policies": true, "composio_settings": true,
 	}
 	history := map[string]bool{
 		"credential_audit": true, "credential_rotations": true, "keeper_requests": true,

@@ -72,6 +72,9 @@ func (h *IntegrationHandler) CreateCrewIntegration(w http.ResponseWriter, r *htt
 	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
 		return
 	}
+	if h.rejectGitHubTokenIntegration(w, r, workspaceID, req.EnvJSON, req.ConfigJSON, req.ArgsJSON, req.Endpoint) {
+		return
+	}
 	if req.DisplayName == "" {
 		req.DisplayName = req.Name
 	}
@@ -202,6 +205,9 @@ func (h *IntegrationHandler) UpdateCrewIntegration(w http.ResponseWriter, r *htt
 		return
 	}
 	if rejectRedactedIntegrationWrite(w, req.EnvJSON, req.ConfigJSON, req.ArgsJSON) || rejectRedactedEndpointWrite(w, req.Endpoint) {
+		return
+	}
+	if h.rejectGitHubTokenIntegration(w, r, workspaceID, req.EnvJSON, req.ConfigJSON, req.ArgsJSON, req.Endpoint) {
 		return
 	}
 

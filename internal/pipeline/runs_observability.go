@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // MaxRunMetadataBytes caps a run's metadata_json so repeated appends
@@ -112,7 +114,9 @@ type MetadataOps struct {
 // UpdateMetadata applies ops to a run's metadata_json and returns the
 // merged object. Increment adds to a numeric key (creating it at 0);
 // Append pushes onto an array key (creating it empty). Workspace-scoped.
-func (s *RunStore) UpdateMetadata(ctx context.Context, workspaceID, runID string, ops MetadataOps) (map[string]any, error) {
+// What is passed as within runs in the same transaction after the change, and
+// its error takes the change back.
+func (s *RunStore) UpdateMetadata(ctx context.Context, workspaceID, runID string, ops MetadataOps, within ...func(*sql.Tx) error) (map[string]any, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -159,6 +163,11 @@ func (s *RunStore) UpdateMetadata(ctx context.Context, workspaceID, runID string
 		string(out), formatRFC3339(time.Now()), runID, workspaceID); err != nil {
 		return nil, err
 	}
+	for _, do := range within {
+		if err := do(tx); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -189,10 +198,11 @@ func (s *RunStore) ListByTag(ctx context.Context, pipelineID, tag string, limit 
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
+	readable, readerArgs := s.readerSQL("pipeline_runs")
 	rows, err := s.db.QueryContext(ctx, runSelectColumns+`
-WHERE id IN (SELECT run_id FROM run_tags WHERE tag = ?) AND pipeline_id = ?
+WHERE id IN (SELECT run_id FROM run_tags WHERE tag = ?) AND pipeline_id = ?`+readable+`
 ORDER BY started_at DESC
-LIMIT ?`, normalizeTag(tag), pipelineID, limit)
+LIMIT ?`, append(append([]any{normalizeTag(tag), pipelineID}, readerArgs...), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +276,8 @@ type FailureGroup struct {
 	FailedAtStep string   `json:"failed_at_step"`
 	SampleError  string   `json:"sample_error"`
 	RunIDs       []string `json:"run_ids"`
+	// SampleRunID is the run SampleError comes from.
+	SampleRunID string `json:"-"`
 }
 
 // maxFailureRunIDSample caps how many run IDs FailureGroups materializes per
@@ -308,20 +320,22 @@ func (s *RunStore) FailureGroups(ctx context.Context, workspaceID string, limit 
 	// / error_message columns take their values from the row holding that
 	// MAX(started_at) — i.e. the newest run in the group — which is exactly
 	// the representative sample we want for the view.
-	rows, err := s.db.QueryContext(ctx, `
+	readable, readerArgs := s.readerSQL("pr")
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
 SELECT pr.error_fingerprint,
        COUNT(*) AS cnt,
        COALESCE(pr.pipeline_slug,''),
        COALESCE(pr.failed_at_step,''),
        COALESCE(pr.error_message,''),
+       pr.id,
        MAX(pr.started_at)
 FROM pipeline_runs pr
 JOIN pipelines p ON p.id = pr.pipeline_id
 WHERE pr.workspace_id = ? AND pr.status = 'failed' AND pr.error_fingerprint IS NOT NULL
-  AND p.deleted_at IS NULL
+  AND p.deleted_at IS NULL %s
 GROUP BY pr.error_fingerprint
 ORDER BY MAX(pr.started_at) DESC
-LIMIT ?`, workspaceID, limit)
+LIMIT ?`, readable), append(append([]any{workspaceID}, readerArgs...), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -335,9 +349,10 @@ LIMIT ?`, workspaceID, limit)
 	for rows.Next() {
 		var g FailureGroup
 		var latest string
-		if err := rows.Scan(&g.Fingerprint, &g.Count, &g.PipelineSlug, &g.FailedAtStep, &g.SampleError, &latest); err != nil {
+		if err := rows.Scan(&g.Fingerprint, &g.Count, &g.PipelineSlug, &g.FailedAtStep, &g.SampleError, &g.SampleRunID, &latest); err != nil {
 			return nil, err
 		}
+		g.SampleError = setupfail.RunText(g.SampleError)
 		out = append(out, g)
 	}
 	if err := rows.Err(); err != nil {
@@ -364,13 +379,14 @@ LIMIT ?`, workspaceID, limit)
 // against pipelines with the same deleted_at IS NULL guard as FailureGroups
 // so a bulk-replay never targets runs from a pipeline that no longer exists.
 func (s *RunStore) sampleFailureRunIDs(ctx context.Context, workspaceID, fingerprint string, n int) ([]string, error) {
+	readable, readerArgs := s.readerSQL("pr")
 	rows, err := s.db.QueryContext(ctx, `
 SELECT pr.id FROM pipeline_runs pr
 JOIN pipelines p ON p.id = pr.pipeline_id
 WHERE pr.workspace_id = ? AND pr.status = 'failed' AND pr.error_fingerprint = ?
-  AND p.deleted_at IS NULL
+  AND p.deleted_at IS NULL`+readable+`
 ORDER BY pr.started_at DESC
-LIMIT ?`, workspaceID, fingerprint, n)
+LIMIT ?`, append(append([]any{workspaceID, fingerprint}, readerArgs...), n)...)
 	if err != nil {
 		return nil, err
 	}

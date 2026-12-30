@@ -149,7 +149,9 @@ func TestPipelineWebhooks_Fire_PinnedVersionMissing_FailsLegibly(t *testing.T) {
 	h.SetRunStore(pipeline.NewRunStore(db))
 	seedVersionedPipeline(t, db, wsID, "pln_pin_ghost", "pin-ghost")
 	ninetyNine := 99
-	wh := seedPinnedWebhook(t, db, wsID, "pln_pin_ghost", &ninetyNine)
+	// Saved before a missing version was refused at once.
+	wh := seedPinnedWebhook(t, db, wsID, "pln_pin_ghost", nil)
+	mustExec(t, db, `UPDATE pipeline_webhooks SET target_pipeline_version=? WHERE id=?`, ninetyNine, wh.ID)
 
 	rr := fireSignedWebhook(t, h, wh.Token, `{"e":1}`)
 	if rr.Code != http.StatusConflict {

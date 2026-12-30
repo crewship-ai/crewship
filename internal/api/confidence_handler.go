@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
@@ -105,7 +104,7 @@ func (h *QueryHandler) ReportConfidence(w http.ResponseWriter, r *http.Request) 
 				broadcastWorkspaceEvent(h.hub, resolvedWsID, "confidence.low",
 					map[string]interface{}{
 						"task_id": taskID, "mission_id": missionID,
-						"confidence": body.Confidence, "reason": body.Reason,
+						"confidence": body.Confidence,
 					})
 			}
 		}
@@ -150,10 +149,8 @@ func (h *QueryHandler) autoEscalateForConfidence(r *http.Request, agentID, crewI
 		return
 	}
 
-	// reason is agent-supplied (ReportConfidence's body.Reason) and this is a
-	// workspace-wide broadcast reaching every connected member, so it gets the
-	// same redaction CreateEscalation applies to its own escalation.created
-	// broadcast (#2238) — this is the same event name, and until now it was
-	// the one call site the changelog's claim about that broadcast forgot.
-	broadcastWorkspaceEvent(h.hub, workspaceID, "escalation.created", map[string]string{"id": escalationID, "task_id": taskID, "reason": inbox.RedactSecrets(reason)})
+	// The agent's reason is not on the workspace channel, same as in
+	// CreateEscalation: every member receives it. Clients refetch the escalation,
+	// which applies its own audience.
+	broadcastWorkspaceEvent(h.hub, workspaceID, "escalation.created", map[string]string{"id": escalationID, "task_id": taskID})
 }

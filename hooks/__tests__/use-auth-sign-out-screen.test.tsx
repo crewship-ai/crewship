@@ -7,6 +7,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 vi.mock("@/lib/artifact-drafts", () => ({ suspendOtherArtifactDrafts: vi.fn(async () => {}), finishArtifactDraftIdentity: vi.fn(), captureArtifactDrafts: vi.fn(async () => []), removeCapturedArtifactDrafts: vi.fn(async () => {}), captureLegacyLocalDrafts: vi.fn(() => []), removeCapturedLegacyLocalDrafts: vi.fn() }))
 vi.mock("@/lib/document-queue", () => ({ suspendOtherDocumentDrafts: vi.fn(async () => {}), captureDocumentDrafts: vi.fn(async () => []), removeCapturedDocumentDrafts: vi.fn(async () => {}) }))
 import OnboardingLayout from "@/app/(onboarding)/layout"
+import { leaveSignedOut } from "@/lib/signed-out"
 import { AuthProvider, useAuth, sessionRetryPolicy } from "@/hooks/use-auth"
 
 // Signing out mounts everything under the provider anew, so the layout that
@@ -54,4 +55,30 @@ it("keeps the page to come back to when the session ended by itself, also after 
   await act(async () => { await auth.refresh() })
   expect(auth.status).toBe("unauthenticated")
   expect(push.mock.calls).toEqual([["/login?redirect=%2Fonboarding%3Fstep%3D2"]])
+})
+
+it.each([["the server could not end the session", () => Promise.resolve(answer(503))], ["the server cannot be reached", () => Promise.reject(new TypeError("fetch"))]])("does not say signed out when %s, and offers another try", async (_, failure) => {
+  await signedIn()
+  const asked = vi.fn<(text?: string) => boolean>().mockReturnValueOnce(true).mockReturnValueOnce(false)
+  vi.stubGlobal("confirm", asked)
+  mockFetch.mockImplementation(failure)
+  mockFetch.mockClear()
+  await act(async () => { expect(await auth.signOut()).toBe(false) })
+  expect(asked.mock.calls).toEqual([[expect.stringContaining("may still be signed in")], [expect.stringContaining("Try again?")]])
+  expect(mockFetch).toHaveBeenCalledTimes(2)
+  expect(auth.status).toBe("authenticated")
+  expect(push).not.toHaveBeenCalled()
+
+  mockFetch.mockReset()
+  mockFetch.mockResolvedValueOnce(answer(503)).mockResolvedValueOnce(answer(200))
+  asked.mockReturnValueOnce(true)
+  await act(async () => { expect(await auth.signOut()).toBe(true) })
+  expect(auth.status).toBe("unauthenticated")
+  expect(push.mock.calls).toEqual([["/login?reason=signed-out"]])
+})
+
+it("stays on the page when the sign-out did not finish", () => {
+  const at = window.location.href
+  leaveSignedOut(false)
+  expect(window.location.href).toBe(at)
 })

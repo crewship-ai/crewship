@@ -7,20 +7,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
-// #829: after a devcontainer feature build fails, the BuildKit stderr tail
-// must survive the in-memory job's 1h TTL / a server restart. ProvisionStatus
-// falls back to the durable `provisioning.build_failed` journal entry when no
-// in-memory job exists, so `crewship crew provision status` still shows the
-// failing-step output. RED on main: ProvisionStatus never reads the journal,
-// so status collapses to "idle" with no error/log_tail.
+// #829: a failed build must survive the in-memory job's 1h TTL and a server
+// restart. ProvisionStatus falls back to the durable journal entry when no
+// in-memory job exists. A row of an earlier version also holds the end of the
+// build log, which nobody is shown.
 func TestProvisionStatus_SurfacesBuildFailureFromJournal(t *testing.T) {
 	db := setupTestDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -70,11 +68,8 @@ func TestProvisionStatus_SurfacesBuildFailureFromJournal(t *testing.T) {
 	if resp.Status != "failed" {
 		t.Errorf("status = %q, want %q (durable failure must survive the in-memory job)", resp.Status, "failed")
 	}
-	if !strings.Contains(resp.Error, "building feature image") {
-		t.Errorf("error = %q, want the build error surfaced", resp.Error)
-	}
-	if joined := strings.Join(resp.LogTail, "\n"); !strings.Contains(joined, "nonexistent-pkg") {
-		t.Errorf("log_tail missing the failing-step output: %q", joined)
+	if resp.Error != setupfail.Text("x") || len(resp.LogTail) != 0 {
+		t.Errorf("error = %q, log_tail = %q: want a failure without the stored output", resp.Error, resp.LogTail)
 	}
 }
 
@@ -194,7 +189,7 @@ func TestProvisionStatus_SurfacesPlainFailedWithoutTail(t *testing.T) {
 	if resp.Status != "failed" {
 		t.Errorf("a plain provisioning.failed must surface status=failed, got %q", resp.Status)
 	}
-	if !strings.Contains(resp.Error, "mise install failed") {
+	if resp.Error != setupfail.Text("x") {
 		t.Errorf("error must surface, got %q", resp.Error)
 	}
 	if len(resp.LogTail) != 0 {

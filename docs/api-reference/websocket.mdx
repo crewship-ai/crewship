@@ -78,15 +78,9 @@ Subscribe to a channel for real-time events. Channel access is validated against
 }
 ```
 
-If access is denied, the server responds with:
-
-```json
-{
-  "type": "error",
-  "channel": "workspace:ws_abc123",
-  "payload": { "error": "access denied" }
-}
-```
+If access is denied, the client does not get an error, and the server usually
+closes the connection. Subscribe only to channels the person may read. When the connection
+closes after a subscribe, reconnect without that channel.
 
 ### unsubscribe
 
@@ -255,7 +249,7 @@ frame on the session channel and saves nothing.
 ### queue_list, queue_remove, queue_send_now
 
 Read and manage a chat's queue. Each needs the same access as subscribing to
-`session:{chatId}`; without it the answer is an `error` frame (`access denied`).
+`session:{chatId}`.
 
 ```json
 {"type":"queue_list","payload":{"session_id":"chat_abc123"}}
@@ -298,7 +292,13 @@ answer is confirmed saved. When the server lost track of the chat's turn (a
 restart while its runtime may still exist) and the turn's work item waits for
 reconciliation, `status` is `running`, `held_reason` is `needs_reconciliation`
 and `work_id` names the item: `crewship work get <work_id>` shows it, and a
-stop (`cancel_message`, `crewship chat stop`) ends it. Without a run-state
+stop (`cancel_message`, `crewship chat stop`) asks for its end again.
+`stop_state` says what became of a stop: `refused` (the agent goes on working),
+`unsupported` (the same, because stopping this agent is not verified with the
+server's container runtime) or `unconfirmed` (it is not known) while the turn is held, and
+`command_may_finish` on a `stopped` run whose agent has ended while a command
+it had started may still finish. A held turn without `stop_state` is one this
+server knows of no stop for, for example after a restart. Without a run-state
 provider (early boot) the payload carries only `session_id` and
 `running`/`idle`.
 
@@ -332,10 +332,16 @@ and, once that exact run has finished, sends its outcome:
 `cancelled:true` means this explicit stop request ended the run and the
 runtime confirmed the stop. A server or hub shutdown, an agent stop
 (`POST /agents/{id}/stop`) or a natural completion never confirms it.
+With `reason` `command_may_finish`, the agent has ended but a command it had
+started could not be stopped and may still finish, with its effects.
 `cancelled:false` carries a `reason`:
 
 | `reason` | Meaning |
 | --- | --- |
+| `stop_refused` | The stop did not reach the agent. The agent, and commands it started, may still be working. The run stays open and can be stopped again. |
+| `stop_unsupported` | Stopping this agent is not verified with the server's container runtime, so it goes on working. The run stays open. |
+| `stop_unconfirmed` | It is not known whether the agent still works. The run stays open and can be stopped again. |
+| `stop_not_taken` | The server could not store this stop, for example because it is shutting down. Nothing was stopped. Sent without a `cancel_accepted`; ask again. |
 | `no_active_run` | No run of the caller's is active on this chat (none at all, or another user's). Sent without a `cancel_accepted`. |
 | `run_ended_without_cancellation` | The run ended, but not because of this stop (natural completion, unrelated failure, other cause). |
 | `confirmation_deadline_exceeded` | The run did not finish within the server's confirmation deadline (90 s). |
@@ -364,7 +370,7 @@ The server answers a refused or undeliverable client frame with a top-level
 and `error`; what tells a client where to *put* it is the channel:
 
 - **Addressed** (`"channel": "session:chat_abc123"`) — the error is about that
-  conversation: a denied subscribe, a denied or malformed `send_message`, a
+  conversation: a denied or malformed `send_message`, a
   chat handler that is unavailable. A `send_message` refusal is addressed to
   the session in its payload, whether or not the client set `channel` on the
   frame it sent.
@@ -372,10 +378,9 @@ and `error`; what tells a client where to *put* it is the channel:
   conversation: a frame the server could not parse, or a message type it does
   not route. Clients must not attribute these to a chat.
 
-A deny is not by itself an error worth showing a user. A subscribe to a session
-that does not exist yet is refused (the `chats` row appears on the first send),
-and the web client re-subscribes once it does; it renders an error frame only
-when one terminates work it has in flight.
+An error about a channel the person may not read is not delivered, and the server
+usually closes the connection, see [subscribe](#subscribe). The web client shows
+an error frame only when one ends work it has in flight.
 
 ---
 
@@ -392,7 +397,7 @@ Channels follow the format `type:id`. Access is validated against database membe
 | `agent` | `agent:{agentId}` | Member of agent's workspace | Agent-specific events |
 | `session` | `session:{chatId}` | Member of chat's workspace | Interactive chat session |
 | `mission` | `mission:{missionId}` | Member of mission's workspace | Mission status updates |
-| `keeper` | `keeper:{workspaceId}` | Workspace member | Keeper credential access events |
+| `keeper` | `keeper:{workspaceId}` | Workspace `OWNER` or `ADMIN` | Keeper credential access events |
 | `files` | `files:{crewId}` | Member of crew's workspace | File change events |
 | `page` | `page:{pageId}` | Workspace member; for a private Page only its owner or a workspace OWNER, rechecked before every frame | Page refresh hints and workbook revisions |
 | `providers` | `providers` | Any authenticated user | Provider status updates |
@@ -452,7 +457,7 @@ REST. The shapes below reflect what the server actually sends.
 | `mission.created` | Mission was created | `{ id, ... }` |
 | `mission.updated` | Mission was updated / status changed | `{ id, crew_id, title, status }` |
 | `task.updated` | Mission task status changed | `{ id, mission_id, status }` |
-| `confidence.low` | A task's planning confidence is low | `{ task_id, mission_id, level }` |
+| `confidence.low` | A task's planning confidence is low | `{ task_id, mission_id, level }`, or `{ task_id, mission_id, confidence }` when an agent reports it |
 | `approval.required` | A task is awaiting human approval | `{ task_id, mission_id }` |
 | `approval.resolved` | A pending approval was resolved | `{ task_id, mission_id, ... }` |
 | `issue.created` | Issue was created | `{ id, crew_id }` |
@@ -493,7 +498,7 @@ REST. The shapes below reflect what the server actually sends.
 | `assignment.updated` | Agent-to-agent assignment changed | `{ id, status, ... }` |
 | `assignment_queued` | Assignment was queued for dispatch | `{ ... }` |
 | `assignment_unqueued` | Assignment was removed from the queue | `{ ... }` |
-| `escalation.created` | An escalation was raised | `{ id, crew_id, from_slug, reason }` |
+| `escalation.created` | An escalation was raised. Read the question from the escalations API, which checks who may see it | `{ id, crew_id, from_slug }`, or `{ id, task_id }` for low task confidence |
 | `escalation.resolved` | An escalation was resolved by a human | `{ id, crew_id, from_slug, action }` |
 | `escalation.expired` | An escalation's deadline passed with no answer; the agent continued without one | `{ id, crew_id, status }` |
 | `escalation.cancelled` | An escalation was withdrawn without being decided | `{ id, crew_id, from_slug }` |
@@ -509,7 +514,7 @@ REST. The shapes below reflect what the server actually sends.
 | `provision.event` | One structured provisioning step — image resolve, build, each feature install, container create, ready, or a failure — emitted by both the explicit provisioning job and the agent-run container prep, so every container preparation lands in the same vocabulary. Richer than `provision.progress`; the Activity Bar prefers it for the per-feature view. The same row is persisted to the journal. | `{ crew_id, phase, step }` plus, when set, `feature`, `status`, `detail`, `reason`, `error`, `tag`, `duration_ms`, and `digest` with `pinned` (always written together — `pinned: false` is a claim, not an omission) |
 | `provision.completed` | Provisioning finished | `{ ... }` |
 | `provision.failed` | Provisioning failed | `{ ... }` |
-| `port_expose.created` | A container port was exposed | `{ ... }` |
+| `port_expose.created` | A container port was exposed. The address is not included: it goes to the chat the port was opened from | `{ id, agent_id, agent_slug, crew_id, description, expires_at }` |
 | `port_expose.revoked` | An exposed port was revoked | `{ ... }` |
 
 #### Pipelines
@@ -552,7 +557,7 @@ filter lives in one place — and carries no page data of its own.
 |---|---|---|
 | `workspace.updated` | Workspace settings changed; refresh the authorized workspace settings, including Pages appearance | `{ workspace_id }` |
 | `workspace.deleted` | The workspace was soft-deleted — the last frame this channel carries, after one `crew.deleted` per removed crew. Connected tabs redirect out instead of hammering dead endpoints. See [Delete workspace](/api-reference/workspaces#delete-workspace) | `{ id, slug }` |
-| `inbox.updated` | Unified inbox changed | `{ ... }` |
+| `inbox.updated` | Unified inbox changed. An agent's reply in a chat is announced on the recipient's `user:{userId}` channel instead | `{ ... }` |
 | `instance_setting.updated` | An instance-level setting changed | `{ key }` |
 | `feature_flag.created` | A feature flag was created | `{ key }` |
 | `feature_flag.updated` | A feature flag was updated | `{ key }` |
@@ -748,13 +753,13 @@ scoped to the originating chat session.
 | `peer_query_running` | Peer query started | `{ ... }` |
 | `peer_query_completed` | Peer query completed | `{ ... }` |
 | `peer_query_failed` | Peer query failed | `{ ... }` |
-| `port_expose_created` | Port exposed from this session | `{ ... }` |
+| `port_expose_created` | Port exposed from this session | `{ id, agent_id, agent_slug, crew_id, description, expires_at, url }` |
 
 ### Keeper Channel (`keeper:{workspaceId}`)
 
 | Event Type | Description | Payload |
 |---|---|---|
-| `keeper_event` | Credential access request/decision | `{ request_id, request_type, agent_name, credential_name, intent, decision, reason, risk_score, decided_at }` |
+| `keeper_event` | Credential access request/decision | `{ request_id, request_type, agent_name, credential_name, intent, command?, decision, reason, risk_score, decided_at }` |
 
 ### Providers Channel (`providers`)
 
@@ -766,15 +771,15 @@ scoped to the originating chat session.
 
 The identity-scoped channel. Its only producer, `notification.created`, was
 removed with the entity-scoped in-app notifications table
-([#1751](https://github.com/crewship-ai/crewship/issues/1751)). It now carries
-one control event:
+([#1751](https://github.com/crewship-ai/crewship/issues/1751)). It now carries:
 
 | Event Type | Description | Payload |
 |---|---|---|
 | `page.access_recheck` | A grant on a native Craft page that names you was added or removed: re-read your access. Open shared previews re-read at once and drop their content when the read is refused. No content, level or other users. After a workspace member removal or role change the payload is empty and means "re-check every open shared preview" | `{ page_id }` or `{}` |
+| `inbox.updated` | Something in your own inbox changed, for example an agent replied in one of your chats. It does not say in which | `{ source }` |
 
-For "what needs my attention", use the workspace inbox channel
-(`inbox.updated`) instead.
+For "what needs my attention", listen for `inbox.updated` on this channel and on
+the workspace channel.
 
 <Note>
 Only the user themselves may subscribe to their own `user:{userId}` channel —

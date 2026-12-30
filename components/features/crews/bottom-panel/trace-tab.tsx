@@ -45,7 +45,11 @@ export function TraceTab({ workspaceId, context }: { workspaceId: string; contex
     setRun(null)
     setError(null)
     apiFetch(`/api/v1/workspaces/${workspaceId}/pipeline-runs/${encodeURIComponent(runId)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(async (r) => {
+        if (r.ok) return r.json()
+        const body = (await r.json().catch(() => null)) as { error?: string } | null
+        throw new Error((r.status === 403 && body?.error) || `HTTP ${r.status}`)
+      })
       .then((d) => { if (!cancelled) setRun(d) })
       .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }

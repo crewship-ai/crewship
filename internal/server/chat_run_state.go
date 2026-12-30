@@ -60,7 +60,11 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 			if err != nil || hold == nil {
 				return chatrunstate.Held{}
 			}
-			return chatrunstate.Held{WorkID: hold.WorkID, RunID: hold.RunID, Reason: chatrunstate.HeldNeedsReconciliation}
+			held := chatrunstate.Held{WorkID: hold.WorkID, RunID: hold.RunID, Reason: chatrunstate.HeldNeedsReconciliation}
+			if s.orchestrator != nil {
+				held.StopState = s.orchestrator.RunStopState(hold.RunID)
+			}
+			return held
 		}
 	}
 	// An empty transcript has no message to bound the journal search by, and
@@ -87,7 +91,12 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 			}
 		}
 	}
-	return chatrunstate.Derive(in)
+	st := chatrunstate.Derive(in)
+	if s.orchestrator != nil && !active && st.Status == chatrunstate.Running && st.StopState == "" && st.RunID != "" {
+		// A run left by a restart keeps the stop its person had asked for.
+		st.StopState = s.orchestrator.RunStopState(st.RunID)
+	}
+	return st
 }
 
 // journalRunOutcome reads a run's terminal journal entry (indexed by trace).
@@ -96,14 +105,16 @@ func journalRunOutcome(ctx context.Context, db *sql.DB, runID string) chatrunsta
 		return chatrunstate.Outcome{}
 	}
 	var kind, reason, origin, ts string
+	var mayFinish bool
 	err := db.QueryRowContext(ctx, `SELECT entry_type, COALESCE(json_extract(payload, '$.reason'), ''),
-		CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload, '$.metadata.stop_origin'), '') ELSE '' END, COALESCE(ts, '')
+		CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload, '$.metadata.stop_origin'), '') ELSE '' END, COALESCE(ts, ''),
+		CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload, '$.metadata.command_may_finish') = 1, 0) ELSE 0 END
 		FROM journal_entries
 		WHERE trace_id = ? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout')
-		ORDER BY ts DESC LIMIT 1`, runID).Scan(&kind, &reason, &origin, &ts)
+		ORDER BY ts DESC LIMIT 1`, runID).Scan(&kind, &reason, &origin, &ts, &mayFinish)
 	switch {
 	case err == nil:
-		return chatrunstate.Outcome{Kind: kind, Reason: reason, StopOrigin: origin, At: parseRunStateTS(ts), Known: true}
+		return chatrunstate.Outcome{Kind: kind, Reason: reason, StopOrigin: origin, CommandMayFinish: mayFinish, At: parseRunStateTS(ts), Known: true}
 	case errors.Is(err, sql.ErrNoRows):
 		return chatrunstate.Outcome{Known: true}
 	default:

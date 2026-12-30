@@ -91,7 +91,7 @@ func TestMemoryInventoryWorkspaceScope(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("current without versions"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	req := rig.req(t, "GET", "", map[string]string{"agentId": rig.agentID})
+	req := asRole(rig.req(t, "GET", "", map[string]string{"agentId": rig.agentID}), "MANAGER")
 	rec := httptest.NewRecorder()
 	h.AgentMemoryInventory(rec, req)
 	if rec.Code != 200 {
@@ -113,6 +113,11 @@ func TestMemoryInventoryWorkspaceScope(t *testing.T) {
 		t.Fatalf("cross-workspace %d", rec.Code)
 	}
 }
+
+func asRole(r *http.Request, role string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ctxRole, role))
+}
+
 func TestPeersRejectOtherSubjects(t *testing.T) {
 	rig := peerTestSetup(t)
 	rig.seedCard(t, "u2", "private")
@@ -148,9 +153,9 @@ func TestMemoryInventoryCrewHistoryUsesID(t *testing.T) {
 	for _, viaAgent := range []bool{true, false} {
 		rec := httptest.NewRecorder()
 		if viaAgent {
-			h.AgentMemoryInventory(rec, rig.req(t, "GET", "", map[string]string{"agentId": rig.agentID}))
+			h.AgentMemoryInventory(rec, asRole(rig.req(t, "GET", "", map[string]string{"agentId": rig.agentID}), "MANAGER"))
 		} else {
-			h.CrewMemoryInventory(rec, rig.req(t, "GET", "", map[string]string{"crewId": rig.crewID}))
+			h.CrewMemoryInventory(rec, asRole(rig.req(t, "GET", "", map[string]string{"crewId": rig.crewID}), "MANAGER"))
 		}
 		if rec.Code != 200 {
 			t.Fatalf("status %d", rec.Code)

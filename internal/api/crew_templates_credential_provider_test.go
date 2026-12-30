@@ -199,7 +199,7 @@ func deployModelFor(t *testing.T, templateModel, agentProvider string, ov deploy
 	}
 
 	res, err := deployCrewTemplate(context.Background(), db, newTestLogger(), noopEmitter{},
-		wsID, "ctp-model", "Model Crew", "", ov)
+		wsID, "", "ctp-model", "Model Crew", "", ov)
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}

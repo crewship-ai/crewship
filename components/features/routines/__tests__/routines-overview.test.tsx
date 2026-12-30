@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { render, screen, fireEvent, within } from "@testing-library/react"
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { toast } from "sonner"
 
 import type { Pipeline } from "@/hooks/use-pipelines"
 
@@ -326,5 +327,19 @@ describe("<RoutinesOverview>", () => {
     h.runs = [run({})]
     render(<RoutinesOverview {...PROPS} routines={[routine({ invocation_count: 1 })]} />)
     expect(screen.queryByText(/Budgets/i)).not.toBeInTheDocument()
+  })
+})
+
+describe("<RoutinesOverview> what it says after a decision", () => {
+  it.each([
+    ["Approve", true, "Approved. Waiting for an administrator to resume the queue."], ["Approve", false, "Approved"], ["Approve", undefined, "Approved"], ["Deny", true, "Denied"],
+  ])("%s, paused %s: %s", async (name, queuePaused, text) => {
+    vi.mocked(toast.success).mockClear()
+    h.decide = vi.fn<typeof import("@/lib/api/waitpoints").waitpointDecide>(async () => ({ ok: true, queuePaused }))
+    h.waitpoints = [{ token: "tok-1", pipeline_run_id: "r1", step_id: "gate", kind: "approval", prompt: "Ship?" }]
+    h.runs = [run({ id: "r1", status: "waiting" })]
+    render(<RoutinesOverview {...PROPS} routines={[routine({ invocation_count: 1 })]} />)
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(name, "i") }))
+    await waitFor(() => expect(vi.mocked(toast.success).mock.calls[0]?.[0]).toBe(text))
   })
 })

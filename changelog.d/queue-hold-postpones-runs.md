@@ -1,0 +1,1 @@
+- **A hold on the queue also covers mentions and runs that were waiting.** While queued work was on hold, a mention of an agent still started that agent, and a routine continued when its approval was decided or timed out or when its event came. Now they wait for the resume. The hold does not change an approval: its deadline, the decision and the event are recorded as before.

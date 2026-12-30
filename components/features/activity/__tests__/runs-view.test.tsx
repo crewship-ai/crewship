@@ -34,6 +34,14 @@ describe("Activity run list and step details", () => {
     expect(await screen.findByText("Runs unavailable: runs: 503")).toBeInTheDocument()
     expect(screen.queryByText("Nothing here")).not.toBeInTheDocument()
   })
+  it("says that runs are left out without saying what they are about", async () => {
+    for (const rows of [[], [run()]]) {
+      vi.mocked(apiFetch).mockImplementation(async () => ok({ rows, count: rows.length, withheld: true }))
+      render(<RunsView workspaceId="ws" />)
+      expect((await screen.findByRole("note")).textContent).toBe("Some runs are not listed because you do not have access to them.")
+      cleanup()
+    }
+  })
   it("counts all active and failed states including parked approvals", async () => {
     feeds(["running", "queued", "paused", "waiting", "completed", "failed", "cancelled"].map((status, i) => run({ id: `run-${i}`, status, pipeline_name: "", duration_ms: i * 1000, cost_usd: i / 100 })))
     render(<RunsView workspaceId="ws" />)

@@ -20,8 +20,7 @@ func TestPostRunTrigger_FiresOnFirstCall(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	seedEntries(t, db, w, "ws_x", "crew_y", 12, journal.EntryPeerEscalation)
+	seedEntries(t, db, w, "ws_test", "crew_y", 12, journal.EntryPeerEscalation)
 
 	var summCalls atomic.Int32
 	summ := &countingSummarizer{counter: &summCalls, reply: `[]`}
@@ -34,7 +33,7 @@ func TestPostRunTrigger_FiresOnFirstCall(t *testing.T) {
 		MinEntries:      5,
 	})
 
-	fired := tr.OnRunCompleted(context.Background(), "ws_x", "crew_y", "crew-y-slug")
+	fired := tr.OnRunCompleted(context.Background(), "ws_test", "crew_y", "crew-y-slug")
 	if !fired {
 		t.Fatalf("first call should fire, returned false")
 	}
@@ -58,8 +57,7 @@ func TestPostRunTrigger_DebouncesSecondCall(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	seedEntries(t, db, w, "ws_x", "crew_y", 12, journal.EntryPeerEscalation)
+	seedEntries(t, db, w, "ws_test", "crew_y", 12, journal.EntryPeerEscalation)
 
 	var summCalls atomic.Int32
 	summ := &countingSummarizer{counter: &summCalls, reply: `[]`}
@@ -78,11 +76,11 @@ func TestPostRunTrigger_DebouncesSecondCall(t *testing.T) {
 		Now:             clock.Now,
 	})
 
-	if !tr.OnRunCompleted(context.Background(), "ws_x", "crew_y", "slug") {
+	if !tr.OnRunCompleted(context.Background(), "ws_test", "crew_y", "slug") {
 		t.Fatalf("first call should fire")
 	}
 	clock.advance(10 * time.Second)
-	if tr.OnRunCompleted(context.Background(), "ws_x", "crew_y", "slug") {
+	if tr.OnRunCompleted(context.Background(), "ws_test", "crew_y", "slug") {
 		t.Errorf("second call inside debounce window should NOT fire")
 	}
 }
@@ -94,8 +92,7 @@ func TestPostRunTrigger_FiresAfterDebounceWindow(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	seedEntries(t, db, w, "ws_x", "crew_y", 12, journal.EntryPeerEscalation)
+	seedEntries(t, db, w, "ws_test", "crew_y", 12, journal.EntryPeerEscalation)
 
 	var summCalls atomic.Int32
 	summ := &countingSummarizer{counter: &summCalls, reply: `[]`}
@@ -110,11 +107,11 @@ func TestPostRunTrigger_FiresAfterDebounceWindow(t *testing.T) {
 		Now:             clock.Now,
 	})
 
-	if !tr.OnRunCompleted(context.Background(), "ws_x", "crew_y", "slug") {
+	if !tr.OnRunCompleted(context.Background(), "ws_test", "crew_y", "slug") {
 		t.Fatalf("first call should fire")
 	}
 	clock.advance(2 * time.Minute) // beyond debounce
-	if !tr.OnRunCompleted(context.Background(), "ws_x", "crew_y", "slug") {
+	if !tr.OnRunCompleted(context.Background(), "ws_test", "crew_y", "slug") {
 		t.Errorf("call after debounce window should fire")
 	}
 }
@@ -127,11 +124,10 @@ func TestPostRunTrigger_PerCrewIsolation(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 	// Only seed once; this test exercises debounce-key isolation,
 	// not actual consolidation output. The goroutine for crew_b
 	// will see no entries for that crew and skip — harmless.
-	seedEntries(t, db, w, "ws_x", "crew_a", 12, journal.EntryPeerEscalation)
+	seedEntries(t, db, w, "ws_test", "crew_a", 12, journal.EntryPeerEscalation)
 
 	c := &Consolidator{DB: db, Journal: w, Summarizer: &stubSummarizer{Reply: `[]`}, Logger: quietLogger()}
 	tr := NewPostRunTrigger(c, PostRunTriggerOptions{
@@ -141,14 +137,14 @@ func TestPostRunTrigger_PerCrewIsolation(t *testing.T) {
 		MinEntries:      5,
 	})
 
-	if !tr.OnRunCompleted(context.Background(), "ws_x", "crew_a", "a") {
+	if !tr.OnRunCompleted(context.Background(), "ws_test", "crew_a", "a") {
 		t.Errorf("crew_a first call should fire")
 	}
-	if !tr.OnRunCompleted(context.Background(), "ws_x", "crew_b", "b") {
+	if !tr.OnRunCompleted(context.Background(), "ws_test", "crew_b", "b") {
 		t.Errorf("crew_b first call should fire (different debounce bucket)")
 	}
 	// And the same crew is still debounced.
-	if tr.OnRunCompleted(context.Background(), "ws_x", "crew_a", "a") {
+	if tr.OnRunCompleted(context.Background(), "ws_test", "crew_a", "a") {
 		t.Errorf("crew_a second call inside window should NOT fire")
 	}
 }
@@ -204,7 +200,6 @@ func TestPostRunTrigger_WritesIntoTheCrewBindSource(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	const (
 		crewID   = "crew_y"

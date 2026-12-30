@@ -35,13 +35,13 @@ import (
 )
 
 const (
-	pageRuleRefresh   = "refresh"
-	pageRuleWake      = "wake"
-	pageRuleOnFailure = "on_failure"
+	pageRuleRefresh   = pages.RuleRefresh
+	pageRuleWake      = pages.RuleWake
+	pageRuleOnFailure = pages.RuleOnFailure
 	// pageRulePublic is `public: true`: the panel's payload leaves the
 	// workspace on every public link of the page (§7.3.2). It never fires; who
 	// approved it is asked when a link is opened (publicPanelIDs).
-	pageRulePublic = "public"
+	pageRulePublic = pages.RulePublic
 )
 
 // journalPageRuleHeld records a rule that matched and did not act.
@@ -118,57 +118,12 @@ func (r pageRule) key() pageRuleKey { return pageRuleKey{r.PanelID, r.Kind, r.Fi
 // recorded (pageRuleHistory); no save gives a new rule to an agent.
 type pageRuleAuthor struct{ UserID, AgentID string }
 
-func pageRuleFingerprint(parts ...string) string {
-	raw, _ := json.Marshal(parts) // strings always marshal
-	return shortHash(string(raw), 32)
-}
-
 // pageRulesOf lists the rules of a validated document.
 func pageRulesOf(doc *pages.Document) []pageRule {
-	if doc == nil {
-		return nil
-	}
 	var out []pageRule
-	owners := map[string]string{}
-	for _, p := range doc.Spec.Panels {
-		owners[p.ID] = p.Owner
-		if p.Public {
-			out = append(out, pageRule{PanelID: p.ID, Kind: pageRulePublic, PanelOwner: p.Owner,
-				Target:      strings.TrimPrefix(p.Owner, "crew/"),
-				Effect:      "Shows this panel's data to anyone who has a public link to the page.",
-				Fingerprint: pageRuleFingerprint(p.Owner, p.Producer, string(p.Schema))})
-		}
-		if gates, err := pages.CompileWakeGates(p); err == nil {
-			for _, g := range gates {
-				when := g.When.String()
-				if g.For > 0 {
-					when += " for " + g.For.String()
-				}
-				effect := fmt.Sprintf("Creates an issue for crew/%s when this is true: %s.", g.CrewSlug, when)
-				if g.Writes != "" {
-					effect += fmt.Sprintf(" The issue asks the agent to write its answer to panel %q.", g.Writes)
-				}
-				out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleWake, Target: g.CrewSlug, Gate: g.Index, PanelOwner: p.Owner,
-					Effect:      effect,
-					Fingerprint: pageRuleFingerprint(p.Producer, g.When.String(), g.For.String(), g.CrewSlug, g.Writes)})
-			}
-		}
-		if crew, err := pages.OnFailureCrewSlug(p.OnFailure); err == nil && crew != "" {
-			// The SLA is when this rule triggers; 5m and 300s are the same one.
-			sla, _ := p.SLADuration()
-			out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleOnFailure, Target: crew, PanelOwner: p.Owner,
-				Effect:      fmt.Sprintf("Creates an issue for crew/%s when the panel fails or gets no new data for %s.", crew, sla),
-				Fingerprint: pageRuleFingerprint(p.Producer, sla.String(), crew)})
-		}
-	}
-	for _, t := range pages.RefreshTriggers(doc) {
-		when := "the page's panels change"
-		if t.On == pages.RefreshOnWake {
-			when = "a wake rule on this page fires"
-		}
-		out = append(out, pageRule{PanelID: t.PanelID, Kind: pageRuleRefresh, Target: t.RoutineSlug, PanelOwner: owners[t.PanelID],
-			Effect:      fmt.Sprintf("Runs routine %q each time %s.", t.RoutineSlug, when),
-			Fingerprint: pageRuleFingerprint(string(t.On), t.RoutineSlug)})
+	for _, r := range pages.RulesOf(doc) {
+		out = append(out, pageRule{PanelID: r.PanelID, Kind: r.Kind, Fingerprint: r.Fingerprint, Target: r.Target,
+			Gate: r.Gate, PanelOwner: r.PanelOwner, Effect: r.Effect})
 	}
 	return out
 }

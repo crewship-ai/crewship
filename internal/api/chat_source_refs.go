@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/groupchat"
 )
@@ -55,6 +56,20 @@ func (h *ProxyHandler) chatSourceMessages(w http.ResponseWriter, r *http.Request
 	out, err := conversation.ProjectAgentSnapshot(conversation.ConversationRef{WorkspaceID: WorkspaceIDFromContext(r.Context()), SourceKind: conversation.SourceAgentSession, SourceID: r.PathValue("chatId")}, *input.Messages)
 	if err != nil {
 		replyError(w, 503, "Source snapshot unavailable")
+		return
+	}
+	user := UserFromContext(r.Context())
+	if user == nil {
+		replyError(w, 401, "Unauthorized")
+		return
+	}
+	allowed, err := chataudience.ReadConversation(r.Context(), h.db, r.PathValue("chatId"), user.ID, WorkspaceIDFromContext(r.Context()), chataudience.SurfaceMessages, false)
+	if err != nil {
+		replyInternalError(w, h.logger, "authorize conversation output", err)
+		return
+	}
+	if !allowed {
+		replyError(w, 404, "Chat not found")
 		return
 	}
 	writeJSON(w, 200, out)

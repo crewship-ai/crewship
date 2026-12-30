@@ -23,6 +23,21 @@ func artifactScopedRun(ctx context.Context, q interface {
 	return scoped, err
 }
 
+// memoryWithheldRun requires the same enabled revision the run received
+// at dispatch. Disabling memory advances it even if no run makes a call
+// before it is enabled again. Zero denotes a missing or withheld grant.
+// Opening an artifact later through standing access only prevents writes
+// (artifactScopedRun).
+func memoryWithheldRun(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, agentID, runID string, revision int64) (bool, error) {
+	var withheld bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_run_scope WHERE run_id=?1)
+ OR EXISTS(SELECT 1 FROM artifact_unattended_runs WHERE run_id=?1)
+ OR NOT EXISTS(SELECT 1 FROM agents WHERE id=?2 AND memory_enabled=1 AND memory_revision=?3 AND deleted_at IS NULL)`, runID, agentID, revision).Scan(&withheld)
+	return withheld, err
+}
+
 // artifactLearningBlockedSQL asks about the chat of run ?1. It looks the runs of
 // that chat up in idx_journal_run_started_chat, which is named because the
 // planner otherwise reads every started run on the server; +c.id drops the

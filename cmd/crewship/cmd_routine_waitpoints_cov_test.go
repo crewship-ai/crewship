@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -241,5 +244,74 @@ func TestWaitpointsApprove_NamedTypedAnswer(t *testing.T) {
 	data, ok := body["data"].(map[string]any)
 	if !ok || data["count"] != float64(0) || data["enabled"] != false || body["action_id"] != "ship" || body["approved"] != true {
 		t.Fatal(body)
+	}
+}
+
+// An approval of a run that waits for the queue must not read as if it went on.
+func TestWaitpointDecisionSaysWhetherTheQueueIsPaused(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		approved bool
+		answer   map[string]any
+		want     string
+	}{
+		{"paused", true, map[string]any{"ok": true, "approved": true, "queue_paused": true}, approvedQueuePaused},
+		{"not paused", true, map[string]any{"ok": true, "approved": true, "queue_paused": false}, "Approved waitpoint."},
+		{"older server", true, map[string]any{"ok": true, "approved": true}, "Approved waitpoint."},
+		{"rejected", false, map[string]any{"ok": true, "approved": false, "queue_paused": true}, "Rejected waitpoint."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := covStubCli9(t)
+			s.OnPost(covWaitpointsPath+"/tok-1/approve", clitest.JSONResponse(200, tc.answer))
+			cmd := routineWaitpointsApproveCmd
+			if !tc.approved {
+				cmd = routineWaitpointsRejectCmd
+			}
+			out := covCaptureStdoutCli9(t, func() {
+				if err := cmd.RunE(cmd, []string{"tok-1"}); err != nil {
+					t.Errorf("RunE: %v", err)
+				}
+			})
+			if strings.TrimSpace(out) != tc.want {
+				t.Fatalf("printed %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// The chat answer prints the card for a program on stdout, so a person reads
+// the wait on stderr.
+func TestChatDecisionAnswerSaysThatTheQueueIsPaused(t *testing.T) {
+	for _, tc := range []struct {
+		header, status string
+		want           bool
+	}{{"true", "approved", true}, {"false", "approved", false}, {"", "approved", false}, {"true", "rejected", false}} {
+		t.Run(tc.header+" "+tc.status, func(t *testing.T) {
+			covSaveState(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.header != "" {
+					w.Header().Set("X-Crewship-Queue-Paused", tc.header)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"decision": map[string]any{"status": tc.status}})
+			}))
+			defer srv.Close()
+			cliCfg = &cli.CLIConfig{Token: "test-token", Workspace: covWSCli9, Server: srv.URL}
+			cmd := newChatDecisionCommand()
+			var stderr bytes.Buffer
+			cmd.SetErr(&stderr)
+			cmd.SetArgs([]string{"answer", "chat-1", "waitpoint", "source-1", "--expected-version", "1", "--idempotency-key", "k-1", "--action", "approve"})
+			out := covCaptureStdoutCli9(t, func() {
+				if err := cmd.Execute(); err != nil {
+					t.Errorf("answer: %v", err)
+				}
+			})
+			if got := strings.Contains(stderr.String(), approvedQueuePaused); got != tc.want {
+				t.Fatalf("stderr %q, want the wait: %t", stderr.String(), tc.want)
+			}
+			if strings.Contains(out, "Waiting for an administrator") {
+				t.Fatalf("the machine output changed: %s", out)
+			}
+		})
 	}
 }

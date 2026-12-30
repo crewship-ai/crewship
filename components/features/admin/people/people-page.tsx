@@ -25,6 +25,8 @@ import { PersonProfile } from "./person-profile"
 import { WorkspaceProfile } from "./workspace-profile"
 import { AddPersonDialog, AddToWorkspaceDialog, NewWorkspaceDialog, OwnershipConflictDialog, SetupLinkDialog, SuspendConfirm } from "./people-dialogs"
 import { ChooseWorkspacesDialog } from "./people-pickers"
+import { AccountReviews } from "./account-reviews"
+import { InstanceInvitations } from "./instance-invitations"
 import { parseUrl, writeUrl, type UrlState } from "./people-url"
 import { usePeople, type SetupLink } from "./use-people"
 import { toast } from "@/lib/toast"
@@ -383,6 +385,12 @@ export function PeoplePage() {
           <p className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-warn">
             You see your own workspace only. Instance administrators see and change every workspace.
           </p>
+        )}
+        {scope === "instance" && !loading && here && (view === "people" || view === "hand") && (
+          <>
+            <AccountReviews onLink={setLink} onSettled={() => void reload()} />
+            <InstanceInvitations onLink={setLink} onApproved={() => void reload()} />
+          </>
         )}
         {body}
       </div>

@@ -1,6 +1,7 @@
 "use client"
 
 import { AlertTriangle } from "lucide-react"
+import Link from "next/link"
 
 /**
  * Why a second approver is required for THIS credential escalation.
@@ -20,13 +21,13 @@ import { AlertTriangle } from "lucide-react"
  * governance row and the credential's current tier. This component never
  * re-derives it, and callers must not pass anything stored at raise time: both
  * inputs change afterwards, and a stale "no second approver needed" is exactly
- * the promise that turns into a refusal. It also decides the case where the
- * rule cannot be enforced at all — an agent with no recorded owner leaves
- * nothing to compare the approver against, and the server reports
- * required=false so the row claims nothing rather than threatening a 403 that
- * will not happen.
+ * the promise that turns into a refusal. It also says when nobody can approve
+ * the request: when it asked, nobody answered for the agent, or it was not
+ * recorded who asked. Rejecting is always left.
  */
 export interface FourEyesFacts {
+  /** From fourEyesNoticeId, where a button points here. */
+  id?: string
   /** The answer: does resolving this need someone other than the agent's owner. */
   required: boolean
   /** Because the workspace requires a second approver on every credential escalation. */
@@ -35,16 +36,42 @@ export interface FourEyesFacts {
   byTier: boolean
   /** The credential's tier, e.g. "L4 · critical". Null when there is no credential. */
   securityLevelLabel: string | null
-  /** Slug of the agent that raised it — the owner of this agent is who gets refused. */
+  /** Name or slug of the agent that asked. */
   agentSlug?: string | null
+  /** Where the agent's settings are, for setting who answers for it. */
+  agentHref?: string | null
+  /** Nobody answered for the agent when it asked, so nobody can approve this. */
+  ownerUnknown?: boolean
+  /** It is not recorded who asked, so nobody can approve this. */
+  requesterUnknown?: boolean
+  /** A Keeper request takes an Owner or Admin, an escalation a Manager as well. */
+  keeperRequest?: boolean
+}
+
+/** Links the closed Approve button to the reason, for a screen reader. */
+export const fourEyesNoticeId = (requestId: string) => `four-eyes-${requestId}`
+
+/** The server's answer that no person can approve the request, only reject it. */
+export function nobodyCanApprove(facts: {
+  second_approver_required?: boolean
+  second_approver_owner_unknown?: boolean
+  second_approver_requester_unknown?: boolean
+}): boolean {
+  return facts.second_approver_required === true &&
+    (facts.second_approver_owner_unknown === true || facts.second_approver_requester_unknown === true)
 }
 
 export function FourEyesNotice({
+  id,
   required,
   byWorkspace,
   byTier,
   securityLevelLabel,
   agentSlug,
+  agentHref,
+  ownerUnknown = false,
+  requesterUnknown = false,
+  keeperRequest = false,
 }: FourEyesFacts) {
   if (!required) return null
 
@@ -58,21 +85,38 @@ export function FourEyesNotice({
     why = "This workspace requires a second approver on every credential escalation."
   }
 
+  const roles = keeperRequest ? "Owner or Admin" : "Owner, Admin or Manager"
+  const reject = keeperRequest ? "deny" : "reject"
+  const nobody = ownerUnknown || requesterUnknown
+  const agent = agentSlug ? `@${agentSlug}` : "the agent"
+
   return (
     <div
+      id={id}
       className="rounded-md border border-warn/30 bg-warn/5 dark:bg-warn/20 p-2.5 space-y-1"
       data-testid="escalation-four-eyes"
     >
       <div className="flex items-start gap-2">
         <AlertTriangle className="h-3.5 w-3.5 text-warn mt-0.5 shrink-0" />
-        <span className="text-body font-medium">Needs a second approver</span>
+        <span className="text-body font-medium">{nobody ? "Nobody can approve this" : "Needs a second approver"}</span>
       </div>
       <p className="text-body text-muted-foreground">
-        Whoever owns {agentSlug ? `@${agentSlug}` : "the agent that raised this"} can&rsquo;t
-        approve, reject or redirect this request — it is refused for them, whichever button
-        they press. Someone else has to resolve it.
+        {requesterUnknown ? (
+          `It is not recorded who asked for this. You can ${reject} it and let ${agent} ask again. If a schedule, a webhook or an automation started the run, save it again first.`
+        ) : ownerUnknown ? (
+          <>
+            Nobody answered for {agent} when it asked. An Owner or Admin can set the person responsible for approvals in{" "}
+            {agentHref ? <Link href={agentHref} className="text-foreground underline underline-offset-2">the agent’s settings</Link> : "the agent’s settings"}.
+            Then {reject} this request and let {agent} ask again.
+          </>
+        ) : (
+          `Whoever started the run, set up what started it or answers for ${agent} can ${reject} this request, but can’t approve it. Another ${roles} has to approve it.`
+        )}
       </p>
       <p className="text-label text-muted-foreground">{why}</p>
+      {!nobody && (
+        <p className="text-label text-muted-foreground">Nobody else here? Invite another {roles} to the workspace.</p>
+      )}
     </div>
   )
 }

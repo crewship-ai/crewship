@@ -187,6 +187,7 @@ func TestRemoveMember_ThenReAdd_DoesNotRestoreStaleCrewElevation(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+r.wsID+"/members", body),
 		r.ownerID, r.wsID, "OWNER",
 	)
+	mustExec(t, r.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, r.ownerID)
 	rr := httptest.NewRecorder()
 	r.h.AddMember(rr, req)
 	if rr.Code != 201 {

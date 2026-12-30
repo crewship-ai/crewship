@@ -443,3 +443,37 @@ func TestRecoveredStopHistoryPreservesRunAdmittedAfterScan(t *testing.T) {
 		t.Fatal("old stop not acknowledged")
 	}
 }
+
+func TestRecoveredStopHistoryProjectsStopOrigin(t *testing.T) {
+	for _, tc := range []struct{ origin, status string }{
+		{orchestrator.ChatStopOrigin, "IDLE"},
+		{"agent_stop", "STOPPED"},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			s := newTestServerWithDeps(t)
+			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
+			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)
+			seedRecoveryTrace(t, s, "stopped", "a")
+			run := orchestrator.RunState{ID: "stopped", AgentID: "a", WorkspaceID: "rw", Status: "cancelled", StopJournalPending: true, StopOrigin: tc.origin, StopRequest: &orchestrator.RunStopRequest{Origin: tc.origin}}
+			raw, err := json.Marshal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.state.Set(t.Context(), "agent_runs", run.ID, raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.flushRecoveredStops(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var status, origin string
+			if err := s.db.QueryRowContext(t.Context(), `SELECT a.status, json_extract(j.payload,'$.metadata.stop_origin')
+                FROM agents a JOIN journal_entries j ON j.agent_id=a.id
+                WHERE j.trace_id=? AND j.entry_type='run.cancelled'`, run.ID).Scan(&status, &origin); err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.status || origin != tc.origin || pendingStop(t, s, run.ID) {
+				t.Fatalf("agent status=%s, origin=%s, want %s and %s with no pending stop", status, origin, tc.status, tc.origin)
+			}
+		})
+	}
+}

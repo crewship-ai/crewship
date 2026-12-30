@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
+import { APPROVED_QUEUE_PAUSED } from "@/lib/approval-outcome"
 import { apiFetch } from "@/lib/api-fetch"
+import { toast } from "@/lib/toast"
 import { DecisionRefSchema, E2CommandSchemas, type DecisionRef } from "@/lib/chat-e2-cards"
 import type { DecisionSubmitResult } from "@/components/features/chat/decision-entity-card"
 
@@ -49,6 +51,8 @@ export function useChatDecisionAnswer({ workspaceId, userId, chatId, reference, 
     if (response.ok) {
       const receipt = DecisionRefSchema.parse(await response.json())
       if (receipt.decision.source.id !== source.id || receipt.decision.source.type !== source.type || receipt.entity.workspace_id !== workspaceId || receipt.anchor.run_id !== reference.anchor.run_id || receipt.anchor.trigger_message_id !== reference.anchor.trigger_message_id || receipt.decision.status === "pending" || !receipt.decision.resolution || receipt.decision.resolution.answered_by !== userId) throw new Error("Invalid source receipt")
+      // The card itself says that it is approved; only the wait is news.
+      if (response.headers?.get("X-Crewship-Queue-Paused") === "true" && receipt.decision.status === "approved") toast.success(APPROVED_QUEUE_PAUSED)
       return { result: "saved" }
     }
     if ([401, 403, 404].includes(response.status)) return { result: "refused" }

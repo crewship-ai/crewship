@@ -17,7 +17,7 @@ func TestArtifactProjectBackupFeedbackAndAuthorityClassification(t *testing.T) {
 			t.Errorf("feedback not dumped: %s", table)
 		}
 	}
-	for _, table := range []string{"artifact_project_run_consents", "artifact_project_message_intents"} {
+	for _, table := range []string{"artifact_project_run_consents", "artifact_project_message_intents", "craft_agent_confirmations"} {
 		if intent, ok := BackupTableIntent[table]; !ok || intent != IntentExcludeRuntime {
 			t.Errorf("live authority must be excluded: %s", table)
 		}

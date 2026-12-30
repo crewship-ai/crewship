@@ -45,6 +45,8 @@ func (a *fakeAlerter) Raised(_ context.Context, inc *Incident, opened bool, _ st
 	a.calls = append(a.calls, alertCall{kind: inc.Kind, opened: opened, count: inc.Count, message: inc.Message})
 }
 
+func (a *fakeAlerter) Unchanged(context.Context, *Incident) {}
+
 func (a *fakeAlerter) Resolved(_ context.Context, inc *Incident) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

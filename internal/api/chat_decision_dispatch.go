@@ -203,6 +203,13 @@ func (r *Router) chatDecisionAnswer(w http.ResponseWriter, req *http.Request) {
 	op := &decisionOperation{Audience: *a, Version: body.ExpectedVersion, Key: key, Hash: fmt.Sprintf("%x", hash)}
 	err = adapter.Resolve(req, op, body)
 	if err == nil {
+		if adapter.SourceType == "waitpoint" && r.PipelinesHandler != nil {
+			if source, readErr := readWaitpointDecision(req.Context(), r.db, a.WorkspaceID, body.SourceID); readErr == nil {
+				if source.Status == "approved" && r.PipelinesHandler.runWaitsForQueue(req.Context(), source.PipelineRun) {
+					w.Header().Set(queuePausedHeader, "true")
+				}
+			}
+		}
 		r.chatDecisionGet(w, req)
 		return
 	}

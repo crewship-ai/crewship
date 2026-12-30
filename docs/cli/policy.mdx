@@ -51,8 +51,8 @@ crewship policy <subcommand> [flags]
 
 | Mode | Behaviour |
 |---|---|
-| `warn` | F4.2 `DENY` decisions land as non-blocking inbox notifications; the agent's action proceeds. Default. |
-| `block` | F4.2 `DENY` aborts the next tool call. Opt-in once behavior-monitor confidence is built. |
+| `warn` | F4.2 `DENY` lands as a non-blocking inbox item, at `full` only as a record. The agent continues. Default. |
+| `block` | F4.2 `DENY` lands as a blocking inbox item at `strict` and `guided`, at `trusted` only as a record. The agent is not stopped: the call has already run and the next one is not held. |
 
 <Note>
   The combination `autonomy_level=full` with `behavior_mode=block` is
