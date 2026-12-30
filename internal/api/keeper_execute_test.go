@@ -16,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/keeper"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
+	"github.com/crewship-ai/crewship/internal/logging"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -660,12 +661,13 @@ func TestKeeperHandleExecute_ExecError_NoDetailLeak(t *testing.T) {
 		Reason:    "ok",
 		RiskScore: 2,
 	}}
-	// Exec returns an error with Docker internals
-	dockerError := errors.New("Error response from daemon: container crewship-team-payments-abc123 is not running (OCI runtime state failed)")
+	const sentinel = "synthetic-exec-marker"
+	dockerError := errors.New("Error response from daemon: container crewship-team-payments-abc123 is not running (OCI runtime state failed) password='" + sentinel + "'")
 	ctr := &mockContainerExec{execErr: dockerError}
 	secrets := &mockSecretGetter{secrets: map[string]string{credID: "secret"}}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	var logs bytes.Buffer
+	logger := logging.New("warn", "json", &logs)
 	h := NewKeeperHandler(db, "internal-token", gk, logger).
 		WithSecrets(secrets).
 		WithContainer(ctr)
@@ -680,6 +682,12 @@ func TestKeeperHandleExecute_ExecError_NoDetailLeak(t *testing.T) {
 		ContainerID:       "test-container",
 	})
 
+	if strings.Contains(logs.String(), sentinel) || !strings.Contains(logs.String(), "REDACTED") {
+		t.Fatal("expected a redacted password in the execution error log")
+	}
+	if strings.Contains(w.Body.String(), sentinel) {
+		t.Fatal("execution response included a password from the runtime error")
+	}
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
