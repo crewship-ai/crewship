@@ -1,12 +1,13 @@
 {
   "repository": "crewship-ai/crewship",
-  "tag": "v0.1.0-rc.5",
-  "commit": "06b829dd759487aae3ad690bfe4ab13e324501e2",
+  "tag": "v0.1.0-rc.6",
+  "commit": "6ddccc9775db7be472657c58ed9a6b2be6a57875",
   "workflow": ".github/workflows/release.yml",
   "archives": {
-    "crewship-craft-cadcraft.craftpkg": "c7c2797e9bd771ea6aa62314d00628b07817af235bb7b869c35fe24a1feca2a7",
-    "crewship-craft-figcraft.craftpkg": "f6db9aec57a4a13f034c70a04c80058bce6788bfe0b10c2daf45257bb081b649",
-    "crewship-craft-gridcraft.craftpkg": "06cef6168e516c648ac0cf6fdec8bae2fe7754546cb21ad4c068d351a45efb7f",
-    "crewship-craft-wordcraft.craftpkg": "be2aeac75b45ddf80393fd3a572a0b9baa5c9e1017a1b332a88c2df457aa049e"
+    "crewship-craft-cadcraft.craftpkg": "790bdced9f7b4d508478a9ec73d44ea875f162af92d5850fb1461f59166774ea",
+    "crewship-craft-figcraft.craftpkg": "0ae7435205a9d20017b655df6ddc8274fc07273d263fbfe79c08c41dc07c0fb0",
+    "crewship-craft-gridcraft.craftpkg": "591d4cd2169139838d4320f94a3bac582b3eab6188e2586fdbe3d0480d27818f",
+    "crewship-craft-pdfcraft.craftpkg": "667edb35cca425846dfe71fbea0eacb46155d80bec5eb463885f16ce0ce158fd",
+    "crewship-craft-wordcraft.craftpkg": "ed78f00d5e37d5eba9545c024ce5d5bff399a88f96fe770066c17ab868c01baa"
   }
 }
