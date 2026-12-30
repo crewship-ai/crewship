@@ -20,14 +20,16 @@ import (
 )
 
 // Schema-1 output is pinned byte for byte: the rich profile must not change
-// how an existing deck renders.
+// how an existing deck renders. In this fixture gopdf v0.40.0 changed
+// only the ToUnicode stream length from 1045 to 1044, excluding the
+// newline before endstream. The glyph map and page contents are unchanged.
 func TestRenderSchemaOneBytesUnchanged(t *testing.T) {
 	data, err := Render(context.Background(), fixture())
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); got != "1c81fb818c0be623dbf7e3afbaad45e2b0d14cbb9b72a1f70896c28af1980c4c" {
+	if got := hex.EncodeToString(sum[:]); got != "f006365b7fed2c4a5eebe3873258bf6619be66c4c0ef4b1b6fb084e12ce692c0" {
 		t.Fatalf("schema-1 PDF changed: sha256 %s", got)
 	}
 }
