@@ -1,6 +1,7 @@
 "use client"
 
 import type { Ref } from "react"
+import { DocumentArrived } from "@/components/features/pages/document-handover"
 import { ChatAttachmentOpen, ChatPageDocument } from "@/components/features/crew-files/chat-attachment-open"
 import { V5AttachmentPreview, type V5AttachmentTarget } from "./attachment-preview"
 
@@ -32,5 +33,5 @@ export function V5TopDocument({ target, workspaceId, agentId, onClose, onHandedO
     expanded={expanded} onExpandedChange={onExpandedChange} />
   if (target.page && workspaceId && agentId) return <ChatPageDocument requestCloseRef={requestCloseRef} unseen={unseen} onReveal={onReveal} onLeaving={onLeaving} opensNext={opensNext} onCancelNext={onCancelNext} toSheet={toSheet} key={`${target.page.id}:${opening}`} pageId={target.page.id} chatId={target.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={onClose} onStayed={onStayed}
     expanded={expanded} onExpandedChange={onExpandedChange} />
-  return <V5AttachmentPreview target={target} onClose={onClose} />
+  return <><DocumentArrived /><V5AttachmentPreview target={target} onClose={onClose} /></>
 }

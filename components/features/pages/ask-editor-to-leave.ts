@@ -5,6 +5,9 @@ import type { NativeCraftHostStatus, NativeLeave } from "./native-craft-editor-h
 
 /** A key pressed just before leaving reaches the page as a message of the editor's frame, a moment later. */
 export const REPORT_MS = 50
+/** A realtime Sheet that finished leaving and is still here after this opens again: what was to take its place did not
+ * come (another document stayed open, Back was refused), and it has no button to start editing. */
+export const LEFT_STAYS_MS = 2_000
 /**
  * How long the editor may leave the question open before the person is asked, and while a save is under way. An editor
  * that broke down never keeps the person in. Leaving reads the document out twice, before the save and after the editor

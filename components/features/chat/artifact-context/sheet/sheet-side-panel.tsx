@@ -14,6 +14,7 @@ import type { NativeLeave, NativeCraftHandBack, NativeCraftHostStatus } from "@/
 import { editorFrameSupported } from "@/components/features/pages/workbook-editor-host"
 import { secureAddressMissing } from "@/lib/secure-address"
 import { artifactsItemHref } from "../artifacts-href"
+import { DocumentArrived, DocumentPaused, useHandoverQuiet } from "@/components/features/pages/document-handover"
 import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "./confirm-unsaved-sheet"
 import type { SheetChatFile } from "./sheet-panel-context"
 import { useCraftAgentActivity } from "@/lib/craft-agent-activity"
@@ -198,6 +199,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
   const noEditor = !editorFrameSupported()
   // The header says the same reason as the body under it.
   const [unconfirmed, setUnconfirmed] = useState(false)
+  /** No editor comes: what is shown in its place says why, or shows the document. */
+  const [withoutEditor, setWithoutEditor] = useState(false)
   // The server answers "disabled" for a document that is deleted or not this person's, and also where the editor is off:
   // only the page's own refusal tells them apart.
   const [noEditing, setNoEditing] = useState(false)
@@ -286,15 +289,17 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
     : status?.dirty ? (status.notKept ? "Not saved" : "Not saved yet")
     : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
   const paused = Boolean(status?.typingPaused) && !status?.offlineText
+  const quiet = useHandoverQuiet(paused)
   // Proven by the editor, which says so in the place of the Sheet: it is not opening any more, nor only disconnected.
   const removed = Boolean(status?.accessRemoved) && !gone && !noEditor
   const state = gone ? "Not available" : removed ? ACCESS_REMOVED : closing && opensNext ? "Opening…" : paused && !noEditor ? TYPING_PAUSED : noEditor ? (unconfirmed ? "Access not confirmed" : secureAddressMissing() ? "Needs https" : "Can’t open in this browser") : realtime ? liveState : agentHolds && agentStep ? agentStep : agentPending && !agentHolds && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const noCopy = status?.noCopy === true
   const hint = removed ? undefined : noCopy ? NO_COPY_HINT : realtime ? undefined : stateHint(status, state)
   const tone = noEditor || gone ? "plain" : removed ? "warn" : realtime && status?.offlineText ? "warn" : !ready || paused || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
-  return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: UNSEEN_OPACITY } : undefined} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
+  return <section aria-label="Sheet editor" hidden={hidden && !drawn} inert={hidden && drawn} aria-hidden={hidden && drawn || undefined} data-unseen={hidden && drawn || undefined} style={hidden && drawn ? { opacity: UNSEEN_OPACITY } : undefined} data-testid="sheet-side-panel" data-can-edit={status?.canEdit === true && !noEditor} data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className={cn("flex h-full min-w-0 flex-col overflow-hidden border-l bg-background", hidden && drawn && "pointer-events-none absolute inset-0")}
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
+    {(gone || removed || noEditor || withoutEditor || status && (ready || !status.opening) && !paused) && <DocumentArrived />}{paused && <DocumentPaused />}
     {/* Two rows that never get wider than the panel: close, name, save state (in words, readable without
         colour) and expand; then who edits, the actions and the menu. */}
     <header data-testid="sheet-panel-header" className="flex shrink-0 flex-col gap-1 overflow-x-hidden border-b border-t-2 border-t-sheet px-2 py-1.5">
@@ -304,7 +309,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {
           // The editor says a lost connection to screen readers itself: here the same words would be read out twice.
-          const badge = <span role={status?.offlineText && state === status.offlineText ? undefined : "status"} data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-holds-work={mayHoldWork(status)} data-version={status?.version} data-tone={tone} data-quiet={!noEditor && !gone && !removed && !ready && !longOpening && !status?.dirty && !status?.offlineText} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
+          const badge = <span aria-live={quiet ? "off" : undefined} role={status?.offlineText && state === status.offlineText ? undefined : "status"} data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-holds-work={mayHoldWork(status)} data-version={status?.version} data-tone={tone} data-quiet={!noEditor && !gone && !removed && !ready && !longOpening && !status?.dirty && !status?.offlineText} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
             className="min-w-0 max-w-[50%] shrink truncate rounded-full border px-2 py-0.5 text-xs text-muted-foreground data-[quiet=true]:invisible data-[tone=warn]:border-warn/50 data-[tone=warn]:text-foreground">{state}</span>
           return hint ? <HintTooltip hint={hint}>{badge}</HintTooltip> : badge
         })()}
@@ -335,7 +340,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, drawn = false, exp
           {onBack && <Button type="button" size="sm" className="coarse:min-h-[44px]" onClick={onBack}>Back to the previous Sheet</Button>}
           <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => void refetch()}>Try again</Button>
         </div>
-      </div> : <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => { setUnconfirmed(answer === "error"); setNoEditing(answer === "disabled") }} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      </div> : <DocumentOnScreen.Provider value={onScreen}><ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} onAvailability={answer => { setWithoutEditor(answer !== "loading" && answer !== "enabled"); setUnconfirmed(answer === "error"); setNoEditing(answer === "disabled") }} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} /></DocumentOnScreen.Provider>}
     </div>
   </section>

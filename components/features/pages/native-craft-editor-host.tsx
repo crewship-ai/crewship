@@ -3,6 +3,7 @@
 import {compareWordText,type WordTextDiff} from "@/lib/wordcraft-text-diff"
 import {WordTextCompare} from "./word-text-compare"
 import { randomUUIDv4 } from "@/lib/random-id"
+import {refuseKey} from './document-handover'
 import { AgentActivityLine } from "./agent-activity-line"
 import { SheetLineActions } from "./sheet-line-actions"
 import { ActionRefused, offeredActions, submitSheetAction, type SheetActions, type SheetAction, type SheetActionReceipt } from "@/lib/mooring/sheet-actions"
@@ -26,7 +27,8 @@ import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
 import {useLeaveGuard} from "@/lib/editor-lifecycle/use-leave-guard"
-import {ACCESS_REMOVED,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type FocusEditor} from "./ask-editor-to-leave"
+import {ACCESS_REMOVED,LEFT_STAYS_MS,OFFLINE_PAUSED,OFFLINE_PAUSED_KEPT,RECONNECTING,TYPING_PAUSED,type FocusEditor} from "./ask-editor-to-leave"
+export { LEFT_STAYS_MS } from "./ask-editor-to-leave"
 import {transferProof} from "@/lib/mooring/transfer-proof"
 import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentClient,type NativeDocumentSnapshot,type NativeExport,type NativeProposal,type SheetReadOnlyReason} from "@/lib/mooring/native-document-client"
 import {createNativeEditorPort,type NativeEditorPort} from "@/lib/mooring/native-editor-port"
@@ -383,9 +385,6 @@ export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='le
 const LEAVE_SETTLE_MS=70_000
 /** How long leaving waits for Word to say whether the last key changed the document. Then the work counts as unsaved. */
 export const INPUT_SETTLE_MS=5_000
-/** A realtime Sheet that finished leaving and is still here after this opens again: what was to take its place did not
- * come (another document stayed open, Back was refused), and it has no button to start editing. */
-export const LEFT_STAYS_MS=2_000
 /** Keys held by the Sheet go in one after another once it is unlocked, without a word when the last one is in: the
  * longer the person had been typing, the more there are. */
 /** What was typed and thrown away this shortly before leaving: the person can't have read about it yet. */
@@ -851,6 +850,16 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   // The editor being replaced stays in view, read-only, until the next one is open, drawn and its access confirmed.
   // It is private content like the current one: whatever withdraws or questions read takes it away at once.
+  // Somebody is being let out of this document. A view that opens meanwhile, as after Stop editing, is shown but stays
+  // locked: it would take the keyboard for the moment it is still there, and what is typed into it is lost untold.
+  let leavesAsked=0,mayGo=false,viewLeft:Runtime|undefined,unlockSoon:ReturnType<typeof setTimeout>|undefined
+  function unlockView(){
+   const r=viewLeft
+   if(!r||leavesAsked)return
+   viewLeft=undefined
+   // Whatever has locked it since unlocks it itself.
+   if(live(r)&&r.nativeReadOnly&&!r.writable&&!r.retiring&&!r.coordinator&&!acquiring&&readable&&!networkRetired&&!authSuspended&&!offlineHold)resumeViewing(r)
+  }
   function dropOutgoing(){const old=outgoing;outgoing=undefined;if(old)detach(old)}
   function withdrawOffer(value:boolean){if(value){dropOutgoing();dropAgentChange()}offerStale=value;setOfferWithdrawn(value)}
   // Opacity, not visibility: a hidden frame stops rendering (#5060). Neither inert nor
@@ -1491,7 +1500,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!current?.paused&&!inputLocked()||!typing||event.ctrlKey||event.metaKey||event.altKey||event.target!==mount.current)return
    if(inputLocked())lockedInput.current!.lost=true
    else current!.lostPaused=true
-   event.preventDefault();event.stopPropagation()
+   refuseKey(event)
   }
   window.addEventListener('keydown',typedWhilePaused,true)
   // An editor frozen by an outage or opening again takes no keys: they reach the page, where Escape would close the
@@ -1822,7 +1831,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      await currentLease(admission,abort.signal)
      if(!r||!liveMount())throw Error('native_startup_canceled')
      r.mountedState=mounted?.nativeState;r.ready=true;if(sessionApplication==='gridcraft')askFromNowOn();setOpenedVersion(r.version);setHistoryKey(n=>n+1)
-     frame.style.visibility='';frame.removeAttribute('inert')
+     frame.style.visibility=''
+     if(leavesAsked)viewLeft=r;else frame.removeAttribute('inert')
      if(offerStale)conceal(r);else frame.style.opacity=''
      // The keyboard goes with the view: it was in the editor that leaves.
      if(outgoing){const focused=document.activeElement===outgoing.frame;dropOutgoing();if(focused&&!offerStale)frame.focus({preventScroll:true})}
@@ -2097,7 +2107,21 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    return retiring
   }
   // keepLocal: the realtime Sheet's "Load the latest version": its unsaved work stays as a local draft instead of being saved.
-  prepareLeave.current=async(leaveOptions={})=>{
+  prepareLeave.current=async options=>{
+   let outcome:NativeLeaveOutcome|undefined
+   // Asked anew, it is decided anew, unless somebody else still waits: one who was let go meanwhile is about to go.
+   if(!leavesAsked++)mayGo=false
+   try{return outcome=await letOut(options)}
+   finally{
+    leavesAsked--
+    // Whoever may leave is about to go, also when another one who asked meanwhile stays, whichever is answered first.
+    // A page that stays all the same gets the view back, some time after the last answer.
+    if(outcome&&nativeLeaveCloses(outcome))mayGo=true
+    clearTimeout(unlockSoon)
+    if(mayGo)unlockSoon=setTimeout(unlockView,LEFT_STAYS_MS);else unlockView()
+   }
+  }
+  const letOut:typeof prepareLeave.current=async(leaveOptions={})=>{
    leaveRestore.current()
    const staying=()=>leaveOptions.staying?.aborted===true,stays:NativeLeaveOutcome={state:'unsaved',reason:'save-unconfirmed'}
    // The Sheet can't be edited yet, but it keeps what is typed until it can. Its word that a key was typed takes a
