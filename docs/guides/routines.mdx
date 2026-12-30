@@ -2462,10 +2462,6 @@ Saving a draft leaves the live version unchanged. A workspace OWNER or ADMIN
 can roll back to a stored version. This moves HEAD and records approval of
 that version without creating a new one.
 
-**Review the target before rollback.** Rollback can also approve HTTP steps
-that send credentials. The CLI shows the diff after the change. To inspect
-the target first, run `crewship routine versions show email-fetch --version 3`.
-
 **Check the diff and HTTP destinations before confirming.** Rollback can
 approve sending credentials to those URLs. The preview shows the credential
 types in the target version. The server selects the credentials at rollback
