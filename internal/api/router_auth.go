@@ -23,6 +23,9 @@ func (r *Router) registerAuthRoutes() {
 		onboardingSvc.SetJournal(r.journal)
 	}
 	onboarding := NewOnboardingHandler(r.db, onboardingSvc, r.logger)
+	if r.provisioning != nil {
+		onboarding.SetPreparer(r.provisioning)
+	}
 	r.mux.Handle("GET /api/v1/onboarding/status", authed(http.HandlerFunc(onboarding.Status)))
 	r.authedSelfMut("POST", "/api/v1/onboarding/complete", onboarding.Complete)
 	r.authedSelfMut("POST", "/api/v1/onboarding/setup", onboarding.Setup)

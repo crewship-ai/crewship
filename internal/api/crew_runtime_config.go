@@ -416,6 +416,7 @@ func (h *ProvisioningHandler) EnsureProvisioned(ctx context.Context, crewID, wor
 		// run path will start from whatever image it can.
 		return nil
 	}
+	h.yieldRefresh(crewID)
 
 	var selected string
 	if err := h.db.QueryRowContext(ctx, `SELECT COALESCE(cached_image,'') FROM crews WHERE id=? AND (?='' OR workspace_id=?) AND deleted_at IS NULL`, crewID, workspaceID, workspaceID).Scan(&selected); err != nil {

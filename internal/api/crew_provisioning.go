@@ -54,6 +54,16 @@ type ProvisioningHandler struct {
 	// a small value to exercise the wait loop without real wall-clock waits.
 	provisionPollInterval time.Duration
 
+	// Preparation ahead of the first message (crew_prepare_ahead.go).
+	prepareAhead       bool                // set while routes are wired
+	lastBuildDemand    time.Time           // last time a crew was started or built for someone; guarded by mu
+	refreshQuiet       time.Duration       // test override of the refreshQuiet constant
+	preparedAhead      map[string]struct{} // crews already tried; guarded by mu
+	defaultPreparation *defaultPreparation // guarded by mu
+	buildStorage       *buildStorageCheck  // set while routes are wired
+	// provisionOverride replaces the image build in tests.
+	provisionOverride func(context.Context, crewBuildInput) (*devcontainer.ProvisionResult, error)
+
 	// rateLimiter caps concurrent and recent provisions per workspace. Guards
 	// against runaway triggers (e.g. a buggy loop) exhausting Docker resources.
 	rateLimiter *provisionRateLimiter

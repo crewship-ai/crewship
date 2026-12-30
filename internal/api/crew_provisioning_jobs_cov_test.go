@@ -138,13 +138,13 @@ const covLocalRef = "127.0.0.1:1/cov/test-img:1"
 
 func TestRunProvisioning_ProvisionError_PlanAndProgressEmitted(t *testing.T) {
 	fake := &covCommitClient{createErr: errors.New("daemon exploded")}
-	h, wsID, crewID := covProvRig(t, fake, "")
-	job := covJob(crewID)
-	h.jobs[crewID] = job
-
 	// containerEnv forces the non-skip build path: plan fires, the pull
 	// progress step fires, then createTempContainer fails.
 	cfg := `{"image":"` + covLocalRef + `","containerEnv":{"FOO":"bar"}}`
+	h, wsID, crewID := covProvRig(t, fake, cfg)
+	job := covJob(crewID)
+	h.jobs[crewID] = job
+
 	h.runProvisioning(crewID, wsID, cfg, "", "", job)
 
 	if job.Status != "failed" || !strings.Contains(job.Error, "at step container_create") || strings.Contains(job.Error, "exploded") {
@@ -165,12 +165,13 @@ func TestRunProvisioning_ProvisionError_PlanAndProgressEmitted(t *testing.T) {
 
 func TestRunProvisioning_RuntimeImageOverride(t *testing.T) {
 	fake := &covCommitClient{createErr: errors.New("stop here")}
-	h, wsID, crewID := covProvRig(t, fake, "")
+	override := "127.0.0.1:1/cov/override-img:2"
+	cfg := `{"image":"` + covLocalRef + `","containerEnv":{"A":"b"}}`
+	h, wsID, crewID := covProvRig(t, fake, cfg)
+	mustExec(t, h.db, `UPDATE crews SET runtime_image = ? WHERE id = ?`, override, crewID)
 	job := covJob(crewID)
 	h.jobs[crewID] = job
 
-	override := "127.0.0.1:1/cov/override-img:2"
-	cfg := `{"image":"` + covLocalRef + `","containerEnv":{"A":"b"}}`
 	h.runProvisioning(crewID, wsID, cfg, "", override, job)
 
 	if len(job.LogTail) == 0 || !strings.Contains(job.LogTail[0], override) {
@@ -208,11 +209,12 @@ func TestRunProvisioning_SkipPath_CompletesAndPersists(t *testing.T) {
 
 func TestRunProvisioning_ImageListError_MarksFailed(t *testing.T) {
 	fake := &covCommitClient{listErr: errors.New("daemon down")}
-	h, wsID, crewID := covProvRig(t, fake, "")
+	const cfg = `{"image":"ubuntu:22.04"}`
+	h, wsID, crewID := covProvRig(t, fake, cfg)
 	job := covJob(crewID)
 	h.jobs[crewID] = job
 
-	h.runProvisioning(crewID, wsID, `{"image":"ubuntu:22.04"}`, "", "", job)
+	h.runProvisioning(crewID, wsID, cfg, "", "", job)
 
 	if job.Status != "failed" || !strings.Contains(job.Error, "at step provision.start") || !errors.Is(job.failure, fake.listErr) {
 		t.Errorf("status=%q error=%q", job.Status, job.Error)

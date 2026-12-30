@@ -867,7 +867,7 @@ func (s *Server) mountAPIRouter(
 		featureCacheDir = cfg.Storage.BasePath + "/feature-cache"
 	}
 	opts = append(opts, goapi.WithInstallationID(cfg.Container.InstanceID), goapi.WithLegacyImageEviction(cfg.Container.CacheEviction),
-		goapi.WithProvisionBuildLimits(cfg.Container.Build))
+		goapi.WithProvisionBuildLimits(cfg.Container.Build), goapi.WithPrepareCrewsAhead(cfg.Container.PrepareCrewsAhead))
 	if dp, ok := ctr.(*dockerprovider.Provider); ok {
 		if dc := dp.DockerClient(); dc != nil {
 			opts = append(opts, goapi.WithDockerClient(dc))

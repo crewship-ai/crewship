@@ -58,6 +58,11 @@ container:
                                 # CREWSHIP_QUOTA_HELPER_NAMESPACE
   default_memory_mb: 8192       # Default container memory limit
   default_cpus: 2.0             # Default container CPU limit
+  prepare_crews_ahead: true     # Build crew environments created by onboarding, and
+                                # the stock one of a new installation, before the
+                                # first message, and refresh recently used crews
+                                # after a start. Env override:
+                                # CREWSHIP_PREPARE_CREWS_AHEAD
   sidecar_enabled: false        # Enable sidecar proxy for credential injection
   sidecar_binary_path: ""       # Host path to crewship-sidecar, bind-mounted into
                                 # every crew container. Empty = autodetect next to

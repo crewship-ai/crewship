@@ -262,6 +262,7 @@ type Router struct {
 	imageBuilder         devcontainer.ImageBuilder
 	featureCacheDir      string
 	provisionBuildLimits devcontainer.BuildLimits
+	prepareCrewsAhead    bool
 	legacyImageEviction  bool
 	installationID       string
 	portExposeRegistry   *PortExposeRegistry // closed via Shutdown() on server stop

@@ -144,6 +144,7 @@ current HTTP boundary and acceptance limitations.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREWSHIP_CONTAINER_PROVIDER` | `docker` | Container provider: `docker`, `apple`, `auto` (Kubernetes provider on the v0.2 roadmap) |
+| `CREWSHIP_PREPARE_CREWS_AHEAD` | `true` | Builds the environment of crews created by onboarding, and the stock one of a new installation, before the first message. After a server start it also rebuilds, one at a time, the environments of recently used crews that the new version can no longer use. Set to `false` to turn off this preparation. Adding an agent to a crew still builds its environment. |
 | `CREWSHIP_BUILD_MAX_CONCURRENT` | `0` | Maximum simultaneous image builds across the server (1–128). Zero removes this limit. |
 | `CREWSHIP_BUILD_SCRATCH_MEMORY_MB` | `0` | Memory limit for each temporary build container in MiB (6–262144). Zero leaves it unset. |
 | `CREWSHIP_BUILD_SCRATCH_CPUS` | `0` | CPU limit for each temporary build container (0.01–512). Zero leaves it unset. |

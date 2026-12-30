@@ -69,6 +69,9 @@ type buildStorageCheck struct {
 }
 
 func (c buildStorageCheck) check(ctx context.Context) error {
+	if buildingAhead(ctx) {
+		return c.measureAhead(ctx)
+	}
 	err := c.measure(ctx)
 	if err == nil || c.reclaim == nil || !errors.Is(err, ErrBuildStorage) {
 		return err
@@ -76,6 +79,16 @@ func (c buildStorageCheck) check(ctx context.Context) error {
 	freed := c.reclaim(ctx)
 	if again := c.measure(ctx); again != nil {
 		return fmt.Errorf("%w (Crewship freed %s of images and build cache it no longer needed; %s)", again, gib(freed.FreedBytes), freed.retained())
+	}
+	return nil
+}
+
+// measureAhead is the check for a build nobody waits for: twice the free space
+// an ordinary build needs, and nothing is removed to get it.
+func (c buildStorageCheck) measureAhead(ctx context.Context) error {
+	c.dockerMinFree *= 2
+	if err := c.measure(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errNoRoomAhead, err)
 	}
 	return nil
 }
@@ -333,5 +346,6 @@ func (h *ProvisioningHandler) EnableBuildStoragePreflight() {
 			h.logger.Warn("build storage check unknown; continuing without this measurement", "volume", volume, "reason", err)
 		},
 	}
+	h.buildStorage = &check
 	h.provisioner.SetBuildPreflight(check.check)
 }

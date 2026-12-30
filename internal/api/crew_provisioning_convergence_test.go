@@ -274,7 +274,7 @@ func TestProvisioningRepairDuringFailure(t *testing.T) {
 					t.Fatalf("coalesce: %+v %v", r, err)
 				}
 				h.mu.Lock()
-				_, joined := h.coalesceBuildLocked(id, false)
+				_, joined := h.coalesceBuildLocked(id, false, false)
 				h.mu.Unlock()
 				if !joined || stale != initial {
 					t.Fatal("delayed request A did not join with its original snapshot")

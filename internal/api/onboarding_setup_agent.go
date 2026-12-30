@@ -116,6 +116,7 @@ func (h *OnboardingHandler) StartSetupAgent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	h.prepareAhead(info.CrewID, wsID)
 	writeJSON(w, http.StatusOK, onboardingSetupAgentStartResponse{
 		AgentID:     info.AgentID,
 		SessionID:   info.ChatID,

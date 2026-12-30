@@ -747,6 +747,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	if provisioning.provisioner != nil {
 		provisioning.provisioner.SetBuildLimits(r.provisionBuildLimits)
 	}
+	provisioning.SetPrepareAhead(r.prepareCrewsAhead)
 	provisioning.SetLegacyImageEviction(r.legacyImageEviction)
 	provisioning.SetInstallationID(r.installationID)
 	if r.containerCleanup != nil {
