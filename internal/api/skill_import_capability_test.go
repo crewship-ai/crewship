@@ -13,6 +13,8 @@ func TestSkillImportRouteHonorsLiveCapability(t *testing.T) {
 	db := setupTestDB(t)
 	owner := seedTestUser(t, db)
 	ws := seedTestWorkspace(t, db, owner)
+	crew := seedCrewRow(t, db, "import-crew", ws, "Engineering", "engineering")
+	agent := seedAgentRow(t, db, "import-agent", ws, crew, "Alex", "alex", "AGENT")
 	token := seedRoleMemberToken(t, db, ws, "skill-viewer", "VIEWER", "skillimportcapability000000000")
 	if _, err := db.Exec(`UPDATE workspace_members SET access_mode='trusted',capabilities='["chat","skill.create"]' WHERE user_id='skill-viewer'`); err != nil {
 		t.Fatal(err)
@@ -38,6 +40,21 @@ func TestSkillImportRouteHonorsLiveCapability(t *testing.T) {
 	response := request(validSkillMDForAPI)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("granted VIEWER import = %d, want201: %s", response.Code, response.Body.String())
+	}
+	// Import adds a library entry. Assignment and execution are separate actions.
+	var skillID string
+	if err := db.QueryRowContext(t.Context(), `SELECT id FROM skills WHERE workspace_id=? AND slug='api-test-skill'`, ws).Scan(&skillID); err != nil {
+		t.Fatal(err)
+	}
+	var assignments, invocations, work int
+	if err := db.QueryRowContext(t.Context(), `SELECT
+		(SELECT count(*) FROM agent_skills WHERE skill_id=?),
+		(SELECT count(*) FROM skill_invocations WHERE skill_id=?),
+		(SELECT count(*) FROM work_items WHERE agent_id=?)`, skillID, skillID, agent).Scan(&assignments, &invocations, &work); err != nil {
+		t.Fatal(err)
+	}
+	if assignments != 0 || invocations != 0 || work != 0 {
+		t.Fatalf("import created assignments=%d invocations=%d work items=%d", assignments, invocations, work)
 	}
 	if _, err := db.Exec(`UPDATE workspace_members SET capabilities='["chat"]' WHERE user_id='skill-viewer'`); err != nil {
 		t.Fatal(err)
