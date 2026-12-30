@@ -37,16 +37,26 @@ export type App = N.NativeApp | "cadcraft" | "figcraft" | "pdfcraft"
 /** A document in the person's own space, where an agent may work with their permission. CAD, FigCraft and PDF need `bytes`. */
 export async function createDocument(api: APIRequestContext, app: App, chat: string, bytes?: Uint8Array): Promise<N.NativeRef & { name: string }> {
   const name = `shared-editing-${app}-${randomUUID().slice(0, 8)}`
-  const page = await api.post(`/api/v1/pages?${query}`, { data: { name, slug: name, panels: [], allow_empty: true, created_by_test: true, private_audience: true } })
+  const page = await api.post(`/api/v1/pages?${query}`, { data: { name, slug: name, panels: [], allow_empty: true, created_by_test: true } })
   expect(page.status(), await page.text()).toBe(201)
   const { id: pageId } = await page.json() as { id: string }
-  const init = await api.post(craft(pageId, "initialize"), app === "gridcraft"
-    ? { headers: { "X-Craft-Chat": chat, ...workbookHeaders({ application_id: app }) }, data: Buffer.from(bytes ?? emptyGridCraftWorkbook()), timeout: 120_000 }
-    : { data: { application_id: app, bytes: Buffer.from(bytes ?? emptyWord(app)).toString("base64") }, timeout: 120_000 })
-  expect(init.status(), await init.text()).toBe(201)
-  const { generation, session_token, version } = await init.json() as { generation: string; session_token: string; version: string }
+  // The server binds version one to the owner's private chat during initialization.
+  const workbook = app === "gridcraft"
+  const init = await api.post(craft(pageId, "initialize"), {
+    headers: { "X-Craft-Chat": chat, ...(workbook ? workbookHeaders({ application_id: app }) : {}) },
+    data: workbook
+      ? Buffer.from(bytes ?? emptyGridCraftWorkbook())
+      : { application_id: app, bytes: Buffer.from(bytes ?? emptyWord(app)).toString("base64") },
+    timeout: 120_000,
+  })
+  expect(init.status(), "initialize the document in the person's chat").toBe(201)
+  const { generation, session_token, version, chatRef } = await init.json() as { generation: string; session_token: string; version: string; chatRef?: boolean }
+  expect(chatRef, "the first version belongs to the chat").toBe(true)
   const release = await api.post(craft(pageId, "lease/release"), { headers: { "X-Craft-Session": session_token }, data: { generation } })
   expect(release.status(), await release.text()).toBe(200)
+  const saved = await api.get(`/api/v1/pages/${encodeURIComponent("@" + pageId)}?${query}`)
+  expect(saved.status(), "read the initialized page").toBe(200)
+  expect((await saved.json()).private_audience, "the document is private before the agent runs").toBe(true)
   return { name, pageId, workspaceId: WORKSPACE, initVersion: version }
 }
 
