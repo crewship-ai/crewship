@@ -60,11 +60,12 @@ func TestInvitationJournalMutationAndAcceptance(t *testing.T) {
 		}
 	}
 	mutate(true)
+	code := mailedInvitationCode(t, db, inv.ID)
 	execOrFatal(t, db, `INSERT INTO users(id,email) VALUES('audit-accept','audit-accept@example.test')`)
 	authH := NewAuthHandler(db, newTestLogger(), nil, nil, false)
 	accept := func() {
 		rr := httptest.NewRecorder()
-		authH.AcceptInvitation(rr, withWorkspaceUser(httptest.NewRequest("POST", "/accept", strings.NewReader(`{"token":"`+inv.Token+`"}`)), "audit-accept", ws, "MEMBER"))
+		authH.AcceptInvitation(rr, withWorkspaceUser(httptest.NewRequest("POST", "/accept", strings.NewReader(`{"token":"`+code+`"}`)), "audit-accept", ws, "MEMBER"))
 		if rr.Code != 200 {
 			t.Fatal(rr.Code, rr.Body.String())
 		}

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -144,5 +145,27 @@ func TestDirectRun_GroupProbeNeverTreatsUtilityOrPermissionFailureAsAbsence(t *t
 				t.Fatalf("%s failure inferred absence: %q", mode, out)
 			}
 		})
+	}
+}
+
+// The runtime can end only the exec's own process, so that has to be the CLI
+// itself and not a wrapper waiting for it. An exec leads its own session.
+func TestDirectRun_TheExecsOwnProcessIsTheProgram(t *testing.T) {
+	id := fmt.Sprintf("own-%d", time.Now().UnixNano())
+	argv := directRunCommand(id, []string{"sleep", "60"})
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = os.Remove(directRunPIDFile(id)) })
+	comm := ""
+	for end := time.Now().Add(5 * time.Second); comm != "sleep" && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", cmd.Process.Pid))
+		comm = strings.TrimSpace(string(raw))
+	}
+	raw, _ := os.ReadFile(directRunPIDFile(id))
+	if pid, _, _ := strings.Cut(string(raw), " "); comm != "sleep" || pid != fmt.Sprint(cmd.Process.Pid) {
+		t.Fatalf("exec process %d is %q, the recorded program is %s", cmd.Process.Pid, comm, pid)
 	}
 }

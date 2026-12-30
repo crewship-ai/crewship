@@ -41,8 +41,12 @@ func TestEvalWakeProbe_FailClosed_AffirmativeOutputCannotOverrideANonCompletedRu
 					"never completed — the gate is reading the probe's output instead of its outcome",
 					status, out)
 			}
-			if wake != WakeStatusHeld {
-				t.Errorf("status=%q output=%q: wake status = %q, want %q", status, out, wake, WakeStatusHeld)
+			want := WakeStatusHeld
+			if status == "RUNNING" { // It is still deciding, so nothing is broken.
+				want = WakeStatusSkipped
+			}
+			if wake != want {
+				t.Errorf("status=%q output=%q: wake status = %q, want %q", status, out, wake, want)
 			}
 		}
 	}

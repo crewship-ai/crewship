@@ -4,6 +4,12 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 
 import { AuthProvider, useAuth, useSession, sessionRetryPolicy } from "@/hooks/use-auth"
 
+// jsdom has no IndexedDB; the slot has its own tests in a browser.
+vi.mock("@/lib/browser-sign-in", async original => ({
+  ...await original<typeof import("@/lib/browser-sign-in")>(),
+  beginSignIn: async () => ({ address: "", slot: "s".repeat(43), n: 4, revision: "r", attempt: "t".repeat(43) }), keepSignIn: async () => "kept", settleSignIn: async () => true,
+}))
+
 function retryable(status: number): Response {
   return {
     ok: false,
@@ -51,6 +57,7 @@ describe("useAuth / AuthProvider", () => {
   const realPolicy = { ...sessionRetryPolicy }
 
   beforeEach(() => {
+    vi.stubGlobal("confirm", () => false)
     mockFetch = vi.fn<(...args: unknown[]) => unknown>()
     // No refresh cookie either; the queue below answers everything else.
     vi.stubGlobal("fetch", (...args: unknown[]) => String(args[0]).endsWith("/api/auth/token/refresh") ? Promise.resolve(errJSON(401, { error: "no_credentials" })) : mockFetch(...args))
@@ -210,6 +217,16 @@ describe("useAuth / AuthProvider", () => {
       expect(res).toEqual({ ok: false, error: "Invalid email or password" })
     })
 
+    it("tells a suspended person whom to ask", async () => {
+      const hook = await setupAuth()
+      // CSRF ok, credentials callback refuses a suspended account.
+      mockFetch.mockResolvedValueOnce(okJSON({ csrfToken: "t" }))
+      mockFetch.mockResolvedValueOnce(okJSON({ error: "AccountSuspended" }))
+
+      const res = await act(() => hook.result.current.signIn("a@b", "wrong"))
+      expect(res).toEqual({ ok: false, error: "This account is suspended. Contact the person who administers this Crewship server." })
+    })
+
     it("passes through other server-side error codes", async () => {
       const hook = await setupAuth()
       mockFetch.mockResolvedValueOnce(okJSON({ csrfToken: "t" }))
@@ -244,6 +261,18 @@ describe("useAuth / AuthProvider", () => {
 
       const res = await act(() => hook.result.current.signIn("a@b", "x"))
       expect(res).toEqual({ ok: false, error: "Network error" })
+    })
+
+    it("reports another sign-in of this browser without sending the password again", async () => {
+      const hook = await setupAuth()
+      mockFetch.mockResolvedValueOnce(okJSON({ csrfToken: "t" }))
+      mockFetch.mockResolvedValueOnce(errJSON(409, { error: "server words", code: "sign_in_superseded", n: 9 }))
+      const asked = mockFetch.mock.calls.length
+
+      const res = await act(() => hook.result.current.signIn("a@b", "x"))
+      expect(res).toEqual({ ok: false, changed: true, error: expect.stringContaining("Check who is signed in") })
+      expect(mockFetch.mock.calls.length).toBe(asked + 2)
+      expect(JSON.parse((mockFetch.mock.calls.at(-1)![1] as RequestInit).body as string).sign_in).toEqual({ slot: "s".repeat(43), n: 4, attempt: "t".repeat(43) })
     })
 
     it("refreshes the session on success and flips status to authenticated", async () => {

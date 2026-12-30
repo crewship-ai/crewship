@@ -156,6 +156,10 @@ func (r *Router) resolveWaitpointDecision(req *http.Request, op *decisionOperati
 	if pipeline.IsCrewshipApprovalStepKey(source.StepID) && !pipeline.HeldActionDeciderRoles[strings.ToUpper(role)] {
 		return errDecisionDenied
 	}
+	// Decided in the Inbox only.
+	if pipeline.IsSendApprovalStepKey(source.StepID) {
+		return errDecisionDenied
+	}
 	if source.version() != op.Version {
 		return errDecisionVersion
 	}

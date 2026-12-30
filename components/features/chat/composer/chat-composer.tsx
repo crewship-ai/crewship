@@ -99,6 +99,7 @@ interface ChatComposerProps {
    *  typecheck a caller that silently drops the envelope — which is exactly
    *  the failure this feature is fixing, one layer up. */
   /** Snapshot this draft so an unconfirmed document send can settle after a timeout. */
+  submitDraftRef?: React.Ref<() => void>
   documentDraftRef?: React.Ref<() => () => boolean>
   sendMessage: (text: string, metadata?: Record<string, unknown>) => void | boolean | Promise<boolean>
   onSend?: (sessionId: string, text: string) => void
@@ -189,6 +190,7 @@ export function ChatComposer({
   stopping = false,
   ensureSession,
   ensureSessionForUpload,
+  submitDraftRef,
   documentDraftRef,
   sendMessage,
   onSend,
@@ -330,6 +332,7 @@ export function ChatComposer({
   const sessionAttachments = useComposerStore((s) => s.attachments[attachmentKey]) ?? NO_ATTACHMENTS
 
   const mentionTextareaRef = useRef<HTMLTextAreaElement>(null)
+  useImperativeHandle(submitDraftRef, () => () => mentionTextareaRef.current?.form?.requestSubmit(), [])
   const handleMentionPick = useCallback((member: CrewMember, atIndex: number) => {
     const after = input.slice(atIndex)
     const ws = after.search(/\s/)

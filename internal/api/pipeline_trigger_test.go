@@ -11,10 +11,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -243,7 +245,7 @@ func TestPipelineHandler_ActivateSchedule_TurnsDraftOn(t *testing.T) {
 	}
 
 	actReq := withWorkspaceUser(
-		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/pipeline-schedules/"+resp.Trigger.ScheduleID+"/activate", nil),
+		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/pipeline-schedules/"+resp.Trigger.ScheduleID+"/activate", activationBody(t, h, resp.Trigger.ScheduleID)),
 		"user_test_actor", wsID, "MANAGER")
 	actReq.SetPathValue("scheduleId", resp.Trigger.ScheduleID)
 	actRR := httptest.NewRecorder()
@@ -263,7 +265,7 @@ func TestPipelineHandler_ActivateSchedule_TurnsDraftOn(t *testing.T) {
 
 	// Activating a second time must refuse — nothing left to activate.
 	act2 := withWorkspaceUser(
-		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/pipeline-schedules/"+resp.Trigger.ScheduleID+"/activate", nil),
+		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/pipeline-schedules/"+resp.Trigger.ScheduleID+"/activate", activationBody(t, h, resp.Trigger.ScheduleID)),
 		"user_test_actor", wsID, "MANAGER")
 	act2.SetPathValue("scheduleId", resp.Trigger.ScheduleID)
 	act2RR := httptest.NewRecorder()
@@ -298,7 +300,7 @@ func TestPipelineHandler_ActivateSchedule_RequiresManager(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 
 	actReq := withWorkspaceUser(
-		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/pipeline-schedules/"+resp.Trigger.ScheduleID+"/activate", nil),
+		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/pipeline-schedules/"+resp.Trigger.ScheduleID+"/activate", activationBody(t, h, resp.Trigger.ScheduleID)),
 		"user_test_actor", wsID, "MEMBER")
 	actReq.SetPathValue("scheduleId", resp.Trigger.ScheduleID)
 	actRR := httptest.NewRecorder()
@@ -380,4 +382,17 @@ func TestTriggerInputFromBody_KindErrorsNameEveryKind(t *testing.T) {
 			t.Fatalf("kind %q: unexpected error %v", kind, err)
 		}
 	}
+}
+
+// activationBody is what a person sends who looked at the draft now.
+func activationBody(t *testing.T, h *PipelineHandler, id string) *strings.Reader {
+	t.Helper()
+	review, err := pipeline.NewScheduleStore(h.db).ReviewDraft(t.Context(), id)
+	if errors.Is(err, pipeline.ErrScheduleNotDraft) {
+		return strings.NewReader("{}")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.NewReader(`{"revision":"` + review.Revision + `"}`)
 }

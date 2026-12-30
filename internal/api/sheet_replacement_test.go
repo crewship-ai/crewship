@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -340,5 +341,39 @@ func TestSheetReplacementRestoresInAChatSession(t *testing.T) {
 	}
 	if w := restore("1"); w.Code != 409 || s.head() != 3 {
 		t.Fatalf("over a newer version: %d %s", w.Code, w.Body)
+	}
+}
+
+// The lease of a Sheet that waits for its results is shown to the people who may
+// take it to replace the file. Whoever only reads it learns no more than of any
+// other artifact.
+func TestLeaseOfASheetWithoutResultsIsShownToItsEditorsOnly(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))
+	rig.save(t, 1, recalculationBook(t, "<v>0</v>", true))
+	rig.refused(t, "calculating")
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason='engine'`)
+	generation := rig.toRestore(t)
+	people := map[string]string{"another-editor": "write", "reader": "read", "removed-editor": "write", "guest": "write"}
+	tokens, contexts := map[string]string{}, map[string]context.Context{}
+	for person, level := range people {
+		contexts[person] = craftNativeVersionsUser(t, rig.pagesTransferRig, person, person, true, level)
+		tokens[person], _ = craftNativeIssued(t, rig.d.human, contexts[person])
+	}
+	mustExec(t, rig.db, `UPDATE page_grants SET level='read' WHERE page_id='native-page' AND subject_id='removed-editor'`)
+	mustExec(t, rig.db, `UPDATE workspace_members SET access_mode='restricted' WHERE user_id='guest'`)
+	for person := range people {
+		w := craftNativeLeaseCall(rig.d.human, contexts[person], tokens[person], "native-page", "read", "")
+		var view craftNativeLeaseResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &view)
+		if person == "another-editor" {
+			if w.Code != 200 || view.Holder == nil || view.Generation == nil || *view.Generation != generation || view.CanEdit || view.CanWrite || view.CanStopAgent || view.Mine {
+				t.Errorf("%s: %d %s", person, w.Code, w.Body)
+			}
+			continue
+		}
+		if view.Holder != nil || view.Generation != nil || view.ExpiresAt != nil || view.CanEdit || (person == "reader" && w.Code != 200) || (person == "removed-editor" && w.Code != 403) {
+			t.Errorf("%s learns of the lease: %d %s", person, w.Code, w.Body)
+		}
 	}
 }

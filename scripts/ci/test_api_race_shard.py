@@ -131,6 +131,44 @@ class APIRaceShards(unittest.TestCase):
             pattern = shard.selection_pattern(part, inventory)
             self.assertEqual([name for name in inventory if re.fullmatch(pattern, name)], part)
 
+    def test_upgrade_images_are_shared_only_in_eight_adjacent_api_shards(self):
+        anchor = 'TestCredentialApproval_WaitingRequestAfterTheUpgrade'
+        peers = {
+            'TestComposioUpgrade_OwnKeyWithACopyNothingUses',
+            'TestComposioUpgrade_RunsUseOnlyTheWorkspacesOwnKey',
+            'TestComposioUpgrade_ServerKeyRecovery',
+            'TestUpgradeChecksThePeopleLeftAgain',
+            'TestUpgradeClosesTheChoiceAtOnce',
+            'TestUpgradeCopiesAreIndependent',
+            'TestUpgradeKeepsTheFirstChoiceToTheOwnersOfThatTime',
+            'TestUpgradeLeavesTheConfiguredOwner',
+            'TestUpgradeThatSuspendsTheLastAdministratorNamesNobodyElse',
+            'TestUpgradeWithoutAWorkspaceStillWaitsForTheFirstOne',
+        }
+        starts = json.loads(SCRIPT.with_name('api-race-cost-boundaries.json').read_text())['upper_starts']
+        names = sorted(['FuzzA', *starts, anchor, *peers, 'TestUpgradeOther', 'TestComposioUpgrade_Other'])
+        inventory = '\n'.join(reversed(names))
+        for count, adjacent, package in [(8, True, shard.PACKAGE), (6, True, shard.PACKAGE),
+                                         (2, True, shard.PACKAGE), (8, False, shard.PACKAGE),
+                                         (8, True, shard.BACKUP_PACKAGE)]:
+            with self.subTest(count=count, adjacent=adjacent, package=package):
+                boundaries = starts if adjacent and count == 8 else None
+                roots, parts = shard.partition(inventory, count, adjacent=adjacent,
+                                               boundaries=boundaries, package=package)
+                self.assertEqual(roots, names)
+                self.assertCountEqual([n for part in parts for n in part], names)
+                if boundaries:
+                    expected = [[n for n in names if sum(n >= b for b in starts) == i] for i in range(count)]
+                    if package == shard.PACKAGE:
+                        self.assertIn(anchor, expected[2])
+                        expected = [sorted(set(part) - peers) for part in expected]
+                        expected[2] = sorted(expected[2] + list(peers))
+                elif adjacent:
+                    expected = [names[i * len(names) // count:(i + 1) * len(names) // count] for i in range(count)]
+                else:
+                    expected = [names[i::count] for i in range(count)]
+                self.assertEqual(parts, expected)
+
     def test_binary_affinity_cannot_silently_empty_a_shard(self):
         names = ['TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary',
                  'TestPrivateArtifactConversationAudienceThroughBinary']

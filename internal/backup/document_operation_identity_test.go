@@ -61,7 +61,7 @@ func TestDocumentEncryptedForkPreservesOperationIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := openMigratedDB(t)
-	restored, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: passphrase, AsWorkspace: "operation-fork", Actor: actor})
+	restored, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: passphrase, AsWorkspace: "operation-fork", Actor: actor})
 	if err != nil {
 		t.Fatal(err)
 	}

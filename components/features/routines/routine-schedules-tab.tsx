@@ -72,6 +72,9 @@ interface Props {
   onAdd?: () => void
 }
 
+export const deleteScheduleDescription =
+  "Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue."
+
 /** "Weekdays at 08:00" — the words a person would use, so a new schedule is
  * named after what it does instead of the routine's slug. */
 export function defaultScheduleName(cronExpr: string): string {
@@ -588,9 +591,9 @@ export function RoutineSchedulesTab({
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
         title={`Delete schedule “${deleting?.name ?? ""}”?`}
-        description="It stops starting this routine."
+        description={deleteScheduleDescription}
         consequences={[
-          { tone: "lost", text: "Future starts of this schedule and its saved answers." },
+          { tone: "lost", text: "This schedule and its saved answers." },
           { tone: "kept", text: "Runs it already started stay in the history." },
         ]}
         confirmLabel="Delete schedule"

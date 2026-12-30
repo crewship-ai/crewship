@@ -65,6 +65,12 @@ func finalAdminPlatformSchemaCatalog() (map[string]DomainSchema, map[string]any)
 	// One gap in a bundle or a restore (backup.IncompleteItem). kind is
 	// open-ended: attachment_missing, memory_blob_missing, container_missing,
 	// attachment_conflict today; readers must tolerate new kinds.
+	personMatch := object(map[string]any{
+		"bundle_id": str(), "bundle_email": str(), "server_id": str(), "server_email": str(), "roles": nullable(array(str())),
+	}, "bundle_id", "bundle_email", "server_id", "server_email", "roles")
+	crewFiles := object(map[string]any{
+		"crew": str(), "added": integer(), "kept": integer(), "memory_added": integer(), "memory_files": array(str()),
+	}, "crew", "added", "kept", "memory_added", "memory_files")
 	incompleteItem := object(map[string]any{"kind": str(), "detail": str(), "count": integer(), "workspace": str()}, "kind", "detail", "count")
 	manifest := nullable(object(map[string]any{
 		"format_version": integer(), "crewship_version_at_backup": str(), "schema_migration_versions": array(integer()),
@@ -150,18 +156,39 @@ func finalAdminPlatformSchemaCatalog() (map[string]DomainSchema, map[string]any)
 		// revoked them, per table; crews that rebuild their environment; file
 		// migrations re-applied to the restored rows.
 		"users_created": integer(), "instance_roles_dropped": integer(),
-		"revoked_rows_kept":    nullable(map[string]any{"type": "object", "additionalProperties": integer()}),
+		"revoked_rows_kept": nullable(map[string]any{"type": "object", "additionalProperties": integer()}),
+		// Memberships and grants of the bundle, per table, that a restore does
+		// not bring back, and people whose invitation waits for approval.
+		"rights_not_restored": nullable(map[string]any{"type": "object", "additionalProperties": integer()}), "invitations_waiting": integer(),
+		// Schedules, webhooks and automations that arrived switched off.
+		"switched_off":         integer(),
+		"work_ended":           integer(),
 		"environment_rebuilds": nullable(array(str())),
 		"migration_replays":    nullable(array(integer())),
 		// Short addresses of artifacts that were not brought back.
 		"addresses_kept_out": nullable(array(str())),
+		// Whom the restore takes for an account here, and the code that
+		// confirms exactly these (dry run).
+		"people_to_confirm": array(personMatch), "confirm_people": str(),
+		// Per crew, files that were missing and files that are here and stay;
+		// per table, rows that are here and stay.
+		// Artifacts that are here and stay whole, new names of returning ones,
+		// and what does not come back as it was.
+		"artifacts_kept": integer(), "artifacts_renamed": nullable(array(str())),
+		"changes": array(object(map[string]any{
+			"what": str(), "state": map[string]any{"type": "string", "enum": []string{"not_restored", "off", "restricted"}},
+			"count": integer(), "names": array(str()), "next": str(),
+		}, "what", "state", "count", "next")),
+		"crew_files": array(crewFiles),
+		"rows_here":  nullable(map[string]any{"type": "object", "additionalProperties": integer()}),
 		// ok | partial | failed, and the restore_reports row it was recorded as.
 		"result": str(), "report_id": str(),
 	}, "manifest", "restored_ws", "restored_workspace_id", "crews_count", "crews_restored", "rows_inserted", "docker_phase_skipped",
 		"dropped_crew_filesystems", "security_level_clamped", "security_level_clamps", "columns_dropped", "dropped_columns",
 		"issue_counters_migrated", "payload_row_count_mismatches", "rows_inserted_shortfalls", "journal_entries_resigned", "journal_checkpoints_resigned",
 		"capability_tokens_reminted", "attachments_restored", "attachments_already_present", "attachments_missing", "attachments_conflicts", "incomplete", "environments",
-		"users_created", "instance_roles_dropped", "revoked_rows_kept", "environment_rebuilds", "migration_replays", "addresses_kept_out", "result", "report_id")
+		"users_created", "instance_roles_dropped", "revoked_rows_kept", "rights_not_restored", "invitations_waiting", "switched_off", "work_ended", "environment_rebuilds", "migration_replays", "addresses_kept_out",
+		"people_to_confirm", "confirm_people", "artifacts_kept", "artifacts_renamed", "changes", "crew_files", "rows_here", "result", "report_id")
 	backupSelfTest := object(map[string]any{"ok": boolean(), "crew_id": str(), "crew_slug": str(), "canary_path": str(), "canary_bytes": integer(), "bundle_bytes": integer(), "elapsed_ms": integer(), "error": str()})
 	backupMetrics := object(map[string]any{"created_total": integer(), "created_by_scope": map[string]any{"type": "object", "additionalProperties": integer()}, "failed_total": integer(), "failed_by_reason": map[string]any{"type": "object", "additionalProperties": integer()}, "restored_total": integer(), "size_bytes_total": integer(), "duration_seconds_p50": numberSchema(), "duration_seconds_p95": numberSchema(), "duration_seconds_mean": numberSchema(), "lock_held_seconds_by_workspace": map[string]any{"type": "object", "additionalProperties": integer()}})
 	setup := object(map[string]any{

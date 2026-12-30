@@ -58,7 +58,7 @@ func TestCreateBackupTruncatedTranscriptIsIncompleteNotFatal(t *testing.T) {
 	}
 	target := openMigratedDB(t)
 	targetRoot := t.TempDir()
-	if _, err = backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: result.Path, ConversationRoot: targetRoot}); err != nil {
+	if _, err = backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"}, Path: result.Path, ConversationRoot: targetRoot}); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := os.ReadFile(filepath.Join(targetRoot, "conversations", "damaged-chat.jsonl"))

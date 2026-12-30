@@ -19,10 +19,10 @@ export type SignedOutKind = "expired" | "revoked" | "signed-out"
 /** Where an explicit Log out lands. */
 export const SIGNED_OUT_URL = "/login?reason=signed-out"
 
-/** Where to go after `signOut()`: the signed-out screen only when the server
- *  confirmed it (false = it did not, and the session may still be alive). */
-export function afterSignOut(confirmed: boolean | void): string {
-  return confirmed === false ? "/login" : SIGNED_OUT_URL
+/** Leaves for the signed-out screen after `signOut()`. When it did not finish
+ *  (false) the page stays: the session may be alive, and work may be open. */
+export function leaveSignedOut(confirmed: boolean | void): void {
+  if (confirmed !== false) window.location.href = SIGNED_OUT_URL
 }
 
 const CONTEXT_KEY = "crewship:signed-out"

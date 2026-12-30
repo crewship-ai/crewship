@@ -112,6 +112,8 @@ func (h *ProxyHandler) CrewshipdHealth(w http.ResponseWriter, r *http.Request) {
 	h.proxyJSON(w, resp)
 }
 
+const agentLogsForbidden = "Only owners and admins can read agent logs, because they can repeat private conversations."
+
 // AgentDebug returns debug information for a running agent (container state, process info).
 func (h *ProxyHandler) AgentDebug(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
@@ -199,12 +201,13 @@ func (h *ProxyHandler) AgentLogs(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
 
 	// Audit M13: agent logs are sensitive (may contain prompts,
-	// partial responses, secrets that escaped lookout.Redact). Gate
-	// on "read" so an empty / VIEWER role can't tail another tenant's
-	// agent traffic.
+	// partial responses, secrets that escaped lookout.Redact). A line does
+	// not name its conversation, so it cannot be shown to the readers of that
+	// conversation alone, nor can such a read be recorded for each of them. The
+	// same rule as AgentDebug, which returns the same lines.
 	role := RoleFromContext(r.Context())
-	if !canRole(role, "read") {
-		replyError(w, http.StatusForbidden, "Forbidden")
+	if !canRole(role, "manage") {
+		replyError(w, http.StatusForbidden, agentLogsForbidden)
 		return
 	}
 
@@ -249,7 +252,8 @@ func (h *ProxyHandler) AgentLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // AgentStop reports STOPPED only after the daemon confirms the agent is not
-// running: outcome "stopped" (it ended something) or "already_stopped" (it
+// running: outcome "stopped" (it ended something), "stopped_command_may_finish"
+// (so it did, but a command the agent had started goes on) or "already_stopped" (it
 // established nothing was running, #2879). A refusal is 502 with a stable code.
 func (h *ProxyHandler) AgentStop(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
@@ -286,11 +290,14 @@ func (h *ProxyHandler) AgentStop(w http.ResponseWriter, r *http.Request) {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	decodeErr := json.Unmarshal(body, &confirmed)
 	if resp.StatusCode != http.StatusOK {
-		// Only the daemon's own runtime_unavailable is forwarded as such;
-		// anything else may mean a live process.
+		// Only the daemon's own codes are forwarded as such; anything else may
+		// mean a live process.
 		code := orchestrator.AgentStopCodeNotConfirmed
-		if decodeErr == nil && confirmed.Code == orchestrator.AgentStopCodeRuntimeUnavailable {
-			code = confirmed.Code
+		if decodeErr == nil {
+			switch confirmed.Code {
+			case orchestrator.AgentStopCodeRuntimeUnavailable, orchestrator.AgentStopCodeRefused, orchestrator.AgentStopCodeUnsupported:
+				code = confirmed.Code
+			}
 		}
 		replyAgentStopRefusal(w, code)
 		return
@@ -299,7 +306,11 @@ func (h *ProxyHandler) AgentStop(w http.ResponseWriter, r *http.Request) {
 	if confirmed.Outcome == "" {
 		confirmed.Outcome = string(orchestrator.AgentStopStopped)
 	}
-	knownOutcome := confirmed.Outcome == string(orchestrator.AgentStopStopped) || confirmed.Outcome == string(orchestrator.AgentStopAlreadyStopped)
+	knownOutcome := false
+	switch orchestrator.AgentStopOutcome(confirmed.Outcome) {
+	case orchestrator.AgentStopStopped, orchestrator.AgentStopCommandMayFinish, orchestrator.AgentStopAlreadyStopped:
+		knownOutcome = true
+	}
 	if readErr != nil || len(body) > 4096 || decodeErr != nil || confirmed.AgentID != agentID || confirmed.Status != "stopped" || !knownOutcome {
 		replyAgentStopRefusal(w, orchestrator.AgentStopCodeNotConfirmed)
 		return
@@ -328,6 +339,9 @@ func replyAgentStopRefusal(w http.ResponseWriter, code string) {
 	if code == orchestrator.AgentStopCodeRuntimeUnavailable {
 		msg = "runtime stop unavailable"
 	}
+	if code == orchestrator.AgentStopCodeRefused || code == orchestrator.AgentStopCodeUnsupported {
+		msg = "runtime stop refused"
+	}
 	writeJSON(w, http.StatusBadGateway, map[string]string{"error": msg, "code": code})
 }
 
@@ -347,7 +361,7 @@ func (h *ProxyHandler) ChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed, err := chataudience.CanReadInWorkspace(r.Context(), h.db, chatID, user.ID, WorkspaceIDFromContext(r.Context()))
+	allowed, err := chataudience.CanOversee(r.Context(), h.db, chatID, user.ID, WorkspaceIDFromContext(r.Context()))
 	if err != nil {
 		replyInternalError(w, h.logger, "check chat audience", err)
 		return
@@ -390,17 +404,28 @@ func (h *ProxyHandler) ChatMessages(w http.ResponseWriter, r *http.Request) {
 		replyHistoryUnavailable(w, h.logger, http.StatusBadGateway, chatID, err)
 		return
 	}
+	defer resp.Body.Close()
+	// Have the answer before asking again: one that breaks off was not read.
+	page, rest, err := chatPage(r.Context(), resp)
+	if err != nil {
+		h.logger.Error("read chat history", "error", err, "chat_id", chatID)
+		replyError(w, http.StatusBadGateway, "Failed to fetch messages")
+		return
+	}
 	// The IPC read may outlive the initial authorization. Recheck the current
-	// artifact-context seal and require the OWNER inspection audit before any
-	// transcript bytes are released to this human.
-	allowed, err = chataudience.CanReadArtifactConversation(r.Context(), h.db, chatID, user.ID, WorkspaceIDFromContext(r.Context()), false)
-	if err != nil || !allowed {
-		resp.Body.Close()
-		if err != nil {
-			replyInternalError(w, h.logger, "authorize private conversation output", err)
-		} else {
-			replyError(w, http.StatusNotFound, "Chat not found")
-		}
+	// artifact-context seal and require the record of an overseeing read before
+	// any transcript bytes are released to this human. An error has none.
+	if resp.StatusCode == http.StatusOK {
+		allowed, err = chataudience.ReadConversation(r.Context(), h.db, chatID, user.ID, WorkspaceIDFromContext(r.Context()), chataudience.SurfaceMessages, false)
+	} else {
+		allowed, err = chataudience.CanOversee(r.Context(), h.db, chatID, user.ID, WorkspaceIDFromContext(r.Context()))
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "authorize private conversation output", err)
+		return
+	}
+	if !allowed {
+		replyError(w, http.StatusNotFound, "Chat not found")
 		return
 	}
 	if resp.StatusCode == http.StatusOK {
@@ -413,31 +438,35 @@ func (h *ProxyHandler) ChatMessages(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Crewship-Chat-Audit-Incomplete", "true")
 		}
 	}
-	if canReadCosts(r.Context()) {
-		h.proxyJSON(w, resp)
-		return
-	}
-	// Message metadata carries the run's total_cost_usd / model_usage (#3590).
-	h.proxyCostRedactedJSON(w, resp)
-}
-
-// proxyCostRedactedJSON is proxyJSON with the costvis fields removed. A body
-// that is not JSON is refused rather than passed through unredacted.
-func (h *ProxyHandler) proxyCostRedactedJSON(w http.ResponseWriter, resp *http.Response) {
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to fetch messages")
-		return
-	}
-	out, err := costvis.RedactJSON(raw)
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to fetch messages")
-		return
-	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(out)
+	_, _ = w.Write(page)
+	if _, err := io.Copy(w, rest); err != nil {
+		h.logger.Debug("chat history broke off", "error", err, "chat_id", chatID)
+	}
+}
+
+// chatHeadBytes is how much of a conversation is read before the read is recorded.
+// Nearly every conversation fits, and then one that breaks off leaves no record. It
+// limits only that beginning, not the memory the whole request takes.
+const chatHeadBytes = 1 << 20
+
+// chatPage reads the beginning of the answer about a chat and returns what is left
+// of a long one, which is passed on as it comes. Message metadata carries the run's
+// total_cost_usd / model_usage (#3590), so for people who may not read costs the
+// whole answer is read, those fields are removed, and a body that is not JSON is
+// refused rather than passed on.
+func chatPage(ctx context.Context, resp *http.Response) ([]byte, io.Reader, error) {
+	if canReadCosts(ctx) {
+		head, err := io.ReadAll(io.LimitReader(resp.Body, chatHeadBytes))
+		return head, resp.Body, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err = costvis.RedactJSON(raw)
+	return raw, http.NoBody, err
 }
 
 // AgentContainerFiles lists files inside the agent's running container.
@@ -548,6 +577,15 @@ func (h *ProxyHandler) RunGitDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if readable, err := chataudience.CanReadRoutineRun(r.Context(), h.db, workspaceID, runID, runViewer(r)); err != nil {
+		h.logger.Error("run audience", "error", err, "run_id", runID)
+		replyError(w, http.StatusInternalServerError, "Failed to resolve run")
+		return
+	} else if !readable {
+		replyError(w, http.StatusForbidden, runWithheldText)
+		return
+	}
+
 	var crewID sql.NullString
 	err := h.db.QueryRowContext(r.Context(), `
 		SELECT COALESCE(NULLIF(pr.invoking_crew_id, ''), p.author_crew_id)
@@ -580,6 +618,18 @@ func (h *ProxyHandler) RunGitDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"is_repo": false})
 		return
 	}
+	// The diff carries the crew's file contents: only people who reach the
+	// crew may read it, like its own diff and the run's files.
+	reach, err := callerReachesCrew(r, h.db, crewID.String)
+	if err != nil {
+		h.logger.Error("run changes: crew access", "error", err, "run_id", runID)
+		replyError(w, http.StatusInternalServerError, "Failed to check crew access")
+		return
+	}
+	if !reach {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"is_repo": false})
+		return
+	}
 
 	resp, err := h.ipcGet(r.Context(), fmt.Sprintf("/crews/%s/git-diff", url.PathEscape(crewID.String)))
 	if err != nil {
@@ -591,6 +641,11 @@ func (h *ProxyHandler) RunGitDiff(w http.ResponseWriter, r *http.Request) {
 	var data map[string]interface{}
 	if json.NewDecoder(resp.Body).Decode(&data) != nil {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"is_repo": false})
+		return
+	}
+	if err := chataudience.RecordRunReads(r.Context(), h.db, workspaceID, runViewer(r), []string{runID}); err != nil {
+		h.logger.Error("record reading runs", "error", err, "run_id", runID)
+		replyError(w, http.StatusInternalServerError, "Failed to resolve run")
 		return
 	}
 	writeJSON(w, http.StatusOK, data)

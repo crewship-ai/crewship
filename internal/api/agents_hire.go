@@ -137,6 +137,10 @@ func (h *AgentHandler) Hire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.assertBoundCrewMayHire(w, r, crewID) {
+		return
+	}
+
 	// 2. Resolve parent_lead_id (if provided).
 	parentLeadID, ok := h.resolveHireParentLead(w, r, req, crewID, workspaceID)
 	if !ok {
@@ -169,6 +173,18 @@ func (h *AgentHandler) Hire(w http.ResponseWriter, r *http.Request) {
 	decision, autonomyLevel, ok := h.resolveHirePolicy(w, r, crewID)
 	if !ok {
 		return
+	}
+	// A hire into a linked crew is still an act of the calling crew: its own
+	// autonomy level holds too, or a strict or guided crew could have a more
+	// trusted neighbour do what its own policy stops.
+	if caller := InternalTokenCrewFromContext(r.Context()); caller != "" && caller != crewID {
+		callerDecision, callerLevel, ok := h.resolveHirePolicy(w, r, caller)
+		if !ok {
+			return
+		}
+		if callerDecision == policy.DecisionInboxApprove {
+			decision, autonomyLevel = callerDecision, callerLevel
+		}
 	}
 
 	// 5. Per-crew quota + insert — see insertHireAgent for the
@@ -371,6 +387,28 @@ func (h *AgentHandler) resolveHireCrew(w http.ResponseWriter, r *http.Request, r
 		return "", "", 0, false
 	}
 	return crewID, crewSlug, maxAgents, true
+}
+
+// assertBoundCrewMayHire keeps a crew-bound internal token (an agent container)
+// to its own crew and the crews it has an active link to, the same rule as
+// cross-crew assignments. Human callers carry no crew binding and pass. On
+// refusal the 403/500 has been written and it returns false.
+func (h *AgentHandler) assertBoundCrewMayHire(w http.ResponseWriter, r *http.Request, crewID string) bool {
+	caller := InternalTokenCrewFromContext(r.Context())
+	if caller == "" || caller == crewID {
+		return true
+	}
+	linked, err := AreCrewsConnected(r.Context(), h.db, caller, crewID)
+	if err != nil {
+		replyInternalError(w, h.logger, "hire: check crew connection", err)
+		return false
+	}
+	if !linked {
+		h.logger.Warn("internal API hire refused: no crew link", "token_crew", caller, "requested_crew", crewID)
+		replyError(w, http.StatusForbidden, "no active connection from the calling crew to the target crew")
+		return false
+	}
+	return true
 }
 
 // resolveHireParentLead validates req.ParentLeadID (when provided) —

@@ -117,6 +117,7 @@ func TestRunScopeDesign_WritesOnlyThroughWritableReach(t *testing.T) {
 	mustExec(t, g.f.rig.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'agent',?,'write',?)`, standing, g.f.a.AgentID, g.f.rig.adminID)
 	folder := g.design(t, g.f.rig.adminID, "OWNER", "design-folder")
 	g.grant(t, folder, "user", g.f.a.HumanUserID, "write")
+	mustExec(t, g.f.rig.db, `UPDATE artifact_version_heads SET shared_version=latest_version WHERE page_id=?`, folder)
 	g.folder(t, "designs", g.f.a.CrewID, "propose", folder)
 	attached := g.design(t, g.f.a.HumanUserID, "MEMBER", "design-attached")
 	g.madeHere(t, own)

@@ -65,7 +65,7 @@ func TestRestoreBackup_PreRekeyIssueCountersCollapseNotReportedAsShortfall(t *te
 	bundle := writeRawBundle(t, t.TempDir(), m, payload, WriteBundleOptions{NoEncrypt: true}, "")
 
 	target := openMigratedDBCov(t)
-	result, err := RestoreBackup(ctx, target, RestoreOptions{
+	result, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path:  bundle,
 		Actor: covAdminActor(),
 	})
@@ -129,7 +129,7 @@ func TestRestoreBackup_PreRekeyIssueCountersGenuineShortfallStillReported(t *tes
 	bundle := writeRawBundle(t, t.TempDir(), m, payload, WriteBundleOptions{NoEncrypt: true}, "")
 
 	target := openMigratedDBCov(t)
-	result, err := RestoreBackup(ctx, target, RestoreOptions{
+	result, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path:  bundle,
 		Actor: covAdminActor(),
 	})

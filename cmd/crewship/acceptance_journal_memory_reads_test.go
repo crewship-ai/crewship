@@ -431,10 +431,8 @@ func TestAcceptanceJournalMemoryReads_MemoryVersionsShow(t *testing.T) {
 		}
 	}
 
-	// A member reads the audit chain too.
-	if out := e.must(t, e.config(t, jmrMemberToken, "table"), "memory", "versions", "show", jmrVersionPath, e.versionSha); out != jmrVersionBody {
-		t.Errorf("member versions show = %q", out)
-	}
+	// What an agent wrote down can repeat any conversation.
+	e.refuse(t, "member", e.config(t, jmrMemberToken, "table"), "owners, admins and managers can read it", "memory", "versions", "show", jmrVersionPath, e.versionSha)
 
 	e.refuse(t, "unknown sha", owner, "memory version not found", "memory", "versions", "show", jmrVersionPath, strings.Repeat("0", 64))
 	e.refuse(t, "wrong path", owner, "memory version not found", "memory", "versions", "show", "crew:jmr-crew/OTHER.md", e.versionSha)

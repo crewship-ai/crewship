@@ -34,7 +34,7 @@ func TestBackup_Restore_PlaintextBundleWithoutKeyNeedsOptIn(t *testing.T) {
 		t.Fatalf("a refused restore wrote %d restore audit row(s)", n)
 	}
 
-	rr := postRestore(t, h, userID, wsID, map[string]any{"path": bundlePath, "dry_run": true, "as_workspace": "acme-optin"})
+	rr := postRestore(t, h, userID, wsID, map[string]any{"path": bundlePath, "dry_run": true})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("opted-in dry run: status %d body %s", rr.Code, rr.Body.String())
 	}
@@ -46,12 +46,9 @@ func TestBackup_Restore_PlaintextBundleWithoutKeyNeedsOptIn(t *testing.T) {
 func TestBackup_Restore_ReportsIdentityAndRepairFields(t *testing.T) {
 	h, userID, wsID, bundlePath := restoreRig(t)
 
-	rr := postRestore(t, h, userID, wsID, map[string]any{
-		"path":         bundlePath,
-		"as_workspace": "acme-surface",
-	})
+	rr := postRestoreConfirmed(t, h, userID, wsID, map[string]any{"path": bundlePath})
 	if rr.Code != http.StatusOK {
-		t.Fatalf("rewrite restore: status %d body %s", rr.Code, rr.Body.String())
+		t.Fatalf("restore: status %d body %s", rr.Code, rr.Body.String())
 	}
 	var resp map[string]any
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {

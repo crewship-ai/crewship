@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/phasetime"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // The build-only provisioning path (#1779).
@@ -181,8 +182,8 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 
 	emitEvt := func(ev ProvisionEvent) { emitProvision(o.onProvision, ev) }
 	fail := func(step string, err error) (*ProvisionResult, error) {
-		emitEvt(ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: step, Error: err.Error()})
-		return nil, err
+		emitEvt(ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: step, Error: setupfail.Wrap(step, "", err).Error()})
+		return nil, setupfail.AtStep(step, err)
 	}
 
 	if p.builder == nil || !p.builder.Available() {
@@ -332,7 +333,6 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		if check != "" && strings.Contains(line, catalogCheckMarker) {
 			versionRejected = true
 		}
-		p.logger.Debug("build-only provisioning", "line", line)
 	}, o.forceRebuild)
 	spans.Mark("build_image")
 	if err != nil {
@@ -353,7 +353,7 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		if prober, ok := p.builder.(ImageProber); ok {
 			if exists, probeErr := prober.ImageExists(ctx, tag); probeErr == nil && exists {
 				p.logger.Warn("image build did not exit cleanly, but its image is present — continuing",
-					"tag", tag, "build_error", err)
+					"tag", tag)
 			} else {
 				return fail(ProvStepImageBuildStart, err)
 			}

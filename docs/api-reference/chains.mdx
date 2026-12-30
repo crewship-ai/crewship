@@ -403,7 +403,7 @@ reports the consequence.
 | `nodes[].duration_ms` | integer | Wall clock between the two, in milliseconds. `0` is a real answer (it finished inside a millisecond); **absent** means there is no span to measure. Test for presence, not for truthiness. |
 | `nodes[].anchor` | boolean | True on exactly one node. |
 | `nodes[].partial` | boolean | The node's outward expansion is known to be incomplete. |
-| `nodes[].partial_reason` | string | Why. Present whenever `partial` is true. |
+| `nodes[].partial_reason` | string | Why. Present whenever `partial` is true. An `assignment` that came from a chat the caller cannot read is `partial`: its `label` is neutral and does not repeat the task. Starting a chain from it returns `404`. |
 | `edges[].kind` | string | See the edge table below. Open set. |
 | `truncated` | boolean | A cap stopped the walk. **Always present**, including when false. |
 | `truncated_by` | string | `"depth"` or `"nodes"` — the cap that bit first. Absent when not truncated. |

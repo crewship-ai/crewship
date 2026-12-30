@@ -82,7 +82,7 @@ it("defaults to the requested kind and folder, and says who can open it", () => 
   expect(screen.getByLabelText("Folder")).toHaveValue("sales")
   expect(screen.getByText(/Who can open/)).toHaveTextContent("People with access to Sales")
   fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "" } })
-  expect(screen.getByText(/Who can open/)).toHaveTextContent("Only you until you share it")
+  expect(screen.getByText(/Who can open/)).toHaveTextContent("You, and workspace owners and admins. Others only after you share it.")
 })
 
 it("disables folders the caller cannot file into", () => {
@@ -148,6 +148,20 @@ it("shows the page limit sentence, with the limit, when a Design or Page is refu
     expect(alert).not.toHaveTextContent(/capacity|quota|history/i)
     expect(onCreated).not.toHaveBeenCalled()
   }
+})
+
+it("shows unfiled access when the folder refuses the new Page with 403", async () => {
+  m.fetch.mockImplementation(() => response({ id: "p1", slug: "monitor", pages_version: 0 }, 201))
+  m.addPage.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }))
+  mount({ defaultKind: "project", defaultFolderSlug: "sales" })
+  emptyApp()
+  name("Monitor")
+  expect(screen.getByText("in Sales")).toBeInTheDocument()
+  expect(screen.getByText(/Who can open/)).toHaveTextContent("People with access to Sales")
+  fireEvent.click(create())
+  expect(await screen.findByRole("alert")).toHaveTextContent("not put in Sales: Forbidden")
+  expect(screen.queryByText("in Sales")).toBeNull()
+  expect(screen.getByText(/Who can open/)).toHaveTextContent("You, and workspace owners and admins. Others only after you share it.")
 })
 
 it("keeps a created Page when filing fails and offers to open it", async () => {

@@ -111,8 +111,8 @@ Users are assigned one of five roles within a workspace:
 | **OWNER** | Highest | Full control, billing, delete workspace |
 | **ADMIN** | High | Manage users, crews, credentials, integrations |
 | **MANAGER** | Medium | Create and manage crews, view credentials |
-| **MEMBER** | Standard | Read access to all workspace data |
-| **VIEWER** | Lowest | Read access to all workspace data |
+| **MEMBER** | Standard | Read access to the workspace's shared data. Private and group chats and what comes from them, agent memory and agent logs have [their own rules](#who-can-read-a-private-chat) |
+| **VIEWER** | Lowest | The same read access as MEMBER |
 
 Roles are defined as the `OrgRole` enum in the Prisma schema:
 
@@ -132,13 +132,19 @@ The `canRole()` function in Go (`internal/api/helpers.go`) maps roles to interna
 
 | Action | Allowed Roles | Used For |
 |--------|---------------|----------|
-| `read` | All authenticated members | View crews, agents, missions, logs |
+| `read` | All authenticated members | View crews, agents, missions |
 | `create` / `update` | OWNER, ADMIN, MANAGER | Create and update crews, agents, credentials, missions |
 | `manage` / `delete` | OWNER, ADMIN | Delete resources, manage members, update settings |
 
 <Note>
   In the current implementation, MEMBER and VIEWER have identical permissions (both map to `read` only). The distinction exists in the schema for future granularity (e.g., MEMBER may gain `send_message` or `run_agent` permissions).
 </Note>
+
+### Who changes an agent
+
+OWNER and ADMIN change every agent. A MANAGER changes the agents they created and the agents of crews where they hold the ADMIN or OWNER role. The same rule covers the agent's settings, persona, skills and integrations. The persona of a whole crew needs MANAGER and membership in that crew.
+
+The same rule covers skills and the crew's lead. Importing a skill that already exists replaces its text only when you may edit every agent that uses it, and making an agent the lead of a crew requires that you may edit the lead it replaces.
 
 ### Mutation routes declare their role at registration (complete mediation)
 
@@ -156,6 +162,7 @@ requireRoleMW(role)`. The declared role is one of:
 - **`create`** — `MANAGER`+ (the create/update tier). A `MEMBER`/`VIEWER` is refused `403`.
 - **`manage`** — `ADMIN`+ (the manage/delete tier, e.g. workspace/member administration, feature flags, backups, approvals, hooks, GDPR data deletion).
 - **`self`** — self-scoped: the handler enforces ownership by `user_id` (own preferences, reactions, a saved view the caller owns, inbox items the caller can see).
+- **`agent-editor`** — whoever may edit the agent in the path: OWNER, ADMIN, or a MANAGER who created the agent or holds the ADMIN or OWNER role on its crew. Declared by every route that changes an agent's settings, persona, skills, integrations, avatar or webhook secret.
 - **`inline`** — the handler runs a layered gate the middleware must not pre-empt: the role-**or**-capability gate (a `MEMBER` holding an explicit capability passes) or the per-agent owner / per-crew-elevation gate. The middleware guarantees workspace membership and passes through; the handler decides.
 
 `manage` does not include editing other people's Pages and artifacts. An ADMIN
@@ -231,6 +238,59 @@ The system prompt for each role reflects this equality:
 **LEAD:**
 > You are a crew member with orchestration responsibility. You are not a boss -- you are an equal colleague who carries the soul and mission of the expedition to the whole team.
 
+## Who can read a private chat
+
+A private or group chat is not hidden from the people responsible for the workspace.
+
+| Who | Reads it | Writes in it |
+|---|---|---|
+| Its author | Yes | Yes |
+| People added to a group chat | Yes | Yes |
+| OWNER, ADMIN | Yes, recorded | Yes |
+| MANAGER | Yes, recorded, across the whole workspace | No |
+| Other members, viewers and guests | No | No |
+
+For a MANAGER this covers the messages, the live reply, the chat list, message
+search and the journal. The chat page says so in place of the message box. A manager cannot rename, delete, share or continue the
+chat, and gets no access to its attachments through it. Credential values, private artifacts, a chat that works on a private artifact,
+memory and terminals keep their own rules.
+
+On these surfaces every read through a role, including one by an OWNER or
+ADMIN, is written to the audit log as `chat.oversight_read` before anything is
+sent. If the record cannot be written, nothing is sent.
+
+Reading a routine run through a role is recorded as `run.oversight_read`: a run
+from somebody else's private chat, or one whose start was not recorded. It is one
+record an hour per person and run, for the run page, its files and every list
+together, and one for a start that still waits in the queue. A run you started, a
+run that belongs to the workspace and a run from your own chat leave no record. An answer
+that does not carry the run, such as an error or a list that ends before it,
+leaves none either.
+
+Asking to repeat such a run is recorded each time, before anything starts, with
+`surface` `run_replay` and `result` `requested`. Without the record nothing
+starts. A change to the run's metadata and its record are written together, or
+neither is.
+
+The record covers the
+surfaces above, not every place where such text can appear. Owners, admins and
+managers also meet text from private chats in work agents hand
+to each other, in questions and approvals, in the errors and logs of agent runs and in agent
+memory. Those reads are not recorded, and neither are chat attachments opened by
+an OWNER or ADMIN, or counts. The
+record holds who read, when, in which workspace, the id of the chat, their role,
+the place (`surface`) and the result. It never holds text, search words or
+titles. A chat or a journal entry that is opened is recorded at most once a
+minute per person; lists, searches, live streams, automation previews and notifications from the journal at most
+once an hour per person, chat and place. For a chat that is followed live, the
+record says that the person was allowed to follow it, not that they read what
+came.
+
+```bash
+crewship audit --action chat.oversight_read
+crewship audit --action run.oversight_read
+```
+
 ## Agent access to artifacts from chat
 
 Behind the workspace feature flag `artifact_agent_access_modes`, on by
@@ -289,6 +349,11 @@ starts already-referenced runs the ordinary way, binding nothing.
   kind `propose` is the same as `read`; the folder dialog says so and offers
   **Can suggest** only for the kinds the server names in
   `agent_propose_kinds` (Docs).
+  On an artifact with versions, a Design included, the folder opens only the
+  shared one, with its files, comments, data and export, even when the agent
+  works for the owner or an editor. A Doc has no shared version: the agent
+  reads what every viewer of the Doc reads. An artifact attached to the message, or a grant to the agent, is
+  not narrowed by this.
 - With the flag on, a run under any propose mandate (every iteration on a
   schema 4–6 Document: through a page grant, a folder at `propose`, or on the
   human's own Document) cannot take or renew a Document's writer lease, so it

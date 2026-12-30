@@ -224,6 +224,11 @@ type ExecConfig struct {
 	// it is an explicit, auditable decision at the call site — never a default,
 	// and never reachable from agent- or request-supplied input.
 	AllowPrivileged bool
+
+	// BeforeStart, when set, is told the ID of the created process right before
+	// the runtime is asked to start it. An error keeps it from being started. A
+	// provider that cannot leave a start unknown does not call it.
+	BeforeStart func(execID string) error
 }
 
 // IsPrivilegedExecUser reports whether a resolved or configured container
@@ -343,6 +348,45 @@ type ContainerProvider interface {
 	CrewContainerName(id, slug string) string
 	// CopyToContainer copies a tar archive into the container filesystem at dstPath.
 	CopyToContainer(ctx context.Context, containerID string, dstPath string, content io.Reader) error
+}
+
+// ErrExecNotStarted proves that an Exec which failed has started nothing, and
+// that nothing will start later because of it. A provider joins it only to
+// failures from before it asked the runtime to start the process. Creating an
+// exec is not starting it: one that is never started never runs.
+var ErrExecNotStarted = errors.New("no process was started")
+
+// ExecStartUnknownError reports that the runtime was asked to start an exec and
+// its answer is missing: the process may run, may have ended, or may start yet.
+type ExecStartUnknownError struct {
+	ExecID string
+	Err    error
+}
+
+func (e *ExecStartUnknownError) Error() string {
+	return "the start of the process is not confirmed: " + e.Err.Error()
+}
+
+func (e *ExecStartUnknownError) Unwrap() error { return e.Err }
+
+// ExecSettler is implemented by a provider that can rule out a late start.
+type ExecSettler interface {
+	// SettleExec returns nil only when the exec does not run and never will.
+	SettleExec(ctx context.Context, containerID, execID string) error
+}
+
+// ErrExecNotRunning reports that the runtime no longer runs the exec, so ending
+// it would prove nothing about who ended it.
+var ErrExecNotRunning = errors.New("the exec is not running")
+
+// ExecEnder is an optional capability of a runtime whose own API can end one
+// exec. The runtime signals from outside the container, so it works where the
+// container's security rules refuse signals between its own processes. It ends
+// only the exec's own process, not the commands that process has started.
+type ExecEnder interface {
+	// EndExec ends the running exec of exactly this container and returns nil
+	// only after the runtime saw its process gone.
+	EndExec(ctx context.Context, containerID, execID string) error
 }
 
 // ExecPIDProvider is an optional capability for container providers that can
@@ -704,6 +748,51 @@ type RuntimePinger interface {
 	// PingRuntime returns the runtime's own error when it does not answer.
 	PingRuntime(ctx context.Context) error
 }
+
+// CrewNetworkReporter is implemented by a provider that can say which network
+// each running crew is really on, next to what was asked for. Read-only; used
+// by the doctor endpoint.
+type CrewNetworkReporter interface {
+	CrewNetworkReport(ctx context.Context, crews []CrewRef) (CrewNetworkReport, error)
+}
+
+// CrewNetworkReport compares the requested crew networks with the real ones.
+type CrewNetworkReport struct {
+	// All: every crew must have its own network. Source says who chose it.
+	All    bool
+	Source string
+	// Unavailable is why this deployment cannot run separate networks, ""
+	// when it can. With All, crews that need a network do not start.
+	Unavailable string
+	// Crews lists every crew asked about, running or not.
+	Crews []CrewNetworkState
+}
+
+// CrewNetworkState is one crew: what was asked for and what is there.
+type CrewNetworkState struct {
+	Crew CrewRef
+	// Wanted: this crew must have its own network.
+	Wanted  bool
+	Running bool
+	// Network is where the crew's running containers really are, read from the
+	// runtime and never from the setting. Empty when none is running.
+	Network CrewNetworkPlace
+}
+
+// CrewNetworkPlace says which network a running crew is on.
+type CrewNetworkPlace string
+
+const (
+	CrewNetworkOwn    CrewNetworkPlace = "own"
+	CrewNetworkShared CrewNetworkPlace = "shared"
+	// CrewNetworkMixed: found on its own network and on the shared one.
+	CrewNetworkMixed CrewNetworkPlace = "mixed"
+	// CrewNetworkOwnAndUnknown: on its own network and on one this server does
+	// not know. Nothing shows that it is on the shared one.
+	CrewNetworkOwnAndUnknown CrewNetworkPlace = "own and unknown"
+	// CrewNetworkUnknown: the runtime names no network this server knows.
+	CrewNetworkUnknown CrewNetworkPlace = "unknown"
+)
 
 type CrewContainerLister interface {
 	// ListCrewContainers enumerates only the containers owned by crewID.

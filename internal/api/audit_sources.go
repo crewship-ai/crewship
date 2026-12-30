@@ -83,9 +83,9 @@ var auditSourceQueries = map[string]auditSourceQuery{
 	auditSourceKeeper: {
 		list: `
 			SELECT k.id, k.workspace_id, k.actor_id, k.state, 'KEEPER_REQUEST',
-			       k.request_id, k.reason, NULL, NULL, k.recorded_at,
+			       k.request_id, NULL, NULL, NULL, k.recorded_at,
 			       NULL, NULL,
-			       COALESCE(k.command, k.intent, k.request_type)
+			       k.request_type
 			FROM keeper_request_events k
 			WHERE k.workspace_id = ?`,
 		count: `SELECT COUNT(*) FROM keeper_request_events k WHERE k.workspace_id = ?`,

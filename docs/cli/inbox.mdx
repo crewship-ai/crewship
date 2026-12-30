@@ -206,14 +206,14 @@ source gone · nothing left to decide this — `crewship inbox resolve ibx_01HVZ
 
 `--format json` on either `list` or `get` also carries the §12 attention contract where a producer has adopted it (work package B10): `thread_key` (the server-side merge key — two producers describing the same recurring condition collapse onto one row instead of the client stitching them together), `attention_class` (`decision` \| `input` \| `review` \| `repair`), and `actions` (`[{"id", "label", "effect", "irreversible"}, ...]`, unioned across every producer that merged into the row). All three are omitted for a kind that has not adopted the contract yet — script against `payload` for those, same as before.
 
-On a `CREDENTIAL` escalation, `inbox get` also prints whether resolving it needs a **second approver**, and which of the two controls demands it:
+On a `CREDENTIAL` escalation, `inbox get` also prints whether approving it needs a **second approver**, and which of the two controls demands it:
 
 ```text
 2nd approver required · workspace policy + L4 · critical credentials
-whoever owns nela cannot resolve it — someone else has to
+whoever started the run, set up what started it or answers for nela cannot approve it, only reject it: someone else has to approve
 ```
 
-The same answer rides the JSON as `second_approver_required` / `second_approver_by_workspace` / `second_approver_by_tier` / `security_level_label`, the fields the crew escalations list carries. It is computed **when you read the row**, not when the escalation was raised: the workspace toggle and the credential's tier both change afterwards. Absent means the server said nothing, not that a single approver will do — see [Keeper → The switch is a floor, not a master switch](/guides/keeper#the-switch-is-a-floor-not-a-master-switch).
+The same answer rides the JSON as `second_approver_required` / `second_approver_by_workspace` / `second_approver_by_tier` / `second_approver_owner_unknown` / `second_approver_requester_unknown` / `security_level_label`, the fields the crew escalations list carries. It is computed **when you read the row**, not when the escalation was raised: the workspace toggle and the credential's tier both change afterwards. Absent means the server said nothing, not that a single approver will do — see [Keeper → The switch is a floor, not a master switch](/guides/keeper#the-switch-is-a-floor-not-a-master-switch).
 
 `resolve` is the inbox-side only — it does **not** call the source endpoint. To actually approve a waitpoint through to the executor, use `crewship routine waitpoints approve <token>` (`crewship approvals approve` is a different queue — approval requests, `apr_…` ids — and does not decide waitpoints). To resolve an escalation lifecycle, use `crewship escalation resolve <id>`. The inbox row tracks the decision; the source endpoint enacts it.
 

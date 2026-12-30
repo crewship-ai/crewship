@@ -38,6 +38,8 @@ type detachedHold struct {
 	agentSlug           string
 	execID              string
 	requireExecTerminal bool
+	startUnknown        bool // the runtime never confirmed the start, see endUnknownStart
+	settled             bool // it ruled out a late one; only the watcher uses this
 	req                 AgentRunRequest
 	release             func()
 	finalize            func()
@@ -124,12 +126,20 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 			}
 			capTimer.Reset(detachedWatchCap)
 		case <-t.C:
+			if h.startUnknown {
+				if o.endUnknownStart(h) {
+					return
+				}
+				continue
+			}
 			if h.requireExecTerminal {
 				ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
-				stopped, _, err := o.legacyRunStoppedOnce(ctx, RunLocation{ContainerID: h.containerID, AgentSlug: h.agentSlug, RunID: h.runID, Managed: h.req.managedLaunch != nil}, h.execID)
+				stopped, code, err := o.legacyRunStoppedOnce(ctx, RunLocation{ContainerID: h.containerID, AgentSlug: h.agentSlug, RunID: h.runID, Managed: h.req.managedLaunch != nil}, h.execID)
 				if err == nil && stopped {
 					cancel()
-					o.closeDetachedHold(h, true)
+					// The end is certain, its reason may not be: a run whose
+					// stop never got through has simply finished.
+					o.closeDetachedHoldAs(h, true, o.stopDelivered(h.runID) || isStopExit(code, false))
 					return
 				}
 				// A container removed while the stop confirmation is pending
@@ -256,6 +266,9 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 		return
 	}
 	h.once.Do(func() {
+		if cancelled {
+			o.lookForLateStop(h)
+		}
 		// Keep the admission fence through cleanup and terminal bookkeeping.
 		if h.finalize != nil {
 			h.finalize()
@@ -291,6 +304,7 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 			delete(o.detached, h.runID)
 			o.detachedMu.Unlock()
 		}
+		o.stopEscalations.Delete(h.runID)
 		h.release()
 		if h.done != nil {
 			close(h.done)
@@ -319,6 +333,7 @@ func (o *Orchestrator) closeProtectedHostHold(h *detachedHold) {
 		if !other {
 			o.markAgentOnline(context.Background(), h.req, map[string]any{"reason": "protected_capture_terminal"})
 		}
+		o.stopEscalations.Delete(h.runID)
 		h.release()
 		if h.done != nil {
 			close(h.done)
@@ -341,8 +356,8 @@ const detachedPersistAttempts = 3
 // matching agent.run.* audit row is written, and the journal terminal goes
 // through the durable stop outbox. Nobody else writes it: callers that saw
 // ErrDetachedStillRunning deliberately left the run open for this owner.
-// A stopped run (cancelled) projects as run.cancelled with origin
-// agent_stop; any other as run.failed with DetachedConfirmedGoneOrigin.
+// A stopped run projects as run.cancelled with the recorded stop origin,
+// falling back to agent_stop. Other runs fail with DetachedConfirmedGoneOrigin.
 //
 // Only a still-running record changes. A concurrent terminal writer (a
 // confirmed agent stop, a caller that recorded its own outcome) keeps its
@@ -364,11 +379,12 @@ func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID st
 	var err error
 	for attempt := 0; attempt < detachedPersistAttempts; attempt++ {
 		var changed bool
-		changed, err = o.persistDetachedTerminal(atomic, runID, status, origin)
+		var settled string
+		settled, changed, err = o.persistDetachedTerminal(atomic, runID, status, origin)
 		if err == nil {
 			if changed {
 				ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
-				o.recordRunAudit(ctx, req, runID, status)
+				o.recordRunAudit(ctx, req, runID, settled)
 				cancel()
 			}
 			return
@@ -379,20 +395,29 @@ func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID st
 }
 
 // persistDetachedTerminal is one bounded attempt with its own deadline, so
-// time spent in finalize or the journal cannot starve the write.
-func (o *Orchestrator) persistDetachedTerminal(atomic provider.AtomicStateProvider, runID, status, origin string) (changed bool, err error) {
+// time spent in finalize or the journal cannot starve the write. settled is the
+// status it recorded: while nobody knew whether the agent had started, a stop
+// stored up to this write is what ended the run.
+func (o *Orchestrator) persistDetachedTerminal(atomic provider.AtomicStateProvider, runID, status, origin string) (settled string, changed bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 	defer cancel()
 	raw, err := o.state.Get(ctx, "agent_runs", runID)
 	if err != nil {
-		return false, err
+		return status, false, err
 	}
 	if raw == nil {
-		return false, nil // no runtime record to settle; never create one here
+		return status, false, nil // no runtime record to settle; never create one here
+	}
+	_, startUnknown := o.unknownStarts.Load(runID)
+	var seen RunState
+	if startUnknown && json.Unmarshal(raw, &seen) == nil && seen.StopRequest != nil {
+		o.stopAndLook(ctx, RunLocation{ContainerID: seen.ContainerID, AgentSlug: seen.AgentSlug, RunID: runID, Managed: seen.ManagedLaunch != nil})
 	}
 	o.runRecoveryMu.Lock()
 	defer o.runRecoveryMu.Unlock()
+	mayFinish := false
 	err = atomic.Update(ctx, "agent_runs", runID, func(raw []byte) ([]byte, error) {
+		mayFinish, settled = false, status
 		if raw == nil {
 			return nil, nil
 		}
@@ -403,11 +428,28 @@ func (o *Orchestrator) persistDetachedTerminal(atomic provider.AtomicStateProvid
 		if current.Status != "running" {
 			return raw, nil
 		}
-		current.Status, current.LastActivity = status, time.Now()
-		current.StopJournalPending, current.StopOrigin = true, origin
+		// A stop stored after the last look was not looked for. That is not the
+		// same as nothing left, and only this write knows of every stop.
+		settledOrigin := origin
+		if startUnknown && current.StopRequest != nil {
+			settled, settledOrigin = "cancelled", "agent_stop"
+		}
+		// A chat stop ends only the reply. Read its origin here as the
+		// request can arrive between the last check and this write.
+		if settled == "cancelled" && current.StopRequest != nil && current.StopRequest.Origin != "" {
+			settledOrigin = current.StopRequest.Origin
+		}
+		mayFinish = settled == "cancelled" &&
+			(o.StopLeftCommands(runID) || current.StopRequest != nil && !o.leftoversLookedFor(runID))
+		current.Status, current.LastActivity = settled, time.Now()
+		current.StopJournalPending, current.StopOrigin = true, settledOrigin
+		current.CommandMayFinish = mayFinish
 		data, err := json.Marshal(current)
 		changed = err == nil
 		return data, err
 	})
-	return changed, err
+	if err == nil && mayFinish {
+		o.noteCommandsLeft(runID) // whoever waits for this stop is told the same
+	}
+	return settled, changed, err
 }

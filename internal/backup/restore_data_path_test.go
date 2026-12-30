@@ -109,6 +109,13 @@ func TestRestoreDump_DropsBundleInstanceRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range dump.Tables["users"] {
+		if _, has := row["instance_role"]; has {
+			t.Fatal("a new bundle carries the role")
+		}
+		// An older version wrote all of it.
+		row["instance_role"], row["failed_login_count"], row["locked_until"] = "ADMIN", 4, "2099-01-01T00:00:00Z"
+	}
 
 	target := openMigratedDBCov(t)
 	stats, err := RestoreDumpTx(t.Context(), target, dump, nil)
@@ -227,7 +234,7 @@ func TestDryRunMatchesRestoreForMissingImage(t *testing.T) {
 	target := openMigratedDBCov(t)
 	target.SetMaxOpenConns(1)
 	resourcelifecycle.Images(target).SetReferenceProtector(&emptyDaemon{})
-	dryErr := dryRunRestorePreflight(t.Context(), target, dump, nil)
+	dryErr := dryRunRestorePreflight(t.Context(), target, dump, nil, false)
 	stats, realErr := RestoreDumpTxHooks(t.Context(), target, dump, nil)
 	if dryErr != nil || realErr != nil {
 		t.Fatalf("dry run and restore disagree: dry=%v real=%v", dryErr, realErr)

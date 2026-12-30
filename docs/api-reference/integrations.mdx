@@ -60,7 +60,7 @@ requirements and the unauthenticated OAuth callback.
 | `POST` | [`/api/v1/integrations/composio/connect`](#composio-connect) | Start an OAuth Connect Link for an app/user |
 | `GET` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Get the workspace Composio config status |
 | `PUT` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Set & validate the workspace Composio API key |
-| `DELETE` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Remove the workspace API key (revert to env) |
+| `DELETE` | [`/api/v1/integrations/composio/settings`](#composio-settings) | Remove the workspace API key and disconnect its apps |
 | `GET` | [`/api/v1/integrations/composio/default`](#composio-default-connector) | Inspect the default-connector state |
 | `PUT` | [`/api/v1/integrations/composio/default`](#composio-default-connector) | Provision/re-point the default connector |
 | `GET` | [`/api/v1/integrations/composio/agents/{agentId}/bind`](#composio-agent-binding) | List an agent's Composio user binding(s) |
@@ -103,7 +103,7 @@ access is `403`, a missing resource is `404`, and backend/provider failures are
 
 Read-only inventory of the Composio managed-integration provider. See the
 [Integrations guide](/guides/integrations#managed-integrations-composio) for the
-object model. Requires `COMPOSIO_API_KEY` on the server; when unset the endpoint
+object model. Requires the workspace's own Composio key; without one the endpoint
 returns `enabled: false` with empty lists rather than an error.
 
 ### Composio Inventory
@@ -148,7 +148,7 @@ view; agents are scoped to a single `user_id` and never receive the full list.
 
 | Field | Type | Description |
 |---|---|---|
-| `enabled` | boolean | Whether the provider is configured (`COMPOSIO_API_KEY` set) |
+| `enabled` | boolean | Whether the workspace has a Composio key |
 | `auth_configs` | array | Connector catalog — one entry per configured app |
 | `users` | array | Connected accounts grouped by Composio `user_id`, sorted by `user_id` |
 
@@ -380,11 +380,11 @@ Composio failure. CLI: `crewship integration composio connect <toolkit> --user <
 
 ### Composio Settings
 
-Manage the **per-workspace** Composio API key from the app instead of the
-server env. The key is **validated against Composio** before being stored
-**encrypted** (AES-GCM). The effective key is resolved per request: the
-workspace key first, then the server `COMPOSIO_API_KEY` env fallback. The key
-is never returned by any endpoint.
+Manage the workspace's Composio API key. The key is **validated against
+Composio** before being stored **encrypted** (AES-GCM), and is never returned by
+any endpoint. It is the only key used for the workspace: the server's
+`COMPOSIO_API_KEY` is not used, and saving that same key returns `400`. When the
+saved key cannot be read, the Composio endpoints return `500` and call nothing.
 
 ```
 GET    /api/v1/integrations/composio/settings?workspace_id={workspaceId}
@@ -406,11 +406,24 @@ via this API.
 
 | Field | Type | Description |
 |---|---|---|
-| `configured` | boolean | Whether a usable key exists (workspace or env) |
-| `source` | string | `workspace`, `env`, or `none` |
-| `label` | string | Optional project label (workspace source only) |
+| `configured` | boolean | Whether the workspace has saved a key |
+| `source` | string | `workspace` or `none` |
+| `label` | string | Optional project label |
+| `reconnect` | boolean | Present and `true` while apps that an upgrade or a change of the key switched off wait to be connected again |
+| `reconnect_apps` | array | OWNER/ADMIN only: those apps, each with `agent_id`, `agent_name`, `agent_slug`, `toolkit` (empty = every app) and `mode` |
+| `suspended_key` | boolean | Present and `true` when a key from before the upgrade is stored but not used. `PUT` replaces it, `DELETE` removes it |
 
-A `PUT` with an invalid key returns `400` (Composio rejected it). CLI:
+A `PUT` with an invalid key returns `400` (Composio rejected it).
+
+A `PUT` with another key and a `DELETE` switch off all Composio apps of the
+workspace's agents, clear the default connector and withdraw the stored copy of the
+old key. A `PUT` with the key that is already saved keeps the apps. The key is not
+revoked in Composio.
+
+A `PUT` returns `409` and saves nothing when the settings changed meanwhile, or when
+the workspace has a secret of its own named `composio-managed-key`.
+
+CLI:
 `crewship integration composio key {show,set,remove}`.
 
 ### Composio Default Connector
@@ -491,9 +504,15 @@ require workspace **manage** (OWNER/ADMIN). `POST` body:
 `user_id` is required (the Composio user the agent is scoped to). The legacy
 shape `{ "user_id": "…", "toolkits": ["gmail"] }` is still accepted — each
 toolkit becomes an app at `full`. When neither `apps` nor `toolkits` is given,
-every connected app is bound at `full`. Re-binding **replaces** the agent's app
+every connected app is bound at `full`; a list sent empty (`"apps": []`)
+removes all the agent's Composio apps. Re-binding **replaces** the agent's app
 set: apps no longer present are removed (their server row + binding deleted).
-`read`/`custom` with an empty resolved tool set returns `400`. `DELETE` with
+`custom` with `tools` left out keeps the tool list the agent already has for that
+app. `custom` with an empty list (`"tools": []` or `null`) returns `400` and saves
+nothing: to take the app away, set it to Off or leave it out of `apps`. A `read`
+or `custom` app whose tools come out empty also returns `400`. An app described outside
+`apps` (a top-level `toolkit`, `mode` or `tools`, also beside `apps` or
+`toolkits`) returns `400`. `DELETE` with
 `?toolkit=<slug>` removes one app; without it, removes all the agent's Composio
 apps.
 
@@ -510,15 +529,48 @@ apps.
 }
 ```
 
+Add `expected` to save only if the agent still holds the apps you started from:
+
+```json
+"expected": [
+  { "toolkit": "gmail", "mode": "custom", "user_id": "user-42", "tools_hash": "5d41…" }
+]
+```
+
+It is compared in the same transaction that writes. If the agent holds other
+apps, another scope or another `user_id`, nothing is saved and the answer is
+`409`:
+
+```json
+{
+  "error": "This agent's apps were changed elsewhere. Nothing was saved.",
+  "code": "changed_elsewhere",
+  "current": { "apps": [ { "toolkit": "gmail", "mode": "read", "user_id": "user-42", "endpoint": "https://…" } ] }
+}
+```
+
+`"expected": []` means the agent has no app. `tools_hash` is optional; without it
+the tool list of a `custom` app is not compared. Without `expected` the save is
+unconditional, except that an app kept with `custom` and no `tools` must still be
+`custom` for the same `user_id` when the save is written.
+
 **Response (GET):** `200 OK`
 
 ```json
-{ "agent_id": "clx…", "bindings": [ { "toolkit": "gmail", "mode": "read", "user_id": "user-42", "endpoint": "https://mcp.composio.dev/server/…?user_id=user-42" } ] }
+{ "agent_id": "clx…", "bindings": [ { "toolkit": "gmail", "mode": "custom", "user_id": "user-42", "endpoint": "https://mcp.composio.dev/server/…?user_id=user-42", "tools_hash": "5d41…" } ] }
 ```
 
+`tools_hash` identifies the tool list of a `custom` app: the SHA-256 of its
+upper-cased slugs, sorted, without repeats, joined by newlines. The list itself
+is stored only at Composio. It is absent when Crewship does not know the list,
+as for an app saved before the hash was kept.
+
 `POST` returns `404` for an unknown/foreign agent and `400` when Composio is
-unconfigured or no apps resolve. CLI:
-`crewship integration composio {bind,unbind,bindings} <agent> --user <id> [--app toolkit[:mode[:t1,t2]]]…`.
+unconfigured or no apps resolve. Use these CLI commands.
+
+- `crewship integration composio bind <agent> --user <id> [--app toolkit[:mode[:t1,t2]]]…`
+- `crewship integration composio unbind <agent> [--app toolkit]`
+- `crewship integration composio bindings <agent>`
 
 ### Composio Connected-Account Management
 
@@ -1003,7 +1055,7 @@ Content-Type: application/json
 
 Upsert a single tool's binding for this crew. If no row exists for the
 tool it is materialised (a fresh row defaults to `enabled = true`).
-Wraps the `crewship integration tool enable/disable` CLI subcommands.
+Wraps the `crewship integration tools enable` and `crewship integration tools disable` CLI subcommands.
 
 **Auth:** `OWNER` or `ADMIN` role (`canRole(role, "manage")`)
 
@@ -1309,7 +1361,7 @@ POST /api/v1/oauth/initiate?workspace_id={workspaceId}
 
 Starts the OAuth authorization flow by generating an authorization URL.
 
-**Auth:** `MANAGER+` role, or a member with the `credential.create` capability.
+**Auth:** `MANAGER+` role, or a member with the `credential.create` capability for a credential they created. Any other credential is `404`.
 
 **Request Body:**
 
@@ -1365,7 +1417,7 @@ POST /api/v1/oauth/exchange?workspace_id={workspaceId}
 
 Exchanges an authorization code for access and refresh tokens.
 
-**Auth:** `MANAGER+` role, or a member with the `credential.create` capability.
+**Auth:** `MANAGER+` role, or a member with the `credential.create` capability for a credential they created. Any other credential is `404`.
 
 **Request Body:** `credential_id` and `code` are required, and so is at least
 one of `state` or `code_verifier`. `redirect_uri` is optional.
@@ -1401,7 +1453,7 @@ POST /api/v1/oauth/loopback?workspace_id={workspaceId}
 
 Handles loopback redirect for local OAuth flows.
 
-**Auth:** `MANAGER+` role, or a member with the `credential.create` capability.
+**Auth:** `MANAGER+` role, or a member with the `credential.create` capability for a credential they created. Any other credential is `404`.
 
 **Request Body:** `{ "credential_id": "cred_oauth" }`.
 

@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // yamlParityTypes are the machine-rendered result structs whose json and yaml
@@ -36,6 +37,7 @@ import (
 // field is covered even though a populated document would drop it.
 func yamlParityTypes() []any {
 	return []any{
+		PendingInvite{}, changedInvite{}, database.SetupLinkAccount{},
 		SharedRoutineRun{}, sharedRoutineRunResult{},
 		// cmd_seed_dataset_*.go
 		inboxReviewIssue{}, datasetAgentDetail{}, datasetDispatchIssue{},

@@ -5,9 +5,11 @@ import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
 import { requestTrace } from "./save-trace"
 import {craftApp,craftFileKind,isCraftApp,isCraftFileApp} from "./craft-apps"
 import { engineBuildToken } from "./native-editor-port"
+import { publishAgentVersion } from "./native-agent-version"
 import { routeCraftAgentStreamEvent, type CraftAgentLeaseKept } from "./craft-agent-tools"
 import { wordDroppedList, type WordDroppedMarkup } from "./craft-agent-word"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
+import { SessionChangedError } from "../workspace-availability"
 import {getAuthMode} from "../server-base"
 import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileFormat} from "./native-draft"
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
@@ -208,7 +210,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   if(!serverNamed||!serverNotReached(response))heard++
   return response
  }
- const send:typeof fetch=async(input,init)=>{const response=await transport(input,{...init,redirect:"error"});return hear(response)}
+ // The server's word that the cookies hold another session arrives as this error. It is a refusal, not silence.
+ const refused=(error:unknown):never=>{if(error instanceof SessionChangedError)heard++;throw error}
+ const send:typeof fetch=async(input,init)=>{
+  let response:Response
+  try{response=await transport(input,{...init,redirect:"error"})}catch(error){return refused(error)}
+  return hear(response)
+ }
  const upload:NativeUpload|undefined=options.upload??(options.fetch||typeof XMLHttpRequest==="undefined"?undefined:uploadWithProgress)
  const base=`/api/v1/pages/${encodeURIComponent("@"+options.pageId)}/craft/`
  const query=new URLSearchParams({workspace_id:options.workspaceId}).toString()
@@ -228,6 +236,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   if(cookieRefreshedAt!==undefined&&now>=cookieRefreshedAt&&now-cookieRefreshedAt<5*60*1000)return
   const result=await refresh()
   if(!active||signal.aborted)throw new Error('native_client_unavailable')
+  if(result==='session_changed')throw new SessionChangedError()
   if(result==='retryable_failed')throw new NativeMetadataTransportError('native_auth_refresh_unconfirmed')
   if(result!=='ok')throw new Error('native_auth_refresh_unconfirmed')
   cookieRefreshedAt=Date.now()
@@ -275,7 +284,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   const requestStarted=performance.now()
   const url=`${base}document/${operation}?${query}`
   const uploaded=progress&&trace?(sent:number,total:number)=>{if(total>0&&sent>=total&&trace.trace.uploadMs===undefined)trace.trace.uploadMs=Math.round((performance.now()-requestStarted)*10)/10;progress?.(sent,total)}:progress
-  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded).then(hear):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
+  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded).then(hear,refused):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
   if(trace)trace.trace.requestMs=Math.round((performance.now()-requestStarted)*10)/10
   ready()
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
@@ -464,7 +473,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    let response:Response
    const sent=Date.now()
    try{response=await send(`${base}sessions/reauthorize?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:"{}"})}
-   catch(error){if(signal.aborted)throw error;throw new NativeMetadataTransportError("native_session_unavailable")}
+   catch(error){if(signal.aborted||error instanceof SessionChangedError)throw error;throw new NativeMetadataTransportError("native_session_unavailable")}
    ready()
    if([408,429,500,502,503,504].includes(response.status))throw new NativeMetadataTransportError("native_session_unavailable")
    if(!response.ok)throw new Error("native_session_unavailable")
@@ -512,7 +521,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
       let response:Response
       const sent=Date.now()
       try{response=await send(`${base}events?${query}`,{method:'GET',cache:'no-store',signal:controller.signal,headers:{Accept:'text/event-stream','X-Craft-Session':token!}})}
-      catch(error){if(controller.signal.aborted)throw error;throw new NativeMetadataTransportError('native_stream_unavailable')}
+      catch(error){if(controller.signal.aborted||error instanceof SessionChangedError)throw error;throw new NativeMetadataTransportError('native_stream_unavailable')}
       ready();if(controller.signal.aborted)throw controller.signal.reason
       // A reset may leave the old server stream alive for several seconds.
       // Network recovery uses its shared exponential budget; planned credential
@@ -544,11 +553,17 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
           else if(line.startsWith('data: ')&&!data)data=line.slice(6)
           else throw new Error('invalid_native_stream')
          }
-         if(event!=='lease'&&event!=='session_retired'&&event!=='agent_version'&&event!=='agent_waiting_for_lease'&&!(realtime&&(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot')))throw new Error('invalid_native_stream')
+         if(event!=='lease'&&event!=='document_version'&&event!=='session_retired'&&event!=='agent_version'&&event!=='agent_waiting_for_lease'&&!(realtime&&(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot')))throw new Error('invalid_native_stream')
          const v:unknown=JSON.parse(data)
          if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('invalid_native_stream')
          const record=v as Record<string,unknown>
          if(event==='session_retired'&&(record.delivery!=='stopped'||!['purge','retain'].includes(String(record.draft))||typeof record.reason!=='string'))throw new Error('invalid_native_stream')
+         if(event==='document_version'){
+          if(!validNativeVersion(record.version)||record.version==="0"||Object.keys(record).length!==1)throw new Error('invalid_native_stream')
+          ready()
+          publishAgentVersion({pageId:options.pageId,version:record.version})
+          continue
+         }
          // Craft agent events go to the page's editor buses (craft-agent-tools.ts) as well.
          if(event==='agent_version'||event==='agent_waiting_for_lease'){ready();routeCraftAgentStreamEvent(options.pageId,event,record);onEvent(event,record);continue}
          ready();if(event==='lease'||event==='sheet_agent_presence_snapshot'){verifiedLease=true;confirm(sent)}onEvent(event as NativeDocumentEvent,record)

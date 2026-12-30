@@ -191,14 +191,13 @@ func TestScheduledFire_SpreadDoesNotChangeOccurrenceIdentity(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	scheduler := NewPipelineScheduler(NewScheduleStore(db), deps.Store, exec, logger)
 
+	sched := saveTestFireSchedule(t, scheduler, p.ID)
 	occ := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
-	mk := func(spread, offset int) *Schedule {
-		o := occ
-		return &Schedule{ID: "psched_spread_idem", WorkspaceID: "ws_test", TargetPipelineID: p.ID,
-			CronExpr: "0 8 * * *", Timezone: "UTC", NextRunAt: &o, SpreadSeconds: spread, SpreadOffsetSeconds: offset}
-	}
-	scheduler.fireOne(ctx, mk(300, 120))
-	scheduler.fireOne(ctx, mk(0, 0))
+	sched.NextRunAt = &occ
+	spread := *sched
+	spread.SpreadSeconds, spread.SpreadOffsetSeconds = 300, 120
+	scheduler.fireOne(ctx, &spread)
+	scheduler.fireOne(ctx, sched)
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pipeline_runs WHERE workspace_id = ?`, "ws_test").Scan(&n); err != nil {
 		t.Fatal(err)

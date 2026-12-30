@@ -101,6 +101,19 @@ var readVerbLine = regexp.MustCompile(`r\.mux\.(?:Handle|HandleFunc)\("(GET|HEAD
 // this shape is what hid 26 routes from the first version of this test.
 var adminReadLine = regexp.MustCompile(`r\.authedAdmin\("(GET|HEAD)",\s*"(/api/v1/[^"]*)"`)
 
+// instanceReadLine matches reads that sit behind an instance or admin floor but
+// may run with no workspace. Their fence is the floor, not RequireWorkspace, so
+// they are counted apart from the workspace-scoped reads.
+var instanceReadLine = regexp.MustCompile(`r\.(?:authedAdminAny|authedAdminPeople|authedInstance|authedInstanceMut)\("(GET|HEAD)",\s*"(/api/v1/[^"]*)"`)
+
+// anyHelperReadLine matches a read through any authed* helper, known or not. A
+// helper missing from the patterns above used to be invisible to this file;
+// TestEveryReadHelperIsClassified makes it a failure instead.
+var anyHelperReadLine = regexp.MustCompile(`r\.authed\w*\(\s*"(?:GET|HEAD)"`)
+
+// anyReadPattern matches a read pattern handed to a mux in any spelling.
+var anyReadPattern = regexp.MustCompile(`\.(?:Handle|HandleFunc)\(\s*"(?:GET|HEAD) /api/v1/`)
+
 // authedMutReadLine and authedSelfMutReadLine match GET/HEAD registered
 // through the MUTATION chokepoints — #2144. The names promise mutations, and a
 // prior version of this file believed them (see the "Verified for
@@ -171,6 +184,7 @@ var readRoutesWithoutWorkspace = map[string]string{
 	// Caller-scoped: the row set is the caller's own, keyed on user id.
 	"GET /api/v1/workspaces":                        "caller's own memberships — this is what RESOLVES a workspace, so it cannot be scoped by one",
 	"GET /api/v1/auth/sessions":                     "caller's own sessions",
+	"GET /api/v1/auth/invitations":                  "caller's own open invitations, to workspaces they are not in yet; the rows are chosen by their account and its address",
 	"GET /api/v1/auth/cli-tokens":                   "caller's own CLI tokens",
 	"GET /api/v1/auth/cli-token/validate":           "validates the caller's own presented token",
 	"GET /api/v1/auth/pair/poll":                    "polls the caller's own pairing attempt",
@@ -251,6 +265,8 @@ func TestEveryReadRouteDeclaresItsWorkspaceScope(t *testing.T) {
 			continue // RequireWorkspace + ADMIN+ floor, composed by the wrapper
 		case rt.mutWrapped:
 			continue // RequireWorkspace, composed by authedMut regardless of role — see #2144 above
+		case rt.instanceWrapped:
+			continue // instance or admin floor, composed by the wrapper
 		case strings.Contains(rt.tail, "internalAuth("):
 			continue // sidecar boundary — different fence
 		case strings.Contains(rt.tail, "wsCtx("):
@@ -364,6 +380,38 @@ func TestReadRouteScanFindsTheRealSurface(t *testing.T) {
 	}
 }
 
+// TestEveryReadHelperIsClassified fails when a read is registered in a form the
+// scan does not understand: a new authed* helper, or a mux call spelled
+// differently. Such a route would otherwise be in no bucket and nobody would
+// know.
+func TestEveryReadHelperIsClassified(t *testing.T) {
+	scanned := map[string]bool{}
+	instance := 0
+	for _, rt := range scanReadRoutes(t) {
+		scanned[formatOffender(rt.file, rt.line, "")] = true
+		if rt.instanceWrapped {
+			instance++
+		}
+	}
+	if instance < 40 {
+		t.Errorf("scanned only %d instance-floor reads, expected at least 40; instanceReadLine has stopped matching", instance)
+	}
+	for _, f := range routeRegistrarFiles(t) {
+		src := readPackageFile(t, f)
+		for _, re := range []*regexp.Regexp{anyHelperReadLine, anyReadPattern} {
+			for _, at := range re.FindAllStringIndex(src, -1) {
+				line := strings.Count(src[:at[0]], "\n") + 1
+				if text := strings.Split(src, "\n")[line-1]; strings.HasPrefix(strings.TrimSpace(text), "//") {
+					continue
+				}
+				if !scanned[formatOffender(f, line, "")] {
+					t.Errorf("%s:%d: read route registered in a form this invariant does not classify", f, line)
+				}
+			}
+		}
+	}
+}
+
 type readRoute struct {
 	file string
 	line int
@@ -380,6 +428,9 @@ type readRoute struct {
 	// declared role, so this is scoped by the identical chokepoint as wsCtx and
 	// needs neither a wsCtx match nor an allowlist entry.
 	mutWrapped bool
+	// instanceWrapped means it registered through one of the instance or
+	// admin-floor helpers in instanceReadLine.
+	instanceWrapped bool
 }
 
 func (r readRoute) key() string { return r.verb + " " + r.path }
@@ -418,6 +469,13 @@ func scanReadRoutes(t *testing.T) []readRoute {
 				routes = append(routes, readRoute{
 					file: f, line: i + 1, verb: m[1], path: m[2],
 					tail: line, adminWrapped: true,
+				})
+				continue
+			}
+			if m := instanceReadLine.FindStringSubmatch(line); m != nil {
+				routes = append(routes, readRoute{
+					file: f, line: i + 1, verb: m[1], path: m[2],
+					tail: line, instanceWrapped: true,
 				})
 				continue
 			}

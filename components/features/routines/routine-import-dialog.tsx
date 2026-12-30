@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils"
 import { useLateEdits } from "@/hooks/use-late-edits"
 import { createdUnseen, savedUnseen, UnconfirmedWrite } from "@/lib/uncertain-write"
 import { saveRoutineDraft, RoutineDraftError, type RoutineDraft } from "@/lib/routine-drafts"
+import { warnAboutDraft } from "./draft-warning"
 import { parseImportedRoutine } from "@/lib/routine-page"
 import { SLUG_RE } from "@/lib/routine-wizard"
 import { isRecord, asString } from "@/lib/routine-step-describe"
@@ -131,6 +132,7 @@ export function ImportRoutineDialog({
         },
       )
       toast.success(`${routine.name || slug} is imported as a draft · not live`, { description: "Test it, then publish it to make it live." })
+      warnAboutDraft(draft)
       onSaved?.()
       // Closed while it was saving: the draft is in the list, nothing opens.
       if (!mounted.current) return

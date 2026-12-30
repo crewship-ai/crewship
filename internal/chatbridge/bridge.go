@@ -127,11 +127,12 @@ type ChatInfo struct {
 	Credentials          []orchestrator.Credential
 	// ExpiredLogins: provider logins left out of Credentials because their
 	// access token expired and could not be renewed (resolve expired_logins).
-	ExpiredLogins []orchestrator.ExpiredLogin
-	TimeoutSecs   int
-	WorkspaceID   string
-	MemoryEnabled bool
-	CrewMembers   []orchestrator.CrewMember
+	ExpiredLogins  []orchestrator.ExpiredLogin
+	TimeoutSecs    int
+	WorkspaceID    string
+	MemoryEnabled  bool
+	MemoryRevision int64
+	CrewMembers    []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew
@@ -604,6 +605,8 @@ func (b *Bridge) handleTurn(ctx context.Context, userID, chatID, content string,
 			b.ledgerTurnStarted(turn.agentID, chatID)
 		}
 		b.afterQueuedTurn(chatID, turn.agentID, err)
+	} else if ws.StopRequested(ctx) {
+		b.pauseBehindStop(chatID)
 	}
 	if turn.mailboxAgent != "" {
 		// The agent may have been released while this send still held the
@@ -620,6 +623,10 @@ func (b *Bridge) handleTurn(ctx context.Context, userID, chatID, content string,
 
 func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) (turnErr error) {
 	b.logger.Debug("HandleChatMessage", "chat_id", chatID, "content_len", len(content))
+	// Until the message is saved, a stop may not cut it off: see stopped_start.go.
+	caller := ctx
+	ctx, saved := untilSaved(ctx)
+	defer saved()
 
 	// Per-message run overrides (currently just MaxTurns from the `--max-turns`
 	// CLI flag). Only the first option is honoured; callers that pass none keep
@@ -628,6 +635,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if len(opts) > 0 {
 		msgOpt = opts[0]
 	}
+
+	b.storeEarlyStop(ctx, chatID, msgOpt, "")
 
 	if msgOpt.ReceivedAt.IsZero() {
 		msgOpt.ReceivedAt = time.Now()
@@ -1219,7 +1228,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				return refusal, nil
 			}
 			broadcastUserMsgAs(true)
-			if err := b.resolver.IncrementMessageCount(ctx, chatID, 1); err != nil {
+			if err := b.resolver.IncrementMessageCount(context.WithoutCancel(ctx), chatID, 1); err != nil {
 				b.logger.Warn("increment message count (not run)", "chat_id", chatID, "error", err)
 			}
 			userTurnSaved = true
@@ -1309,6 +1318,35 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 	}
 
+	// From here on the message is saved, and it may start an image build or
+	// wait for a credential and run then. A stopped one does none of that.
+	stopBeforeStart := func() error {
+		if rerun != nil {
+			return errors.Join(ws.ErrRunCancelled, context.Canceled) // the older version stays
+		}
+		// The server wrote a network continuation itself: nobody's words are lost.
+		if !userTurnSaved && !resend && !msgOpt.UserMessagePersisted && !msgOpt.NetworkContinuation {
+			if err := persistUserMsg(); err != nil {
+				if errors.Is(err, ErrArtifactConsentStale) {
+					return reportSavedSheetConsent()
+				}
+				b.logger.Error("failed to persist a stopped user message", "error", err, "chat_id", chatID)
+				streamFn(ws.ChatEvent{Type: "error", Content: "failed to save message"})
+				return fmt.Errorf("persist user message: %w", err)
+			}
+			userTurnSaved = true
+			broadcastUserMsg()
+			if err := b.resolver.IncrementMessageCount(ctx, chatID, 1); err != nil {
+				b.logger.Warn("increment message count (stopped)", "chat_id", chatID, "error", err)
+			}
+			b.autoTitle(ctx, chatID, content)
+		}
+		return b.recordStoppedStart(ctx, chatID, info.AgentID, streamFn, nil, context.Canceled)
+	}
+	if ws.StopRequested(ctx) {
+		return stopBeforeStart()
+	}
+
 	// B9: an agent whose model credential is missing cannot answer. Keep the
 	// message, mark it as waiting, and run it once a credential appears
 	// (chat_queue.go) instead of starting a run that fails at its first
@@ -1325,7 +1363,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			if !keepable {
 				return refuseMissingCredential(info, report.Provider, streamFn)
 			}
-			return b.keepWaitingForCredential(ctx, info, userID, chatID, triggerMessageID, report.Provider, streamFn, keepNotRunWith)
+			return b.keepWaitingForCredential(ctx, info, userID, chatID, triggerMessageID, report.Provider, streamFn, keepNotRunWith, msgOpt, stopBeforeStart)
 		}
 	}
 
@@ -1414,6 +1452,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			enqErr     error
 			queueState = "unknown"
 		)
+		if ws.StopRequested(ctx) {
+			return stopBeforeStart()
+		}
 		if b.provisioning != nil {
 			res, e := b.provisioning.EnqueueForCrew(ctx, info.CrewID, info.WorkspaceID)
 			enqErr = e
@@ -1479,6 +1520,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Warn("increment message count (deferred send)", "chat_id", chatID, "error", err)
 			}
 			msgOpt.UserMessagePersisted = true
+		}
+
+		// Stop may have arrived while queuing the build or saving the turn.
+		// Avoid promising an automatic send in that case.
+		if enqErr == nil && ws.StopRequested(ctx) {
+			return stopBeforeStart()
 		}
 
 		var evtContent string
@@ -1555,6 +1602,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// is happening, and it's only reachable if the job vanished between
 		// the enqueue call above and here.
 		if b.provisioning != nil {
+			// Streaming the event can itself race with Stop. After handoff
+			// the job may already be running the message, so never confirm
+			// cancellation on the far side of this call.
+			if ws.StopRequested(ctx) {
+				return stopBeforeStart()
+			}
 			if !b.provisioning.AttachPendingMessage(info.CrewID, PendingChatMessage{
 				UserID:  userID,
 				ChatID:  chatID,
@@ -1609,6 +1662,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// SAME user double-sending concurrently, so by the time we get here the
 	// only remaining race is a DIFFERENT user hitting the same chat.
 	if !b.tryMarkRunStart(chatID) {
+		if ws.StopRequested(ctx) {
+			return stopBeforeStart() // or it would wait, and start later
+		}
 		if rerun != nil {
 			return rerunRefusal(ws.RerunRunActive, "A reply is still running in this chat.", rerun.revision)
 		}
@@ -1676,6 +1732,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// longest (F6).
 	mailboxPick := msgOpt.QueuedItemID != "" && b.mailbox.isPicked(msgOpt.QueuedItemID)
 	if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
+		if ws.StopRequested(ctx) {
+			return stopBeforeStart()
+		}
 		if rerun != nil {
 			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
 		}
@@ -1794,6 +1853,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		return b.resolver.IncrementMessageCount(c, chatID, delta)
 	}
+	if msgOpt.NetworkContinuation && ws.StopRequested(ctx) {
+		return stopBeforeStart()
+	}
 	var persistErr error
 	if !alreadySaved {
 		persistErr = persistUserMsg()
@@ -1863,6 +1925,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 
 	b.autoTitle(ctx, chatID, content)
+	ctx = savedContext{caller, ctx}
+	if ws.StopRequested(ctx) {
+		return b.recordStoppedStart(ctx, chatID, info.AgentID, streamFn, countTurn, context.Canceled)
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// The server is going down. The message is saved and nobody will run it.
+		refusal, kept := keepNotRun(fmt.Errorf("the server stopped before the agent started: %w", context.Cause(ctx)), "runtime_unavailable", notRunRestartReason)
+		if kept == nil && rerun == nil {
+			b.RecordNotRun(ctx, chatID, triggerMessageID, notRunRestartReason)
+		}
+		streamFn(ws.ChatEvent{Type: "error", Content: notRunRestartReason, Metadata: withNotRun(nil, kept)})
+		return refusal
+	}
 
 	// Look up cached container ID for this crew (avoids status noise on repeat messages)
 	b.containerMu.RLock()
@@ -2015,6 +2090,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		if receiptErr != nil {
 			err = fmt.Errorf("record runtime preparation: %w", receiptErr)
+		}
+		if err != nil && ws.StopRequested(ctx) {
+			if upgrading {
+				upgradeEvent(devcontainer.ProvisionEvent{Phase: devcontainer.ProvisionPhase, Step: devcontainer.ProvStepRuntimeUpgrade, Status: devcontainer.ProvStatusFailed})
+			}
+			b.logger.Info("message stopped before its agent started", "chat_id", chatID, "agent_id", info.AgentID)
+			return b.recordStoppedStart(ctx, chatID, info.AgentID, streamFn, countTurn, fmt.Errorf("ensure team runtime: %w", err))
 		}
 		if err != nil {
 			if !upgrading && errors.Is(err, crewstart.ErrSidecarStart) {
@@ -2328,6 +2410,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		ctx = context.WithValue(ctx, networkContinuationAdmissionKey{}, msgOpt.QueuedItemID)
 	}
+	if ws.StopRequested(ctx) {
+		return b.recordStoppedStart(ctx, chatID, info.AgentID, streamFn, countTurn, context.Canceled)
+	}
 	if err := b.resolver.CreateRun(ctx, runID, info.AgentID, chatID, info.WorkspaceID, "USER", runMeta); err != nil {
 		b.logger.Error("failed to create durable run record", "error", err)
 		if errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) {
@@ -2460,10 +2545,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// Settlement keeps the turn's own context. Only a work-item stop that was
 	// delivered before the run returned, and that the run reported, makes
 	// the stopped run context the one settlement branches on (#4799).
-	if runErr != nil && chatWork.StopDelivered() {
+	if runErr != nil && (chatWork.StopDelivered() || errors.Is(runErr, orchestrator.ErrExecutionStopConfirmed)) {
 		ctx = runCtx
 	}
-	if observedTerminalAfterStop {
+	// A stop that came after the last output must not lose the finished reply.
+	if observedTerminalAfterStop || runErr == nil && ctx.Err() != nil {
 		terminalCtx, terminalCancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 		defer terminalCancel()
 		ctx = terminalCtx
@@ -2565,6 +2651,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				// End only this observer stream. Protected retained output owns
 				// later settlement even if the observer context was cancelled.
 				streamFn(ws.ChatEvent{Type: "done", Metadata: map[string]any{"reason": reason}})
+				if ws.StopRequested(ctx) {
+					// The stream is over; who asked for the stop still needs its outcome.
+					if errors.Is(runErr, orchestrator.ErrStopUnsupported) {
+						return ws.ErrStopUnsupported
+					}
+					if errors.Is(runErr, orchestrator.ErrStopRefused) {
+						return ws.ErrStopRefused
+					}
+					return ws.ErrStopUnconfirmed
+				}
 				return nil
 			}
 		}
@@ -2579,6 +2675,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			if errors.Is(runErr, orchestrator.ErrAgentStopped) {
 				meta["stop_origin"] = "agent_stop"
 			}
+			commandMayFinish := errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish)
+			if commandMayFinish {
+				meta["command_may_finish"] = true
+			}
 			var confirmedStatus string
 			var terminalErr error
 			if updater, ok := b.resolver.(RunOutcomeUpdater); ok {
@@ -2592,12 +2692,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Warn("failed to update run status", "run_id", runID, "status", "CANCELLED", "error", err)
 			}
 			// Persist whatever the run produced before it was stopped so the
-			// partial reply is never silently dropped. Gate on parts too, not
-			// just text: a run cancelled after a tool call but before its text
-			// delta still has tool/thinking parts worth keeping (the old
-			// text-only gate discarded those, leaving the chat looking empty).
-			if acc.Text() != "" || len(partAcc.Parts()) > 0 {
-				repliedAt := time.Now().UTC()
+			// partial reply is never silently dropped. An agent that a person
+			// stopped before it had written anything leaves an empty reply:
+			// without it the chat would show only the person's message after a
+			// reload, and nothing about the stop. It counts as no message.
+			hasReply := acc.Text() != "" || len(partAcc.Parts()) > 0
+			byPerson := ws.StopRequested(runCtx) || errors.Is(runErr, orchestrator.ErrAgentStopped)
+			repliedAt := time.Now().UTC()
+			if hasReply || byPerson {
 				partialID := generateMsgID()
 				// Chat v5 B2: the person stopped this reply. The flag lets every
 				// view label it "Stopped" after a reload, not only the live one.
@@ -2623,15 +2725,24 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					}
 					streamFn(ws.ChatEvent{Type: MessageSavedEventType, Metadata: saved})
 				}
+			}
+			// A partial reply counts as "a reply landed" for the
+			// never-miss-a-reply projection too; an empty one does not.
+			if hasReply {
 				_ = countTurn(cleanCtx, 2)
-				// The partial reply is persisted — it counts as "a reply
-				// landed" for the never-miss-a-reply projection too.
 				b.notifyReply(cleanCtx, chatID, userID, info, acc.Text(), repliedAt)
 			} else {
 				_ = countTurn(cleanCtx, 1)
 			}
 			if terminalErr == nil && confirmedStatus == "CANCELLED" && errors.Is(runErr, orchestrator.ErrExecutionStopConfirmed) {
-				return fmt.Errorf("run agent: %w", errors.Join(ws.ErrRunCancelled, runErr))
+				var left error
+				if commandMayFinish {
+					left = ws.ErrCommandMayFinish
+				}
+				return fmt.Errorf("run agent: %w", errors.Join(ws.ErrRunCancelled, left, runErr))
+			}
+			if errors.Is(runErr, orchestrator.ErrAgentStopped) {
+				return fmt.Errorf("run agent: %w", errors.Join(ws.ErrRunStopped, runErr))
 			}
 			return fmt.Errorf("run agent: %w", runErr)
 		}
@@ -2874,6 +2985,9 @@ func (b *Bridge) recordNotRun(ctx context.Context, chatID, triggerMessageID, rea
 	if b.convStore == nil || triggerMessageID == "" || chatID == "" {
 		return errors.New("missing not-run conversation scope")
 	}
+	// Whatever ended the turn, its reason has to be saved.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
+	defer cancel()
 	key := chatID + "/" + triggerMessageID
 	if _, dup := b.notRunRecorded.LoadOrStore(key, struct{}{}); dup {
 		if metadata != nil {
@@ -3068,6 +3182,15 @@ func classifyAdapterExecError(err error) (code, message string, meta map[string]
 		meta = map[string]any{"reason": notRunCredentialCode}
 		addExpiredLoginMeta(meta, &ChatInfo{ExpiredLogins: loginErr.Logins})
 		return notRunCredentialCode, loginErr.Error(), meta
+	}
+	switch {
+	case errors.Is(err, orchestrator.ErrAgentDetachedBusy):
+		// Neither text asks for another try: it would be refused the same way.
+		return "agent_busy", "An earlier run of this agent may still be working, so your message was not started. " +
+			"The agent becomes available once that run is confirmed to have ended. Stopping its crew ends that run too.", map[string]any{"reason": "agent_busy"}
+	case errors.Is(err, orchestrator.ErrEarlierRunsUnreadable):
+		return "earlier_runs_unreadable", "Your message was not started. The server cannot read the records of earlier runs, " +
+			"so it does not start any agent. An administrator can find the damaged record in the server log.", map[string]any{"reason": "earlier_runs_unreadable"}
 	}
 	var execErr *orchestrator.AdapterExecError
 	if !errors.As(err, &execErr) {

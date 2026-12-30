@@ -1,8 +1,10 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,10 +80,15 @@ func ListSnapshots(dbPath string) ([]Snapshot, error) {
 //
 //   - refuses any snapshotPath that isn't a pre-migrate snapshot belonging to
 //     dbPath (so it can't clobber the DB with an arbitrary file),
+//   - refuses, before it writes anything, when the snapshot would bring back
+//     access that was removed or changed since, or when that cannot be
+//     compared (*SnapshotAccessError, see CompareSnapshotAccess),
 //   - copies the CURRENT db aside to "<db>.before-restore-<ts>-<unique>" first, so the
 //     restore is itself reversible,
 //   - removes the WAL/SHM sidecars so SQLite can't replay stale WAL frames
 //     over the restored file,
+//   - ends every CLI token of the snapshot that is not still active, unchanged,
+//     in the database being replaced (see settleStagedCLITokens),
 //   - then copies the snapshot into place.
 //
 // The caller MUST ensure crewshipd is not running against dbPath (a live
@@ -96,7 +103,58 @@ func ListSnapshots(dbPath string) ([]Snapshot, error) {
 // said the wrapper "checks for a running local server", which described a
 // port probe that had no relationship to dbPath at all.
 func RestoreSnapshot(dbPath, snapshotPath string) error {
-	// Safety: the snapshot must be one of THIS db's pre-migrate snapshots.
+	_, err := RestoreSnapshotTokens(dbPath, snapshotPath)
+	return err
+}
+
+// RestoreSnapshotTokens is RestoreSnapshot that also says which CLI tokens
+// still work afterwards.
+func RestoreSnapshotTokens(dbPath, snapshotPath string) (SnapshotCLITokens, error) {
+	result, err := RestoreSnapshotReport(dbPath, snapshotPath)
+	return result.Tokens, err
+}
+
+// RestoreSnapshotReport is RestoreSnapshot that also says what became of CLI
+// tokens and of unfinished work.
+func RestoreSnapshotReport(dbPath, snapshotPath string) (SnapshotRestore, error) {
+	return RestoreSnapshotWithFiles(dbPath, snapshotPath, SnapshotFileOptions{})
+}
+
+// RestoreSnapshotWithFiles is RestoreSnapshotReport that also copies aside the
+// files that the older server would delete. Without knowing where they are it
+// restores only when there are none.
+func RestoreSnapshotWithFiles(dbPath, snapshotPath string, options SnapshotFileOptions) (SnapshotRestore, error) {
+	if err := checkSnapshotFile(dbPath, snapshotPath); err != nil {
+		return SnapshotRestore{}, err
+	}
+	release, err := CopyCurrent(dbPath)
+	if err != nil {
+		return SnapshotRestore{}, err
+	}
+	defer release()
+	access, err := CompareSnapshotAccess(dbPath, snapshotPath)
+	if err != nil || len(access.Returns) > 0 {
+		return SnapshotRestore{}, &SnapshotAccessError{Returns: access.Returns, Err: err}
+	}
+	work := readCurrentWork(dbPath, time.Now().UTC())
+	if work.unread != nil {
+		return SnapshotRestore{}, &SnapshotAccessError{Err: work.unread}
+	}
+	work.damaged, work.repair = len(access.Damaged) > 0, access.repair
+	files, err := putFilesAside(dbPath, snapshotPath, options)
+	if err != nil {
+		return SnapshotRestore{Files: files}, fmt.Errorf("copy files aside before the restore: %w", err)
+	}
+	if options.BeforeSwap != nil {
+		if err := options.BeforeSwap(); err != nil {
+			return SnapshotRestore{Files: files}, err
+		}
+	}
+	return swapSnapshotWith(dbPath, snapshotPath, work, files)
+}
+
+// checkSnapshotFile accepts only one of THIS db's pre-migrate snapshots.
+func checkSnapshotFile(dbPath, snapshotPath string) error {
 	valid := false
 	if snaps, err := ListSnapshots(dbPath); err == nil {
 		abs, _ := filepath.Abs(snapshotPath)
@@ -111,14 +169,46 @@ func RestoreSnapshot(dbPath, snapshotPath string) error {
 		return fmt.Errorf("%q is not a pre-migration snapshot of %q (expected a \"%s.pre-migrate-*.bak\" file beside it)",
 			snapshotPath, dbPath, filepath.Base(dbPath))
 	}
-
-	snapData, err := os.ReadFile(snapshotPath)
+	file, err := os.Open(snapshotPath)
 	if err != nil {
 		return fmt.Errorf("read snapshot: %w", err)
 	}
+	defer file.Close()
 	// Cheap sanity: a SQLite file begins with "SQLite format 3\000".
-	if len(snapData) < 16 || string(snapData[:15]) != "SQLite format 3" {
+	header := make([]byte, 16)
+	if _, err := io.ReadFull(file, header); err != nil || string(header[:15]) != "SQLite format 3" {
 		return fmt.Errorf("snapshot %q is not a SQLite database", snapshotPath)
+	}
+	if err := snapshotWhole(snapshotPath); err != nil {
+		return fmt.Errorf("snapshot %q cannot be restored: %w", snapshotPath, err)
+	}
+	return nil
+}
+
+// swapSnapshot puts a checked snapshot in the place of the current database.
+func swapSnapshot(dbPath, snapshotPath string) (SnapshotRestore, error) {
+	return swapSnapshotWith(dbPath, snapshotPath, readCurrentWork(dbPath, time.Now().UTC()), SnapshotFiles{})
+}
+
+func swapSnapshotWith(dbPath, snapshotPath string, work currentWork, files SnapshotFiles) (SnapshotRestore, error) {
+	result, swapped := SnapshotRestore{Files: files}, false
+	keepAside := false
+	if err := checkSnapshotFile(dbPath, snapshotPath); err != nil {
+		return SnapshotRestore{}, err
+	}
+
+	snapData, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		return SnapshotRestore{}, fmt.Errorf("read snapshot: %w", err)
+	}
+
+	// Not being able to read it is no reason to stop,
+	// a damaged database is one of the reasons to restore. It only means that no
+	// token can be proven.
+	now := time.Now().UTC()
+	current, unproven := activeCLITokens(currentPath(dbPath), now)
+	if unproven != nil {
+		current = nil
 	}
 
 	// Reversible: stash the current DB before touching anything. A read
@@ -128,14 +218,18 @@ func RestoreSnapshot(dbPath, snapshotPath string) error {
 	// this stash, and staging the temp file below) happens BEFORE any
 	// destructive step, so an error at any point leaves the live DB intact.
 	if _, err := os.Stat(dbPath); err == nil {
-		cur, rerr := os.ReadFile(dbPath)
-		if rerr != nil {
-			return fmt.Errorf("stash current db before restore (read %s): %w", dbPath, rerr)
-		}
 		pattern := filepath.Base(dbPath) + ".before-restore-" + time.Now().UTC().Format("20060102T150405Z") + "-*"
-		if _, werr := writeRestoreTemp(filepath.Dir(dbPath), pattern, cur); werr != nil {
-			return fmt.Errorf("stash current db before restore: %w", werr)
+		if result.Previous, err = putDatabaseAside(dbPath, pattern, work.damaged); err != nil {
+			return SnapshotRestore{}, fmt.Errorf("stash current db before restore: %w", err)
 		}
+		// Without the swap the database is still in its place, and every other
+		// attempt would leave one more copy of it.
+		previous := result.Previous
+		defer func() {
+			if !swapped && !keepAside {
+				removeDatabaseFiles(previous)
+			}
+		}()
 	}
 
 	// Stage the restored bytes to a temp file in the same dir first, so the
@@ -143,7 +237,7 @@ func RestoreSnapshot(dbPath, snapshotPath string) error {
 	// DB untouched.
 	tmp, err := writeRestoreTemp(filepath.Dir(dbPath), filepath.Base(dbPath)+".restore-tmp-*", snapData)
 	if err != nil {
-		return fmt.Errorf("stage restored db: %w", err)
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
 	}
 	defer os.Remove(tmp) // no-op after a successful rename
 	defer func() {
@@ -154,22 +248,134 @@ func RestoreSnapshot(dbPath, snapshotPath string) error {
 	// The snapshot rewinds document content: give it a new document database
 	// identity before it goes live, so the public Docs epoch changes and no
 	// browser replays pending edits onto the older content (#5163).
+	if !work.repair.empty() {
+		if err := work.repair.apply(tmp); err != nil {
+			return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
+		}
+		access, err := compareSnapshotAccess(dbPath, tmp, &work.repair)
+		if err != nil || len(access.Returns) > 0 {
+			return SnapshotRestore{}, &SnapshotAccessError{Returns: access.Returns, Err: err}
+		}
+		result.Chats, result.Composio, result.Ended, result.Suspended = access.Chats, access.Composio, access.Ended, access.Suspended
+	}
+	if err := closeStagedAttempts(tmp); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
+	}
+	if err := removeStagedSignIns(tmp); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
+	}
+	if result.Tokens, err = settleStagedCLITokens(tmp, current, now); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
+	}
+	if result.Work, err = settleStagedWork(tmp, work, now); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
+	}
+	if unproven != nil && result.Tokens.Revoked > 0 {
+		result.Tokens.Warning = unprovenCLITokens("current database", unproven)
+	}
 	if err := rotateStagedDocumentIdentity(tmp); err != nil {
-		return fmt.Errorf("stage restored db: %w", err)
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
+	}
+	if err := checkStaged(tmp); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("stage restored db: %w", err)
 	}
 
+	if result.Record, err = writeRestoreRecord(dbPath, snapshotPath, result, now); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("write the restore record: %w", err)
+	}
+	record := result.Record
+	defer func() {
+		if !swapped {
+			_ = os.Remove(record)
+		}
+	}()
+
+	// The last step that can fail before the swap. The -wal file is written into
+	// the database and not only removed: a crash between that and the swap would
+	// leave the old database without its last work, and nobody would see it.
+	if _, err := os.Stat(dbPath); err == nil {
+		if left, err := UnfinishedFiles(dbPath); err != nil {
+			return SnapshotRestore{}, err
+		} else if left {
+			if err := foldWAL(dbPath); err != nil {
+				keepAside = true
+				return SnapshotRestore{}, fmt.Errorf("write the -wal file of the current database into it: %w. The database was not replaced. The copy is at %s; keep its -wal file too, if there is one", err, result.Previous)
+			}
+		}
+	}
 	// Drop WAL/SHM so a stale WAL isn't replayed over the restored file, then
 	// atomically swap the staged copy into place. If the rename fails the
 	// original DB file is still present (rename never partially applies).
 	for _, suffix := range []string{"-wal", "-shm"} {
 		if err := os.Remove(dbPath + suffix); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove %s%s: %w", dbPath, suffix, err)
+			return SnapshotRestore{}, fmt.Errorf("remove %s%s: %w", dbPath, suffix, err)
 		}
 	}
-	if err := os.Rename(tmp, dbPath); err != nil {
-		return fmt.Errorf("swap restored db into place: %w", err)
+	if restoreStep != nil {
+		restoreStep(tmp)
 	}
-	return nil
+	if err := os.Rename(tmp, dbPath); err != nil {
+		return SnapshotRestore{}, fmt.Errorf("swap restored db into place: %w", err)
+	}
+	swapped = true
+	if err := syncResetDirectory(filepath.Dir(dbPath)); err != nil {
+		result.Unsynced = err
+	}
+	return result, nil
+}
+
+// restoreStep is set by tests, to stop between the removal of the -wal file and
+// the swap. It gets the staged file.
+var restoreStep func(staged string)
+
+// checkStaged reads the whole prepared copy once more before it goes live.
+func checkStaged(path string) error {
+	staged, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer staged.Close()
+	staged.SetMaxOpenConns(1)
+	problem, err := integrityProblem(context.Background(), staged)
+	if err != nil {
+		return err
+	}
+	if problem != "" {
+		return fmt.Errorf("the prepared copy is damaged: %s", problem)
+	}
+	return staged.Close()
+}
+
+// removeStagedSignIns drops the browser sessions stored in the staged copy and
+// the numbers of the browsers that opened them. They are as old as the
+// snapshot, so everybody signs in again. A snapshot from before either table
+// has none.
+func removeStagedSignIns(path string) error {
+	staged, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer staged.Close()
+	staged.SetMaxOpenConns(1)
+	if _, err := staged.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+		return fmt.Errorf("remove stored sign-ins: %w", err)
+	}
+	for _, table := range strings.Fields(clearedSignIns) {
+		var present bool
+		if err := staged.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, table).Scan(&present); err != nil {
+			return fmt.Errorf("find stored sign-ins: %w", err)
+		}
+		if !present {
+			continue
+		}
+		if _, err := staged.Exec(`DELETE FROM ` + table); err != nil { // nosemgrep: gosql-sqli — table names are constants
+			return fmt.Errorf("remove stored sign-ins: %w", err)
+		}
+	}
+	if _, err := staged.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return fmt.Errorf("checkpoint staged db: %w", err)
+	}
+	return staged.Close()
 }
 
 // rotateStagedDocumentIdentity writes a fresh document database identity into

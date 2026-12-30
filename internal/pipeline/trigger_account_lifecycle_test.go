@@ -1,8 +1,13 @@
 package pipeline
 
 import (
+	"strings"
 	"testing"
 )
+
+// fixedTextDSL has no value of the run in it, so a start that proves nothing about
+// its event may ask the agents.
+var fixedTextDSL = strings.Replace(resumeLinearDSL, "{{ steps.a.output }}", "the notes", 1)
 
 func TestAutonomousTriggersRespectHumanAuthorAccount(t *testing.T) {
 	for _, source := range []TriggeredVia{TriggeredViaSchedule, TriggeredViaWebhook, TriggeredViaWakeCheck, TriggeredViaAutomation} {
@@ -13,7 +18,7 @@ func TestAutonomousTriggersRespectHumanAuthorAccount(t *testing.T) {
 				mustExec(t, db, `INSERT INTO users(id) VALUES('author');CREATE TABLE workspace_members(workspace_id TEXT,user_id TEXT,access_mode TEXT);INSERT INTO workspace_members VALUES('ws_test','author','trusted')`)
 				runner := newMockRunner()
 				deps := fullExecutorDeps(t, db, runner)
-				p := saveResumePipeline(t, deps.Store, "trigger-author", resumeLinearDSL)
+				p := saveResumePipeline(t, deps.Store, "trigger-author", fixedTextDSL)
 				if _, err := db.Exec(`UPDATE pipelines SET author_user_id='author' WHERE id=?`, p.ID); err != nil {
 					t.Fatal(err)
 				}
@@ -58,7 +63,7 @@ func TestAutonomousAuthorAuthorityIsScopedToRoutineWorkspace(t *testing.T) {
 			mustExec(t, db, `INSERT INTO users(id) VALUES('author');CREATE TABLE workspace_members(workspace_id TEXT,user_id TEXT,access_mode TEXT);INSERT INTO workspace_members VALUES('ws_test','author','trusted')`)
 			runner := newMockRunner()
 			deps := fullExecutorDeps(t, db, runner)
-			p := saveResumePipeline(t, deps.Store, "author-scope", resumeLinearDSL)
+			p := saveResumePipeline(t, deps.Store, "author-scope", fixedTextDSL)
 			if _, err := db.Exec(`UPDATE pipelines SET author_user_id='author' WHERE id=?`, p.ID); err != nil {
 				t.Fatal(err)
 			}

@@ -290,6 +290,11 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 		return AgentStepResult{}, fmt.Errorf("resolve agent config: %w", err)
 	}
 
+	// The agent may have been busy for long.
+	if err := r.stillAgreed(ctx, req, info); err != nil {
+		return AgentStepResult{}, err
+	}
+
 	llmModel, modelErr := routineAgentModel(info, req)
 	if modelErr != nil {
 		return AgentStepResult{}, modelErr
@@ -364,6 +369,10 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	//    reason the origin exists: these rows are read by people now, on
 	//    the Routines scope of that column, and "pln_cmtem1pwz000d3e744992"
 	//    identifies a routine to a database and to nobody else.
+	// Starting the crew takes time too. Nothing is written before this.
+	if err := r.stillAgreed(ctx, req, info); err != nil {
+		return AgentStepResult{}, err
+	}
 	chatID := generateRunID() // reuse run-id minter; format is fine
 	routineLabel := req.PipelineName
 	if routineLabel == "" {
@@ -510,7 +519,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	childRunID := generateRunID()
 	runReq.RunID = childRunID
 	ctx = runauthority.WithOriginID(ctx, req.ChatOriginID)
-	if err := r.resolver.CreateRun(ctx, childRunID, agentID, chatID, req.WorkspaceID, "ROUTINE", routineStepMetadata(req)); err != nil {
+	if err := r.resolver.CreateRun(ctx, childRunID, agentID, chatID, req.WorkspaceID, "ROUTINE", childRunMetadata(ctx, req)); err != nil {
 		return AgentStepResult{}, fmt.Errorf("admit routine child: %w", err)
 	}
 	// #5339: record this run without a human before its agent starts (see
@@ -518,7 +527,13 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	capability, endArtifactRun := recordRoutineArtifactRun(ctx, r.db, r.logger, r.journalE, req, info.CrewID, agentID, childRunID, time.Duration(runReq.TimeoutSecs)*time.Second)
 	defer endArtifactRun()
 	runReq = runReq.WithArtifactRun(capability)
-	runErr := r.orch.RunAgent(ctx, runReq, finalHandler)
+	runErr := r.stillAgreed(ctx, req, info)
+	if runErr == nil {
+		runErr = r.orch.RunAgent(ctx, runReq, finalHandler)
+		if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) {
+			NoteLeftover(ctx)
+		}
+	}
 	recorder.Finish()
 	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {
 		runErr = fmt.Errorf("record routine child terminal: %w", terminalErr)

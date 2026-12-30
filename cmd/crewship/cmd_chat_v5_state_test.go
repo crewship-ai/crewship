@@ -99,6 +99,17 @@ func TestDescribeChatRunState_HeldTurnNamesTheWorkItem(t *testing.T) {
 	}
 }
 
+func TestDescribeChatRunState_SaysWhatBecameOfTheStop(t *testing.T) {
+	held := chatRunState{Status: "running", RunID: "run_1", HeldReason: "needs_reconciliation", WorkID: "w_1", StopState: "refused"}
+	if got := describeChatRunState("c_9", &held); !strings.Contains(got, "did not reach the agent") || !strings.Contains(got, "crewship chat stop c_9") || strings.Contains(got, "lost track") {
+		t.Errorf("refused = %q", got)
+	}
+	stopped := chatRunState{Status: "stopped", StopState: "command_may_finish"}
+	if got := describeChatRunState("c_9", &stopped); !strings.Contains(got, "was stopped") || !strings.Contains(got, "may still finish") {
+		t.Errorf("command may finish = %q", got)
+	}
+}
+
 func queueFrame(kind, channel string, payload map[string]any) *cli.WSMessage {
 	b, _ := json.Marshal(payload)
 	return &cli.WSMessage{Type: kind, Channel: channel, Payload: b}

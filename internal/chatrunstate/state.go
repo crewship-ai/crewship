@@ -70,7 +70,20 @@ type State struct {
 	// WorkID is the work item that holds the turn (HeldReason), so a reader
 	// can run `crewship work get <work_id>`.
 	WorkID string `json:"work_id,omitempty"`
+	// StopState is what became of a stop that did not simply end the run:
+	// StopRefused, StopUnsupported or StopUnconfirmed while the turn is held, or
+	// StopCommandMayFinish once the run is stopped. Empty for a held turn
+	// means that this server knows of no stop.
+	StopState string `json:"stop_state,omitempty"`
 }
+
+// StopState values.
+const (
+	StopRefused          = "refused"
+	StopUnsupported      = "unsupported"
+	StopUnconfirmed      = "unconfirmed"
+	StopCommandMayFinish = "command_may_finish"
+)
 
 // HeldNeedsReconciliation is the HeldReason of a turn whose work item waits
 // for reconciliation.
@@ -84,6 +97,8 @@ type Held struct {
 	RunID string
 	// Reason is the HeldReason to report.
 	Reason string
+	// StopState is the outcome of the last stop of RunID, when known.
+	StopState string
 }
 
 // Cause is why a run ended without finishing.
@@ -107,6 +122,8 @@ type Outcome struct {
 	// StopOrigin is the terminal entry's metadata.stop_origin ("agent_stop",
 	// "recovered_absence", "agent_deleted"), when it names one.
 	StopOrigin string
+	// CommandMayFinish is the terminal entry's metadata.command_may_finish.
+	CommandMayFinish bool
 	// At is when the terminal entry was written; zero when unknown.
 	At time.Time
 	// Known is false when the run could not be found at all.
@@ -147,6 +164,12 @@ func (st *State) setCause(cause Cause, at time.Time, tail []conversation.Message
 	st.InterruptedAt = stamp(at)
 	if cause == CauseStoppedByPerson {
 		st.StoppedBy = triggerAuthor(tail)
+	}
+}
+
+func (st *State) setLeftover(out Outcome) {
+	if st.Status == Stopped && out.CommandMayFinish {
+		st.StopState = StopCommandMayFinish
 	}
 }
 
@@ -197,6 +220,7 @@ func Derive(in Inputs) State {
 			st.RunID = held.RunID
 			st.WorkID = held.WorkID
 			st.HeldReason = held.Reason
+			st.StopState = held.StopState
 			return st
 		}
 	}
@@ -212,7 +236,20 @@ func Derive(in Inputs) State {
 			st.RunID = last.RunID
 		}
 		st.PartialSaved = partialBefore(in.Tail, len(in.Tail)-1)
-		st.setCause(CauseServerRestart, last.Timestamp, in.Tail)
+		cause, at := CauseServerRestart, last.Timestamp
+		if in.RunOutcome != nil && st.RunID != "" {
+			// The turn only says that host recovery closed the run. The
+			// journal knows whether a person had stopped it.
+			out := in.RunOutcome(st.RunID)
+			if status, c, ok := classify(out); ok && status == Stopped {
+				st.Status, cause = status, c
+				if !out.At.IsZero() {
+					at = out.At
+				}
+				st.setLeftover(out)
+			}
+		}
+		st.setCause(cause, at, in.Tail)
 		return st
 	case last.Role == conversation.RoleAssistant:
 		st.RunID = last.RunID
@@ -232,6 +269,7 @@ func Derive(in Inputs) State {
 					if !out.At.IsZero() {
 						at = out.At
 					}
+					st.setLeftover(out)
 				}
 			}
 			st.setCause(cause, at, in.Tail)
@@ -245,6 +283,7 @@ func Derive(in Inputs) State {
 			st.Status = status
 			st.PartialSaved = saved
 			st.setCause(cause, out.At, in.Tail)
+			st.setLeftover(out)
 			return st
 		}
 		st.Status = Completed
@@ -267,6 +306,7 @@ func Derive(in Inputs) State {
 		if status, cause, ok := classify(out); ok {
 			st.Status = status
 			st.setCause(cause, out.At, in.Tail)
+			st.setLeftover(out)
 			return st
 		}
 		st.Status = Completed

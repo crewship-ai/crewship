@@ -5,13 +5,11 @@ package sidecar
 //
 // Calling convention mirrors /spawn — the sidecar just forwards to
 // crewshipd's internal mirror with workspace_id appended to the
-// query and X-Caller-User-Id (when set on the inbound) flowing
-// through proxyToAPIFiltered automatically.
+// query. X-Caller-User-Id is passed on when the inbound request has it.
+// Nothing in Crewship sets it, and unsigned the server refuses it.
 //
 //	POST http://localhost:9119/routines/schedules/create
 //	Content-Type: application/json
-//	X-Caller-User-Id: <user id>     (set by chat-bridge / CLI repl)
-//	X-Caller-Source:  chat-ui | cli-repl
 //	{
 //	  "name": "nightly digest",
 //	  "target_pipeline_slug": "daily-digest",

@@ -221,7 +221,6 @@ spec:
 | Command | Purpose |
 |---|---|
 | `crewship apply -f routine.yaml` | Create / update the routine + its schedules + its webhook. |
-| `crewship apply --dir ./manifests/` | Apply every routine (and every other kind) in a directory tree. |
 | `crewship apply --dry-run -f routine.yaml` | Show the plan (per-row create/update/delete) without mutating. |
 | `crewship export crew uo-outlands` | Round-trip: dump every routine labeled `crew: uo-outlands` back to YAML. |
 | `crewship export workspace` | Dump every routine in the workspace (no crew filter). |
@@ -723,7 +722,7 @@ tagged `batch:<id>` so the set is retrievable.
 
 ```
 crewship routine run my-routine --batch inputs.jsonl --tag nightly
-crewship routine runs my-routine --tag batch:<id>
+crewship routine records my-routine --tag batch:<id>
 ```
 
 `inputs.jsonl` is one inputs object per line (or a JSON array). Endpoint:

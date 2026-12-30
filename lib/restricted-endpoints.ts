@@ -128,6 +128,7 @@ export const PUBLIC_AUTH_ENDPOINTS = [
   "POST /api/auth/callback/credentials",
   "POST /api/auth/token/refresh",
   "GET /api/auth/signin",
+  "POST /api/auth/signin/withdraw",
   "POST /api/auth/signout",
   "GET /api/auth/error",
 ] as const

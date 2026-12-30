@@ -11,7 +11,8 @@ import { AppFrame } from "@/components/layout/app-frame"
 import { AppBannerProvider } from "@/components/layout/app-banners"
 import { PageLoading } from "@/components/layout/page-state"
 import { loginRedirectUrl } from "@/lib/login-redirect"
-import { BareNotFound, NotFoundInShell, useUnknownAppPath } from "@/components/layout/not-found-state"
+import { BareNotFound } from "@/components/layout/bare-not-found"
+import { NotFoundInShell, useUnknownAppPath } from "@/components/layout/not-found-state"
 
 import { AppSidebar } from "@/components/layout/app-sidebar"
 import { AppToolbar } from "@/components/layout/app-toolbar"
@@ -22,7 +23,7 @@ import { RealtimeProvider } from "@/hooks/use-realtime"
 import { JournalLookupProvider } from "@/hooks/use-journal-lookup"
 import { ActiveRoutineRunsProvider } from "@/hooks/use-active-routine-runs"
 import { WorkspaceAvailabilityBoundary } from "@/components/layout/workspace-availability-boundary"
-import { bindWorkspaceSession, useWorkspace } from "@/hooks/use-workspace"
+import { bindWorkspaceSession, holdWorkspaceLoad, useWorkspace } from "@/hooks/use-workspace"
 import { useAccessMode, useAccessModeWatcher, useRestrictedSurfaces, useTrustedWorkspaceId } from "@/hooks/use-access-mode"
 import { nothingToOpen, restrictedHome, restrictedLegacyPath, restrictedPathAllowed } from "@/lib/restricted-surfaces"
 import { RestrictedEmpty, RestrictedUnavailable } from "@/components/layout/restricted-unavailable"
@@ -34,7 +35,7 @@ import { WorkspaceAccentStyle } from "@/components/layout/workspace-accent"
 import { SidebarPreference } from "@/components/layout/sidebar-preference"
 import { useAppStore } from "@/lib/store"
 import { cn } from "@/lib/utils"
-import { afterSignOut } from "@/lib/signed-out"
+import { leaveSignedOut } from "@/lib/signed-out"
 import { RestartingScreen } from "@/components/branding/signed-out-screen"
 
 export default function DashboardLayout({
@@ -45,7 +46,8 @@ export default function DashboardLayout({
   const { status, data: session } = useSession()
   const { signOut, signedOut, unreachable, retryNow } = useAuth()
   useLayoutEffect(() => {
-    if (status !== "loading") bindWorkspaceSession(status === "authenticated" ? session?.user.id ?? null : null)
+    if (status === "loading") return holdWorkspaceLoad()
+    bindWorkspaceSession(status === "authenticated" ? session?.user.id ?? null : null)
   }, [status, session?.user.id])
   const { error: workspacesError, refresh: refreshWorkspaces, workspaceUnavailable } = useWorkspace()
   // Session-level, not per workspace: one restricted membership puts the
@@ -124,7 +126,7 @@ export default function DashboardLayout({
       <AppFrame
         state="error"
         onRetry={() => { void refreshWorkspaces() }}
-        onSignOut={() => { void signOut().then((ok) => { window.location.href = afterSignOut(ok) }) }}
+        onSignOut={() => { void signOut().then(leaveSignedOut) }}
       />
     ) : (
       <AppFrame />

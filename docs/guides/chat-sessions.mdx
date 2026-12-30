@@ -12,7 +12,7 @@ tag: Stable
 
 Chatting with an agent is a first-class surface in Crewship. PRs #213, #214, #223, and #225 re-shaped it from a side drawer into a full-page experience with session history, attachments, message reactions, and a right-hand drawer that exposes what the agent makes and the work connected to it. The split-screen layout from PR #314 finished the job — chat on the left, the agent's artifacts and work on the right, both live. Since #2458 the same page also carries the conversations between *people* — direct messages, groups and workspace channels — in one column with the agent sessions; see [People, groups and channels](#people-groups-and-channels).
 
-A "session" in Crewship is intentionally durable. It's a `chats` row scoped to one agent, with a stable ID that survives page reloads, browser restarts, and operator hand-off — anyone with read access to the agent can resume the same conversation history. The schema has grown alongside the UI: PR #225 added `chat_branches` (edit-and-resend trees), `message_reactions`, `chat_attachments`, and `workspace_files`, plus `chats.origin` (migration v59) for grouping in the Sessions sidebar by where the conversation started — one of `UI / CLI / WEBHOOK / CRON / AGENT`, written by `POST /api/v1/agents/{agentId}/chats`. The point of the breadth: a chat is more than text — it's a typed transcript backed by structured tables so search, audit, and replay all work the same way no matter which surface produced the message.
+A "session" in Crewship is intentionally durable. It's a `chats` row scoped to one agent, with a stable ID that survives page reloads, browser restarts, and operator hand-off. Access to the agent alone does not grant access to the chat. The schema has grown alongside the UI: PR #225 added `chat_branches` (edit-and-resend trees), `message_reactions`, `chat_attachments`, and `workspace_files`, plus `chats.origin` (migration v59) for grouping in the Sessions sidebar by where the conversation started — one of `UI / CLI / WEBHOOK / CRON / AGENT`, written by `POST /api/v1/agents/{agentId}/chats`. The point of the breadth: a chat is more than text — it's a typed transcript backed by structured tables so search, audit, and replay all work the same way no matter which surface produced the message.
 
 This guide covers the model, the URL state, and the surfaces a power user (or integrator) cares about. The component reference lives in the frontend codebase (`app/(dashboard)/chat/chat-client.tsx`, with the column in `components/features/chat/conversations-sidebar.tsx` and the rooms in `components/features/conversations/`) and the persistence layer lives in `internal/api/agent_chats.go` + the Go migrations under `internal/database/migrate.go`; here we focus on what the platform persists and how the URL state composes with it.
 
@@ -42,6 +42,38 @@ closed connection does not confirm that a reply was saved. A missing replay
 segment displays **Partial response — stream recovery pending** until received
 progress or a confirmed history checkpoint covers the gap. Requesting Stop
 keeps the turn pending until the server reports its outcome.
+
+**Stopped** appears only once the agent's process is confirmed gone. Otherwise
+the chat says what is known, also after a reload:
+
+| The chat says | Meaning |
+| --- | --- |
+| The stop did not reach the agent. | The agent, and commands it started, may still be working. Press Stop to try again. |
+| Stopping this agent is not verified on this server. | The same, and trying again does not help: see [Stop on rootful Podman](/configuration/providers#stop-on-rootful-podman-with-apparmor). |
+| The stop could not be confirmed. | The agent and a command it started may still be running. Press Stop to try again. |
+| Crewship lost track of this run. | The server restarted during the run and cannot tell yet whether it is over. |
+| The agent has stopped. A command or routine step it had started … may still finish | The agent is gone. The command, or a script step of a routine it had started, could not be stopped and its effects stay. You also see this when Crewship finds a process that may belong to this reply but cannot prove it, or cannot check. Check what was done before you send the message again. |
+| The agent has ended, but its result is not known. | It ended by itself after a stop that had failed. Check what it did before you send the message again. |
+
+Stop also ends what the agent, or a script step it is waiting for, left running
+in the background during this reply,
+for example a development server it started for you. Start it again if you still
+need it. These keep running:
+
+- anything started by an earlier reply,
+- other agents in the same crew,
+- shared terminal (`tmux`) sessions,
+- on rootful Podman whose AppArmor profile refuses signals, any command that was
+  already running.
+
+A reply that finishes by itself ends nothing in the background.
+
+Stop also cancels the routines the reply is waiting for. That is separate from
+the agent: a routine's own page shows what became of it, also when the script of
+its running step could not be stopped.
+
+An agent stopped before it had written anything leaves an empty reply marked
+**Stopped**, so the stop stays in the history.
 
 Stopped, interrupted and failed replies keep an outcome note in the transcript
 and Markdown export, including when no reply text arrived. A partial reply is
@@ -115,13 +147,13 @@ user preserves it. Restricted accounts do not receive proposal cards.
 
 | Term | What it means here |
 |------|-------------------|
-| **Session** | One row in `chats`, scoped to one agent. Stable ID, persists across reloads and operators. Anyone with read access to the agent can resume the same transcript. Created lazily on first send (or explicitly via `POST /api/v1/agents/{agentId}/chats`). |
+| **Session** | One row in `chats`, scoped to one agent. Stable ID, persists across reloads and operators. The [chat audience](#what-a-private-chat-keeps-apart) determines who can read it. Created lazily on first send (or explicitly via `POST /api/v1/agents/{agentId}/chats`). |
 | **`chats.origin`** | A `NULL`-able enum stamped at create time: `UI`, `CLI`, `WEBHOOK`, `CRON`, or `AGENT`. Anything else is stored as `NULL` so a rogue caller cannot inject arbitrary text into a UI chip. Migration v59. |
 | **Chat branch** | A divergence in the conversation tree produced by edit-and-resend. The truncated tail isn't deleted — it lives in `chat_branches` (migration v57) so the alternate timeline stays retrievable. The active branch is the one currently rendered. |
 | **Slash palette** | The conversation's own command palette: **`⌘/`** (`Ctrl+/`), or the **Commands** button in the chat header strip. Not `⌘K` — that is the workspace-wide palette in the top bar, and both used to answer to it, which opened two dialogs on one press. Typing `/` in the composer does *not* open it (there is no start-of-line trigger wired). |
 | **Model** | Chosen per agent in Crews (`llm_model`), not in Chat. The chat header names the agent's model; the composer has no model control. |
 | **Attachment** | A file uploaded into a chat — image, document, log, anything up to the instance upload limit (80 MiB by default; see [Chat surface limits](/guides/chat-surface-limits)). Written to the server's attachment store as a blob, outside every container. The upload also records a row in `attachments` (`owner_type = 'chat'`) with the size, SHA-256, content type and uploader; the dead `chat_attachments` table it was meant to use is gone. The row is written *before* the bytes and promoted after they land, so a `201` always means both exist. Each upload gets its own `<attachmentId>` directory, so two files of the same name never overwrite each other, and both listing and deletion exist (`crewship chat attachments list|delete`). People download it with `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. The agent gets the attachment id and saves the whole file into its run with `crewship agent attachment save <id> <path>`. |
-| **Reaction** | A workspace-shared emoji vote on a single assistant message. Persisted in `message_reactions` (migration v57) with `UNIQUE(chat, message, emoji, user)` so POST is idempotent. Aggregated counts (`{emoji, count, mine}`) returned by List. |
+| **Reaction** | An emoji vote on a single assistant message. Persisted in `message_reactions` (migration v57) with `UNIQUE(chat, message, emoji, user)` so POST is idempotent. Aggregated counts (`{emoji, count, mine}`) returned by List. |
 | **Right drawer** | The rail on the right edge of the chat — **Artifacts** (`⌘1` / `Ctrl+1`, documents edited in this chat and the agent's output files, not the Artifacts library), **Work** (`⌘2` / `Ctrl+2`) and **Memory** (`⌘3` / `Ctrl+3`); click the active rail button to close the drawer. In push mode the drawer opens beside the conversation (it starts open) and drags or arrow-keys between 280 and 520 px. Which panel is open is remembered per browser, not carried in the URL. On phones, one row switches between **Chat**, **Artifacts**, **Work** and **Memory**, without another row inside the panel. Use arrow keys or Home/End to move between those views. |
 | **Shallow router state** | Browser-only URL params written via `window.history.replaceState` (helper: `useShallowSearchParam`). Used for which message is being edited and slash-palette state — none of which justify a full Next.js navigation but all of which should appear in copy-pasted URLs. |
 | **`request_id`** | A client-generated UUID stamped on every send. The server idempotently dedupes by `request_id` so a retry after a WS reconnect never duplicates the user turn. Surfaced on outbound messages so clients can correlate sent-vs-acknowledged. |
@@ -234,7 +266,7 @@ Hover an assistant message to surface its action row: **Copy**, and the 👍 / �
 
 <Step title="Resume later">
 
-Just copy the URL (**Copy link** in the header does the same). The session ID is in `?session=<chatId>`. Bookmark, paste into Linear, share over Slack — anyone with read access on the agent lands on exactly the same view (their reactions are scoped to *them*, the session itself is shared). Star the agent in the sidebar (Favorites) if it's a long-running thread you want to keep above the timestamp-sorted list.
+Use **Copy link** in the header to bookmark the session or send its URL to a colleague. The link includes `?session=<chatId>`. It opens the chat only for people who already have access to it.
 
 </Step>
 
@@ -254,7 +286,7 @@ https://crewship.example.com/chat/viktor
 
 Drag the failing test's snapshot file into the composer — the agent is told its attachment id and saves it into its run with `crewship agent attachment save`. As the agent works, its commands and tool calls stream into the [Crew Journal](/guides/crew-journal) (filter by the agent, or by the run's `trace_id`); when it writes a report or a patch, the **Artifacts** panel (`⌘1`) is where you open it.
 
-When the suite goes green, 👍 the assistant's final message — the reaction surfaces back to the agent on the next turn as positive signal and shows up in [Quartermaster](/guides/quartermaster) replays as coarse human feedback.
+When the suite goes green, click 👍 on the assistant's final message to leave feedback on the run.
 
 ### Webhook-driven issue triage
 
@@ -280,7 +312,7 @@ You're chatting with `viktor` about a production outage and realise this needs a
 /chat/viktor?session=cht_abc123
 ```
 
-Paste it into the SRE's direct message — **New chat ▸ Message a person** opens one inside Crewship, or use Slack — with one line: "viktor's repro is in here." The SRE clicks and lands on the same chat session — though their own reactions are scoped to *them*. They reply in the chat; their messages join the same transcript, visible to both of you and to anyone else who opens the URL.
+Send the link to the SRE in a direct message. They need access to this chat to read it and permission to reply to join the conversation. The link grants neither.
 
 When the incident closes, the session row survives — it stays as a permanent record of what was said, what was tried, and what fixed it. The webhook-triggered originals from step 2 and the human-driven escalation here live in the same `chats` table, distinguishable only by their `origin` chip in the sidebar.
 
@@ -371,7 +403,7 @@ and `404` when the chat is unavailable to the caller.
 
 #### POST /api/v1/chats/{chatId}/participants
 
-**Auth:** Authenticated chat owner or workspace `OWNER`/`ADMIN`. **Request:** `chatId` path parameter and JSON `{ "user_id": "…", "role": "member" | "owner" }`; `role` is optional. **Response:** no body. **Statuses:** `204 No Content`; `400` for a non-member target or an attempt to remove the owner, `403` for an unauthorised manager, and `404` for an unknown or cross-workspace chat.
+**Auth:** Authenticated chat owner or workspace `OWNER`/`ADMIN`. **Request:** `chatId` path parameter and JSON `{ "user_id": "…", "role": "member" | "owner" }`; `role` is optional. **Response:** no body. **Statuses:** `204 No Content`; `400` for a non-member target or an attempt to remove the owner, `403` for an unauthorised manager, `404` for an unknown or cross-workspace chat, and `409` for a chat that was used for a private artifact.
 
 #### DELETE /api/v1/chats/{chatId}/participants/{userId}
 
@@ -458,9 +490,12 @@ legacy `?prompt=<text>` link still sends once automatically, so use the draft
 form when a person must review the message. Query text is visible in browser
 history and should not contain secrets. **Ask about this Page** opens a new,
 unsent agent session with `?new=1&page=<slug>`, and **Ask in chat** beside an
-artifact adds the version on screen (`&version=<n>`). The URL contains only
-that reference: a question typed beside the artifact is handed over inside the
-browser tab under a one-time key (`&ask=<key>`), never as URL text. The Page
+artifact adds the version on screen (`&version=<n>`). Each opening gets a
+one-time key (`&ask=<key>`). The question stays out of the URL. For ten minutes,
+the same signed-in person can receive it in this tab or another tab of the same
+browser profile. The browser removes the temporary copy on receipt or sign-out.
+If the link goes unused, cleanup runs after expiry or when Crewship next opens.
+The unsent chat draft has its own lifetime. Review it before sending. The Page
 chip can be removed before sending. While the Page has not loaded or can no
 longer be opened, nothing is sent: retry it, or remove the Page to send the
 message without it. At send time the server
@@ -653,7 +688,7 @@ Files you pick, drop, paste or photograph go into one upload queue per conversat
 
 ## Message reactions
 
-An assistant message renders any emoji reactions it already carries (❤️ 🤔 🚀 …). Reactions are workspace-shared — if two operators are in the same workspace, they each see the other's. Migration v57 added the `message_reactions` table. They are **added from the CLI only** ([`crewship chat react`](/cli/chat)); the chat surface reads them back but offers no picker, because in a one-person conversation an emoji has no audience. The 👍 / 👎 in the message action row are a different mechanism — `message_feedback`, not `message_reactions`.
+An assistant message renders any emoji reactions it already carries (❤️ 🤔 🚀 …). The reactions API checks access to the chat. Migration v57 added the `message_reactions` table. They are **added from the CLI only** ([`crewship chat react`](/cli/chat)); the chat surface reads them back but offers no picker, because in a one-person conversation an emoji has no audience. The 👍 / 👎 in the message action row are a different mechanism — `message_feedback`, not `message_reactions`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -663,7 +698,7 @@ An assistant message renders any emoji reactions it already carries (❤️ 🤔
 
 The List response is **aggregated** (one row per emoji, with `count` and `mine` boolean) — not a per-user list. This keeps the FE's `👍 3 (you)` rendering a single fetch.
 
-Reactions are surfaced to the agent on the next turn as part of the conversation context: the model sees that a previous response was 👎'd by an operator and can adjust. They are also surfaced in [Quartermaster](/guides/quartermaster) replays as a coarse human-feedback signal.
+Crewship does not include emoji reactions in the next message to the agent. To ask for a change, write it in the chat.
 
 ## Right drawer
 
@@ -714,7 +749,7 @@ These query params are stable. Do not link to the Next.js internal route segment
 <Accordion title="Footguns and surprising behaviour (11)">
 
 - **Edit-and-resend truncates the active branch — but the tail isn't gone.** Editing a user message moves every message after it into `chat_branches`. The UI shows a small "view earlier branches" affordance, but a hurried operator may believe they've lost the alternate response. Train the muscle of opening the branch picker before assuming work is unrecoverable.
-- **Reactions are workspace-shared, not per-user-private.** An emoji reaction added with `crewship chat react` is visible to every other operator in the same workspace, and is also surfaced to the agent on the next turn. Use reactions as a deliberate signal — not as a private bookmark. If you need a private flag, use the [Inbox](/guides/inbox) pin instead. (The 👍 / 👎 in the message action row are `message_feedback`, a separate table — see [Message reactions](#message-reactions).)
+- **Reactions are visible to others in the chat.** Use reactions as a deliberate signal — not as a private bookmark. If you need a private flag, use the [Inbox](/guides/inbox) pin instead. (The 👍 / 👎 in the message action row are `message_feedback`, a separate table — see [Message reactions](#message-reactions).)
 - **`chats.origin` silently NULLs unrecognised values.** Anything outside the `UI / CLI / WEBHOOK / CRON / AGENT` allow-list gets stored as `NULL` to keep the UI chip safe from injection. A webhook handler that posts `origin: "github"` will succeed (200 OK) but show no chip — the silent failure is by design. Validate the enum on your side before posting.
 - **Prisma TypeScript schema is intentionally stale on `chats.origin`.** Prisma is types-only in this project; the v59 migration was applied to SQLite but the `prisma/schema.prisma` was deliberately not regenerated. TS callers must query `origin` via the Go-typed API surface, not via Prisma Client.
 - **The attachment limit is the instance upload limit (80 MiB by default), with different error surfaces by client.** A larger upload returns `413` from `ProxyHandler.AgentChatAttachment`. The browser composer surfaces this as a toast, while a programmatic uploader (CLI, webhook) sees only the HTTP error — check status codes before assuming the file landed.
@@ -723,7 +758,7 @@ These query params are stable. Do not link to the Next.js internal route segment
 - **Slash palette commands must be registered server-side.** `/foo` in the composer where `foo` isn't a registered command sends the literal text as a chat message — there's no client-side "unknown command" error. Commands are served from `GET /api/v1/slash-commands` (handler `internal/api/slash_commands_handler.go`) rather than discovered by the UI.
 - **Shallow router state evaporates on hard navigation.** The editing and palette state survives in-app navigation and back/forward, but a hard reload that hits a 3xx redirect (e.g. auth expiry → login → bounce) loses everything past `?session=…`. Bookmark with intent, not panic.
 - **WS reconnect dedupes by `request_id`, not by content.** Two genuinely different sends that collide on a re-used `request_id` will silently merge into one turn server-side. Use a fresh UUID per logical send.
-- **A turn never ends in silence — two explicit error states cover the edge cases.** A run that finishes without producing any output (a swallowed safety refusal, prompt-budget pressure, or the agent CLI exiting cleanly with no stdout) shows *"The agent returned no output — try again"* as an error bubble, and the run is recorded as FAILED. A reply cut off by a hard server stop (OOM/SIGKILL/power loss) gains *"The agent's reply was interrupted by a server restart. Send your message again to retry."* on the next boot. If a restart cut off a reply and the server then confirms the agent's process is gone, it closes the reply with *"The reply was interrupted because the server stopped while the agent was working."*, and the agent is free again. **Stop** also ends such a reply. Both turns are persisted, so they appear on reload as well as live; use **Regenerate** (or resend) to retry.
+- **A turn never ends in silence — two explicit error states cover the edge cases.** A run that finishes without producing any output (a swallowed safety refusal, prompt-budget pressure, or the agent CLI exiting cleanly with no stdout) shows *"The agent returned no output — try again"* as an error bubble, and the run is recorded as FAILED. A reply cut off by a hard server stop (OOM/SIGKILL/power loss) gains *"The agent's reply was interrupted by a server restart, but the agent may have gone on working. Check what it did before you send your message again."* on the next boot. If a restart cut off a reply and the server then confirms the agent's process is gone, it closes the reply with *"The reply was interrupted because the server stopped while the agent was working."*, and the agent is free again. **Stop** also ends such a reply. Both turns are persisted, so they appear on reload as well as live. After an interrupted reply, check what the agent did first; then use **Regenerate** (or resend) to retry.
 
 </Accordion>
 
@@ -767,7 +802,9 @@ runs as usual. In a private 1:1 chat every message runs the agent, unchanged.
 **Managing participants (CLI).** Adding the first participant flips the chat to
 group visibility. You can only add people who already belong to the workspace.
 Only the chat owner or a workspace `OWNER`/`ADMIN` can add or remove
-participants, and the chat owner cannot be removed.
+participants, and the chat owner cannot be removed. Nobody can be added to a chat
+that was used for a private artifact, because it has to stay private. Start a new
+chat to work together.
 
 ```bash
 crewship chat participants add <chat-id> <user-id>                # add (promotes to group)
@@ -799,6 +836,25 @@ participant count.
   today.
 - **Adding a participant does not introduce per-message visibility controls** —
   anyone who can see the chat sees the whole transcript.
+- **A private chat is not hidden from the workspace's owners, admins and
+  managers.** See [what a private chat keeps apart](#what-a-private-chat-keeps-apart).
+
+## What a private chat keeps apart
+
+In an ordinary private or group agent chat, workspace owners and admins
+can read and write. Managers outside the chat can read messages, but that
+role alone does not let them reply or open attachments. Crewship records
+reads through these roles. Chats used for private artifacts have separate
+access rules. See
+[who can read a private chat](/security/rbac#who-can-read-a-private-chat).
+
+The agent itself runs in its crew's container, which all runs of that crew share.
+Files and other output a run leaves there can be read by later runs of the same
+crew, also when somebody else started them, and can appear in their answers. Use a
+separate crew that is not connected to this one for work that must stay apart.
+
+Crewship says this above the message box until you choose **Got it**, once in each
+browser you use. Choose **Private** next to the chat's name to read it again.
 
 ## Related
 

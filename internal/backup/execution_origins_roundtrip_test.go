@@ -212,7 +212,7 @@ func TestExecutionOriginsCustomRoutineBundleRestoresWithoutChatCategory(t *testi
 		t.Fatal(e)
 	}
 	target := openMigratedDB(t)
-	if _, e = backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); e != nil {
+	if _, e = backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); e != nil {
 		t.Fatal(e)
 	}
 	var origin, chat string
@@ -246,7 +246,7 @@ func TestExecutionOriginsCustomChatBundleRetainsAdmissionFence(t *testing.T) {
 		t.Fatal(e)
 	}
 	target := openMigratedDB(t)
-	if _, e = backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); e != nil {
+	if _, e = backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); e != nil {
 		t.Fatal(e)
 	}
 	var authority, chat string

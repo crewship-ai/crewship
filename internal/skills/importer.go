@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -42,6 +43,26 @@ type Importer struct {
 	gitPolicy GitImportPolicy
 	// SkipURLValidation disables SSRF checks (testing only).
 	SkipURLValidation bool
+	// MayRewrite is asked before an import replaces the text of a skill that
+	// exists, in the transaction that writes it: the text is what the agents
+	// holding the skill are told. An error stops the import. Without it nothing
+	// is replaced; work of the system itself that nobody asked for sets
+	// TrustedRewrite.
+	MayRewrite func(ctx context.Context, tx *sql.Tx, skillID string) error
+}
+
+// TrustedRewrite lets an import replace any skill of its workspace. It is for
+// work of the system itself, never for one a person or an agent started.
+func TrustedRewrite(context.Context, *sql.Tx, string) error { return nil }
+
+var errRewriteUnchecked = errors.New("this import may not replace an existing skill")
+
+// rewriteAttempts is how often a replacement starts over when another writer
+// holds the database.
+const rewriteAttempts = 3
+
+func isBusy(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "SQLITE_BUSY") || strings.Contains(err.Error(), "database is locked"))
 }
 
 // NewImporter creates an Importer with a 30-second HTTP timeout.
@@ -360,7 +381,48 @@ func (imp *Importer) upsertEnriched(
 		return nil, lockErr
 	}
 
-	updateRes, updateErr := imp.db.ExecContext(ctx, `
+	args := []any{
+		displayName, displayName,
+		nullableStr(fields.Description), version, nullableStr(fields.Author),
+		category, nullableStr(fields.Icon),
+		credReqJSON, tagsJSON, fields.Content,
+		nullableStr(fields.Vendor), nullableStr(homepage), nullableStr(fields.SPDXLicense), scanStatus,
+		nullableStr(descQuality), nullableStr(fields.License),
+		now, existingID, workspaceID,
+	}
+	// Each attempt is a transaction of its own and asks for the right again.
+	for attempt := 1; ; attempt++ {
+		err = imp.rewrite(ctx, existingID, slug, args)
+		if !isBusy(err) || attempt == rewriteAttempts || ctx.Err() != nil {
+			break
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ImportResult{
+		SkillID: existingID,
+		Name:    displayName,
+		Slug:    slug,
+		Created: false,
+	}, nil
+}
+
+// rewrite replaces the text of one skill in the transaction that asked whether
+// it may.
+func (imp *Importer) rewrite(ctx context.Context, skillID, slug string, args []any) error {
+	if imp.MayRewrite == nil {
+		return errRewriteUnchecked
+	}
+	tx, err := imp.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin skill update: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := imp.MayRewrite(ctx, tx, skillID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE skills SET
 			name = ?, display_name = ?, description = ?, version = ?, author = ?,
 			category = ?, icon = ?,
@@ -372,30 +434,20 @@ func (imp *Importer) upsertEnriched(
 			description_quality = ?,
 			license = COALESCE(?, license),
 			updated_at = ?
-		WHERE id = ? AND workspace_id = ? AND locked = 0`,
-		displayName, displayName,
-		nullableStr(fields.Description), version, nullableStr(fields.Author),
-		category, nullableStr(fields.Icon),
-		credReqJSON, tagsJSON, fields.Content,
-		nullableStr(fields.Vendor), nullableStr(homepage), nullableStr(fields.SPDXLicense), scanStatus,
-		nullableStr(descQuality), nullableStr(fields.License),
-		now, existingID, workspaceID,
-	)
-	if updateErr != nil {
-		if IsNameConflict(updateErr) {
-			return nil, &OwnedElsewhereError{Slug: slug}
+		WHERE id = ? AND workspace_id = ? AND locked = 0`, args...)
+	if err != nil {
+		if IsNameConflict(err) {
+			return &OwnedElsewhereError{Slug: slug}
 		}
-		return nil, fmt.Errorf("update skill: %w", updateErr)
+		return fmt.Errorf("update skill: %w", err)
 	}
-	if n, _ := updateRes.RowsAffected(); n == 0 {
-		return nil, &LockedError{Slug: slug}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return &LockedError{Slug: slug}
 	}
-	return &ImportResult{
-		SkillID: existingID,
-		Name:    displayName,
-		Slug:    slug,
-		Created: false,
-	}, nil
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit skill update: %w", err)
+	}
+	return nil
 }
 
 // nullableStr returns nil for an empty string, enabling NULL storage in SQLite.

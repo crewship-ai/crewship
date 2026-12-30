@@ -109,6 +109,8 @@ export interface ChatTreeThread {
   created_by_caller?: boolean
   /** The caller created the chat or was added to it; false when only their role lets them read it. */
   caller_participates?: boolean
+  /** False for a manager reading somebody else's chat. Absent from an older server. */
+  caller_can_write?: boolean
   pending_ask?: boolean
   pending_approval?: boolean
   running?: boolean

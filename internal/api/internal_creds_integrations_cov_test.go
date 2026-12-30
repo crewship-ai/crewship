@@ -357,7 +357,7 @@ func TestCovICICredAdapterCreate_MissingWorkspace(t *testing.T) {
 	adapter := covICINewCredAdapter(db)
 
 	req := httptest.NewRequest("POST", "/api/v1/internal/credentials", strings.NewReader(`{}`))
-	req.Header.Set("X-Caller-User-Id", "test-user-id")
+	stampSignedCaller(req, forgedTestMaster, "ws-1", "test-user-id")
 	rr := httptest.NewRecorder()
 	adapter.Create(rr, req)
 

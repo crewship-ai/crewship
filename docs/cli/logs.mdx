@@ -18,7 +18,7 @@ Tab-completes `<agent-slug>` against the workspace's agents. Both the slug and t
 
 [`crewship agent logs`](/cli/agent) is an alias for this command — same implementation, with `--tail` in place of `--lines` and no `--follow`.
 
-Requires an authenticated session (`requireAuth`) and a selected workspace (`requireWorkspace`).
+Requires an authenticated session (`requireAuth`), a selected workspace (`requireWorkspace`) and the role of owner or admin. Log lines come from every chat the agent runs.
 
 ## Flags
 

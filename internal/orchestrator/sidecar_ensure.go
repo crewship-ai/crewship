@@ -117,6 +117,7 @@ type sidecarSettleSpec struct {
 	mcpServers []MCPServerConfig
 	// mcpGatewayV1 is Config.Credentials.MCPGatewayV1 for the boot payload.
 	mcpGatewayV1 bool
+	githubBroker bool // start the GitHub broker in the sidecar
 
 	// onStale fires when the running sidecar is an OLD bind-mounted binary
 	// (#1008); onReuse fires when a healthy sidecar is kept. Both optional —
@@ -203,11 +204,18 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 	}
 	if err := startSidecarWithOptions(ctx, o.container, spec.containerID, spec.runID, spec.creds, spec.memoryCfg,
 		spec.ipcCfg, spec.routeAuth, spec.members, spec.networkPolicy, spec.mcpServers,
-		spec.configFingerprint, logger, sidecarStartOptions{MCPGatewayV1: spec.mcpGatewayV1}); err != nil {
+		spec.configFingerprint, logger, sidecarStartOptions{MCPGatewayV1: spec.mcpGatewayV1, GitHubBroker: spec.githubBroker}); err != nil {
 		return false, err
 	}
 	if len(o.ipcRoot) != 0 && !o.matchesIPC(checkSidecar(ctx, o.container, spec.containerID)) {
 		return false, fmt.Errorf("started sidecar did not authenticate managed IPC")
+	}
+	// The container may still mount the binary of an older version, when it was
+	// too busy to be replaced and its sidecar had to be started again.
+	if reporter, ok := o.container.(sidecarHashReporter); ok && spec.onStale != nil && reporter.ExpectedSidecarHash() != "" {
+		if health := checkSidecar(ctx, o.container, spec.containerID); health != nil && health.Stale {
+			spec.onStale(health.SidecarHash)
+		}
 	}
 	o.recordSidecarEgress(spec)
 	return true, nil

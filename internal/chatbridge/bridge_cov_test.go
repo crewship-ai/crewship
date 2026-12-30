@@ -873,7 +873,7 @@ func TestHandleChatMessageServicesErrorAborts(t *testing.T) {
 	}
 	found := false
 	for _, e := range errEvents {
-		if strings.Contains(e.Content, "failed to start sidecar services") && strings.Contains(e.Content, "port already allocated") {
+		if strings.Contains(e.Content, "failed to start sidecar services") && !strings.Contains(e.Content, "port already allocated") {
 			found = true
 		}
 	}

@@ -220,7 +220,13 @@ func (s Store) Download(ctx context.Context, c Catalog, application string, clie
 	if !ok {
 		return nil, ErrNotPublished
 	}
-	address := c.URL(application)
+	return s.DownloadPin(ctx, pin, c.URL(application), client)
+}
+
+// DownloadPin fetches the package pin names from address into the store and
+// installs it. The address is not trusted: only the pin decides what is
+// accepted.
+func (s Store) DownloadPin(ctx context.Context, pin Pin, address string, client *http.Client) (*Installed, error) {
 	if address == "" {
 		return nil, errors.New("this Crewship build has no download address for Craft components; install from a file")
 	}
@@ -230,7 +236,7 @@ func (s Store) Download(ctx context.Context, c Catalog, application string, clie
 	if err := os.MkdirAll(s.Root, 0o750); err != nil {
 		return nil, err
 	}
-	tmp, err := os.CreateTemp(s.Root, ".download-"+application+"-")
+	tmp, err := os.CreateTemp(s.Root, ".download-"+pin.Application+"-")
 	if err != nil {
 		return nil, err
 	}

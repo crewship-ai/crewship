@@ -89,7 +89,7 @@ func TestCraftNativeProfileBackupPreservesExactPinsAndWholeVersions(t *testing.T
 						if fork {
 							opts.AsWorkspace = "native-fork"
 						}
-						if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+						if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 							t.Fatal(err)
 						}
 						var restored mooring.EditLeaseScope

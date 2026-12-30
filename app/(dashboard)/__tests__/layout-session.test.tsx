@@ -40,6 +40,7 @@ vi.mock("@/lib/api-fetch", async (importOriginal) => {
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 
 import DashboardLayout from "../layout"
+import { apiFetch } from "@/lib/api-fetch"
 import { _resetWorkspaceStoreForTests } from "@/hooks/use-workspace"
 
 let replaced: string | null = null
@@ -83,6 +84,18 @@ describe("dashboard layout — before the session", () => {
     expect(document.querySelector(".app-frame-top")).not.toBeNull()
     expect(document.querySelector('[data-slot="spinner"], .animate-spin')).toBeNull()
     expect(screen.queryByTestId("page")).toBeNull()
+  })
+
+  it("reads the workspace list once, when it is known who is signed in", async () => {
+    const listReads = () => vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url) === "/api/v1/workspaces").length
+    vi.mocked(apiFetch).mockClear()
+    const view = mount()
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(listReads()).toBe(0)
+    auth.status = "authenticated"
+    view.rerender(<QueryClientProvider client={new QueryClient()}><DashboardLayout><div /></DashboardLayout></QueryClientProvider>)
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(listReads()).toBe(1)
   })
 
   it("unauthenticated redirects with redirect=<path> so login brings the person back", () => {

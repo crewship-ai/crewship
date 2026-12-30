@@ -13,106 +13,36 @@ import (
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
-// testSchema is the minimum DDL needed to exercise the consolidate
-// package against a real sqlite DB without bringing in the full
-// migrate.go. The columns mirror migration 52's journal_entries exactly
-// so the production INSERT / SELECT statements work unchanged.
-const testSchema = `
-CREATE TABLE workspaces (id TEXT PRIMARY KEY);
-CREATE TABLE crews (
-    id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    slug TEXT NOT NULL,
-    -- egresspolicy.Check (consulted by hooks' http handler — see
-    -- memory_write_hooks_test.go) fails closed without these columns.
-    network_mode TEXT NOT NULL DEFAULT 'free',
-    allowed_domains TEXT NOT NULL DEFAULT '[]',
-    network_runtime_domains TEXT,
-    deleted_at TEXT
-);
-CREATE TABLE journal_entries (
-    id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    crew_id TEXT,
-    agent_id TEXT,
-    mission_id TEXT,
-    ts TEXT NOT NULL,
-    entry_type TEXT NOT NULL,
-    severity TEXT NOT NULL DEFAULT 'info',
-    priority TEXT NOT NULL DEFAULT 'normal',
-    actor_type TEXT NOT NULL,
-    actor_id TEXT,
-    summary TEXT NOT NULL,
-    payload TEXT NOT NULL DEFAULT '{}',
-    refs TEXT NOT NULL DEFAULT '{}',
-    trace_id TEXT,
-    span_id TEXT,
-    expires_at TEXT,
-    seq INTEGER NOT NULL DEFAULT 0,
-    prev_hash TEXT NOT NULL DEFAULT '',
-    entry_hash TEXT NOT NULL DEFAULT '',
-    -- v166: immutable priority the hash-chain commits to; the writer
-    -- INSERTs it unconditionally, so a fixture missing it drops every row.
-    priority_at_emit TEXT,chain_key_id TEXT,chain_mac_version INTEGER
-);
-CREATE INDEX idx_journal_ws_ts ON journal_entries(workspace_id, ts DESC);
-CREATE UNIQUE INDEX idx_journal_ws_seq ON journal_entries(workspace_id, seq) WHERE seq > 0;
-CREATE TABLE journal_chain_checkpoints (
-    id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    removed_json TEXT NOT NULL,
-    mac TEXT NOT NULL,chain_key_id TEXT,chain_mac_version INTEGER
-);
--- Run now dispatches pre_memory_write / post_memory_write around
--- appendRules (see memory_write_hooks_test.go), so hooks_config has to
--- exist for ANY test in this package to run. Empty table = ListByEvent
--- returns nothing = the dispatch is a no-op, so every pre-existing test
--- below is unaffected unless it registers a hook itself.
-CREATE TABLE hooks_config (
-    id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    crew_id TEXT,
-    event TEXT NOT NULL,
-    matcher TEXT NOT NULL DEFAULT '{}',
-    handler_kind TEXT NOT NULL CHECK(handler_kind IN ('shell','http','subagent')),
-    handler_config TEXT NOT NULL DEFAULT '{}',
-    blocking INTEGER NOT NULL DEFAULT 0,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    created_by TEXT,
-    host_authorization TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX idx_hooks_event ON hooks_config(event, enabled);
-CREATE INDEX idx_hooks_ws ON hooks_config(workspace_id, enabled);
-
-INSERT INTO workspaces (id) VALUES ('ws_test');
-INSERT INTO crews (id, workspace_id, slug) VALUES ('crew_test', 'ws_test', 'crew-test');
-`
-
+// openDB is a database as the server has it after its migrations, with one
+// workspace, one crew and an agent whose webhook chat everybody may read.
 func openDB(t *testing.T) *sql.DB {
 	t.Helper()
-	// Match the journal package's test setup exactly: ":memory:" DSN
-	// with a single-connection pool. modernc.org/sqlite implements
-	// ":memory:" per connection, so without MaxOpenConns(1) the journal
-	// writer goroutine would get a different in-memory DB than the
-	// reader. One shared connection means one shared DB, which is
-	// exactly what these tests need.
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(context.Background(), testSchema); err != nil {
-		t.Fatalf("schema: %v", err)
+	db := testutil.MigratedSQLDB(t)
+	seedWorkspace(t, db, "ws_test", "crew_test")
+	if _, err := db.Exec(`INSERT INTO users(id,email,full_name) VALUES('u1','u1@example.test','Person');
+		INSERT INTO agents(id,crew_id,workspace_id,name,slug) VALUES('agent_x','crew_test','ws_test','X','x');
+		INSERT INTO chats(id,agent_id,workspace_id,mode,origin) VALUES('` + openChat + `','agent_x','ws_test','CHAT','WEBHOOK')`); err != nil {
+		t.Fatalf("seed: %v", err)
 	}
 	return db
+}
+
+// openChat is a chat no person opened. What was said in it belongs to the
+// whole workspace, so a crew's memory may learn from it.
+const openChat = "c-webhook"
+
+func seedWorkspace(t *testing.T, db *sql.DB, workspace, crew string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT OR IGNORE INTO workspaces(id,name,slug) VALUES(?1,?1,?1)`, workspace); err != nil {
+		t.Fatalf("seed workspace: %v", err)
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO crews(id,workspace_id,name,slug,network_mode) VALUES(?1,?2,?1,replace(?1,'_','-'),'free')`, crew, workspace); err != nil {
+		t.Fatalf("seed crew: %v", err)
+	}
 }
 
 func quietLogger() *slog.Logger {
@@ -158,6 +88,7 @@ func (s *stubSummarizer) Calls() []string {
 // SELECT.
 func seedEntries(t *testing.T, db *sql.DB, _ journal.Emitter, workspaceID, crewID string, n int, kind journal.EntryType) []string {
 	t.Helper()
+	seedWorkspace(t, db, workspaceID, crewID)
 	ids := make([]string, 0, n)
 	for i := 0; i < n; i++ {
 		id := "j_seed_" + itoa3(i)
@@ -165,7 +96,7 @@ func seedEntries(t *testing.T, db *sql.DB, _ journal.Emitter, workspaceID, crewI
 		_, err := db.ExecContext(context.Background(),
 			`INSERT INTO journal_entries
 			 (id, workspace_id, crew_id, ts, entry_type, severity, actor_type, actor_id, summary, payload, refs)
-			 VALUES (?, ?, ?, ?, ?, 'info', 'agent', 'agent_x', 'seeded entry', '{}', '{}')`,
+			 VALUES (?, ?, ?, ?, ?, 'info', 'agent', 'agent_x', 'seeded entry', '{}', '{"chat_id":"`+openChat+`"}')`,
 			id, workspaceID, crewID, ts.Format(time.RFC3339Nano), string(kind))
 		if err != nil {
 			t.Fatalf("seed %d: %v", i, err)

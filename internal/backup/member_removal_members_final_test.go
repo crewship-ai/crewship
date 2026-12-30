@@ -66,7 +66,7 @@ func restoreMembers(t *testing.T, db *sql.DB, opts backup.RestoreOptions) *backu
 	t.Helper()
 	opts.Passphrase = memberRemovalPassphrase
 	opts.Actor = memberRemovalActor
-	result, err := backup.RestoreBackup(t.Context(), db, opts)
+	result, err := backup.RestoreConfirmed(t.Context(), db, opts)
 	if err != nil && !errors.Is(err, backup.ErrNoOpRestore) {
 		t.Fatal(err)
 	}
@@ -231,9 +231,9 @@ func TestMemberRemovedBeforeBackup_BundleHasNoRow(t *testing.T) {
 	}
 }
 
-// Into another installation that never saw the removal, the bundle lands
-// whole: the ledger is local to the installation that made it.
-func TestMemberRemoval_OtherInstallationRestoresEveryone(t *testing.T) {
+// Another installation never saw the removal. It lets nobody in by itself
+// either: the bundle's people wait for an approval there.
+func TestMemberRemoval_OtherInstallationLetsNobodyIn(t *testing.T) {
 	source := openMigratedDB(t)
 	ws := seedRemovableMember(t, source)
 	created := memberBackup(t, source, ws)
@@ -241,11 +241,11 @@ func TestMemberRemoval_OtherInstallationRestoresEveryone(t *testing.T) {
 
 	target := openMigratedDB(t)
 	result := restoreMembers(t, target, backup.RestoreOptions{Path: created.Path})
-	if !passesWorkspaceGate(t, target, ws, "u_gone") {
-		t.Fatal("a fresh installation lost a member the bundle holds")
+	if passesWorkspaceGate(t, target, ws, "u_gone") || !passesWorkspaceGate(t, target, ws, "u_admin") {
+		t.Fatal("want only whoever restored it in the workspace")
 	}
-	if len(result.RevokedRowsKept) != 0 {
-		t.Fatalf("nothing was removed here: %v", result.RevokedRowsKept)
+	if len(result.RevokedRowsKept) != 0 || result.RightsNotRestored["workspace_members"] != 2 {
+		t.Fatalf("removed here %v, not restored %v", result.RevokedRowsKept, result.RightsNotRestored)
 	}
 }
 

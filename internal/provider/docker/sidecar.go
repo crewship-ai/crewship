@@ -70,6 +70,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/quota"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // sidecarSpecHashLabel stores a digest of the full desired spec on
@@ -516,7 +517,7 @@ func (p *Provider) ensurePreparedSidecar(ctx context.Context, crewID, crewSlug, 
 				p.logger.Info("quota service renamed; replacing old container", "service", svc.Name, "container", c.ID)
 				timeout := 10
 				if _, err := p.client.ContainerStop(ctx, c.ID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
-					p.logger.Debug("renamed quota service stop returned error", "service", svc.Name, "error", err)
+					p.logger.Debug("renamed quota service stop returned error", "service", svc.Name, "container", c.ID, "kind", setupfail.From(err).Kind)
 				}
 				if _, err := p.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 					return "", fmt.Errorf("remove renamed quota service %q: %w", svc.Name, err)
@@ -593,7 +594,7 @@ func (p *Provider) ensurePreparedSidecar(ctx context.Context, crewID, crewSlug, 
 				// happy path; only error out if Remove also
 				// fails, since that's the load-bearing step.
 				p.logger.Debug("sidecar stop returned error (may be already stopped)",
-					"service", svc.Name, "error", err)
+					"service", svc.Name, "container", c.ID, "kind", setupfail.From(err).Kind)
 			}
 			if _, err := p.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: false}); err != nil {
 				return "", fmt.Errorf("remove sidecar %q for recreate: %w", svc.Name, err)
@@ -793,7 +794,7 @@ func (p *Provider) pullSidecarImage(ctx context.Context, ref string) error {
 	reader, err := p.client.ImagePull(ctx, ref, client.ImagePullOptions{})
 	if err != nil {
 		if localPresent {
-			p.logger.Warn("sidecar image pull failed; using local copy", "image", ref, "error", err)
+			p.logger.Warn("sidecar image pull failed; using local copy", "image", ref, "kind", setupfail.From(err).Kind)
 			return nil
 		}
 		return fmt.Errorf("pull %s: %w", ref, err)

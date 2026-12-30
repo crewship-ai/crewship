@@ -55,10 +55,13 @@ export interface CrewRecord {
   container_cpus: number
   container_ttl_hours: number | null
   runtime_image: string | null
-  devcontainer_config: string | null
+  /** Left out for a person who may not change the crew; see `environment`. */
+  devcontainer_config?: string | null
   mcp_config_json?: string | null
   services_json?: string | null
-  mise_config: string | null
+  mise_config?: string | null
+  /** What everyone who sees the crew may know about its environment. */
+  environment?: CrewEnvironmentSummary
   escalation_config: string | null
   cached_image: string | null
   /** How many temporary hires may run at once (0–100). */
@@ -66,6 +69,15 @@ export interface CrewRecord {
   created_at: string
   updated_at: string
   _count?: { agents: number; members: number }
+}
+
+export interface CrewEnvironmentSummary {
+  /** False when the full configuration was left out of the response. */
+  configuration_visible: boolean
+  configured: boolean
+  privileged: boolean
+  features: string[]
+  tools: Array<{ name: string; version: string }>
 }
 
 export interface MissionData {

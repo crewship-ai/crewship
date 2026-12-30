@@ -152,6 +152,11 @@ type RunDetail struct {
 	AgentName                  *string      `json:"agent_name,omitempty"`
 	AgentSlug                  *string      `json:"agent_slug,omitempty"`
 	CrewName                   *string      `json:"crew_name,omitempty"`
+	MissionID                  *string      `json:"mission_id,omitempty"`
+	MissionIdentifier          *string      `json:"mission_identifier,omitempty"`
+	CrewSlug                   *string      `json:"crew_slug,omitempty"`
+	PipelineSlug               *string      `json:"pipeline_slug,omitempty"`
+	PipelineStatus             *string      `json:"pipeline_status,omitempty"`
 }
 
 // DeniedTool is one tool the CLI refused to let the agent use, with the number

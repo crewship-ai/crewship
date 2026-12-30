@@ -160,3 +160,25 @@ func TestWaitpointTransportErrorPreservesTypes(t *testing.T) {
 		t.Error("decision transport error lost non-secret request diagnostics")
 	}
 }
+
+// Who may neither read the run nor decide gets no prompt from the server.
+func TestAcceptance_WaitpointPromptWithheld(t *testing.T) {
+	const workspace = "c0000000000000000000000001"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"token":"wp_1","pipeline_run_id":"run_1","step_id":"gate","kind":"approval","prompt":"","prompt_withheld":true}]`))
+	}))
+	defer srv.Close()
+	for format, want := range map[string]string{"table": "(shown to people who can read the run or decide)", "json": `"prompt_withheld": true`} {
+		config := filepath.Join(t.TempDir(), "cli.yaml")
+		if err := os.WriteFile(config, []byte("server: "+srv.URL+"\nworkspace: "+workspace+"\ntoken: synthetic-cli-auth\nformat: "+format+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"list"}, {"show", "wp_1"}} {
+			out, err := runWaitpointDeciderCLI(t, config, append([]string{"routine", "waitpoints"}, args...)...)
+			if err != nil || !strings.Contains(out, want) {
+				t.Errorf("%s as %s: %v\n%s", args[0], format, err, out)
+			}
+		}
+	}
+}

@@ -15,11 +15,6 @@ import (
 // TEXT capture shape, even if their bytes have the same valid SHA256.
 func TestLegacyCurrentHeadCaptureRequiresNativeWriterShape(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
-	db := migrationBoundaryDB(t, `PRAGMA foreign_keys=ON`)
-	var enabled int
-	if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&enabled); err != nil || enabled != 1 {
-		t.Fatalf("SETUP: actual foreign keys required: %d %v", enabled, err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	foundation := 0
 	for _, m := range migrations {
@@ -30,8 +25,10 @@ func TestLegacyCurrentHeadCaptureRequiresNativeWriterShape(t *testing.T) {
 	if foundation == 0 {
 		t.Fatal("SETUP: actual authority foundation absent")
 	}
-	if err := applyMigrationsUpTo(t.Context(), db, foundation, logger); err != nil {
-		t.Fatalf("SETUP: foundation: %v", err)
+	db := openBoundaryCopy(t, afterAuthorityPath(t, foundation), true)
+	var enabled int
+	if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&enabled); err != nil || enabled != 1 {
+		t.Fatalf("SETUP: actual foreign keys required: %d %v", enabled, err)
 	}
 	mustExecCtx(t, db, t.Context(), `INSERT INTO workspaces(id,name,slug) VALUES('g1-native-w','Native','g1-native-w')`)
 	raw := " {\"name\":\"native old\",\"steps\":[]} \n"

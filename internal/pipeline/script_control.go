@@ -2,12 +2,14 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -113,10 +115,15 @@ func (r *OrchestratorRunner) scriptControlExec(ctx context.Context, containerID 
 	return out, code, nil
 }
 
+// stopScriptProcess ends the script's process group. A process that had left
+// the group is not signalled, only looked for: errScriptLeftProcess.
 func (r *OrchestratorRunner) stopScriptProcess(ctx context.Context, containerID, controlDir, expectedPID string) error {
 	_, code, err := r.scriptControlExec(ctx, containerID, []string{"sh", "-c", scriptStopWrapper, "crewship-script-stop", controlDir, expectedPID}, 4096)
 	if err != nil {
 		return err
+	}
+	if code == scriptLeftProcess {
+		return errScriptLeftProcess
 	}
 	if code != 0 {
 		return fmt.Errorf("stop process group: exit %d", code)
@@ -195,9 +202,25 @@ const scriptGroupProbe = `script_group_empty() {
 }
 `
 
+// scriptLeftProcess is scriptStopWrapper's exit code when the group is gone, but
+// a process that had left it may not be.
+const scriptLeftProcess = 6
+
+var errScriptLeftProcess = errors.New("a process the script had detached may still run")
+
+// scriptMark is in the environment of everything a script starts. The control
+// directory is its own for each invocation.
+func scriptMark(control string) string { return orchestrator.ScriptControlEnv + "=" + control }
+
 // Preserve existing cancellation signal mechanics; receipt gating at the call
 // site prevents using a failed-mkdir collision. PGID reuse is not solved here.
-const scriptStopWrapper = scriptGroupProbe + `control=$1
+//
+// What the script had detached left the group, but keeps the mark that only this
+// invocation gives out. It is ended too, after its start time was read again.
+// A shared terminal server hands its environment to sessions of others, so
+// neither it nor its sessions are touched.
+var scriptStopWrapper = scriptGroupProbe + `script_start() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }
+control=$1
 expected=$2
 n=0
 while [ ! -s "$control/pid" ] && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n+1)); done
@@ -205,17 +228,37 @@ while [ ! -s "$control/pid" ] && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n+1)); don
 read -r pid < "$control/pid" || :
 case "$pid" in ''|*[!0-9]*) exit 1;; esac
 [ "$pid" = "$expected" ] && [ "$pid" -gt 1 ] || exit 1
+crewship_since=$(script_start "$pid")
 /bin/kill -KILL -- "-$pid" 2>/dev/null || :
 n=0
 while [ "$n" -lt 20 ]; do
   script_group_empty "$pid"
   status=$?
-  [ "$status" -eq 0 ] && exit 0
+  [ "$status" -eq 0 ] && break
   [ "$status" -eq 3 ] || exit 1
   sleep 0.05
   n=$((n+1))
 done
-exit 1
+[ "$status" -eq 0 ] || exit 1
+script_end_detached() {
+  [ -n "$crewship_since" ] || return 0
+  later=$(cat /proc/[0-9]*/stat 2>/dev/null | awk -v since="$crewship_since" '
+    { s=$0; pid=s; sub(/ .*/, "", pid); if (s !~ /^[0-9]+ \(.*\) [A-Za-z] / || s ~ /^[0-9]+ \(tmux: server\) /) next
+      sub(/^.*\) /, "", s); split(s, f, " "); if (f[20] + 0 >= since + 0) printf " %s:%s", pid, f[20] }')
+  for left in $(` + orchestrator.ProcessesWithEnv("$later", orchestrator.ScriptControlEnv+"=$control") + `); do
+    [ "$(script_start "${left%%:*}")" = "${left#*:}" ] && /bin/kill -KILL "${left%%:*}" 2>/dev/null
+  done
+}
+script_left() {
+` + orchestrator.LeftProcessProbe(scriptMark("'\"$control\"'"), "/proc") + `
+}
+n=0
+until script_end_detached; [ "$(script_left)" = NOTHING ]; do
+  # what is just being ended, here or by the stop of the agent, needs a moment
+  [ "$n" -lt 7 ] || exit 6
+  sleep 0.2
+  n=$((n+1))
+done
 `
 
 // Stable-path/observable-replacement contract, not atomic hostile-same-UID

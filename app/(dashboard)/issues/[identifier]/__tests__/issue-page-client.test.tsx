@@ -68,14 +68,17 @@ const ISSUE = {
   labels: [],
 }
 
+const originalURL = window.location.href
+beforeEach(() => {
+  window.history.replaceState(null, "", "/issues/OPS-4")
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.history.replaceState(null, "", originalURL)
+})
+
 describe("<IssuePageClient> — identifier resolution (static-export regression)", () => {
   beforeEach(() => {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { ...window.location, pathname: "/issues/OPS-4", href: "https://x/issues/OPS-4" },
-    })
-
     global.fetch = vi.fn((url: string) => {
       const u = String(url)
       if (u.includes("/api/v1/issues/OPS-4")) {
@@ -89,8 +92,6 @@ describe("<IssuePageClient> — identifier resolution (static-export regression)
       return Promise.resolve({ ok: true, json: () => Promise.resolve([]) }) as unknown as Promise<Response>
     }) as unknown as typeof fetch
   })
-
-  afterEach(() => vi.restoreAllMocks())
 
   it("fetches the real issue (OPS-4 from the URL), not the '_' placeholder", async () => {
     render(<IssuePageClient />)
@@ -145,16 +146,7 @@ describe("<IssuePageClient> — identifier resolution (static-export regression)
 })
 
 describe("<IssuePageClient> — creator attribution", () => {
-  // Object.defineProperty is not a Vitest mock — restoreAllMocks() won't
-  // undo it, so capture the real descriptor and put it back after each
-  // test to keep the override from leaking into other suites.
-  const originalLocation = Object.getOwnPropertyDescriptor(window, "location")
   const setupFetch = (issue: Record<string, unknown>) => {
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { ...window.location, pathname: "/issues/OPS-4", href: "https://x/issues/OPS-4" },
-    })
     global.fetch = vi.fn((url: string) => {
       const u = String(url)
       if (u.includes("/api/v1/issues/OPS-4")) {
@@ -163,11 +155,6 @@ describe("<IssuePageClient> — creator attribution", () => {
       return Promise.resolve({ ok: true, json: () => Promise.resolve([]) }) as unknown as Promise<Response>
     }) as unknown as typeof fetch
   }
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    if (originalLocation) Object.defineProperty(window, "location", originalLocation)
-  })
 
   it("shows 'Created by' with an agent badge for an agent-created issue", async () => {
     setupFetch({

@@ -121,7 +121,7 @@ func TestProvisionStopAfterSlotAcquired(t *testing.T) {
 	}
 	h.Stop()
 	h.runProvisioning(id, ws, cfg, "", "", job)
-	if job.Status != "failed" || !strings.Contains(job.Error, "canceled") || h.rateLimiter.running[ws] != 0 {
+	if job.Status != "failed" || !strings.Contains(job.Error, "it was stopped before it finished") || h.rateLimiter.running[ws] != 0 {
 		t.Fatalf("status=%s err=%s slots=%d", job.Status, job.Error, h.rateLimiter.running[ws])
 	}
 }

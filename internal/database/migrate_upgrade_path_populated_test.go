@@ -45,18 +45,13 @@ func TestUpgradePath_V139WithDataMigratesToHead(t *testing.T) {
 	// upgrade and would quietly bless the broken one.
 	t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8)) // 64 hex chars
 
-	dir := t.TempDir()
-	db, err := sql.Open("sqlite", dir+"/upgrade.db")
+	db, err := sql.Open("sqlite", beforeMigrationPath(t, 140))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer db.Close()
 	ctx := context.Background()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	if err := applyMigrationsUpTo(ctx, db, 139, quiet); err != nil {
-		t.Fatalf("land schema at v139: %v", err)
-	}
 
 	// ── seed a workspace's worth of legacy rows ───────────────────────────────
 	const (
@@ -251,8 +246,7 @@ func countRows(t *testing.T, db *sql.DB, table string) int {
 // to upgrade an existing schema. If that guard is ever removed, the reasoning
 // behind it lives here.
 func TestUpgradePath_KeylessUpgradePoisonsTheJournalChain(t *testing.T) {
-	dir := t.TempDir()
-	db, err := sql.Open("sqlite", dir+"/keyless.db")
+	db, err := sql.Open("sqlite", beforeMigrationPath(t, 140))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -260,9 +254,6 @@ func TestUpgradePath_KeylessUpgradePoisonsTheJournalChain(t *testing.T) {
 	ctx := context.Background()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	if err := applyMigrationsUpTo(ctx, db, 139, quiet); err != nil {
-		t.Fatalf("land schema at v139: %v", err)
-	}
 	const wsID = "ws_keyless"
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO workspaces (id, name, slug) VALUES (?,?,?)`, wsID, "Keyless", "keyless"); err != nil {

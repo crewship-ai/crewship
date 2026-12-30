@@ -33,6 +33,7 @@ import type {
   TraceTriggerNodeData,
 } from "@/lib/trace/types"
 import { isAlreadyDecidedError, waitpointDecide } from "@/lib/api/waitpoints"
+import { approvedText } from "@/lib/approval-outcome"
 import { HEATMAP_BORDER_CLASS } from "@/lib/trace/percentile-heatmap"
 import { StepHoverCard } from "./step-hover-card"
 
@@ -457,7 +458,7 @@ function WaitpointActions({
     try {
       const res = await waitpointDecide(waitpoint.workspaceId, waitpoint.token, approved)
       if (res.ok) {
-        toast.success(approved ? "Approved" : "Denied")
+        toast.success(approved ? approvedText(res) : "Denied")
         if (mountedRef.current) setResolution(approved ? "approved" : "denied")
       } else if (isAlreadyDecidedError(res.status, res.error)) {
         // Someone else decided first — swap to the resolved state

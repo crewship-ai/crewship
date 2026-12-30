@@ -60,6 +60,11 @@ func (h *JournalHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.readOnce(r, &q); err != nil {
+		h.logger.Error("journal reader lookup failed", "err", err)
+		replyError(w, http.StatusInternalServerError, "journal list failed")
+		return
+	}
 	entries, next, err := journal.List(r.Context(), h.db, q)
 	if err != nil {
 		if errors.Is(err, journal.ErrInvalidCursor) {
@@ -71,11 +76,58 @@ func (h *JournalHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	surface := chataudience.SurfaceJournalList
+	if q.FTSQuery != "" {
+		surface = chataudience.SurfaceJournalSearch
+	}
+	if entries, err = h.releaseOnce(r, workspaceID, surface, entries); err != nil {
+		h.logger.Error("journal list: release", "err", err)
+		replyError(w, http.StatusInternalServerError, "journal list failed")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries":     costAwareEntries(r.Context(), entries),
 		"next_cursor": next,
 		"count":       len(entries),
 	})
+}
+
+// releaseJournal keeps the entries the person may read now, without the text
+// that is not theirs, and records the ones only their role opens; without that
+// record nothing leaves. It is the last step before entries are used in an
+// answer.
+func releaseJournal(r *http.Request, release *chataudience.JournalRelease, workspaceID string, surface chataudience.Surface, entries []journal.Entry) ([]journal.Entry, error) {
+	viewerID := ""
+	if user := UserFromContext(r.Context()); user != nil {
+		viewerID = user.ID
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
+	}
+	readable, err := release.Read(r.Context(), workspaceID, viewerID, surface, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]journal.Entry, 0, len(entries))
+	for _, e := range entries {
+		withText, ok := readable[e.ID]
+		if !ok {
+			continue
+		}
+		if !withText {
+			e = journal.WithholdText(e)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (h *JournalHandler) releaseOnce(r *http.Request, workspaceID string, surface chataudience.Surface, entries []journal.Entry) ([]journal.Entry, error) {
+	release := chataudience.NewJournalRelease(h.db)
+	defer release.Close()
+	return releaseJournal(r, release, workspaceID, surface, entries)
 }
 
 // Stream serves GET /api/v1/journal/stream. Implements Server-Sent Events:
@@ -167,6 +219,11 @@ func (h *JournalHandler) Stream(w http.ResponseWriter, r *http.Request) {
 	// iteration because List is ordered DESC). Pages are collected
 	// then emitted in chronological order so the client timeline
 	// appends in the right direction across page boundaries.
+	// Every entry is decided again right before it is written, because a right
+	// can be lost while a batch is on its way.
+	release := chataudience.NewJournalRelease(h.db)
+	defer release.Close()
+
 	const seedPageSize = 50
 	const maxSeedPages = 10 // 500-entry replay ceiling per resume
 	seedQuery := q
@@ -242,7 +299,15 @@ func (h *JournalHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		if !auth.StreamCredentialCurrent(r.Context()) {
 			return
 		}
-		writeSSEEvent(r.Context(), w, "entry", e)
+		current, err := releaseJournal(r, release, workspaceID, chataudience.SurfaceJournalStream, []journal.Entry{e})
+		if err != nil {
+			h.logger.Error("journal stream: release", "err", err)
+			return
+		}
+		if len(current) == 0 {
+			continue
+		}
+		writeSSEEvent(r.Context(), w, "entry", current[0])
 		lastSeenTime = ts
 		lastSeenID = e.ID
 		hasWatermark = true
@@ -317,7 +382,15 @@ func (h *JournalHandler) Stream(w http.ResponseWriter, r *http.Request) {
 			if !auth.StreamCredentialCurrent(r.Context()) {
 				return false
 			}
-			writeSSEEvent(r.Context(), w, "entry", e)
+			current, err := releaseJournal(r, release, workspaceID, chataudience.SurfaceJournalStream, []journal.Entry{e})
+			if err != nil {
+				h.logger.Error("journal stream: release", "err", err)
+				return false
+			}
+			if len(current) == 0 {
+				continue
+			}
+			writeSSEEvent(r.Context(), w, "entry", current[0])
 			lastSeenTime = ts
 			lastSeenID = e.ID
 		}
@@ -510,8 +583,27 @@ func (h *JournalHandler) journalQuery(r *http.Request, workspaceID string) (jour
 		viewerID = user.ID
 	}
 	q.SourceAudienceArgs = chataudience.DecisionJournalReadArgs(viewerID)
+	q.WithheldTextSQL, q.WithheldTextArgs = chataudience.JournalTextWithheldSQL, chataudience.JournalTextWithheldArgs(viewerID)
 	h.resolveJournalRefs(r.Context(), &q)
 	return q, nil
+}
+
+// readOnce settles before a single read whether its reader reads everything. The
+// statement that decides it per entry is long, and SQLite needs more time to
+// prepare it than to answer. A stream lives longer than a role may, so it keeps
+// asking.
+func (h *JournalHandler) readOnce(r *http.Request, q *journal.Query) error {
+	viewerID := ""
+	if user := UserFromContext(r.Context()); user != nil {
+		viewerID = user.ID
+	}
+	all, err := chataudience.ReadsJournal(r.Context(), h.db, q.WorkspaceID, viewerID)
+	if err != nil || !all {
+		return err
+	}
+	q.SourceAudienceSQL, q.SourceAudienceArgs = chataudience.DecisionJournalEntrySQL, chataudience.DecisionJournalEntryArgs(viewerID)
+	q.WithheldTextSQL, q.WithheldTextArgs = "", nil
+	return nil
 }
 
 // resolveJournalRefs rewrites the crew/agent filters so they accept what
@@ -663,16 +755,10 @@ func (h *JournalHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if user := UserFromContext(r.Context()); user != nil {
 		viewerID = user.ID
 	}
-	allowed, accessErr := chataudience.CanReadDecisionJournal(r.Context(), h.db, workspaceID, entryID, viewerID)
-	if accessErr != nil {
-		replyError(w, 500, "journal get failed")
-		return
-	}
-	if !allowed {
-		replyError(w, 404, "entry not found")
-		return
-	}
-	entry, err := journal.Get(r.Context(), h.db, workspaceID, entryID)
+	entry, err := journal.Read(r.Context(), h.db, journal.Query{WorkspaceID: workspaceID,
+		SourceAudienceSQL: chataudience.DecisionJournalReadSQL, SourceAudienceArgs: chataudience.DecisionJournalReadArgs(viewerID),
+		WithheldTextSQL: chataudience.JournalTextWithheldSQL, WithheldTextArgs: chataudience.JournalTextWithheldArgs(viewerID),
+	}, entryID)
 	if err != nil {
 		h.logger.Error("journal get failed", "err", err, "entry_id", entryID)
 		replyError(w, http.StatusInternalServerError, "journal get failed")
@@ -682,15 +768,26 @@ func (h *JournalHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "entry not found")
 		return
 	}
+	released, err := h.releaseOnce(r, workspaceID, chataudience.SurfaceJournalEntry, []journal.Entry{*entry})
+	if err != nil {
+		h.logger.Error("journal get: release", "err", err, "entry_id", entryID)
+		replyError(w, http.StatusInternalServerError, "journal get failed")
+		return
+	}
+	if len(released) == 0 {
+		replyError(w, http.StatusNotFound, "entry not found")
+		return
+	}
 	// Reuse the list serializer so single-entry shape stays identical to
 	// the array form a client just paged through. The slice form is the
 	// only one that survived as the canonical serialiser.
-	writeJSON(w, http.StatusOK, costAwareEntries(r.Context(), []journal.Entry{*entry})[0])
+	writeJSON(w, http.StatusOK, costAwareEntries(r.Context(), released)[0])
 }
 
-// Count serves GET /api/v1/journal/count. Returns the total number of
+// Count serves GET /api/v1/journal/count. Returns the number of
 // entries matching the same query parameters as List, ignoring cursor
-// and limit. The UI uses this to render result-set badges that stay
+// and limit. It stops at journal.CountLimit and then says capped. The
+// UI uses this to render result-set badges that stay
 // honest under filter changes — without it the only way to know the
 // total was to page through every entry.
 func (h *JournalHandler) Count(w http.ResponseWriter, r *http.Request) {
@@ -723,13 +820,18 @@ func (h *JournalHandler) Count(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.readOnce(r, &q); err != nil {
+		h.logger.Error("journal reader lookup failed", "err", err)
+		replyError(w, http.StatusInternalServerError, "journal count failed")
+		return
+	}
 	n, err := journal.Count(r.Context(), h.db, q)
 	if err != nil {
 		h.logger.Error("journal count failed", "err", err)
 		replyError(w, http.StatusInternalServerError, "journal count failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": n})
+	writeJSON(w, http.StatusOK, map[string]any{"total": min(n, journal.CountLimit), "capped": n > journal.CountLimit})
 }
 
 // Spend serves GET /api/v1/journal/spend — the #1404 cost rollup.
@@ -832,14 +934,20 @@ func (h *JournalHandler) SetPriority(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "lookup failed")
 		return
 	}
-	if existing == nil {
-		replyError(w, http.StatusNotFound, "entry not found")
-		return
-	}
-
 	actorID := ""
 	if u := UserFromContext(r.Context()); u != nil {
 		actorID = u.ID
+	}
+	// An entry the caller may not read does not exist for them.
+	readable, err := chataudience.CanReadDecisionJournal(r.Context(), h.db, workspaceID, entryID, actorID)
+	if err != nil {
+		h.logger.Error("journal priority: reader", "err", err, "entry_id", entryID)
+		replyError(w, http.StatusInternalServerError, "lookup failed")
+		return
+	}
+	if existing == nil || !readable {
+		replyError(w, http.StatusNotFound, "entry not found")
+		return
 	}
 
 	// #1369: `priority` is deliberately OUTSIDE the journal hash-chain (the chain
@@ -903,12 +1011,23 @@ func (h *JournalHandler) SetPriority(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("journal priority: audit emit failed", "err", emitErr, "entry_id", entryID)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"id":       entryID,
 		"priority": string(prio),
 		"reason":   body.Reason,
 		"previous": string(existing.Priority),
-	})
+	}
+	if prio == journal.PriorityPin || prio == journal.PriorityPermanent {
+		shared, err := chataudience.JournalText{WorkspaceID: workspaceID, EntryType: string(existing.Type),
+			TraceID: existing.TraceID, MissionID: existing.MissionID, Refs: existing.Refs, Payload: existing.Payload, Summary: existing.Summary}.IsWorkspaceWide(r.Context(), h.db)
+		if err != nil {
+			h.logger.Warn("journal priority: read chat audience", "err", err, "entry_id", entryID)
+		}
+		if err != nil || !shared {
+			out["notice"] = "The marker is saved, but this text comes from a person's chat, so it is not copied to the crew's memory. The whole crew reads that."
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // recordPriorityChange flips journal_entries.priority and appends the change to

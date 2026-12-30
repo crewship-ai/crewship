@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/testutil/emptycrew"
 )
 
 var chatOutputFiles = map[string]string{
@@ -50,8 +51,8 @@ func (o *outputOps) CopyFrom(ctx context.Context, id, srcPath string) (io.ReadCl
 }
 
 func (o *outputOps) CopyToPath(_ context.Context, containerID string, spec backup.ExtractSpec, content io.Reader) error {
-	o.written = append(o.written, containerID+":"+spec.Dest)
-	if spec.Dest != backup.ContainerOutputPath {
+	o.written = append(o.written, containerID+":"+emptycrew.Dest(spec.Dest))
+	if emptycrew.Dest(spec.Dest) != backup.ContainerOutputPath {
 		_, _ = io.Copy(io.Discard, content)
 		return nil
 	}
@@ -131,7 +132,7 @@ func TestE2E_ForkedRestoreMovesOutputChatAttachmentsToTheirNewIDs(t *testing.T) 
 		t.Fatalf("bundle reports %d chat attachments missing; the /output section must carry them", n)
 	}
 
-	fork, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	fork, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, AsWorkspace: "files-copy", Actor: actor,
 		DockerOps: &outputOps{}, ContainerFor: containerFor, AttachmentRoot: blobRoot,
 	})
@@ -179,7 +180,7 @@ func TestE2E_ForkedRestoreMovesOutputChatAttachmentsToTheirNewIDs(t *testing.T) 
 	}
 
 	resumeOps := &outputOps{}
-	if _, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	if _, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, FilesOnly: true, ResumeWorkspaceID: fork.RestoredWorkspaceID,
 		Actor: actor, DockerOps: resumeOps, ContainerFor: containerFor,
 	}); err != nil {

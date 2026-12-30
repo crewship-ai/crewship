@@ -85,6 +85,7 @@ func TestIssueRuleOpensOneIssueAndRendersTheEvent(t *testing.T) {
 	opener := &recordingOpener{}
 	reg := NewRegistry(nil, nil, Options{})
 	reg.SetIssueOpener(opener)
+	reg.SetEventReaders(func(context.Context, journal.Entry) (bool, string, error) { return true, "", nil })
 	reg.Load([]Resolved{issueRule("a_issue", "ws_1", string(journal.EntryPagePanelUpdated))})
 
 	reg.Observer([]journal.Entry{pageEntry("ws_1", nil)})
@@ -106,6 +107,32 @@ func TestIssueRuleOpensOneIssueAndRendersTheEvent(t *testing.T) {
 		t.Errorf("DedupeKey = %q, want it carried through verbatim", got.DedupeKey)
 	case got.Context["page_id"] != "pg_1":
 		t.Errorf("Context = %v, want the opener's own detail carried through", got.Context)
+	}
+}
+
+// Everybody opens an issue. When not everybody may read the event, or nobody can
+// tell, the issue comes without its text and says where the event is.
+func TestIssueRuleKeepsAConversationOut(t *testing.T) {
+	for name, readers := range map[string]EventReaders{
+		"one chat": func(context.Context, journal.Entry) (bool, string, error) { return false, "chat", nil },
+		"unknown":  nil,
+		"error":    func(context.Context, journal.Entry) (bool, string, error) { return true, "", errors.New("no database") },
+	} {
+		opener := &recordingOpener{}
+		reg := NewRegistry(nil, nil, Options{})
+		reg.SetIssueOpener(opener)
+		reg.SetEventReaders(readers)
+		reg.Load([]Resolved{issueRule("a_issue", "ws_1", string(journal.EntryPagePanelUpdated))})
+		entry := pageEntry("ws_1", nil)
+		entry.ID = "entry-1"
+		reg.Observer([]journal.Entry{entry})
+		if n := reg.Flush(context.Background()); n != 1 || opener.n() != 1 {
+			t.Fatalf("%s: opened %d issues", name, n)
+		}
+		got := opener.at(0)
+		if strings.Contains(got.Title, "sluzby") || got.Title == "" || !strings.Contains(got.Body, "/activity?entry=entry-1") {
+			t.Errorf("%s: title %q, body %q", name, got.Title, got.Body)
+		}
 	}
 }
 

@@ -6,16 +6,17 @@ stability: stable
 tag: Stable
 ---
 
-A new project artifact in the Artifacts library starts private to you. This
+A new project artifact in the Artifacts library starts private.
+[Workspace owners and admins](#workspace-owners-and-admins) can still read it. This
 page covers how to let other people in: sharing a version, giving people a level of
 access, filing artifacts in shared folders, and checking who can open what.
 
 <Note>
-Project artifacts in the Artifacts library at `/artifacts` need the `artifact_projects` workspace flag. It is on by default; if a
-workspace manager turned it off, turn it back on with:
+Project artifacts in the Artifacts library at `/artifacts` need the `artifact_projects` workspace flag. It is on by default.
+A workspace owner or admin can turn it back on with
 
 ```bash
-crewship feature-flag inherit artifact_projects
+crewship feature-flag enable artifact_projects
 ```
 
 Sharing itself has no separate flag. Leave `NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK`

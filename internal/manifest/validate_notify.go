@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -147,6 +148,10 @@ func (v *validator) checkComposioGrants(scope string, grants []ComposioToolkitGr
 		if g.Mode != "" && !composioGrantModes[g.Mode] {
 			v.errf("%s: composio_toolkits[%s].mode %q invalid (allowed: full, read, custom)",
 				scope, g.Toolkit, g.Mode)
+		}
+		if g.Mode == "custom" && g.Tools != nil && !slices.ContainsFunc(g.Tools, func(t string) bool { return strings.TrimSpace(t) != "" }) {
+			v.errf("%s: composio_toolkits[%s].tools is empty: name at least one tool, or leave tools out to keep the list the agent has; to take the app away, remove it here and set it to Off in Integrations → Tools",
+				scope, g.Toolkit)
 		}
 	}
 }

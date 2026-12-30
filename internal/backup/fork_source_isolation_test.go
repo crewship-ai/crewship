@@ -117,7 +117,7 @@ func TestForkedRestore_SourceIsolationAndReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
-	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "e2e-ws-isolation-fork",
 	})
 	if err != nil {

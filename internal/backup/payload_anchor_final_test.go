@@ -36,7 +36,7 @@ func TestPayloadParentAnchor_RefusesForeignCrewRow(t *testing.T) {
 	})
 	p := plaintextBundleFromDump(t, forged, nil)
 	for _, dry := range []bool{true, false} {
-		_, err := RestoreBackup(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: dry})
+		_, err := RestoreConfirmed(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: dry})
 		if !errors.Is(err, ErrPayloadWorkspaceMismatch) {
 			t.Fatalf("dry=%v: err = %v, want ErrPayloadWorkspaceMismatch", dry, err)
 		}
@@ -50,7 +50,7 @@ func TestPayloadParentAnchor_RefusesForeignCrewRow(t *testing.T) {
 
 	// The same forgery is refused on a fork too: the foreign crew is not
 	// carried, so RemapIDs would leave the row pointing at it.
-	_, err = RestoreBackup(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true, AsWorkspace: "forked-mine"})
+	_, err = RestoreConfirmed(ctx, target, RestoreOptions{Path: p, Actor: covAdminActor(), DryRun: true, AsWorkspace: "forked-mine"})
 	if !errors.Is(err, ErrPayloadWorkspaceMismatch) {
 		t.Fatalf("fork: err = %v, want ErrPayloadWorkspaceMismatch", err)
 	}
@@ -128,11 +128,14 @@ func TestPayloadParentAnchor_RoundTripPasses(t *testing.T) {
 	}
 	p := plaintextBundleFromDump(t, dump, nil)
 	fresh := openMigratedDBCov(t)
-	if _, err := RestoreBackup(ctx, fresh, RestoreOptions{Path: p, Actor: covAdminActor()}); err != nil {
+	if _, err := RestoreConfirmed(ctx, fresh, RestoreOptions{Path: p, Actor: covAdminActor()}); err != nil {
 		t.Fatalf("restore onto a fresh instance: %v", err)
 	}
-	if n := countRows(t, fresh, `SELECT COUNT(*) FROM crew_members WHERE crew_id = ?`, crew); n != 1 {
-		t.Fatalf("restored member rows = %d, want 1", n)
+	if n := countRows(t, fresh, `SELECT COUNT(*) FROM crews WHERE id = ?`, crew); n != 1 {
+		t.Fatalf("restored crews = %d, want 1", n)
+	}
+	if n := countRows(t, fresh, `SELECT COUNT(*) FROM crew_members WHERE crew_id = ?`, crew); n != 0 {
+		t.Fatalf("restored member rows = %d, want 0", n)
 	}
 }
 

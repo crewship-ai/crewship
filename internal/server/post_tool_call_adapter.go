@@ -18,7 +18,7 @@
 // *hooks.BlockedError. We log + journal them — the tool call has already
 // executed (this is EventPostToolCall, not pre), so hard-aborting the
 // in-flight CLI process would require a wider orchestrator-stdin refactor.
-// The block interrupts the NEXT tool call.
+// Nothing holds the next tool call either: a person learns of it in the inbox.
 package server
 
 import (
@@ -176,8 +176,8 @@ func (o *postToolCallObserver) Observe(obs orchestrator.ToolCallObservation) {
 		o.routeSampledVerdict(pctx, obs, *sample.Verdict)
 	}
 
-	// The interrupt, kept exactly as before: a block fires a hook.blocked
-	// journal entry so the operator sees the tool sequence was cut short.
+	// A denial in block mode gets a hook.blocked journal entry of its own. It
+	// stops nothing: the call it is about has run, and no later call waits for it.
 	// Direct nil check, NOT errors.As: Sample.Blocked is a concrete
 	// *hooks.BlockedError, and a typed-nil error interface would make As
 	// return true while handing back a nil pointer.
@@ -198,10 +198,9 @@ func (o *postToolCallObserver) Observe(obs orchestrator.ToolCallObservation) {
 				Severity:    journal.SeverityWarn,
 				ActorType:   journal.ActorSystem,
 				ActorID:     be.HookID,
-				Summary:     "behavior monitor blocked next tool call (sampled)",
+				Summary:     "behavior monitor denied a tool call that had already run (sampled)",
 				Payload: map[string]any{
 					"tool":     obs.ToolName,
-					"message":  be.Result.Message,
 					"source":   "behaviorhook_sampled",
 					"hook_id":  be.HookID,
 					"agent_id": obs.AgentID,
@@ -252,10 +251,12 @@ func (o *postToolCallObserver) routeSampledVerdict(ctx context.Context, obs orch
 	case gatekeeper.BehaviorDeny, gatekeeper.BehaviorEscalate:
 		severity = journal.SeverityWarn
 	}
+	// The reason is in the keeper_requests row and the inbox item. It describes
+	// what the agent was doing, which may be a person's chat, and every member
+	// reads the journal.
 	payload := map[string]any{
 		"tool":            obs.ToolName,
 		"decision":        string(res.Decision),
-		"reason":          res.Reason,
 		"risk_score":      res.RiskScore,
 		"policy_decision": string(res.PolicyDecision),
 		"source":          "behaviorhook_sampled",

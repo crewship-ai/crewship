@@ -307,7 +307,8 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	// shows up in the Timeline even before the gatekeeper has decided.
 	// Pairs with keeper.decision below — both share `request_id` in
 	// payload so the UI can collapse a request+decision pair into a
-	// single visual row when needed.
+	// single visual row when needed. The stated intent can repeat what a
+	// person asked in their chat; it stays in keeper_requests.
 	if _, jerr := h.journal.Emit(r.Context(), journal.Entry{
 		WorkspaceID: body.WorkspaceID,
 		CrewID:      body.RequestingCrewID,
@@ -322,7 +323,6 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 			"credential_id":   body.CredentialID,
 			"credential_name": credName,
 			"security_level":  secLevel,
-			"intent":          body.Intent,
 			"task_id":         body.TaskID,
 		},
 		Refs: map[string]any{"keeper_request_id": reqID, "credential_id": body.CredentialID},
@@ -331,6 +331,7 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var gkResp keeper.GatekeeperResponse
+	var read map[string]any // about the judge, see judgeRecord
 	if approvedVia != nil {
 		// A human already ruled on this exact ask (agent, credential, request
 		// type): the approval WAS the judgement, and re-judging would
@@ -343,8 +344,9 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 			RiskScore: approvedVia.RiskScore,
 		}
 	} else {
-		// Load agent's recent conversation history for Keeper context
-		convHistory := h.loadConversationHistory(r.Context(), body.RequestingAgentID)
+		// Load the conversation of the asking run for Keeper context
+		convHistory, why := h.conversationHistory(r.Context(), body.WorkspaceID, body.RequestingAgentID, body.RequestingRunID)
+		from := h.escalateFrom()
 
 		// Run gatekeeper evaluation. (body.Intent was scrubbed at the top of the
 		// handler — before `req` copied it — see the note there.)
@@ -356,12 +358,13 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 			AgentName:          agentName,
 			CrewName:           crewName,
 			ConvHistory:        convHistory,
+			NeedsConversation:  true,
 			Evidence:           facts,
 			HardGate:           hardGate,
 			EvidenceFacts:      factKeys,
 			EvidenceInPrompt:   inPrompt,
 			PromptBudgetTokens: h.promptBudget(),
-			EscalateFrom:       h.escalateFrom(),
+			EscalateFrom:       from,
 		}
 
 		judgeStart := time.Now()
@@ -395,6 +398,7 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 				RiskScore: 10,
 			}
 		}
+		read = judgeRecord(gkResp, why, from)
 	}
 
 	// A judge may finish after its calling run. Persist a system denial through
@@ -504,9 +508,10 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 				"credential_id":   body.CredentialID,
 				"credential_name": credName,
 				"decision":        gkResp.Decision,
-				"reason":          gkResp.Reason,
 				"risk_score":      gkResp.RiskScore,
 				"security_level":  secLevel,
+				// The reason stays in keeper_requests: it can repeat the
+				// intent, and every member reads the journal.
 			}
 			if approvedVia != nil {
 				// The chain matters more than the verdict alone: this ALLOW
@@ -514,6 +519,9 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 				// the approval was spent here (#2574).
 				p["approval_request_id"] = approvedVia.RequestID
 				p["approved_by_user_id"] = approvedVia.ApproverID
+			}
+			for field, value := range read {
+				p[field] = value
 			}
 			return p
 		}(),
@@ -661,9 +669,7 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 			"request_type":    "access",
 			"agent_name":      agentName,
 			"credential_name": credName,
-			"intent":          body.Intent,
 			"decision":        gkResp.Decision,
-			"reason":          gkResp.Reason,
 			"risk_score":      gkResp.RiskScore,
 			"decided_at":      now,
 		})
@@ -679,6 +685,9 @@ func (h *KeeperHandler) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		Decision:  keeper.Decision(gkResp.Decision),
 		Reason:    gkResp.Reason,
 		RiskScore: gkResp.RiskScore,
+	}
+	if approvedVia != nil {
+		result.Reason = keeperApprovalReason(approvedVia, body.RequestingRunID)
 	}
 	writeJSON(w, http.StatusOK, result)
 }

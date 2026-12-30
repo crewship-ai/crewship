@@ -1,12 +1,17 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/episodic"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -48,10 +53,31 @@ type MemoryHybridSearchHandler struct {
 	embedder episodic.Embedder
 	provider WorkspaceMemoryProvider
 	journal  journal.Emitter
+	keySeed  []byte
 }
 
 func NewMemoryHybridSearchHandler(db *sql.DB, logger *slog.Logger) *MemoryHybridSearchHandler {
-	return &MemoryHybridSearchHandler{db: db, logger: logger, journal: noopEmitter{}}
+	seed := make([]byte, 32)
+	_, _ = rand.Read(seed)
+	return &MemoryHybridSearchHandler{db: db, logger: logger, journal: noopEmitter{}, keySeed: seed}
+}
+
+// SetQueryKeySeed makes query keys survive a restart. Without it they are only
+// comparable within one process.
+func (h *MemoryHybridSearchHandler) SetQueryKeySeed(secret string) {
+	if secret != "" {
+		h.keySeed = []byte(secret)
+	}
+}
+
+// queryKey stands in for the query in memory.searched. The whole workspace can
+// read that entry, and an agent's query repeats what a person asked it. The key
+// tells two queries apart, which is all the scoring needs, and is keyed so that
+// a guessed query cannot be checked against it.
+func (h *MemoryHybridSearchHandler) queryKey(workspaceID, query string) string {
+	mac := hmac.New(sha256.New, h.keySeed)
+	mac.Write([]byte("memory-search-query\x00" + workspaceID + "\x00" + strings.ToLower(strings.TrimSpace(query))))
+	return hex.EncodeToString(mac.Sum(nil)[:12])
 }
 
 // SetJournal wires the journal emitter used to record memory.searched
@@ -106,6 +132,9 @@ func (h *MemoryHybridSearchHandler) Search(w http.ResponseWriter, r *http.Reques
 	wsID := WorkspaceIDFromContext(r.Context())
 	if wsID == "" {
 		replyError(w, http.StatusUnauthorized, "workspace required")
+		return
+	}
+	if refuseMemoryText(w, r, "") {
 		return
 	}
 	user := UserFromContext(r.Context())
@@ -225,7 +254,7 @@ func (h *MemoryHybridSearchHandler) Search(w http.ResponseWriter, r *http.Reques
 			Severity:    journal.SeverityInfo,
 			Summary:     "memory search returned " + strconv.Itoa(len(hits)) + " hit(s)",
 			Payload: map[string]any{
-				"query":         body.Query,
+				"query_key":     h.queryKey(wsID, body.Query),
 				"scope":         string(scope),
 				"hit_count":     len(hits),
 				"hit_chunk_ids": hitIDs,

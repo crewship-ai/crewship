@@ -258,7 +258,32 @@ func TestServeHTTP_DBLookupFailureFailsClosed(t *testing.T) {
 	conn.WriteMessage(websocket.TextMessage, init)
 
 	got := readJSONFrame(t, conn)
-	if got["type"] != "error" || got["message"] != "access denied" {
+	if got["type"] != "error" || got["code"] != "access_denied" || got["message"] != accessDeniedMessage {
 		t.Errorf("expected access denied, got %+v", got)
+	}
+}
+
+// When the check itself fails nobody was refused: the answer does not send a
+// member to an admin, and the client keeps offering to reconnect.
+func TestServeHTTP_FailedAccessCheckIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	v := newTestValidator(t)
+	db := testutil.MigratedDB(t)
+	h := New(&closableInteractiveMock{mockContainer: &mockContainer{state: "running"}, conn: newPipeConn()}, v, db.DB, silentLogger(), nil)
+	mustExec(t, db.DB, `ALTER TABLE crew_members RENAME TO crew_members_away`)
+
+	tok, err := v.IssueWSTicket("u1", "test-session", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := dialTerminal(t, h)
+	authMsg, _ := json.Marshal(map[string]string{"type": "auth", "token": tok})
+	conn.WriteMessage(websocket.TextMessage, authMsg)
+	init, _ := json.Marshal(map[string]any{"mode": "shell", "crew_id": "c1", "crew_slug": "c"})
+	conn.WriteMessage(websocket.TextMessage, init)
+
+	got := readJSONFrame(t, conn)
+	if _, coded := got["code"]; got["type"] != "error" || coded || got["message"] != "access could not be checked, try again" {
+		t.Errorf("failed check answered %+v", got)
 	}
 }

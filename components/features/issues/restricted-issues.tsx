@@ -10,7 +10,7 @@ import { STATUS_TEXT } from "./issues-view-model"
 import { SharedIssueDelete } from "./shared-issue-delete"
 import { SharedProjectDetails } from "./shared-project-details"
 import { useEffect, useId, useRef, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query"
 import { z } from "zod"
 import { apiFetch } from "@/lib/api-fetch"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
@@ -61,9 +61,44 @@ function useIssueRequest() {
   }
 }
 
+const OPENING_KEYS = ["restricted-issues", "restricted-issue-projects", "restricted-issue-comments"]
+/** Everything one opening read. Its keys start like those of the whole page, [name, person, workspace], so that others can refresh them. */
+const readBy = (opening: unknown) => ({ predicate: ({ queryKey }: { queryKey: QueryKey }) => OPENING_KEYS.includes(String(queryKey[0])) && queryKey[3] === opening })
+
+/** The server refused what was asked for with `queryKey`: nothing read before that is shown again without a new answer. */
+function forgetRefused(client: QueryClient, queryKey: QueryKey, everything = false) {
+  const cache = client.getQueryCache()
+  const refused = cache.findAll(everything ? readBy(queryKey[3]) : { queryKey, exact: true })
+  // What is on screen now keeps its query, without the answer; the rest goes.
+  for (const query of refused) if (query.isActive()) query.setState({ data: undefined, dataUpdatedAt: 0, status: "pending" }); else cache.remove(query)
+}
+
+/**
+ * One opening of the page, for one person and workspace. What it read is kept only for it: access can end while a Guest
+ * is on another page, so coming back shows nothing until the server has answered again.
+ */
+function useOpening(client: QueryClient): string {
+  const [opening] = useState(() => randomUUIDv4())
+  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    clearTimeout(leaving.current)
+    // Once everything on the page has let go of it.
+    return () => { leaving.current = setTimeout(() => client.removeQueries(readBy(opening))) }
+  }, [client, opening])
+  return opening
+}
+
 /** Guests use dedicated project projections and never mount the trusted board. */
 export function RestrictedIssues({ identifier }: { identifier?: string | null }) {
+  const { workspaceId } = useWorkspace()
+  const { data: session } = useSession()
+  return <OpenedIssues key={JSON.stringify([session?.user.id, workspaceId, identifier])} identifier={identifier} />
+}
+
+function OpenedIssues({ identifier }: { identifier?: string | null }) {
   const router = useRouter()
+  const client = useQueryClient()
+  const opening = useOpening(client)
   const { workspaceId } = useWorkspace()
   const { data: session } = useSession()
   const context = useAccessContext()
@@ -91,39 +126,43 @@ export function RestrictedIssues({ identifier }: { identifier?: string | null })
   const setOffset = (next: number) => setFilter({ ...currentFilter, offset: next })
   const base = workspaceId ? `/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/restricted-issues` : ""
   const query = useQuery<Issue[]>({
-    queryKey: ["restricted-issues", session?.user.id, workspaceId, identifier, offset, q],
+    queryKey: ["restricted-issues", session?.user.id, workspaceId, opening, identifier, offset, q],
     enabled: !!workspaceId && !!session?.user.id && !searchBlocked, retry: false, refetchInterval: searchBlocked ? false : 15_000,
-    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === session?.user.id && previousQuery?.queryKey[2] === workspaceId && previousQuery?.queryKey[3] === identifier ? previous : undefined,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal, queryKey }) => {
       const params = new URLSearchParams({ limit: "100", offset: String(offset) })
       if (q) params.set("q", q)
       const path = identifier ? `${base}/${requireApiPathSegment(identifier)}` : `${base}?${params}`
       const response = await apiFetch(path, { signal })
       if (!response.ok) {
-        if (!signal.aborted && [401, 403, 404].includes(response.status)) setLastView(previous => previous?.scope === filterScope && previous.identifier === identifier ? null : previous)
+        if (!signal.aborted && [401, 403, 404].includes(response.status)) {
+          forgetRefused(client, queryKey, true)
+          setLastView(null)
+        }
         if (!identifier && response.status === 429 && !signal.aborted) setCooldown({ scope: filterScope, until: Date.now() + sharedSearchRetrySeconds(response.headers.get("Retry-After")) * 1000 })
         throw new IssueReadError(response.status, response.status === 404 ? "Access unavailable" : "Issues unavailable")
       }
       const data = await response.json()
-      const items = identifier ? [issueSchema.parse(data)] : z.array(issueSchema).parse(data)
-      if (!signal.aborted) setLastView({ scope: filterScope, identifier, items })
-      return items
+      return identifier ? [issueSchema.parse(data)] : z.array(issueSchema).parse(data)
     },
   })
   const projects = useQuery({
-    queryKey: ["restricted-issue-projects", session?.user.id, workspaceId],
+    queryKey: ["restricted-issue-projects", session?.user.id, workspaceId, opening],
     enabled: !!base && !!session?.user.id && !identifier, retry: false, refetchInterval: 15_000,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal, queryKey }) => {
       const response = await apiFetch(`/api/v1/workspaces/${requireApiPathSegment(workspaceId!)}/restricted-issue-projects`, { signal })
+      if (!signal.aborted && [401, 403, 404].includes(response.status)) forgetRefused(client, queryKey)
       if (!response.ok) throw new IssueReadError(response.status, "Project access is unavailable")
       return z.array(projectSchema).parse(await response.json())
     },
   })
   const limited = !identifier && query.error instanceof IssueReadError && query.error.status === 429
-  // Render only a successful projection for this viewer/workspace/detail.
-  // A definitive denial clears it; React Query cache/placeholder data cannot
-  // restore denied titles on a later rate limit or failed query.
-  const visibleIssues = (query.data !== undefined || limited) && lastView?.scope === filterScope && lastView.identifier === identifier ? lastView.items : undefined
+  // What the server answered to the search and page that are chosen now. A
+  // definitive denial erases it, so a later rate limit or failed query cannot
+  // restore denied titles.
+  const issues = query.data
+  if (issues && (lastView?.items !== issues || lastView.scope !== filterScope || lastView.identifier !== identifier)) setLastView({ scope: filterScope, identifier, items: issues })
+  // Until that is known, or while searches are limited, what was shown last stays. It says nothing about the new search.
+  const visibleIssues = issues ?? ((query.isPending || limited) && lastView?.scope === filterScope && lastView.identifier === identifier ? lastView.items : undefined)
   return <main className="mx-auto w-full max-w-4xl space-y-4 p-4 md:p-6">
     {/* The page chrome is the top bar, as on every other page: the crumb,
         Back from a shared issue, Refresh on the list. */}
@@ -146,9 +185,9 @@ export function RestrictedIssues({ identifier }: { identifier?: string | null })
     {limited && <p role="status" className="text-sm text-muted-foreground">Shared issue searches are temporarily limited. Your search and current view are kept. {searchBlocked ? `Try again in ${Math.max(1, Math.ceil((until - Date.now()) / 1000))}s.` : "You can retry now."}</p>}
     {query.isPending && <p role="status">Loading shared issues…</p>}
     {!limited && query.isError && (!visibleIssues || accessLost(query.error)) && <AccessNotice kind={accessLost(query.error) ? "no-access" : "unavailable"} title="Issues unavailable" description="Your access may have changed. Retry to check your current project grants." context={context} current="issues" onRetry={() => void query.refetch()} />}
-    {!limited && (!query.isError || !accessLost(query.error)) && visibleIssues?.length === 0 && (q ? <p role="status">No matching shared issues. Try another search or clear the filter.</p> : <AccessNotice kind="no-access" title="No issues shared here" description="There are no issues in the projects shared with you on this page." context={context} current="issues" />)}
+    {!limited && (!query.isError || !accessLost(query.error)) && issues?.length === 0 && (q ? <p role="status">No matching shared issues. Try another search or clear the filter.</p> : <AccessNotice kind="no-access" title="No issues shared here" description="There are no issues in the projects shared with you on this page." context={context} current="issues" />)}
     {!limited && query.isError && visibleIssues && !accessLost(query.error) && <p role="status" className="text-sm text-muted-foreground">Issues could not be refreshed. Your current view and drafts are kept; refresh before posting.</p>}
-    {(!query.isError || !accessLost(query.error)) && visibleIssues?.map(issue => <IssueCard key={`${session?.user.id}:${workspaceId}:${issue.id}`} issue={issue} detail={!!identifier} mutationsDisabled={query.isError} base={base} userId={session?.user.id} />)}
+    {(!query.isError || !accessLost(query.error)) && visibleIssues?.map(issue => <IssueCard key={`${session?.user.id}:${workspaceId}:${issue.id}`} issue={issue} opening={opening} detail={!!identifier} mutationsDisabled={query.isError} base={base} userId={session?.user.id} />)}
     {!identifier && (!query.isError || limited) && <div className="flex gap-2">
       <Button variant="outline" disabled={searchBlocked || offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous</Button>
       <Button variant="outline" disabled={searchBlocked || (visibleIssues?.length ?? 0) < 100} onClick={() => setOffset(offset + 100)}>Next</Button>
@@ -190,7 +229,7 @@ function NewIssue({ base, projects, disabled }: { base: string; projects: Projec
   </details>
 }
 
-function IssueCard({ issue, detail, base, userId, mutationsDisabled }: { issue: Issue; detail: boolean; base: string; userId?: string; mutationsDisabled: boolean }) {
+function IssueCard({ issue, opening, detail, base, userId, mutationsDisabled }: { issue: Issue; opening: string; detail: boolean; base: string; userId?: string; mutationsDisabled: boolean }) {
   const client = useQueryClient()
   const [draft, setDraft] = useState("")
   const [audience, setAudience] = useState<{ id: string; name: string } | null>(null)
@@ -200,10 +239,11 @@ function IssueCard({ issue, detail, base, userId, mutationsDisabled }: { issue: 
   const commentId = useId()
   const path = `${base}/${requireApiPathSegment(issue.id)}`
   const comments = useQuery({
-    queryKey: ["restricted-issue-comments", userId, base, issue.id, issue.project_id], enabled: detail && issue.can_read,
+    queryKey: ["restricted-issue-comments", userId, base, opening, issue.id, issue.project_id], enabled: detail && issue.can_read,
     retry: false, refetchInterval: 15_000,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal, queryKey }) => {
       const response = await apiFetch(`${path}/comments`, { signal })
+      if (!signal.aborted && [401, 403, 404].includes(response.status)) forgetRefused(client, queryKey)
       if (!response.ok) throw new IssueReadError(response.status, "Shared comments are unavailable. Refresh to check your access.")
       const parsed = z.array(commentSchema).safeParse(await response.json())
       if (!parsed.success) throw new Error("Shared comments could not be confirmed. Refresh to try again.")

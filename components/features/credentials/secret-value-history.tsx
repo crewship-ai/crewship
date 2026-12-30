@@ -3,7 +3,7 @@
 /**
  * A secret's Value history tab (Harbor 2): replace the value, see every
  * replacement, and end a running grace period early — after which the old
- * value is gone from Crewship for good.
+ * value no longer works in Crewship. Older backups may still contain it.
  *
  * "Rotate at the service" and a replace reminder are in the design but have
  * no backend yet; they are not drawn.
@@ -139,8 +139,9 @@ export function SecretValueHistory({
         onOpenChange={(o) => { if (!o) setEnding(null) }}
         title="End the grace period now?"
         consequences={[
-          { tone: "lost", text: "The old value is removed from Crewship and stops working at once." },
-          { tone: "warn", text: "Runs still using the old value fail at their next request." },
+          { tone: "lost", text: "Crewship deletes the old value." },
+          { tone: "warn", text: "Older backups and upgrade snapshots may still contain the old value. If it leaked, revoke it at the issuing service." },
+          { tone: "warn", text: "Runs still using the old value may fail on their next request." },
           { tone: "kept", text: "The new value keeps working." },
         ]}
         confirmLabel="End grace early"

@@ -24,7 +24,7 @@ func TestDoctorRejectsUnknownWords(t *testing.T) {
 	if err := doctorCmd.Args(doctorCmd, nil); err != nil {
 		t.Fatalf("doctor refused no arguments: %v", err)
 	}
-	for _, sub := range []string{"cleanup", "execution-origins"} {
+	for _, sub := range []string{"cleanup", "execution-origins", "automation-stops"} {
 		c, _, err := doctorCmd.Find([]string{sub})
 		if err != nil || c.Name() != sub {
 			t.Errorf("subcommand %s not found: %v", sub, err)

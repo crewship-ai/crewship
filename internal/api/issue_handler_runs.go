@@ -5,6 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // issueRunDTO is one execution of an issue's work — an agent assignment
@@ -188,11 +191,13 @@ func (h *IssueHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		           AND json_extract(je.payload, '$.assignment_id') = a.id
 		         ORDER BY je.ts DESC LIMIT 1),
 		       COALESCE(a.started_at, a.created_at) AS sort_key,
- COALESCE(a.issue_brief_revision != (SELECT brief_revision FROM issue_work WHERE mission_id=?),0)
+ COALESCE(a.issue_brief_revision != (SELECT brief_revision FROM issue_work WHERE mission_id=?),0),
+ `+chataudience.AssignmentReadSQL("a")+`
 		FROM assignments a
 		LEFT JOIN agents ag ON ag.id = a.assigned_to_id`+belongsToIssue+`
 		ORDER BY sort_key DESC, a.id DESC
-		LIMIT ? OFFSET ?`, missionID, missionID, missionID, missionID, wsID, missionID, missionID, limit, offset)
+		LIMIT ? OFFSET ?`, append(append([]any{missionID, missionID, missionID, missionID}, chataudience.HandedWorkReadArgs(runViewer(r))...),
+		wsID, missionID, missionID, limit, offset)...)
 	if err != nil {
 		internalError(w, r, h.logger, "issue runs: query", err)
 		return
@@ -206,11 +211,18 @@ func (h *IssueHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 			started, finished, result, errMsg, task, runID, missionIDCol sql.NullString
 		)
 		var sortKey sql.NullString
+		var readable bool
 		if err := rows.Scan(&dto.ID, &dto.Status, &started, &finished, &result,
 			&errMsg, &task, &dto.AgentName, &dto.AgentID, &dto.AgentSlug, &missionIDCol,
-			&dto.Outcome, &dto.HardStopResult, &dto.HardStopAt, &dto.Source, &runID, &sortKey, &dto.ResultStale); err != nil {
+			&dto.Outcome, &dto.HardStopResult, &dto.HardStopAt, &dto.Source, &runID, &sortKey, &dto.ResultStale, &readable); err != nil {
 			internalError(w, r, h.logger, "issue runs: scan", err)
 			return
+		}
+		if !readable {
+			task, errMsg = sql.NullString{}, sql.NullString{}
+			if result.String != "" {
+				result.String = withheldResultText
+			}
 		}
 		dto.RunID = runID.String
 		dto.TraceID = runID.String
@@ -225,7 +237,7 @@ func (h *IssueHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		// routine run list so a verbose summary can't bloat the row.
 		dto.ResultSummary = truncateErrorForList(result.String)
 		dto.ResultTruncated = dto.ResultSummary != result.String
-		dto.ErrorMessage = truncateErrorForList(errMsg.String)
+		dto.ErrorMessage = truncateErrorForList(setupfail.RunText(errMsg.String))
 		if s, ok := parseRunTime(started.String); ok {
 			if f, ok2 := parseRunTime(finished.String); ok2 && f.After(s) {
 				dto.DurationMs = f.Sub(s).Milliseconds()
@@ -249,11 +261,12 @@ func (h *IssueHandler) RunResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result, outcome, status string
-	err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(a.result_summary,''),COALESCE(a.outcome,''),a.status
+	var readable bool
+	err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(a.result_summary,''),COALESCE(a.outcome,''),a.status,`+chataudience.AssignmentReadSQL("a")+`
  FROM assignments a JOIN missions m ON m.workspace_id=a.workspace_id
  WHERE m.identifier=? AND m.crew_id=? AND m.workspace_id=? AND a.id=?
  AND (a.mission_id=m.id OR EXISTS(SELECT 1 FROM mission_tasks t WHERE t.mission_id=m.id AND t.assignment_id=a.id))`,
-		r.PathValue("identifier"), r.PathValue("crewId"), WorkspaceIDFromContext(r.Context()), r.PathValue("runId")).Scan(&result, &outcome, &status)
+		append(chataudience.HandedWorkReadArgs(runViewer(r)), r.PathValue("identifier"), r.PathValue("crewId"), WorkspaceIDFromContext(r.Context()), r.PathValue("runId"))...).Scan(&result, &outcome, &status, &readable)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeProblem(w, r, 404, "Run not found for this issue")
 		return
@@ -261,6 +274,9 @@ func (h *IssueHandler) RunResult(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		internalError(w, r, h.logger, "issue result", err)
 		return
+	}
+	if !readable && result != "" {
+		result = withheldResultText
 	}
 	writeJSON(w, 200, map[string]string{"result_summary": result, "outcome": outcome, "status": status})
 }

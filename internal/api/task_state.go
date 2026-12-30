@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // Restart resets a FAILED/CANCELLED/REVIEW/DONE mission: resets non-completed tasks,
@@ -447,10 +449,11 @@ func (h *MissionHandler) Clone(w http.ResponseWriter, r *http.Request) {
 	traceID := "mission-" + generateCUID()
 	if _, err = tx.ExecContext(r.Context(),
 		`INSERT INTO missions (id, workspace_id, crew_id, lead_agent_id, trace_id, title, description,
-		 status, workflow_template, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'PLANNING', ?, ?, ?)`,
+		 status, workflow_template, created_by_user_id, authored_via, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 'PLANNING', ?, NULLIF(?,''),
+		 (SELECT 'user_api' FROM missions m WHERE m.id=? AND m.workspace_id=? AND `+chataudience.MissionSharedSQL("m")+`), ?, ?)`,
 		newMissionID, wsID, crewID, m.LeadAgentID, traceID,
-		m.Title+" (copy)", m.Description, m.Template, now, now); err != nil {
+		m.Title+" (copy)", m.Description, m.Template, runViewer(r), missionID, wsID, now, now); err != nil {
 		h.logger.Error("clone mission insert", "error", err)
 		writeProblem(w, r, http.StatusInternalServerError, "Failed to clone mission")
 		return

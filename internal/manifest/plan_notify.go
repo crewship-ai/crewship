@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/composio"
 )
 
 // Planning for notification channels, their agent grants, and the Composio
@@ -302,76 +303,192 @@ func sameStrings(a, b []string) bool {
 // can perform, and the grant takes effect the moment someone connects. The
 // refusal is downgraded to a warning so a demo manifest lands cleanly on an
 // instance where the browser step has not happened yet.
-func (pb *planBuilder) planComposioGrants(agentSlug string, grants []ComposioToolkitGrant) {
+//
+// A bind replaces the agent's whole set, so all of an agent's grants go in one
+// request together with what it already has: apply adds and changes, it never
+// takes an app away. agentID is empty for an agent this plan creates.
+func (pb *planBuilder) planComposioGrants(ctx context.Context, agentID, agentSlug string, grants []ComposioToolkitGrant) error {
 	if len(grants) == 0 {
-		return
+		return nil
 	}
-	// What the agent already has, when it already exists. A new agent has no
-	// id yet and therefore no grants, so an empty set is the right answer for
-	// it too — no special case needed.
 	var existing []ComposioBinding
-	if agentID, err := pb.client.FindAgentIDBySlug(context.Background(), agentSlug); err == nil {
-		existing = pb.client.ListAgentToolkits(context.Background(), agentID)
+	if agentID != "" {
+		var err error
+		if existing, err = pb.client.ListAgentToolkits(ctx, agentID); err != nil {
+			return fmt.Errorf("read the composio apps agent %q already has: %w", agentSlug, err)
+		}
+	}
+	skip := func(toolkit, why string) {
+		pb.plan.Skipped = append(pb.plan.Skipped, fmt.Sprintf("composio grant %s → %s (%s)", agentSlug, toolkit, why))
 	}
 
-	for i := range grants {
-		g := grants[i]
-		mode := g.Mode
-		if mode == "" {
-			mode = "read"
+	users := map[string]bool{}
+	for _, b := range existing {
+		if b.UserID != "" {
+			users[b.UserID] = true
 		}
-		// Re-binding a grant that already matches is churn: the plan would
-		// never settle, and "apply until it says nothing changed" is the
-		// whole contract.
-		if composioGrantSatisfied(existing, g.Toolkit, mode) {
-			pb.appendItem(ActionUnchanged, "composio_grant", agentSlug+":"+g.Toolkit, nil)
-			continue
-		}
-		// Decided HERE, not by trying. The bind endpoint requires a user_id,
-		// so a grant without one cannot succeed — planning a create for it
-		// meant the server refused, the refusal was downgraded to a warning
-		// nobody saw (Exec-time warnings land on Apply's internal plan, not
-		// the printed one), and the run reported "1 created" for a grant
-		// that never existed. Every apply, forever.
-		if g.UserID == "" {
-			pb.plan.Skipped = append(pb.plan.Skipped, fmt.Sprintf(
-				"composio grant %s → %s (no user_id — connect an account in Integrations → Tools, then set user_id on the grant)",
-				agentSlug, g.Toolkit))
-			continue
-		}
-		pb.appendItem(ActionCreate, "composio_grant", agentSlug+":"+g.Toolkit,
-			func(ctx context.Context, c *Client, _ Options) error {
-				agentID, err := c.FindAgentIDBySlug(ctx, agentSlug)
-				if err != nil {
-					return fmt.Errorf("composio grant for %s: %w", agentSlug, err)
-				}
-				body := map[string]any{"toolkit": g.Toolkit, "mode": mode}
-				if len(g.Tools) > 0 {
-					body["tools"] = g.Tools
-				}
-				if g.UserID != "" {
-					body["user_id"] = g.UserID
-				}
-				if err := c.BindAgentToolkit(ctx, agentID, body); err != nil {
-					if composioNeedsAccount(err) {
-						pb.plan.Warnings = append(pb.plan.Warnings, fmt.Sprintf(
-							"composio: %s is not granted %s yet — no connected account to act as. Connect one in Integrations → Tools, then set user_id on the grant and re-apply.",
-							agentSlug, g.Toolkit))
-						return nil
-					}
-					return err
-				}
-				return nil
-			})
 	}
+	for _, g := range grants {
+		if g.UserID != "" {
+			users[g.UserID] = true
+		}
+	}
+
+	var changed []ComposioApp
+	userID := ""
+	seen := map[string]bool{}
+	for _, g := range grants {
+		app := ComposioApp{Toolkit: strings.ToLower(strings.TrimSpace(g.Toolkit)), Mode: g.Mode}
+		if app.Mode == "" {
+			app.Mode = "read"
+		}
+		if app.Mode == "custom" {
+			app.Tools = g.Tools
+		}
+		if seen[app.Toolkit] {
+			skip(app.Toolkit, "declared more than once — the first one counts")
+			continue
+		}
+		seen[app.Toolkit] = true
+		satisfied := composioGrantSatisfied(existing, app)
+		switch {
+		case len(users) > 1 && (!satisfied || g.UserID != ""):
+			// An agent acts as one Composio user; choosing one here would move
+			// its other apps to somebody else's accounts.
+			skip(app.Toolkit, "the agent's grants name different user_ids — an agent acts as one Composio user")
+		case satisfied:
+			// Re-binding a grant that already matches is churn: the plan would
+			// never settle, and "apply until it says nothing changed" is the
+			// whole contract.
+			pb.appendItem(ActionUnchanged, "composio_grant", agentSlug+":"+app.Toolkit, nil)
+		case g.UserID == "":
+			// Decided HERE, not by trying. The bind endpoint requires a user_id,
+			// so a grant without one cannot succeed — planning a create for it
+			// meant the server refused, the refusal was downgraded to a warning
+			// nobody saw (Exec-time warnings land on Apply's internal plan, not
+			// the printed one), and the run reported "1 created" for a grant
+			// that never existed. Every apply, forever.
+			skip(app.Toolkit, "no user_id — connect an account in Integrations → Tools, then set user_id on the grant")
+		default:
+			userID = g.UserID
+			changed = append(changed, app)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	if _, err := composioAppSet(existing, changed, userID); err != nil {
+		for _, app := range changed {
+			skip(app.Toolkit, err.Error())
+		}
+		return nil
+	}
+
+	// One request for the whole set, sent by whichever item runs first.
+	var (
+		sent bool
+		res  error
+	)
+	bind := func(ctx context.Context, c *Client, _ Options) error {
+		if sent {
+			return res
+		}
+		sent = true
+		res = pb.bindComposioApps(ctx, c, agentID, agentSlug, userID, existing, changed)
+		return res
+	}
+	for _, app := range changed {
+		pb.appendItem(ActionCreate, "composio_grant", agentSlug+":"+app.Toolkit, bind)
+	}
+	return nil
+}
+
+// bindComposioApps sends the planned change for an agent that still holds what
+// the plan was made from.
+func (pb *planBuilder) bindComposioApps(ctx context.Context, c *Client, agentID, agentSlug, userID string, planned []ComposioBinding, changed []ComposioApp) error {
+	if agentID == "" {
+		var err error
+		if agentID, err = c.FindAgentIDBySlug(ctx, agentSlug); err != nil {
+			return fmt.Errorf("composio grant for %s: %w", agentSlug, err)
+		}
+	}
+	// The server compares again as it writes. This read also covers an older
+	// server, which would take the request without comparing.
+	now, err := c.ListAgentToolkits(ctx, agentID)
+	if err != nil {
+		return fmt.Errorf("read the composio apps agent %q already has: %w", agentSlug, err)
+	}
+	if !sameComposioBindings(planned, now) {
+		return fmt.Errorf("composio grant for %s: %w", agentSlug, errComposioChangedElsewhere)
+	}
+	apps, err := composioAppSet(planned, changed, userID)
+	if err != nil {
+		return fmt.Errorf("composio grant for %s: %w", agentSlug, err)
+	}
+	if err := c.BindAgentApps(ctx, agentID, userID, apps, planned); err != nil {
+		if composioNeedsAccount(err) {
+			pb.plan.Warnings = append(pb.plan.Warnings, fmt.Sprintf(
+				"composio: %s is not granted its apps yet — no connected account to act as. Connect one in Integrations → Tools, then set user_id on the grant and re-apply.",
+				agentSlug))
+			return nil
+		}
+		return fmt.Errorf("composio grant for %s: %w", agentSlug, err)
+	}
+	return nil
+}
+
+func sameComposioBindings(a, b []ComposioBinding) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	held := map[ComposioBinding]bool{}
+	for _, x := range a {
+		held[x] = true
+	}
+	for _, x := range b {
+		if !held[x] {
+			return false
+		}
+		delete(held, x)
+	}
+	return true
+}
+
+// composioAppSet is what the agent already has plus the changed apps, which win
+// over an existing grant of the same app. It fails when an existing grant could
+// not be repeated as it is.
+func composioAppSet(existing []ComposioBinding, changed []ComposioApp, userID string) ([]ComposioApp, error) {
+	replaced := map[string]bool{}
+	for _, app := range changed {
+		replaced[app.Toolkit] = true
+	}
+	var out []ComposioApp
+	for _, b := range existing {
+		if b.UserID != userID {
+			return nil, fmt.Errorf("the agent already acts as another Composio user")
+		}
+		if replaced[b.Toolkit] {
+			continue
+		}
+		// An unnamed app or an unknown scope: the server would drop the one and
+		// read the other as full access.
+		if b.Toolkit == "" || b.Mode == "" {
+			return nil, fmt.Errorf("the agent has an older grant that cannot be carried over — save its access once in Integrations → Tools")
+		}
+		out = append(out, ComposioApp{Toolkit: b.Toolkit, Mode: b.Mode})
+	}
+	return append(out, changed...), nil
 }
 
 // composioGrantSatisfied reports whether the agent already holds this grant at
-// this scope. Mode is compared too: widening read to full is a real change.
-func composioGrantSatisfied(existing []ComposioBinding, toolkit, mode string) bool {
+// this scope. Mode is compared too: widening read to full is a real change. A
+// declared tool list counts as held only when the server can say so; until then
+// it is sent on every apply, because a list taken for the same by mistake would
+// leave the agent with the tools of the old one.
+func composioGrantSatisfied(existing []ComposioBinding, app ComposioApp) bool {
 	for _, b := range existing {
-		if b.Toolkit == toolkit && b.Mode == mode {
-			return true
+		if b.Toolkit == app.Toolkit && b.Mode == app.Mode {
+			return app.Mode != "custom" || len(app.Tools) == 0 || b.ToolsHash == composio.ToolsHash(app.Tools)
 		}
 	}
 	return false

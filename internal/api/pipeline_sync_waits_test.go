@@ -155,6 +155,9 @@ func TestSyncWait_ReplayReturnsWaitingReceipt(t *testing.T) {
 	rig := newSyncWaitRig(t)
 	rig.seedPipeline(t, "pln_held", "held-each", syncWaitHeldDef)
 	seedRunRow(t, rig.db, rig.ws, "pln_held", "held-each", "run_src", "completed")
+	if _, err := rig.db.Exec(`UPDATE pipeline_runs SET invoking_user_id=? WHERE id='run_src'`, rig.user); err != nil {
+		t.Fatal(err)
+	}
 	req := withWorkspaceUser(httptest.NewRequest("POST", "/replay", strings.NewReader(`{}`)), rig.user, rig.ws, "OWNER")
 	req.SetPathValue("runId", "run_src")
 	rr := httptest.NewRecorder()
@@ -266,7 +269,7 @@ func TestSyncWait_ApprovalBeforeTheReceiptIsSent(t *testing.T) {
 	rig.seedPipeline(t, "pln_held", "held-each", syncWaitHeldDef)
 	req := withWorkspaceUser(httptest.NewRequest("POST", "/run", strings.NewReader(`{"inputs":{}}`)), rig.user, rig.ws, "OWNER")
 	exec := rig.h.newExecutor()
-	input := pipeline.RunInput{PipelineID: "pln_held", WorkspaceID: rig.ws, Mode: pipeline.ModeRun,
+	input := pipeline.RunInput{PipelineID: "pln_held", WorkspaceID: rig.ws, Mode: pipeline.ModeRun, InvokingUserID: rig.user,
 		OnHumanWait: func(_, _, token string) {
 			// Runs inside the run, before the wait is handed to the request.
 			go func() { _ = rig.wp.CompleteApproval(context.Background(), rig.ws, token, true, rig.user, "") }()

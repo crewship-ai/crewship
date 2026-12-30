@@ -3561,7 +3561,14 @@ permission under the database writer fence. A browser `Origin` header must
 match the request host. **Request:** WebSocket upgrade; optional
 `authority_revision` query parameter from the latest `GET .../design` must
 still match the workspace authority revision or the upgrade is refused with
-403. Binary standard y-protocols sync and awareness messages only, at most
+403. A request with a session cookie must offer two subprotocols:
+`crewship.design.v1`, and `crewship.ticket.` followed by a fresh ticket of the
+same session from `GET /api/v1/ws-token`. No ticket is refused with 409
+`session_ticket_required`, a ticket of another session with 409 `session_changed`, an
+invalid or expired one with 401. The server only ever selects
+`crewship.design.v1` and never repeats or logs the ticket; a reverse proxy that
+logs request headers should leave out `Sec-WebSocket-Protocol`. A CLI token
+needs no ticket. Binary standard y-protocols sync and awareness messages only, at most
 4 MiB per frame; a text frame closes the socket. **Response:** HTTP 101
 followed by standard binary frames. Editors receive a sync step 1 on connect.
 Read clients may send presence and sync requests, never document updates. The
@@ -3571,8 +3578,8 @@ server pings every 20 seconds and closes a socket that answers no ping
 within 60 seconds or whose outbound queue overflows. Authority is rechecked every 2
 seconds and before each delivered frame; revocation blocks writes and stops
 content delivery on the old socket. **Statuses:** 101 upgraded, 400 malformed
-upgrade, 401 unauthenticated, 403 invalid origin or scope, 404 unavailable Page,
-500 internal failure, 503 engine unavailable. Invalid protocol messages or
+upgrade, 401 unauthenticated or invalid ticket, 403 invalid origin or scope,
+404 unavailable Page, 409 missing ticket or ticket of another session, 500 internal failure, 503 engine unavailable. Invalid protocol messages or
 revoked authority close the socket with code 1008.
 
 ## Dashboard JSON collections

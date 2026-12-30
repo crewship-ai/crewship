@@ -181,7 +181,8 @@ func (h *InternalHandler) resolveMCPGatewayServers(r *http.Request, wsID, crewID
 	defaultActive := false
 	if h.composioDefaultConnector.Load() {
 		var u, s sql.NullString
-		if err := h.db.QueryRowContext(ctx, `SELECT default_user_id, default_mcp_server_id FROM composio_settings WHERE workspace_id = ?`, wsID).Scan(&u, &s); err == nil {
+		if err := h.db.QueryRowContext(ctx, `SELECT default_user_id, default_mcp_server_id FROM composio_settings
+			  WHERE workspace_id = ? AND label IS NOT NULL AND encrypted_api_key <> ''`, wsID).Scan(&u, &s); err == nil {
 			defaultActive = strings.TrimSpace(u.String) != "" && strings.TrimSpace(s.String) != ""
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, err
@@ -257,6 +258,10 @@ func (h *InternalHandler) resolveMCPGatewayServers(r *http.Request, wsID, crewID
 		}
 		if !bound && !openToUnboundAgents(s.defaultAccess) {
 			continue // bound-only server without a binding for this agent
+		}
+		// A Composio app without the workspace's key is suspended.
+		if s.icon != nil && *s.icon == "composio" && (!bound || b.credID == "") {
+			continue
 		}
 		out := mcpGatewayServerJSON{
 			ID: s.id, Name: s.name, DisplayName: s.displayName, Scope: s.scope,
@@ -351,7 +356,7 @@ func (h *InternalHandler) mcpGatewayCredential(r *http.Request, wsID, agentID, s
 		return nil, "", "", "delivery_refused:" + decision.Reason, nil
 	}
 	plain, derr := decryptCredential(encValue)
-	if derr != nil || plain == "" || isPendingSentinel(plain) {
+	if derr != nil || plain == "" || isPendingSentinel(plain) || h.isComposioServerKey(plain) {
 		return nil, "", "", "credential_unavailable", nil
 	}
 	if credType == "" {

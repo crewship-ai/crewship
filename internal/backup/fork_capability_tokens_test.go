@@ -169,7 +169,7 @@ func TestForkedRestore_CapabilityTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -431,7 +431,7 @@ func TestForkedRestore_CapabilityTokens(t *testing.T) {
 	// re-minted secrets of fork 1 are values like any other, so fork 2
 	// must be able to land its own row beside BOTH the source's and
 	// fork 1's — no re-minted value may become the new collision.
-	res2, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res2, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -452,7 +452,7 @@ func TestForkedRestore_CapabilityTokens(t *testing.T) {
 	// fresh/re-issued rows the earlier sections minted live under fork 1,
 	// so per-workspace counts are the honest measure.
 	fork2Counts := map[string]string{
-		"workspace_invitations": `SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id = ?`,
+		"workspace_invitations": `SELECT COUNT(*) FROM workspace_invitations WHERE email = 'invitee@example.test' AND workspace_id = ?`,
 		"port_exposures":        `SELECT COUNT(*) FROM port_exposures WHERE workspace_id = ?`,
 		"pipeline_webhooks":     `SELECT COUNT(*) FROM pipeline_webhooks WHERE workspace_id = ?`,
 		"page_public_tokens":    `SELECT COUNT(*) FROM page_public_tokens pt JOIN pages p ON p.id = pt.page_id WHERE p.workspace_id = ?`,

@@ -55,121 +55,36 @@ const buildkitFailure = `#1 [internal] load build definition from Dockerfile
 #5 ERROR: process "/bin/sh -c apt-get install -y definitely-not-a-package" did not complete successfully: exit code: 100
 ERROR: failed to solve: process "/bin/sh -c apt-get install -y definitely-not-a-package" did not complete successfully: exit code: 100`
 
-// TestBuildFailureCarriesTheDaemonsOwnComplaint is #1730. `docker build`
-// failing reported its exit status and discarded the only text that says WHY:
-//
-//	docker build failed for crewship-feat:3d097b41b405: exit status 1
-//
-// The output had been read and streamed — to onLog, which is nil for every
-// caller that did not pass WithProgress, and to logger.Debug, which is below
-// the default level. Neither reaches the RETURNED error, and the returned error
-// is the only thing that survives to the operator, to CI, and to a test log.
-//
-// onLog is nil here ON PURPOSE: that is the configuration the failure is most
-// often seen in, and the one where the reason vanished completely.
-func TestBuildFailureCarriesTheDaemonsOwnComplaint(t *testing.T) {
-	b := builderWithCLI(t, failingDockerCLI(t, buildkitFailure))
-
-	err := b.Build(context.Background(), stageEmptyBuildContext(t), "crewship-feat:3d097b41b405", nil)
-	if err == nil {
-		t.Fatal("Build returned nil for a docker CLI that exited 1")
+// A failed build once reported only its exit status (#1730). The output can hold
+// a secret, so the error says what kind of failure it was and nothing the build
+// printed.
+func TestBuildFailureSaysItsKind(t *testing.T) {
+	const secret = "MARK-OUTPUT-sk-ant-api03-AAAAAAAAAAAA"
+	wait := buildRetryBackoff
+	buildRetryBackoff = 0
+	t.Cleanup(func() { buildRetryBackoff = wait })
+	var noise strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&noise, "#3 sha256:%064d extracting layer %d\n", i, i)
 	}
-	got := err.Error()
-
-	// Still says what it always said.
-	for _, want := range []string{"docker build failed", "crewship-feat:3d097b41b405", "exit status 1"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("error lost %q:\n%s", want, got)
-		}
-	}
-	// And now says why. Both the failing step's own line and the solve
-	// summary: the first names the command, the second names the cause.
-	for _, want := range []string{
-		"E: Unable to locate package definitely-not-a-package",
-		"ERROR: failed to solve",
-		"exit code: 100",
+	for name, tc := range map[string]struct{ output, want string }{
+		"missing package": {buildkitFailure, "exit code 1: something it needs was not found"},
+		"after megabytes": {noise.String() + "#4 0.1 key=" + secret + "\nwrite /var/lib/docker/x: no space left on device\n", "exit code 1: the server does not have enough free disk space"},
+		"download":        {"#4 0.1 " + secret + "\ncurl: (56) Recv failure: Connection reset by peer\n", "exit code 1: a download or a network connection failed"},
+		"unknown":         {"#4 0.1 key=" + secret + "\nERROR: failed to solve: exit code: 1\n", "exit code 1: the cause is not shown because it may contain private data"},
+		// A docker that dies without printing never reached a daemon.
+		"silent": {"", "exit code 1: the build tool ended without any output"},
 	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("error does not carry the daemon's own complaint %q — this is the whole of #1730:\n%s", want, got)
-		}
-	}
-}
-
-// TestBuildFailureTailIsBounded: a BuildKit failure can be preceded by
-// megabytes of layer progress. The error keeps a bounded window of it, and the
-// window is the TAIL — dropping the end to keep the beginning would keep the
-// noise and discard the reason.
-func TestBuildFailureTailIsBounded(t *testing.T) {
-	var sb strings.Builder
-	for i := 0; i < 5000; i++ {
-		fmt.Fprintf(&sb, "#3 sha256:%064d extracting layer %d\n", i, i)
-	}
-	sb.WriteString(buildkitFailure)
-
-	b := builderWithCLI(t, failingDockerCLI(t, sb.String()))
-	err := b.Build(context.Background(), stageEmptyBuildContext(t), "crewship-feat:noisy", nil)
-	if err == nil {
-		t.Fatal("Build returned nil for a docker CLI that exited 1")
-	}
-	got := err.Error()
-
-	if len(got) > 2*buildErrTailByteCap {
-		t.Errorf("error is %d bytes; a multi-MB build log must not land whole in an error string", len(got))
-	}
-	if strings.Contains(got, "extracting layer 0 ") || strings.Contains(got, "extracting layer 1\n") {
-		t.Errorf("error kept the HEAD of the log; the reason is at the tail:\n%s", got)
-	}
-	if !strings.Contains(got, "ERROR: failed to solve") {
-		t.Errorf("bounding dropped the failing step's output — the one part that had to survive:\n%s", got)
-	}
-}
-
-// TestBuildFailureTailIsScrubbed: the retained window is arbitrary build output
-// and a Dockerfile/feature RUN can echo a credential (a build-arg, an env var,
-// a curl -H). The error travels to CI logs, journal rows and WS payloads, so it
-// goes through the same scrubber the durable failure event already uses (#829)
-// rather than becoming a new, unfiltered path for the same secrets.
-func TestBuildFailureTailIsScrubbed(t *testing.T) {
-	const secret = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	body := "#4 [2/3] RUN echo \"key=$ANTHROPIC_API_KEY\"\n" +
-		"#4 0.101 key=" + secret + "\n" +
-		"#4 0.102 Authorization: Bearer ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n" +
-		"ERROR: failed to solve: process did not complete successfully: exit code: 1"
-
-	b := builderWithCLI(t, failingDockerCLI(t, body))
-	err := b.Build(context.Background(), stageEmptyBuildContext(t), "crewship-feat:secrets", nil)
-	if err == nil {
-		t.Fatal("Build returned nil for a docker CLI that exited 1")
-	}
-	got := err.Error()
-
-	if strings.Contains(got, secret) {
-		t.Errorf("the build-output tail leaked a credential into the returned error:\n%s", got)
-	}
-	if strings.Contains(got, "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") {
-		t.Errorf("the build-output tail leaked a bearer token into the returned error:\n%s", got)
-	}
-	if !strings.Contains(got, "REDACTED") {
-		t.Errorf("expected the scrubber's marker in place of the credential:\n%s", got)
-	}
-	// Scrubbing must not cost the diagnostic.
-	if !strings.Contains(got, "ERROR: failed to solve") {
-		t.Errorf("scrubbing dropped the reason:\n%s", got)
-	}
-}
-
-// TestBuildFailureWithNoOutputSaysSo: a docker that dies without printing
-// anything is itself a finding (the CLI never reached a daemon). Say that,
-// rather than appending an empty block that reads like the output was cut.
-func TestBuildFailureWithNoOutputSaysSo(t *testing.T) {
-	b := builderWithCLI(t, failingDockerCLI(t, ""))
-
-	err := b.Build(context.Background(), stageEmptyBuildContext(t), "crewship-feat:silent", nil)
-	if err == nil {
-		t.Fatal("Build returned nil for a docker CLI that exited 1")
-	}
-	if got := err.Error(); !strings.Contains(got, "no output") {
-		t.Errorf("a silent failure must say it was silent, got:\n%s", got)
+		t.Run(name, func(t *testing.T) {
+			b := builderWithCLI(t, failingDockerCLI(t, tc.output))
+			err := b.Build(context.Background(), stageEmptyBuildContext(t), "crewship-feat:x", nil)
+			if err == nil || !strings.HasPrefix(err.Error(), "environment setup failed at step image_build, "+tc.want) {
+				t.Fatalf("got %v", err)
+			}
+			if strings.Contains(err.Error(), "MARK-") || strings.Contains(err.Error(), "failed to solve") {
+				t.Fatalf("the error repeats the output: %v", err)
+			}
+		})
 	}
 }
 

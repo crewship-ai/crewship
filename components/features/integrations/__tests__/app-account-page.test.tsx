@@ -94,9 +94,9 @@ describe("AppAccountPage › Access on the Save bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(3))
     expect(calls()).toEqual([
-      ["/api/v1/integrations/composio/agents/a1/bind?workspace_id=ws", "POST", { user_id: "u1", apps: [{ toolkit: "github", mode: "read" }] }],
-      ["/api/v1/integrations/composio/agents/a2/bind?workspace_id=ws", "POST", { user_id: "u1", apps: [{ toolkit: "github", mode: "full" }] }],
-      ["/api/v1/integrations/composio/agents/a3/bind?workspace_id=ws&toolkit=github", "DELETE", undefined],
+      ["/api/v1/integrations/composio/agents/a1/bind?workspace_id=ws", "POST", { user_id: "u1", expected: [{ toolkit: "github", mode: "full", user_id: "u1", tools_hash: "", suspended: false }], apps: [{ toolkit: "github", mode: "read" }] }],
+      ["/api/v1/integrations/composio/agents/a2/bind?workspace_id=ws", "POST", { user_id: "u1", expected: [], apps: [{ toolkit: "github", mode: "full" }] }],
+      ["/api/v1/integrations/composio/agents/a3/bind?workspace_id=ws", "POST", { user_id: "u1", expected: [{ toolkit: "github", mode: "read", user_id: "u1", tools_hash: "", suspended: false }], apps: [] }],
     ])
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
     expect(h.success).not.toHaveBeenCalled()
@@ -111,9 +111,20 @@ describe("AppAccountPage › Access on the Save bar", () => {
     expect(apiFetch).not.toHaveBeenCalled()
   })
 
+  it("discards a conflicting draft and requests fresh access", async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify({ error: "Access changed elsewhere" }), { status: 409 }))
+    const onChanged = show()
+    choose("Reviewer", "Off")
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(h.error).toHaveBeenCalled())
+    expect(h.error.mock.calls[0][1].description).toContain("Reviewer: Access changed elsewhere")
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(bar()).toBeNull())
+  })
+
   it("a refused agent keeps its draft and is named in the corner; the others are saved", async () => {
     vi.mocked(apiFetch).mockImplementation(async (url) =>
-      String(url).includes("/agents/a1/") ? new Response(JSON.stringify({ detail: "agent is archived" }), { status: 409 }) : new Response("{}", { status: 200 }),
+      String(url).includes("/agents/a1/") ? new Response(JSON.stringify({ detail: "agent is archived" }), { status: 403 }) : new Response("{}", { status: 200 }),
     )
     const onChanged = show()
     choose("Reviewer", "Read-only")

@@ -244,6 +244,11 @@ func WithProvisionBuildLimits(limits config.ProvisioningResources) RouterOption 
 	}
 }
 
+// WithPrepareCrewsAhead builds crew environments before their first message.
+func WithPrepareCrewsAhead(enabled bool) RouterOption {
+	return func(r *Router) { r.prepareCrewsAhead = enabled }
+}
+
 // WithKeeperConversations attaches a conversation reader so Keeper can inspect
 // the agent's actual chat history before making access decisions.
 // WithPublicPagePasswords configures nonblocking password-work admission.

@@ -378,6 +378,14 @@ func prepareEntry(ctx context.Context, e Entry) (Entry, error) {
 			e.MissionID = mid
 		}
 	}
+	if key, origin := routineChatFromContext(ctx); origin != "" {
+		payload := make(map[string]any, len(e.Payload))
+		for k, v := range e.Payload {
+			payload[k] = v
+		}
+		payload[key] = origin
+		e.Payload = payload
+	}
 	if e.TraceID == "" || e.SpanID == "" {
 		if t, s, ok := traceFromContext(ctx); ok {
 			if e.TraceID == "" {
@@ -1044,6 +1052,26 @@ func RunIDFromContext(ctx context.Context) string {
 		return s
 	}
 	return ""
+}
+
+type routineChatCtxKey struct{}
+
+// WithRoutineChat records the chat whose readers decide about a routine run
+// in the payload field key of every entry emitted under ctx, so
+// readers can apply that chat's audience. No chat is a no-op.
+func WithRoutineChat(ctx context.Context, key, chat string) context.Context {
+	if key == "" || chat == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, routineChatCtxKey{}, [2]string{key, chat})
+}
+
+func routineChatFromContext(ctx context.Context) (key, chat string) {
+	if ctx == nil {
+		return "", ""
+	}
+	v, _ := ctx.Value(routineChatCtxKey{}).([2]string)
+	return v[0], v[1]
 }
 
 // missionIDCtxKey is a private context key for the mission id, following the

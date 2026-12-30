@@ -603,6 +603,22 @@ crewship routine approve monthly-billing-digest
 
 Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve`. Output: `Routine <slug> → <status>`. A `403` role error or `409` "routine is awaiting approval" run refusal is rendered from the server's Problem Details response. The CLI first reads the routine. When an OWNER or ADMIN runs it and the routine has http credential steps, it prints each step's destination and the credential it would send (to stderr) and asks for confirmation; `--yes` (`-y`) skips the question and accepts the list as printed. Without a terminal, `--credential-ids <id,id,…>` approves exactly the credentials you reviewed: the ids it printed, one per step in the order listed, `-` for a step without one (the CLI prints the value to pass); when a step now sends a different credential it stops before sending anything. `--definition-hash <hash>` pins the version you reviewed; it does not stand in for reviewing the credentials. It sends the hash as `expected_definition_hash` and the credentials printed as `expected_credential_ids`; those steps become approved credential destinations for exactly those credentials (a second line says so). Without a terminal and without `--credential-ids` or `--yes` it stops before approving. A routine changed since, or a step that would now send another credential, is refused with `409` (exit code 5).
 
+### Approve an older version
+
+```bash
+crewship routine approve monthly-billing-digest --version 3
+```
+
+A schedule, a webhook or a run can name one version of a routine. A version that would need a review runs only after someone approved exactly that version: by approving the proposal, publishing or importing it, or rolling back to it. `--version <n>` approves one stored version and leaves the routine and its status as they are. The request carries `version` and the version's `expected_definition_hash`. Without an approval the run, and a new schedule or webhook for that version, is refused with `409` and the code `version_not_approved`.
+
+An approval belongs to one version of one routine: its workspace, its number, its content and the crew the routine works in. It ends when the routine is deleted or moves to another crew. The audit log records it as history; shortening that log does not end it.
+
+A review covers the same things as when the routine is saved, including an integration its crew does not have. When the server cannot tell, the version counts as one that needs a review. A version whose stored definition cannot be read is refused with `409` and the code `version_unreadable`, and a schedule or webhook for a version that does not exist with `version_missing`. A webhook or schedule that names such a version can still be switched off.
+
+The server asks again in the moment it writes the run, so a routine disabled just before that does not start. A run that waited for a person or an event is checked before it goes on, with its step overrides: it may differ from the approved version only in the prompt and the model of its agent steps.
+
+The version that was live when Crewship began to keep approvals goes on running while it stays live. Once another version replaces it, it needs an approval like any other. A backup carries the approvals. One made before Crewship kept them restores each active routine's live version in the same way, and every older version waits for an approval.
+
 ---
 
 ## `crewship routine reject <slug>`
@@ -1914,8 +1930,11 @@ historical outcomes; `QUEUED` does not assert that a start is still waiting.
 A schedule pinned to a specific routine version shows the pin in the ROUTINE
 column as `slug@vN` (e.g. `daily-digest@v3`). The `--json` output carries it as
 `target_pipeline_version`, plus `last_status` (`COMPLETED` | `FAILED` |
-`SKIPPED` | `QUEUED` | `WAITING` | `DEDUPED` — `WAITING` means the run parked
-on an approval gate, which is healthy, not a failure).
+`SKIPPED` | `QUEUED` | `WAITING` | `DEDUPED` | `NEEDS_APPROVAL` | `CHECK_FAILED` — `WAITING`
+means the run parked on an approval gate, which is healthy, not a failure;
+`NEEDS_APPROVAL` means nobody approved the version, so nothing ran and the
+schedule stays on; `CHECK_FAILED` means Crewship could not check whether the
+routine may start, so nothing ran).
 
 ### `schedules create`
 
@@ -1941,7 +1960,7 @@ crewship routine schedules create \
 | `--pin-version` | | Pin every fire to this immutable routine version instead of head (see the [Scheduling guide](/guides/scheduling)). If the pinned version is later deleted, fires **fail with an inbox alert** — they never silently fall back to head. |
 | `--wake-slug` | | Wake gate: agentless probe routine evaluated before each fire — the main routine runs only when the probe's output is truthy. |
 | `--wake-inputs` | | JSON object passed to the wake probe on each tick (requires `--wake-slug`). |
-| `--fail-closed` | | Wake gate: **hold** the run when the probe errors, times out, or finishes non-`COMPLETED`, instead of failing open (requires `--wake-slug`). Default off — a broken probe fires the main run and records `last_wake_status: ERROR`. With this on, that outcome records `HELD` and no main run fires. Use it when the gate must *suppress* an autonomous run, not just save tokens. |
+| `--fail-closed` | | Wake gate: **hold** the run when the probe errors, times out, or ends without `COMPLETED`, instead of failing open (requires `--wake-slug`). A probe that is still waiting, for example for an approval, starts nothing either way and records `SKIPPED`. Default off — a broken probe fires the main run and records `last_wake_status: ERROR`. With this on, that outcome records `HELD` and no main run fires. Use it when the gate must *suppress* an autonomous run, not just save tokens. |
 | `--catchup` | | Missed-run catch-up policy for when the schedule falls overdue by more than one occurrence: `skip` / `once` (default) / `all`. See [Missed-run catch-up](/guides/routines#missed-run-catch-up). Ignored by wake-gated schedules, which always behave like `once`. |
 | `--spread` | | Fire-time spread window such as `5m`: every fire is offset by a stable per-schedule delay in `[0, window)` so schedules sharing a cron do not all start in the same second. Must be shorter than the cron interval (the shortest gap between occurrences). Default off. See [Spreading fire times](/guides/routines#spreading-fire-times). |
 | `--max-failures` | | Circuit breaker: consecutive failed fires before the schedule auto-disables. The CLI sends an explicitly supplied positive value; when omitted, the server default is `5`. |
@@ -2023,17 +2042,25 @@ Turn on a draft trigger created by atomic routine authoring (`routine save
 --cron ... --draft`, or an agent's `save_routine` call with `"activation":
 "draft"`). Enables the schedule, recomputes `next_run_at` from the current
 time, and resolves the one approval item the draft raised as approved. This
-is the one decision that item asks for.
+is the one decision that item asks for. The command activates the schedule as it
+is when it runs; `--revision` with the `activation_revision` from `schedules list
+--json` activates only what you reviewed and fails when it changed since.
 
 ```bash
 crewship routine schedules activate psched_abc123
+crewship routine schedules activate psched_abc123 --revision ACTIVATION_REVISION
 ```
 
-The command takes exactly one schedule ID and has no command-specific flags.
-Fails with a conflict if the schedule was never created as a draft, or was
-already activated.
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--revision` | _(current)_ | Activate only this reviewed revision: the `activation_revision` from `schedules list --json`. A schedule or routine that changed since is refused. |
+
+The command takes exactly one schedule ID. Fails with a conflict if the
+schedule was never created as a draft, or was already activated.
 
 ### `schedules delete <id>`
+
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
 
 ```bash
 crewship routine schedules delete sch_abc123 --yes
@@ -2333,7 +2360,9 @@ crewship routine waitpoints list --json
 
 TOKEN is the waitpoint's public id (`wp_…`). It is not a credential — it is how
 `show`, `approve`, `reject` and `callback-url` name the waitpoint. Machine
-output carries `callback_available` instead of a callback URL.
+output carries `callback_available` instead of a callback URL. When you can
+neither read the run nor decide, PROMPT says so and machine output carries
+`prompt_withheld`.
 
 ### `waitpoints show <token>`
 
@@ -2375,6 +2404,8 @@ approved typed wait returns serialized `DecisionAnswer` JSON with `action_id`,
 `data`, and optional `comment`. Downstream steps can parse it from
 `{{ steps.<wait_step_id>.output }}`. Rejection follows the wait step's failure
 behavior.
+
+While the queue is paused, for example after a restore, the approval is saved and the run waits. The command then prints `Approved. Waiting for an administrator to resume the queue.`
 
 The decision is attributed to the person whose CLI token made it. An agent cannot decide a waitpoint — an attempt with an agent's internal token is refused (`401` before the route, `403` from the resolve door), the waitpoint stays pending, and the attempt is listed by `crewship audit --action waitpoint.decision_refused`.
 

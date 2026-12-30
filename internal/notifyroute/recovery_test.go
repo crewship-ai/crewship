@@ -12,6 +12,10 @@ import (
 func insertStuckDelivery(t *testing.T, r *Router, ch notify.Channel, kind, sourceID, category, status string) string {
 	t.Helper()
 	ctx := context.Background()
+	// A row exists only for somebody who asked for the category.
+	if err := r.prefs.Set(ctx, "ws1", "u_member", []PrefCell{{Category: category, ChannelID: ch.ID, State: "immediate"}}); err != nil {
+		t.Fatal(err)
+	}
 	d := Delivery{
 		WorkspaceID: "ws1", ChannelID: ch.ID, UserID: "u_member",
 		Category: category, DedupKey: category + ":" + sourceID,

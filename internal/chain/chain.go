@@ -219,6 +219,14 @@ type Options struct {
 	// emitting a gap, count, or edge that announces the withheld source.
 	// It runs after closing source rows so SQLite single-connection readers work.
 	CanSeeInboxSource func(context.Context, string) (bool, error)
+	// InboxTitle is the title of an inbox item as the viewer gets it in the inbox.
+	// Nil keeps the stored one. Runs like CanSeeInboxSource.
+	InboxTitle func(context.Context, string) (string, error)
+	// CanReadAssignment decides whether the viewer may read what an assignment
+	// asks for. One they may not read anchors nothing and otherwise stays in the
+	// graph under a neutral label. Nil applies no audience. Runs like
+	// CanSeeInboxSource, after the source rows are closed.
+	CanReadAssignment func(context.Context, string) (bool, error)
 	// Host-owned projection predicate over journal_entries aliased j. Filtering
 	// precedes DISTINCT/fanout so hidden source events add no agent edge hint.
 	JournalAudienceSQL  string

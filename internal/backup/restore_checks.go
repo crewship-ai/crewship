@@ -140,6 +140,8 @@ type RestoreCheckInput struct {
 	// Slugs answers what the server holds under a workspace slug, deleted
 	// rows included (the slug stays UNIQUE after a soft delete).
 	Slugs SlugLookup
+	// WorkspaceByID answers the same for a workspace id.
+	WorkspaceByID WorkspaceIDLookup
 	// CurrentImageDigest resolves an image reference to the digest this server
 	// holds for it now; false when it cannot (no Docker, image not pulled).
 	// Nil: the archive's image age is not compared.
@@ -261,7 +263,7 @@ func EvaluateRestoreChecks(in RestoreCheckInput) RestoreChecks {
 			return SlugFree, nil
 		}
 	}
-	spec := RestoreTargetSpec{Target: in.Target}
+	spec := RestoreTargetSpec{Target: in.Target, WorkspaceByID: in.WorkspaceByID}
 	switch in.Target {
 	case TargetInPlace:
 		spec.Target = ""

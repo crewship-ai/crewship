@@ -108,39 +108,6 @@ func TestFetchLatest_Non200Status(t *testing.T) {
 	}
 }
 
-func TestFetchLatest_DraftOnlyList(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"tag_name":"v0.3.0","draft":true}]`))
-	}))
-	defer srv.Close()
-
-	_, _, _, err := fetchLatest(context.Background(), srv.URL)
-	if err == nil || !strings.Contains(err.Error(), "no non-draft release") {
-		t.Errorf("err = %v, want 'no non-draft release in list'", err)
-	}
-}
-
-func TestFetchLatest_SkipsDraftPicksNext(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[
-			{"tag_name":"v0.4.0-beta.2","draft":true},
-			{"tag_name":"v0.4.0-beta.1","draft":false,"html_url":"https://x/v0.4.0-beta.1","body":"beta notes"}
-		]`))
-	}))
-	defer srv.Close()
-
-	tag, notes, htmlURL, err := fetchLatest(context.Background(), srv.URL)
-	if err != nil {
-		t.Fatalf("fetchLatest: %v", err)
-	}
-	if tag != "v0.4.0-beta.1" {
-		t.Errorf("tag = %q, want the first non-draft v0.4.0-beta.1", tag)
-	}
-	if notes != "beta notes" || htmlURL != "https://x/v0.4.0-beta.1" {
-		t.Errorf("notes/url = %q / %q", notes, htmlURL)
-	}
-}
-
 func TestFetchLatest_UnparseableBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`this is not json`))

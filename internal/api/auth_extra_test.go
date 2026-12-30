@@ -320,8 +320,8 @@ func TestAuthGoogle_FindOrCreateUser_ExistingEmail_LinksAccount(t *testing.T) {
 
 	info := googleUserInfo{
 		Sub:   "google-sub-hybrid-1",
-		Email: "hybrid@example.com",
-		Name:  "Hybrid User (Google name)",
+		Email: "hybrid@example.com", EmailVerified: true,
+		Name: "Hybrid User (Google name)",
 	}
 	tok := &oauth2.Token{
 		AccessToken: "hybrid-at",

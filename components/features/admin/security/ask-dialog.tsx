@@ -42,7 +42,7 @@ export function AskDialog({ open, onOpenChange, workspaceId, workspaceName, onAs
   const [credential, setCredential] = React.useState("")
   const [intent, setIntent] = React.useState("")
   const [busy, setBusy] = React.useState(false)
-  const [answer, setAnswer] = React.useState<{ decision: string; risk?: number; reason?: string } | null>(null)
+  const [answer, setAnswer] = React.useState<{ decision: string; risk?: number } | null>(null)
   const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
@@ -73,9 +73,9 @@ export function AskDialog({ open, onOpenChange, workspaceId, workspaceName, onAs
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requesting_agent_id: agent, requesting_crew_id: crew, credential_id: credential, credential_name: chosenCredential?.name ?? "", intent: intent.trim() }),
       })
-      const body = (await r.json().catch(() => ({}))) as { decision?: string; risk_score?: number; risk?: number; reason?: string; error?: string; detail?: string }
+      const body = (await r.json().catch(() => ({}))) as { decision?: string; risk_score?: number; error?: string; detail?: string }
       if (!r.ok) { setError(body.detail ?? body.error ?? `The judge could not be asked (HTTP ${r.status}).`); return }
-      setAnswer({ decision: body.decision ?? "", risk: body.risk_score ?? body.risk, reason: body.reason })
+      setAnswer({ decision: body.decision ?? "", risk: body.risk_score })
       toast.success(`${body.decision ?? "Answered"}${body.risk_score != null ? ` · risk ${body.risk_score}` : ""}`)
       onAsked()
     } catch (e) {
@@ -90,7 +90,7 @@ export function AskDialog({ open, onOpenChange, workspaceId, workspaceName, onAs
       <CreateSurfaceHeader icon={Play} title="Try a request" description={`Asks the real judge in ${workspaceName}.`} onClose={() => onOpenChange(false)} />
       <CreateSurfaceBody className="grid gap-3">
         <Note tone="warn" data-testid="ask-warning">
-          Runs the real judge and writes a real decision to the log of <b className="font-medium">{workspaceName}</b>. It can also reach the Inbox.
+          Runs the real judge and writes a real decision to the log of <b className="font-medium">{workspaceName}</b>. It can also reach the Inbox. No chat of the agent is read, so an agent asking in its chat can get another decision.
         </Note>
         <div className="grid gap-3 sm:grid-cols-2">
           <CreateSurfaceField label="Crew" htmlFor="ask-crew">
@@ -121,7 +121,7 @@ export function AskDialog({ open, onOpenChange, workspaceId, workspaceName, onAs
           <div role="status" data-testid="ask-answer" className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-control">
             <DecisionChip decision={answer.decision} />
             {answer.risk != null && <span className="font-mono text-label">risk {answer.risk}/10</span>}
-            {answer.reason && <span className="text-label text-muted-foreground">{answer.reason}</span>}
+            <span className="text-label text-muted-foreground">The reason is not shown.</span>
           </div>
         )}
       </CreateSurfaceBody>

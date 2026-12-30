@@ -14,9 +14,6 @@ import (
 func TestRecordCanonicalVersionRefusesSymlinkedSource(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(memoryVersionsSchema); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
 
 	victim := filepath.Join(t.TempDir(), "outside-secret.md")
 	if err := os.WriteFile(victim, []byte("outside secret\n"), 0o600); err != nil {
@@ -45,9 +42,6 @@ func TestRecordCanonicalVersionRefusesSymlinkedSource(t *testing.T) {
 func TestRecordCanonicalVersionRefusesReplacedParentUnderStorageRoot(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	if _, err := db.Exec(memoryVersionsSchema); err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
 	parent := filepath.Join(root, "topics")
 	if err := os.Mkdir(parent, 0755); err != nil {

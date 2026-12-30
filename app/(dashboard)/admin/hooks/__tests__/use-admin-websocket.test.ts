@@ -115,6 +115,17 @@ describe("useAdminWebSocket", () => {
     expect(result.current.keeperLiveEvents[0].request_id).toBe("r1")
   })
 
+  it("reports a refused channel instead of staying connected", async () => {
+    mockTokenResponse("secret-ticket")
+    const { result } = renderHook(() => useAdminWebSocket({ enabled: true, workspaceId: "ws-1" }))
+    await waitFor(() => expect(mockInstances.length).toBe(1))
+    act(() => mockInstances[0].simulateOpen())
+    act(() => mockInstances[0].simulateMessage({ type: "error", channel: "keeper:ws-2", payload: { message: "x" } }))
+    expect(result.current.keeperWsStatus).toBe("connected")
+    act(() => mockInstances[0].simulateMessage({ type: "error", channel: "keeper:ws-1", payload: { message: "x" } }))
+    expect(result.current.keeperWsStatus).toBe("denied")
+  })
+
   it("does not connect when disabled or without a workspace", async () => {
     mockTokenResponse("secret-ticket")
     renderHook(() => useAdminWebSocket({ enabled: false, workspaceId: "ws-1" }))

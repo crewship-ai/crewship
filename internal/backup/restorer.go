@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -80,6 +81,12 @@ type ExtractedPayload struct {
 	// DBDump is the parsed contents of db/dump.json. nil when the
 	// bundle had no DB section.
 	DBDump *DBDump
+
+	// kept are the artifacts that are here today and stay as they are.
+	kept *keptArtifacts
+
+	// trash is what is in the trash here and stays there.
+	trash *keptTrash
 
 	// DevcontainerBySlug maps crew slug to the devcontainer.json bytes
 	// recorded in the bundle. Missing slugs indicate the crew had no
@@ -940,7 +947,7 @@ func RestoreCrew(ctx context.Context, ops DockerOps, containerID string, crewSlu
 			continue
 		}
 		if s.name == "crew-memory" {
-			if err := prepareRestoreMemoryDirs(ctx, ops, containerID, writesInto); err != nil {
+			if err := prepareRestoreMemoryDirs(ctx, ops, containerID, writesInto, true); err != nil {
 				preflightErrs = append(preflightErrs, fmt.Sprintf("%s: %v", s.name, err))
 				continue
 			}
@@ -1009,7 +1016,11 @@ func RestoreCrew(ctx context.Context, ops DockerOps, containerID string, crewSlu
 // the sidecar identity extracts memory files. Only agent-owned memory directories
 // receive the shared group/mode; existing sidecar ownership is preserved. This
 // may create empty directories during preflight, but never writes payload data.
-func prepareRestoreMemoryDirs(ctx context.Context, ops DockerOps, containerID string, dirs map[string]bool) error {
+// adjust lets it give a folder that is already here the shared group and mode.
+// Without it such a folder stays as it is, and the write probe decides.
+// A folder shared from a Mac takes the mode and drops setgid without an error,
+// so a folder that just got the mode only has to be open to the group.
+func prepareRestoreMemoryDirs(ctx context.Context, ops DockerOps, containerID string, dirs map[string]bool, adjust bool) error {
 	paths := make([]string, 0, len(dirs))
 	for dir := range dirs {
 		if path.IsAbs(dir) || path.Clean(dir) != dir || dir == ".." || strings.HasPrefix(dir, "../") || !strings.Contains("/"+dir+"/", "/.memory/") {
@@ -1020,6 +1031,8 @@ func prepareRestoreMemoryDirs(ctx context.Context, ops DockerOps, containerID st
 	sort.Strings(paths)
 	const script = `set -eu
 cd /crew
+adjust=$1
+shift
 for rel do
   current=.
   memory=false
@@ -1028,20 +1041,23 @@ for rel do
     if [ "$part" = "$rel" ]; then rel=; else rel=${rel#*/}; fi
     current=$current/$part
     [ ! -L "$current" ] || { echo "memory directory is a symlink: $current"; exit 1; }
-    if [ ! -e "$current" ]; then mkdir "$current"; fi
+    change=$adjust
+    if [ ! -e "$current" ]; then mkdir "$current"; change=true; fi
     [ -d "$current" ] || { echo "memory path is not a directory: $current"; exit 1; }
     if [ "$part" = .memory ]; then memory=true; fi
-    if [ "$memory" = true ] && [ "$(stat -c %u "$current")" = 1001 ]; then
+    required=02000
+    if [ "$change" = true ] && [ "$memory" = true ] && [ "$(stat -c %u "$current")" = 1001 ]; then
       chgrp 1002 "$current"
       chmod 2775 "$current"
+      required=070
     fi
-    if [ "$memory" = true ]; then
+    if [ "$change" = true ] && [ "$memory" = true ]; then
       mode=$(stat -c %a "$current")
-      [ "$(stat -c %g "$current")" = 1002 ] && [ "$((0$mode & 02000))" -ne 0 ] || { echo "memory directory lacks shared group/setgid: $current"; exit 1; }
+      [ "$(stat -c %g "$current")" = 1002 ] && [ "$((0$mode & $required))" -eq "$(($required))" ] || { echo "memory directory lacks shared group/setgid: $current"; exit 1; }
     fi
   done
 done`
-	code, out, err := ops.ExecAs(ctx, containerID, sidecarWriterUser, append([]string{"/bin/sh", "-c", script, "restore-memory-dirs"}, paths...))
+	code, out, err := ops.ExecAs(ctx, containerID, sidecarWriterUser, append([]string{"/bin/sh", "-c", script, "restore-memory-dirs", strconv.FormatBool(adjust)}, paths...))
 	if err != nil {
 		return err
 	}
@@ -1064,7 +1080,7 @@ done`
 // It probes in two steps, because the destination ROOT being writable is
 // not the condition that matters. #1715's shape is an agent-owned volume
 // that contains root-owned entries left by a root postCreate step:
-// `touch` in the root succeeds, every section passes, and the apply loop
+// writing in the root succeeds, every section passes, and the apply loop
 // writes workspace, then crew-memory, then output, and only fails on
 // home — fourth — leaving exactly the half-overwritten crew the atomicity
 // guarantee promises cannot happen.
@@ -1104,8 +1120,9 @@ func probeWritable(ctx context.Context, ops DockerOps, containerID, crewSlug str
 	// writes deeper, the per-directory sweep below is the check.
 	rootProbe := ""
 	if writesInto[""] || writesInto["."] || len(writesInto) == 0 {
-		probe := path.Join(spec.Dest, ".crewship-restore-probe")
-		rootProbe = fmt.Sprintf("touch %q 2>&1 || exit 4\nrm -f %q", probe, probe)
+		// A new name each time: the crew may have a file under any fixed one.
+		rootProbe = fmt.Sprintf("probe=$(mktemp %q 2>&1) || { printf '%%s\\n' \"$probe\"; exit 4; }\nrm -f -- \"$probe\"",
+			path.Join(spec.Dest, ".crewship-restore-probe.XXXXXXXXXX"))
 	}
 	writableType := ""
 	if spec.UnlinkFirst {

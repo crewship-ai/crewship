@@ -151,7 +151,7 @@ By default only `ACTIVE` exposes are returned. Filter with `?status=active|revok
 | `revoked_reason` | string? | Present only on revoked rows, if a reason was supplied. |
 | `description` | string? | Operator-facing label set at creation. Omitted when empty. |
 
-The `token` (and thus the public `url`) is intentionally **not** included — only the issuing agent receives the capability URL.
+The `token` (and thus the public `url`) is intentionally **not** included — only the issuing agent and the people in the chat it worked from receive the capability URL.
 
 ### Revoke
 

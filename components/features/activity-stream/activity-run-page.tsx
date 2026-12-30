@@ -85,6 +85,9 @@ export interface ActivityRunPageProps {
 export function ActivityRunPage(props: ActivityRunPageProps) {
   const { workspaceId, runId } = props
   const trace = useTrace(workspaceId, runId)
+  if (trace.withheld) {
+    return <p role="note" className="py-20 text-center text-xs text-muted-foreground">{trace.withheld}</p>
+  }
   // Not a routine run: agent work, or a record only the journal knows. The
   // typed detail probes /runs and says honestly what it found.
   if (trace.error && !trace.run) {

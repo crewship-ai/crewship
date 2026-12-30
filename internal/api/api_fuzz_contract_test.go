@@ -122,7 +122,7 @@ func TestFilterHelpersNeverReturnNil(t *testing.T) {
 func TestMemoryVersions_UnknownPathAnswersEmptyEntries(t *testing.T) {
 	h, _, userID, wsID, _ := newMemVerHandlerTest(t)
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions?path=crew:c1/never-written.md", nil)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.List(rr, req)
 	if rr.Code != http.StatusOK {

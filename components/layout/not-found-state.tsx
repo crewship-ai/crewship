@@ -4,15 +4,12 @@ import { useEffect, useReducer } from "react"
 import { useRouter } from "next/navigation"
 import { Search } from "lucide-react"
 
-import { BareState } from "@/components/layout/app-frame"
+import { missingPage } from "@/components/layout/bare-not-found"
 import { PageNotFound } from "@/components/layout/page-state"
 import { SubBar } from "@/components/layout/sub-bar"
 import { isKnownAppPath } from "@/lib/app-routes"
 import { legacyAppAddress } from "@/lib/legacy-app-address"
 import { useAppStore } from "@/lib/store"
-
-const TITLE = "This page doesn’t exist"
-const DESCRIPTION = "The link may be old, or the page was moved."
 
 /**
  * The missing path as words to search: "/routnes/weekly-scan" becomes
@@ -45,21 +42,10 @@ export function NotFoundInShell() {
     <>
       <SubBar icon={Search} title="Not found" ariaLabel="Not found" />
       <PageNotFound
-        title={TITLE}
-        description={DESCRIPTION}
-        primary={{ label: "Go to Dashboard", href: "/" }}
+        {...missingPage}
         secondary={{ label: "Search", icon: Search, onClick: openPalette }}
       />
     </>
-  )
-}
-
-/** The 404 without a session: the ground and the lockup, no app frame. */
-export function BareNotFound() {
-  return (
-    <BareState>
-      <PageNotFound title={TITLE} description={DESCRIPTION} primary={{ label: "Go to Dashboard", href: "/" }} />
-    </BareState>
   )
 }
 

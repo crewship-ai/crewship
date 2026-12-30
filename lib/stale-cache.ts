@@ -134,7 +134,7 @@ export function amend<T>(key: string, change: (known: T | undefined) => T | unde
   else store.set(key, { value, at: 0 })
 }
 
-/** Test seam — drops everything. */
+/** Drops everything: another person is signed in, or a test starts. */
 export function clearStaleCache(): void {
   store.clear()
 }

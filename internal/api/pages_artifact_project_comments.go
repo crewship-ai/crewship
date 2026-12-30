@@ -237,12 +237,21 @@ func (h *PageHandler) artifactProjectComments(r *http.Request, k artifacts.Versi
 				return e
 			}
 		}
-		if owner != user.ID && !adminRead {
+		rec, e := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
+		if e != nil {
+			return e
+		}
+		folderRun, e := h.runReadsSharedOnly(ctx, tx, rec)
+		if e != nil {
+			return e
+		}
+		if folderRun {
 			sharedOnly = true
-			rec, e := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
-			if e != nil {
-				return e
+			if version != pin {
+				return artifacts.ErrVersionNotFound
 			}
+		} else if owner != user.ID && !adminRead {
+			sharedOnly = true
 			loadViewer := h.loadViewer
 			if run {
 				loadViewer = h.delegableViewer

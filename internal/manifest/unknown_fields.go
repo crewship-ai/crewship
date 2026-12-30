@@ -12,6 +12,8 @@ import (
 var (
 	yamlUnmarshaler = reflect.TypeFor[yaml.Unmarshaler]()
 	yamlNodeType    = reflect.TypeFor[yaml.Node]()
+	// Reads its own YAML, but as the plain struct it is.
+	composioGrantType = reflect.TypeFor[ComposioToolkitGrant]()
 )
 
 // decodeDocument decodes one manifest document and refuses fields the target
@@ -49,7 +51,7 @@ func collectUnknownFields(n *yaml.Node, t reflect.Type, path string, problems *[
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t == yamlNodeType || reflect.PointerTo(t).Implements(yamlUnmarshaler) {
+	if t == yamlNodeType || (t != composioGrantType && reflect.PointerTo(t).Implements(yamlUnmarshaler)) {
 		return
 	}
 	switch n.Kind {

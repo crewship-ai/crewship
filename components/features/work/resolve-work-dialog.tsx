@@ -28,23 +28,26 @@ import { useWebhookDelivery } from "@/hooks/use-webhook-deliveries"
 import { replayAvailability, useReplayWorkItem, useResolveWorkItem, type WorkItem } from "@/hooks/use-work-items"
 import { agentName, workSubject } from "@/lib/work-ledger"
 
+// None of the three ends the agent, or proves that it has ended.
+const STOP_FIRST = "This does not end the agent: if it is unclear whether it started, first stop its crew's container and check that it has stopped."
+
 export type ResolveMode = "failed" | "succeeded" | "retry"
 
 const COPY: Record<ResolveMode, { title: string; action: string; body: string }> = {
   failed: {
     title: "Mark this work as failed",
     action: "Mark as failed",
-    body: "Records that it did not happen. The agent's queue moves on; nothing is re-run.",
+    body: `Closes the work; nothing is re-run. ${STOP_FIRST}`,
   },
   succeeded: {
     title: "Mark this work as done",
     action: "Mark as done",
-    body: "Records that it happened — use this when you checked its effect landed.",
+    body: `Records that it happened — use this when you checked its effect landed. ${STOP_FIRST}`,
   },
   retry: {
     title: "Mark as failed and run it again",
     action: "Retry",
-    body: "Records it as failed, then creates new work with the same input under your name.",
+    body: `Records it as failed, then runs the work again: new work with the same input, under your name. ${STOP_FIRST}`,
   },
 }
 

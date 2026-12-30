@@ -55,7 +55,7 @@ func TestGetCheckup(t *testing.T) {
 	_ = db.QueryRow(`SELECT id FROM pipelines WHERE slug='broken'`).Scan(&brokenID)
 	for i, id := range []string{"ck_f1", "ck_f2"} {
 		ts := time.Now().UTC().Add(-time.Duration(2-i) * time.Hour).Format(time.RFC3339Nano)
-		mustExec(`INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, mode, error_message, started_at, created_at, updated_at) VALUES (?,'ws_smoke',?, 'broken','failed','run','Linear credential rejected (401)',?,?,?)`, id, brokenID, ts, ts, ts)
+		mustExec(`INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, mode, triggered_via, error_message, started_at, created_at, updated_at) VALUES (?,'ws_smoke',?, 'broken','failed','run','webhook','Linear credential rejected (401)',?,?,?)`, id, brokenID, ts, ts, ts)
 	}
 	mustExec(`INSERT INTO pipeline_schedules (id, workspace_id, name, target_pipeline_id, cron_expr, timezone, inputs_json, enabled, consecutive_failures, max_consecutive_failures, disabled_reason, created_at, updated_at)
 		VALUES ('ck_s','ws_smoke','Nightly',?, '0 2 * * *','UTC','{}',0,5,5,'circuit_breaker',?,?)`, brokenID, now, now)

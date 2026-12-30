@@ -208,8 +208,9 @@ const (
 
 	// EntryMemorySearched fires when an agent (or HTTP caller) issues a
 	// memory search — FTS, hybrid, or whichever surface returned a
-	// non-empty result. The payload captures `query` (the raw query
-	// string), `scope` (own/crew_shared/...), `hit_count`, and
+	// non-empty result. The payload captures `query_key` (tells queries
+	// apart without repeating them; entries from before 2026-12-23 hold
+	// the raw `query`), `scope` (own/crew_shared/...), `hit_count`, and
 	// `hit_chunk_ids` (slice of chunk-/entry-ids that matched).
 	// Downstream consumers:
 	//   - the consolidator scoring path counts distinct hits per

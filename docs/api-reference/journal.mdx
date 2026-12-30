@@ -259,14 +259,14 @@ Total matching a filter, for result-set badges that stay honest under filter cha
 GET /api/v1/journal/count
 ```
 
-Returns the total number of entries matching the same query parameters as List, ignoring `cursor` and `limit`. The UI uses this to render result-set badges that stay honest under filter changes — without it, the only way to know the total was to page through every entry.
+Returns the number of entries matching the same query parameters as List, ignoring `cursor` and `limit`. Counting stops at 10,000: `total` is then 10000 and `capped` is `true`. Entries you may not read are not counted. The UI uses this to render result-set badges that stay honest under filter changes — without it, the only way to know the total was to page through every entry.
 
 **Query parameters:** identical to [List](#list-entries), except `cursor` and `limit` are silently ignored.
 
 **Response:** `200 OK`
 
 ```json
-{ "total": 1283 }
+{ "total": 1283, "capped": false }
 ```
 
 **Errors:**
@@ -314,6 +314,8 @@ Annotate one entry with an importance marker (`normal`, `high`, `pin`, `permanen
   "reason": "FX compliance constraint"
 }
 ```
+
+A `notice` is added when `pin` or `permanent` is set on text from a person's chat: the marker is saved, but the text is not copied to the crew's memory.
 
 **Side effect:** writes a `memory.priority_changed` audit entry to the journal whose `payload` carries `target_entry_id`, `previous_priority`, `new_priority`, and the supplied `reason`. The audit emit is best-effort — the priority update is durable even if the audit write fails (a warning is logged in that case).
 

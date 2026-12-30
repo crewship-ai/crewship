@@ -53,9 +53,12 @@ func (p *routinePreflight) Check(ctx context.Context, req pipeline.PreflightRequ
 		return nil
 	}
 
-	if missing := h.findMissingIntegrations(ctx, req.WorkspaceID, req.AuthorCrewID,
-		req.DSL.NormalizedIntegrationsRequired()); len(missing) > 0 {
-		return p.blocked(ctx, req, missingIntegrationsDetail(missing, p.crewName(ctx, req)))
+	lacking, err := h.findMissingIntegrations(ctx, req.WorkspaceID, req.AuthorCrewID, req.DSL.NormalizedIntegrationsRequired())
+	if err != nil {
+		return err
+	}
+	if len(lacking) > 0 {
+		return p.blocked(ctx, req, missingIntegrationsDetail(lacking, p.crewName(ctx, req)))
 	}
 
 	ds, tools := declaredResources(req.DSL)

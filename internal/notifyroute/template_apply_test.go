@@ -61,6 +61,7 @@ func TestTemplate_RewritesAComputedNotification(t *testing.T) {
 		Severity: journal.SeverityInfo, Summary: "Pipeline nightly completed",
 		Payload: map[string]any{"pipeline_slug": "nightly", "total_duration_ms": 1200},
 	}, notify.CategoryRoutinesCompleted)
+	insertJournalEntry(t, r, item.SourceID, "pipeline.run.completed", "info", item.Title, `{}`)
 	r.route(context.Background(), notify.CategoryRoutinesCompleted, item)
 
 	body := rs.lastPost(t)
@@ -80,6 +81,14 @@ func TestTemplate_LeavesAnAuthoredMessageAlone(t *testing.T) {
 	ch := seedWebhookChannel(t, db, rs.URL)
 	seedImmediatePref(t, db, notify.CategoryChatReplies, ch.ID)
 	seedTemplate(t, db, notify.CategoryChatReplies, "", "OVERWRITTEN", "OVERWRITTEN")
+	for _, q := range []string{
+		`INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('p1','ws1','p1','p1','{}','h')`,
+		`INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,triggered_via,started_at) VALUES('run_1','ws1','p1','p1','RUNNING','webhook','2026-12-20T10:00:00Z')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	r := newTestRouter(db, nil, nil)
 	r.route(context.Background(), notify.CategoryChatReplies, inbox.Item{
@@ -111,6 +120,7 @@ func TestTemplate_NoTemplateChangesNothing(t *testing.T) {
 		Severity: journal.SeverityInfo, Summary: "Pipeline nightly completed",
 		Payload: map[string]any{"pipeline_slug": "nightly"},
 	}, notify.CategoryRoutinesCompleted)
+	insertJournalEntry(t, r, item.SourceID, "pipeline.run.completed", "info", item.Title, `{}`)
 	r.route(context.Background(), notify.CategoryRoutinesCompleted, item)
 
 	if got, _ := rs.lastPost(t)["title"].(string); got != "Pipeline nightly completed" {
@@ -132,6 +142,7 @@ func TestTemplate_ChannelSpecificWins(t *testing.T) {
 		Severity: journal.SeverityInfo, Summary: "Pipeline nightly completed",
 		Payload: map[string]any{"pipeline_slug": "nightly"},
 	}, notify.CategoryRoutinesCompleted)
+	insertJournalEntry(t, r, item.SourceID, "pipeline.run.completed", "info", item.Title, `{}`)
 	r.route(context.Background(), notify.CategoryRoutinesCompleted, item)
 
 	if got, _ := rs.lastPost(t)["title"].(string); got != "for this channel" {
@@ -157,6 +168,7 @@ func TestTemplate_ATemplatedTitleIsStillScrubbed(t *testing.T) {
 		Severity: journal.SeverityInfo, Summary: "Pipeline nightly completed",
 		Payload: map[string]any{"token": secret},
 	}, notify.CategoryRoutinesCompleted)
+	insertJournalEntry(t, r, item.SourceID, "pipeline.run.completed", "info", item.Title, `{}`)
 	r.route(context.Background(), notify.CategoryRoutinesCompleted, item)
 
 	if got, _ := rs.lastPost(t)["title"].(string); strings.Contains(got, secret) {
@@ -182,6 +194,7 @@ func TestTemplate_TheDeliveryLogRecordsWhatWasActuallySent(t *testing.T) {
 		Severity: journal.SeverityInfo, Summary: "Pipeline nightly completed",
 		Payload: map[string]any{"pipeline_slug": "nightly"},
 	}, notify.CategoryRoutinesCompleted)
+	insertJournalEntry(t, r, item.SourceID, "pipeline.run.completed", "info", item.Title, `{}`)
 	r.route(context.Background(), notify.CategoryRoutinesCompleted, item)
 
 	rows, err := NewDeliveryStore(db).List(context.Background(), "ws1", ListFilter{})

@@ -78,6 +78,7 @@ func (info ChatInfo) ToAgentRunRequest(o AgentRunOverrides) orchestrator.AgentRu
 		TimeoutSecs:           o.TimeoutSecs,
 		MaxTurns:              o.MaxTurns,
 		MemoryEnabled:         info.MemoryEnabled,
+		MemoryRevision:        info.MemoryRevision,
 		CrewMembers:           info.CrewMembers,
 		ConnectedCrews:        info.ConnectedCrews,
 		NetworkMode:           info.NetworkMode,

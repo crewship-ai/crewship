@@ -145,6 +145,12 @@ type ContainerConfig struct {
 	Build                ProvisioningResources `yaml:"build"`
 	SidecarEnabled       bool                  `yaml:"sidecar_enabled"` // enable sidecar proxy for credential injection
 
+	// PrepareCrewsAhead builds the environment of crews created by onboarding,
+	// and the stock one of a new installation, before anyone sends a message,
+	// and refreshes recently used crews a new version can no longer run as is.
+	// Off turns off this preparation only, not the build after an agent is added.
+	PrepareCrewsAhead bool `yaml:"prepare_crews_ahead"`
+
 	// SidecarBinaryPath is the host path to the crewship-sidecar binary to
 	// bind-mount into crew containers. When set, it overrides whatever the
 	// base image has baked in at /usr/local/bin/crewship-sidecar.
@@ -175,8 +181,14 @@ type ContainerConfig struct {
 	// restricted, non-privileged crews on the runc runtime.
 	EgressFenceCrews []string `yaml:"egress_fence_crews"`
 	// CrewNetworkAll opts every crew into a separate Docker bridge. Turning
-	// it off restores the selections in CrewNetworkCrews.
-	CrewNetworkAll bool `yaml:"crew_network_all"`
+	// it off restores the selections in CrewNetworkCrews. nil: the operator
+	// did not say, and the choice recorded for the installation applies
+	// (internal/crewnetworks). Off and not set are different answers.
+	CrewNetworkAll *bool `yaml:"crew_network_all"`
+	// CrewNetworkAuto and CrewNetworkSource are filled at startup from that
+	// recorded choice, never from the configuration.
+	CrewNetworkAuto   bool   `yaml:"-"`
+	CrewNetworkSource string `yaml:"-"`
 	// AllowPrivilegedCrews lets a workspace that an instance administrator
 	// allowed run privileged crews. Off by default: a privileged crew can
 	// reach the host's devices and so, on a rootful runtime, the host itself.
@@ -271,6 +283,31 @@ type CredentialsConfig struct {
 	// (/mcp/gateway/v1/{server_id}); the agent's MCP config then contains only
 	// the sidecar URL and the per-run agent token.
 	MCPGatewayV1 bool `yaml:"mcp_gateway_v1"`
+	// GitHubBroker keeps GitHub tokens in the sidecar for the whole server: gh
+	// and git in the agent hold a placeholder that works only while their run
+	// lasts. Off by default.
+	GitHubBroker bool `yaml:"github_broker"`
+
+	githubBrokerErr error
+}
+
+// githubBrokerEnv is read strictly, unlike envBool: a typo must not leave the
+// protection off without anybody noticing.
+const githubBrokerEnv = "CREWSHIP_GITHUB_BROKER"
+
+func (c *CredentialsConfig) applyGitHubBrokerEnv() {
+	raw, set := os.LookupEnv(githubBrokerEnv)
+	if !set {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes", "on":
+		c.GitHubBroker = true
+	case "false", "0", "no", "off":
+		c.GitHubBroker = false
+	default:
+		c.githubBrokerErr = fmt.Errorf("%s must be true or false, got %q", githubBrokerEnv, raw)
+	}
 }
 
 // KeeperConfig holds settings for the Keeper AI assistant, which uses a local
@@ -281,10 +318,15 @@ type KeeperConfig struct {
 	Model     string `yaml:"model"`
 }
 
-// ComposioConfig configures the Composio managed-integration provider.
-// Enabled is derived: setting COMPOSIO_API_KEY auto-enables it (see
-// applyEnvOverrides) since the provider is useless without a key. BaseURL is
-// optional and defaults to the Composio production host inside the client.
+// ComposioServerKeyNotice is what the start log and `crewship doctor` say while
+// COMPOSIO_API_KEY is still set.
+const ComposioServerKeyNotice = "COMPOSIO_API_KEY is set but Crewship no longer uses it. Each workspace saves its own Composio key. " +
+	"Revoke this key in Composio and check how it was used there: earlier versions shared it with every workspace, and removing the variable does not invalidate it"
+
+// ComposioConfig configures the Composio managed-integration provider. Every
+// workspace saves its own key; APIKey is read only to say that it is not used.
+// BaseURL is optional and defaults to the Composio production host inside the
+// client.
 type ComposioConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	APIKey  string `yaml:"api_key"`
@@ -312,10 +354,11 @@ func Default() *Config {
 			SocketPath: paths.Socket,
 		},
 		Container: ContainerConfig{
-			Provider:       "docker",
-			RuntimeImage:   "debian:bookworm-slim",
-			DefaultRuntime: "runc",
-			Network:        "crewship-agents",
+			Provider:          "docker",
+			RuntimeImage:      "debian:bookworm-slim",
+			DefaultRuntime:    "runc",
+			PrepareCrewsAhead: true,
+			Network:           "crewship-agents",
 			// 512 MiB was a debug-era guess from before the Claude/Gemini
 			// CLIs and MCP servers landed inside the container. Real agent
 			// runs reliably tripped Docker OOM-kill (exit 137) on
@@ -486,6 +529,9 @@ func (c *Config) Validate() error {
 	}
 
 	if _, _, err := c.CraftNative.ResolveEditorBundles(c.GridCraft, (c.GridCraft.Enabled && c.GridCraft.EditorEnabled) || c.Mooring.Enabled); err != nil {
+		return err
+	}
+	if err := c.Credentials.githubBrokerErr; err != nil {
 		return err
 	}
 	if err := c.Mooring.validate(); err != nil {
@@ -724,6 +770,9 @@ func applyEnvOverrides(cfg *Config) {
 	if v, err := strconv.ParseFloat(os.Getenv("CREWSHIP_BUILD_SCRATCH_CPUS"), 64); err == nil {
 		cfg.Container.Build.ScratchCPUs = v
 	}
+	if v, err := strconv.ParseBool(os.Getenv("CREWSHIP_PREPARE_CREWS_AHEAD")); err == nil {
+		cfg.Container.PrepareCrewsAhead = v
+	}
 	if v := os.Getenv("CREWSHIP_CONTAINER_NETWORK"); v != "" {
 		cfg.Container.Network = v
 	}
@@ -739,7 +788,7 @@ func applyEnvOverrides(cfg *Config) {
 		}
 	}
 	if v, ok := envBool("CREWSHIP_CREW_NETWORK_ALL"); ok {
-		cfg.Container.CrewNetworkAll = v
+		cfg.Container.CrewNetworkAll = &v
 	}
 	if v, ok := envBool("CREWSHIP_ALLOW_PRIVILEGED_CREWS"); ok {
 		cfg.Container.AllowPrivilegedCrews = v
@@ -879,6 +928,7 @@ func applyEnvOverrides(cfg *Config) {
 	if val, ok := envBool("CREWSHIP_MCP_GATEWAY_V1"); ok {
 		cfg.Credentials.MCPGatewayV1 = val
 	}
+	cfg.Credentials.applyGitHubBrokerEnv()
 	if val, ok := envBool("KEEPER_ENABLED"); ok {
 		cfg.Keeper.Enabled = val
 	}
@@ -904,13 +954,6 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("COMPOSIO_API_KEY"); v != "" {
 		cfg.Composio.APIKey = v
-		// A key is the only thing the provider needs to function, so its
-		// presence auto-enables Composio unless an operator explicitly
-		// disabled it via COMPOSIO_ENABLED (same envBool gate as Keeper so a
-		// junk value doesn't silently suppress auto-enable).
-		if _, ok := envBool("COMPOSIO_ENABLED"); !ok {
-			cfg.Composio.Enabled = true
-		}
 	}
 	if val, ok := envBool("COMPOSIO_ENABLED"); ok {
 		cfg.Composio.Enabled = val
@@ -1123,4 +1166,9 @@ func deriveInternalTokenMaster(seed string) string {
 	m := hmac.New(sha256.New, []byte(seed))
 	m.Write([]byte(internalTokenDerivationLabel))
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+// SeparateCrewNetworks reports whether every crew must get its own network.
+func (c ContainerConfig) SeparateCrewNetworks() bool {
+	return c.CrewNetworkAll != nil && *c.CrewNetworkAll
 }

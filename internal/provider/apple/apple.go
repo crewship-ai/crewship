@@ -209,6 +209,14 @@ type Config struct {
 	// is a full lightweight VM, which is if anything a stronger argument for
 	// not starting twenty of them at once.
 	Admission provider.AdmissionGate
+
+	// CrewNetworkAll and CrewNetworkCrews ask for a network per crew, which
+	// this provider does not have: such crews are refused. CrewNetworkAuto
+	// asks for it only where it is possible, so here it means shared.
+	CrewNetworkAll    bool
+	CrewNetworkAuto   bool
+	CrewNetworkSource string
+	CrewNetworkCrews  []string
 }
 
 // Provider implements provider.ContainerProvider using the Apple Container CLI.
@@ -410,6 +418,12 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 		done:       make(chan struct{}),
 	}
 
+	switch {
+	case cfg.CrewNetworkAll || len(cfg.CrewNetworkCrews) > 0:
+		logger.Error("crews that must have their own network do not start: "+noCrewNetworks, "every_crew", cfg.CrewNetworkAll, "crews", cfg.CrewNetworkCrews)
+	case cfg.CrewNetworkAuto:
+		logger.Warn("crews share one network and can reach each other: " + noCrewNetworks)
+	}
 	logger.Info("apple container runtime detected",
 		"version", detected.Version,
 		"host_ip", detected.HostIP,

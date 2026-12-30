@@ -1,5 +1,5 @@
-import { afterEach, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RestrictedIssues, sharedSearchRetrySeconds } from "../restricted-issues"
 
@@ -13,8 +13,9 @@ afterEach(() => { cleanup(); fetchMock.mockReset(); identity.user = "guest"; ide
 const row = { id: "issue-1", identifier: "CLIENT-1", title: "Shared issue", status: "TODO", project_id: "project-1", project_name: "Client project", can_read: true, can_contribute: false }
 const project = { id: "project-1", name: "Client project", can_contribute: true, intake_ready: true }
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status })
+/** With the staleTime of the application (components/providers.tsx): a list that was just read is not read again. */
 function show(identifier?: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 }, mutations: { retry: false } } })
   const view = render(<QueryClientProvider client={client}><RestrictedIssues identifier={identifier} /></QueryClientProvider>)
   return { client, rerender: () => view.rerender(<QueryClientProvider client={client}><RestrictedIssues identifier={identifier} /></QueryClientProvider>) }
 }
@@ -381,3 +382,267 @@ for (const status of [401, 403, 404]) {
     })
   }
 }
+
+/** Answers each list by its search and offset, and counts how often it was read. */
+function lists(answer: (key: string) => Response | Promise<Response>) {
+  const reads: string[] = []
+  fetchMock.mockImplementation(async (path: string) => {
+    if (path.includes("restricted-issue-projects")) return response([])
+    const params = new URL(path, "http://fixture.test").searchParams
+    const key = `${params.get("q") ?? ""}@${params.get("offset")}`
+    reads.push(key)
+    return answer(key)
+  })
+  return reads
+}
+const named = (title: string) => ({ ...row, id: title, title })
+const link = (name: string) => screen.queryByRole("link", { name })
+function search(value: string) {
+  fireEvent.change(screen.getByLabelText("Search shared issues"), { target: { value } })
+  fireEvent.click(screen.getByRole("button", { name: "Search" }))
+}
+const clearSearch = () => fireEvent.click(screen.getByRole("button", { name: "Clear search" }))
+const tooMany = () => new Response("{}", { status: 429, headers: { "Retry-After": "60" } })
+
+it("shows the issues again at once when a search without a result is cleared", async () => {
+  const reads = lists(key => response(key === "@0" ? [named("Shared issue")] : []))
+  show()
+  await screen.findByRole("link", { name: "Shared issue" })
+  search("missing")
+  await screen.findByText(/No matching shared issues/)
+  clearSearch()
+  expect(link("Shared issue")).toBeInTheDocument()
+  expect(screen.queryByText("No issues shared here")).toBeNull()
+  expect(reads).toEqual(["@0", "missing@0"])
+})
+
+it("does not say that nothing is shared while the list is still being read", async () => {
+  let list = 0
+  lists(key => key === "missing@0" ? response([]) : list++ ? new Promise<Response>(() => {}) : response([named("Shared issue")]))
+  const { client } = show()
+  await screen.findByRole("link", { name: "Shared issue" })
+  search("missing")
+  await screen.findByText(/No matching shared issues/)
+  client.removeQueries({ type: "inactive" })
+  clearSearch()
+  expect(await screen.findByText("Loading shared issues…")).toBeInTheDocument()
+  expect(screen.queryByText("No issues shared here")).toBeNull()
+})
+
+it("keeps the list that was shown last while a new search is being read", async () => {
+  lists(key => key === "slow@0" ? new Promise<Response>(() => {}) : response([named("Shared issue")]))
+  show()
+  await screen.findByRole("link", { name: "Shared issue" })
+  search("slow")
+  expect(await screen.findByText("Loading shared issues…")).toBeInTheDocument()
+  expect(link("Shared issue")).toBeInTheDocument()
+})
+
+it("shows the results of the search that is chosen when going from A to B and back to A", async () => {
+  const reads = lists(key => response(key === "a@0" ? [named("Issue A")] : key === "b@0" ? [named("Issue B")] : []))
+  show()
+  search("a"); await screen.findByRole("link", { name: "Issue A" })
+  search("b"); await screen.findByRole("link", { name: "Issue B" })
+  search("a")
+  expect(link("Issue A")).toBeInTheDocument(); expect(link("Issue B")).toBeNull()
+  expect(reads.filter(key => key !== "@0")).toEqual(["a@0", "b@0"])
+})
+
+it("shows the first page again after Next and Previous", async () => {
+  const reads = lists(key => response(key === "@0" ? Array.from({ length: 100 }, (_, index) => named(`Row ${index}`)) : [named("Second page")]))
+  show()
+  await screen.findByRole("link", { name: "Row 0" })
+  fireEvent.click(screen.getByRole("button", { name: "Next" }))
+  await screen.findByRole("link", { name: "Second page" })
+  expect(link("Row 0")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Previous" }))
+  expect(link("Row 0")).toBeInTheDocument(); expect(link("Second page")).toBeNull()
+  expect(screen.getByRole("button", { name: "Next" })).toBeEnabled()
+  expect(reads).toEqual(["@0", "@100"])
+})
+
+for (const status of [401, 403, 404]) for (const then of [429, 500, 0]) {
+  it(`does not bring back a list read before access was refused (${status}, then ${then || "no answer"})`, async () => {
+    let refused = false
+    const reads = lists(key => {
+      if (key === "b@0") { refused = true; return response({}, status) }
+      if (!refused) return response([named("Issue A")])
+      if (!then) throw new TypeError("Failed to fetch")
+      return then === 429 ? tooMany() : response({}, then)
+    })
+    show()
+    search("a"); await screen.findByRole("link", { name: "Issue A" })
+    search("b"); await screen.findByText("Issues unavailable")
+    expect(link("Issue A")).toBeNull()
+    const before = reads.length
+    search("a")
+    expect(link("Issue A")).toBeNull()
+    await waitFor(() => expect(reads.length).toBe(before + 1))
+    await screen.findByText(then === 429 ? /temporarily limited/ : "Issues unavailable")
+    expect(link("Issue A")).toBeNull()
+  })
+}
+
+it("reads a refused list again before it shows a name, also after another list was allowed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    let refused = false, back: (value: Response) => void = () => {}
+    lists(key => key !== "a@0" ? response([named("Issue B")]) : refused ? new Promise<Response>(resolve => { back = resolve }) : response([named("Issue A")]))
+    show()
+    search("a"); await screen.findByRole("link", { name: "Issue A" })
+    refused = true
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    await act(async () => back(response({}, 403)))
+    await screen.findByText("Issues unavailable"); expect(link("Issue A")).toBeNull()
+    search("b"); await screen.findByRole("link", { name: "Issue B" })
+    search("a")
+    expect(link("Issue A")).toBeNull(); expect(screen.queryByText("Issues unavailable")).toBeNull()
+    await act(async () => back(response([named("Issue A now")])))
+    expect(await screen.findByRole("link", { name: "Issue A now" })).toBeInTheDocument()
+  } finally { vi.useRealTimers() }
+})
+
+it("keeps the list that was shown last when searches are limited, also one shown again without reading it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    let limited = false
+    lists(key => limited ? tooMany() : response([named(key === "a@0" ? "Issue A" : key === "b@0" ? "Issue B" : "Shared issue")]))
+    show()
+    await screen.findByRole("link", { name: "Shared issue" })
+    search("a"); await screen.findByRole("link", { name: "Issue A" })
+    search("b"); await screen.findByRole("link", { name: "Issue B" })
+    search("a"); expect(link("Issue A")).toBeInTheDocument()
+    limited = true
+    search("c"); await screen.findByText(/temporarily limited/)
+    expect(link("Issue A")).toBeInTheDocument(); expect(link("Issue B")).toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+it("keeps a list shown again without reading it when its next refresh is limited", async () => {
+  let limited = false
+  lists(key => limited ? tooMany() : response([named(key === "a@0" ? "Issue A" : "Issue B")]))
+  show()
+  search("a"); await screen.findByRole("link", { name: "Issue A" })
+  search("b"); await screen.findByRole("link", { name: "Issue B" })
+  search("a"); limited = true
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  await screen.findByText(/temporarily limited/)
+  expect(link("Issue A")).toBeInTheDocument(); expect(link("Issue B")).toBeNull()
+})
+
+/** Leaves the page and comes back to it, in the same application and well within its staleTime. */
+function visits(identifier?: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 }, mutations: { retry: false } } })
+  const page = (open: boolean) => <QueryClientProvider client={client}>{open && <RestrictedIssues identifier={identifier} />}</QueryClientProvider>
+  const view = render(page(true))
+  return { client, leave: () => view.rerender(page(false)), comeBack: () => view.rerender(page(true)) }
+}
+
+for (const identifier of [undefined, "CLIENT-1"]) describe(identifier ? "coming back to a shared issue" : "coming back to the shared issues", () => {
+  const at = "2026-12-28T09:00:00Z"
+  /** The server answers with `now` from the moment the page is opened again. */
+  async function returned() {
+    let back = false, reads = 0, answer: (now: Response | Error) => void = () => {}
+    const waiting: (() => void)[] = []
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path.includes("restricted-issue-projects")) return response([{ ...project, name: back ? "Project now" : "Old project" }])
+      if (path.endsWith("/comments")) return response([{ id: "comment", body: back ? "Comment now" : "Old comment", author: "Ann", created_at: at }])
+      if (!back) { const old = { ...row, title: "Old name" }; return response(identifier ? old : [old]) }
+      reads++
+      const now = await new Promise<Response | Error>(resolve => { answer = resolve; for (const done of waiting.splice(0)) done() })
+      if (now instanceof Error) throw now
+      return now
+    })
+    const page = visits(identifier)
+    await screen.findByText("Old name"); if (identifier) await screen.findByText("Old comment"); else await screen.findByText("Old project")
+    page.leave(); back = true
+    const asked = new Promise<void>(resolve => waiting.push(resolve))
+    page.comeBack()
+    const nothingOld = () => { for (const old of ["Old name", "Old comment", "Old project"]) expect(screen.queryByText(old)).toBeNull() }
+    nothingOld()
+    await act(async () => { await asked })
+    nothingOld(); expect(reads).toBe(1); expect(screen.getByText("Loading shared issues…")).toBeInTheDocument(); expect(screen.queryByText("No issues shared here")).toBeNull()
+    return { ...page, nothingOld, answer: (now: Response | Error) => act(async () => answer(now)) }
+  }
+
+  it("asks the server and shows only what it answers now", async () => {
+    const page = await returned()
+    const now = { ...row, title: "Name now" }
+    await page.answer(response(identifier ? now : [now]))
+    expect(await screen.findByText("Name now")).toBeInTheDocument(); page.nothingOld()
+    if (identifier) expect(await screen.findByText("Comment now")).toBeInTheDocument()
+    page.nothingOld()
+  })
+  it.each([["401", () => response({}, 401)], ["403", () => response({}, 403)], ["404", () => response({}, 404)], ["429", tooMany], ["500", () => response({}, 500)], ["no answer", () => new TypeError("Failed to fetch")]] as const)("shows no old name after %s", async (_, now) => {
+    const page = await returned()
+    await page.answer(now())
+    await screen.findByText(now === tooMany && !identifier ? /temporarily limited/ : "Issues unavailable")
+    page.nothingOld()
+  })
+  it("keeps nothing it read once it is left", async () => {
+    const page = await returned()
+    page.leave()
+    await waitFor(() => expect(page.client.getQueryCache().getAll().filter(query => String(query.queryKey[0]).startsWith("restricted-issue"))).toEqual([]))
+  })
+})
+
+it("does not show the comments again that were read before they were refused", async () => {
+  let status = 200
+  fetchMock.mockImplementation(async (path: string) => path.endsWith("/comments") ? status === 200 ? response([{ id: "c", body: "Old comment", author: "Ann", created_at: "2026-12-28T09:00:00Z" }]) : response({}, status) : response(row))
+  const { client } = show("CLIENT-1")
+  await screen.findByText("Old comment")
+  for (status of [403, 500]) {
+    await act(async () => { await client.invalidateQueries({ queryKey: ["restricted-issue-comments"] }) })
+    expect(await screen.findByText(/Shared comments are unavailable/)).toBeInTheDocument(); expect(screen.queryByText("Old comment")).toBeNull()
+  }
+})
+
+it("does not show the comments again that were read before the issue was refused", async () => {
+  let status = 200, slow = false
+  fetchMock.mockImplementation(async (path: string) => path.endsWith("/comments") ? slow ? new Promise<Response>(() => {}) : response([{ id: "c", body: "Old comment", author: "Ann", created_at: "2026-12-28T09:00:00Z" }]) : status === 200 ? response(row) : response({}, status))
+  const { client } = show("CLIENT-1")
+  await screen.findByText("Old comment")
+  const again = () => act(async () => { await client.invalidateQueries({ queryKey: ["restricted-issues"] }) })
+  status = 403; await again(); await screen.findByText("Issues unavailable")
+  status = 200; slow = true; await again()
+  expect(await screen.findByText("Loading shared comments…")).toBeInTheDocument(); expect(screen.queryByText("Old comment")).toBeNull()
+})
+
+it("does not show the projects again that were read before they were refused", async () => {
+  let status = 200
+  fetchMock.mockImplementation(async (path: string) => path.includes("restricted-issue-projects") ? status === 200 ? response([project]) : response({}, status) : response([row]))
+  const { client } = show()
+  await screen.findByText("New issue")
+  for (status of [403, 429, 500]) {
+    await act(async () => { await client.invalidateQueries({ queryKey: ["restricted-issue-projects"] }) })
+    // The page is drawn again after the answer.
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(client.getQueryCache().findAll({ queryKey: ["restricted-issue-projects"] })[0].state.error).toMatchObject({ status })
+    expect(screen.queryByText("New issue")).toBeNull()
+  }
+})
+
+it("shows a project's new name in the choice and on the issues as soon as it is saved", async () => {
+  let name = "Client project"
+  const details = () => ({ id: "project-1", name, description: "", version: (name === "Client project" ? "a" : "b").repeat(64), can_manage: true })
+  const reads = { projects: 0, issues: 0 }
+  fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (init?.method === "PUT") { name = JSON.parse(String(init.body)).name; return response(details()) }
+    if (path.includes("restricted-issue-projects")) { reads.projects++; return response([{ ...project, name, can_manage: true }]) }
+    if (path.endsWith("/restricted-projects/project-1")) return response(details())
+    if (path.includes("/restricted-projects/")) return response([])
+    reads.issues++; return response([{ ...row, project_name: name }])
+  })
+  show()
+  await screen.findByRole("link", { name: "Shared issue" })
+  const choice = await screen.findByLabelText("Shared project")
+  fireEvent.change(choice, { target: { value: "project-1" } })
+  fireEvent.change(await screen.findByLabelText("Project name"), { target: { value: "Renamed project" } })
+  const before = { ...reads }
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save project details" })).toBeEnabled())
+  fireEvent.click(screen.getByRole("button", { name: "Save project details" }))
+  await waitFor(() => expect(within(choice).getByRole("option", { name: "Renamed project" })).toBeInTheDocument())
+  await waitFor(() => expect(screen.queryAllByText(/Client project/)).toEqual([]))
+  expect(within(screen.getByRole("article")).getByText(/Renamed project/)).toBeInTheDocument()
+  expect(reads).toEqual({ projects: before.projects + 1, issues: before.issues + 1 })
+})

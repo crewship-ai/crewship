@@ -629,9 +629,10 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 	// debugging — the UI can render "agent produced no stdout" explicitly
 	// instead of showing a hanging block. When the request context was
 	// cancelled (user pressed stop) we still want the capture recorded for
-	// post-mortem, but the fallback must be bounded — a fresh
-	// context.Background() can pin the goroutine forever if the journal
-	// store is slow or stuck. ExecID lives on the provider ExecResult so we
+	// post-mortem, with what the context says about the run (its ids and the
+	// chat it belongs to), but the fallback must be bounded — a context without
+	// a deadline can pin the goroutine forever if the journal store is slow or
+	// stuck. ExecID lives on the provider ExecResult so we
 	// record it in the payload for correlation with the exec.command end
 	// event.
 	auditStatus := ""
@@ -669,12 +670,8 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 	if req.strictContentPrivacy || (req.HostOutputDir != "" && auditStatus == "") {
 		return string(captureBuf), outputErr
 	}
-	emitCtx := ctx
-	if emitCtx.Err() != nil {
-		var cancelEmit context.CancelFunc
-		emitCtx, cancelEmit = context.WithTimeout(context.Background(), endOfStreamEmitTimeout)
-		defer cancelEmit()
-	}
+	emitCtx, cancelEmit := context.WithTimeout(context.WithoutCancel(ctx), endOfStreamEmitTimeout)
+	defer cancelEmit()
 	// The journal is hash-chained and append-only: whatever lands in
 	// "output" here can never be redacted later, so it must go through the
 	// same credential scrubber the rest of the outbound path uses BEFORE it

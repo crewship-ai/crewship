@@ -144,10 +144,7 @@ type routineSetup struct {
 }
 
 func (w *routineSetup) add(ctx context.Context, crewID, hash, definition string) error {
-	var routine struct {
-		Steps []Step        `json:"steps"`
-		Hooks *RoutineHooks `json:"hooks"`
-	}
+	var routine calledRoutine
 	if hash == "" || json.Unmarshal([]byte(definition), &routine) != nil {
 		return errSetupUnknown
 	}
@@ -156,6 +153,33 @@ func (w *routineSetup) add(ctx context.Context, crewID, hash, definition string)
 		steps = appendHooks(steps, h.BeforeAll, h.AfterAll, h.OnFailure)
 	}
 	return w.steps(ctx, crewID, steps)
+}
+
+// calledRoutine is as much of a definition as says which routines it calls.
+type calledRoutine struct {
+	Steps []Step        `json:"steps"`
+	Hooks *RoutineHooks `json:"hooks"`
+}
+
+func (r calledRoutine) calls() (slugs []string) {
+	steps := append([]Step(nil), r.Steps...)
+	if h := r.Hooks; h != nil {
+		steps = appendHooks(steps, h.BeforeAll, h.AfterAll, h.OnFailure)
+	}
+	for len(steps) > 0 {
+		step := steps[0]
+		steps = steps[1:]
+		if step.PipelineSlug != "" {
+			slugs = append(slugs, step.PipelineSlug)
+		}
+		if step.Foreach != nil {
+			steps = append(steps, step.Foreach.Steps...)
+		}
+		if step.Hooks != nil {
+			steps = appendHooks(steps, step.Hooks.Before, step.Hooks.After)
+		}
+	}
+	return slugs
 }
 
 func appendHooks(steps []Step, hooks ...*Step) []Step {
@@ -256,7 +280,7 @@ func CarrySetups(ctx context.Context, tx *sql.Tx, workspaceID, crewID string) (f
 		{`SELECT id,webhook_secret_set_config_sha256 FROM agents WHERE workspace_id=? AND crew_id=? AND deleted_at IS NULL AND webhook_secret_set_config_sha256!=''`,
 			`UPDATE agents SET webhook_secret_set_config_sha256=? WHERE id=?`, []any{workspaceID, crewID},
 			func(id string) (string, error) { return AgentSetup(ctx, tx, workspaceID, id) }},
-		{`SELECT id,creator_setup_sha256 FROM pipeline_schedules WHERE workspace_id=? AND deleted_at IS NULL AND creator_setup_sha256!=''`,
+		{`SELECT id,creator_setup_sha256 FROM pipeline_schedules WHERE workspace_id=? AND deleted_at IS NULL AND creator_kind='human' AND creator_setup_sha256!=''`,
 			`UPDATE pipeline_schedules SET creator_setup_sha256=? WHERE id=?`, []any{workspaceID},
 			func(id string) (string, error) { return savableScheduleSetup(ctx, tx, id) }},
 	} {

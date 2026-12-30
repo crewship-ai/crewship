@@ -65,6 +65,10 @@ const (
 // workspace (or was soft-deleted).
 var ErrNotFound = errors.New("notify: channel not found")
 
+// ErrUnusable is a channel whose stored settings cannot be read. Reading them
+// again does not help, unlike after a database error.
+var ErrUnusable = errors.New("notify: channel settings cannot be used")
+
 // Channel is a resolved delivery target. Secret is only populated by the
 // dispatch-path reads (ListEnabled / GetForDispatch); the API-facing List
 // leaves it empty so a signing secret never leaves the server.
@@ -455,7 +459,7 @@ func (s *ChannelStore) GetForDispatch(ctx context.Context, workspaceID, id strin
 		return Channel{}, ErrNotFound
 	}
 	if rows[0].configErr != nil {
-		return Channel{}, rows[0].configErr
+		return Channel{}, fmt.Errorf("%w: %w", ErrUnusable, rows[0].configErr)
 	}
 	return rows[0], nil
 }
@@ -659,7 +663,7 @@ WHERE workspace_id = ? AND deleted_at IS NULL`
 		if withSecret && c.configErr == nil && secretEnc.Valid && secretEnc.String != "" {
 			dec, err := encryption.Decrypt(secretEnc.String)
 			if err != nil {
-				return nil, fmt.Errorf("notify: decrypt secret for %s: %w", c.ID, err)
+				return nil, fmt.Errorf("%w: decrypt secret for %s: %w", ErrUnusable, c.ID, err)
 			}
 			c.Secret = dec
 		}

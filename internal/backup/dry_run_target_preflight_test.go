@@ -38,16 +38,17 @@ func TestRestoreDryRun_RunsTargetPreflights(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
 	}
-	// An exact-ID restore lands in the source workspace, whose issued gate
-	// the guard must protect. (A --as-workspace fork lands in a remapped
+	// Replacing the source workspace would take the artifact from under its
+	// issued gate, so the guard must protect it. A restore that only adds leaves
+	// it alone, see TestRestoreKeepsArtifactsWhole. (A --as-workspace fork lands in a remapped
 	// workspace and is admitted; see TestRestoreFork_AdmitsSourceDelivery.)
-	opts := RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}
+	opts := RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, Replace: true}
 
 	dry := opts
 	dry.DryRun = true
-	_, dryErr := RestoreBackup(t.Context(), source, dry)
+	_, dryErr := RestoreConfirmed(t.Context(), source, dry)
 
-	_, realErr := RestoreBackup(t.Context(), source, opts)
+	_, realErr := RestoreConfirmed(t.Context(), source, opts)
 	if !errors.Is(realErr, ErrMooringDeliveryTargetReplacement) {
 		t.Fatalf("fixture: the real restore must hit the Mooring delivery guard, got %v", realErr)
 	}
@@ -90,10 +91,10 @@ func TestRestoreFork_AdmitsSourceDelivery(t *testing.T) {
 	opts := RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "fork-delivery-copy"}
 	dry := opts
 	dry.DryRun = true
-	if _, err := RestoreBackup(t.Context(), source, dry); err != nil {
+	if _, err := RestoreConfirmed(t.Context(), source, dry); err != nil {
 		t.Fatalf("dry-run fork refused: %v", err)
 	}
-	result, err := RestoreBackup(t.Context(), source, opts)
+	result, err := RestoreConfirmed(t.Context(), source, opts)
 	if err != nil {
 		t.Fatalf("fork refused because of the source workspace's delivery: %v", err)
 	}

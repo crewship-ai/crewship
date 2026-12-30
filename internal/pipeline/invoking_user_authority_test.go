@@ -47,7 +47,7 @@ func TestInvokingUserAuthority(t *testing.T) {
 			case "database-error":
 				mustExec(t, db, `DROP TABLE workspace_members`)
 			case "unattended":
-				in.InvokingUserID = ""
+				in.InvokingUserID, in.TriggeredVia = "", TriggeredViaWebhook
 				mustExec(t, db, `DELETE FROM workspace_members`)
 			}
 			res, err := NewWiredExecutor(deps).Run(t.Context(), in)

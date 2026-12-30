@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/hooks"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -161,6 +162,7 @@ func (h *QueryHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if !assertBoundChatWorkspaceDB(w, r, h.db, h.logger, body.ChatID) {
 		return
 	}
+	r = r.WithContext(withStepChatOrigin(r.Context(), h.db, h.logger, body.WorkspaceID, body.ChatID))
 
 	startTime := time.Now()
 
@@ -382,7 +384,6 @@ func (h *QueryHandler) Create(w http.ResponseWriter, r *http.Request) {
 			"peer_query_id": convID,
 			"from_slug":     body.FromSlug,
 			"target_slug":   body.TargetSlug,
-			"question":      body.Question,
 		},
 		Refs:    map[string]any{"peer_query_id": convID, "chat_id": body.ChatID},
 		TraceID: runID,
@@ -805,9 +806,10 @@ func (h *QueryHandler) ListPeerConversations(w http.ResponseWriter, r *http.Requ
 		JOIN agents to_a ON to_a.id = pc.to_agent_id
 		WHERE pc.crew_id = ? AND pc.workspace_id = ?
 		  AND (? = '' OR pc.from_agent_id = ? OR pc.to_agent_id = ?)
+		  AND `+chataudience.PeerConversationReadSQL("pc")+`
 		ORDER BY pc.created_at DESC, pc.id DESC
 		LIMIT ? OFFSET ?
-	`, crewID, workspaceID, agentID, agentID, agentID, limit, offset)
+	`, append(append([]any{crewID, workspaceID, agentID, agentID, agentID}, chataudience.HandedWorkReadArgs(runViewer(r))...), limit, offset)...)
 	if err != nil {
 		replyInternalError(w, h.logger, "list peer conversations", err)
 		return

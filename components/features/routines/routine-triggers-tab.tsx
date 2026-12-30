@@ -49,7 +49,7 @@ import { pendingStartRows, routineTriggerRows, type DetailDepth, type TriggerKin
 import { RoutineRecurrenceFields } from "./routine-recurrence-fields"
 import { RoutinePresetForm } from "./routine-preset-form"
 import { RoutineRunInputsDialog, inputsSubmitContent, submitInputsForm } from "./routine-run-inputs-dialog"
-import { defaultScheduleName } from "./routine-schedules-tab"
+import { defaultScheduleName, deleteScheduleDescription } from "./routine-schedules-tab"
 import { RoutineScheduleEditorDialog } from "./routine-schedule-editor-dialog"
 import { UnconfirmedWrite } from "@/lib/uncertain-write"
 import { RoutineWebhookEditorDialog } from "./routine-webhook-editor-dialog"
@@ -513,9 +513,9 @@ export function RoutineTriggersTab({
         open={deletingSchedule !== null}
         onOpenChange={(open) => !open && setDeletingSchedule(null)}
         title={`Delete schedule “${deletingSchedule?.name ?? ""}”?`}
-        description="It stops starting this routine."
+        description={deleteScheduleDescription}
         consequences={[
-          { tone: "lost", text: "Future starts of this schedule and its saved answers." },
+          { tone: "lost", text: "This schedule and its saved answers." },
           { tone: "kept", text: "Runs it already started stay in the history." },
         ]}
         confirmLabel="Delete schedule"

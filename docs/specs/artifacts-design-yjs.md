@@ -295,6 +295,9 @@ standard `y-protocols` sync and awareness messages in binary frames.
 
 - The request must come from the same origin as the server; a foreign browser
   origin gets `403`.
+- The browser offers its session's `ws-token` ticket as a subprotocol. The
+  upgrade is refused with `409` when it is missing or the cookie belongs to
+  another session.
 - The browser passes the `authority_revision` it received from
   `GET .../design`. If permissions changed since then, the upgrade is refused.
 - Every two seconds, and before every frame it sends, the server checks the

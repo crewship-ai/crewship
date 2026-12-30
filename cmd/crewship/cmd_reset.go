@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/crewnetworks"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/provider/docker"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
@@ -333,6 +334,9 @@ func runReset(cmd *cobra.Command, _ []string) error {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if err = database.Migrate(ctx, fresh.DB, logger); err == nil {
 		err = database.RunPostDeployMigrations(ctx, fresh.DB, logger)
+	}
+	if err == nil {
+		err = crewnetworks.Carry(ctx, db.DB, fresh.DB)
 	}
 	closeErr := fresh.Close()
 	if err != nil {

@@ -91,7 +91,8 @@ func TestMCPConfigJSON_CannotTakeAnIntegrationName(t *testing.T) {
 			t.Errorf("a free name: %d %s", status, body)
 		}
 		s.role(t, "MEMBER")
-		mustExec(t, s.db, `INSERT INTO crew_members (id, crew_id, user_id, role) VALUES ('cm1', ?, 'test-user-id', 'ADMIN')`, s.crewID)
+		mustExec(t, s.db, `INSERT INTO crew_members (id, crew_id, user_id, role) VALUES ('cm1', ?, 'test-user-id', 'ADMIN')
+			ON CONFLICT (crew_id, user_id) DO UPDATE SET role = excluded.role`, s.crewID)
 		if status, body := s.set(t, s.crew(), fakeBundled); status == http.StatusOK {
 			t.Errorf("crew: %d %s", status, body)
 		}

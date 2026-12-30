@@ -62,7 +62,7 @@ Persona is edited through the agent or crew persona API.
 | `documents` | array | Current knowledge documents from readable scopes. |
 | `documents[].id` | string | Scope plus relative note name; selection identity within this inventory. |
 | `documents[].name`, `scope` | string | Relative note name and owning scope. |
-| `documents[].state` | string | `available` or `unavailable`; an unreadable file is not empty content. |
+| `documents[].state` | string | `available`, `unavailable` (an unreadable file is not empty content) or `restricted`: the note exists, and only owners, admins and managers get its text, size, revision and history. |
 | `documents[].content` | string, optional | Current content; omitted for unreadable or empty notes. |
 | `documents[].bytes` | integer or null | Readable content length, otherwise unknown. |
 | `documents[].revision` | string, optional | SHA-256 of the current readable content. |
@@ -506,7 +506,7 @@ results alone; if neither has matches it returns `200` with an empty
 `hits` array and `count: 0` — the same shape the sidecar `/memory/search`
 uses.
 
-**Auth:** required + workspace context (MEMBER+). Every query is anchored
+**Auth:** `MANAGER` or higher + workspace context. Every query is anchored
 on the caller's session workspace, so a foreign `workspace_id` cannot be
 smuggled through the body.
 
@@ -525,7 +525,7 @@ smuggled through the body.
 |---|---|---|---|
 | `query` | string | -- | Required. The search text. `400` when empty. |
 | `limit` | integer | `10` | Max hits to return. Non-positive values fall back to the default; capped at `50` server-side. |
-| `scope` | string | `""` | One of `""` (no scope filter, MEMBER+ implied), `"own"` (caller's own memory only), or `"crew_shared"` (crew-shared memory). Any other value is `400`. |
+| `scope` | string | `""` | One of `""` (no scope filter), `"own"` (caller's own memory only), or `"crew_shared"` (crew-shared memory). Any other value is `400`. |
 | `crew_id` | string | -- | Binds `crew_shared` results to a single crew. **Required** when `scope` is `crew_shared` (`400` if omitted), and the caller must be a member of that crew in this workspace (`403` otherwise). Ignored for other scopes. |
 
 **Response:** `200 OK`
@@ -580,7 +580,7 @@ The HTTP mirror of `crewship memory log/show`. Workspace is anchored from the se
 
 Returns the audit chain for one canonical memory path, newest-first.
 
-**Auth:** required + workspace context.
+**Auth:** `MANAGER` or higher + workspace context. Agents write their memory from conversations, also private ones. The history of a `PERSONA.md` is open to every member.
 
 **Query parameters:**
 
@@ -656,7 +656,7 @@ Returns the audit chain for one canonical memory path, newest-first.
 
 Returns the raw blob bytes for one historical version. Pipe-friendly: the body **is** the historical content, metadata travels in headers so a CLI pipe to a file produces the exact bytes that were written.
 
-**Auth:** required + workspace context.
+**Auth:** `MANAGER` or higher + workspace context. Agents write their memory from conversations, also private ones. The history of a `PERSONA.md` is open to every member.
 
 **Path parameters:**
 

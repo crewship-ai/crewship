@@ -3,11 +3,9 @@ package database
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"io"
 	"log/slog"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -29,26 +27,12 @@ import (
 // traverse it through. These tests assert #1973's guarantee in the shape the
 // table has today — the guarantee did not change, its implementation did.
 
-var issueCountersCounter atomic.Int64
-
 func issueCountersNotNullVersion() int {
 	m, ok := migrationByName("issue_counters_crew_not_null")
 	if !ok {
 		return 0
 	}
 	return m.version
-}
-
-func openIssueCountersDB(t *testing.T) (*sql.DB, context.Context, *slog.Logger) {
-	t.Helper()
-	name := fmt.Sprintf("crewship-issue-counters-%d", issueCountersCounter.Add(1))
-	db, err := sql.Open("sqlite",
-		fmt.Sprintf("file:%s?mode=memory&cache=shared&_pragma=foreign_keys(ON)", name))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db, context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 // issueCountersColumnIsNotNull reports whether issue_counters declares col, and
@@ -116,15 +100,12 @@ func TestIssueCountersCrewNotNull_FreshInstall(t *testing.T) {
 // already used. The fixture starts before the #1973 rebuild and runs both it
 // and #1797's re-key, so the number has to survive two table rebuilds.
 func TestIssueCountersCrewNotNull_UpgradeKeepsLiveCounters(t *testing.T) {
-	db, ctx, logger := openIssueCountersDB(t)
-
 	version := issueCountersNotNullVersion()
 	if version == 0 {
 		t.Fatal("no migration named `issue_counters_crew_not_null` in the registry")
 	}
-	if err := applyMigrationsUpTo(ctx, db, version-1, logger); err != nil {
-		t.Fatalf("migrate to the version before the rebuild: %v", err)
-	}
+	db := openBeforeMigration(t, version).DB
+	ctx, logger := context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil))
 	if _, notNull := issueCountersColumnIsNotNull(t, db, ctx, "crew_id"); notNull {
 		t.Fatal("the pre-migration schema already declares crew_id NOT NULL — " +
 			"this fixture no longer reproduces the upgrade the migration exists for")

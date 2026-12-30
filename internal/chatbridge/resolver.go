@@ -90,6 +90,7 @@ type chatResolveResponse struct {
 	WorkspaceID           string                   `json:"workspace_id"`
 	PreferredLanguage     string                   `json:"preferred_language,omitempty"`
 	MemoryEnabled         bool                     `json:"memory_enabled"`
+	MemoryRevision        int64                    `json:"memory_revision"`
 	CrewMembers           []crewMemberResponse     `json:"crew_members"`
 	ConnectedCrews        []connectedCrewResponse  `json:"connected_crews,omitempty"`
 	AllCrews              []crewInfoResponse       `json:"all_crews,omitempty"`
@@ -228,14 +229,15 @@ type memberIntegrationResponse struct {
 }
 
 type crewMemberResponse struct {
-	ID           string                      `json:"id"`
-	Name         string                      `json:"name"`
-	Slug         string                      `json:"slug"`
-	RoleTitle    string                      `json:"role_title"`
-	Description  string                      `json:"description"`
-	Status       string                      `json:"status"`
-	ChatID       string                      `json:"chat_id,omitempty"`
-	Integrations []memberIntegrationResponse `json:"integrations,omitempty"`
+	ID            string                      `json:"id"`
+	Name          string                      `json:"name"`
+	Slug          string                      `json:"slug"`
+	RoleTitle     string                      `json:"role_title"`
+	Description   string                      `json:"description"`
+	Status        string                      `json:"status"`
+	ChatID        string                      `json:"chat_id,omitempty"`
+	Integrations  []memberIntegrationResponse `json:"integrations,omitempty"`
+	MemoryEnabled bool                        `json:"memory_enabled,omitempty"`
 }
 
 // connectedCrewResponse mirrors the agent-config payload's connected_crews:
@@ -818,13 +820,14 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 	var crewMembers []orchestrator.CrewMember
 	for _, m := range data.CrewMembers {
 		cm := orchestrator.CrewMember{
-			ID:          m.ID,
-			Name:        m.Name,
-			Slug:        m.Slug,
-			RoleTitle:   m.RoleTitle,
-			Description: m.Description,
-			Status:      m.Status,
-			ChatID:      m.ChatID,
+			ID:            m.ID,
+			Name:          m.Name,
+			Slug:          m.Slug,
+			RoleTitle:     m.RoleTitle,
+			Description:   m.Description,
+			Status:        m.Status,
+			ChatID:        m.ChatID,
+			MemoryEnabled: m.MemoryEnabled,
 		}
 		for _, ig := range m.Integrations {
 			cm.Integrations = append(cm.Integrations, orchestrator.MemberIntegration{
@@ -975,6 +978,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		WorkspaceID:           data.WorkspaceID,
 		PreferredLanguage:     data.PreferredLanguage,
 		MemoryEnabled:         data.MemoryEnabled,
+		MemoryRevision:        data.MemoryRevision,
 		CrewMembers:           crewMembers,
 		ConnectedCrews:        connectedCrews,
 		NetworkMode:           networkMode,

@@ -1,5 +1,6 @@
 "use client"
 
+import { RunsWithheldNote } from "@/components/features/activity/runs-withheld-note"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ChevronRight, CheckCircle2, XCircle, AlertTriangle, HelpCircle, Eye, Play, Square } from "lucide-react"
 import { toast } from "@/lib/toast"
@@ -54,6 +55,7 @@ export function RoutineRunsTab({ workspaceId, slug }: Props) {
   // query. Falls back to journal-backed grouping when legacy=true.
   const {
     records,
+    withheld,
     legacy,
     loading: recordsLoading,
     error: recordsError,
@@ -190,6 +192,13 @@ export function RoutineRunsTab({ workspaceId, slug }: Props) {
       </Card>
     )
   }
+  if (grouped.length === 0 && withheld) {
+    return (
+      <Card title="Run history">
+        <RunsWithheldNote />
+      </Card>
+    )
+  }
   if (grouped.length === 0) {
     return (
       <Card title="Run history">
@@ -205,6 +214,7 @@ export function RoutineRunsTab({ workspaceId, slug }: Props) {
 
   return (
     <Card title="Run history" subtitle={`${grouped.length} total · click to expand`}>
+      {withheld && <RunsWithheldNote />}
       <ol className="divide-y divide-border/40">
         {grouped.map((run) => {
           const expanded = expandedRunId === run.runId

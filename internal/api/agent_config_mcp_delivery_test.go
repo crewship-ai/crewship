@@ -233,6 +233,7 @@ func TestComposioDefaultKey_WithheldWithFlagOn(t *testing.T) {
 	agentID := seedAgentRow(t, db, "agCmp", wsID, "", "Cmp", "cmp", "AGENT")
 	dcSeedDefaults(t, db, wsID, "user-x", "mcp_x")
 	covCfgEncCred(t, db, wsID, userID, "mkc", composioManagedKeyName, "API_KEY", "", "ak_live")
+	mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 	req := httptest.NewRequest("GET", "/", nil)
 	g := h.newRunDeliveryGate(agentID)
 	if _, ok := h.buildDefaultComposioEntryGated(req, agentID, wsID, "mcp_x", "user-x", g); ok {
@@ -262,6 +263,7 @@ func TestComposioDefaultKey_GatewayV1NotDecrypted(t *testing.T) {
 	dcSeedDefaults(t, db, wsID, "user-x", "mcp_x")
 	execOrFatal(t, db, `INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, status, created_by)
 		VALUES ('mkc', ?, ?, 'not-ciphertext', 'API_KEY', 'NONE', 'ACTIVE', ?)`, wsID, composioManagedKeyName, userID)
+	mustExec(t, db, `UPDATE composio_settings SET managed_credential_id='mkc' WHERE workspace_id=?`, wsID)
 	req := httptest.NewRequest("GET", "/", nil)
 	g := h.newRunDeliveryGate(agentID)
 	e, ok := h.buildDefaultComposioEntryGated(req, agentID, wsID, "mcp_x", "user-x", g)

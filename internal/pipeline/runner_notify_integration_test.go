@@ -125,6 +125,20 @@ func TestRunNoticeCounter_RealDB(t *testing.T) {
 	if got, err := count(ctx, "ws1", "run_1", "u_other", ""); err != nil || got != 0 {
 		t.Errorf("unrelated recipient: got (%d,%v), want (0,nil)", got, err)
 	}
+
+	// A routine that run_1 called has a cap of its own and does not use up the
+	// one of its caller.
+	for _, step := range []string{"s1", "s2", "s3"} {
+		if err := n.Notify(ctx, inbox.Item{WorkspaceID: "ws1", Kind: inbox.KindMessage, SourceID: "run_1:run_9:" + step, TargetUserID: "u_bob", Title: "t", SenderType: "pipeline",
+			Payload: map[string]interface{}{"subkind": "routine_update", "pipeline_run_id": "run_1", "called_run_id": "run_9"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for run, want := range map[string]int{"run_1": 2, "run_1:run_9": 3} {
+		if got, err := count(ctx, "ws1", run, "u_bob", ""); err != nil || got != want {
+			t.Errorf("u_bob in %s: got (%d,%v), want (%d,nil)", run, got, err, want)
+		}
+	}
 }
 
 func mustExec(t *testing.T, db *sql.DB, q string) {

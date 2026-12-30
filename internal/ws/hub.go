@@ -161,6 +161,19 @@ func (e *MessageNotRun) Unwrap() error { return e.Err }
 // cancellation. Ambient context cancellation or observer detachment is insufficient.
 var ErrRunCancelled = errors.New("agent run cancellation confirmed")
 
+// ErrCommandMayFinish joins ErrRunCancelled when the agent has ended but a
+// command it had started could not be stopped.
+var ErrCommandMayFinish = errors.New("a command the agent had started may still finish")
+
+// ErrStopRefused, ErrStopUnsupported and ErrStopUnconfirmed report a stop that did not end the run:
+// the agent goes on working, or nobody can say whether it does. The run stays
+// open for later settlement.
+var (
+	ErrStopRefused     = errors.New("the stop did not reach the agent")
+	ErrStopUnsupported = errors.New("stopping this agent is not verified on this server")
+	ErrStopUnconfirmed = errors.New("the end of the agent is not confirmed")
+)
+
 // ErrExplicitStopRequested distinguishes a human stop from an observer ending.
 // Only the server cancellation registry supplies this cause.
 var ErrExplicitStopRequested = errors.New("explicit run stop requested")
@@ -229,13 +242,14 @@ type Hub struct {
 	connCount           atomic.Int64
 	cancelFns           map[string]context.CancelFunc // session_id -> cancel function for active runs
 	cancelDone          map[string]*cancelCompletion  // completion of the exact registered run
+	runStops            map[string]*RunStop           // how a stop enters that run
 	cancelMu            sync.Mutex
 	channelAuth         ChannelAuthorizer
 	streamAuthenticator func(context.Context, *auth.Claims) (context.Context, func(), error)
 	// detachedChatStopper stops a chat turn no in-memory run of this process
 	// owns: one left behind by a server restart. It reports whether the turn
 	// is now stopped and settled.
-	detachedChatStopper func(ctx context.Context, userID, chatID string) bool
+	detachedChatStopper func(ctx context.Context, userID, chatID string) (stopped bool, reason string)
 
 	// streams holds per-session replay buffers so an agent run's output can be
 	// resumed by a client that reconnects mid-generation. See session_stream.go.
@@ -336,11 +350,48 @@ type ClientMessage struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
+// ErrRunStopped reports a run ended by a stop from outside this chat, such as
+// the agent's page. It is no failure of the message, and it does not confirm a
+// cancellation that someone in the chat asked for.
+var ErrRunStopped = errors.New("run stopped outside its chat")
+
+// EndedByStop reports a run whose stream ends without an error.
+func EndedByStop(err error) bool {
+	return errors.Is(err, ErrRunCancelled) || errors.Is(err, ErrRunStopped)
+}
+
+// StreamAlreadyEnded reports an outcome of a stopped run whose "done" its
+// handler has sent already, with the reason the run stays open.
+func StreamAlreadyEnded(err error) bool {
+	return errors.Is(err, ErrStopRefused) || errors.Is(err, ErrStopUnsupported) || errors.Is(err, ErrStopUnconfirmed)
+}
+
 // cancelCompletion is published before cancellation and settled before done closes.
 type cancelCompletion struct {
 	origin    *Client // server-owned initiating socket, never supplied by a client
 	done      chan struct{}
 	cancelled bool
+	reason    string
+}
+
+// settle records how the run ended for those who asked to stop it.
+func (d *cancelCompletion) settle(err error) { d.cancelled, d.reason = stopOutcome(err) }
+
+func stopOutcome(err error) (cancelled bool, reason string) {
+	switch {
+	case errors.Is(err, ErrRunCancelled) && errors.Is(err, ErrCommandMayFinish):
+		return true, CancelReasonCommandMayFinish
+	case errors.Is(err, ErrRunCancelled):
+		return true, ""
+	case errors.Is(err, ErrStopUnsupported):
+		return false, CancelReasonUnsupported
+	case errors.Is(err, ErrStopRefused):
+		return false, CancelReasonRefused
+	case errors.Is(err, ErrStopUnconfirmed):
+		return false, CancelReasonUnconfirmed
+	default:
+		return false, cancelReasonNotCancelled
+	}
 }
 
 // ServerMessage is a JSON message sent from the server to WebSocket clients.
@@ -460,6 +511,7 @@ func NewHub(logger *slog.Logger, chatHandler ChatHandler, jwtValidator *auth.JWT
 		broadcast:       make(chan ChannelMessage, 256),
 		cancelFns:       make(map[string]context.CancelFunc),
 		cancelDone:      make(map[string]*cancelCompletion),
+		runStops:        make(map[string]*RunStop),
 		streams:         newSessionStreams(),
 		authReadTimeout: wsAuthReadTimeout,
 	}
@@ -1214,6 +1266,17 @@ type ChannelAuthorizer interface {
 	CanSubscribe(ctx context.Context, userID, channel string) (bool, error)
 }
 
+// canAct is the gate for writing in a chat. An authorizer that does not tell
+// writing from watching answers both the same.
+func (h *Hub) canAct(ctx context.Context, userID, chatID string) (bool, error) {
+	if gate, ok := h.channelAuth.(interface {
+		CanAct(ctx context.Context, userID, chatID string) (bool, error)
+	}); ok {
+		return gate.CanAct(ctx, userID, chatID)
+	}
+	return h.channelAuth.CanSubscribe(ctx, userID, "session:"+chatID)
+}
+
 // SetChannelAuthorizer sets the authorizer used to check channel subscription permissions.
 func (h *Hub) SetChannelAuthorizer(auth ChannelAuthorizer) {
 	h.channelAuth = auth
@@ -1248,7 +1311,7 @@ func wsOriginAllowlisted(origin string) bool {
 
 // SetDetachedChatStopper is called once during server construction, before
 // the hub accepts connections.
-func (h *Hub) SetDetachedChatStopper(f func(ctx context.Context, userID, chatID string) bool) {
+func (h *Hub) SetDetachedChatStopper(f func(ctx context.Context, userID, chatID string) (stopped bool, reason string)) {
 	h.detachedChatStopper = f
 }
 

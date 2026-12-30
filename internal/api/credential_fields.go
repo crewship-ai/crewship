@@ -400,6 +400,7 @@ func (h *CredentialFieldHandler) Create(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	h.auditField(r, credID, key, "created", isSecret)
 	h.replyWithField(w, ctx, credID, key, http.StatusCreated)
 }
 
@@ -478,6 +479,7 @@ func (h *CredentialFieldHandler) Update(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	h.auditField(r, credID, key, "updated", isSecret)
 	h.replyWithField(w, ctx, credID, key, http.StatusOK)
 }
 
@@ -503,7 +505,21 @@ func (h *CredentialFieldHandler) Delete(w http.ResponseWriter, r *http.Request) 
 		replyError(w, http.StatusNotFound, "Credential field not found")
 		return
 	}
+	h.auditField(r, credID, key, "deleted", false)
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+// auditField records a field change on the credential's timeline. A field may
+// hold a secret, so a replaced one must be as traceable as a rotation.
+func (h *CredentialFieldHandler) auditField(r *http.Request, credID, key, action string, isSecret bool) {
+	meta := map[string]any{"action": action, "key": key}
+	if action != "deleted" {
+		meta["is_secret"] = isSecret
+	}
+	if u := UserFromContext(r.Context()); u != nil {
+		meta["changed_by"] = u.ID
+	}
+	recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credID, AuditEventFieldChanged, "", clientIP(r), meta)
 }
 
 // replyWithField re-reads the row and writes it as the response. Going back to

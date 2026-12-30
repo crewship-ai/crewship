@@ -17,6 +17,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 const podmanFeatureBuilderEnv = "CREWSHIP_EXPERIMENTAL_PODMAN_FEATURE_BUILDER"
@@ -266,10 +267,10 @@ func readPodmanBuildID(body io.Reader, onLog func(string)) (string, error) {
 			return "", fmt.Errorf("decode Podman build event: %w", err)
 		}
 		if msg := event.ErrorDetail.Message; msg != "" {
-			return "", fmt.Errorf("Podman build failed: %s", buildLogScrubber.Scrub(strings.TrimSpace(msg)))
+			return "", setupfail.Exit("image_build", "", 0, msg, nil)
 		}
 		if msg := event.Error; msg != "" {
-			return "", fmt.Errorf("Podman build failed: %s", buildLogScrubber.Scrub(strings.TrimSpace(msg)))
+			return "", setupfail.Exit("image_build", "", 0, msg, nil)
 		}
 		if event.Aux.ID != "" {
 			candidate := dockerutil.ConfigImageID(event.Aux.ID)

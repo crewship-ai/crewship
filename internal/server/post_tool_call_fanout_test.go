@@ -20,8 +20,10 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -225,6 +227,25 @@ func TestSampledDeny_BlockModeStrict_BlocksAndSurfaces(t *testing.T) {
 	}
 	if decision := behaviorDecision(t, db); decision != "DENY" {
 		t.Errorf("keeper_requests decision = %q, want DENY", decision)
+	}
+}
+
+// The reason describes what the agent was doing. Operators read it in the
+// request row and the inbox item; the journal records only the outcome.
+func TestSampledVerdictKeepsItsReasonOutOfTheJournal(t *testing.T) {
+	jr, db := fanoutFixture(t, "strict", "block", `{"decision":"DENY","reason":"zebra sequence","risk":9}`)
+	entries := append(jr.of(journal.EntryKeeperDecision), jr.of(journal.EntryHookBlocked)...)
+	if len(entries) != 2 {
+		t.Fatalf("journal entries = %d, want the decision and the block", len(entries))
+	}
+	for _, e := range entries {
+		if raw, _ := json.Marshal(e); strings.Contains(string(raw), "zebra") {
+			t.Errorf("%s = %s", e.Type, raw)
+		}
+	}
+	var logged, shown int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM keeper_requests WHERE reason LIKE '%zebra%'),(SELECT COUNT(*) FROM inbox_items WHERE COALESCE(body_md,'')||COALESCE(payload_json,'') LIKE '%zebra%')`).Scan(&logged, &shown); err != nil || logged != 1 || shown != 1 {
+		t.Errorf("operators read it in log=%d inbox=%d %v", logged, shown, err)
 	}
 }
 

@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,7 +25,7 @@ import (
 //
 // It is the Docs presence hub (documents_presence.go) behind the Craft read
 // authority, not a second presence: the same rooms, TTL, limits, colours and
-// removal on revoke. On top of the people in the room it names the live
+// removal on revoke. Only editors also see the live
 // edit-lease holder, a person or an agent. The wire extends the Docs peer with
 // kind and editing, so a later co-editing runtime can fill the same list.
 
@@ -33,14 +37,14 @@ type craftPresencePeer struct {
 	// Kind is "human" or "agent".
 	Kind string `json:"kind"`
 	// Editing: this person or agent holds the edit lease now.
-	Editing bool `json:"editing"`
+	Editing *bool `json:"editing,omitempty"`
 }
 
 type craftPresenceResponse struct {
 	Peers []craftPresencePeer `json:"peers"`
 	Color int                 `json:"color"`
 	// Editing: the caller holds the lease, in this tab or another one.
-	Editing bool `json:"editing"`
+	Editing *bool `json:"editing,omitempty"`
 	// Version is the latest saved version, only for a caller who may read it.
 	Version string `json:"version,omitempty"`
 	// SharedVersion is the version its owner shared, when there is one.
@@ -51,6 +55,7 @@ type craftPresenceResponse struct {
 
 // craftPresenceState is what one heartbeat reads in its authority transaction.
 type craftPresenceState struct {
+	canEdit        bool
 	name           string
 	holder         mooring.EditLeasePrincipal
 	holderName     string
@@ -149,29 +154,46 @@ func craftPresenceRefusal(w http.ResponseWriter, err error) {
 	replyError(w, 404, "document not found")
 }
 
-// craftPresencePeers marks the lease holder among the people present, and adds
-// a holder whose editor is open where no heartbeat runs (beside a chat).
-func craftPresencePeers(room, caller string, people []documentPresencePeer, state craftPresenceState) (peers []craftPresencePeer, mine bool) {
-	peers = make([]craftPresencePeer, 0, len(people)+1)
+// IDs are stable for this server process and this document only. Never
+// expose hub tab IDs or account IDs in a Craft presence response.
+var craftPresenceKey = []byte(rand.Text())
+
+func craftPresenceID(room, kind, id string) string {
+	h := hmac.New(sha256.New, craftPresenceKey)
+	h.Write([]byte(room + "\x00" + kind + "\x00" + id))
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func craftPresencePeers(room, caller string, people []documentPresencePeer, state craftPresenceState) ([]craftPresencePeer, *bool) {
+	peers := make([]craftPresencePeer, 0, len(people)+1)
 	holder, human := strings.CutPrefix(state.holder.ActorID, "user:")
 	listed := false
+	add := func(kind, id, name string, color, tabs int, editing bool) {
+		opaque := craftPresenceID(room, kind, id)
+		// Project only Craft fields, even if a different client populated the hub.
+		p := craftPresencePeer{Kind: kind, documentPresencePeer: documentPresencePeer{Client: opaque, UserID: opaque, Name: name, Color: color, Tabs: tabs}}
+		if state.canEdit {
+			p.Editing = &editing
+		}
+		peers = append(peers, p)
+	}
 	for _, person := range people {
 		editing := human && person.UserID == holder
 		listed = listed || editing
-		peers = append(peers, craftPresencePeer{documentPresencePeer: person, Kind: "human", Editing: editing})
+		add("human", person.UserID, person.Name, person.Color, person.Tabs, editing)
 	}
-	if state.holder.ActorID == "" || listed {
-		return peers, false
+	if !state.canEdit {
+		return peers, nil
 	}
-	if human && holder == caller {
-		return peers, true
+	mine := human && holder == caller
+	if state.holder.ActorID != "" && !listed && !mine {
+		kind := "human"
+		if !human {
+			kind = "agent"
+		}
+		add(kind, holder, state.holderName, documentPresenceColour(nil, room, holder), 1, true)
 	}
-	added := craftPresencePeer{Kind: "human", Editing: true, documentPresencePeer: documentPresencePeer{
-		Client: "editor", UserID: holder, Name: state.holderName, Tabs: 1, Color: documentPresenceColour(nil, room, holder)}}
-	if !human {
-		added.Kind, added.Client = "agent", "agent"
-	}
-	return append(peers, added), false
+	return peers, &mine
 }
 
 // presenceState reads the caller's authority, names, live holder and versions
@@ -203,6 +225,15 @@ func (m *craftNativeHTTP) presenceState(ctx context.Context, source auth.Origina
 	if !proof.privateRead {
 		state.latest = 0
 	}
+	// Private read can come from crew membership alone. Require a separate
+	// current Edit decision before even looking up the lease in this snapshot.
+	if _, err := m.pageAuthority(ctx, tx, source, scope, true); err != nil {
+		return state, nil
+	}
+	if err := m.checkChatSheetWrite(ctx, tx, scope, proof.application); err != nil {
+		return state, nil
+	}
+	state.canEdit = true
 	if state.holder, err = m.presenceHolder(ctx, tx, scope); err != nil || state.holder.ActorID == "" {
 		return state, err
 	}

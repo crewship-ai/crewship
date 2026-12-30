@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import { z } from "zod"
 
 import { apiFetch } from "@/lib/api-fetch"
-import { fullLink } from "@/lib/public-address"
+import { invitationNextStep } from "@/components/features/members/invitation-notes"
 
 /** What the server says about an invitation (`status` of GET …/invitations):
  *  still open, past its expiry, or withdrawn. */
@@ -17,6 +17,10 @@ const invitationSchema = z.object({
   status: z.enum(["pending", "expired", "revoked"]).optional().catch(undefined),
   email: z.string(),
   role: z.string(),
+  /** An instance administrator approved it: the person can accept. */
+  approved: z.boolean().optional().catch(undefined),
+  /** An upgrade of the server ended it; the person has to be invited again. */
+  cancelled_by_upgrade: z.boolean().optional().catch(undefined),
   expires_at: z.string(),
   created_at: z.string(),
   inviter: z.object({ id: z.string(), email: z.string(), full_name: z.string().nullable().optional() }).nullable().optional(),
@@ -25,7 +29,7 @@ export type Invitation = z.infer<typeof invitationSchema>
 
 /**
  * Pending invitations (GET /workspaces/{id}/invitations: not accepted yet,
- * expired ones included). Each can be reissued (a new link, valid 7 days)
+ * expired ones included). Each can be sent again (valid 7 days)
  * or revoked — see reissueInvitation / revokeInvitation below.
  */
 export function useInvitations(workspaceId: string | null, enabled: boolean) {
@@ -44,11 +48,6 @@ export function useInvitations(workspaceId: string | null, enabled: boolean) {
   })
 }
 
-/** The link a person joins with (the same shape the invite dialog hands out). */
-export function invitationLink(token: string): string {
-  return fullLink(`/join#invitation_token=${encodeURIComponent(token)}`)
-}
-
 async function refusal(res: Response, fallback: string): Promise<Error> {
   const body = await res.json().catch(() => null) as { error?: unknown; detail?: unknown } | null
   const msg = body?.detail ?? body?.error
@@ -56,17 +55,16 @@ async function refusal(res: Response, fallback: string): Promise<Error> {
 }
 
 /**
- * A new link for a pending invitation (POST …/reissue). The old link stops
- * working; the new one runs 7 days and is shown once — the server keeps only
- * its hash. An ADMIN invitation is the owner's to manage (403 otherwise).
+ * Send a pending invitation again (POST …/reissue), for another 7 days. The
+ * earlier one stops working. The server never answers with its link, only with
+ * where it went. An ADMIN invitation is the owner's to manage (403 otherwise).
  */
-export async function reissueInvitation(workspaceId: string, invitationId: string): Promise<{ link: string; expiresAt: string }> {
+export async function reissueInvitation(workspaceId: string, invitationId: string): Promise<{ next: string; expiresAt: string }> {
   const ws = encodeURIComponent(workspaceId)
   const res = await apiFetch(`/api/v1/workspaces/${ws}/invitations/${encodeURIComponent(invitationId)}/reissue?workspace_id=${ws}`, { method: "POST" })
   if (!res.ok) throw await refusal(res, "Couldn’t reissue the invitation")
-  const body = await res.json() as { token?: unknown; expires_at?: unknown }
-  if (typeof body?.token !== "string") throw new Error("The server returned no link")
-  return { link: invitationLink(body.token), expiresAt: typeof body.expires_at === "string" ? body.expires_at : "" }
+  const body = await res.json() as { delivery?: unknown; contacts?: unknown; expires_at?: unknown }
+  return { next: invitationNextStep(body.delivery, body.contacts), expiresAt: typeof body.expires_at === "string" ? body.expires_at : "" }
 }
 
 /** Withdraw a pending invitation (DELETE): its link stops working at once. */

@@ -27,6 +27,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -36,32 +37,15 @@ import (
 	"github.com/crewship-ai/crewship/internal/slides"
 )
 
-// forkExtraRows returns the rows a forked restore writes ON TOP of the ones the
-// bundle carries, per table. Anything not returned here must match the bundle
-// exactly.
-//
-// Computed from the bundle rather than hard-coded, because the one entry is
-// conditional: ensureRestoringUserMembership (#1215) grants the admin who ran
-// the restore membership on the brand-new workspace — without it the fork is
-// unreachable to the person who just made it — but it no-ops when the bundle
-// already carries that membership. Which of those two the row-per-table fixture
-// produces depends on which user its generated workspace_members row happens to
-// point at, so the expectation mirrors the production rule instead of guessing.
-//
-// journal_entries is deliberately NOT here. rechainForkedJournal (#2226)
-// appends a chain re-sign notice, but only for a workspace whose chain it
-// actually rewrote, and this fixture's entries are unchained (seq 0) so nothing
-// is re-signed and no notice is written. TestJournalChain_SurvivesForkedRestore
-// pins the notice against a real chain; if chained entries are ever added to
-// this fixture, this is the comment that explains the off-by-one.
-func forkExtraRows(dump *backup.DBDump, actorUserID string) map[string]int {
-	out := map[string]int{}
-	for _, r := range dump.Tables["workspace_members"] {
-		if r["user_id"] == actorUserID {
-			return out // already a member; the restore adds nothing
-		}
+// forkExtraRows is the difference, per table, between what the bundle carries
+// and what a forked restore writes. Rights are not restored: the fork has one
+// member, its owner, and everybody else is invited.
+func forkExtraRows(dump *backup.DBDump, res *backup.RestoreResult) map[string]int {
+	out := map[string]int{"workspace_invitations": res.InvitationsWaiting}
+	for table, n := range res.RightsNotRestored {
+		out[table] = -n
 	}
-	out["workspace_members"] = 1
+	out["workspace_members"]++
 	return out
 }
 
@@ -617,7 +601,7 @@ func TestForkedRestore_EveryBackupTable(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -638,7 +622,12 @@ func TestForkedRestore_EveryBackupTable(t *testing.T) {
 	assertForkedSlidesFixture(t, source, workspaceID, res.RestoredWorkspaceID)
 
 	after := countBackupTableRows(t, source)
-	extra := forkExtraRows(dump, actor.UserID)
+	extra := forkExtraRows(dump, res)
+	for table := range res.RightsNotRestored {
+		if !slices.Contains([]string{"workspace_members", "crew_members", "access_grants", "crew_file_grants", "access_preset_selections"}, table) {
+			t.Errorf("%s is reported as rights that are not restored", table)
+		}
+	}
 	extra["agent_skills"] -= forkDetachedSkillAssignments(dump)
 	var lost []string
 	for _, table := range backup.BackupTables {

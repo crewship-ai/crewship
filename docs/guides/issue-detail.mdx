@@ -68,7 +68,7 @@ could.
 | **Title** | Click the pencil. Enter saves, Escape abandons. |
 | **Description** | A WYSIWYG editor (Tiptap). Saves on blur, and only when the markdown actually changed. |
 | **Status, Priority** | Pickers in the Properties card. |
-| **Session** | The block under the title says who is working on the issue and offers only the verbs that fit: *Nobody is working on this* (Take it myself · Delegate…), *delegated, not started* (Start work), *Working* (Take over · Stop), *Awaiting input* (Open request in Inbox), *Ready for review* (Request changes · Approve, or a note that the Lead closes it when no client acceptance is required), *Needs a person* (Reopen to Todo · Take over · Retry with a note…), *Accepted* (Reopen) and *a person holds it* (Hand off… · Submit result). Stop asks whether to stop **after this step** (cooperative) or **now** (`stop?hard=true`, `crewship issue stop --hard`). |
+| **Session** | The block under the title says who is working on the issue and offers only the verbs that fit: *Nobody is working on this* (Take it myself · Delegate…), *delegated, not started* (Start work), *Working* (Take over · Stop), *Awaiting input* (Open request in Inbox), *Ready for review* (Request changes · Approve, or a note that the Lead closes it when no client acceptance is required), *Needs a person* (Reopen to Todo · Take over · Retry with a note…), *Accepted* (Reopen) and *a person holds it* (Hand off… · Submit result). **Stop** asks the running agent to end and starts no further step. **Stop now** (`stop?hard=true`, `crewship issue stop --hard`) does the same and also tries to end a run started by an older Crewship version. The message after either one says that the stop was requested, not that the agent has ended. |
 | **Owner, Delegate** | Two separate rows in Properties: the **owner** is the accountable person, the **delegate** is the agent doing the work. They are independent — delegating never clears the owner, and an owner is not enough to Start; that needs a delegate. `crewship issue update <id> --assignee <email> --assignee-type user` sets the owner, `--assignee <agent>` the delegate. |
 | **Work & control** | First in the side column: who holds the issue right now (a person or an agent) and the work revision, the buttons that move work between people and agents, the Lead review rule, the **client acceptance** switch (locked, with the reason, outside Todo and Backlog or while a run is active) and the bound routine. See [Work, hand-offs and Lead review](#work-hand-offs-and-lead-review). |
 | **Due date, Estimate, Milestone** | Same card. Milestone existed only on the inline panel; the shipped page never had it. |
@@ -118,7 +118,7 @@ paused). Every change to that state is a compare-and-set on
 
 **Take over** puts the issue in your hands. It is the same operation the
 Inbox's *Take over* button runs on a `NEEDS_HUMAN` card: parked routine runs
-are cancelled, live runs get a cooperative cancel and a hard stop, waiting
+are cancelled, agent runs still working are asked to end, waiting
 assignments and open plan tasks are cancelled, pending `@mention`
 deliveries are superseded, and the issue goes back to `TODO` held by you.
 While the runs are still winding down the card reads *Taking over ·
@@ -349,17 +349,19 @@ nothing behind it, while `PATCH /api/v1/projects` has taken `start_date` and
 
 ## Known limits in 1.0
 
-- **Plain Stop is cooperative, not instant — a hard variant exists now.**
-  Stop cancels every step that has not started and marks the issue
-  `CANCELLED`; by default, a step whose agent is already executing
-  finishes that execution first and is then recorded as `CANCELLED`
-  regardless of what it reports. Passing `hard=true` (`crewship issue stop
-  --hard`) additionally ends that step's own tmux session (`tmux
+- **Stop is a request, and its answer does not prove the end.**
+  Stop cancels every step that has not started, marks the issue
+  `CANCELLED` and asks an agent that is already working to end. The run
+  is recorded as `CANCELLED` regardless of what it reports. When the end
+  cannot be confirmed, or a command may still finish, its work waits for
+  a person to settle it. Passing `hard=true` (`crewship issue stop
+  --hard`) matters only for a run without a work record, started by an
+  older Crewship version: it ends that run's own tmux session (`tmux
   kill-session -t agent-{slug}`) and, if it is still alive after a short
-  grace period, sends `KILL` to the session's process group — both as a
-  new exec into its own container, never by host pid and never a
+  grace period, sends `KILL` to the session's process group. Both run in
+  the agent's own container, never by host pid and never as a
   container-level kill, so a sibling agent sharing the same crew container
-  is unaffected. A run that never had a tmux session is reported
+  is unaffected. Such a run that never had a tmux session is reported
   `NOT_FOUND` rather than signalled blind. Stop also
   reaches a run an `@mention` dispatched on an issue that was never
   started (`BACKLOG`/`TODO`) — the run is stamped (and, with `hard=true`,

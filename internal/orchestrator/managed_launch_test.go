@@ -305,7 +305,9 @@ func TestLegacyProbeRefusesUnavailableDurableState(t *testing.T) {
 	if _, err := o.StopRunAt(context.Background(), location); err == nil {
 		t.Fatal("unavailable durable state admitted legacy stop probe")
 	}
-	if state.reads != 2 || c.inspections != 2 || len(c.commands) != 0 {
+	// Each of the two calls reads whether the start was answered before it
+	// looks, and then where the run is.
+	if state.reads != 4 || c.inspections != 2 || len(c.commands) != 0 {
 		t.Fatalf("legacy refusal boundary: reads=%d inspections=%d execs=%d", state.reads, c.inspections, len(c.commands))
 	}
 }

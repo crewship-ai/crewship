@@ -47,7 +47,7 @@ async function loginAs(browser: Browser, email: string): Promise<Page | null> {
       const res = await fetch("/api/auth/callback/credentials", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, csrfToken: csrf, redirect: "false" }),
+        body: JSON.stringify({ email, password, csrfToken: csrf, redirect: "false", sign_in: { slot: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace("=", ""), n: 0, attempt: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace("=", "") } }),
       })
       const body = await res.json().catch(() => ({}))
       return !body?.error

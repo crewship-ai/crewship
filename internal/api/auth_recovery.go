@@ -223,14 +223,22 @@ func (h *RecoveryHandler) issueReset(ctx context.Context, email string) {
 	// case it was typed in, and from here on the stored address is what
 	// the token and the mail are bound to.
 	var userID, fullName, storedEmail string
+	var suspended bool
 	found, err := lookupUserByEmail(ctx, h.db,
-		"SELECT id, COALESCE(full_name, ''), email FROM users", email, &userID, &fullName, &storedEmail)
+		"SELECT id, COALESCE(full_name, ''), email, suspended_at IS NOT NULL FROM users", email, &userID, &fullName, &storedEmail, &suspended)
 	if err != nil {
 		h.logger.Error("forgot password: lookup failed", "error", err)
 		return
 	}
 	if !found {
 		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
+		return
+	}
+
+	// A suspended account is opened by an instance administrator, and a
+	// password chosen before that would be waiting for the day they do.
+	if suspended {
+		h.logger.Info("forgot password: account suspended, not sending", "user_id", userID)
 		return
 	}
 
@@ -409,7 +417,12 @@ func resetTokenUser(ctx context.Context, q interface {
 		return "", errResetTokenExpired
 	}
 	var userID string
-	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
+	var suspended bool
+	if err := q.QueryRowContext(ctx, "SELECT id, suspended_at IS NOT NULL FROM users WHERE email = ?", email).Scan(&userID, &suspended); err != nil {
+		return "", errResetTokenInvalid
+	}
+	// Suspended after the link went out.
+	if suspended {
 		return "", errResetTokenInvalid
 	}
 	// A setup link exists to let someone claim an account nobody controls

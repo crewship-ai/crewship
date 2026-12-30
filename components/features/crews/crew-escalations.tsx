@@ -27,6 +27,7 @@ import { formatRelativeTime } from "@/lib/time"
 import { z } from "zod"
 import type { StatusConfigEntryWithIcon } from "@/lib/status-config"
 import { useApiResource } from "@/hooks/use-api-resource"
+import { WorkReadersNote } from "@/components/features/crews/work-readers-note"
 
 interface CrewEscalationsProps {
   crewId: string
@@ -212,6 +213,7 @@ export function CrewEscalations({ crewId, workspaceId }: CrewEscalationsProps) {
           </CardContent>
         </Card>
       )}
+      <WorkReadersNote />
     </div>
   )
 }

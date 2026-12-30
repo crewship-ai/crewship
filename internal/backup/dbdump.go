@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -12,6 +14,13 @@ import (
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/skills"
 )
+
+// copyRestoreRow returns a writable shallow copy even for a nil source.
+func copyRestoreRow(row map[string]any) map[string]any {
+	dst := make(map[string]any, len(row))
+	maps.Copy(dst, row)
+	return dst
+}
 
 // BackupTables is the ordered list of tables exported in workspace /
 // crew scope bundles. The order matters for restore — children are
@@ -25,9 +34,9 @@ import (
 //     a fresh restore target every crew_members row aborted with a
 //     deferred FK violation — the canonical disaster-recovery scenario.
 //     Workspace-scope filter narrows users to only those referenced by
-//     workspace data (no cross-workspace identity leak). Note: this
-//     bundles `hashed_password` for those users; admins downloading a
-//     bundle should already be trusted with that level of access.
+//     workspace data (no cross-workspace identity leak). Only who
+//     they are is written, never how they sign in (see export_columns.go),
+//     and a restore creates them suspended (see restored_people.go).
 //   - `skills`: a workspace carries its own skills and the visible
 //     ones its agents hold. A crew carries only visible assigned skills.
 //   - `chats`: previously listed under the wrong name (`agent_chats`,
@@ -207,6 +216,7 @@ var BackupTables = []string{
 	"provider_login_pool_members",
 	// Depth 3+: workspace via agents
 	"agent_skills",
+	"agent_approval_owners",
 	"agent_mcp_bindings",
 	"agent_credentials",
 	"agent_config_history",
@@ -317,6 +327,7 @@ var BackupTables = []string{
 	"run_tags",                          // FK run_id → pipeline_runs; has workspace_id
 	"routine_step_overrides",            // FK pipeline_id; has workspace_id
 	"routine_http_credential_approvals", // FK pipeline_id; has workspace_id
+	"routine_version_approvals",         // FK pipeline_id; has workspace_id
 	"composio_settings",                 // workspace_id PK
 	"keeper_governance_settings",        // workspace_id PK
 	"retention_settings",                // (workspace_id, key) PK
@@ -425,6 +436,8 @@ type DBDump struct {
 	// Full structured JSONL lives in the encrypted agent-chats section.
 	AgentChatTranscripts map[string]string `json:"agent_chat_transcripts,omitempty"`
 	chatTranscriptRemap  map[string]map[string]string
+	// transcriptsLeftOut are files of the section that a restore leaves out.
+	transcriptsLeftOut map[string]bool
 	// chatAttachmentPaths holds, per restored crew id, the /output renames a
 	// forked restore owes its output-stored chat attachments.
 	chatAttachmentPaths map[string]*ChatAttachmentPaths
@@ -722,7 +735,8 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 		"users":  {"crew_members", "chats", "agent_skills", "skills"},
 		"skills": {"agent_skills"},
 	}
-	for _, table := range BackupTables {
+	// People last: which of them are needed follows from the other rows.
+	for _, table := range peopleLast(BackupTables) {
 		exists, err := tableExists(ctx, tx, table)
 		if err != nil {
 			return nil, fmt.Errorf("backup: probe table %s: %w", table, err)
@@ -830,6 +844,9 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 					args = append(args, workspaceID)
 				}
 			}
+			if where, args, err = includeReferencedPeople(ctx, tx, dump, where, args); err != nil {
+				return nil, err
+			}
 		}
 		if where == "workspace_id = ?" {
 			// Confirm column presence. If absent, fall through to the
@@ -855,7 +872,11 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 		if err != nil {
 			return nil, err
 		}
-		query := fmt.Sprintf("SELECT * FROM %s WHERE %s%s", table, where, order)
+		columns, err := exportColumnList(ctx, tx, table)
+		if err != nil {
+			return nil, err
+		}
+		query := fmt.Sprintf("SELECT %s FROM %s WHERE %s%s", columns, table, where, order)
 		filters[table] = dumpScopeFilter{where: where, args: args}
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -972,13 +993,6 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 	}
 	catalog, assignments, authors := skillDumpFilters(workspaceID, crewID, hasSkillOwners)
 	filters := []filter{
-		// Users that the crew's own data FKs into. Same UNION pattern as
-		// the workspace filter, narrowed to one crew so a crew-scope
-		// bundle does not leak users from sibling crews.
-		{"users", `id IN (
-			SELECT user_id FROM crew_members WHERE crew_id = ?
-			UNION SELECT created_by FROM chats WHERE agent_id IN (SELECT id FROM agents WHERE crew_id = ?) AND created_by IS NOT NULL
-			UNION ` + authors.where + ")", append([]any{crewID, crewID}, authors.args...), ""},
 		{"workspaces", "id = ?", []any{workspaceID}, ""},
 		{"crews", "id = ?", []any{crewID}, ""},
 		{"environment_revisions", "crew_id = ?", []any{crewID}, ""},
@@ -990,6 +1004,12 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 		{"chats", "agent_id IN (SELECT id FROM agents WHERE crew_id = ?)", []any{crewID}, ""},
 		{"agent_mcp_bindings", "agent_id IN (SELECT id FROM agents WHERE crew_id = ?)", []any{crewID}, ""},
 		{"journal_entries", "crew_id = ?", []any{crewID}, ""},
+		// People last: which of them are needed follows from the rows above.
+		// Nobody from a sibling crew is among them.
+		{"users", `id IN (
+			SELECT user_id FROM crew_members WHERE crew_id = ?
+			UNION SELECT created_by FROM chats WHERE agent_id IN (SELECT id FROM agents WHERE crew_id = ?) AND created_by IS NOT NULL
+			UNION ` + authors.where + ")", append([]any{crewID, crewID}, authors.args...), ""},
 	}
 	for _, f := range filters {
 		if !crewDumpTables[f.table] {
@@ -1018,8 +1038,17 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 		if err != nil {
 			return nil, err
 		}
+		if f.table == "users" {
+			if f.where, f.args, err = includeReferencedPeople(ctx, tx, dump, f.where, f.args); err != nil {
+				return nil, err
+			}
+		}
+		columns, err := exportColumnList(ctx, tx, f.table)
+		if err != nil {
+			return nil, err
+		}
 		rows, err := tx.QueryContext(ctx,
-			fmt.Sprintf("SELECT * FROM %s WHERE %s%s", f.table, f.where, order),
+			fmt.Sprintf("SELECT %s FROM %s WHERE %s%s", columns, f.table, f.where, order),
 			f.args...,
 		)
 		if err != nil {
@@ -1143,9 +1172,8 @@ func quoteIdent(name string) string {
 //     credentials.security_level, which is not data but the input to a
 //     security control: a level the tier table does not define is
 //     written at the strictest tier and reported through
-//     RestoreStats.SecurityLevelClamps (#1603). Instance-level state is
-//     never taken from a bundle either: users.instance_role lands NULL and
-//     login lockout counters start clean (RestoreStats.InstanceRolesDropped).
+//     RestoreStats.SecurityLevelClamps (#1603). A person's sign-in state is
+//     never taken from a bundle either: see restoredPerson.
 //
 // Rows are inserted in the order recorded in BackupTables so parent
 // rows land before children and FK enforcement does not explode on
@@ -1184,6 +1212,7 @@ func RestoreDump(ctx context.Context, db *sql.DB, dump *DBDump) error {
 // it" — a restore into the source instance is the usual case of the
 // latter and is effectively a no-op today.
 type RestoreStats struct {
+	notesAdded   int // comments the restore wrote itself (endWork)
 	RowsSeen     int // total rows in the bundle (sum of len(Tables[*]))
 	RowsInserted int // rows that actually landed (sum of RowsAffected)
 	// SecurityLevelClamped is how many credentials rows carried a
@@ -1227,6 +1256,9 @@ type RestoreStats struct {
 	// noticing a shortfall in aggregate the way the RowsSeen/RowsInserted
 	// no-op check already does.
 	RowsInsertedByTable map[string]int
+	// RowsHere counts, per table, bundle rows whose primary key is here already.
+	// A row that collided with another one some other way is not among them.
+	RowsHere map[string]int
 	// UsersCreated is how many bundle users this restore created on the
 	// target. A user whose id or email already existed is not counted: it
 	// keeps its target row. Every created user is an identity that can sign
@@ -1241,6 +1273,20 @@ type RestoreStats struct {
 	// (see revocationTombstoneTables), or because they are the membership of
 	// a member this instance has removed (see memberRemovalFence).
 	RevokedRowsKept map[string]int
+	// LinksOfDeletedKeys counts what does not return because its credential
+	// was deleted here since the backup. A dry run counts the same.
+	LinksOfDeletedKeys int
+	// RightsNotRestored counts, per table, the bundle's memberships and grants
+	// that were left out (see todaysRights). InvitationsWaiting is how many
+	// people were invited instead.
+	RightsNotRestored  map[string]int
+	InvitationsWaiting int
+	// SwitchedOff counts what arrived switched off (see selfStarting).
+	SwitchedOff int
+	// Changes lists what of the bundle did not come back as it was (askAgain).
+	Changes []RestoreChange
+	// WorkEnded counts work that was under way and is not continued (endWork).
+	WorkEnded int
 	// EnvironmentRebuilds names the restored crews (by slug, or id when the
 	// slug is empty) whose recorded environment image this restore did not
 	// land and the target does not have. Their cached_image and config_hash
@@ -1267,12 +1313,18 @@ func RestoreDumpTx(ctx context.Context, db *sql.DB, dump *DBDump, preCommit func
 // hook or insert, so RestoreDumpTxHooks and a dry run (dryRunRestorePreflight)
 // share them: a dry run that skipped them reported success for a restore the
 // real run then refused.
-func restoreTargetPreflightsIn(ctx context.Context, tx *sql.Tx, dump *DBDump, legacySourceVersions []int) error {
+//
+// keepsArtifacts: a restore that leaves the artifacts of today alone takes
+// nothing from an editor that is open on one of them.
+func restoreTargetPreflightsIn(ctx context.Context, tx *sql.Tx, dump *DBDump, legacySourceVersions []int, keepsArtifacts bool) error {
 	if err := runAdmissionRestorePreflightIn(ctx, tx, dump, legacySourceVersions); err != nil {
 		return err
 	}
 	if err := validatePrivateArtifactContextTarget(ctx, tx, dump); err != nil {
 		return err
+	}
+	if keepsArtifacts {
+		return nil
 	}
 	return rejectMooringDeliveryRestoreTarget(ctx, tx, dump)
 }
@@ -1284,7 +1336,7 @@ func restoreTargetPreflightsIn(ctx context.Context, tx *sql.Tx, dump *DBDump, le
 // inside PreInsert (ReplaceWorkspaceContentsWithOptions) already ran in
 // RestoreBackup before the dry-run branch (rejectPrivateArtifactWorkspaceReplacement
 // and runAdmissionBundlePreflight).
-func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legacySourceVersions []int) error {
+func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legacySourceVersions []int, keepsArtifacts bool) error {
 	if err := rejectMooringCollaborationCollision(ctx, db, dump); err != nil {
 		return err
 	}
@@ -1305,7 +1357,7 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 		return fmt.Errorf("backup: begin dry-run preflight tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return restoreTargetPreflightsIn(ctx, tx, dump, legacySourceVersions)
+	return restoreTargetPreflightsIn(ctx, tx, dump, legacySourceVersions, keepsArtifacts)
 }
 
 // RestoreDumpHooks carries optional tx-bound callbacks that run at
@@ -1314,11 +1366,18 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 type RestoreDumpHooks struct {
 	replayRows          map[string][]int64
 	credentialRelations []credentialRelationBatch
+	// relationsReady: credentialRelations is prepared, also when it is empty.
+	relationsReady bool
 	// Bundle source versions only strengthen unsupported-transport refusals.
 	legacySourceVersions []int
 	// memberRemovals keeps members this instance has removed out of the
 	// restore (see memberRemovalFence). nil restores every membership row.
 	memberRemovals *memberRemovalFence
+	// rights leaves the bundle's own memberships and grants out. nil restores
+	// them as they are.
+	rights *todaysRights
+	// keepsArtifacts: the artifacts that are here were taken out of the dump.
+	keepsArtifacts bool
 	// RejectNoOp refuses a nonempty dump whose rows all collided, before
 	// PostInsert/PreCommit can publish filesystem or service changes.
 	// The insert transaction rolls back and its statistics remain available.
@@ -1428,15 +1487,15 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			_ = tx.Rollback()
 		}
 	}()
-	if err := restoreTargetPreflightsIn(ctx, tx, dump, hooks.legacySourceVersions); err != nil {
+	if err := restoreTargetPreflightsIn(ctx, tx, dump, hooks.legacySourceVersions, hooks.keepsArtifacts); err != nil {
 		return stats, err
 	}
 	if err := withoutErasedClients(ctx, tx, dump); err != nil {
 		return stats, err
 	}
 	checks := hooks.credentialRelations
-	if checks == nil {
-		checks, err = credentialRelationBatches(dump)
+	if !hooks.relationsReady {
+		checks, err = credentialRelationBatches(dump, nil, false)
 		if err != nil {
 			return stats, err
 		}
@@ -1463,8 +1522,15 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	if err := applyMemberRemovalFenceTx(ctx, tx, dump, hooks.memberRemovals, &stats); err != nil {
 		return stats, err
 	}
+	if err := hooks.rights.leaveOut(ctx, tx, dump, &stats); err != nil {
+		return stats, err
+	}
 
 	if err := checkChatDocumentTargets(ctx, tx, dump, false); err != nil {
+		return stats, err
+	}
+	dump, err = withoutInboxOrigins(dump)
+	if err != nil {
 		return stats, err
 	}
 	// Bundle columns the target schema does not have are dropped from the
@@ -1482,9 +1548,13 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	var dropped droppedColumnTally
 	restoredMissions := map[string]bool{}
 	entries := restoredEntries{apps: map[string]bool{}, entries: map[[4]string]bool{}}
+	present := primaryKeys{}
 	hasIssueWork, err := tableExistsTx(ctx, tx, "issue_work")
 	if err != nil {
 		return stats, fmt.Errorf("backup: probe issue_work: %w", err)
+	}
+	if err := refuseMissingPeople(ctx, tx, dump); err != nil {
+		return stats, err
 	}
 	legacyRestoreOrigins := map[string]string{}
 	type legacyRecoveryRow struct {
@@ -1517,6 +1587,25 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			// bundle from a newer schema can restore (partially) here.
 			continue
 		}
+		// What stays in the trash is not even tried: a trigger could refuse it.
+		if comes := hooks.rights.inTrash().returning(table, rows); len(comes) < len(rows) {
+			if stats.RowsHere == nil {
+				stats.RowsHere = map[string]int{}
+			}
+			stats.RowsHere[table] += len(rows) - len(comes) - hooks.rights.inTrash().notHere(table, rows)
+			rows = comes
+		}
+		linked, withDeleted, err := withoutDeletedCredentials(ctx, tx, table, rows, present)
+		if err != nil {
+			return stats, err
+		}
+		if withDeleted > 0 {
+			if stats.RevokedRowsKept == nil {
+				stats.RevokedRowsKept = map[string]int{}
+			}
+			stats.RevokedRowsKept[table] += withDeleted
+		}
+		rows = linked
 		allowed, err := tableColumns(ctx, tx, table)
 		if err != nil {
 			return stats, fmt.Errorf("backup: columns of %s: %w", table, err)
@@ -1631,10 +1720,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 				}
 			}
 			if table == "hooks_config" {
-				copy := make(map[string]any, len(row)+1)
-				for k, v := range row {
-					copy[k] = v
-				}
+				copy := copyRestoreRow(row)
 				if allowed["host_authorization"] {
 					copy["host_authorization"] = ""
 				}
@@ -1666,10 +1752,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 						return stats, fmt.Errorf("backup: read held work: %w", err)
 					}
 					if held {
-						copy := make(map[string]any, len(row)+1)
-						for k, v := range row {
-							copy[k] = v
-						}
+						copy := copyRestoreRow(row)
 						copy["status"], copy["outcome"] = "CANCELLED", "CANCELLED"
 						row = copy
 					}
@@ -1688,6 +1771,13 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			pendingInstanceRoleDrop := false
 			addressEarlier := false
 			row = withoutClientLink(table, row, true)
+			if table == "users" {
+				pendingInstanceRoleDrop = row["instance_role"] != nil
+				row = restoredPerson(row, time.Now())
+			}
+			if table == pagePublicTokensTable {
+				row = endedPageLink(row, time.Now())
+			}
 			if table == artifactAddressesTable {
 				if addressEarlier, err = makeRoomForArtifactAddress(ctx, tx, row); err != nil {
 					return stats, err
@@ -1772,24 +1862,6 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 						val = nil
 					}
 				}
-				// Instance authority and login lockout state belong to the
-				// installation, not to a workspace. A bundle user new to
-				// this target lands without an instance role and with a
-				// clean lockout counter; a user already on the target is
-				// ignored by INSERT OR IGNORE and keeps its own values.
-				if table == "users" {
-					switch k {
-					case "instance_role":
-						if val != nil {
-							pendingInstanceRoleDrop = true
-						}
-						val = nil
-					case "failed_login_count":
-						val = 0
-					case "locked_until", "last_failed_login_at":
-						val = nil
-					}
-				}
 				cols = append(cols, quoteIdent(k))
 				placeholders = append(placeholders, "?")
 				args = append(args, val)
@@ -1842,7 +1914,15 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			// under-reporting one is a security control that stayed quiet.
 			landed := true
 			n, affectedErr := res.RowsAffected()
-			if _, track := hooks.replayRows[table]; track {
+			_, track := hooks.replayRows[table]
+			if track && table == "workspace_artifact_creation_policy" {
+				// Older bundles can predate the limit itself. A default supplied
+				// by the target is not evidence of a saved source limit.
+				_, hasLimit := row["chat_run_create_limit"]
+				_, hasCap := row["chat_run_create_cap"]
+				track = hasLimit && !hasCap
+			}
+			if track {
 				// INSERT OR IGNORE leaves the previous last_insert_rowid in
 				// place on a conflict. Read it only after a confirmed insert.
 				if affectedErr != nil {
@@ -1856,10 +1936,27 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 					hooks.replayRows[table] = append(hooks.replayRows[table], id)
 				}
 			}
+			if table == pagePublicTokensTable && affectedErr != nil {
+				// Whether the link is this restore's decides whether it is ended.
+				return stats, fmt.Errorf("backup: count inserts into %s: %w", table, affectedErr)
+			}
 			if affectedErr == nil {
 				stats.RowsInserted += int(n)
 				tableInserted += int(n)
 				landed = n > 0
+			}
+			// People are matched and counted on their own.
+			if !landed && table != "users" {
+				here, err := present.here(ctx, tx, table, row)
+				if err != nil {
+					return stats, err
+				}
+				if here {
+					if stats.RowsHere == nil {
+						stats.RowsHere = map[string]int{}
+					}
+					stats.RowsHere[table]++
+				}
 			}
 			if table == "gridcraft_heads" {
 				if !landed {
@@ -1952,6 +2049,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	// rows describing it. PRAGMA foreign_key_check returns one row per
 	// violation regardless of defer_foreign_keys, so it's the right
 	// probe to run inside the open tx.
+	if err := hooks.rights.putBack(ctx, tx, dump, &stats); err != nil {
+		return stats, err
+	}
 	if hooks.PostInsert != nil {
 		if err := hooks.PostInsert(ctx, tx); err != nil {
 			return stats, fmt.Errorf("backup: post-insert hook: %w", err)
@@ -1981,6 +2081,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	if err := assertNoFKViolationsTx(ctx, tx); err != nil {
 		return stats, err
 	}
+	if err := hooks.rights.inTrash().unharmed(ctx, tx); err != nil {
+		return stats, err
+	}
 	if hooks.PreCommit != nil {
 		if err := hooks.PreCommit(ctx); err != nil {
 			return stats, fmt.Errorf("backup: pre-commit hook: %w", err)
@@ -2003,11 +2106,24 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			return stats, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitRestore(ctx, tx); err != nil {
 		return stats, fmt.Errorf("backup: commit restore tx: %w", err)
 	}
 	committed = true
 	return stats, nil
+}
+
+// commitRestore also names the cancellation that ended the transaction. When it
+// was rolled back a moment before, Commit says only that it is over.
+func commitRestore(ctx context.Context, tx *sql.Tx) error {
+	err := tx.Commit()
+	if err == nil {
+		return nil
+	}
+	if cancelled := ctx.Err(); cancelled != nil && !errors.Is(err, cancelled) {
+		return fmt.Errorf("%w: %w", cancelled, err)
+	}
+	return err
 }
 
 // assertNoFKViolationsTx runs PRAGMA foreign_key_check inside the

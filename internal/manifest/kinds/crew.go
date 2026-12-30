@@ -381,17 +381,18 @@ type CrewRemote struct {
 	// Missing acknowledgements must be distinguishable from explicit false.
 	AllowCodexOuterSandbox *bool `json:"allow_codex_outer_sandbox"`
 
-	ID                 string  `json:"id"`
-	WorkspaceID        string  `json:"workspace_id"`
-	Name               string  `json:"name"`
-	Slug               string  `json:"slug"`
-	Description        *string `json:"description"`
-	Icon               *string `json:"icon"`
-	Color              *string `json:"color"`
-	RuntimeImage       *string `json:"runtime_image"`
-	DevcontainerConfig *string `json:"devcontainer_config"`
-	MiseConfig         *string `json:"mise_config"`
-	ServicesJSON       *string `json:"services_json"`
+	ID                 string           `json:"id"`
+	WorkspaceID        string           `json:"workspace_id"`
+	Name               string           `json:"name"`
+	Slug               string           `json:"slug"`
+	Description        *string          `json:"description"`
+	Icon               *string          `json:"icon"`
+	Color              *string          `json:"color"`
+	RuntimeImage       *string          `json:"runtime_image"`
+	DevcontainerConfig *string          `json:"devcontainer_config"`
+	MiseConfig         *string          `json:"mise_config"`
+	ServicesJSON       *string          `json:"services_json"`
+	Environment        *CrewEnvironment `json:"environment"`
 	// ContainerMemoryMB / ContainerCPUs mirror the row columns the
 	// docker provider reads at run time. Required for diff in
 	// updatePatch — without them, every crew with declared
@@ -403,6 +404,25 @@ type CrewRemote struct {
 	NetworkMode           *string  `json:"network_mode"`
 	AllowedDomains        []string `json:"allowed_domains"`
 	AllowPrivateEndpoints bool     `json:"allow_private_endpoints"`
+}
+
+// CrewEnvironment is what a crew answer says about the two fields above.
+type CrewEnvironment struct {
+	ConfigurationVisible bool `json:"configuration_visible"`
+}
+
+// Hidden reports that the server left devcontainer_config and mise_config out
+// for this reader. A nil environment is an older server, which always sends them.
+func (e *CrewEnvironment) Hidden() bool { return e != nil && !e.ConfigurationVisible }
+
+// Comparable refuses a manifest that sets field of an existing crew when the
+// stored value was left out. Nobody can say then whether the two differ or what a
+// replacement would drop. A manifest without the field can go on.
+func (e *CrewEnvironment) Comparable(field string) error {
+	if !e.Hidden() {
+		return nil
+	}
+	return fmt.Errorf("the manifest sets %s, but the crew's current value is shown only to an owner, an admin or a manager of this crew, so they cannot be compared; ask one of them to apply it, or leave the field out", field)
 }
 
 // ── Validate ─────────────────────────────────────────────────────────────
@@ -935,6 +955,9 @@ func (d *CrewDocument) updatePatch(remote *CrewRemote) (map[string]any, error) {
 			return nil, err
 		}
 		if want != "" && d.Spec.Devcontainer.hasBuildFields() {
+			if err := remote.Environment.Comparable("devcontainer_config"); err != nil {
+				return nil, err
+			}
 			// Compare and send the form the server stores: create and
 			// update inject the agent account (#5337). Comparing the bare
 			// manifest config planned an update on every re-apply, and an
@@ -963,6 +986,11 @@ func (d *CrewDocument) updatePatch(remote *CrewRemote) (map[string]any, error) {
 	want, err := d.miseJSON()
 	if err != nil {
 		return nil, err
+	}
+	if want != "" {
+		if err := remote.Environment.Comparable("mise_config"); err != nil {
+			return nil, err
+		}
 	}
 	if want != "" && !jsonStringEqual(want, deref(remote.MiseConfig)) {
 		patch["mise_config"] = want
@@ -1209,6 +1237,9 @@ func ExportCrews(ctx context.Context, c internalapi.Client) ([]*CrewDocument, er
 	for _, r := range rows {
 		if deref(r.ServicesJSON) == serviceconfig.Redacted {
 			return nil, fmt.Errorf("crew %q: private service configuration cannot be exported; use the original manifest", r.Slug)
+		}
+		if r.Environment.Hidden() {
+			return nil, fmt.Errorf("crew %q: only an owner, an admin or a manager of this crew can export it, because the manifest holds its full configuration", r.Slug)
 		}
 		doc := &CrewDocument{
 			APIVersion: crewAPIVersion,

@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Storage check before a crew image build (#5391).
@@ -68,6 +69,9 @@ type buildStorageCheck struct {
 }
 
 func (c buildStorageCheck) check(ctx context.Context) error {
+	if buildingAhead(ctx) {
+		return c.measureAhead(ctx)
+	}
 	err := c.measure(ctx)
 	if err == nil || c.reclaim == nil || !errors.Is(err, ErrBuildStorage) {
 		return err
@@ -75,6 +79,16 @@ func (c buildStorageCheck) check(ctx context.Context) error {
 	freed := c.reclaim(ctx)
 	if again := c.measure(ctx); again != nil {
 		return fmt.Errorf("%w (Crewship freed %s of images and build cache it no longer needed; %s)", again, gib(freed.FreedBytes), freed.retained())
+	}
+	return nil
+}
+
+// measureAhead is the check for a build nobody waits for: twice the free space
+// an ordinary build needs, and nothing is removed to get it.
+func (c buildStorageCheck) measureAhead(ctx context.Context) error {
+	c.dockerMinFree *= 2
+	if err := c.measure(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errNoRoomAhead, err)
 	}
 	return nil
 }
@@ -145,7 +159,7 @@ func (c buildStorageCheck) imageStorageDiagnostic(err error) error {
 // (the kernel's ENOSPC text, as the daemon and BuildKit relay it). The error
 // may have been rebuilt from a job's stored text, so texts are matched too.
 func buildFailureAdvice(err error) string {
-	if err != nil && (errors.Is(err, ErrBuildStorage) ||
+	if err != nil && (setupfail.From(err).Kind == setupfail.Disk || errors.Is(err, ErrBuildStorage) ||
 		strings.Contains(err.Error(), ErrBuildStorage.Error()) ||
 		strings.Contains(strings.ToLower(err.Error()), "no space left on device")) {
 		return "Free up disk space on the server and send your message again."
@@ -332,5 +346,6 @@ func (h *ProvisioningHandler) EnableBuildStoragePreflight() {
 			h.logger.Warn("build storage check unknown; continuing without this measurement", "volume", volume, "reason", err)
 		},
 	}
+	h.buildStorage = &check
 	h.provisioner.SetBuildPreflight(check.check)
 }

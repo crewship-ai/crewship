@@ -65,6 +65,7 @@ import (
 	"sync/atomic"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // ErrNoContainerProvider is returned when a crew start is attempted with no
@@ -78,6 +79,22 @@ var ErrNoContainerProvider = errors.New("container provider not configured")
 // the container id alongside the error and decides whether a crew without its
 // declared database is usable for what it was about to do. Chat says no.
 var ErrSidecarStart = errors.New("start crew sidecar services")
+
+// ServiceStartError is what a caller of the starter gets when the declared
+// services did not come up. The runtime's own text can name an address, a value
+// or a path of the service, so Error() gives the crew and the kind of failure.
+// errors.Is and errors.As still reach the cause; do not print it.
+type ServiceStartError struct {
+	CrewID string
+	Kind   setupfail.Kind
+	cause  error
+}
+
+func (e *ServiceStartError) Error() string {
+	return ErrSidecarStart.Error() + " for crew " + e.CrewID + ": " + setupfail.KindText(e.Kind)
+}
+
+func (e *ServiceStartError) Unwrap() []error { return []error{ErrSidecarStart, e.cause} }
 
 // ErrRuntimeGate wraps a start the runtime gate (SetRuntimeGate) refused.
 var ErrRuntimeGate = errors.New("crew runtime not cleared to run")
@@ -307,7 +324,7 @@ func (s *Starter) StartUse(ctx context.Context, cfg provider.CrewConfig, notify 
 		}
 		ids, err := sp.EnsureCrewServices(ctx, cfg)
 		if err != nil {
-			return use, cfg, fmt.Errorf("%w for crew %s: %w", ErrSidecarStart, cfg.Slug, err)
+			return use, cfg, &ServiceStartError{CrewID: cfg.ID, Kind: setupfail.From(err).Kind, cause: err}
 		}
 		if s.logger != nil {
 			s.logger.Info("sidecar services ready",

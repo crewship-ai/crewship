@@ -299,10 +299,10 @@ func TestCovNAO_Refresh_HostPortStrippedMatch(t *testing.T) {
 	}
 }
 
-// --- nextauth.go: SignOut + findSessionID branches -------------------------
+// --- nextauth.go: SignOut + browserSessions branches -------------------------
 
 // covNAO: SignOut with a valid access cookie locates the session via
-// findSessionID's access-cookie arm and revokes the row server-side.
+// browserSessions's access-cookie arm and revokes the row server-side.
 func TestCovNAO_SignOut_RevokesActiveSession(t *testing.T) {
 	t.Parallel()
 	h, v, store, db := covNAONextAuth(t)
@@ -327,7 +327,7 @@ func TestCovNAO_SignOut_RevokesActiveSession(t *testing.T) {
 
 // covNAO: SignOut falls back to the refresh cookie for the session id when
 // the access cookie is absent (idled-past-access-expiry case). Exercises
-// findSessionID's refresh arm + the JSON Accept-header response branch.
+// browserSessions's refresh arm + the JSON Accept-header response branch.
 func TestCovNAO_SignOut_RefreshFallbackAndJSON(t *testing.T) {
 	t.Parallel()
 	h, v, store, db := covNAONextAuth(t)

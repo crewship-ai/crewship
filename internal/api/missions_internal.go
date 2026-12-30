@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/policy"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -315,7 +316,18 @@ func (h *InternalMissionHandler) Create(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if _, err := tx.ExecContext(r.Context(), `UPDATE missions SET chat_origin_id=NULLIF(?, '') WHERE id=? AND workspace_id=?`, originID, id, req.WorkspaceID); err != nil {
+	// A run nobody asked for leaves the chat it planned in. That chat decides
+	// who reads the mission.
+	authorChat, authorRun := "", ""
+	if originID == "" && req.SourceRunID != "" {
+		a, err := runauthority.Resolve(r.Context(), tx, req.SourceRunID, req.LeadAgentID, req.WorkspaceID)
+		if err != nil {
+			writeChatIssueError(w, err)
+			return
+		}
+		authorChat, authorRun = a.ChatID, req.SourceRunID
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE missions SET chat_origin_id=NULLIF(?, ''), author_chat_id=NULLIF(?, ''), author_run_id=NULLIF(?, '') WHERE id=? AND workspace_id=?`, originID, authorChat, authorRun, id, req.WorkspaceID); err != nil {
 		replyInternalError(w, h.logger, "persist mission origin", err)
 		return
 	}
@@ -589,13 +601,16 @@ func (h *InternalMissionHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Status      string  `json:"status"`
 		CreatedAt   string  `json:"created_at"`
 	}
-	getQuery := `SELECT id, trace_id, title, description, status, created_at FROM missions WHERE id = ? AND workspace_id = ?`
-	getArgs := []any{missionID, wsID}
-	if crewID != "" {
-		getQuery = `SELECT id, trace_id, title, description, status, created_at FROM missions WHERE id = ? AND workspace_id = ? AND crew_id = ?`
-		getArgs = []any{missionID, wsID, crewID}
+	reader, err := workReaderFor(r, h.db, wsID)
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve who reads the mission", err)
+		return
 	}
-	err := h.db.QueryRowContext(r.Context(), getQuery, getArgs...).Scan(&m.ID, &m.TraceID, &m.Title, &m.Description, &m.Status, &m.CreatedAt)
+	// The title and the brief repeat the chat the mission was planned in, and
+	// are read with it.
+	readable, readArgs := reader.mission()
+	getQuery := `SELECT id, trace_id, title, description, status, created_at FROM missions m WHERE id = ? AND workspace_id = ? AND (? = '' OR crew_id = ?) AND ` + readable
+	err = h.db.QueryRowContext(r.Context(), getQuery, append([]any{missionID, wsID, crewID, crewID}, readArgs...)...).Scan(&m.ID, &m.TraceID, &m.Title, &m.Description, &m.Status, &m.CreatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			replyError(w, http.StatusNotFound, "mission not found")
@@ -606,11 +621,13 @@ func (h *InternalMissionHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load tasks
+	// Load tasks. Work on one of them may have been asked for in another chat;
+	// then the task and its status stay and its text does not.
+	readable, readArgs = reader.missionTask()
 	rows, err := h.db.QueryContext(r.Context(), `
-		SELECT id, title, status, assigned_agent_id, depends_on, result_summary, error_message, task_order
-		FROM mission_tasks WHERE mission_id = ? ORDER BY task_order`,
-		missionID)
+		SELECT mt.id, mt.title, mt.status, mt.assigned_agent_id, mt.depends_on, mt.result_summary, mt.error_message, mt.task_order, COALESCE((`+readable+`),0)
+		FROM mission_tasks mt JOIN missions m ON m.id = mt.mission_id WHERE mt.mission_id = ? ORDER BY mt.task_order`,
+		append(append([]any{}, readArgs...), missionID)...)
 	if err != nil {
 		h.logger.Error("get tasks", "error", err)
 		replyError(w, http.StatusInternalServerError, "internal error")
@@ -631,10 +648,20 @@ func (h *InternalMissionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	var tasks []taskSummary
 	for rows.Next() {
 		var t taskSummary
-		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &t.AssignedAgentID, &t.DependsOn, &t.ResultSummary, &t.ErrorMessage, &t.TaskOrder); err != nil {
-			continue
+		var mayRead bool
+		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &t.AssignedAgentID, &t.DependsOn, &t.ResultSummary, &t.ErrorMessage, &t.TaskOrder, &mayRead); err != nil {
+			replyInternalError(w, h.logger, "scan mission task", err)
+			return
 		}
+		if !mayRead {
+			t.Title, t.ResultSummary, t.ErrorMessage = withheldResultText, nil, nil
+		}
+		t.ErrorMessage = setupfail.Optional(t.ErrorMessage)
 		tasks = append(tasks, t)
+	}
+	if err := rows.Err(); err != nil {
+		replyInternalError(w, h.logger, "read mission tasks", err)
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

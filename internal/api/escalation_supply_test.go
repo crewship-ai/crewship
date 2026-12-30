@@ -502,6 +502,7 @@ func TestSupplyEscalationCredential_FourEyes(t *testing.T) {
 		t.Fatalf("enable require_second_approver: %v", err)
 	}
 	escID, credID := f.ask(t, askMetadata)
+	proveOwnerAsked(t, f.h.db, originEscalation, escID, f.wsID, f.agentID)
 
 	rr := f.supply(t, escID, map[string]any{"value": "v"})
 	if rr.Code != http.StatusForbidden {

@@ -43,6 +43,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/servicelifecycle"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // crewNeedsProvision mirrors chatbridge.devcontainerNeedsProvision: a crew
@@ -415,6 +416,7 @@ func (h *ProvisioningHandler) EnsureProvisioned(ctx context.Context, crewID, wor
 		// run path will start from whatever image it can.
 		return nil
 	}
+	h.yieldRefresh(crewID)
 
 	var selected string
 	if err := h.db.QueryRowContext(ctx, `SELECT COALESCE(cached_image,'') FROM crews WHERE id=? AND (?='' OR workspace_id=?) AND deleted_at IS NULL`, crewID, workspaceID, workspaceID).Scan(&selected); err != nil {
@@ -467,19 +469,20 @@ func (h *ProvisioningHandler) EnsureProvisioned(ctx context.Context, crewID, wor
 			return fmt.Errorf("provisioning crew %s did not finish within %s", crewID, timeout)
 		case <-ticker.C:
 			h.mu.Lock()
-			var status, jobErr string
+			var status string
+			var jobErr error
 			if job := h.jobs[crewID]; job != nil {
-				status, jobErr = job.Status, job.Error
+				status, jobErr = job.Status, job.failure
 			}
 			h.mu.Unlock()
 			switch status {
 			case "completed":
 				return nil
 			case "failed":
-				if jobErr == "" {
-					jobErr = "unknown error"
+				if jobErr == nil {
+					jobErr = &setupfail.Error{}
 				}
-				return fmt.Errorf("provisioning crew %s failed: %s", crewID, jobErr)
+				return fmt.Errorf("provisioning crew %s failed: %w", crewID, jobErr)
 			}
 		}
 	}

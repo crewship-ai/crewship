@@ -96,8 +96,10 @@ func (a *DBChannelAuthorizer) CanSubscribe(ctx context.Context, userID, channel 
 	case "agent":
 		return a.isMemberOfAgentWorkspace(ctx, userID, chID)
 	case "keeper":
-		// keeper:{workspaceId} — check workspace membership
-		return a.isMemberOfWorkspace(ctx, userID, chID)
+		// keeper:{workspaceId} — requests with their intent, command and the
+		// Keeper's reason, for the people who read the Keeper log and rule on
+		// escalations: the workspace's owners and admins.
+		return a.isAdminOfWorkspace(ctx, userID, chID)
 	case "journal":
 		// journal:{workspaceId} — the opt-in realtime journal firehose (the
 		// journal→WS bridge broadcasts `journal.entry` here). Gated on the
@@ -134,13 +136,8 @@ func (a *DBChannelAuthorizer) CanSubscribe(ctx context.Context, userID, channel 
 		// tenant. Without this case the authorizer fell through to
 		// default:false, so no client could ever subscribe (issue #614).
 		//
-		// #1751 removed its one producer (`notification.created`, from the
-		// dead entity-scoped notifications table), so nothing broadcasts
-		// here today. The rule stays because it is an authorization
-		// decision about an identity, not about that event: a per-user feed
-		// built on notifyroute + inbox lands on this same channel, and the
-		// property worth pinning — nobody may subscribe to another user's
-		// channel — is tested in channel_auth_test.go either way.
+		// It carries inbox.updated for chat replies (internal/chatnotify) and
+		// page.access_recheck, so nobody may subscribe to another user's channel.
 		return userID == chID, nil
 	case "providers":
 		// global channel — any authenticated user
@@ -171,6 +168,12 @@ const trustedChannelMember = ` AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND
 func (a *DBChannelAuthorizer) isMemberOfWorkspace(ctx context.Context, userID, workspaceID string) (bool, error) {
 	var exists int
 	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=?`+trustedChannelMember, workspaceID, userID, userID).Scan(&exists)
+	return existsRow(err)
+}
+
+func (a *DBChannelAuthorizer) isAdminOfWorkspace(ctx context.Context, userID, workspaceID string) (bool, error) {
+	var exists int
+	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role IN ('OWNER','ADMIN')`+trustedChannelMember, workspaceID, userID, userID).Scan(&exists)
 	return existsRow(err)
 }
 
@@ -205,6 +208,15 @@ func (a *DBChannelAuthorizer) isMemberOfPageWorkspace(ctx context.Context, userI
 }
 
 func (a *DBChannelAuthorizer) isSessionOwner(ctx context.Context, userID, chatID string) (bool, error) {
+	return chataudience.ReadConversation(ctx, a.db, chatID, userID, "", chataudience.SurfaceLive, true)
+}
+
+// CanAct reports whether the user may write in a chat: send, queue, or run an
+// answer again. Watching it because of a role is not enough.
+func (a *DBChannelAuthorizer) CanAct(ctx context.Context, userID, chatID string) (bool, error) {
+	if a == nil || a.db == nil || userID == "" {
+		return false, nil
+	}
 	return chataudience.CanReadArtifactConversation(ctx, a.db, chatID, userID, "", true)
 }
 

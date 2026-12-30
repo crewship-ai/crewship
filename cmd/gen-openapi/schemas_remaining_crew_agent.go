@@ -94,6 +94,9 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	add("GET", "/api/v1/agents/{agentId}/git-log", "RemainingAgentGitLogV1", object(map[string]any{"commits": array(anyObject()), "branch": str()}))
 	add("GET", "/api/v1/agents/{agentId}/integrations/resolved", "RemainingAgentResolvedIntegrationsV1", object(map[string]any{"integrations": array(anyObject())}))
 	add("GET", "/api/v1/agents/{agentId}/learning", "RemainingAgentLearningV1", object(map[string]any{"agent_id": str(), "enabled": boolean(), "mode": str(), "updated_at": str()}))
+	approvalOwner := object(map[string]any{"agent_id": str(), "creator_known": boolean(), "user_id": nullable("string"), "user_name": nullable("string"), "user_email": nullable("string"), "set_by_user_id": nullable("string"), "set_at": nullable("string")})
+	approvalOwner["required"] = []string{"agent_id", "creator_known", "user_id", "user_name", "user_email", "set_by_user_id", "set_at"}
+	add("GET", "/api/v1/agents/{agentId}/approval-owner", "RemainingAgentApprovalOwnerV1", approvalOwner)
 	add("GET", "/api/v1/agents/{agentId}/logs", "RemainingAgentLogsV1", object(map[string]any{"logs": array(str()), "agent_id": str()}))
 	add("GET", "/api/v1/agents/{agentId}/notification-channels", "RemainingAgentNotificationChannelsV1", object(map[string]any{"channels": array(anyObject())}))
 	add("GET", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaV1", object(map[string]any{"agent_id": str(), "content": str(), "version": integer(), "created_at": str(), "updated_at": str()}))
@@ -114,9 +117,9 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	// Workspace and crew actions return either a resource or a small status map.
 	add("POST", "/api/v1/workspaces", "RemainingWorkspaceCreatedV1", ref("Workspace"))
 	add("POST", "/api/v1/workspaces/{workspaceId}/members", "RemainingWorkspaceMemberCreatedV1", ref("WorkspaceMemberResponseV1"))
-	add("POST", "/api/v1/workspaces/{workspaceId}/members/provision", "RemainingWorkspaceMemberProvisionedV1", object(map[string]any{"user_id": str(), "email": str(), "setup_token": str(), "setup_url": str()}))
+	add("POST", "/api/v1/workspaces/{workspaceId}/members/provision", "RemainingWorkspaceMemberProvisionedV1", object(map[string]any{"user_id": str(), "email": str(), "role": str(), "created_user": boolean(), "setup_url": str(), "expires_at": str(), "status": str(), "invitation_id": str(), "delivery": map[string]any{"type": "string", "enum": []string{"email", "administrator"}}, "contacts": array(str())}))
 	add("DELETE", "/api/v1/workspaces/{workspaceId}/invitations/{invitationId}", "WorkspaceInvitationRevokedV1", object(map[string]any{"ok": boolean()}))
-	add("POST", "/api/v1/workspaces/{workspaceId}/invitations", "RemainingWorkspaceInvitationCreatedV1", object(map[string]any{"status": str(), "id": str(), "email": str(), "role": str(), "token": str(), "expires_at": str(), "created_at": str()}))
+	add("POST", "/api/v1/workspaces/{workspaceId}/invitations", "RemainingWorkspaceInvitationCreatedV1", object(map[string]any{"status": str(), "id": str(), "email": str(), "role": str(), "approved": boolean(), "delivery": map[string]any{"type": "string", "enum": []string{"email", "administrator"}}, "contacts": array(str()), "expires_at": str(), "created_at": str()}))
 	add("POST", "/api/v1/crews", "RemainingCrewCreatedV1", ref("Crew"))
 	add("PATCH", "/api/v1/crews/{crewId}", "RemainingCrewUpdatedV1", ref("Crew"))
 	add("PUT", "/api/v1/crews/{crewId}", "RemainingCrewReplacedV1", ref("Crew"))
@@ -151,8 +154,13 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	feature["required"] = []string{"ref", "id", "pinned"}
 	features := array(feature)
 	features["nullable"] = true // Stored JSON null is decoded to a nil slice.
+	// The same object as CrewEnvironmentSummary on a crew.
+	summaryTool := object(map[string]any{"name": str(), "version": str()})
+	summaryTool["required"] = []string{"name", "version"}
+	environment := object(map[string]any{"configuration_visible": boolean(), "configured": boolean(), "privileged": boolean(), "features": array(str()), "tools": array(summaryTool)})
+	environment["required"] = []string{"configuration_visible", "configured", "privileged", "features", "tools"}
 	provisionStatus := object(map[string]any{
-		"devcontainer_config": str(), "devcontainer_config_defaulted": boolean(),
+		"devcontainer_config": str(), "devcontainer_config_defaulted": boolean(), "environment": environment,
 		"cached_image": nullableString(), "config_hash": nullableString(),
 		"toolchain": toolchain, "resolved_features": features,
 		"agents_pending_restart": integer(), "status": str(),
@@ -162,7 +170,7 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	})
 	// ProvisionStatus builds a map: provenance and job progress are conditional,
 	// while these base keys are written on every successful response.
-	provisionStatus["required"] = []string{"devcontainer_config", "devcontainer_config_defaulted", "cached_image", "config_hash", "toolchain", "agents_pending_restart", "status"}
+	provisionStatus["required"] = []string{"environment", "devcontainer_config_defaulted", "cached_image", "config_hash", "toolchain", "agents_pending_restart", "status"}
 	summaryCrew := object(map[string]any{"id": str(), "slug": str(), "name": str(), "error": str()})
 	summaryCrew["required"] = []string{"id", "slug", "name"}
 	provisionSummary := object(map[string]any{"failed": array(summaryCrew), "needs_provision": array(summaryCrew), "total": integer()})
@@ -252,6 +260,8 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	add("PUT", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaUpdatedV1", ref("RemainingAgentPersonaV1"))
 	add("POST", "/api/v1/agents/{agentId}/persona/suggest", "RemainingAgentPersonaSuggestionV1", object(map[string]any{"content": str(), "rationale": str()}))
 	add("PATCH", "/api/v1/agents/{agentId}/learning", "RemainingAgentLearningUpdatedV1", ref("RemainingAgentLearningV1"))
+	add("PUT", "/api/v1/agents/{agentId}/approval-owner", "RemainingAgentApprovalOwnerV1", approvalOwner)
+	add("DELETE", "/api/v1/agents/{agentId}/approval-owner", "RemainingAgentApprovalOwnerV1", approvalOwner)
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/peers/{userId}")
 	addAction("POST", "/api/v1/agents/{agentId}/skills", "RemainingAgentSkillAddedV1")
 	addAction("DELETE", "/api/v1/agents/{agentId}/skills/{skillId}", "RemainingAgentSkillRemovedV1")
@@ -272,6 +282,9 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	}})
 	personaRequest["required"] = []string{"content"}
 	addRequest("PUT", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaRequestV1", personaRequest)
+	approvalOwnerRequest := object(map[string]any{"user_id": map[string]any{"type": "string", "minLength": 1, "description": "An active member of the workspace."}})
+	approvalOwnerRequest["required"] = []string{"user_id"}
+	addRequest("PUT", "/api/v1/agents/{agentId}/approval-owner", "RemainingAgentApprovalOwnerRequestV1", approvalOwnerRequest)
 	addRequest("PATCH", "/api/v1/agents/{agentId}/learning", "RemainingAgentLearningRequestV1", object(map[string]any{"enabled": boolean(), "mode": str()}))
 	addRequest("PUT", "/api/v1/crews/{crewId}/persona", "RemainingCrewPersonaRequestV1", personaRequest)
 	keepable := map[string]any{"type": "string", "nullable": true, "description": "Left out or null keeps the stored value. At least one of autonomy_level and behavior_mode is required."}
@@ -334,13 +347,14 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}")
 	add("PUT", "/api/v1/agents/{agentId}/files/save", "RemainingAgentFileSavedV1", object(map[string]any{"path": str(), "saved": boolean(), "message": str()}))
 	// Stop answers {id, status: "STOPPED", outcome} (#2879): outcome is
-	// "stopped" when the request ended a run, "already_stopped" when nothing
+	// "stopped" when the request ended a run, "stopped_command_may_finish" when a
+	// command of that run may still finish, "already_stopped" when nothing
 	// was running. A refusal is 502 {error, code} with code
-	// stop_not_confirmed or runtime_unavailable (internal/api/proxy.go).
+	// stop_refused, stop_unsupported, stop_not_confirmed or runtime_unavailable (internal/api/proxy.go).
 	agentStopped := object(map[string]any{
 		"id":      str(),
 		"status":  str(),
-		"outcome": map[string]any{"type": "string", "enum": []string{"stopped", "already_stopped"}},
+		"outcome": map[string]any{"type": "string", "enum": []string{"stopped", "stopped_command_may_finish", "already_stopped"}},
 	})
 	agentStopped["required"] = []string{"id", "status", "outcome"}
 	add("POST", "/api/v1/agents/{agentId}/stop", "RemainingAgentStoppedV1", agentStopped)
@@ -381,6 +395,13 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	components["WorkflowWaitpointCallbackTokenMintedV1"] = object(map[string]any{"token": str(), "callback_url": str(), "rotated": boolean()})
 	routes["POST /api/v1/workspaces/{workspaceId}/pipelines/waitpoints/{token}/callback-token"] = DomainSchema{NoRequest: true, Response: ref("WorkflowWaitpointCallbackTokenMintedV1"), SuccessStatuses: []string{"201"}}
 
+	decided := object(map[string]any{
+		"ok": boolean(), "approved": boolean(),
+		"queue_paused": map[string]any{"type": "boolean", "description": "Sent only as true, and only for an approved run: it stays parked until an administrator resumes the queue."},
+	})
+	decided["required"] = []string{"ok", "approved"}
+	add("POST", "/api/v1/workspaces/{workspaceId}/pipelines/waitpoints/{token}/approve", "WorkflowWaitpointDecidedV1", decided)
+
 	tags := array(str())
 	tags["nullable"] = true
 	tagReceipt := object(map[string]any{
@@ -407,7 +428,6 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/runs/{runId}/cancel",
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/save",
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/test_run",
-		"POST /api/v1/workspaces/{workspaceId}/pipelines/waitpoints/{token}/approve",
 		"DELETE /api/v1/workspaces/{workspaceId}/pipelines/{slug}",
 		"POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/approve",
 		"PATCH /api/v1/workspaces/{workspaceId}/pipelines/{slug}/budget",

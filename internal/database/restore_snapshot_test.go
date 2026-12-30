@@ -80,7 +80,7 @@ func TestRestoreSnapshot_RoundTripWithGuard(t *testing.T) {
 	db2.Close()
 
 	// Restore the snapshot, then the same binary boots cleanly.
-	if err := RestoreSnapshot(dbPath, snapPath); err != nil {
+	if err := swapOnly(dbPath, snapPath); err != nil {
 		t.Fatalf("RestoreSnapshot: %v", err)
 	}
 	db3, err := Open("file:" + dbPath)
@@ -113,7 +113,7 @@ func TestRestoreSnapshot_RejectsForeignFile(t *testing.T) {
 	if err := os.WriteFile(foreign, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := RestoreSnapshot(dbPath, foreign); err == nil {
+	if err := swapOnly(dbPath, foreign); err == nil {
 		t.Error("restore must reject a file that isn't a pre-migrate snapshot for this DB")
 	}
 }

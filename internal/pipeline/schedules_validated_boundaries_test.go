@@ -65,7 +65,7 @@ func TestValidatedScheduleActivationRechecksDraftAndPreservesFailedDraft(t *test
 	if _, err := db.Exec(`UPDATE pipelines SET definition_json=? WHERE id='recipe'`, presetGateV2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ActivateValidated(t.Context(), draft.ID); !errors.Is(err, ErrInvalidTrigger) {
+	if _, err := s.ActivateValidated(t.Context(), draft.ID, revisionOf(t, s, draft.ID)); !errors.Is(err, ErrInvalidTrigger) {
 		t.Fatalf("activation error = %v", err)
 	}
 	var enabled bool
@@ -79,14 +79,14 @@ func TestValidatedScheduleActivationRechecksDraftAndPreservesFailedDraft(t *test
 	if _, err := db.Exec(`UPDATE pipelines SET definition_json=? WHERE id='recipe'`, presetGateV1); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.ActivateValidated(t.Context(), draft.ID)
+	got, err := s.ActivateValidated(t.Context(), draft.ID, revisionOf(t, s, draft.ID))
 	if err != nil || !got.Enabled || got.Activation != "" {
 		t.Fatalf("activate = %+v, %v", got, err)
 	}
-	if _, err := s.ActivateValidated(t.Context(), draft.ID); !errors.Is(err, ErrScheduleNotDraft) {
+	if _, err := s.ActivateValidated(t.Context(), draft.ID, revisionOf(t, s, draft.ID)); !errors.Is(err, ErrScheduleNotDraft) {
 		t.Fatalf("repeat activation = %v", err)
 	}
-	if _, err := s.ActivateValidated(t.Context(), "missing"); err == nil {
+	if _, err := s.ActivateValidated(t.Context(), "missing", ""); err == nil {
 		t.Fatal("missing draft activated")
 	}
 }
@@ -165,7 +165,7 @@ func TestValidatedScheduleStorageAndWriteFailuresReachCaller(t *testing.T) {
 	if _, err := s.SaveValidated(context.Background(), SaveScheduleInput{}); err == nil {
 		t.Error("closed store accepted save")
 	}
-	if _, err := s.ActivateValidated(context.Background(), "missing"); err == nil {
+	if _, err := s.ActivateValidated(context.Background(), "missing", ""); err == nil {
 		t.Error("closed store accepted activation")
 	}
 }
@@ -211,5 +211,48 @@ func TestEnabledScheduleRechecksChangedWakeInputsAndTargetIdentity(t *testing.T)
 	after.WakeInputsJSON = `{}`
 	if err := validateEnabledSchedule(t.Context(), db, &before, &after); !errors.Is(err, ErrInvalidTrigger) {
 		t.Fatalf("enable skipped wake validation: %v", err)
+	}
+}
+
+// revisionOf is what a person sees of the draft now, "" when it is none.
+func revisionOf(t *testing.T, s *ScheduleStore, id string) string {
+	t.Helper()
+	review, err := s.ReviewDraft(t.Context(), id)
+	if errors.Is(err, ErrScheduleNotDraft) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return review.Revision
+}
+
+func TestDraftReviewBindsExecutingAgents(t *testing.T) {
+	for _, changed := range []string{"target", "child", "grandchild", "wake"} {
+		t.Run(changed, func(t *testing.T) {
+			db := openStoreTestDB(t)
+			defer db.Close()
+			for _, slug := range []string{"target", "child", "grandchild", "wake"} {
+				seedPipeline(t, db, slug, slug)
+			}
+			mustExec(t, db, `UPDATE pipelines SET author_agent_id='original';
+ UPDATE pipelines SET definition_json='{"name":"target","steps":[{"id":"call","type":"call_pipeline","pipeline_slug":"child"}]}' WHERE id='target';
+ UPDATE pipelines SET definition_json='{"name":"child","steps":[{"id":"call","type":"call_pipeline","pipeline_slug":"grandchild"}]}' WHERE id='child'`)
+			store := NewScheduleStore(db)
+			draft, err := store.Save(t.Context(), SaveScheduleInput{WorkspaceID: "ws_test", Name: "Draft", TargetPipelineID: "target", WakePipelineID: "wake", CronExpr: "0 9 * * *", Timezone: "UTC", Activation: TriggerActivationDraft})
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := store.ReviewDraft(t.Context(), draft.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = db.Exec(`UPDATE pipelines SET author_agent_id='replacement' WHERE id=?`, changed); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.ActivateValidated(t.Context(), draft.ID, review.Revision); !errors.Is(err, ErrDraftChanged) {
+				t.Fatalf("activation = %v, want ErrDraftChanged", err)
+			}
+		})
 	}
 }

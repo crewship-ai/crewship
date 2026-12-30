@@ -104,7 +104,7 @@ func TestCredentialAdapter_RejectsMissingCallerUserID(t *testing.T) {
 func TestCredentialAdapter_RejectsEmptyWorkspace(t *testing.T) {
 	adapter := NewCredentialInternalAdapter(&CredentialHandler{})
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", "ludmila")
+	stampSignedCaller(r, forgedTestMaster, "ws-1", "ludmila")
 	w := httptest.NewRecorder()
 	adapter.Create(w, r)
 	if w.Code != http.StatusBadRequest {
@@ -118,7 +118,6 @@ func TestCredentialAdapter_RejectsEmptyWorkspace(t *testing.T) {
 func TestCredentialAdapter_InjectsAuthUser(t *testing.T) {
 	adapter := NewCredentialInternalAdapter(&CredentialHandler{})
 	r := httptest.NewRequest(http.MethodPost, "/?workspace_id=ws-1", strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", "ludmila")
 
 	// Replicate the adapter's injection logic and verify the
 	// resulting context — we can't easily run the full Create path

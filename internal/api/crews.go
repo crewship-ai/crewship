@@ -140,8 +140,18 @@ func (h *CrewHandler) SetProvisioner(p crewProvisionEnqueuer) { h.provisioner = 
 // flight), and the provision.* WS events light up the toolbar popover. Failures
 // to enqueue are logged, not surfaced — the dispatch-time EnsureProvisioned gate
 // will retry and surface a real error if the crew is run before it's ready.
+//
+// A crew without agents is left alone: its image must hold the agents' CLIs, so
+// a build started now is thrown away as soon as the first agent arrives. That
+// agent starts the build (ensureCrewImageHasAdapter), or its first run does.
 func (h *CrewHandler) maybeAutoProvision(crewID, workspaceID, devcontainerCfg, miseCfg string) {
 	if h.provisioner == nil || !crewNeedsProvision(devcontainerCfg, miseCfg) {
+		return
+	}
+	adapters, err := crewAgentAdapters(context.Background(), h.db, crewID)
+	if err != nil {
+		h.logger.Warn("read crew agents before proactive provision", "crew_id", crewID, "error", err)
+	} else if len(adapters) == 0 {
 		return
 	}
 	if _, err := h.provisioner.EnqueueForCrew(context.Background(), crewID, workspaceID); err != nil {
@@ -448,16 +458,20 @@ type crewResponse struct {
 	AllowPrivateEndpoints bool `json:"allow_private_endpoints"`
 	// Deprecated: stored for compatibility, no effect. Tool-enabled Codex
 	// always uses the crew container boundary.
-	AllowCodexOuterSandbox bool                 `json:"allow_codex_outer_sandbox"`
-	MCPConfigJSON          *string              `json:"mcp_config_json,omitempty"`
-	EscalationConfig       *string              `json:"escalation_config,omitempty"`
-	RuntimeImage           *string              `json:"runtime_image,omitempty"`
-	DevcontainerConfig     *string              `json:"devcontainer_config,omitempty"`
-	MiseConfig             *string              `json:"mise_config,omitempty"`
-	ServicesJSON           *publicServiceConfig `json:"services_json,omitempty"`
-	CachedImage            *string              `json:"cached_image,omitempty"`
-	ConfigHash             *string              `json:"config_hash,omitempty"`
-	IssuePrefix            *string              `json:"issue_prefix"`
+	AllowCodexOuterSandbox bool    `json:"allow_codex_outer_sandbox"`
+	MCPConfigJSON          *string `json:"mcp_config_json,omitempty"`
+	EscalationConfig       *string `json:"escalation_config,omitempty"`
+	RuntimeImage           *string `json:"runtime_image,omitempty"`
+	// Set by showEnvironment, only for someone who may change them.
+	DevcontainerConfig *string                 `json:"devcontainer_config,omitempty"`
+	MiseConfig         *string                 `json:"mise_config,omitempty"`
+	Environment        *crewEnvironmentSummary `json:"environment,omitempty"`
+	storedDevcontainer *string
+	storedMise         *string
+	ServicesJSON       *publicServiceConfig `json:"services_json,omitempty"`
+	CachedImage        *string              `json:"cached_image,omitempty"`
+	ConfigHash         *string              `json:"config_hash,omitempty"`
+	IssuePrefix        *string              `json:"issue_prefix"`
 	// MaxEphemeralAgents is the per-crew quota enforced by the hire
 	// flow (see agents_hire.go). Surfaced on the crew response so the
 	// PR-G policy panel can render + PATCH it without a second fetch.
@@ -496,7 +510,7 @@ func scanCrewRow(sc interface{ Scan(...any) error }, c *crewResponse, withIssueP
 	if withIssuePrefix {
 		dest = append(dest, &c.IssuePrefix)
 	}
-	dest = append(dest, &c.RuntimeImage, &c.DevcontainerConfig, &c.MiseConfig)
+	dest = append(dest, &c.RuntimeImage, &c.storedDevcontainer, &c.storedMise)
 	if withServicesJSON {
 		dest = append(dest, &c.ServicesJSON)
 	}

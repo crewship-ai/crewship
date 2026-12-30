@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 )
 
@@ -38,18 +37,10 @@ func TestMigrate_CredentialHandleOnly_Column(t *testing.T) {
 // unresolved CREDENTIAL row has nothing to replace.
 func TestMigrate_CredentialHandleOnly_ReplacesStoredResolutions(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	db, err := Open("file:" + filepath.Join(dir, "handle_only.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, migrationVersionCredentialHandleOnly)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
-	if err := applyMigrationsUpTo(ctx, db.DB, migrationVersionCredentialHandleOnly-1, logger); err != nil {
-		t.Fatalf("apply migrations before handle_only: %v", err)
-	}
 	if found, _ := columnInfo(t, db.DB, "credentials", "handle_only"); found {
 		t.Fatal("handle_only present before its migration — the version pin is wrong")
 	}

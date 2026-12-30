@@ -84,6 +84,7 @@ func TestCov3WMAddMember_InsertBlocked500(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := cov3WMReq("POST", "/x", `{"user_id":"u-new3","role":"MEMBER"}`, wsID, "OWNER")
 	req = req.WithContext(withUser(req.Context(), &AuthUser{ID: userID}))
+	mustExec(t, db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	h.AddMember(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (insert blocked), body=%s", rec.Code, rec.Body.String())
@@ -172,6 +173,7 @@ func TestCov3WMAddMember_ExistsCheckError500(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := cov3WMReq("POST", "/x", `{"user_id":"whoever"}`, wsID, "OWNER")
 	req = req.WithContext(withUser(req.Context(), &AuthUser{ID: userID}))
+	mustExec(t, db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	h.AddMember(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (exists check), body=%s", rec.Code, rec.Body.String())

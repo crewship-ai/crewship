@@ -212,7 +212,13 @@ func (h *SkillProposedHandler) removeStaged(ctx context.Context, loc proposedLoc
 	if !stagedSkillFilePattern.MatchString(fileName) || strings.Contains(fileName, "..") || !safeStagingFileName(fileName) {
 		return false, fmt.Errorf("invalid staged skill file name")
 	}
-	err = memory.RemovePlainFile(loc.dir, fileName)
+	// Resolve the configured storage base before the deletion guard rejects
+	// parent components. The staged file name stays a separate component.
+	dir, err := filepath.Abs(loc.dir)
+	if err != nil {
+		return false, fmt.Errorf("resolve staged skill directory: %w", err)
+	}
+	err = memory.RemovePlainFile(dir, fileName)
 	if err == nil {
 		return true, nil
 	}

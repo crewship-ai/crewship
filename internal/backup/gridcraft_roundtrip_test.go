@@ -72,7 +72,7 @@ func testGridCraftBackupWorkspaceRoundtrip(t *testing.T, published bool) {
 			if fork {
 				options.AsWorkspace = "workbook-fork"
 			}
-			if _, err := backup.RestoreBackup(t.Context(), target, options); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), target, options); err != nil {
 				t.Fatal(err)
 			}
 			var private int

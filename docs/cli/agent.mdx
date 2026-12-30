@@ -489,6 +489,8 @@ prints a stop that did not happen:
 
 | `code` | Meaning | What to do |
 |---|---|---|
+| `stop_refused` | The container's security rules refused the stop signal. The agent goes on working. | Retry; check `crewship agent runs <slug>`. |
+| `stop_unsupported` | So they did, and no way to stop this kind of agent on this container runtime is verified. The agent goes on working. | Wait for it to finish. |
 | `stop_not_confirmed` | A run of this agent exists or may exist — for example a run that outlived a server restart and is still live, or a record without a runtime location — and its end was not confirmed. | Retry; check `crewship agent runs <slug>`. |
 | `runtime_unavailable` | The runtime could not be read: the daemon, its run store or the container runtime did not answer. | Check `crewship doctor`, then retry. |
 
@@ -500,7 +502,8 @@ restart — is stopped at its recorded container and session and reported as
 `stopped` once the runtime confirms it is gone.
 
 With `--format json|yaml|ndjson` the command prints the server's response,
-whose `outcome` (`already_stopped` for an idle agent) is what the two human
+whose `outcome` (`already_stopped` for an idle agent, `stopped_command_may_finish` when a
+command the agent had started may still finish) is what the two human
 lines above are written from.
 ---
 
@@ -542,7 +545,7 @@ crewship journal --type run.recovered_stop --trace-id <run-id>
 
 ## `crewship agent logs`
 
-Show agent container logs. An alias for the top-level [`crewship logs`](/cli/logs) — same implementation, same output, and `--tail` is the same knob `crewship logs --lines` turns. Reach for `crewship logs` when you want `--follow`.
+Show agent container logs. An alias for the top-level [`crewship logs`](/cli/logs) — same implementation, same output, and `--tail` is the same knob `crewship logs --lines` turns. Reach for `crewship logs` when you want `--follow`. Requires the role of owner or admin.
 
 Logs come out of the agent's crew container: an agent with no crew has none, and the command says so rather than printing an empty list.
 
@@ -857,6 +860,22 @@ Backed by `GET /api/v1/agents/{id}/learning`. To change the flag use [`crewship 
 
 ---
 
+## `crewship agent approval-owner`
+
+Show, set or remove the person responsible for an agent's approvals. Requires `OWNER` or `ADMIN`. Only an agent without a recorded creator needs one: see [Segregation of duties](/guides/credentials#the-person-responsible-for-approvals).
+
+```bash
+crewship agent approval-owner get nela
+crewship agent approval-owner set nela alex@example.com
+crewship agent approval-owner clear nela
+```
+
+`set` takes the email address or the user id of a member of the workspace. The person cannot approve the credentials the agent asks for, and gets no other right to the agent. A request that is already waiting has to be rejected and asked for again.
+
+Backed by `GET`, `PUT` and `DELETE /api/v1/agents/{id}/approval-owner`.
+
+---
+
 ## `crewship agent file-write`
 
 Upload bytes to the agent's working directory. Source comes from `--from` (local file), `--content` (inline string), or stdin when neither flag is given. `--content` and `--from` are mutually exclusive.
@@ -891,7 +910,7 @@ command:
   it, and still has access to it): every file of the chat — attachments of
   earlier messages, files uploaded through the Files panel, and documents made
   in the chat, including by the agent.
-- **Someone else's private chat** (a workspace admin can open and write in a
+- **Someone else's private chat** (a workspace owner or admin can open and write in a
   colleague's private chat): only the files that person uploaded there,
   including the ones attached to the current message. The owner's files and
   the agent's documents stay out.

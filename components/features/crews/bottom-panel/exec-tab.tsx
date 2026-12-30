@@ -23,7 +23,12 @@ export function ExecTab({ workspaceId, context }: { workspaceId: string; context
     setLogs(null)
     setError(null)
     apiFetch(`/api/v1/agents/${context.agentId}/logs?workspace_id=${workspaceId}&limit=200`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(async (r) => {
+        if (r.ok) return r.json()
+        // The server says who may read the log.
+        const body = r.status === 403 ? await r.json().catch(() => null) : null
+        throw new Error(body?.error || `HTTP ${r.status}`)
+      })
       .then((data) => {
         if (cancelled) return
         setLogs(Array.isArray(data) ? data : [])

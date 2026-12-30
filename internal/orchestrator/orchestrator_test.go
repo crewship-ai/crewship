@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -55,36 +56,44 @@ func execBinaryInScript(script, bin string) bool {
 }
 
 // in-memory state mock
+// memState serialises like the real store: an Update is one transaction.
 type memState struct {
+	mu   sync.Mutex
 	data map[string]map[string][]byte
 }
 
 func newMemState() *memState {
 	return &memState{data: make(map[string]map[string][]byte)}
 }
-func (m *memState) Get(_ context.Context, bucket, key string) ([]byte, error) {
-	if b, ok := m.data[bucket]; ok {
-		return b[key], nil
-	}
-	return nil, nil
-}
-func (m *memState) Set(_ context.Context, bucket, key string, value []byte) error {
+func (m *memState) set(bucket, key string, value []byte) {
 	if m.data[bucket] == nil {
 		m.data[bucket] = make(map[string][]byte)
 	}
 	m.data[bucket][key] = value
+}
+func (m *memState) Get(_ context.Context, bucket, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data[bucket][key], nil
+}
+func (m *memState) Set(_ context.Context, bucket, key string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set(bucket, key, value)
 	return nil
 }
 func (m *memState) Delete(_ context.Context, bucket, key string) error {
-	if b, ok := m.data[bucket]; ok {
-		delete(b, key)
-	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.data[bucket], key)
 	return nil
 }
-func (m *memState) List(_ context.Context, bucket string) (map[string][]byte, error) {
-	return m.data[bucket], nil
+func (m *memState) List(ctx context.Context, bucket string) (map[string][]byte, error) {
+	return m.ListByPrefix(ctx, bucket, "")
 }
 func (m *memState) ListByPrefix(_ context.Context, bucket, prefix string) (map[string][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	result := make(map[string][]byte)
 	for k, v := range m.data[bucket] {
 		if strings.HasPrefix(k, prefix) {
@@ -868,13 +877,12 @@ func (m *memState) Update(ctx context.Context, bucket, key string, fn func([]byt
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := m.Get(ctx, bucket, key)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	raw, err := fn(m.data[bucket][key])
 	if err != nil {
 		return err
 	}
-	raw, err = fn(raw)
-	if err != nil {
-		return err
-	}
-	return m.Set(ctx, bucket, key, raw)
+	m.set(bucket, key, raw)
+	return nil
 }

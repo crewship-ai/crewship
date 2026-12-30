@@ -206,9 +206,14 @@ export function CrewCanvas({
 
   const installTool = useCallback(async (need: CrewNeed & { action: { kind: "install" } }) => {
     if (!crew) return
+    if (crew.environment?.configuration_visible === false) {
+      // Writing it back would replace a configuration this person cannot see.
+      toast.error(`Could not install ${need.action.tool}`, { description: "Ask an owner, an admin or a manager of this crew." })
+      return
+    }
     setNeedBusy(need.id)
     try {
-      await patch({ devcontainer_config: withDevcontainerFeature(crew.devcontainer_config, need.action.feature) })
+      await patch({ devcontainer_config: withDevcontainerFeature(crew.devcontainer_config ?? null, need.action.feature) })
       const r = await apiFetch(`/api/v1/crews/${crew.id}/provision?workspace_id=${ws}`, { method: "POST" })
       if (!r.ok) throw await toApiError(r, `HTTP ${r.status}`)
       toast.success(`Installing ${need.action.tool} — ${crew.name}'s image is rebuilding`)

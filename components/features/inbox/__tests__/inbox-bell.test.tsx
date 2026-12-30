@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, fireEvent, cleanup, within, waitFor } from "@testing-library/react"
 
 import type { InboxItem } from "@/hooks/use-inbox"
+import { toast } from "@/lib/toast"
 
 // The bell is the only inbox surface most people look at all day, so the parts
 // that matter are the ones that decide what it shows: which list it reads,
@@ -277,5 +278,19 @@ describe("where a message under Recent leads", () => {
     fireEvent.click(within(screen.getByTestId("bell-popover")).getByRole("button", { name: label }))
     expect(push).toHaveBeenCalledWith(href)
     expect(screen.getByTestId("bell-trigger")).toHaveAttribute("aria-expanded", "false")
+  })
+})
+
+describe("what the bell says after a decision", () => {
+  it.each([
+    ["Approve", true, "Approved. Waiting for an administrator to resume the queue."], ["Approve", false, "Approved"], ["Approve", undefined, "Approved"], ["Deny", true, "Denied"],
+  ])("%s, paused %s: %s", async (name, queuePaused, text) => {
+    const said = vi.spyOn(toast, "success")
+    waitpointDecide.mockResolvedValueOnce({ ok: true, queuePaused })
+    render(<InboxBell />)
+    fireEvent.click(screen.getByTestId("bell-trigger"))
+    fireEvent.click(screen.getByRole("button", { name: `${name} Approve promote` }))
+    await waitFor(() => expect(said).toHaveBeenCalledWith(text))
+    said.mockRestore()
   })
 })

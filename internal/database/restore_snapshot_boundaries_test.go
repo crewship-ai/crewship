@@ -32,7 +32,7 @@ func TestRestoreSnapshotDoesNotFollowPredictableStagingSymlink(t *testing.T) {
 	unrelated := filepath.Join(t.TempDir(), "unrelated")
 	require.NoError(t, os.WriteFile(unrelated, []byte("preserve unrelated file"), 0600))
 	require.NoError(t, os.Symlink(unrelated, live+".restore-tmp"))
-	require.NoError(t, RestoreSnapshot(live, snapshot))
+	require.NoError(t, swapOnly(live, snapshot))
 	data, err := os.ReadFile(unrelated)
 	require.NoError(t, err)
 	require.True(t, string(data) == "preserve unrelated file", "restore overwrote the unrelated symlink target")
@@ -56,7 +56,7 @@ func TestRestoreSnapshotPreservesExistingRollbackCopies(t *testing.T) {
 		require.NoError(t, os.WriteFile(name, []byte("earlier rollback"), 0600))
 		existing = append(existing, name)
 	}
-	require.NoError(t, RestoreSnapshot(live, snapshot))
+	require.NoError(t, swapOnly(live, snapshot))
 	for _, name := range existing {
 		content, err := os.ReadFile(name)
 		require.NoError(t, err)
@@ -69,17 +69,23 @@ func TestRestoreSnapshotPreservesExistingRollbackCopies(t *testing.T) {
 
 func TestRestoreSnapshotSidecarFailurePreservesLiveDatabase(t *testing.T) {
 	live, snapshot := restoreBoundaryFixture(t)
+	// The live database cannot be read beside such a file, so everything is put
+	// on hold in the copy.
+	execAt(t, snapshot, `CREATE TABLE instance_holds(key TEXT PRIMARY KEY, reason TEXT, count INTEGER, detail TEXT, created_at TEXT)`)
 	before, err := os.ReadFile(live)
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(live+"-wal", 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(live+"-wal", "owned-sentinel"), []byte("keep"), 0600))
-	require.ErrorContains(t, RestoreSnapshot(live, snapshot), "remove ")
+	require.ErrorContains(t, swapOnly(live, snapshot), "-wal")
 	after, err := os.ReadFile(live)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	staged, err := filepath.Glob(live + ".restore-tmp*")
 	require.NoError(t, err)
 	require.Empty(t, staged, "failed restore must remove its own staged copy")
+	copies, err := filepath.Glob(live + ".before-restore-*")
+	require.NoError(t, err)
+	require.Empty(t, copies, "the database is still in its place, so every other attempt would leave one more copy")
 }
 
 func TestRestoreSnapshotRejectsMalformedSnapshotBeforeChangingLiveFile(t *testing.T) {
@@ -87,7 +93,7 @@ func TestRestoreSnapshotRejectsMalformedSnapshotBeforeChangingLiveFile(t *testin
 	before, err := os.ReadFile(live)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(snapshot, []byte("not a database"), 0600))
-	require.ErrorContains(t, RestoreSnapshot(live, snapshot), "not a SQLite database")
+	require.ErrorContains(t, swapOnly(live, snapshot), "not a SQLite database")
 	after, err := os.ReadFile(live)
 	require.NoError(t, err)
 	require.Equal(t, before, after)

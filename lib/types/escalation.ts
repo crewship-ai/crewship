@@ -37,6 +37,8 @@ export const escalationSchema = z.object({
   second_approver_required: z.boolean().default(false),
   second_approver_by_workspace: z.boolean().default(false),
   second_approver_by_tier: z.boolean().default(false),
+  second_approver_owner_unknown: z.boolean().default(false),
+  second_approver_requester_unknown: z.boolean().default(false),
   /** The linked credential's tier, e.g. "L4 · critical". Null when there is none. */
   security_level_label: z.string().nullable().default(null),
 })

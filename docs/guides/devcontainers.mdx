@@ -602,10 +602,11 @@ all per-container quotas. Docker's
 [containerd storage documentation](https://docs.docker.com/engine/storage/containerd/)
 explains why its image storage can be separate from `DockerRootDir`.
 
-0. **Proactive auto-provision on config save** — when a crew is **created** (`POST /api/v1/crews`, `crewship apply`, `crewship crew create`) or its **devcontainer / mise / runtime-image config changes** (`PATCH /api/v1/crews/{crewId}`), the handler immediately kicks off the build in the background (`CrewHandler.maybeAutoProvision`). This is the primary path: by the time anyone dispatches an issue the image is usually already cached, so operators never touch a "Build now" button. Editing the config invalidates the old cache selection and prepares an updated image. Managed Docker starts wait for current reservations and replace the container only after confirming it is idle. Unresolved occupancy leaves the update pending; an explicit stop/restart remains available after finishing existing work.
+0. **Proactive auto-provision on config save** — when a crew is **created** (`POST /api/v1/crews`, `crewship apply`, `crewship crew create`) or its **devcontainer / mise / runtime-image config changes** (`PATCH /api/v1/crews/{crewId}`), the handler immediately kicks off the build in the background (`CrewHandler.maybeAutoProvision`). This is the primary path: by the time anyone dispatches an issue the image is usually already cached, so operators never touch a "Build now" button. A crew without agents waits: its image has to hold the tools its agents use, so the first agent added starts the build, or the first message does. An edit during a build that changes what the crew needs stops that build and starts the current one. Editing the config invalidates the old cache selection and prepares an updated image. Managed Docker starts wait for current reservations and replace the container only after confirming it is idle. Unresolved occupancy leaves the update pending; an explicit stop/restart remains available after finishing existing work.
+   Crews created by onboarding are prepared the same way as soon as they exist, and the Crewship Guide while onboarding is not completed. A new installation that has never had a crew also builds the stock environment (Node with Claude Code) in the background while you set it up, and the first crew that needs it reuses it. That build stops when a crew needs a different environment. This preparation needs twice the free space of an ordinary build (`CREWSHIP_BUILD_MIN_FREE_GB`) and never removes images or build cache to get it, also when space runs short while it waits for its turn. If it is skipped or fails, the first message builds the environment as before. After a server start, for example after an upgrade, the server also looks at crews used in the last 14 days and rebuilds those whose environment the new version can no longer use. Crews whose agents all await approval or have expired are left out. It builds at most 10 of them, one at a time, latest used first, and gives way as soon as anyone starts or builds another crew. It carries on after a quiet while, and leaves the rest to the next message if the server stays busy. A crew whose image is gone from the server is not rebuilt automatically, neither after a start nor by a message: restore the image from a backup, or rebuild the crew with `crewship crew rebuild <slug>`. Set `container.prepare_crews_ahead: false` or `CREWSHIP_PREPARE_CREWS_AHEAD=false` to turn it off.
 1. **Explicit CLI/API trigger** — `crewship crew provision <slug>` or `POST /api/v1/crews/{crewId}/provision`.
 2. **Crew rebuild** — `crewship crew rebuild <slug>` bypasses the provisioned-image cache and installation-layer caches. It re-runs provisioning, so floating tool selectors can resolve newer versions; explicit versions in the configuration are retained. A rejected request (already provisioning or rate limited) leaves the current cache marker intact. This builds an image; it does not itself replace an already running container.
-3. **Auto-provision on first chat** *(PR #230)* — when an operator opens a chat with an agent in a crew that has a config but no cached image, the chat handler calls `ProvisioningHandler.EnqueueForCrew` directly. The chat surface renders an inline `CrewProvisioningCard` with the live progress checklist; once provisioning succeeds, the agent's first message starts on the freshly cached image. The message itself is saved to the conversation as soon as the build is queued, so it is still there after a reload, on another device or after a server restart during the build. The agent answers it once the build succeeds. Several messages sent during one build all run, one after the other in the order you sent them. A message that cannot run leaves the reason under it in the transcript: the build failed, the chat stayed busy for about a minute, the server was stopped, or more than 20 messages were already waiting in that chat. The queue is held in server memory only: after a crash or kill of the server during the build the message stays saved but is not answered, so send it again. A normal stop of the server records the reason for the messages still waiting. Ask-form submissions, Page-context sends and document or artifact-project requests are saved when they run instead, because they are checked again at that point.
+3. **Auto-provision on first chat** *(PR #230)* — when an operator opens a chat with an agent in a crew that has a config but no image selected yet, the chat handler calls `ProvisioningHandler.EnqueueForCrew` directly. The chat surface renders an inline `CrewProvisioningCard` with the live progress checklist; once provisioning succeeds, the agent's first message starts on the freshly cached image. The message itself is saved to the conversation as soon as the build is queued, so it is still there after a reload, on another device or after a server restart during the build. The agent answers it once the build succeeds. Several messages sent during one build all run, one after the other in the order you sent them. A message that cannot run leaves the reason under it in the transcript: the build failed, the chat stayed busy for about a minute, the server was stopped, or more than 20 messages were already waiting in that chat. The queue is held in server memory only: after a crash or kill of the server during the build the message stays saved but is not answered, so send it again. A normal stop of the server records the reason for the messages still waiting. Ask-form submissions, Page-context sends and document or artifact-project requests are saved when they run instead, because they are checked again at that point.
 4. **Auto-provision on dispatch** — when an **issue, mission, or routine** is dispatched to an agent in a crew that needs provisioning but has no usable cached image (never built, or the cache tag was pruned from the daemon), the dispatch path (`AssignmentHandler.runAssignment` → `ProvisioningHandler.EnsureProvisioned`) **blocks until the image is built**, then starts the agent on it. The same `provision.*` workspace events fire, so the top-right toolbar provisioning popover lights up ("preparing container") with no extra wiring. If the build fails or times out, the run finishes with a clear *"preparing the crew container failed: …"* message instead of the cryptic `exit 127` you'd get from launching the agent on a bare base image with no `claude` CLI. This guarantee means a crew is runnable the moment it's created — operators don't have to remember to `crewship crew provision` first.
 
 The `EnqueueForCrew` API is idempotent: if a job is already running for the crew, the second call returns the existing job's ID rather than starting a duplicate. Rate limiting is enforced — `ErrRateLimited` is returned as RFC 7807 Problem Details if a workspace is enqueueing more than the per-minute cap.
@@ -890,35 +891,28 @@ docker run --rm -v <old-volume>:/from:ro -v <crew-volume>:/to debian:bookworm-sl
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="docker build failed for crewship-feat:… — where is the reason?">
-    It is in the error itself. A failed feature build appends a bounded tail of
-    the daemon's own output, so the message names the failing step rather than
-    only its exit code:
+  <Accordion title="environment setup failed at step … — what does it tell me?">
+    The error names the step, the devcontainer feature when there is one, the
+    number of the command within the step, its exit code and the kind of failure:
 
     ```
-    Provision: building feature image: docker build failed for crewship-feat:3d097b41b405: exit status 1
-    docker build output (tail):
-    #5 0.688 E: Unable to locate package definitely-not-a-package
-    #5 ERROR: process "/bin/sh -c apt-get install -y …" did not complete successfully: exit code: 100
-    ERROR: failed to solve: process "/bin/sh -c apt-get install -y …" did not complete successfully: exit code: 100
+    environment setup failed at step install.sh (feature python), exit code 100: something it needs was not found
+    environment setup failed at step postCreateCommand, command 2 of 3, exit code 1: a download or a network connection failed
+    environment setup failed at step image_build, exit code 1: the server does not have enough free disk space
     ```
 
-    The tail is the **last** part of the log, because that is where a BuildKit
-    failure reports itself, and it is capped so a multi-megabyte build log never
-    lands whole in an error string. Credential-shaped tokens are redacted on the
-    way out — a `RUN` that echoes a build-arg or an API key shows `[REDACTED]`.
+    Setup commands and their output can hold a token or a password. They are not
+    stored, logged or shown to any role, and entries recorded by an earlier
+    version are shown without them. Find the command by its number in the crew's
+    configuration.
 
-    Need more than the tail? Two places have the rest:
+    **"a downloaded file does not match its expected checksum"** means that the
+    file was not used. A broken download can cause it, and so can a file someone
+    replaced. If a new build ends the same way, find out where the download comes
+    from, for example a proxy, before you try again.
 
-    - `crewship crew provision status <crew>` — the durable
-      `provisioning.build_failed` journal row keeps a larger window, and it
-      survives after the live stream is gone.
-    - Start the server with debug logging to stream every build line as it
-      happens.
-
-    **"the build produced no output"** instead of a tail is its own finding: the
-    `docker` CLI exited without printing anything, which almost always means it
-    never reached a daemon. Check `crewship doctor`.
+    **"the build tool ended without any output"** almost always means that the
+    `docker` CLI never reached a daemon. Check `crewship doctor`.
   </Accordion>
 
   <Accordion title="sidecar binary not found; run 'make build:sidecar'">

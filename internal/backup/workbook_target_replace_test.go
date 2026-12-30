@@ -30,7 +30,7 @@ func TestReplaceRestoreRefusesTargetWorkbooks(t *testing.T) {
 	replacementExec(t, f.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('wb-page-7','ws_e2e_1','quarterly-plan','Target book','u_admin','{}',1)`)
 	replacementExec(t, f.db, `INSERT INTO gridcraft_heads(page_id,workspace_id,schema_version,head_rev,generation,snapshot) VALUES('wb-page-7','ws_e2e_1',1,1,1,x'7b7d')`)
 	restore := func(discard bool) error {
-		_, err := backup.RestoreBackup(t.Context(), f.db, backup.RestoreOptions{
+		_, err := backup.RestoreConfirmed(t.Context(), f.db, backup.RestoreOptions{
 			Path: bundle.Path, Identities: []age.Identity{f.identity}, Replace: true, DiscardWorkbooks: discard,
 			Actor: backup.Actor{UserID: "u_admin", Role: "OWNER"}, ConversationRoot: f.paths.Output,
 		})
@@ -126,7 +126,7 @@ func TestReplaceRestoreRefusesTargetNativeWorkbookHistory(t *testing.T) {
 			}
 			for _, dryRun := range []bool{true, false} {
 				opts.DryRun = dryRun
-				_, err := backup.RestoreBackup(t.Context(), target, opts)
+				_, err := backup.RestoreConfirmed(t.Context(), target, opts)
 				if !errors.Is(err, backup.ErrWorkbookTargetReplacement) || strings.Count(err.Error(), scope.ArtifactID) != 1 {
 					t.Fatalf("replace (dry run %t): %v, want one opaque Page ID", dryRun, err)
 				}
@@ -143,7 +143,7 @@ func TestReplaceRestoreRefusesTargetNativeWorkbookHistory(t *testing.T) {
 			if mode == "converted workbook" {
 				assertWorkbookBackupUnchanged(t, target, scope, original, newer)
 				opts.DiscardWorkbooks = true
-				if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+				if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 					t.Fatalf("acknowledged replace: %v", err)
 				}
 				assertLegacyWorkbookBackupRestored(t, target, scope, original)

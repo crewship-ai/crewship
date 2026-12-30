@@ -472,11 +472,11 @@ func TestRunFeatureLifecycleCommands_Failures(t *testing.T) {
 	})
 	p := newCovProvisioner(&mockCommitClient{}, exec, t.TempDir())
 	err := p.runFeatureLifecycleCommands(context.Background(), "cid", feature, p.installer.execInContainerAsUser)
-	if err == nil || !strings.Contains(err.Error(), "postCreateCommand exit 3") {
+	if err == nil || !strings.Contains(err.Error(), "postCreateCommand (feature f), command 1 of 1, exit code 3") {
 		t.Errorf("expected exit-3 error, got %v", err)
 	}
-	if err != nil && !strings.Contains(err.Error(), "stack trace") {
-		t.Errorf("error should surface the hook output, got %v", err)
+	if err != nil && strings.Contains(err.Error(), "stack trace") {
+		t.Errorf("error repeats the hook output: %v", err)
 	}
 
 	// Transport error.
@@ -485,7 +485,7 @@ func TestRunFeatureLifecycleCommands_Failures(t *testing.T) {
 	})
 	p = newCovProvisioner(&mockCommitClient{}, exec, t.TempDir())
 	err = p.runFeatureLifecycleCommands(context.Background(), "cid", feature, p.installer.execInContainerAsUser)
-	if err == nil || !strings.Contains(err.Error(), "feature f postCreateCommand") {
+	if err == nil || !strings.Contains(err.Error(), "postCreateCommand (feature f), command 1 of 1") {
 		t.Errorf("expected wrapped exec error, got %v", err)
 	}
 }
@@ -579,7 +579,7 @@ func TestInstallMiseMethod_ToolsInstallFailure(t *testing.T) {
 	})
 	p := newCovProvisioner(&mockCommitClient{}, exec, t.TempDir())
 	err := p.installMise(context.Background(), "cid", "[tools]\nnode = \"22\"", p.installer.execInContainerAsUser)
-	if err == nil || !strings.Contains(err.Error(), "write config") {
+	if err == nil || !strings.Contains(err.Error(), "mise_config, exit code 1") {
 		t.Errorf("expected write-config error, got %v", err)
 	}
 }
@@ -596,7 +596,7 @@ func TestRunPostCreateCommands_Failures(t *testing.T) {
 	})
 	p := newCovProvisioner(&mockCommitClient{}, exec, t.TempDir())
 	err := p.runPostCreateCommands(context.Background(), "cid", cfg, p.installer.execInContainerAsUser)
-	if err == nil || !strings.Contains(err.Error(), `"make setup" exited with code 2`) {
+	if err == nil || !strings.Contains(err.Error(), "postCreateCommand, command 1 of 1, exit code 2") || strings.Contains(err.Error(), "make") {
 		t.Errorf("expected exit-code error, got %v", err)
 	}
 
@@ -605,7 +605,7 @@ func TestRunPostCreateCommands_Failures(t *testing.T) {
 	})
 	p = newCovProvisioner(&mockCommitClient{}, exec, t.TempDir())
 	err = p.runPostCreateCommands(context.Background(), "cid", cfg, p.installer.execInContainerAsUser)
-	if err == nil || !strings.Contains(err.Error(), `postCreateCommand "make setup"`) {
+	if err == nil || !strings.Contains(err.Error(), "postCreateCommand, command 1 of 1") || strings.Contains(err.Error(), "make") {
 		t.Errorf("expected wrapped exec error, got %v", err)
 	}
 }

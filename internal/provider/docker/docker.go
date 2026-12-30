@@ -99,6 +99,11 @@ type Config struct {
 	EgressFenceCrews []string
 	// CrewNetworkAll extends per-crew networking to every crew (#2240).
 	CrewNetworkAll bool
+	// CrewNetworkAuto asks for CrewNetworkAll where this deployment can do it.
+	// New settles it once (settleAutoCrewNetworks).
+	CrewNetworkAuto bool
+	// CrewNetworkSource says in words where the choice comes from.
+	CrewNetworkSource string
 	// CrewNetworkCrews lists crews (slug or id) that get their own network
 	// even when CrewNetworkAll is off.
 	CrewNetworkCrews []string
@@ -123,6 +128,12 @@ type DetectResult struct {
 // It auto-detects the container runtime (Docker, Podman, Colima, OrbStack, etc.)
 // and manages crew containers with security isolation (non-root, cap-drop ALL).
 type Provider struct {
+	// crewNetworkShared says why an automatic choice stayed on the shared
+	// network; crewNetworkSettled that it was confirmed for separate ones.
+	// Both are written in New only.
+	crewNetworkShared  string
+	crewNetworkSettled bool
+
 	// Tests can supply the host status of a simulated Podman process.
 	sandboxProcessStatus func(context.Context, string, int) ([]byte, error)
 
@@ -828,6 +839,7 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 			logger.Warn("failed to create docker network", "network", cfg.Network, "error", err)
 		}
 	}
+	p.settleAutoCrewNetworks(ctx)
 
 	// One-time scrub of legacy host-side secrets dirs left behind by the
 	// pre-tmpfs bind-mount era — deleted/dormant crews never reach the
@@ -2153,10 +2165,80 @@ func (p *Provider) RemoveCrewVolumes(ctx context.Context, id, slug string) error
 
 // Exec runs a command inside a container via Docker exec. Returns a reader
 // for the combined stdout/stderr stream.
+//
+// A failure either proves that nothing was started (provider.ErrExecNotStarted)
+// or names the exec whose start is unknown (provider.ExecStartUnknownError).
 func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	execID, fence, err := p.createExec(ctx, cfg)
+	if err == nil {
+		// The last moment at which giving up costs nothing.
+		err = ctx.Err()
+	}
+	if err == nil && cfg.BeforeStart != nil {
+		err = cfg.BeforeStart(execID)
+	}
+	if err != nil {
+		// Also when the runtime created the exec and only its answer was lost:
+		// nobody else knows that exec, so nobody will ever start it.
+		return nil, errors.Join(provider.ErrExecNotStarted, err)
+	}
+
+	startCtx, started := finishStart(ctx)
+	resp, err := p.client.ExecAttach(startCtx, execID, client.ExecAttachOptions{})
+	started()
+	if err != nil {
+		return nil, &provider.ExecStartUnknownError{ExecID: execID, Err: fmt.Errorf("exec attach: %w", err)}
+	}
+	if err := p.fenceAfterStart(ctx, fence); err != nil {
+		resp.Close()
+		return nil, &provider.ExecStartUnknownError{ExecID: execID, Err: err}
+	}
+
+	// Stream stdin into the hijacked connection, then half-close so the process
+	// sees EOF. Runs in its own goroutine so a large reader cannot block the
+	// stdout pump below, and ignores copy errors (a process that exits before
+	// draining stdin yields a broken pipe we do not care about).
+	if cfg.Stdin != nil {
+		go func() {
+			_, _ = io.Copy(resp.Conn, cfg.Stdin)
+			_ = resp.CloseWrite()
+		}()
+	}
+
+	pr, pw := io.Pipe()
+	go func() {
+		defer resp.Close()
+		_, err := stdcopy.StdCopy(pw, pw, resp.Reader)
+		_ = pw.CloseWithError(err)
+	}()
+
+	return &provider.ExecResult{
+		ExecID: execID,
+		Reader: execReader{PipeReader: pr, conn: resp.Conn},
+	}, nil
+}
+
+// execStartGrace is how long a start already asked for may still take after its
+// caller gave up.
+const execStartGrace = 5 * time.Second
+
+// finishStart lets a start that is under way finish when the caller gives up.
+// Cutting it off would not take it back, only lose track of the process; a
+// process that is known can be stopped. The connection itself outlives ctx.
+func finishStart(ctx context.Context) (context.Context, func()) {
+	startCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(execStartGrace, cancel) })
+	return startCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// createExec does everything up to the start. It starts nothing.
+func (p *Provider) createExec(ctx context.Context, cfg provider.ExecConfig) (string, fencedExec, error) {
 	fence, err := p.guardFencedExec(ctx, cfg.ContainerID)
 	if err != nil {
-		return nil, err
+		return "", fence, err
 	}
 	execCfg := client.ExecCreateOptions{
 		Cmd:          cfg.Cmd,
@@ -2183,10 +2265,10 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		// be determined or is privileged, rather than defaulting.
 		resolvedUser, err := p.ContainerUser(ctx, cfg.ContainerID)
 		if err != nil {
-			return nil, fmt.Errorf("exec: resolve run-as user for container %s: %w", cfg.ContainerID, err)
+			return "", fence, fmt.Errorf("exec: resolve run-as user for container %s: %w", cfg.ContainerID, err)
 		}
 		if resolvedUser == "" || provider.IsPrivilegedExecUser(resolvedUser) {
-			return nil, fmt.Errorf("exec: container %s has no safe non-root user configured (resolved %q); refusing to exec without an explicit user", cfg.ContainerID, resolvedUser)
+			return "", fence, fmt.Errorf("exec: container %s has no safe non-root user configured (resolved %q); refusing to exec without an explicit user", cfg.ContainerID, resolvedUser)
 		}
 		execCfg.User = resolvedUser
 	}
@@ -2200,51 +2282,17 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 	// kill, dual-writer file pre-create); it is never a default and never
 	// reachable from agent/request input.
 	if !cfg.AllowPrivileged && provider.IsPrivilegedExecUser(execCfg.User) {
-		return nil, fmt.Errorf("exec: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
+		return "", fence, fmt.Errorf("exec: refusing to run as privileged user %q in container %s", execCfg.User, cfg.ContainerID)
 	}
 	if err := p.confineExplicitExecUser(ctx, cfg.ContainerID, cfg.User, &execCfg); err != nil {
-		return nil, fmt.Errorf("exec: %w", err)
+		return "", fence, fmt.Errorf("exec: %w", err)
 	}
 
 	exec, err := p.client.ExecCreate(ctx, cfg.ContainerID, execCfg)
 	if err != nil {
-		return nil, fmt.Errorf("exec create: %w", err)
+		return "", fence, fmt.Errorf("exec create: %w", err)
 	}
-	if err := p.fenceBeforeStart(ctx, fence); err != nil {
-		return nil, err
-	}
-
-	resp, err := p.client.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("exec attach: %w", err)
-	}
-	if err := p.fenceAfterStart(ctx, fence); err != nil {
-		resp.Close()
-		return nil, err
-	}
-
-	// Stream stdin into the hijacked connection, then half-close so the process
-	// sees EOF. Runs in its own goroutine so a large reader cannot block the
-	// stdout pump below, and ignores copy errors (a process that exits before
-	// draining stdin yields a broken pipe we do not care about).
-	if cfg.Stdin != nil {
-		go func() {
-			_, _ = io.Copy(resp.Conn, cfg.Stdin)
-			_ = resp.CloseWrite()
-		}()
-	}
-
-	pr, pw := io.Pipe()
-	go func() {
-		defer resp.Close()
-		_, err := stdcopy.StdCopy(pw, pw, resp.Reader)
-		_ = pw.CloseWithError(err)
-	}()
-
-	return &provider.ExecResult{
-		ExecID: exec.ID,
-		Reader: execReader{PipeReader: pr, conn: resp.Conn},
-	}, nil
+	return exec.ID, fence, p.fenceBeforeStart(ctx, fence)
 }
 
 // execReader is the output of an attached exec. Closing it also closes the

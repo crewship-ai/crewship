@@ -525,6 +525,7 @@ func gatedRoutineAdapter(t *testing.T, db *sql.DB, res *policy.Resolver) *Routin
 func TestAutonomyGate_Schedule_StrictRejects(t *testing.T) {
 	db, wsID, crewID, _, res := autonomyRig(t, "strict")
 	seedPipelineRow(t, db, wsID, "pl-gate", "gate-pipe")
+	mustExec(t, db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, crewID, "pl-gate")
 	a := gatedRoutineAdapter(t, db, res)
 
 	rr := httptest.NewRecorder()
@@ -553,6 +554,7 @@ func TestAutonomyGate_Schedule_StrictRejects(t *testing.T) {
 func TestAutonomyGate_Schedule_HeldCreatesDisabled(t *testing.T) {
 	db, wsID, crewID, userID, _ := autonomyRig(t, "guided")
 	seedPipelineRow(t, db, wsID, "pl-gate", "gate-pipe")
+	mustExec(t, db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, crewID, "pl-gate")
 	// nil resolver == gate not wired == hold, whatever the crew's level says.
 	a := gatedRoutineAdapter(t, db, nil)
 
@@ -593,6 +595,7 @@ func TestAutonomyGate_Schedule_HeldCreatesDisabled(t *testing.T) {
 func TestAutonomyGate_Schedule_FullEnabled(t *testing.T) {
 	db, wsID, crewID, _, res := autonomyRig(t, "full")
 	seedPipelineRow(t, db, wsID, "pl-gate", "gate-pipe")
+	mustExec(t, db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, crewID, "pl-gate")
 	a := gatedRoutineAdapter(t, db, res)
 
 	rr := httptest.NewRecorder()
@@ -623,6 +626,7 @@ func TestAutonomyGate_Schedule_FullEnabled(t *testing.T) {
 func TestAutonomyGate_Schedule_GuidedCreatesEnabledWithNotice(t *testing.T) {
 	db, wsID, crewID, _, res := autonomyRig(t, "guided")
 	seedPipelineRow(t, db, wsID, "pl-gate", "gate-pipe")
+	mustExec(t, db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, crewID, "pl-gate")
 	a := gatedRoutineAdapter(t, db, res)
 
 	rr := httptest.NewRecorder()
@@ -704,6 +708,7 @@ func TestAutonomyGate_NilResolver_HoldsEvenWhatGuidedAllows(t *testing.T) {
 	t.Run("routine_schedule_create", func(t *testing.T) {
 		db, wsID, crewID, _, _ := autonomyRig(t, "guided")
 		seedPipelineRow(t, db, wsID, "pl-nil", "nil-pipe")
+		mustExec(t, db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, crewID, "pl-nil")
 		a := gatedRoutineAdapter(t, db, nil)
 
 		rr := httptest.NewRecorder()
@@ -1038,6 +1043,7 @@ func TestAutonomyGate_Approve_ReleasesEveryHeldArtefact(t *testing.T) {
 		// Unwired resolver: the only remaining route to a held schedule.
 		db, wsID, crewID, userID, _ := autonomyRig(t, "guided")
 		seedPipelineRow(t, db, wsID, "pl-rel", "rel-pipe")
+		mustExec(t, db, `UPDATE pipelines SET author_crew_id = ? WHERE id = ?`, crewID, "pl-rel")
 		a := gatedRoutineAdapter(t, db, nil)
 		rr := httptest.NewRecorder()
 		a.CreateSchedule(rr, boundInternalReq(http.MethodPost, "/?workspace_id="+wsID,

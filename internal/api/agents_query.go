@@ -212,7 +212,7 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 				`SELECT agent_id, COUNT(*) FROM agent_credentials WHERE agent_id IN (%s) GROUP BY agent_id`,
 				func(a *agentResponse, n int) { a.Count.Credentials = n }, nil},
 			{"chats",
-				`SELECT c.agent_id, COUNT(*) FROM chats c WHERE c.agent_id IN (%s) AND (` + chataudience.VisibleSQL + `) GROUP BY c.agent_id`,
+				`SELECT c.agent_id, COUNT(*) FROM chats c WHERE c.agent_id IN (%s) AND (` + chataudience.OversightVisibleSQL + `) GROUP BY c.agent_id`,
 				func(a *agentResponse, n int) { a.Count.Chats = n }, chataudience.Args(userID)},
 		} {
 			if err := loadCounts(step.bucket, step.query, step.assign, step.args...); err != nil {
@@ -272,7 +272,7 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 			c.name, c.slug, c.color, c.avatar_style,
 			(SELECT COUNT(*) FROM agent_skills WHERE agent_id = a.id),
 			(SELECT COUNT(*) FROM agent_credentials WHERE agent_id = a.id),
-			(SELECT COUNT(*) FROM chats c WHERE c.agent_id = a.id AND (`+chataudience.VisibleSQL+`)),
+			(SELECT COUNT(*) FROM chats c WHERE c.agent_id = a.id AND (`+chataudience.OversightVisibleSQL+`)),
 			a.ephemeral, a.expires_at, a.expired_at, a.parent_lead_id, a.hire_reason, a.restricted_execution_profile
 		FROM agents a
 		LEFT JOIN crews c ON c.id = a.crew_id

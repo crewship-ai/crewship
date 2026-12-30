@@ -9,7 +9,7 @@ import (
 )
 
 func TestCrewNetworkAllConfig(t *testing.T) {
-	if Default().Container.CrewNetworkAll {
+	if Default().Container.CrewNetworkAll != nil {
 		t.Fatal("instance-wide network rollout must be opt-in")
 	}
 	t.Setenv("CREWSHIP_CREW_NETWORK_CREWS", "")
@@ -20,7 +20,7 @@ func TestCrewNetworkAllConfig(t *testing.T) {
 		name, yamlValue, env string
 		want                 bool
 	}{
-		{"existing installation", "", "", false},
+		{"existing installation switched off", "  crew_network_all: false", "", false},
 		{"yaml opt-in", "  crew_network_all: true", "", true},
 		{"env opt-in", "  crew_network_all: false", "true", true},
 		{"env rollback", "  crew_network_all: true", "false", false},
@@ -33,10 +33,28 @@ func TestCrewNetworkAllConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			applyEnvOverrides(cfg)
-			if cfg.Container.CrewNetworkAll != tc.want || !reflect.DeepEqual(cfg.Container.CrewNetworkCrews, []string{"pilot"}) {
-				t.Fatalf("all=%t crews=%v, want all=%t and pilot preserved", cfg.Container.CrewNetworkAll, cfg.Container.CrewNetworkCrews, tc.want)
+			if cfg.Container.CrewNetworkAll == nil || cfg.Container.SeparateCrewNetworks() != tc.want || !reflect.DeepEqual(cfg.Container.CrewNetworkCrews, []string{"pilot"}) {
+				t.Fatalf("all=%v crews=%v, want all=%t and pilot preserved", cfg.Container.CrewNetworkAll, cfg.Container.CrewNetworkCrews, tc.want)
 			}
 		})
+	}
+}
+
+// Not set is a third answer: a new installation may choose for itself, one
+// that was switched off may not.
+func TestCrewNetworkAllNotSet(t *testing.T) {
+	for _, text := range []string{"  network: crewship-agents", "  crew_network_all:"} {
+		for _, env := range []string{"", "invalid"} {
+			t.Setenv("CREWSHIP_CREW_NETWORK_ALL", env)
+			cfg := Default()
+			if err := yaml.Unmarshal([]byte("container:\n"+text+"\n"), cfg); err != nil {
+				t.Fatal(err)
+			}
+			applyEnvOverrides(cfg)
+			if cfg.Container.CrewNetworkAll != nil || cfg.Container.SeparateCrewNetworks() {
+				t.Errorf("yaml %q env %q: %v, want not set", text, env, *cfg.Container.CrewNetworkAll)
+			}
+		}
 	}
 }
 

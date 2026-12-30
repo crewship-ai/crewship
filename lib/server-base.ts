@@ -1,3 +1,4 @@
+import { getServerBase } from "./server-origin"
 import { workspaceFetch } from "./workspace-availability"
 
 /**
@@ -34,41 +35,7 @@ declare global {
   }
 }
 
-const STORAGE_KEY = "crewship.serverBase"
-
-/** getServerBase returns the configured server base URL without a trailing
- *  slash, or "" for the same-origin default. Invalid values (non-http(s),
- *  unparseable) are ignored fail-safe — a corrupt localStorage entry must
- *  not brick the app into fetching a garbage origin. */
-export function getServerBase(): string {
-  if (typeof window === "undefined") return ""
-  const injected = window.__CREWSHIP_SERVER_BASE__
-  const stored = ((): string | null => {
-    try {
-      return window.localStorage.getItem(STORAGE_KEY)
-    } catch {
-      return null
-    }
-  })()
-  const raw = (injected ?? stored ?? "").trim()
-  if (raw === "") return ""
-  try {
-    const u = new URL(raw)
-    if (u.protocol !== "http:" && u.protocol !== "https:") return ""
-    // origin only — a base with a path would silently break the /api/*
-    // concatenation contract.
-    return u.origin
-  } catch {
-    return ""
-  }
-}
-
-/** getServerOrigin returns the origin of the configured base, or null when
- *  running same-origin. Consumed by apiFetch's origin guard. */
-export function getServerOrigin(): string | null {
-  const base = getServerBase()
-  return base === "" ? null : base
-}
+export { getServerBase, getServerOrigin } from "./server-origin"
 
 /** getBearerToken returns the shell-provisioned token, or null. Tokens are
  *  deliberately NOT read from localStorage — persistent web-readable token

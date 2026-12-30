@@ -77,6 +77,26 @@ var mcpAuditListCmd = &cobra.Command{
 	},
 }
 
+func registryQuery(cmd *cobra.Command) (url.Values, error) {
+	q := url.Values{}
+	if limit, _ := cmd.Flags().GetInt("limit"); limit > 0 {
+		q.Set("limit", fmt.Sprintf("%d", limit))
+	}
+	if tier, _ := cmd.Flags().GetString("trust-tier"); tier != "" {
+		q.Set("trust_tier", tier)
+	}
+	if offset, _ := cmd.Flags().GetInt("offset"); offset < 0 {
+		return nil, fmt.Errorf("--offset must be non-negative")
+	} else if offset > 0 {
+		q.Set("offset", fmt.Sprint(offset))
+	}
+	if cmd.Flags().Changed("featured") {
+		featured, _ := cmd.Flags().GetBool("featured")
+		q.Set("featured", fmt.Sprint(featured))
+	}
+	return q, nil
+}
+
 // mcpRegistryListCmd shows the cached registry — public MCP servers
 // the local cache has synced from the official registry.
 var mcpRegistryListCmd = &cobra.Command{
@@ -91,15 +111,9 @@ var mcpRegistryListCmd = &cobra.Command{
 		// wsCtx middleware lookup on the server.
 		client.WorkspaceID = ""
 
-		q := url.Values{}
-		if limit, _ := cmd.Flags().GetInt("limit"); limit > 0 {
-			q.Set("limit", fmt.Sprintf("%d", limit))
-		}
-		if tier, _ := cmd.Flags().GetString("trust-tier"); tier != "" {
-			q.Set("trust_tier", tier)
-		}
-		if featured, _ := cmd.Flags().GetBool("featured"); featured {
-			q.Set("featured", "true")
+		q, err := registryQuery(cmd)
+		if err != nil {
+			return err
 		}
 		path := "/api/v1/mcp-registry"
 		if encoded := q.Encode(); encoded != "" {
@@ -157,14 +171,11 @@ var mcpRegistrySearchCmd = &cobra.Command{
 		client := newAPIClient()
 		client.WorkspaceID = ""
 
-		q := url.Values{}
+		q, err := registryQuery(cmd)
+		if err != nil {
+			return err
+		}
 		q.Set("q", args[0])
-		if limit, _ := cmd.Flags().GetInt("limit"); limit > 0 {
-			q.Set("limit", fmt.Sprintf("%d", limit))
-		}
-		if tier, _ := cmd.Flags().GetString("trust-tier"); tier != "" {
-			q.Set("trust_tier", tier)
-		}
 		resp, err := client.Get("/api/v1/mcp-registry/search?" + q.Encode())
 		if err != nil {
 			return err
@@ -630,7 +641,10 @@ func init() {
 
 	mcpRegistryListCmd.Flags().Int("limit", 50, "Max registry entries to return (max 200)")
 	mcpRegistryListCmd.Flags().String("trust-tier", "", "Filter by trust tier: anthropic|crewship|community")
-	mcpRegistryListCmd.Flags().Bool("featured", false, "Only show featured entries")
+	for _, registryCmd := range []*cobra.Command{mcpRegistryListCmd, mcpRegistrySearchCmd} {
+		registryCmd.Flags().Int("offset", 0, "Skip this many matching registry entries")
+		registryCmd.Flags().Bool("featured", false, "Only featured entries, or --featured=false for non-featured entries")
+	}
 
 	mcpRegistrySearchCmd.Flags().Int("limit", 50, "Max search results")
 	mcpRegistrySearchCmd.Flags().String("trust-tier", "", "Filter by trust tier: anthropic|crewship|community")

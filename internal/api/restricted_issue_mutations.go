@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatentities"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mentions"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 func readGuestIssueJSON(w http.ResponseWriter, req *http.Request, dst any) bool {
@@ -434,7 +435,7 @@ func (r *Router) restrictedIssueComments(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	if !write {
-		rows, err := tx.QueryContext(req.Context(), `SELECT id,body,CASE WHEN author_type='user' AND author_id=? THEN 'You' ELSE 'Workspace member' END,created_at FROM mission_comments WHERE mission_id=? AND guest_visible=1 AND guest_project_id=? ORDER BY created_at DESC,id DESC LIMIT 100`, user.ID, issue.ID, issue.ProjectID)
+		rows, err := tx.QueryContext(req.Context(), `SELECT id,body,CASE WHEN author_type='user' AND author_id=? THEN 'You' ELSE 'Workspace member' END,created_at,author_type FROM mission_comments WHERE mission_id=? AND guest_visible=1 AND guest_project_id=? ORDER BY created_at DESC,id DESC LIMIT 100`, user.ID, issue.ID, issue.ProjectID)
 		if err != nil {
 			guestIssueError(w, err)
 			return
@@ -442,9 +443,11 @@ func (r *Router) restrictedIssueComments(w http.ResponseWriter, req *http.Reques
 		items := []guestIssueComment{}
 		for rows.Next() {
 			var item guestIssueComment
-			if err = rows.Scan(&item.ID, &item.Body, &item.Author, &item.CreatedAt); err != nil {
+			var author string
+			if err = rows.Scan(&item.ID, &item.Body, &item.Author, &item.CreatedAt, &author); err != nil {
 				break
 			}
+			item.Body = setupfail.AgentWorkText(author, item.Body)
 			items = append(items, item)
 		}
 		rowErr := rows.Err()

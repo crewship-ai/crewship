@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/crewship-ai/crewship/internal/provider/apple"
 
 	"github.com/moby/moby/client"
 
@@ -29,4 +30,12 @@ func (r *Router) backupDockerOps(cli *client.Client) *backup.MobyDockerOps {
 			return nil, nil, nil
 		},
 	}
+}
+
+// runsAppleContainers reports whether the crews run in Apple containers. A
+// backup reads containers through the Docker API only, so it says that their
+// files are never in a bundle instead of asking for Docker to be started.
+func (r *Router) runsAppleContainers() bool {
+	_, ok := r.keeperContainer.(*apple.Provider)
+	return ok
 }

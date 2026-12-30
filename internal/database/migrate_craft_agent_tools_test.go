@@ -53,7 +53,11 @@ func TestCraftAgentToolsMigrationFreshAndUpgrade(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(filepath.Join(t.TempDir(), "craft.db"))
+			path := filepath.Join(t.TempDir(), "craft.db")
+			if tc.upgrade {
+				path = beforeMigrationPath(t, craftAgentToolsVersion)
+			}
+			db, err := Open(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,17 +74,10 @@ func TestCraftAgentToolsMigrationFreshAndUpgrade(t *testing.T) {
 			}
 			var body string
 			if tc.upgrade {
-				var baseline []migration
 				for _, m := range migrations {
-					if m.version < craftAgentToolsVersion {
-						baseline = append(baseline, m)
-					}
 					if m.version == craftAgentToolsVersion {
 						body = m.sql
 					}
-				}
-				if err = applyRegistry(ctx, db.DB, baseline, logger); err != nil {
-					t.Fatal(err)
 				}
 				var n int
 				if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name IN ('craft_agent_requests','craft_agent_confirmations')`).Scan(&n); err != nil || n != 0 {

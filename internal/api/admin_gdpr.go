@@ -1082,6 +1082,7 @@ func (h *AdminGDPRHandler) ExportUserData(w http.ResponseWriter, r *http.Request
 				}
 				continue
 			}
+			e.BodyMD = readableInboxBody(e.Kind, e.BodyMD)
 			bundle.InboxItems = append(bundle.InboxItems, e)
 		}
 		if iterErr := ibRows.Err(); iterErr != nil {

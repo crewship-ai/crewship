@@ -302,12 +302,17 @@ func (h *InboxHandler) Act(w http.ResponseWriter, r *http.Request) {
 	if h.hub != nil {
 		broadcastWorkspaceEvent(h.hub, workspaceID, "inbox.updated", map[string]string{"id": id, "state": "resolved"})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"id":      id,
 		"state":   "resolved",
 		"action":  body.Action,
 		"receipt": receipt,
-	})
+	}
+	// An answer queued behind a live run names that run, not one of its own.
+	if receipt.DispatchState == mentionDispatchDispatched && h.answerWaitsForQueue(r.Context(), receipt.RunID) {
+		answer["queue_paused"] = true
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 // resolveCardWithReceipt flips the card to resolved and merges the receipt

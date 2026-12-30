@@ -121,7 +121,7 @@ func TestMooringCollaborationRestoreRefusesRemapAndCollisionBeforeWrites(t *test
 		{Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "unqualified-copy"},
 		{Path: created.Path, Passphrase: passphrase, Actor: actor, Replace: true},
 	} {
-		result, err := RestoreBackup(t.Context(), source, opts)
+		result, err := RestoreConfirmed(t.Context(), source, opts)
 		if !errors.Is(err, ErrMooringCollaborationRemap) || result != nil {
 			t.Fatalf("transformed/colliding restore accepted: %+v %v", result, err)
 		}
@@ -149,7 +149,7 @@ func TestMooringCollaborationRestoreRefusesRemapAndCollisionBeforeWrites(t *test
 		t.Fatal("direct collision refusal wrote destination")
 	}
 	empty := openMigratedDBCov(t)
-	if _, err = RestoreBackup(t.Context(), empty, RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
+	if _, err = RestoreConfirmed(t.Context(), empty, RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
 		t.Fatal("qualified empty-target exact-ID restore refused", err)
 	}
 	var restored string

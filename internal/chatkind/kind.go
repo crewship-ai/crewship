@@ -253,7 +253,7 @@ func CountByAgentForUser(ctx context.Context, db *sql.DB, agentID, workspaceID, 
 	rows, err := db.QueryContext(ctx, `
 		SELECT c.mode, c.origin, COUNT(*)
 		FROM chats c
-		WHERE c.agent_id = ? AND c.workspace_id = ? AND (`+chataudience.VisibleSQL+`)
+		WHERE c.agent_id = ? AND c.workspace_id = ? AND (`+chataudience.OversightVisibleSQL+`)
 		GROUP BY c.mode, c.origin
 	`, append([]any{agentID, workspaceID}, chataudience.Args(userID)...)...)
 	if err != nil {

@@ -23,9 +23,13 @@ type Query struct {
 	// HTTP readers apply the current audience only to verified TEXT source projections.
 	SourceAudienceSQL  string
 	SourceAudienceArgs []any
-	CrewID             string
-	AgentID            string
-	MissionID          string
+	// WithheldTextSQL is true for entries the reader gets without the text
+	// WithholdText removes. A search does not find them.
+	WithheldTextSQL  string
+	WithheldTextArgs []any
+	CrewID           string
+	AgentID          string
+	MissionID        string
 	// CrewIDs / AgentIDs are multi-valued counterparts to CrewID /
 	// AgentID. When non-empty they take precedence — the SQL emits an
 	// IN-clause covering every supplied id. Single-valued fields are
@@ -163,6 +167,12 @@ func buildJournalFilters(q Query) (conds []string, args []any) {
 		conds = append(conds, "agent_id = ?")
 		args = append(args, q.AgentID)
 	}
+	if q.WithheldTextSQL != "" && (q.MissionID != "" || q.TraceID != "" || q.ActorID != "" || q.RunID != "") {
+		// A command handed out as a summary does not say which run or work it
+		// belongs to, so a filter on those must not say it either.
+		conds = append(conds, "(entry_type <> 'exec.command' OR NOT "+q.WithheldTextSQL+")")
+		args = append(args, q.WithheldTextArgs...)
+	}
 	if q.MissionID != "" {
 		conds = append(conds, "mission_id = ?")
 		args = append(args, q.MissionID)
@@ -239,6 +249,12 @@ func applyFTS(q Query, conds []string, args []any) ([]string, []any, string) {
 	from := "FROM journal_entries"
 	if match := fts5Query(q.FTSQuery); match != "" {
 		conds = append(conds, publicFolderSearchSQL)
+		if q.WithheldTextSQL != "" {
+			conds = append(conds, "NOT "+q.WithheldTextSQL)
+			args = append(args, q.WithheldTextArgs...)
+		}
+		// Entries of the Keeper are found by the summary they show, see KeeperFacts,
+		// and so are the ones that quote somebody, see ReadableEntry.
 		// Protected authorization events contain canonical-only snapshots.
 		// Search their summary only, including historical public payload fields.
 		// Keep MATCH in separate SELECTs: FTS5 cannot safely plan it under OR.
@@ -249,15 +265,15 @@ func applyFTS(q Query, conds []string, args []any) ([]string, []any, string) {
 		// Generic audit events hide metadata only for these security actions.
 		// Invalid historical JSON and absent/null actions remain ordinary search;
 		// the predicate must be non-NULL in both the positive and NOT branch.
-		const protected = `j.entry_type IN (?,?,?,?,?,?,?,?,?,?,?,?) OR
+		protected := `j.entry_type IN ('keeper.request','keeper.decision') OR ` + quotingEntrySQL + ` OR j.entry_type IN (?,?,?,?,?,?,?,?,?,?,?,?) OR
  (j.entry_type IN (?,?,?,?) AND
  CASE WHEN json_valid(j.payload) THEN COALESCE(json_extract(j.payload,'$.action'),'') ELSE '' END IN (?,?,?))`
 		conds = append(conds, `journal_entries.rowid IN (
  SELECT j.rowid FROM journal_entries j JOIN journal_entries_fts ON journal_entries_fts.rowid=j.rowid
- WHERE `+workspace+`(`+protected+`) AND journal_entries_fts.summary MATCH ?
+ WHERE `+workspace+`(`+protected+`) AND `+approvalSummaryShownSQL+` AND (j.entry_type NOT IN ('keeper.request','keeper.decision') OR `+keeperSummaryShownSQL+`) AND journal_entries_fts.summary MATCH ?
  UNION ALL
  SELECT j.rowid FROM journal_entries j JOIN journal_entries_fts ON journal_entries_fts.rowid=j.rowid
- WHERE `+workspace+`NOT (`+protected+`) AND journal_entries_fts MATCH ?)`)
+ WHERE `+workspace+`NOT (`+protected+`) AND `+approvalSummaryShownSQL+` AND journal_entries_fts MATCH ?)`)
 		for range 2 {
 			if q.WorkspaceID != "" {
 				args = append(args, q.WorkspaceID)
@@ -299,11 +315,13 @@ func List(ctx context.Context, db *sql.DB, q Query) ([]Entry, string, error) {
 	}
 	conds, args, from := applyFTS(q, conds, args)
 
+	withheld, withheldArgs := q.withheldColumn()
+	args = append(withheldArgs, args...)
 	query := `SELECT journal_entries.id, journal_entries.workspace_id, journal_entries.crew_id,
 		journal_entries.agent_id, journal_entries.mission_id, journal_entries.ts, journal_entries.entry_type,
 		journal_entries.severity, journal_entries.priority, journal_entries.actor_type, journal_entries.actor_id,
 		journal_entries.summary, journal_entries.payload, journal_entries.refs,
-		journal_entries.trace_id, journal_entries.span_id, journal_entries.expires_at
+		journal_entries.trace_id, journal_entries.span_id, journal_entries.expires_at, ` + withheld + `
 		` + from + `
 		WHERE ` + strings.Join(conds, " AND ") + `
 		ORDER BY journal_entries.ts DESC, journal_entries.id DESC
@@ -336,8 +354,8 @@ func List(ctx context.Context, db *sql.DB, q Query) ([]Entry, string, error) {
 	return out, nextCursor, nil
 }
 
-// scanEntry decodes the 17-column journal_entries projection shared by
-// List and Get into an Entry: NULL columns map to zero values, enum
+// scanEntry decodes the 17-column journal_entries projection shared by List,
+// Get and Read, and whether its text is withheld, into an Entry: NULL columns map to zero values, enum
 // strings are cast, payload/refs JSON is best-effort unmarshalled and
 // timestamps go through parseJournalTS. Both *sql.Row and *sql.Rows
 // satisfy the scanner parameter. Scan errors are returned unwrapped so
@@ -348,11 +366,12 @@ func scanEntry(s interface{ Scan(...any) error }) (Entry, error) {
 		crewID, agentID, missionID, actorID                sql.NullString
 		traceID, spanID, expires                           sql.NullString
 		payloadStr, refsStr, tsStr, sev, prio, actor, kind string
+		withheld                                           bool
 	)
 	if err := s.Scan(
 		&e.ID, &e.WorkspaceID, &crewID, &agentID, &missionID, &tsStr,
 		&kind, &sev, &prio, &actor, &actorID, &e.Summary, &payloadStr, &refsStr,
-		&traceID, &spanID, &expires,
+		&traceID, &spanID, &expires, &withheld,
 	); err != nil {
 		return Entry{}, err
 	}
@@ -380,7 +399,40 @@ func scanEntry(s interface{ Scan(...any) error }) (Entry, error) {
 	if refsStr != "" && refsStr != "{}" {
 		_ = json.Unmarshal([]byte(refsStr), &e.Refs)
 	}
-	return e, nil
+	if withheld {
+		e = WithholdText(e)
+	}
+	return ReadableEntry(e), nil
+}
+
+func (q Query) withheldColumn() (string, []any) {
+	if q.WithheldTextSQL == "" {
+		return "0", nil
+	}
+	return q.WithheldTextSQL, append([]any{}, q.WithheldTextArgs...)
+}
+
+// Read is Get for a reader: one statement decides whether the entry in q's
+// workspace may be read and whether its text may, and returns it. Only the
+// audience fields of q apply.
+func Read(ctx context.Context, db *sql.DB, q Query, id string) (*Entry, error) {
+	withheld, args := q.withheldColumn()
+	query := `SELECT id, workspace_id, crew_id, agent_id, mission_id, ts,
+		entry_type, severity, priority, actor_type, actor_id, summary, payload, refs, trace_id, span_id, expires_at, ` + withheld + `
+		FROM journal_entries WHERE workspace_id = ? AND id = ?`
+	args = append(args, q.WorkspaceID, id)
+	if q.SourceAudienceSQL != "" {
+		query += " AND (" + q.SourceAudienceSQL + ")"
+		args = append(args, q.SourceAudienceArgs...)
+	}
+	e, err := scanEntry(db.QueryRowContext(ctx, query, args...))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("journal: read: %w", err)
+	}
+	return &e, nil
 }
 
 // Get fetches a single entry by ID scoped to a workspace. The workspace
@@ -393,7 +445,7 @@ func Get(ctx context.Context, db *sql.DB, workspaceID, id string) (*Entry, error
 	// the requested one — which means the fallback below always ran,
 	// the List call was pure waste, and CodeRabbit flagged it.
 	row := db.QueryRowContext(ctx, `SELECT id, workspace_id, crew_id, agent_id, mission_id, ts,
-		entry_type, severity, priority, actor_type, actor_id, summary, payload, refs, trace_id, span_id, expires_at
+		entry_type, severity, priority, actor_type, actor_id, summary, payload, refs, trace_id, span_id, expires_at, 0
 		FROM journal_entries WHERE workspace_id = ? AND id = ?`, workspaceID, id)
 	e, err := scanEntry(row)
 	if err != nil {
@@ -405,9 +457,18 @@ func Get(ctx context.Context, db *sql.DB, workspaceID, id string) (*Entry, error
 	return &e, nil
 }
 
-// Count returns the total number of entries matching q. The handler uses
-// it to render "N events" badges without paging the full result set.
+// CountLimit is how far Count counts. Who may read an entry is decided per
+// entry, and nobody acts on the difference between ten thousand and more.
+const CountLimit = 10_000
+
+// Count returns the number of entries matching q, or CountLimit+1 when there are
+// more than CountLimit. The handler uses it to render "N events" badges without
+// paging the full result set.
 func Count(ctx context.Context, db *sql.DB, q Query) (int64, error) {
+	return countUpTo(ctx, db, q, CountLimit+1)
+}
+
+func countUpTo(ctx context.Context, db *sql.DB, q Query, most int64) (int64, error) {
 	if q.WorkspaceID == "" {
 		return 0, fmt.Errorf("journal: Count requires workspace_id")
 	}
@@ -416,9 +477,9 @@ func Count(ctx context.Context, db *sql.DB, q Query) (int64, error) {
 	// what the user can scroll through.
 	conds, args := buildJournalFilters(q)
 	conds, args, from := applyFTS(q, conds, args)
-	query := `SELECT COUNT(*) ` + from + ` WHERE ` + strings.Join(conds, " AND ")
+	query := `SELECT COUNT(*) FROM (SELECT 1 ` + from + ` WHERE ` + strings.Join(conds, " AND ") + ` LIMIT ?)`
 	var n int64
-	if err := db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, query, append(args, most)...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("journal: count: %w", err)
 	}
 	return n, nil

@@ -214,7 +214,11 @@ func (e *Executor) runForeachItem(ctx context.Context, step Step, item any, in R
 			case "WAITING":
 				return "", subResult.CostUSD, fmt.Errorf("foreach body cannot park on a wait step (step %q)", term.CurrentStep)
 			default:
-				return "", subResult.CostUSD, fmt.Errorf("body step %q failed: %s", term.FailedAtStep, term.ErrorMessage)
+				err := fmt.Errorf("body step %q failed: %s", term.FailedAtStep, term.ErrorMessage)
+				if term.unreportedStop {
+					err = stoppedCall{err}
+				}
+				return "", subResult.CostUSD, err
 			}
 		}
 	}

@@ -25,21 +25,34 @@ type hostCaptureProvider interface {
 	RestoreHostCapture(runoutput.HostInput, string) (runoutput.HostExecutor, io.Closer, error)
 }
 
+// startHostExec starts the run through the protected helper. Until the helper
+// runs, a failure proves that nothing was started; afterwards the helper owns
+// the process, and only what it reports counts.
 func (o *Orchestrator) startHostExec(ctx context.Context, req AgentRunRequest, run RunState, cfg provider.ExecConfig, secrets []string) (*provider.ExecResult, error) {
+	if err := o.launchHostHelper(ctx, req, &run, cfg, secrets); err != nil {
+		if errors.Is(err, ErrHostCaptureUnconfirmed) {
+			return nil, err
+		}
+		return nil, errors.Join(provider.ErrExecNotStarted, err)
+	}
+	return o.followHostHelper(ctx, req, run)
+}
+
+func (o *Orchestrator) launchHostHelper(ctx context.Context, req AgentRunRequest, run *RunState, cfg provider.ExecConfig, secrets []string) error {
 	capability, ok := o.container.(hostCaptureProvider)
 	if !ok {
-		return nil, errors.New("container provider does not support protected host capture")
+		return errors.New("container provider does not support protected host capture")
 	}
 	if run.Output == nil || run.Output.Version != 2 || !ValidRunID(run.ID) {
-		return nil, errors.New("invalid protected host run")
+		return errors.New("invalid protected host run")
 	}
 	directory := filepath.Dir(run.Output.Directory)
 	if err := os.MkdirAll(req.HostOutputDir, 0700); err != nil {
-		return nil, err
+		return err
 	}
 	endpoint, authority, err := capability.PrepareHostCapture(ctx, cfg, directory, []string{"/usr/local/bin/crewship-sidecar", "run-stop-process"})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	o.mu.RLock()
 	capacityBytes, capacityRuns := o.hostOutputCapacityBytes, o.hostOutputCapacityRuns
@@ -49,47 +62,67 @@ func (o *Orchestrator) startHostExec(ctx context.Context, req AgentRunRequest, r
 	if cfg.Stdin != nil {
 		input.Command.Stdin, err = io.ReadAll(io.LimitReader(cfg.Stdin, (8<<20)+1))
 		if err != nil || len(input.Command.Stdin) > 8<<20 {
-			return nil, errors.New("host capture stdin exceeds limit")
+			return errors.New("host capture stdin exceeds limit")
 		}
 	}
 	atomic, ok := o.state.(provider.AtomicStateProvider)
 	if !ok {
-		return nil, errors.New("protected host capture requires atomic state")
+		return errors.New("protected host capture requires atomic state")
 	}
 	if err = atomic.Update(ctx, "agent_runs", run.ID, func(raw []byte) ([]byte, error) {
 		var current RunState
-		if len(raw) == 0 || json.Unmarshal(raw, &current) != nil || current.Status != "running" || !SameRecoveredIdentity(current, run) {
+		if len(raw) == 0 || json.Unmarshal(raw, &current) != nil || current.Status != "running" || !SameRecoveredIdentity(current, *run) {
 			return nil, errors.New("host capture run identity changed before creation")
 		}
 		current.Output.Authority = authority
 		current.Output.Endpoint = endpoint
 		return json.Marshal(current)
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	run.Output.Authority = authority
 	run.Output.Endpoint = endpoint
 	executable, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	pid, err := runoutput.StartHost(ctx, input, []string{executable, "--internal-run-capture"}, []string{})
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	// The handoff to the helper is as short as it is final: cut off in between,
+	// it would leave a helper of which nobody knows what it got.
+	handoffCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	pid, err := runoutput.StartHost(handoffCtx, input, []string{executable, "--internal-run-capture"}, []string{})
 	if err != nil {
 		if pid != 0 {
-			return nil, fmt.Errorf("%w: private helper handoff failed", ErrHostCaptureUnconfirmed)
+			return fmt.Errorf("%w: private helper handoff failed", ErrHostCaptureUnconfirmed)
 		}
-		return nil, err
+		return err
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	return nil
+}
+
+// followHostHelper waits until the helper names the process it started. A caller
+// that gives up meanwhile does not end that wait: without the name the process
+// could be neither watched nor stopped.
+func (o *Orchestrator) followHostHelper(ctx context.Context, req AgentRunRequest, run RunState) (*provider.ExecResult, error) {
+	directory := filepath.Dir(run.Output.Directory)
+	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	atomic, ok := o.state.(provider.AtomicStateProvider)
+	if !ok {
+		return nil, fmt.Errorf("%w: provider identity persistence failed", ErrHostCaptureUnconfirmed)
+	}
 	var identity runoutput.HostIdentity
+	var err error
 	for {
 		identity, err = runoutput.ReadHostIdentity(directory)
 		if err == nil {
 			break
 		}
 		select {
-		case <-waitCtx.Done():
+		case <-startCtx.Done():
 			return nil, fmt.Errorf("%w: provider identity unavailable", ErrHostCaptureUnconfirmed)
 		case <-time.After(20 * time.Millisecond):
 		}
@@ -97,7 +130,7 @@ func (o *Orchestrator) startHostExec(ctx context.Context, req AgentRunRequest, r
 	if identity.ContainerID != req.ContainerID {
 		return nil, fmt.Errorf("%w: provider identity mismatched", ErrHostCaptureUnconfirmed)
 	}
-	if err = atomic.Update(ctx, "agent_runs", run.ID, func(raw []byte) ([]byte, error) {
+	if err = atomic.Update(startCtx, "agent_runs", run.ID, func(raw []byte) ([]byte, error) {
 		var current RunState
 		if len(raw) == 0 || json.Unmarshal(raw, &current) != nil || current.Status != "running" || current.Output == nil || current.Output.Version != 2 || current.ContainerID != req.ContainerID || !SameRecoveredIdentity(current, run) {
 			return nil, errors.New("host capture run changed after creation")

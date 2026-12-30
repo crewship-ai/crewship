@@ -314,8 +314,8 @@ type releaseHookHost struct {
 }
 
 func (h *releaseHookHost) BeginSessionRun(string) ws.SessionRun { return nopSessionRun{} }
-func (h *releaseHookHost) RegisterServerRun(string, string, context.CancelFunc) (func(bool), bool) {
-	return func(bool) { h.once.Do(h.hook) }, true
+func (h *releaseHookHost) RegisterServerRun(string, string, context.CancelFunc) (func(error), bool) {
+	return func(error) { h.once.Do(h.hook) }, true
 }
 func (h *releaseHookHost) ServerRunContext() context.Context            { return context.Background() }
 func (h *releaseHookHost) BroadcastChannel(string, string, string, any) {}

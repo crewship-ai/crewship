@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"database/sql"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/keeper/governance"
 	"log/slog"
 	"net/http"
@@ -298,7 +299,10 @@ func (h *InstanceAdminHandler) Suspend(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now().UTC().Format(time.RFC3339)
 	var reason any
-	if s := strings.TrimSpace(req.Reason); s != "" {
+	if s := strings.TrimSpace(req.Reason); s == database.AccountReviewReason {
+		replyError(w, http.StatusBadRequest, "this reason is reserved for the upgrade; give another one")
+		return
+	} else if s != "" {
 		reason = s
 	}
 	// The last active admin stays: someone must be left who can undo this.
@@ -388,6 +392,14 @@ func (h *InstanceAdminHandler) Reactivate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !h.inTx(w, r, "reactivate", func(tx *sql.Tx) error {
+		if review, err := openAccountReviewTx(r.Context(), tx, id); err != nil {
+			return err
+		} else if review == "suspended" {
+			// Its password may be somebody else's, so lifting the suspension
+			// alone would let them back in.
+			replyError(w, http.StatusConflict, "the upgrade suspended this account; check the person and renew their access instead")
+			return errNothingToDo
+		}
 		if _, err := tx.ExecContext(r.Context(),
 			`UPDATE users SET suspended_at = NULL, suspended_reason = NULL WHERE id = ?`, id); err != nil {
 			return err
@@ -423,6 +435,15 @@ func (h *InstanceAdminHandler) IssueSetupLink(w http.ResponseWriter, r *http.Req
 	claimed, err := accountClaimedTx(ctx, tx, id)
 	if err != nil {
 		replyInternalError(w, h.logger, "setup link: claimed check", err)
+		return
+	}
+	var suspended bool
+	if err := tx.QueryRowContext(ctx, `SELECT suspended_at IS NOT NULL FROM users WHERE id=?`, id).Scan(&suspended); err != nil {
+		replyInternalError(w, h.logger, "setup link: suspended check", err)
+		return
+	}
+	if suspended {
+		replyError(w, http.StatusConflict, "this account is suspended; reactivate it first")
 		return
 	}
 	if claimed {
@@ -680,6 +701,10 @@ func (h *InstanceAdminHandler) SetMembership(w http.ResponseWriter, r *http.Requ
 			`INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			uuid.NewString(), wsID, userID, role, now, now); err != nil {
 			replyInternalError(w, h.logger, "set membership: insert", err)
+			return
+		}
+		if err := leaveGroupChatsTx(ctx, tx, wsID, userID); err != nil {
+			replyInternalError(w, h.logger, "set membership", err)
 			return
 		}
 		created = true

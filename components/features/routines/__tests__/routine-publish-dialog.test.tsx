@@ -30,10 +30,10 @@ const draftDefinition = {
 const routine = { id: "pipe-1", slug: "invoice-intake", name: "Invoice intake", head_version: 3, definition: published, draft: { id: "drf_1", revision: 2, updated_at: new Date().toISOString(), updated_by: "usr_me" }, author_crew_id: "crew_fin" }
 const json = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) })
 
-function mockServer(over: { test?: unknown; publish?: unknown; publishStatus?: number } = {}) {
+function mockServer(over: { warning?: string; test?: unknown; publish?: unknown; publishStatus?: number } = {}) {
   h.fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/invoice-intake/draft") && (!init || !init.method))
-      return json({ id: "drf_1", slug: "invoice-intake", revision: 2, base_pipeline_id: "pipe-1", base_revision: 3, updated_by: "usr_me", updated_at: new Date().toISOString(), document: { slug: "invoice-intake", name: "Invoice intake", definition: draftDefinition, author_crew_id: "crew_fin" } })
+      return json({ warning: over.warning, id: "drf_1", slug: "invoice-intake", revision: 2, base_pipeline_id: "pipe-1", base_revision: 3, updated_by: "usr_me", updated_at: new Date().toISOString(), document: { slug: "invoice-intake", name: "Invoice intake", definition: draftDefinition, author_crew_id: "crew_fin" } })
     if (url.endsWith("/pipelines/test_run")) return json(over.test ?? { status: "DRY_RUN_OK", save_token: "tok_1" })
     if (url.endsWith("/invoice-intake/publish")) return json(over.publish ?? { slug: "invoice-intake" }, over.publishStatus ?? 200)
     if (url.endsWith("/invoice-intake/draft") && init?.method === "DELETE") return json({})
@@ -192,4 +192,12 @@ it("marks People changed when a decision form changes inside a nested loop", () 
   const after = structuredClone(before)
   Object.assign(after.steps[0].foreach.steps[0].wait, { decision_form: { fields: [{ name: "amount", type: "number" }], actions: [{ id: "pay", label: "Pay invoice", approved: true }] } })
   expect(publicationSummary(before, after).rows).toContainEqual(["People", "Changed · Review invoice"])
+})
+
+describe("a draft the server would refuse to publish", () => {
+  it("says why before anyone presses Publish", async () => {
+    mockServer({ warning: "Publishing this draft will be refused: it uses a GitHub token" })
+    render(<RoutinePublishDialog open onOpenChange={() => {}} workspaceId="ws" routine={routine} onPublished={() => {}} onDiscarded={() => {}} />)
+    expect(await screen.findByText("Publishing this draft will be refused: it uses a GitHub token")).toBeInTheDocument()
+  })
 })

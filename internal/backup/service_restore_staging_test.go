@@ -25,7 +25,7 @@ func TestRestoreStagesBesideBundleInsteadOfSystemTemp(t *testing.T) {
 	probe := &restoreStagingProbe{}
 	reset := SetDefaultStorage(probe)
 	defer reset()
-	_, err = RestoreBackup(t.Context(), db, RestoreOptions{Path: result.Path, ResumeWorkspaceID: ws, Actor: covAdminActor(), Passphrase: "synthetic-staging-passphrase", DryRun: true})
+	_, err = RestoreConfirmed(t.Context(), db, RestoreOptions{Path: result.Path, ResumeWorkspaceID: ws, Actor: covAdminActor(), Passphrase: "synthetic-staging-passphrase", DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}

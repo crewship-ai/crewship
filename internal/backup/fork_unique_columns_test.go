@@ -106,7 +106,7 @@ func TestForkedRestore_MissionWithActivity(t *testing.T) {
 	// Fork beside the original, on the SAME instance — the documented
 	// --as-workspace use case, and the one that makes a non-PK UNIQUE
 	// column collide.
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,

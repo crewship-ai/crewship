@@ -4,14 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import BootstrapPage from "../bootstrap/page"
 import { serverFetch } from "@/lib/server-base"
 
+// jsdom has no IndexedDB; the slot has its own tests in a browser.
+vi.mock("@/lib/browser-sign-in", async original => ({
+  ...await original<typeof import("@/lib/browser-sign-in")>(),
+  beginSignIn: async () => ({ address: "", slot: "s".repeat(43), n: 4, revision: "r", attempt: "t".repeat(43) }), keepSignIn: async () => "kept", settleSignIn: async () => true,
+}))
+
 // First-run setup in the Harbor 2 auth card (#3410): the gate, the field
 // errors and the server band. The request body and the redirect targets are
 // unchanged and pinned here so the redesign cannot move them.
 
 const nav = vi.hoisted(() => ({ router: { replace: vi.fn(), push: vi.fn() } }))
-const auth = vi.hoisted(() => ({ refresh: vi.fn() }))
+const auth = vi.hoisted(() => ({ refresh: vi.fn(), acceptSignIn: vi.fn(async () => true) }))
 vi.mock("next/navigation", () => ({ useRouter: () => nav.router }))
-vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ refresh: auth.refresh }) }))
+vi.mock("@/hooks/use-auth", () => ({ useAuth: () => ({ refresh: auth.refresh, acceptSignIn: auth.acceptSignIn }) }))
 vi.mock("@/lib/server-base", () => ({ serverFetch: vi.fn() }))
 
 beforeEach(() => {
@@ -104,10 +110,20 @@ describe("bootstrap card", () => {
     expect(serverFetch).toHaveBeenLastCalledWith("/api/v1/bootstrap", expect.objectContaining({
       method: "POST",
       redirect: "error",
-      body: JSON.stringify({ full_name: "Alex Johnson", email: "admin@example.test", password: "long-enough-pw", setup_token: setupCode }),
+      body: JSON.stringify({ full_name: "Alex Johnson", email: "admin@example.test", password: "long-enough-pw", setup_token: setupCode, sign_in: { slot: "s".repeat(43), n: 4, attempt: "t".repeat(43) } }),
     }))
     expect(auth.refresh).toHaveBeenCalledTimes(1)
     expect(nav.router.replace).toHaveBeenCalledWith("/onboarding")
+  })
+
+  it("sends the person to sign in when the browser did not keep the session", async () => {
+    await renderOpen()
+    vi.mocked(serverFetch).mockResolvedValueOnce(Response.json({ ok: true }))
+    auth.acceptSignIn.mockResolvedValueOnce(false)
+    fill()
+    await submit()
+    expect(nav.router.replace).toHaveBeenCalledWith("/login?registered=true")
+    expect(auth.refresh).not.toHaveBeenCalled()
   })
 
   it("hands a pending session to /login?registered=true", async () => {

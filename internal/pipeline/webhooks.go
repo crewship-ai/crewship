@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/encryption"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 )
 
 // ---------------------------------------------------------------------------
@@ -352,6 +353,10 @@ type SaveWebhookInput struct {
 	RotatePrevious  bool
 	PreviousSecret  string
 	PreviousExpires *time.Time
+
+	// SavedByUserID is the signed-in person who saves the webhook, "" for an
+	// agent or the server. The request body never names them.
+	SavedByUserID string `json:"-"`
 }
 
 // WebhookStore is the persistence + lookup layer for pipeline_webhooks.
@@ -455,8 +460,22 @@ func (s *WebhookStore) Save(ctx context.Context, in SaveWebhookInput) (*Webhook,
 		return nil, fmt.Errorf("%s: begin: %w", operation, err)
 	}
 	defer tx.Rollback()
-	if err := checkGenericTrigger(ctx, tx, in.WorkspaceID, in.TargetPipelineID, in.TargetPipelineVersion); err != nil {
+	if err := checkTriggerPublication(ctx, tx, in.WorkspaceID, in.TargetPipelineID, in.TargetPipelineVersion); err != nil {
 		return nil, err
+	}
+	// Switching a webhook off stays possible when its version may not run.
+	var stops bool
+	if in.ID != "" && !in.Enabled {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pipeline_webhooks
+			WHERE id = ? AND workspace_id = ? AND target_pipeline_id = ? AND target_pipeline_version IS ?)`,
+			in.ID, in.WorkspaceID, in.TargetPipelineID, in.TargetPipelineVersion).Scan(&stops); err != nil {
+			return nil, fmt.Errorf("update webhook: read target: %w", err)
+		}
+	}
+	if !stops {
+		if err := checkTriggerVersion(ctx, tx, in.WorkspaceID, in.TargetPipelineID, in.TargetPipelineVersion); err != nil {
+			return nil, err
+		}
 	}
 
 	if in.ID == "" {
@@ -487,6 +506,9 @@ INSERT INTO pipeline_webhooks (
 		if err != nil {
 			return nil, fmt.Errorf("insert webhook: %w", err)
 		}
+		if err := triggerauthor.Save(ctx, tx, triggerauthor.RoutineWebhook, id, in.WorkspaceID, in.SavedByUserID); err != nil {
+			return nil, err
+		}
 		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
@@ -514,6 +536,9 @@ WHERE id = ? AND deleted_at IS NULL`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update webhook: %w", err)
+	}
+	if err := triggerauthor.Save(ctx, tx, triggerauthor.RoutineWebhook, in.ID, in.WorkspaceID, in.SavedByUserID); err != nil {
+		return nil, err
 	}
 	if in.RotatePrevious {
 		if err := setPreviousSecretExec(ctx, tx, in.ID, in.PreviousSecret, in.PreviousExpires); err != nil {

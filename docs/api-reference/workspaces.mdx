@@ -31,7 +31,7 @@ Errors follow [RFC 7807 Problem Details](https://datatracker.ietf.org/doc/html/r
 | `DELETE` | [`/api/v1/workspaces/{workspaceId}/logo`](#workspace-logo) | Remove the workspace logo (`ADMIN+`) |
 | `GET` | [`/api/v1/workspaces/{workspaceId}/logo`](#workspace-logo) | Fetch the uploaded logo (any signed-in user) |
 | `GET` | [`/api/v1/workspaces/{workspaceId}/members`](#list-members) | All members of the workspace |
-| `POST` | [`/api/v1/workspaces/{workspaceId}/members`](#add-member) | Add an existing user by user ID |
+| `POST` | [`/api/v1/workspaces/{workspaceId}/members`](#add-member) | Add an existing user by user ID (instance administrators) |
 | `POST` | [`/api/v1/workspaces/{workspaceId}/members/provision`](#provision-member) | Create or add a member by email |
 | `DELETE` | [`/api/v1/workspaces/{workspaceId}/members/{memberId}`](#remove-member) | Remove a member (not the `OWNER`) |
 | `PATCH` | [`/api/v1/workspaces/{workspaceId}/members/{memberId}`](#change-member-role) | Change a member's role (`MANAGER+`, ladder-guarded) |
@@ -349,13 +349,15 @@ Returns all members of the workspace ordered by `created_at` ASC, joined to `use
 POST /api/v1/workspaces/{workspaceId}/members
 ```
 
-Adds an existing user to the workspace by user ID.
+Adds an existing user to the workspace by user ID. Only for an instance
+administrator: everybody else sends an [invitation](#create-invitation), which
+the person has to accept.
 
 <Tip>
 This takes a `user_id` and only a `user_id`. When all you have is an email address -- whether or not it already has an account -- use [Create invitation](#create-invitation): resolving an address to a user id here would hand every `OWNER`/`ADMIN` the account-existence oracle that signup no longer answers.
 </Tip>
 
-**Auth:** `OWNER` or `ADMIN` (`canRole "manage"`).
+**Auth:** instance administrator who is also `OWNER` or `ADMIN` of the workspace.
 
 **Request body:**
 
@@ -377,7 +379,7 @@ This takes a `user_id` and only a `user_id`. When all you have is an email addre
 |---|---|
 | `400` | Missing `user_id`, invalid `role` |
 | `402` | Reserved for future license limits; currently unlimited |
-| `403` | Caller not `OWNER`/`ADMIN`, or tried to assign `ADMIN` without being `OWNER` |
+| `403` | Caller does not administer the instance or the workspace, or tried to assign `ADMIN` without being `OWNER`. Without instance rights the answer is the same for every `user_id` |
 | `404` | `user_id` does not match any user |
 | `409` | User is already a member |
 
@@ -391,10 +393,15 @@ Current releases allow unlimited members and do not return this license error. R
 POST /api/v1/workspaces/{workspaceId}/members/provision
 ```
 
-Creates an account when the email is new, adds it to the workspace, and returns
-a one-time setup URL. Existing users are not given a setup URL; they must
-already control their account. The URL expires after seven days. The instance
-URL must be configured or discoverable by the server.
+For an instance administrator: creates an account when the email is new, adds
+it to the workspace, and returns a one-time setup URL. Existing users are not
+given a setup URL; they must already control their account. The URL expires
+after seven days. The instance URL must be configured or discoverable by the
+server.
+
+For every other caller the request becomes an [invitation](#invitations). The
+answer is `202 Accepted`, the same whether or not the address has an account.
+Nobody is added until they accept.
 
 **Auth:** `OWNER` or `ADMIN` (`canRole "manage"`).
 
@@ -410,7 +417,12 @@ An account that is OWNER or ADMIN in any workspace is refused (409), even if
 unclaimed. Trusted mode requires empty rights. Routine run rights also require
 the appropriate agent grants; project list and read are independent.
 
-**Response:** `201 Created`
+**Response for an invitation:** `202 Accepted`. `delivery` is `email` when the
+invited address gets the link, or `administrator` when an instance administrator
+has to approve it; `contacts` then names whom to ask. Inviting an ADMIN needs
+`"confirm_admin": true`.
+
+**Response for an instance administrator:** `201 Created`
 
 ```json
 {
@@ -680,7 +692,11 @@ Returns the resolved capabilities for **every** member of the workspace in one r
 
 ## Invitations
 
-Invitations issue a token-gated link that the recipient redeems via the auth flow. They expire after 7 days.
+An invited person has no access until they accept while signed in with the
+invited address. Two things prove the address: the link that Crewship mails to
+it, or the approval of an instance administrator on a server that sends no
+email. The link is never part of a response, a log or the journal. Invitations
+expire after 7 days.
 
 ### List invitations
 
@@ -740,9 +756,9 @@ confirm the account-wide restriction. Accounts that own or administer any
 workspace cannot become Guests. A stale matching Guest invitation returns
 409 with `code: invitation_changed`; no partial account/membership is committed.
 
-**Response:** `201 Created` -- invitation object with the freshly minted `wi1_` plus 64 lowercase hex proof (returned only by creation or explicit reissue). New stored values are `sha256:v1:` plus the SHA256 hex digest of the entire proof.
+**Response:** `201 Created` -- the invitation with an empty `token`, `delivery` and, without email, `contacts`. Inviting an `ADMIN` needs `"confirm_admin": true`.
 
-On upgrade, legacy unaccepted links stored as raw tokens are invalidated. An authorized inviter must create a new invitation for the same email or explicitly reissue the pending row; the newly returned link can then be accepted. Accepted historical invitations and new versioned hash proofs are preserved.
+The upgrade to `v0.1.0-rc.6` cancels every invitation that was not accepted, because earlier versions gave the link to the people who run the workspace. The list shows them as revoked with `cancelled_by_upgrade: true`. Invite again.
 
 Signup redeems only the presented matching proof; ordinary signup gets its own workspace. Existing accounts explicitly accept through `/join` or the authenticated acceptance endpoint. Admission rechecks the inviter's live trusted OWNER/ADMIN authority (ADMIN invitations need OWNER), recipient identity, parsed expiry, workspace and pending state. Different existing membership roles conflict without consuming the invitation; no role is silently upgraded.
 
@@ -752,7 +768,7 @@ Signup redeems only the presented matching proof; ordinary signup gets its own w
 POST /api/v1/workspaces/{workspaceId}/invitations/{invitationId}/reissue
 ```
 
-No request body. A current trusted OWNER/ADMIN rotates an unaccepted proof and returns `200` with a fresh invitation object/link. ADMIN invitations require OWNER. Expired invitations may be reissued; current membership conflicts return `409`. Old proof is immediately invalid. Nothing is mailed.
+No request body. A current trusted OWNER/ADMIN rotates an unaccepted proof and returns `200` with the invitation, without the proof. ADMIN invitations require OWNER. Expired invitations may be reissued; current membership conflicts return `409`. Old proof is immediately invalid. The new link goes to the invited address, or the invitation waits for a new approval by an instance administrator.
 
 ### Revoke invitation
 
@@ -1598,6 +1614,8 @@ that JSON. Rejected decisions follow the wait step's failure behavior.
 { "ok": true, "approved": true }
 ```
 
+`"queue_paused": true` is added when the approved run stays parked until an administrator resumes the queue, for example after a restore. It is never sent as `false` and never for a rejection, so a missing field says nothing about the queue. An administrator sees what is on hold with `crewship admin instance holds list` and resumes it by the key shown there: `crewship admin instance holds resume <key>`. Resuming `queue` does not end a hold with the key `all`, and resuming `all` ends every hold.
+
 | Status | Condition |
 |---|---|
 | `400` | Missing `token` or invalid body |
@@ -1774,7 +1792,7 @@ DELETE /api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}
 ```
 
 <Warning>
-Soft delete. In-flight scheduled runs finish; no new runs fire.
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
 </Warning>
 
 **Auth:** `OWNER` or `ADMIN` (`canRole "delete"`).

@@ -604,6 +604,24 @@ func TestExportCrewConfig_FetchError(t *testing.T) {
 	}
 }
 
+// Without the configuration an export would clear the crew when applied, and the
+// privilege controls would be merged onto nothing.
+func TestCrewConfigHiddenFromReader(t *testing.T) {
+	stub := covSetupCli5(t)
+	stub.OnGet("/api/v1/crews/"+covCrewIDCli5, clitest.JSONResponse(200, map[string]any{
+		"id": covCrewIDCli5, "name": "B", "slug": "b",
+		"environment": map[string]any{"configuration_visible": false, "configured": true, "privileged": true, "features": []string{}, "tools": []any{}},
+	}))
+	client := newAPIClient()
+	if err := exportCrewConfig(client, covCrewIDCli5); err == nil || !strings.Contains(err.Error(), crewConfigHiddenNote) {
+		t.Errorf("export: %v", err)
+	}
+	info, err := fetchCrewInfo(client, covCrewIDCli5)
+	if err != nil || !info.Environment.hidden() || !info.Environment.Privileged {
+		t.Errorf("crew info: %+v %v", info, err)
+	}
+}
+
 func TestSetCrewConfig_MiseFileMissing(t *testing.T) {
 	covSetupCli5(t)
 	client := newAPIClient()

@@ -233,7 +233,7 @@ func TestProvisioningLatestIndependentCrewsStopWhileRateLimited(t *testing.T) {
 		t.Fatal("pending builds did not stop")
 	}
 	for _, id := range ids {
-		if job := h.jobs[id]; job.Status != "failed" || !strings.Contains(job.Error, "canceled") {
+		if job := h.jobs[id]; job.Status != "failed" || !strings.Contains(job.Error, "it was stopped before it finished") {
 			t.Errorf("%s: %s %s", id, job.Status, job.Error)
 		}
 	}
@@ -274,7 +274,7 @@ func TestProvisioningRepairDuringFailure(t *testing.T) {
 					t.Fatalf("coalesce: %+v %v", r, err)
 				}
 				h.mu.Lock()
-				_, joined := h.coalesceBuildLocked(id, false)
+				_, joined := h.coalesceBuildLocked(id, false, false)
 				h.mu.Unlock()
 				if !joined || stale != initial {
 					t.Fatal("delayed request A did not join with its original snapshot")

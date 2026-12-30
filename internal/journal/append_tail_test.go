@@ -224,3 +224,19 @@ func TestAuditBackfillDamagedLegacyTailRefused(t *testing.T) {
 		t.Fatalf("backfill damage not reported repairable: %+v %v", result, err)
 	}
 }
+
+func TestPrepareEntryRoutineChatCopiesPayload(t *testing.T) {
+	ctx := WithRoutineChat(t.Context(), "origin_chat_id", "source")
+	for _, payload := range []map[string]any{nil, {"keep": 42, "origin_chat_id": "old"}} {
+		e, err := prepareEntry(ctx, Entry{WorkspaceID: "ws_test", Type: EntryInvitationCreated, ActorType: ActorSystem, Summary: "Routine", Payload: payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Payload["origin_chat_id"] != "source" {
+			t.Fatalf("missing origin: %v", e.Payload)
+		}
+		if payload != nil && (payload["origin_chat_id"] != "old" || e.Payload["keep"] != 42) {
+			t.Fatalf("copy changed payload: %v -> %v", payload, e.Payload)
+		}
+	}
+}

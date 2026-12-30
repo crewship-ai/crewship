@@ -631,7 +631,8 @@ done frame and emit no error body after credential loss. This does not permit
 restricted accounts to open terminals or widen their workspace access.
 
 Terminals additionally recheck the active account, live crew and workspace,
-trusted membership with MEMBER-or-higher role, and global restricted-profile
+trusted membership with MEMBER-or-higher role, crew membership (workspace
+OWNER/ADMIN excepted, as for the crew's files), and global restricted-profile
 ceiling in one fresh SQL snapshot before each PTY input/output data frame,
 resize or pong, and resource-bound info/error response. Container preparation
 is followed by another check before starting the PTY. Database errors refuse

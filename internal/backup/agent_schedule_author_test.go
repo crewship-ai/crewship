@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/pipeline"
@@ -87,7 +88,7 @@ func TestAgentScheduleAuthor_WorkspaceCopyReachesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := backup.RestoreBackup(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "schedule-author-copy"})
+	res, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "schedule-author-copy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,5 +118,77 @@ func TestAgentScheduleAuthor_WorkspaceCopyReachesNothing(t *testing.T) {
 	}
 	if got := scheduleStopped(t, db, ws); got != "" {
 		t.Fatalf("copying stopped the source's schedule: %q", got)
+	}
+}
+
+// What a person did to an agent's schedule holds after a restore, in the same
+// workspace and in a copy, where nobody is known to have made the schedule.
+func TestAgentSchedule_ARestoreKeepsWhatAPersonDid(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	for _, q := range []string{
+		`INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('pl_edited','` + ws + `','edited','E','{"dsl_version":"1.0","name":"e","steps":[]}','h'),('pl_deleted','` + ws + `','deleted','D','{"dsl_version":"1.0","name":"d","steps":[]}','h')`,
+		`INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr,creator_kind,creator_setup_sha256,deleted_at,enabled)
+ VALUES('ps_edited','` + ws + `','edited','pl_edited','0 9 * * *','agent','person',NULL,1),('ps_deleted','` + ws + `','deleted','pl_deleted','0 9 * * *','agent',NULL,'2026-12-01T00:00:00.000Z',0)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	const passphrase = "agent-schedule-copy-123"
+	actor := backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"}
+	created, err := backup.CreateBackup(t.Context(), db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Passphrase: passphrase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "agent-schedule-copy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump, err := backup.DumpWorkspace(t.Context(), db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := openMigratedDB(t)
+	if err := backup.RestoreDump(t.Context(), same, dump); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		db *sql.DB
+		ws string
+	}{"copy": {db, res.RestoredWorkspaceID}, "same": {same, ws}} {
+		edited := pipeline.ScheduleKeptPerson
+		if name == "copy" {
+			edited = pipeline.ScheduleKeptOff // a restore switches it off
+		}
+		for slug, want := range map[string]string{"edited": edited, "deleted": pipeline.ScheduleKeptDeleted} {
+			store := pipeline.NewStore(c.db)
+			p, err := store.GetBySlug(t.Context(), c.ws, slug)
+			if err != nil {
+				t.Fatal(name, slug, err)
+			}
+			now, none := time.Now().UTC(), ""
+			trigger := &pipeline.TriggerInput{Kind: pipeline.TriggerKindSchedule, CronExpr: "*/5 * * * *", CreatorKind: pipeline.ScheduleCreatorAgent, Agent: &pipeline.ScheduleAgent{Crew: p.AuthorCrewID}}
+			_, _, err = store.SaveWithTrigger(t.Context(), pipeline.SaveInput{WorkspaceID: c.ws, Slug: slug, Name: slug, OwnerCrewID: &none,
+				DefinitionJSON: `{"dsl_version":"1.0","name":"r","steps":[{"id":"t","type":"transform","transform":{"input":"\"x\"","expression":"."}}]}`,
+				Author:         pipeline.AuthorMeta{UserID: "u_admin", Via: pipeline.AuthoredViaUser}, LastTestRunAt: &now, LastTestRunPassed: true}, trigger)
+			if err != nil || trigger.Kept == nil || trigger.Kept.Reason != want {
+				t.Errorf("%s, %s: %+v %v", name, slug, trigger.Kept, err)
+			}
+			if slug != "deleted" {
+				continue
+			}
+			// A person plans it again right there, and the refusal is over.
+			schedules := pipeline.NewScheduleStore(c.db)
+			if _, err := c.db.ExecContext(t.Context(), `INSERT OR IGNORE INTO workspace_members(id,workspace_id,user_id,role) VALUES('m_again_`+name+`',?,'u_admin','OWNER')`, c.ws); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := schedules.SaveValidated(t.Context(), pipeline.SaveScheduleInput{WorkspaceID: c.ws, Name: "again", TargetPipelineID: p.ID, CronExpr: "0 9 * * *", Enabled: true, CreatorKind: pipeline.ScheduleCreatorHuman, CreatorUserID: "u_admin"}); err != nil {
+				t.Fatal(name, err)
+			}
+			if _, err := schedules.SaveValidated(t.Context(), pipeline.SaveScheduleInput{WorkspaceID: c.ws, Name: "beside", TargetPipelineID: p.ID, CronExpr: "0 10 * * *", Enabled: true, CreatorKind: pipeline.ScheduleCreatorAgent, Agent: &pipeline.ScheduleAgent{Crew: p.AuthorCrewID}}); err != nil {
+				t.Errorf("%s: after a person planned it again: %v", name, err)
+			}
+		}
 	}
 }

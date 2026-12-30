@@ -37,10 +37,15 @@ func localReleaseAPI(t *testing.T, handler http.HandlerFunc) {
 	t.Setenv("GITHUB_TOKEN", "")
 }
 
+const versionTagsPath = "/repos/crewship-ai/crewship/git/matching-refs/tags/v"
+
 func TestExplicitCheckBypassesPassiveOptOutAndCachedTarget(t *testing.T) {
-	for _, tc := range []struct{ current, latest, path, query string }{
-		{"1.0.0", "v2.0.0", "/repos/crewship-ai/crewship/releases/latest", ""},
-		{"1.0.0-beta.1", "v1.0.0-beta.2", "/repos/crewship-ai/crewship/releases", "per_page=5"},
+	for _, tc := range []struct {
+		current, latest, path string
+		requests              int32
+	}{
+		{"1.0.0", "v2.0.0", "/repos/crewship-ai/crewship/releases/latest", 1},
+		{"1.0.0-beta.1", "v1.0.0-beta.2", "/repos/crewship-ai/crewship/releases/tags/v1.0.0-beta.2", 2},
 	} {
 		t.Run(tc.current, func(t *testing.T) {
 			withTempHome(t)
@@ -49,7 +54,11 @@ func TestExplicitCheckBypassesPassiveOptOutAndCachedTarget(t *testing.T) {
 			var hits atomic.Int32
 			localReleaseAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				hits.Add(1)
-				if r.URL.Path != tc.path || r.URL.RawQuery != tc.query || r.Header.Get("User-Agent") != "crewship-update-check" {
+				if tc.requests == 2 && r.URL.Path == versionTagsPath {
+					_, _ = w.Write([]byte(`[{"ref":"refs/tags/` + tc.latest + `"}]`))
+					return
+				}
+				if r.URL.Path != tc.path || r.URL.RawQuery != "" || r.Header.Get("User-Agent") != "crewship-update-check" {
 					t.Errorf("wrong update request: %s %v", r.URL, r.Header)
 				}
 				_, _ = w.Write([]byte(`{"tag_name":"` + tc.latest + `","body":"release notes","html_url":"https://example.test/release"}`))
@@ -58,10 +67,10 @@ func TestExplicitCheckBypassesPassiveOptOutAndCachedTarget(t *testing.T) {
 			if err != nil || result == nil || result.Latest != tc.latest || !result.Newer || result.Current != tc.current || result.Notes != "release notes" || result.URL != "https://example.test/release" || result.CheckedAt.IsZero() {
 				t.Fatalf("explicit result: %#v %v", result, err)
 			}
-			if hits.Load() != 1 {
+			if hits.Load() != tc.requests {
 				t.Fatalf("explicit check ignored network: %d", hits.Load())
 			}
-			if result, err := Check(t.Context(), tc.current); err != nil || result != nil || hits.Load() != 1 {
+			if result, err := Check(t.Context(), tc.current); err != nil || result != nil || hits.Load() != tc.requests {
 				t.Fatalf("passive opt-out ignored: %#v %v", result, err)
 			}
 		})
@@ -75,6 +84,10 @@ func TestPassiveCheckFetchesAndReusesCurrentChannelCache(t *testing.T) {
 			t.Setenv("CREWSHIP_SKIP_UPDATE_CHECK", "")
 			var hits atomic.Int32
 			localReleaseAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == versionTagsPath {
+					_, _ = w.Write([]byte(`[{"ref":"refs/tags/v2.0.0"}]`))
+					return
+				}
 				hits.Add(1)
 				_, _ = w.Write([]byte(`{"tag_name":"v2.0.0","html_url":"https://example.test/release"}`))
 			})

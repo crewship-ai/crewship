@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -59,7 +60,12 @@ func (s *Store) Create(ctx context.Context, a Automation) (Automation, error) {
 	if err != nil {
 		return Automation{}, fmt.Errorf("automation: marshal action: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Automation{}, fmt.Errorf("automation: begin insert: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO automations (
     id, workspace_id, name, enabled, event_type, matcher_json,
     action_kind, action_config_json, debounce_seconds, max_per_hour,
@@ -70,13 +76,25 @@ INSERT INTO automations (
 		nullStr(a.CreatedBy), tsformat.Format(now), tsformat.Format(now)); err != nil {
 		return Automation{}, fmt.Errorf("automation: insert: %w", err)
 	}
+	if err := triggerauthor.Save(ctx, tx, triggerauthor.Automation, a.ID, a.WorkspaceID, a.SavedByUserID); err != nil {
+		return Automation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Automation{}, fmt.Errorf("automation: commit insert: %w", err)
+	}
 	return a, nil
 }
 
 // Get returns one automation inside workspaceID. A row that belongs to
 // another workspace, or that was soft-deleted, is ErrNotFound.
 func (s *Store) Get(ctx context.Context, workspaceID, id string) (Automation, error) {
-	row := s.db.QueryRowContext(ctx,
+	return getAutomation(ctx, s.db, workspaceID, id)
+}
+
+func getAutomation(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, workspaceID, id string) (Automation, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT `+automationColumns+` FROM automations
 		 WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, id, workspaceID)
 	a, err := scanAutomation(row)
@@ -149,11 +167,30 @@ type Patch struct {
 	Action          *Action
 	DebounceSeconds *int
 	MaxPerHour      *int
+
+	// SavedByUserID is the signed-in person behind the change, "" for an agent
+	// or the server.
+	SavedByUserID string `json:"-"`
+}
+
+// setsWhatRuns reports a change of when the rule fires or what it starts.
+// Turning it on or off, renaming it and its limits change nobody who answers
+// for it, as for a schedule.
+func (p Patch) setsWhatRuns() bool {
+	return p.EventType != nil || p.Matcher != nil || p.Action != nil
 }
 
 // Update applies a sparse patch and returns the stored row.
 func (s *Store) Update(ctx context.Context, workspaceID, id string, p Patch) (Automation, error) {
-	cur, err := s.Get(ctx, workspaceID, id)
+	// Update writes the entire merged rule. Take the immediate transaction
+	// before reading so a rename cannot restore an older action while leaving
+	// the newer action's editor in trigger_authors.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Automation{}, fmt.Errorf("automation: begin update: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	cur, err := getAutomation(ctx, tx, workspaceID, id)
 	if err != nil {
 		return Automation{}, err
 	}
@@ -190,7 +227,7 @@ func (s *Store) Update(ctx context.Context, workspaceID, id string, p Patch) (Au
 		return Automation{}, fmt.Errorf("automation: marshal action: %w", err)
 	}
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 UPDATE automations
 SET name = ?, enabled = ?, event_type = ?, matcher_json = ?,
     action_kind = ?, action_config_json = ?, debounce_seconds = ?, max_per_hour = ?,
@@ -204,6 +241,14 @@ WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Automation{}, ErrNotFound
+	}
+	if p.setsWhatRuns() {
+		if err := triggerauthor.Save(ctx, tx, triggerauthor.Automation, id, workspaceID, p.SavedByUserID); err != nil {
+			return Automation{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Automation{}, fmt.Errorf("automation: commit update: %w", err)
 	}
 	cur.UpdatedAt = now
 	return cur, nil

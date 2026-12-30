@@ -70,6 +70,7 @@ var responseShapeContracts = []struct {
 	{name: "CredentialAgentDeliveryExceptionView", pointer: "/components/schemas/CredentialAgentDeliveryExceptionView", value: credentialModeExceptionView{}},
 	{name: "CredentialAgentDeliveryException", pointer: "/components/schemas/CredentialAgentDeliveryException", value: agentDeliveryExceptionResponse{}},
 
+	{name: "WorkflowWaitpointDecidedV1", pointer: "/components/schemas/WorkflowWaitpointDecidedV1", value: waitpointDecided{}},
 	{name: "RoutineTagReceiptV1", pointer: "/components/schemas/RoutineTagReceiptV1", value: routineTagReceipt{}},
 	{name: "MemoryEntryResponse", pointer: "/components/schemas/MemoryEntryResponse", value: MemoryEntryResponse{}},
 	{name: "ChatMemorySave", pointer: "/components/schemas/ChatMemorySave", value: ChatMemorySave{}},
@@ -572,6 +573,7 @@ var responseShapeContracts = []struct {
 	// ── Agent credential readiness (#2183) ─────────────────────────────────
 	{name: "AgentCredentialReadiness", pointer: "/components/schemas/RemainingAgentCredentialReadinessV1", value: agentCredentialReadinessResponse{}},
 	{name: "AgentCredentialReadiness.model_credential", pointer: "/components/schemas/RemainingAgentCredentialReadinessV1/properties/model_credential", value: agentModelCredential{}},
+	{name: "GET, PUT and DELETE /api/v1/agents/{agentId}/approval-owner", pointer: "/components/schemas/RemainingAgentApprovalOwnerV1", value: approvalOwnerResponse{}},
 	// ── The durable work ledger (§9) ───────────────────────────────────────
 	// Every field on these views is emitted unconditionally, so `required` is
 	// the whole field set. That matters most for WorkCancelResponse: `outcome`

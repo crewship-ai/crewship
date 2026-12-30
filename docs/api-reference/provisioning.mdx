@@ -226,6 +226,7 @@ GET /api/v1/crews/{crewId}/provision
 ```json
 {
   "status": "running",
+  "environment": {"configuration_visible": true, "configured": true, "privileged": false, "features": ["ghcr.io/devcontainers/features/node:1"], "tools": []},
   "devcontainer_config": "{\"image\":\"…\",\"features\":{…}}",
   "cached_image": null,
   "config_hash": "a1b2c3d4e5f6…",
@@ -251,7 +252,8 @@ GET /api/v1/crews/{crewId}/provision
 
 | Field | When present | Meaning |
 |---|---|---|
-| `devcontainer_config` | always | The **effective** devcontainer JSON: the crew's own `devcontainer_config`, or the built-in default when the crew never set one. |
+| `environment` | always | A summary for everyone who sees the crew, described under [crews](/api-reference/crews). |
+| `devcontainer_config` | caller may change the crew | The **effective** devcontainer JSON: the crew's own `devcontainer_config`, or the built-in default when the crew never set one. Returned only to an owner, an admin or a manager of this crew; left out for everyone else. |
 | `devcontainer_config_defaulted` | always | `true` when `devcontainer_config` is the built-in default rather than a config the crew set. |
 | `cached_image` | always | The currently selected image. On Docker this is the immutable local image ID (`sha256:…`) of the last successful build — the `crewship-cache:*` tag is only a cache lookup alias. Native build providers report the image tag. Null when nothing is built. |
 | `config_hash` | always | SHA-256 over (base image, devcontainer, mise, generated-build fingerprint, required adapter CLIs, provisioner schema version) used as the cache key — a newly required adapter CLI changes it, an agent on an already-covered adapter does not. |
@@ -261,10 +263,10 @@ GET /api/v1/crews/{crewId}/provision
 | `step` / `total` | active job | Numeric progress (e.g. `3 / 6`). The UI's `CrewProvisioningCard` renders a checklist from this pair. |
 | `message` | active job | Free-form short message for the current step. |
 | `steps` | active job | Ordered list of step labels for the whole pipeline. |
-| `log_tail` | active job | Trailing log lines (bounded) for inline display. |
+| `log_tail` | active job | Names of the latest steps (bounded) for inline display. It never holds the output of a command. |
 | `started_at` | active job | RFC3339 start time. |
 | `completed_at` | finished job | RFC3339 end time (only after `completed`/`failed`). |
-| `error` | failed job | Human-readable failure reason. |
+| `error` | failed job | The step, the number of the command, its exit code and the kind of failure. A command and its output are not included for any role. |
 
 ### Trigger provision
 
@@ -441,7 +443,7 @@ Idempotent — a crew that is already current transfers nothing, and one with no
 
 ## Cache image registry
 
-Inspect and prune the locally built `crewship-cache:*` images. This registry is **per-host, not per-workspace** — see [Tenancy](#tenancy).
+Inspect and prune the locally built `crewship-cache:*` images. The images are stored **per host**, but a workspace sees and deletes only the ones its own crews use — see [Tenancy](#tenancy).
 
 ### List cached images
 
@@ -471,11 +473,13 @@ GET /api/v1/cache/images
 | `tag` | string | The `crewship-cache:*` image tag. |
 | `size` | integer | Image size in bytes. |
 | `created_at` | integer | Image creation time as **Unix seconds** (from the Docker image summary), not an RFC3339 string. |
-| `referenced_by` | string[] | Slugs of live crews referencing this tag (workspace-scoped). |
+| `referenced_by` | string[] | Slugs of the live crews of your workspace that use the image. |
+| `used_by_another_workspace` | boolean | Present and `true` when crews of another workspace use the image too. Instance administrators only. |
+| `kept_for_rollback` | boolean | Present and `true` when no crew runs the image but one, in any workspace, can go back to it. Instance administrators only. |
 
-Requires the `read` role action (any workspace member). Returns `503` (`{ "error": "cache management not available (Docker client not configured)" }`) when no Docker client is wired, and `500` on a Docker `ImageList` failure.
+Requires the `read` role action (any workspace member). The list holds the images the crews of your workspace use, under the tags those crews name or this installation published their builds under. A tag of unclear origin is left out. An instance administrator gets every `crewship-cache:*` image on the host, including the ones no crew uses. Returns `503` (`{ "error": "cache management not available (Docker client not configured)" }`) when no Docker client is wired, and `500` on a Docker `ImageList` failure.
 
-Images orphaned from any crew (i.e. `referenced_by` is empty) are eligible for the GC sweeper. See [`CREWSHIP_CACHE_GC_AUTODELETE`](/configuration/environment#devcontainer-cache-gc).
+An empty `referenced_by` alone does not mean that an image is free: another workspace may use it, or a crew may still go back to it. An image is unused only when `used_by_another_workspace` and `kept_for_rollback` are absent as well. Unused images are eligible for the GC sweeper. See [`CREWSHIP_CACHE_GC_AUTODELETE`](/configuration/environment#devcontainer-cache-gc).
 
 ### Delete cached image
 
@@ -483,12 +487,14 @@ Images orphaned from any crew (i.e. `referenced_by` is empty) are eligible for t
 DELETE /api/v1/cache/images/{tag}
 ```
 
-**Auth:** Authenticated caller with the `delete` role action (ADMIN or OWNER). **Request:** `tag` path parameter and optional `force=true` query parameter; no body. **Response:** JSON deletion result with `tag` and `status`. **Statuses:** `200 OK`; `400` for an invalid tag, `403` for insufficient role, `409` when a referenced image is not forced, `500` for Docker removal failure, or `503` when Docker is not configured.
+**Auth:** Authenticated caller with the `delete` role action (ADMIN or OWNER). **Request:** `tag` path parameter and optional `force=true` query parameter; no body. **Response:** JSON deletion result with `tag` and `status`. **Statuses:** `200 OK`; `400` for an invalid tag, `403` for insufficient role, `404` for an image your workspace does not use, `409` when a referenced image is not forced or another workspace uses it too, `500` for Docker removal failure, or `503` when Docker is not configured.
 
-Removes a cached image. By default refuses to delete an image still referenced by a live crew (returns `409 Conflict`). Pass `?force=true` to delete anyway.
+Removes a cached image your workspace uses. By default refuses while a live crew uses it or can go back to it (returns `409 Conflict`). Pass `?force=true` to delete anyway.
+
+An image that only another workspace uses, or that no crew uses, answers `404` like one that does not exist, with or without `force`. An image that your crews share with another workspace is refused with `409`, also with `force`. Only an instance administrator can delete those.
 
 <Warning>
-  `?force=true` removes an image even while live crews reference it — their next agent run rebuilds from scratch.
+  `?force=true` removes the tag you named, even while live crews use the image. Other tags of the same image stay, and so does the image while it has one. A crew whose image is really gone has it built again before its next run.
 </Warning>
 
 Requires the `delete` role action (**OWNER, ADMIN** only — a `MANAGER` is rejected with `403`).
@@ -499,12 +505,13 @@ Requires the `delete` role action (**OWNER, ADMIN** only — a `MANAGER` is reje
 { "tag": "crewship-cache:a1b2c3d4e5f6", "status": "deleted" }
 ```
 
-A `409 Conflict` body lists the referencing crew slugs under `referenced_by`. The reference check is **host-global** — it counts crews in *any* workspace, so an image another tenant still uses cannot be force-free-deleted by accident:
+A `409 Conflict` body names the crews of your own workspace under `referenced_by`. That another workspace uses the image is said without naming its crews:
 
 ```json
 {
-  "error": "image is referenced by live crews; pass ?force=true to delete anyway",
-  "referenced_by": ["backend"]
+  "error": "image is also used by another workspace; only an instance administrator can delete it",
+  "referenced_by": ["backend"],
+  "used_by_another_workspace": true
 }
 ```
 
@@ -514,7 +521,8 @@ A `409 Conflict` body lists the referencing crew slugs under `referenced_by`. Th
 |---|---|
 | 400 | Empty `tag`, or `tag` outside the `crewship-cache:` namespace (`{ "error": "only crewship-cache:* tags may be deleted" }`). |
 | 403 | Caller is below the `ADMIN` role. |
-| 409 | Image still referenced by a live crew and `?force=true` not set. |
+| 404 | No such image, or not one your workspace uses. |
+| 409 | A live crew uses the image and `?force=true` is not set, another workspace uses it too, or it is being built. |
 | 500 | Docker `ImageRemove` failed. |
 | 503 | Docker client not configured (`{ "error": "cache management not available (Docker client not configured)" }`). |
 
@@ -523,7 +531,7 @@ A `409 Conflict` body lists the referencing crew slugs under `referenced_by`. Th
 ## Tenancy
 
 - `crewId` on the provision-status / trigger / rebuild / restart-agents routes is validated against the session workspace via the `crews.workspace_id` SELECT; a crew in another workspace returns `404`.
-- The cache image registry is **per-host, not per-workspace** — operators sharing a Docker daemon will see each other's tags, and the cache routes do **not** workspace-scope the `{tag}` path param. `GET /cache/images` scopes only the `referenced_by` annotation to the caller's workspace; `DELETE /cache/images/{tag}` deliberately checks references **across all workspaces** so a tag another tenant depends on cannot be deleted without `?force=true`. There is no cross-tenant `404` on a `{tag}` — the tag namespace is shared by design.
+- Cache images are stored **per host** and crews of several workspaces can share one. A workspace sees only the images its own crews use, under the tags they built, and only its own crews' names. Another workspace's image and one that no crew uses answer the same `404` as an unknown tag. A shared image can be deleted only by an instance administrator, who also sees the whole inventory. Use is decided by the crew's workspace, not by its name, and is checked again right before the deletion, forced or not.
 
 ## Related
 

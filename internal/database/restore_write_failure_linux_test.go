@@ -61,7 +61,7 @@ func TestRestoreWriteFailureLeavesOnlyOriginalFiles(t *testing.T) {
 						t.Errorf("restore process file-size limit: %v", err)
 					}
 				}()
-				return RestoreSnapshot(live, snapshot)
+				return swapOnly(live, snapshot)
 			}()
 			if !errors.Is(failure, syscall.EFBIG) {
 				t.Fatalf("failed write was not reported: %v", failure)

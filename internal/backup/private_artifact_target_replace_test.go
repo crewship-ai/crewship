@@ -45,7 +45,7 @@ func TestPrivateArtifactTargetWorkspaceReplace(t *testing.T) {
 				replacementExec(t, f.db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('unrelated-private-agent','unrelated-private-workspace','unrelated-private-crew','Other agent','other-private')`)
 				replacementExec(t, f.db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility,private_artifact_author_user_id) VALUES('unrelated-private-chat','unrelated-private-workspace','unrelated-private-agent','u_admin','private','u_admin')`)
 			}
-			_, err = backup.RestoreBackup(t.Context(), f.db, backup.RestoreOptions{
+			_, err = backup.RestoreConfirmed(t.Context(), f.db, backup.RestoreOptions{
 				Path: bundle.Path, Identities: []age.Identity{f.identity}, Replace: true,
 				Actor: backup.Actor{UserID: "u_admin", Role: "OWNER"}, ConversationRoot: f.paths.Output,
 			})

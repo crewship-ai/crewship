@@ -208,3 +208,15 @@ describe("<TraceStepNode> foreach subtitle", () => {
     expect(screen.getByText("loop")).toBeInTheDocument()
   })
 })
+
+describe("what the activity view says after a decision", () => {
+  it.each([
+    [true, true, "Approved. Waiting for an administrator to resume the queue."], [true, false, "Approved"], [true, undefined, "Approved"], [false, true, "Denied"],
+  ])("approved %s, paused %s: %s", async (approved, queuePaused, text) => {
+    vi.mocked(toast.success).mockClear()
+    vi.mocked(waitpointDecide).mockResolvedValue({ ok: true, queuePaused })
+    renderWaitNode("waiting")
+    fireEvent.click((approved ? approveBtn() : denyBtn())!)
+    await waitFor(() => expect(vi.mocked(toast.success).mock.calls[0]?.[0]).toBe(text))
+  })
+})

@@ -12,7 +12,8 @@ tag: Stable
 
 ```bash
 crewship run <agent-slug> [prompt] [flags]
-crewship run list [--page <number>]
+crewship run list --view running_agents [--limit <size>]
+crewship run list [--status <status>] [--agent <slug-or-id>] [--mission <id-or-identifier>] [--trigger <type>] [--tag <tag>] [--limit <size>] [--page <number>]
 crewship run insights
 ```
 
@@ -219,7 +220,8 @@ crewship run daniel "long-running task"
 SIGTERM is handled like Ctrl-C, so `timeout 10m crewship run …`, a CI runner
 or a supervisor stops the run server-side instead of orphaning it. A confirmed
 stop exits 0 with whatever output arrived. If no confirmation arrives within
-30 seconds the command exits non-zero. To stop a run from another terminal, use
+30 seconds, or the connection is lost first, the command exits non-zero: the
+agent may still be working. To stop a run from another terminal, use
 [`crewship chat stop`](/cli/chat).
 
 ### Queue when the agent is busy
@@ -306,7 +308,32 @@ Saved bytes are sanitised — any ANSI / OSC sequences a tool result emitted are
 
 The command shows one page at a time, starting at page 1. The server defaults
 to 50 runs per page. Use `crewship run list --page 2` for the next page.
-The `--page` flag accepts integers from 1 to 1,000,000.
+The `--page` flag accepts integers from 1 to 1,000,000. Set `--limit` to
+choose the page size (1–100). Keep the same filters and page size when
+requesting subsequent pages.
+
+Use `crewship run list --view running_agents --limit 10` to see running agent
+runs only. This view has a fixed selection and accepts neither list filters
+nor `--page`, including an explicit `--page 1`.
+
+With `--format json`, `run list` still returns an array. Both `run list` and
+`run get` preserve `mission_id`, `mission_identifier`, `crew_slug`, `pipeline_slug`
+and `pipeline_status` when the server supplies them. Older runs can omit them.
+
+For the regular list, the server applies all supplied filters before pagination.
+
+| Flag | Match |
+|------|-------|
+| `--status` | `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `TIMEOUT`. The CLI uppercases the value. |
+| `--agent` | Agent slug or ID. |
+| `--mission` | Mission ID or issue identifier such as `ENG-4`. The command fails if the mission cannot be found in this workspace. |
+| `--trigger` | Exact trigger type, including case. |
+| `--tag` | One exact value in the run's `metadata.tags` array. |
+
+```bash
+crewship run list --agent viktor --status failed --limit 10 --page 2 --format json
+crewship run list --mission ENG-4 --trigger MANUAL --tag 'release candidate'
+```
 
 ```bash
 crewship run list
@@ -423,12 +450,13 @@ behind the live run with `queued_reason: agent_busy` and drained by the
 completion pump instead. Prefer that route when you want work to wait its turn
 rather than be rejected.
 
-A dropped WebSocket connection mid-run exits non-zero so wrapping scripts (`crewship run x "y" || alert`) catch it.
+A dropped WebSocket connection mid-run exits non-zero, also with `--no-stream`, which prints the part of the reply that arrived, so wrapping scripts (`crewship run x "y" || alert`) catch it.
 
 ## Common errors
 
 - **`prompt is required (provide as argument, --prompt flag, or use --interactive)`** — every path requires content unless you're starting a REPL.
 - **`ws read: ...`** — the WebSocket dropped before `done`. Most often a server restart.
+- **`connection closed before the reply was complete: ...`** — the same with `--no-stream`. The part of the reply that arrived is printed, and `--save` writes no file.
 - **`agent error: <message>`** — the model or a tool returned a hard error event. The exit code is non-zero and the message is sanitised before display.
 - **`agent busy: <message>`** — the agent already had a live run, so this message was rejected and never reached it. Nothing ran and nothing was persisted; send it again once the agent is free. Exits `9`, so a script can tell it from a failed run.
 - **`server at capacity: <message>`** — the agent was free, but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), so the message did not run. In a private chat it is kept as not run. Try again in a moment, or pass `--queue-if-busy` to wait in the queue. Exits `9`, like a busy agent.

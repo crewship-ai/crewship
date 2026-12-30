@@ -8,7 +8,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, tryRefresh } from "@/lib/api-fetch"
 import { getBearerToken } from "@/lib/server-base"
 import type { VersionFile } from "@/lib/pages/version-files"
-import { assertWorkspaceRequest, captureWorkspaceRequest } from "@/lib/workspace-availability"
+import { assertWorkspaceRequest, captureWorkspaceRequest, SessionChangedError } from "@/lib/workspace-availability"
 
 export interface ArtifactFile { path: string; content: string; media_type: string }
 export type ArtifactAuthorKind = "human" | "agent"
@@ -78,6 +78,7 @@ export function useArtifactProject(workspace: string, slug: string, version?: nu
     if(scope.refreshedAt===undefined||now<scope.refreshedAt||now-scope.refreshedAt>=5*60_000){
      const refreshed=await tryRefresh()
      assertActive();assertWorkspaceRequest(captured)
+     if(refreshed==="session_changed")throw new SessionChangedError()
      if(refreshed!=="ok")throw Object.assign(new Error("Could not confirm fresh authentication. Your draft is preserved."),{status:refreshed==="auth_failed"?401:503})
      scope.refreshedAt=Date.now()
     }

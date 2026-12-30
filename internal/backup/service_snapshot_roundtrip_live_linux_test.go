@@ -185,7 +185,7 @@ func TestLiveEncryptedQuotaBackupRestoresTwoOwnersFreshGenerations(t *testing.T)
 	if !result.Manifest.Encryption.Enabled || result.Manifest.Contents.ServiceSnapshots != 2 {
 		t.Fatal("encrypted physical snapshots missing")
 	}
-	restored, err := RestoreBackup(ctx, destination.db, RestoreOptions{Path: result.Path, Passphrase: passphrase, Actor: covAdminActor(), ServiceSnapshots: destination.runtime})
+	restored, err := RestoreConfirmed(ctx, destination.db, RestoreOptions{Path: result.Path, Passphrase: passphrase, Actor: covAdminActor(), ServiceSnapshots: destination.runtime})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,8 +203,8 @@ func TestLiveEncryptedQuotaBackupRestoresTwoOwnersFreshGenerations(t *testing.T)
 		if err := destination.db.QueryRow(`SELECT COUNT(*) FROM access_grants g JOIN workspace_members m ON m.id=g.member_id WHERE m.user_id=? AND g.agent_id=?`, users[1-i], agents[i]).Scan(&foreignGrant); err != nil {
 			t.Fatal(err)
 		}
-		if ownMembership != 1 || ownGrant != 1 || foreignGrant != 0 {
-			t.Fatal("restored membership/grants changed audience")
+		if ownMembership != 0 || ownGrant != 0 || foreignGrant != 0 {
+			t.Fatal("a restore let somebody in")
 		}
 		var body, state string
 		var version int64

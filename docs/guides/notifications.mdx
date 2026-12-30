@@ -141,6 +141,8 @@ Every cell's state is `off` (default) or `immediate`. A `digest` value is legal 
 
 ## Channel types
 
+A notice about a finished run goes to everyone behind the channel, so for a run an agent started from a person's chat it names the routine, the run and its status and links to the run, without the output. People who can read the chat open the output in Crewship.
+
 ### Webhook (signed)
 
 A webhook channel POSTs a JSON payload to your URL and signs it so you can verify the request really came from your Crewship instance.
@@ -155,6 +157,8 @@ A webhook channel POSTs a JSON payload to your URL and signs it so you can verif
   "triggered_by": "user_42"
 }
 ```
+
+For a run from a person's chat, `output_preview` is left out and `url` links to the run.
 
 Headers:
 
@@ -356,6 +360,18 @@ Setting a template is **ADMIN+**: a preference is "do I want to hear about this"
 Every author-influenced field of a notification — title, body, link labels and every value in `vars`, including nested ones — is passed through the secret **scrubber** (the same redaction the `notify` step uses) before it leaves the instance. Bodies are additionally capped. API keys and tokens in a run's output, a journal summary or an agent's reply never reach a webhook body, an email, or a chat message.
 
 Redaction is a property of delivering a message, applied once for every producer. It is not something a caller opts into: a producer that starts carrying a new fact is covered by default rather than when someone remembers.
+
+### When only a prompt is sent
+
+A mailbox or a chat channel is outside Crewship, so most notifications are a prompt with a link, such as "An approval is waiting for you". The names, reasons and text are in the app. A prompt has no `vars`, no `source_id` and no link to one record, so a template can only add fixed words to it.
+
+Text goes out in three cases, checked again at the moment of sending:
+
+- a reply in a chat, to somebody who can read that chat
+- an approval for a role, a `notify` step, a failed run, or a run that needs a person, when the routine run belongs to the whole workspace: started by a schedule, a webhook, or a person in the app
+- events from the journal, with the text their recipient may read there
+
+If Crewship cannot check who may read a notification, it does not send it. It checks again after 2 minutes and then waits longer each time, up to 6 hours. Admins see the reason and the time of the next check in the delivery log.
 
 ## Two-layer preferences (the #1412 category system)
 

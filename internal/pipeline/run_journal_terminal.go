@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -140,6 +141,10 @@ func (s *RunStore) emitTerminalFor(ctx context.Context, rec *RunRecord, settledB
 		}, base...)
 	default:
 		return nil
+	}
+	ctx, _, audienceErr := withRunChatAudience(ctx, s.db, rec.WorkspaceID, rec.ID)
+	if audienceErr != nil {
+		slog.Default().Warn("pipeline terminal: read chat audience", "run_id", rec.ID, "error", audienceErr)
 	}
 	_, err := s.journal.Emit(ctx, entry)
 	return err

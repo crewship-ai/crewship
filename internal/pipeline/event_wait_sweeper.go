@@ -132,6 +132,11 @@ func (e *Executor) resumeEventRun(ctx context.Context, runID string, logger *slo
 	if e.runStore == nil {
 		return
 	}
+	// The delivery is durable. While queued work is on hold the run stays
+	// parked, and the sweeper continues it after the resume.
+	if resumeQueueHeld() {
+		return
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}

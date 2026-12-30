@@ -170,7 +170,7 @@ export function WorkQueuePage({
             aria-label="Needs you"
             title="Needs you"
             icon={Inbox}
-            hint={needs.length ? "its agent waits until you decide" : undefined}
+            hint={needs.length ? "check that its agent has ended before you decide" : undefined}
             className={cn("h-full", needs.length > 0 && "border-warn/40 bg-warn/[0.04]")}
           >
             {needs.length === 0 ? (

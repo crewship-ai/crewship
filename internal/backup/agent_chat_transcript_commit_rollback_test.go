@@ -108,7 +108,7 @@ func TestRestoreBackupTranscriptRollbackAfterActualCommitFailure(t *testing.T) {
 			release()
 		}, nil
 	}
-	_, err = RestoreBackup(t.Context(), target, RestoreOptions{Path: bundle.Path, Passphrase: "synthetic-commit-rollback-passphrase", Actor: covAdminActor(), ConversationRoot: targetRoot, ServiceSnapshots: runtime, Replace: true, LockTranscripts: lock})
+	_, err = RestoreConfirmed(t.Context(), target, RestoreOptions{Path: bundle.Path, Passphrase: "synthetic-commit-rollback-passphrase", Actor: covAdminActor(), ConversationRoot: targetRoot, ServiceSnapshots: runtime, Replace: true, LockTranscripts: lock})
 	if err == nil || !strings.Contains(err.Error(), "commit restore tx") {
 		t.Fatalf("did not reach actual failed COMMIT after publication: %v", err)
 	}

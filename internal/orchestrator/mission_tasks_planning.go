@@ -235,6 +235,7 @@ func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionSta
 	b.WriteString("4. Assign each task to the most suitable crew member (or yourself if solo)\n")
 	b.WriteString("5. Define task dependencies (which tasks must complete before others start)\n")
 	b.WriteString("6. Create the tasks using the mission API:\n\n")
+	b.WriteString("Every call below needs your token. Add it as SIDECAR AUTH shows, never with -H.\n\n")
 	b.WriteString("Option A — Add tasks to this existing mission:\n")
 	b.WriteString("  For each task, run:\n")
 	b.WriteString("  curl -s -X POST http://localhost:9119/assign \\\n")

@@ -64,10 +64,11 @@ func (h *MissionHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// Who created it is what later proves that its work is for the workspace.
 	_, err = tx.ExecContext(r.Context(), `
-		INSERT INTO missions (id, workspace_id, crew_id, lead_agent_id, trace_id, title, description, status, workflow_template, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'PLANNING', ?, ?, ?)`,
-		id, wsID, crewID, req.LeadAgentID, traceID, req.Title, req.Description, req.WorkflowTemplate, now, now)
+		INSERT INTO missions (id, workspace_id, crew_id, lead_agent_id, trace_id, title, description, status, workflow_template, authored_via, created_by_user_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'PLANNING', ?, 'user_api', NULLIF(?,''), ?, ?)`,
+		id, wsID, crewID, req.LeadAgentID, traceID, req.Title, req.Description, req.WorkflowTemplate, runViewer(r), now, now)
 	if err != nil {
 		internalError(w, r, h.logger, "create mission", err)
 		return

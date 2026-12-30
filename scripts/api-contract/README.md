@@ -131,7 +131,7 @@ The CI job installs the missing preconditions and hands them to `run.sh`:
 | Script | Proves (HTTP, not schema) | Output for `run.sh` |
 | --- | --- | --- |
 | `fixture_probes.py` | every read branch of `/pages/{slug}/project*` answers 200 on a real draft, a real revision is fetched, revision 0 is 400, an absent revision 404; the bound crew/integration pair answers 200 and an unbound pair 404 | `--write-pair FILE` |
-| `restricted_fixture.py` | a real restricted member (invite, signup, access policy, its own token) gets 200 lists while the owner gets the designed 404; an absent run id is 404 | the member's token file (0600) |
+| `restricted_fixture.py` | a real restricted member (added by the instance administrator, set up with its one-time link, access policy, its own token) gets 200 lists while the owner gets the designed 404; an absent run id is 404 | the member's token file (0600) |
 
 `run.sh` reads them only when `API_CONTRACT_PAIR_FILE` and
 `API_CONTRACT_RESTRICTED_TOKEN_FILE` are set; otherwise it behaves exactly as

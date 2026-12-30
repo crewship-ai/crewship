@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 )
@@ -46,6 +47,18 @@ func (c Catalog) URL(application string) string {
 		return ""
 	}
 	return strings.TrimSuffix(c.BaseURL, "/") + "/" + AssetName(application)
+}
+
+// SiblingURL is the address of the application's package in another release of
+// the repository this catalog downloads from. It is empty when the catalog does
+// not download from a release (a mirror, an installation from files only).
+func (c Catalog) SiblingURL(tag, application string) string {
+	base := strings.TrimSuffix(c.BaseURL, "/")
+	releases, current := path.Split(base)
+	if tag == "" || current == "" || !strings.HasSuffix(releases, "/releases/download/") {
+		return ""
+	}
+	return releases + tag + "/" + AssetName(application)
 }
 
 // ReleasePins returns the pins compiled into this binary, unparsed, in the

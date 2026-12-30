@@ -193,7 +193,7 @@ func TestOwnedImageCollectionExcludesCacheHitThroughPublication(t *testing.T) {
 	job := covJob(crew)
 	h.jobs[crew] = job
 	done := make(chan struct{})
-	go func() { defer close(done); h.runProvisioningAttempt(t.Context(), crew, ws, config, "", "", job) }()
+	go func() { defer close(done); h.runProvisioningAttempt(t.Context(), crew, ws, config, "", "", job, true) }()
 	select {
 	case <-qualification.reached:
 	case <-time.After(30 * time.Second):
@@ -518,13 +518,23 @@ func TestManualCacheDeletionExcludesImmutableBuildBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	req := httptest.NewRequest("DELETE", "/x", nil)
-	req.SetPathValue("tag", artifact.RepoTags[0])
-	req = withWorkspaceUser(req, "user", "workspace", "OWNER")
-	out := httptest.NewRecorder()
-	h.CacheDelete(out, req)
-	if out.Code != http.StatusConflict || len(fake.removedImages) != 0 {
-		t.Fatalf("deleted active immutable base: status=%d removed=%v", out.Code, fake.removedImages)
+	administrator := seedTestUser(t, h.db)
+	if _, err := h.db.Exec(`UPDATE users SET instance_role='ADMIN' WHERE id=?`, administrator); err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[string]int{
+		administrator: http.StatusConflict,
+		// An image that no crew here uses does not exist for anybody else.
+		"somebody-else": http.StatusNotFound,
+	} {
+		req := httptest.NewRequest("DELETE", "/x", nil)
+		req.SetPathValue("tag", artifact.RepoTags[0])
+		req = withWorkspaceUser(req, user, "workspace", "OWNER")
+		out := httptest.NewRecorder()
+		h.CacheDelete(out, req)
+		if out.Code != want || len(fake.removedImages) != 0 {
+			t.Fatalf("%s deletes an active immutable base: status=%d want=%d removed=%v", user, out.Code, want, fake.removedImages)
+		}
 	}
 }
 

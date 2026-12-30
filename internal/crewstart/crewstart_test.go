@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // fakeRuntime is a ContainerProvider that records the order of the calls it
@@ -250,5 +251,19 @@ func TestStartWithoutAContainerProviderIsATypedError(t *testing.T) {
 	var nilStarter *Starter
 	if _, err := nilStarter.Start(context.Background(), provider.CrewConfig{}); !errors.Is(err, ErrNoContainerProvider) {
 		t.Errorf("nil Starter err = %v, want ErrNoContainerProvider", err)
+	}
+}
+
+// The runtime's text can name a value or an address of the service, so callers
+// get the crew and the kind and can still tell the cause by its type.
+func TestAServiceFailureDoesNotRepeatTheRuntimesText(t *testing.T) {
+	cause := errors.New("pull registry/MARK-IMAGE: env MARK-VALUE: no space left on device")
+	_, err := New(&sidecarRuntime{fakeRuntime: &fakeRuntime{servicesErr: cause}}, nil, nil).Start(context.Background(), redisConfig())
+	var failed *ServiceStartError
+	if !errors.Is(err, ErrSidecarStart) || !errors.Is(err, cause) || !errors.As(err, &failed) || failed.Kind != setupfail.Disk {
+		t.Fatalf("got %#v", err)
+	}
+	if want := "start crew sidecar services for crew " + redisConfig().ID + ": the server does not have enough free disk space"; err.Error() != want {
+		t.Fatalf("got %q", err)
 	}
 }

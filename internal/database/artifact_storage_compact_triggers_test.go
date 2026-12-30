@@ -4,9 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
-	"log/slog"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -24,21 +21,14 @@ var storageTriggerTemplate = regexp.MustCompile(`(?s)^CREATE TRIGGER (\w+)_stora
 
 func openStorageTriggerDB(t *testing.T, before bool) *sql.DB {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	db, err := Open(filepath.Join(t.TempDir(), "storage.db"))
-	if err != nil {
-		t.Fatal(err)
+	if !before {
+		return openMigratedTestSQL(t)
 	}
-	t.Cleanup(func() { db.Close() })
-	if before {
-		err = MigrateBefore(context.Background(), db.DB, logger, compactStorageTriggersMigration)
-	} else {
-		err = Migrate(context.Background(), db.DB, logger)
+	m, ok := migrationByName(compactStorageTriggersMigration)
+	if !ok {
+		t.Fatalf("missing migration %s", compactStorageTriggersMigration)
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return db.DB
+	return openBeforeMigration(t, m.version).DB
 }
 
 func storageTriggerSQL(t *testing.T, db *sql.DB) map[string]string {

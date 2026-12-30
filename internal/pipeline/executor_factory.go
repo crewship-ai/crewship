@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"sync"
@@ -107,6 +108,10 @@ type ExecutorDeps struct {
 	// closes at shutdown (#1403). nil → executor-local group (fine for
 	// tests and one-shot executors).
 	VerdictWG *sync.WaitGroup
+
+	// Lifetime is the context of the server. A run whose approval was decided
+	// may wait for the queue hold; the wait ends with it. nil → no end.
+	Lifetime context.Context
 }
 
 // NewWiredExecutor builds a fully-wired Executor from the dependency
@@ -117,6 +122,7 @@ type ExecutorDeps struct {
 // so a capability added to the struct but not to this factory fails CI.
 func NewWiredExecutor(d ExecutorDeps) *Executor {
 	exec := NewExecutor(d.Store, d.Resolver, d.Runner, d.Emitter)
+	exec.lifetime = d.Lifetime
 	if d.Waitpoints != nil {
 		exec = exec.WithWaitpointStore(d.Waitpoints)
 	}

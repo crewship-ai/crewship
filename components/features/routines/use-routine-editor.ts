@@ -8,6 +8,7 @@ import { extractProblemDetail } from "@/lib/problem-details"
 import { renamePayload, type RoutineRenameSource } from "@/lib/routine-save-payload"
 import { CHANGED_ELSEWHERE, noticeAfterRefresh, readChangedElsewhere, visibleNotice } from "@/lib/changed-elsewhere"
 import { loadRoutineDraft, saveRoutineDraft, RoutineDraftError, type RoutineDraft } from "@/lib/routine-drafts"
+import { warnAboutDraft } from "./draft-warning"
 import { uncertainWrite } from "@/lib/uncertain-write"
 import { rebase } from "@/hooks/use-late-edits"
 import { resolveRoutineColor, resolveRoutineIcon } from "@/lib/routine-identity"
@@ -341,6 +342,7 @@ export function useRoutineEditor(
         const saved = await saveRoutineDraft(workspaceId, { ...baseline, slug }, document)
         setEnvelope(saved)
         toast.success(`Saved as draft r${saved.revision} · publish to make it live`)
+        warnAboutDraft(saved)
       } else if (identityDirty) {
         toast.success("Name and purpose saved")
       }

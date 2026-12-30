@@ -23,6 +23,7 @@ func (h *PipelineHandler) GetDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.attachDraftTestResult(r.Context(), d)
+	h.attachDraftWarning(r.Context(), d)
 	writeDraftJSON(w, 200, d)
 }
 
@@ -140,6 +141,7 @@ func (h *PipelineHandler) SaveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.attachDraftTestResult(r.Context(), saved)
+	h.attachDraftWarning(r.Context(), saved)
 	writeDraftJSON(w, 200, saved)
 }
 

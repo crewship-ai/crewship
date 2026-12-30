@@ -41,6 +41,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
@@ -533,11 +534,20 @@ func revealEnabledForWorkspace(ctx context.Context, db *sql.DB, workspaceID stri
 	return enabled == 1, nil
 }
 
+// credentialSuspended reports a key of unknown origin. Nobody can give it to an
+// agent or a crew before its value is entered again.
+func credentialSuspended(ctx context.Context, db rowQueryer, credID string) (suspended bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM credentials WHERE id = ? AND status = 'REVOKED' AND last_error = ?)`,
+		credID, database.ComposioKeyOriginUnknown).Scan(&suspended)
+	return suspended, err
+}
+
 // loadRevealTarget fetches the row scoped to the caller's workspace. Returns
 // (nil, nil) when there is no such credential in THIS tenant — the caller
 // turns that into a 404. Soft-deleted rows are invisible: revoking a leaked
 // secret must not leave its plaintext reachable through the one endpoint
-// whose purpose is disclosure.
+// whose purpose is disclosure. Nor is a key of unknown origin shown: it may be
+// another workspace's.
 func loadRevealTarget(ctx context.Context, db *sql.DB, workspaceID, credID string) (*revealTarget, error) {
 	var t revealTarget
 	err := db.QueryRowContext(ctx, `
@@ -546,7 +556,8 @@ func loadRevealTarget(ctx context.Context, db *sql.DB, workspaceID, credID strin
 				LEFT JOIN credential_folders p ON p.id = f.parent_id WHERE f.id = c.folder_id), 'inherit')
 		FROM credentials c
 		WHERE c.id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL
-	`, credID, workspaceID).Scan(&t.id, &t.name, &t.credType, &t.sensitivity, &t.encValue, &t.folderReveal)
+		  AND NOT (c.status = 'REVOKED' AND COALESCE(c.last_error, '') = ?)
+	`, credID, workspaceID, database.ComposioKeyOriginUnknown).Scan(&t.id, &t.name, &t.credType, &t.sensitivity, &t.encValue, &t.folderReveal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -569,7 +580,7 @@ func loadRevealTarget(ctx context.Context, db *sql.DB, workspaceID, credID strin
 // membership in one click, so scoping them would be a speed bump that shows
 // up in the audit log as a membership change instead of a reveal — strictly
 // worse.
-func revealScopeAllows(ctx context.Context, db *sql.DB, role string, user *AuthUser, workspaceID, credID string) (bool, error) {
+func revealScopeAllows(ctx context.Context, db rowQueryer, role string, user *AuthUser, workspaceID, credID string) (bool, error) {
 	if canRole(role, "manage") { // OWNER / ADMIN
 		return true, nil
 	}

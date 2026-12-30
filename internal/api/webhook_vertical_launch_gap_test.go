@@ -58,7 +58,11 @@ type preflightRunner struct {
 	holdAfterGate bool
 	journal       *journal.Writer
 	gateResults   chan error
+	createErr     error // what a failed creation says, instead of nothing certain
+	gone          bool  // the orchestrator has proven the end of the run
 }
+
+func (r *preflightRunner) RunProvenGone(string) bool { return r.gone }
 
 func (r *preflightRunner) letGo() { r.releaseOnce.Do(func() { close(r.release) }) }
 
@@ -100,6 +104,9 @@ func (r *preflightRunner) RunAgent(ctx context.Context, req orchestrator.AgentRu
 			// Creation admitted, then the exec create failed — or the process
 			// ran briefly and is gone. The orchestrator returns an error either
 			// way and cannot tell the two apart; neither may anything above it.
+			if r.createErr != nil {
+				return r.createErr
+			}
 			return errors.New("exec create failed after the request was admitted")
 		}
 	}
@@ -397,4 +404,55 @@ func TestVerticalServer_AGateThatCannotRecordRefusesTheCreation(t *testing.T) {
 		t.Fatalf("%d agent runtimes created after the gate could not record the request", len(got))
 	}
 	rig.waitForState(rec.WorkID, work.StateRetryWait, work.StateQueued, work.StateNeedsReconciliation)
+}
+
+// The same window, but the runtime's answer says what became of the start. Only
+// a proof ends the work, and nothing but a proof.
+func TestVerticalServer_AdmittedCreationSettlesOnlyOnAProof(t *testing.T) {
+	notStarted := errors.Join(provider.ErrExecNotStarted, context.Canceled)
+	unknown := fmt.Errorf("%w: %w", orchestrator.ErrDetachedStillRunning, &provider.ExecStartUnknownError{ExecID: "e1", Err: io.EOF})
+	for _, tc := range []struct {
+		name     string
+		err      error
+		gone     bool
+		shutdown bool
+		want     work.State
+	}{
+		{"cancelled, never started", notStarted, false, false, work.StateCancelled},
+		{"cancelled, start unknown", unknown, false, false, work.StateNeedsReconciliation},
+		{"cancelled, start ruled out later", unknown, true, false, work.StateCancelled},
+		{"shutdown, never started", notStarted, false, true, work.StateRetryWait},
+		{"shutdown, start unknown", unknown, false, true, work.StateNeedsReconciliation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig, runner, container := attachPreflightRunner(t, newParallelVerticalRig(t), true)
+			runner.holdAfterGate, runner.createErr, runner.gone = true, tc.err, tc.gone
+			rig.startDispatcher()
+			rec := rig.deliver(verticalBody)
+			awaitSignal(t, runner.entered, "the admitted creation")
+			if tc.shutdown {
+				runner.letGo()
+				rig.stopDispatcher()
+				rig.stopDispatcher = nil
+			} else {
+				if got := rig.cancelOverHTTP(t, rec.WorkID); got != string(work.CancelOutcomeRequested) {
+					t.Fatalf("cancel outcome = %q, want requested", got)
+				}
+				awaitSignal(t, container.killed, "the stop probe")
+				runner.letGo()
+			}
+			it := rig.waitForState(rec.WorkID, tc.want, work.StateSucceeded, work.StateFailed)
+			if it.State != tc.want {
+				t.Fatalf("state = %s (%s), want %s", it.State, it.StateReason, tc.want)
+			}
+			if got := rig.proc.runsStarted(); len(got) != 0 {
+				t.Fatalf("%d agents started", len(got))
+			}
+			if tc.want == work.StateCancelled {
+				assertUncreatedRunCancelled(t, rig, rig.attemptRunID(rec.WorkID))
+			} else if n := rig.count(`SELECT COUNT(*) FROM journal_entries WHERE trace_id = ? AND entry_type = 'run.cancelled'`, rig.attemptRunID(rec.WorkID)); n != 0 {
+				t.Fatal("an uncertain or repeatable start was recorded as cancelled")
+			}
+		})
+	}
 }

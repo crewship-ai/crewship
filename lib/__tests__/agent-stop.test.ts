@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 const apiFetch = vi.fn()
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }))
 
-import { stopAgent, stopSuccessMessage } from "@/lib/agent-stop"
+import { stopAgent, stopSuccessKind, stopSuccessMessage } from "@/lib/agent-stop"
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -54,6 +54,25 @@ describe("stopAgent", () => {
       code: "runtime_unavailable",
       message: "The runtime can't be reached right now. The agent may still be running.",
     })
+  })
+
+  it.each([
+    ["stop_refused", "The stop did not reach the agent, so it is still running. You can try again."],
+    ["stop_unsupported", "Stopping this agent is not verified on this server, so it is still running."],
+  ])("says that the agent goes on after %s", async (code, message) => {
+    apiFetch.mockResolvedValue(json(502, { error: "runtime stop refused", code }))
+    expect(await stopAgent("a1", "ws1")).toEqual({ ok: false, code, message })
+  })
+
+  it("tells about a command that may still finish", async () => {
+    apiFetch.mockResolvedValue(json(200, { id: "a1", status: "STOPPED", outcome: "stopped_command_may_finish" }))
+    const result = await stopAgent("a1", "ws1")
+    expect(result).toEqual({ ok: true, status: "STOPPED", alreadyStopped: false, commandMayFinish: true })
+    if (result.ok) {
+      expect(stopSuccessMessage(result)).toBe("Agent stopped. A command or routine step it had started may still finish.")
+      expect(stopSuccessKind(result)).toBe("warning")
+      expect(stopSuccessKind({ ok: true, status: "STOPPED", alreadyStopped: false })).toBe("success")
+    }
   })
 
   it("names the success for each outcome", () => {

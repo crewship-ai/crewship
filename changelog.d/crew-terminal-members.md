@@ -1,0 +1,3 @@
+- ⚠️ **Behaviour change:** **A crew's terminal opens for the members of the crew, workspace owners and admins, like its files.** Viewers cannot open one. This requires trusted access. An account with guest access in any workspace cannot open a terminal. After the update, add the people who work in a crew's terminal to that crew.
+  - Creating a crew makes you its member. Existing crews are not changed.
+  - Owners and admins can add themselves to a crew. A manager is added by an owner, an admin or another manager.

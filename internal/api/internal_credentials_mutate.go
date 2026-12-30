@@ -15,7 +15,7 @@ package api
 // agent container, the adapter ALSO requires a valid X-Caller-Signature
 // — an HMAC over (workspace_id, caller_user_id) keyed by the
 // workspace-bound internal token that only the sidecar process holds.
-// A missing or invalid signature is rejected with 401 before any
+// A missing or invalid signature is rejected with 403 before any
 // capability check, so a forged caller id can never escalate. If a future
 // autonomous workflow needs to rotate a credential it can either
 // (a) act on behalf of a real user via a delegated token (out of
@@ -145,7 +145,7 @@ func (h *CredentialInternalAdapter) envelope(w http.ResponseWriter, r *http.Requ
 	// → reject. The DB capability re-derivation below (requireCapabilityOrForbid)
 	// stays as defense-in-depth.
 	if !verifyCallerSignature(r, wsID, callerID) {
-		replyError(w, http.StatusUnauthorized, "caller identity is unsigned or its signature is invalid (X-Caller-Signature)")
+		replyError(w, http.StatusForbidden, unprovenPersonText)
 		return "", "", false
 	}
 	return wsID, callerID, true

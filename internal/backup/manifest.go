@@ -267,8 +267,9 @@ const (
 	// IncompleteMemoryBlobMissing: memory_versions rows whose content blob
 	// was absent from the memory version store.
 	IncompleteMemoryBlobMissing = "memory_blob_missing"
-	// IncompleteContainerMissing: a provisioned crew whose container was
-	// gone from the daemon, so none of its files are in the bundle.
+	// IncompleteContainerMissing: a provisioned crew whose container was not
+	// found or could not be read (no container runtime), so none of its
+	// container files are in the bundle.
 	IncompleteContainerMissing = "container_missing"
 	// IncompleteAttachmentConflict is restore-side only: the target already
 	// held a DIFFERENT file at the blob's path, which restore never

@@ -4,6 +4,7 @@ package writerlease
 
 import (
 	"errors"
+	"io"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -16,8 +17,12 @@ import (
 // F_OFD_SETLK=90 is defined in Apple's bsd/sys/fcntl.h; x/sys does not expose it.
 const darwinOFDSetLK = 90
 
-func lock(file *os.File) error {
-	region := unix.Flock_t{Type: unix.F_WRLCK, Whence: int16(os.SEEK_SET), Start: 1 << 62, Len: 1}
+func lock(file *os.File) error { return lockRegion(file, 1<<62, 1) }
+
+func lockSQLite(file *os.File) error { return lockRegion(file, sqliteLockStart, sqliteLockLength) }
+
+func lockRegion(file *os.File, start, length int64) error {
+	region := unix.Flock_t{Type: unix.F_WRLCK, Whence: int16(io.SeekStart), Start: start, Len: length}
 	for {
 		err := unix.FcntlFlock(file.Fd(), darwinOFDSetLK, &region)
 		if errors.Is(err, unix.EINTR) {

@@ -62,7 +62,9 @@ type SkillReviewRequest struct {
 	SkillName        string
 	SkillDescription string
 	WorkspaceID      string
-	AgentName        string // requesting / reviewing agent (the routine sets this to "system")
+	CrewID           string // the crew and the agent the call is billed to; empty when the workspace asks
+	AgentID          string
+	AgentName        string // for the prompt only: requesting / reviewing agent (the routine sets this to "system")
 	CrewName         string
 	LifecycleSnap    skills.LifecycleSnapshot
 	AssignedAgents   []string
@@ -128,8 +130,8 @@ func (e *SkillReviewEvaluator) Evaluate(ctx context.Context, req SkillReviewRequ
 	evalReq := EvalRequest{
 		Request: keeper.Request{
 			ID:                req.SkillID + "_review",
-			RequestingAgentID: req.AgentName,
-			RequestingCrewID:  req.CrewName,
+			RequestingAgentID: req.AgentID,
+			RequestingCrewID:  req.CrewID,
 			Intent:            fmt.Sprintf("F4.1 skill review for %q", req.SkillName),
 			WorkspaceID:       req.WorkspaceID,
 			CreatedAt:         e.now(),

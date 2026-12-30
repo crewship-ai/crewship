@@ -39,6 +39,10 @@ func (s *reloadFailDBTX) ExecContext(ctx context.Context, query string, args ...
 	return stubResult{n: 1}, nil
 }
 
+func (s *reloadFailDBTX) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, errors.New("no list is read here")
+}
+
 func (s *reloadFailDBTX) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	s.queries++
 	// A *sql.Row can only be produced by database/sql, so route the

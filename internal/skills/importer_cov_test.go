@@ -178,6 +178,7 @@ func TestImport_FlaggedScanRecorded(t *testing.T) {
 
 func TestUpsert_UpdatePath_DuplicateDisplayName(t *testing.T) {
 	imp := newCovImporter(t)
+	imp.MayRewrite = TrustedRewrite
 	ctx := context.Background()
 
 	mustImport := func(name, display string) {
@@ -205,6 +206,7 @@ func TestUpsert_UpdatePath_DuplicateDisplayName(t *testing.T) {
 
 func TestUpsert_UpdatePathRefreshesRow(t *testing.T) {
 	imp := newCovImporter(t)
+	imp.MayRewrite = TrustedRewrite
 	ctx := context.Background()
 
 	first, err := imp.Import(ctx, "ws", "u", ImportRequest{

@@ -1,1 +1,1 @@
-- **CLI invitations omitted the member’s name and user ID.** Use `workspace member invite --full-name` to name a new account and read `user_id` from the JSON response to set its permissions.
+- **Instance administrators can name a new account with `crewship workspace member invite <email> --full-name <name>`.** A successful direct addition returns `user_id` in JSON. Other workspace owners and admins send an invitation instead. Wait for acceptance before setting member permissions.

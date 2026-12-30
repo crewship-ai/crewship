@@ -233,7 +233,7 @@ var incompleteNoun = map[string][2]string{
 	backup.IncompleteServiceUnverified:  {"crew with unverified service volumes", "crews with unverified service volumes"},
 	backup.IncompleteAttachmentMissing:  {"attachment file missing", "attachment files missing"},
 	backup.IncompleteMemoryBlobMissing:  {"memory version without content", "memory versions without content"},
-	backup.IncompleteContainerMissing:   {"crew without its container", "crews without their containers"},
+	backup.IncompleteContainerMissing:   {"crew without its container files", "crews without their container files"},
 	backup.IncompleteCrewSectionFailed:  {"crew folder Docker could not copy", "crew folders Docker could not copy"},
 	backup.IncompleteFileUnreadable:     {"file the server could not read", "files the server could not read"},
 	backup.IncompleteEnvironmentFailed:  {"container environment not captured", "container environments not captured"},
@@ -247,7 +247,7 @@ var incompleteNoun = map[string][2]string{
 }
 
 // describeIncomplete sums the items per kind, in the order the kinds first
-// appear, and names each in words ("2 crews without their containers"), never
+// appear, and names each in words ("2 crews without their container files"), never
 // by its code.
 func describeIncomplete(items []backup.IncompleteItem) string {
 	var order []string

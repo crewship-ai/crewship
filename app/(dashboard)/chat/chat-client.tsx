@@ -22,6 +22,7 @@ import {
   type ChatTreeAgent,
   type ChatTreeThread,
 } from "@/components/features/chat/chat-tree-data"
+import { useMayWrite } from "@/components/features/chat/use-may-write"
 import { ChatAgentProvider, type ChatAgent } from "@/components/features/chat/chat-agent-context"
 import { applyReadOverrides } from "@/components/features/chat/conversations-sidebar"
 import {
@@ -35,7 +36,7 @@ import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { guardNavigation, navigationAllowed } from "@/hooks/use-navigation-guard"
 import { deriveSessionTitle } from "@/lib/chat-title"
-import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
+import { composerDraftKey, setAskedDraft, useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { emitChatEvent } from "@/lib/telemetry"
 import type { BreadcrumbItem } from "@/lib/store"
@@ -45,7 +46,7 @@ import { useAbilities } from "@/hooks/use-abilities"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { toast } from "@/lib/toast"
-import { ASK_DRAFT_PARAM, takeAskDraft } from "@/components/features/chat/ask-draft"
+import { ASK_DRAFT_PARAM, forgetAskDraft, readAskDraft } from "@/components/features/chat/ask-draft"
 import { apiFetch } from "@/lib/api-fetch"
 import { parseSessionTimestamp } from "@/components/features/chat/session-sort"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -400,6 +401,9 @@ function ChatClientBody() {
   // A Docs "Ask for a proposal" handoff: one schema-4 target, never with Page context.
   const [proposalHandoff, setProposalHandoff] = useState<ProposalRequestTarget | null>(null)
   const handoffConsumedRef = useRef(false)
+  // The key of a question that has not reached its chat yet.
+  const askKeyRef = useRef<string | null>(null)
+  const forgetQuestion = useCallback(() => { if (askKeyRef.current) forgetAskDraft(askKeyRef.current); askKeyRef.current = null }, [])
   const authSession = useSessionSafe()
   useEffect(() => {
     if (handoffConsumedRef.current) return
@@ -409,20 +413,21 @@ function ChatClientBody() {
     const askKey = searchParams.get(ASK_DRAFT_PARAM)
     if (!p && !page && !propose) return
     // The question is handed over only to the person who typed it.
-    if (page && askKey && authSession?.status !== "authenticated") return
+    // Before the workspace is known this page is mounted once more (UnifiedChatProvider).
+    if (page && askKey && (authSession?.status !== "authenticated" || !workspaceId)) return
     handoffConsumedRef.current = true
     if (propose) setProposalHandoff(propose)
     else if (page && page.length <= 128) {
       const version = Number(searchParams.get("version"))
       setPageHandoff({ slug: page, ...(Number.isSafeInteger(version) && version > 0 ? { version } : {}) })
-      const question = askKey ? takeAskDraft(askKey, authSession?.data?.user?.id) : null
-      if (question && "text" in question) { setHandoff({ prompt: question.text, draft: true }); return }
+      const question = askKey ? readAskDraft(askKey, authSession?.data?.user?.id) : null
+      if (question && "text" in question) { askKeyRef.current = askKey; setHandoff({ prompt: question.text, draft: true }); return }
       if (question) toast.warning(question.lost === "someone-else"
-        ? "The question was typed by someone else in this tab, so it is not shown here. Type yours."
+        ? "The question was typed by someone else in this browser, so it is not shown here. Type yours."
         : "The question you typed did not come across. Type it again; the artifact is attached.")
     }
     if (p) setHandoff({ prompt: p, draft: searchParams.get("draft") === "1" })
-  }, [searchParams, authSession?.status, authSession?.data?.user?.id])
+  }, [searchParams, authSession?.status, authSession?.data?.user?.id, workspaceId])
 
   /**
    * The conversation the handoff belongs to.
@@ -464,12 +469,11 @@ function ChatClientBody() {
   const keptPage = useComposerStore((s) => pageDraftKey ? s.pageContexts[pageDraftKey] : undefined)
   const askedPage = pageHandoffForThisSession ? pageHandoff : keptPage ?? null
   useEffect(() => {
-    if (!pageHandoffForThisSession || !pageHandoff || !pageDraftKey) return
-    const composer = useComposerStore.getState()
-    composer.setPageContext(pageDraftKey, pageHandoff)
-    if (handoffForThisSession && handoff?.draft && !composer.drafts[pageDraftKey]?.trim()) composer.setDraft(pageDraftKey, handoff.prompt)
+    if (!pageHandoffForThisSession || !pageHandoff || !readerId || !sessionId) return
+    setAskedDraft(readerId, sessionId, pageHandoff, handoffForThisSession && handoff?.draft ? handoff.prompt : undefined)
+    forgetQuestion()
     setPageHandoff(null)
-  }, [pageHandoffForThisSession, pageHandoff, pageDraftKey, handoffForThisSession, handoff])
+  }, [pageHandoffForThisSession, pageHandoff, readerId, sessionId, handoffForThisSession, handoff, forgetQuestion])
   const handlePageContextSettled = useCallback((sid: string) => {
     if (readerId) useComposerStore.getState().clearPageContext(composerDraftKey(readerId, sid))
     if (pageHandoffSessionRef.current === sid) setPageHandoff(null)
@@ -569,7 +573,7 @@ function ChatClientBody() {
         // Picked by hand while a link's prompt or artifact still waits for its
         // chat: a colleague's chat drops it, now and for the next chat opened.
         // One that has its chat stays there, unsent, until the person returns.
-        if (push && handoffPending && !mayTakeHandoff(t)) { setHandoff(null); setPageHandoff(null); setProposalHandoff(null) }
+        if (push && handoffPending && !mayTakeHandoff(t)) { forgetQuestion(); setHandoff(null); setPageHandoff(null); setProposalHandoff(null) }
         setAgentSlug(a.slug)
         setSessionId(t.id)
         setPickedThread({ workspaceId, agentId: a.id, thread: t })
@@ -578,7 +582,7 @@ function ChatClientBody() {
       }
       if (!push || t.id === sessionId || navigationAllowed(select)) select()
     },
-    [writeUrl, markThreadRead, workspaceId, sessionId, handoffPending],
+    [writeUrl, markThreadRead, workspaceId, sessionId, handoffPending, forgetQuestion],
   )
 
   /**
@@ -824,6 +828,14 @@ function ChatClientBody() {
     () => (agent && sessionId ? threadsByAgent[agent.id]?.find((t) => t.id === sessionId) ?? (pickedThread?.workspaceId === workspaceId && pickedThread.agentId === agent.id && pickedThread.thread.id === sessionId ? pickedThread.thread : null) : null),
     [agent, sessionId, threadsByAgent, pickedThread, workspaceId],
   )
+  const { mayWrite, retry: retryMayWrite } = useMayWrite({
+    workspaceId,
+    agentId: agent?.id,
+    sessionId,
+    row: activeThread,
+    created: sessionId !== null && (draftConversation?.id === sessionId || sentDraftsRef.current.has(sessionId)),
+    listed: tree.threadsLoaded,
+  })
 
   /**
    * Bring the column to the conversation the URL named.
@@ -957,6 +969,8 @@ function ChatClientBody() {
           // something to "start").
           agentMeta={agent}
           sessionKind={activeThread ? classifyThread(activeThread) : "direct"}
+          mayWrite={mayWrite}
+          onRetryMayWrite={retryMayWrite}
           sessionId={sessionId}
           // Minted here and not sent yet: the server has no row to read, so the
           // panel waits for its first send instead of probing the id (#4369).

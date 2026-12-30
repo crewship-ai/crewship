@@ -88,7 +88,7 @@ func TestBackupRestore_MemoryBlobsRoundTrip(t *testing.T) {
 	target := openMigratedDB(t)
 	targetBlobRoot := filepath.Join(t.TempDir(), "target-versions")
 
-	restoreResult, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	restoreResult, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       createResult.Path,
 		Passphrase: passphrase,
 		Actor:      backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},

@@ -1,9 +1,7 @@
 package episodic
 
 // Coverage tests for hybrid.go's bm25Lane — the sparse FTS5 retrieval
-// lane. The base episodic test schema has no journal_entries_fts table;
-// this file installs the migration-55 fixture so the BM25 SQL path is
-// exercised end to end.
+// lane, exercised end to end against the migrated journal_entries_fts table.
 
 import (
 	"context"
@@ -13,32 +11,17 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
-// episodicFTSSchema mirrors migration 55's FTS5 virtual table + insert
-// trigger (the only trigger these tests need — entries are never updated
-// or deleted here).
-const episodicFTSSchema = `
-CREATE VIRTUAL TABLE journal_entries_fts USING fts5(
-    summary, payload,
-    content='journal_entries',
-    content_rowid='rowid',
-    tokenize='porter ascii'
-);
-CREATE TRIGGER journal_entries_ai AFTER INSERT ON journal_entries BEGIN
-    INSERT INTO journal_entries_fts(rowid, summary, payload) VALUES (new.rowid, new.summary, new.payload);
-END;
-`
-
-func openTestDBWithFTSEpisodic(t *testing.T) *sql.DB {
+// dropFTS leaves a database without the full-text table, so only the dense
+// lane can answer.
+func dropFTS(t *testing.T, db *sql.DB) {
 	t.Helper()
-	db := openTestDB(t)
-	if _, err := db.Exec(episodicFTSSchema); err != nil {
-		t.Fatalf("fts schema: %v", err)
+	if _, err := db.Exec(`DROP TRIGGER journal_entries_ai; DROP TRIGGER journal_entries_ad; DROP TRIGGER journal_entries_au; DROP TABLE journal_entries_fts`); err != nil {
+		t.Fatal(err)
 	}
-	return db
 }
 
 func TestBM25Lane_ScopeOwn_RanksKeywordMatch(t *testing.T) {
-	db := openTestDBWithFTSEpisodic(t)
+	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
 
@@ -85,7 +68,7 @@ func TestBM25Lane_ScopeOwn_RanksKeywordMatch(t *testing.T) {
 }
 
 func TestBM25Lane_ScopeCrewShared(t *testing.T) {
-	db := openTestDBWithFTSEpisodic(t)
+	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
 
@@ -111,7 +94,7 @@ func TestBM25Lane_ScopeCrewShared(t *testing.T) {
 }
 
 func TestBM25Lane_ScopeValidationErrors(t *testing.T) {
-	db := openTestDBWithFTSEpisodic(t)
+	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
 
@@ -133,7 +116,7 @@ func TestBM25Lane_ScopeValidationErrors(t *testing.T) {
 }
 
 func TestBM25Lane_EmptyQueryTextSkips(t *testing.T) {
-	db := openTestDBWithFTSEpisodic(t)
+	db := openTestDB(t)
 	defer db.Close()
 	// "a" collapses to an empty FTS term (single-char words dropped) →
 	// the lane must return (nil, nil) without touching the DB.
@@ -149,7 +132,7 @@ func TestBM25Lane_EmptyQueryTextSkips(t *testing.T) {
 }
 
 func TestHybridRecall_FusesDenseAndSparseLanes(t *testing.T) {
-	db := openTestDBWithFTSEpisodic(t)
+	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
 
@@ -181,5 +164,23 @@ func TestHybridRecall_FusesDenseAndSparseLanes(t *testing.T) {
 	// so RRF must put it first.
 	if hits[0].EntryID != "h1" {
 		t.Errorf("top fused hit = %s, want h1", hits[0].EntryID)
+	}
+}
+
+// Entries of earlier versions quote a failed setup command. A recall that matched
+// them would confirm a guess about words nobody is shown.
+func TestBM25Lane_SetupFailuresAreNotRecalled(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	for i, kind := range []journal.EntryType{journal.EntryProvisioningFailed, journal.EntryProvisioningBuildFailed, journal.EntryProvisioningStep, journal.EntryPeerEscalation} {
+		insertEntry(t, db, journal.Entry{ID: []string{"failed", "build", "step", "other"}[i], WorkspaceID: "ws_test", AgentID: "a1",
+			Type: kind, Severity: journal.SeverityError, ActorType: journal.ActorAgent, Summary: "zebra", Payload: map[string]any{"error": "setup --key zebra"}})
+	}
+	// A routine that could not start its crew quoted the same in its own error.
+	insertEntry(t, db, journal.Entry{ID: "run", WorkspaceID: "ws_test", AgentID: "a1", Type: journal.EntryPipelineRunFailed, Severity: journal.SeverityError,
+		ActorType: journal.ActorAgent, Summary: "ended", Payload: map[string]any{"error_message": "ensure container: provisioning crew c1 failed: setup --key zebra"}})
+	hits, err := bm25Lane(context.Background(), db, Query{WorkspaceID: "ws_test", AgentID: "a1", Scope: ScopeOwn, QueryText: "zebra"}, 10)
+	if err != nil || len(hits) != 1 || hits[0].EntryID != "other" {
+		t.Errorf("recall finds %v %v", entryIDs(hits), err)
 	}
 }

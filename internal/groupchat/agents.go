@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 type AgentMember struct {
@@ -221,6 +223,7 @@ func (s *Store) Jobs(ctx context.Context, w, u, id string) ([]Job, error) {
 		if err := rows.Scan(&j.ID, &j.AgentID, &j.MessageID, &j.State, &j.Error, &j.AssignmentID); err != nil {
 			return nil, err
 		}
+		j.Error = setupfail.RunText(j.Error)
 		out = append(out, j)
 	}
 	return out, rows.Err()

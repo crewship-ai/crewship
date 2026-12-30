@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 )
@@ -26,17 +24,14 @@ func TestMigrationDocumentSchema6CanvasProposals(t *testing.T) {
 	}
 	// One connection with foreign keys off: the seeded rows name no real
 	// workspace, chat or run; this test is about the rebuild, not the FKs.
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:crewship-migrate-doc6-%d?mode=memory&cache=shared&_pragma=foreign_keys(OFF)", migrateV89Counter.Add(1)))
+	db, err := sql.Open("sqlite", "file:"+beforeMigrationPath(t, after)+"?_pragma=foreign_keys(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := applyMigrationsUpTo(ctx, db, before, logger); err != nil {
-		t.Fatal(err)
-	}
+
 	exec := func(q string, args ...any) error {
 		_, err := db.ExecContext(ctx, q, args...)
 		return err

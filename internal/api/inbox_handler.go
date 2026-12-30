@@ -17,6 +17,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/keeper"
 	"github.com/crewship-ai/crewship/internal/keeper/governance"
+	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -106,7 +108,13 @@ func inboxVisibilityClause(userID, role string) (string, []interface{}) {
 	clause += ` AND (` + chataudience.VerifiedTextInboxReadSQL + `)`
 	args = append(args, chataudience.VerifiedTextReadArgs(userID)...)
 	clause += ` AND (` + chataudience.RunFailureInboxReadSQL + `)`
-	return clause, append(args, userID)
+	args = append(args, userID)
+	clause += ` AND (` + chataudience.ReplyInboxReadSQL + `)`
+	args = append(args, chataudience.ReplyInboxReadArgs(userID)...)
+	// A card with text from a chat is for the one who decides about it now.
+	clause += ` AND NOT EXISTS (SELECT 1 FROM pipeline_waitpoints card WHERE inbox_items.kind='waitpoint' AND card.token=inbox_items.source_id AND card.workspace_id=inbox_items.workspace_id
+ AND instr(card.step_id,'` + pipeline.SendApprovalMarker + `')>0 AND NOT ` + chataudience.SendDecideSQL("card.pipeline_run_id", "card.workspace_id") + `)`
+	return clause, append(args, chataudience.SendDecideArgs(userID)...)
 }
 
 // inboxEffectiveStateExpr computes the `state` the API returns to ONE
@@ -218,6 +226,15 @@ type inboxItemResponse struct {
 	SecondApproverRequired    bool `json:"second_approver_required,omitempty"`
 	SecondApproverByWorkspace bool `json:"second_approver_by_workspace,omitempty"`
 	SecondApproverByTier      bool `json:"second_approver_by_tier,omitempty"`
+	// SecondApproverOwnerUnknown: nobody was recorded as answering for the agent
+	// when it asked, so approving is refused to everybody. Rejecting is not.
+	SecondApproverOwnerUnknown bool `json:"second_approver_owner_unknown,omitempty"`
+	// SecondApproverRequesterUnknown: it is not recorded who asked, with the same
+	// effect.
+	SecondApproverRequesterUnknown bool `json:"second_approver_requester_unknown,omitempty"`
+	// RequestingAgentSlug is the agent the credential is for, where a second
+	// approver is required, so the page can lead to its settings.
+	RequestingAgentSlug string `json:"requesting_agent_slug,omitempty"`
 	// SecurityLevelLabel is the linked credential's tier ("L4 · critical"), from
 	// keeper's own table. Empty when the escalation has no credential behind it.
 	SecurityLevelLabel string `json:"security_level_label,omitempty"`
@@ -235,6 +252,38 @@ type inboxItemResponse struct {
 	ThreadKey      string         `json:"thread_key,omitempty"`
 	AttentionClass string         `json:"attention_class,omitempty"`
 	Actions        []inbox.Action `json:"actions,omitempty"`
+
+	// Warning says what an open approval would not do.
+	Warning string `json:"warning,omitempty"`
+	// RoutineName is the routine of a step that was not carried out.
+	RoutineName string `json:"routine_name,omitempty"`
+}
+
+// readableInboxBody is the stored text of an item. The card of a failed run quotes
+// the run's error.
+func readableInboxBody(kind, body string) string {
+	if kind == inbox.KindFailedRun {
+		return setupfail.RunText(body)
+	}
+	return body
+}
+
+// withholdSource takes out the ids that lead to where an item comes from, for a
+// reader who does not get its text.
+func (item *inboxItemResponse) withholdSource(text chataudience.InboxText) {
+	item.BodyMD = readableInboxBody(item.Kind, item.BodyMD)
+	switch text {
+	case chataudience.InboxTextShown:
+	case chataudience.InboxTextFacts:
+		item.Payload = chataudience.KeeperFacts(item.Payload)
+	case chataudience.InboxTextBehindLink:
+		// The key of a card that several runs shared names the first of them.
+		if run, ok := item.Payload["context"].(map[string]interface{}); ok {
+			item.SourceID, _ = run["run"].(string)
+		}
+	default:
+		item.SourceID, item.SenderID, item.ThreadKey = "", "", ""
+	}
 }
 
 // inboxListResponse keeps the count + cursor metadata next to the
@@ -310,12 +359,15 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 		COALESCE(thread_key, ''), COALESCE(attention_class, ''), actions_json,
 		COALESCE(inbox_items.read_at, ''), COALESCE(resolved_at, ''),
 		COALESCE(resolved_by_user_id, ''), COALESCE(resolved_action, ''),
-		created_at, updated_at
-	FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ?`)
+		created_at, updated_at, text_access, routine_name
+	FROM `)
+	// The items are chosen from the table, and only then is their text decided.
+	items := strings.Builder{}
+	items.WriteString(`SELECT inbox_items.* FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ?`)
 	args := []interface{}{user.ID, workspaceID}
 
 	visClause, visArgs := inboxVisibilityClause(user.ID, role)
-	q.WriteString(visClause)
+	items.WriteString(visClause)
 	args = append(args, visArgs...)
 
 	switch state {
@@ -325,33 +377,41 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 		// The Inbox view: everything not archived (unread + read).
 		// Excluding resolved server-side means archived rows don't consume
 		// the LIMIT window and silently push active items out of view.
-		q.WriteString(" AND state != 'resolved'")
+		items.WriteString(" AND state != 'resolved'")
 	case "unread", "read", "resolved":
 		// Filter on the per-caller computed state, not the raw shared
 		// column — a role-targeted item another recipient already read
 		// must still show up here as unread for THIS caller (A7).
-		q.WriteString(" AND " + inboxEffectiveStateExpr + " = ?")
+		items.WriteString(" AND " + inboxEffectiveStateExpr + " = ?")
 		args = append(args, state)
 	default:
 		replyError(w, http.StatusBadRequest, "invalid state")
 		return
 	}
 	if kind != "" {
-		q.WriteString(" AND kind = ?")
+		items.WriteString(" AND kind = ?")
 		args = append(args, kind)
 	}
-	q.WriteString(filters.clause)
-	args = append(args, filters.args...)
 	if cursorGiven {
-		q.WriteString(" AND (created_at < ? OR (created_at = ? AND id < ?))")
+		items.WriteString(" AND (created_at < ? OR (created_at = ? AND id < ?))")
 		args = append(args, after.createdAt, after.createdAt, after.id)
 	}
 	// Fetch one extra row so clients can walk the entire feed without guessing
 	// whether a full page was the final page. The id tie-breaker keeps both
 	// OFFSET and keyset pagination deterministic when several events share one
 	// timestamp.
-	q.WriteString(" ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
-	args = append(args, limit+1, offset)
+	const newest = " ORDER BY created_at DESC, id DESC"
+	page, pageArgs := newest+" LIMIT ? OFFSET ?", []interface{}{limit + 1, offset}
+	// The filters read the text as this caller gets it, so with one of them the
+	// page can only be cut after it. Without one, only a page of items needs it.
+	if filters.clause == "" {
+		items.WriteString(page)
+		args = append(args, pageArgs...)
+		page, pageArgs = newest, nil
+	}
+	q.WriteString(inboxForReader(items.String()) + inboxReadsJoinClause + " WHERE 1" + filters.clause + page)
+	args = append(args, user.ID, user.ID, user.ID)
+	args = append(append(args, filters.args...), pageArgs...)
 
 	rows, err := h.db.QueryContext(r.Context(), q.String(), args...)
 	if err != nil {
@@ -372,6 +432,7 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 		var item inboxItemResponse
 		var blocking int
 		var payloadJSON, actionsJSON string
+		var text chataudience.InboxText
 		if err := rows.Scan(
 			&item.ID, &item.WorkspaceID, &item.Kind, &item.SourceID,
 			&item.TargetUserID, &item.TargetRole,
@@ -381,7 +442,7 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 			&item.ThreadKey, &item.AttentionClass, &actionsJSON,
 			&item.ReadAt, &item.ResolvedAt,
 			&item.ResolvedByUserID, &item.ResolvedAction,
-			&item.CreatedAt, &item.UpdatedAt,
+			&item.CreatedAt, &item.UpdatedAt, &text, &item.RoutineName,
 		); err != nil {
 			h.logger.Error("inbox scan", "error", err)
 			continue
@@ -393,6 +454,8 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 		if actionsJSON != "" && actionsJSON != "[]" {
 			_ = json.Unmarshal([]byte(actionsJSON), &item.Actions)
 		}
+		item.withholdSource(text)
+		item.addRoutineName()
 		out = append(out, item)
 	}
 	hasMore := scanned > limit
@@ -409,6 +472,7 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	h.enrichAgentAvatars(r.Context(), out)
 	h.enrichEscalationFourEyes(r.Context(), workspaceID, out)
+	h.warnAboutApprovals(r.Context(), workspaceID, out)
 
 	// Bell badge fetched in the same response so the UI doesn't need
 	// a second round-trip on every poll. Cheap because it's a partial-
@@ -436,12 +500,12 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 	kindQuery := `SELECT kind, COUNT(*), SUM(CASE WHEN
 		kind = 'waitpoint' OR
 		(kind = 'escalation' AND (
-			json_extract(payload_json, '$.kind') IN ('skill_proposal', 'routine_proposal') OR
-			NULLIF(json_extract(payload_json, '$.escalation_type'), '') IS NOT NULL OR
-			(json_extract(payload_json, '$.request_type') = 'access' AND NULLIF(json_extract(payload_json, '$.request_id'), '') IS NOT NULL)
+			json_extract(` + inboxPayloadJSON + `, '$.kind') IN ('skill_proposal', 'routine_proposal') OR
+			NULLIF(json_extract(` + inboxPayloadJSON + `, '$.escalation_type'), '') IS NOT NULL OR
+			(json_extract(` + inboxPayloadJSON + `, '$.request_type') = 'access' AND NULLIF(json_extract(` + inboxPayloadJSON + `, '$.request_id'), '') IS NOT NULL)
 		)) OR
 		(kind NOT IN ('escalation', 'schedule_missed', 'schedule_circuit_breaker_tripped') AND blocking = 1) OR
-		(kind = 'memory_consolidation' AND NULLIF(json_extract(payload_json, '$.proposal_id'), '') IS NOT NULL)
+		(kind = 'memory_consolidation' AND NULLIF(json_extract(` + inboxPayloadJSON + `, '$.proposal_id'), '') IS NOT NULL)
 		THEN 1 ELSE 0 END) FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ?` + visClause +
 		` AND state != 'resolved' GROUP BY kind`
 	kindArgs := append([]interface{}{user.ID, workspaceID}, visArgs...)
@@ -531,10 +595,11 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	visClause, visArgs := inboxVisibilityClause(user.ID, role)
-	args := append([]interface{}{user.ID, id, workspaceID}, visArgs...)
+	args := append(append([]interface{}{id, workspaceID}, visArgs...), user.ID, user.ID, user.ID)
 	var item inboxItemResponse
 	var blocking int
 	var payloadJSON, actionsJSON string
+	var text chataudience.InboxText
 	err := h.db.QueryRowContext(r.Context(), `SELECT id, workspace_id, kind, source_id,
 		COALESCE(target_user_id, ''), COALESCE(target_role, ''),
 		title, COALESCE(body_md, ''),
@@ -543,8 +608,8 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 		COALESCE(thread_key, ''), COALESCE(attention_class, ''), actions_json,
 		COALESCE(inbox_items.read_at, ''), COALESCE(resolved_at, ''),
 		COALESCE(resolved_by_user_id, ''), COALESCE(resolved_action, ''),
-		created_at, updated_at
-	FROM inbox_items`+inboxReadsJoinClause+` WHERE id = ? AND workspace_id = ?`+visClause,
+		created_at, updated_at, text_access, routine_name
+	FROM `+inboxForReader(`SELECT * FROM inbox_items WHERE id = ? AND workspace_id = ?`+visClause)+inboxReadsJoinClause,
 		args...).Scan(
 		&item.ID, &item.WorkspaceID, &item.Kind, &item.SourceID,
 		&item.TargetUserID, &item.TargetRole,
@@ -554,7 +619,7 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 		&item.ThreadKey, &item.AttentionClass, &actionsJSON,
 		&item.ReadAt, &item.ResolvedAt,
 		&item.ResolvedByUserID, &item.ResolvedAction,
-		&item.CreatedAt, &item.UpdatedAt,
+		&item.CreatedAt, &item.UpdatedAt, &text, &item.RoutineName,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "not found")
@@ -572,9 +637,12 @@ func (h *InboxHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if actionsJSON != "" && actionsJSON != "[]" {
 		_ = json.Unmarshal([]byte(actionsJSON), &item.Actions)
 	}
+	item.withholdSource(text)
+	item.addRoutineName()
 	batch := []inboxItemResponse{item}
 	h.enrichAgentAvatars(r.Context(), batch)
 	h.enrichEscalationFourEyes(r.Context(), workspaceID, batch)
+	h.warnAboutApprovals(r.Context(), workspaceID, batch)
 	// Detail only. Two indexed queries for one item; the list deliberately does
 	// not pay this per row.
 	h.enrichKeeperEvidence(r.Context(), workspaceID, &batch[0])
@@ -644,8 +712,8 @@ func (h *InboxHandler) enrichAgentAvatars(ctx context.Context, rows []inboxItemR
 // mirroring ResolveEscalation's own reasoning exactly (issue #1574):
 //
 //   - CREDENTIAL escalations only.
-//   - Missing initiating ownership does not waive the strict policy; those
-//     credential escalations fail closed at resolution.
+//   - A request without a proven requester, or whose agent had nobody answering
+//     for it, cannot be approved by anybody. It can be rejected.
 //   - The workspace toggle opts every tier in; the credential's own tier forces
 //     it on the top tier regardless. Either is sufficient.
 //
@@ -680,9 +748,8 @@ func (h *InboxHandler) enrichEscalationFourEyes(ctx context.Context, workspaceID
 	// a credential_id can dangle. Both mean "no tier to read", which is what
 	// ResolveEscalation concludes from sql.ErrNoRows.
 	//
-	// The agents JOIN is deliberately inner: no agent row means no recorded
-	// owner to compare against, which is the case where the rule cannot be
-	// enforced — such a row drops out of this map and claims nothing.
+	// The agents JOIN is deliberately inner: without an agent row the workspace
+	// of the request is unknown, so such a row claims nothing.
 	// Two sources, one shape. An escalation-backed row's source_id is an
 	// escalations id; a KEEPER credential escalation's is a keeper_requests id and
 	// has no escalations row at all — keeper_request.go writes the inbox item
@@ -708,18 +775,17 @@ func (h *InboxHandler) enrichEscalationFourEyes(ctx context.Context, workspaceID
 	// and the reported type is a literal because for those two it is always
 	// CREDENTIAL. The agents JOIN stays inner because a
 	// matching agent is needed to establish the keeper request's workspace.
-	// An existing agent without an owner still reports the strict policy.
 	args := append([]interface{}{workspaceID}, ids...)
 	args = append(args, workspaceID)
 	args = append(args, ids...)
 	q, err := h.db.QueryContext(ctx, `
-		SELECT e.id, e.type, COALESCE(a.created_by_user_id, ''), c.security_level
+		SELECT e.id, e.type, a.slug, `+requestOriginGapSQL(originEscalation, "e.id")+`, `+linkedCredentialLevelSQL+`
 		FROM escalations e
 		JOIN agents a ON a.id = e.from_agent_id
 		LEFT JOIN credentials c ON c.id = e.credential_id AND c.workspace_id = e.workspace_id
 		WHERE e.workspace_id = ? AND e.id IN (`+sqlPlaceholders(len(ids))+`)
 		UNION ALL
-		SELECT kr.id, 'CREDENTIAL', COALESCE(a.created_by_user_id, ''), c.security_level
+		SELECT kr.id, 'CREDENTIAL', a.slug, `+requestOriginGapSQL(originKeeper, "kr.id")+`, `+linkedCredentialLevelSQL+`
 		FROM keeper_requests kr
 		JOIN agents a ON a.id = kr.requesting_agent_id
 		LEFT JOIN credentials c ON c.id = kr.credential_id AND c.workspace_id = a.workspace_id
@@ -734,14 +800,15 @@ func (h *InboxHandler) enrichEscalationFourEyes(ctx context.Context, workspaceID
 
 	type escFacts struct {
 		escType       string
-		initiatorUser string
+		agentSlug     string
+		gap           string // why approving is refused to everybody, "" when it is not
 		securityLevel sql.NullInt64
 	}
 	bySource := make(map[string]escFacts, len(ids))
 	for q.Next() {
 		var id string
 		var f escFacts
-		if err := q.Scan(&id, &f.escType, &f.initiatorUser, &f.securityLevel); err != nil {
+		if err := q.Scan(&id, &f.escType, &f.agentSlug, &f.gap, &f.securityLevel); err != nil {
 			continue
 		}
 		bySource[id] = f
@@ -786,6 +853,11 @@ func (h *InboxHandler) enrichEscalationFourEyes(ctx context.Context, workspaceID
 			rows[i].SecondApproverByTier = keeper.SecurityLevel(f.securityLevel.Int64).Tier().SecondApprover
 		}
 		rows[i].SecondApproverRequired = rows[i].SecondApproverByWorkspace || rows[i].SecondApproverByTier
+		if rows[i].SecondApproverRequired {
+			rows[i].SecondApproverOwnerUnknown = f.gap == refusedNoOwner
+			rows[i].SecondApproverRequesterUnknown = f.gap == refusedUnproven
+			rows[i].RequestingAgentSlug = f.agentSlug
+		}
 	}
 }
 

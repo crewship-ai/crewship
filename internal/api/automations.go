@@ -76,6 +76,9 @@ func (h *AutomationHandler) List(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "list failed")
 		return
 	}
+	for i := range rows {
+		rows[i].Notice = automation.ChatTextNotice(rows[i].EventType)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"automations": rows, "count": len(rows)})
 }
 
@@ -120,6 +123,7 @@ func (h *AutomationHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if u := UserFromContext(r.Context()); u != nil {
 		a.CreatedBy = u.ID
 	}
+	a.SavedByUserID = signedInSaver(r)
 	if err := h.checkRoutineExists(r.Context(), workspaceID, a.Action.RoutineSlug); err != nil {
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
@@ -139,6 +143,7 @@ func (h *AutomationHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.afterWrite(r.Context())
+	created.Notice = automation.ChatTextNotice(created.EventType)
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -192,6 +197,7 @@ func (h *AutomationHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	// the EFFECTIVE (merged) row happen inside Automation.Validate(), which
 	// Store.Update calls after applying this same patch — no separate
 	// load-and-merge needed here.
+	patch.SavedByUserID = signedInSaver(r)
 	updated, err := h.store.Update(r.Context(), workspaceID, id, patch)
 	switch {
 	case errors.Is(err, automation.ErrNotFound):
@@ -206,6 +212,7 @@ func (h *AutomationHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.afterWrite(r.Context())
+	updated.Notice = automation.ChatTextNotice(updated.EventType)
 	writeJSON(w, http.StatusOK, updated)
 }
 

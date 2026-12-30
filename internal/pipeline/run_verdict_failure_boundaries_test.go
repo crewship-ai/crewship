@@ -26,7 +26,7 @@ func TestRunVerdictUnavailableInputsNeverReachProvider(t *testing.T) {
 				}
 			}
 			if stage == "missing journal" {
-				if _, err := db.ExecContext(ctx, `UPDATE feature_flags SET enabled = 1`); err != nil {
+				if _, err := db.ExecContext(ctx, `UPDATE feature_flags SET enabled = 1; DROP TABLE journal_entries`); err != nil {
 					t.Fatal(err)
 				}
 			}

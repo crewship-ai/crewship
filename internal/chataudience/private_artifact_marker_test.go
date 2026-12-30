@@ -14,7 +14,8 @@ import (
 func TestPrivateArtifactContextMigrationBackfillsAndCannotBeCleared(t *testing.T) {
 	db := testutil.NewMemDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := database.MigrateSkipping(t.Context(), db, logger, "private_artifact_conversation_context"); err != nil {
+	// Later migrations read the column this one adds, so stop before it.
+	if err := database.MigrateBefore(t.Context(), db, logger, "private_artifact_conversation_context"); err != nil {
 		if !strings.Contains(err.Error(), `no migration is named "private_artifact_conversation_context"`) {
 			t.Fatal(err)
 		}

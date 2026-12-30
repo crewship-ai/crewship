@@ -119,11 +119,16 @@ func TestV167_RepairRefusesAnAttackerChosenMissionID(t *testing.T) {
 			t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
 			ctx := context.Background()
 			quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-			db := openV167TestDB(t)
-
-			if err := Migrate(ctx, db, quiet); err != nil {
-				t.Fatalf("migrate: %v", err)
+			path := t.TempDir() + "/v167.db"
+			if err := copyMigratedTemplate(path); err != nil {
+				t.Fatal(err)
 			}
+			db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			db.SetMaxOpenConns(1)
 			const wsID, missionID = "ws_repair_bypass", "mission_authentic"
 			execV167(t, db, `INSERT INTO workspaces (id, name, slug) VALUES (?,?,?)`, wsID, "rb", "rb")
 

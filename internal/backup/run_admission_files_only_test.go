@@ -24,7 +24,7 @@ func TestRunAdmissionFilesOnlyChecksActualDestinationBeforeCallbacks(t *testing.
 			if err != nil {
 				t.Fatalf("SETUP backup: %v", err)
 			}
-			fork, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, AsWorkspace: "admission-fork", Actor: actor, DockerOps: &recordingOps{}, ContainerFor: containerFor})
+			fork, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, AsWorkspace: "admission-fork", Actor: actor, DockerOps: &recordingOps{}, ContainerFor: containerFor})
 			if err != nil {
 				t.Fatalf("SETUP real fork/provenance: %v", err)
 			}
@@ -65,7 +65,7 @@ func TestRunAdmissionFilesOnlyChecksActualDestinationBeforeCallbacks(t *testing.
 			}
 			ops := &recordingOps{}
 			callbacks := 0
-			result, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, FilesOnly: true, ResumeWorkspaceID: fork.RestoredWorkspaceID, DockerOps: ops, ContainerFor: func(id, slug string) string { callbacks++; return containerFor(id, slug) }})
+			result, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor, FilesOnly: true, ResumeWorkspaceID: fork.RestoredWorkspaceID, DockerOps: ops, ContainerFor: func(id, slug string) string { callbacks++; return containerFor(id, slug) }})
 			if kind == "unknown-zero" {
 				if err != nil || result == nil || result.CrewsRestored == 0 || callbacks == 0 || len(ops.written) == 0 {
 					t.Fatalf("UNKNOWN0 DR compatibility failed: %v callbacks=%d", err, callbacks)

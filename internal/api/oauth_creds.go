@@ -76,6 +76,43 @@ func (h *OAuthHandler) loadOAuthCredential(ctx context.Context, credID, wsID str
 	}, nil
 }
 
+// oauthFlowCredentialAllowed reports whether the caller may run an OAuth flow
+// on the credential. A flow replaces its tokens, so it follows the rule for
+// replacing a value: MANAGER and above (within credential visibility). A member
+// who only holds credential.create may finish the credentials they created.
+func (h *OAuthHandler) oauthFlowCredentialAllowed(ctx context.Context, role string, user *AuthUser, credID, wsID string) (bool, error) {
+	filter, args := credentialVisibilityFilter(role, user)
+	if !canRole(role, "update") {
+		if user == nil || user.ID == "" {
+			return false, nil
+		}
+		filter += " AND c.created_by = ?"
+		args = append(args, user.ID)
+	}
+	var ok bool
+	err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM credentials c
+		WHERE c.id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL`+filter+`)`,
+		append([]any{credID, wsID}, args...)...).Scan(&ok)
+	return ok, err
+}
+
+// requireOAuthFlowCredential answers 404 for a credential the caller may not
+// run a flow on, the same as for one that does not exist.
+func (h *OAuthHandler) requireOAuthFlowCredential(w http.ResponseWriter, r *http.Request, credID string) bool {
+	ok, err := h.oauthFlowCredentialAllowed(r.Context(), RoleFromContext(r.Context()), UserFromContext(r.Context()),
+		credID, WorkspaceIDFromContext(r.Context()))
+	if err != nil {
+		h.logger.Error("check OAuth credential access", "error", err, "credential_id", credID)
+		replyError(w, http.StatusInternalServerError, "Failed to load credential")
+		return false
+	}
+	if !ok {
+		replyError(w, http.StatusNotFound, "Credential not found")
+		return false
+	}
+	return true
+}
+
 // storeOAuthTokens encrypts and persists token response fields into the credentials table.
 
 func (h *OAuthHandler) storeOAuthTokens(ctx context.Context, credID string, resp *tokenResponse) error {

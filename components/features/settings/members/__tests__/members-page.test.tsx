@@ -670,15 +670,21 @@ describe("Members — pending invitations", () => {
     inviter: null,
   })
 
-  it("reissues an invitation and shows the new link once", async () => {
+  it("sends an invitation again and says who has to approve it", async () => {
     invitations = [pending("i1", "MEMBER", "pat@x.io")]
-    nextWrite = ok({ id: "i1", email: "pat@x.io", role: "MEMBER", token: "wi1_new", expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString() })
+    nextWrite = ok({ id: "i1", email: "pat@x.io", role: "MEMBER", delivery: "administrator", contacts: ["root@x.io"], expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString() })
     renderPage("/settings/members?status=invited")
     const list = await slot("[data-slot=members-invitations]")
     fireEvent.click(within(list).getByRole("button", { name: "Reissue pat@x.io" }))
     await waitFor(() => expect(writes()[0][0]).toBe("/api/v1/workspaces/ws1/invitations/i1/reissue?workspace_id=ws1"))
-    expect(await within(list).findByDisplayValue(`${window.location.origin}/join#invitation_token=wi1_new`)).toBeInTheDocument()
-    expect(list).toHaveTextContent(/won’t be shown again/)
+    expect(await within(list).findByText(/Ask root@x\.io to check the person/)).toBeInTheDocument()
+  })
+
+  it("says that an upgrade cancelled an invitation", async () => {
+    invitations = [{ ...pending("i1", "MEMBER", "pat@x.io"), status: "revoked", cancelled_by_upgrade: true }]
+    renderPage("/settings/members?status=invited")
+    const list = await slot("[data-slot=members-invitations]")
+    expect(list).toHaveTextContent("Cancelled by the upgrade, invite again")
   })
 
   it("revokes an invitation after a confirmation", async () => {

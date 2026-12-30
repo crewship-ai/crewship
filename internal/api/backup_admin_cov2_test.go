@@ -5,6 +5,7 @@ package api
 // and the SelfTest pipeline driven by a fake DockerOps.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -16,8 +17,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/testutil/emptycrew"
 )
 
 // covBak2Rig sandboxes HOME, builds the handler, and returns the rig.
@@ -142,22 +145,53 @@ func TestCovBak2Delete_NoUser401(t *testing.T) {
 
 // --- Rotate ---------------------------------------------------------------------
 
-// TestCovBak2Rotate_NonDryRunDeletes creates a real bundle plus an older
-// copy and rotates with keep_last=1 — exactly one file must be removed and
-// the audit/catalog sync loop must run.
+// TestCovBak2Rotate_NonDryRunDeletes creates a real bundle plus a copy of it
+// and rotates with keep_last=1. With both recorded as complete exactly one file
+// is removed and the audit/catalog sync loop runs. A copy the catalog does not
+// know may lack something, so the complete bundle stays beside it.
 func TestCovBak2Rotate_NonDryRunDeletes(t *testing.T) {
-	h, _, userID, wsID, dir := covBak2Rig(t)
+	t.Run("both are known to be complete", func(t *testing.T) { covBak2Rotate(t, true) })
+	t.Run("the kept copy is not in the catalog", func(t *testing.T) { covBak2Rotate(t, false) })
+}
+
+func covBak2Rotate(t *testing.T, recorded bool) {
+	h, db, userID, wsID, dir := covBak2Rig(t)
 	path := covBak2CreateBundle(t, h, userID, wsID)
 
-	// Plant a second, identical bundle under an older filename. The
-	// manifest CreatedAt ties, so keep_last=1 keeps one and deletes one.
-	older := filepath.Join(dir, "crewship-workspace-test-20200101T000000Z.tar.zst")
+	// Plant a second bundle. Recorded as complete it is identical, so
+	// keep_last=1 keeps one and deletes one. Unknown to the catalog it is an
+	// hour newer in its manifest, so keep_last=1 is used up by it.
+	second := filepath.Join(dir, "crewship-workspace-test-20200101T000000Z.tar.zst")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if err := os.WriteFile(older, data, 0o600); err != nil {
-		t.Fatalf("write older bundle: %v", err)
+	if !recorded {
+		manifest, payload, err := backup.ReadBundle(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest.CreatedAt = manifest.CreatedAt.Add(time.Hour)
+		var newer bytes.Buffer
+		if err := backup.WriteBundle(&newer, manifest, payload, backup.WriteBundleOptions{NoEncrypt: true}); err != nil {
+			t.Fatal(err)
+		}
+		data = newer.Bytes()
+	}
+	if err := os.WriteFile(second, data, 0o600); err != nil {
+		t.Fatalf("write the second bundle: %v", err)
+	}
+	if recorded {
+		res, err := db.Exec(`INSERT INTO backup_catalog
+			(id,file_path,scope,scope_level,slug,workspace_id,created_at,created_by,size,sha256,encrypted,format_version,kind,proof_level,incomplete)
+			SELECT 'second',?,scope,scope_level,slug,workspace_id,created_at,created_by,size,sha256,encrypted,format_version,kind,proof_level,incomplete
+			FROM backup_catalog WHERE file_path=?`, second, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("the created bundle has %d catalog rows", n)
+		}
 	}
 
 	req := withWorkspaceUser(
@@ -178,6 +212,12 @@ func TestCovBak2Rotate_NonDryRunDeletes(t *testing.T) {
 	}
 	if resp.DryRun {
 		t.Error("dry_run echoed true on a real rotation")
+	}
+	if !recorded {
+		if _, err := os.Stat(path); err != nil || len(resp.Deleted) != 0 {
+			t.Fatalf("deleted = %v, the only bundle known to be complete: %v", resp.Deleted, err)
+		}
+		return
 	}
 	if len(resp.Deleted) != 1 {
 		t.Fatalf("deleted = %v, want exactly one path", resp.Deleted)
@@ -241,6 +281,7 @@ func TestCovBak2Unlock_DBError500(t *testing.T) {
 // covBak2Ops is a minimal DockerOps fake; only ContainerExists matters for
 // the branches under test.
 type covBak2Ops struct {
+	emptycrew.Crew
 	exists    bool
 	existsErr error
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/lookout"
+	"github.com/crewship-ai/crewship/internal/scrubber"
 )
 
 type ctxKey struct{}
@@ -112,11 +113,17 @@ func redactAttr(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
+// logScrubber holds patterns only, never a run's values.
+var logScrubber = scrubber.New()
+
 // sanitizeForCapture runs the secret redactor first (so it sees the
 // original bytes) and then the control-character neutralizer. Shared by
 // the ReplaceAttr hook and the debug ring buffer's raw capture path.
 func sanitizeForCapture(s string) string {
 	redacted, _ := lookout.Redact(s)
+	// The agent-output scrubber knows more token shapes (Slack, project keys,
+	// fine-grained GitHub tokens, private keys).
+	redacted = logScrubber.Scrub(redacted)
 	// Neutralize AFTER redaction so the secret detector sees the original
 	// bytes; the escaped form is only what lands on the wire.
 	return neutralizeControl(redacted)

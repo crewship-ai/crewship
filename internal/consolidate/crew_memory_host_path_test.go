@@ -228,7 +228,7 @@ func TestConsolidateAllCrews_SkipsWhenStorageUnconfigured(t *testing.T) {
 	slug := fmt.Sprintf("nobase-%d", time.Now().UnixNano())
 	crewID := "crew_" + slug
 	if _, err := db.Exec(
-		`INSERT INTO crews (id, workspace_id, slug) VALUES (?, 'ws_test', ?)`,
+		`INSERT INTO crews (id, workspace_id, name, slug) VALUES (?1, 'ws_test', ?1, ?2)`,
 		crewID, slug); err != nil {
 		t.Fatalf("seed crew: %v", err)
 	}

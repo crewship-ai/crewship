@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftapps"
@@ -287,8 +288,12 @@ type InternalHandler struct {
 	// transport URL (no API call) in the hot path.
 	composioDefaultConnector atomic.Bool
 	composioBaseURL          atomic.Value // string
+	composioServerKey        atomic.Value // string; never delivered to an agent
 	hub                      *ws.Hub
 	journal                  journal.Emitter
+	// unprovenCallerNoted limits noteUnprovenPerson to one entry per crew and
+	// route.
+	unprovenCallerNoted artifactrun.Once
 	// postRunTrigger fires the memory consolidator opportunistically
 	// after each successful run.completed emit. nil → no trigger (the
 	// 6h cron stays as the safety net). Wired via SetPostRunTrigger
@@ -374,6 +379,7 @@ func (h *InternalHandler) applyCredentialsConfig(cfg *config.CredentialsConfig) 
 	h.SetMCPGatewayV1(cfg.MCPGatewayV1)
 	setProcessCredentialDeliveryV2(cfg.DeliveryV2)
 	pipeline.SetCredentialDeliveryV2(cfg.DeliveryV2)
+	pipeline.SetGitHubBroker(cfg.GitHubBroker)
 }
 
 func (h *InternalHandler) SetCredentialDeliveryV2(enabled bool) {
@@ -447,6 +453,17 @@ func (h *InternalHandler) DrainVerdicts(timeout time.Duration) bool {
 func (h *InternalHandler) SetComposioDefaultConnector(enabled bool, baseURL string) {
 	h.composioDefaultConnector.Store(enabled)
 	h.composioBaseURL.Store(baseURL)
+}
+
+// SetComposioServerKey names the server's own Composio key, so that no run gets
+// it from a credential that happens to hold it.
+func (h *InternalHandler) SetComposioServerKey(key string) {
+	h.composioServerKey.Store(strings.TrimSpace(key))
+}
+
+func (h *InternalHandler) isComposioServerKey(token string) bool {
+	key, _ := h.composioServerKey.Load().(string)
+	return key != "" && token == key
 }
 
 // composioBase returns the configured Composio base URL (empty when unset).
@@ -633,7 +650,10 @@ func (h *InternalHandler) requireInternal(next http.Handler) http.Handler {
 			r.URL.RawQuery = q.Encode()
 			ctx := context.WithValue(r.Context(), ctxInternalTokenWS, wsID)
 			ctx = context.WithValue(ctx, ctxInternalTokenCrew, crewID)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			if r = r.WithContext(ctx); h.refuseUnprovenPerson(w, r, next, wsID, crewID) {
+				return
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
 
@@ -685,7 +705,10 @@ func (h *InternalHandler) requireInternal(next http.Handler) http.Handler {
 				r.URL.RawQuery = q.Encode()
 			}
 			ctx := context.WithValue(r.Context(), ctxInternalTokenWS, wsID)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			if r = r.WithContext(ctx); h.refuseUnprovenPerson(w, r, next, wsID, "") {
+				return
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
 
@@ -748,6 +771,9 @@ func (h *InternalHandler) requireInternal(next http.Handler) http.Handler {
 		// Mark the host-side master caller positively, so a handler can tell
 		// it from a crew or workspace token without inferring it from an
 		// absent binding (a unit test calling the handler directly has none).
+		if h.refuseUnprovenPerson(w, r, next, r.URL.Query().Get("workspace_id"), "") {
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxInternalTokenMaster, true)))
 	})
 }

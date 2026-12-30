@@ -97,12 +97,16 @@ func (h *PageHandler) designScopedRunAuthority(ctx context.Context, tx *sql.Tx, 
 
 // designScopedRunLive decides, for a flag-on run whose write probe failed,
 // whether it still reads the latest version (amendment 7): an Editor's run
-// reads the latest, a Viewer's or Commenter's the shared version. It is asked
+// reads the latest, a Viewer's or Commenter's the shared version. A folder's
+// rule alone never opens more than the shared one. It is asked
 // only after the read authorization admitted the run.
 func (h *PageHandler) designScopedRunLive(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority, k artifacts.VersionKey) (bool, error) {
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	rec, err := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
 	if err != nil {
+		return false, err
+	}
+	if sharedOnly, err := h.runReadsSharedOnly(ctx, tx, rec); err != nil || sharedOnly {
 		return false, err
 	}
 	return h.delegableEdit(ctx, k.WorkspaceID, a.HumanUserID, rec)

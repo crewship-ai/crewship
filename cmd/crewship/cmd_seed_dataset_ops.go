@@ -523,22 +523,23 @@ func (d opsDataset) keeper() (string, string, error) {
 		return "", "", errors.New("cannot resolve the reviewed agent")
 	}
 	const tool = "orders.check_delivery_receipt"
-	const intent = "Behavior check on " + tool
 	type verdict struct {
-		ID, Decision, Intent string
-		Raw                  string `json:"ollama_raw_response" yaml:"ollama_raw_response"`
-		Type                 string `json:"request_type" yaml:"request_type"`
-		Crew                 string `json:"crew_id" yaml:"crew_id"`
-		Agent                string `json:"agent_id" yaml:"agent_id"`
+		ID, Decision string
+		Answered     bool   `json:"judge_answered" yaml:"judge_answered"`
+		Type         string `json:"request_type" yaml:"request_type"`
+		Crew         string `json:"crew_id" yaml:"crew_id"`
+		Agent        string `json:"agent_id" yaml:"agent_id"`
 	}
-	find := func() (verdict, error) {
+	// find is one review of the agent: the given one, or else the latest with a
+	// finding. Reviews the watchdog made on its own count too.
+	find := func(id string) (verdict, error) {
 		for offset := 0; ; offset += 200 {
 			var rows []verdict
 			if e := opsRequest(d.c, "GET", fmt.Sprintf("/api/v1/admin/keeper/requests?limit=200&offset=%d", offset), nil, &rows); e != nil {
 				return verdict{}, e
 			}
 			for _, r := range rows {
-				if r.Crew == d.crew && r.Agent == agent && r.Intent == intent && r.Type == "behavior" {
+				if r.Crew == d.crew && r.Agent == agent && r.Type == "behavior" && (r.ID == id || id == "" && r.Decision != "ALLOW") {
 					return r, nil
 				}
 			}
@@ -547,7 +548,7 @@ func (d opsDataset) keeper() (string, string, error) {
 			}
 		}
 	}
-	row, e := find()
+	row, e := find("")
 	if e != nil {
 		return "", "", e
 	}
@@ -598,7 +599,7 @@ func (d opsDataset) keeper() (string, string, error) {
 		if err := cli.ReadJSON(r, &check); err != nil {
 			return "", "", errors.New("invalid Keeper behavior response")
 		}
-		row, e = find()
+		row, e = find(check.ID)
 		if e != nil {
 			return "", "", e
 		}
@@ -609,10 +610,7 @@ func (d opsDataset) keeper() (string, string, error) {
 	}
 	// An unavailable provider also creates an ESCALATE audit row. Only a
 	// decision actually returned by the model verifies this scenario.
-	start, end := strings.IndexByte(row.Raw, '{'), strings.LastIndexByte(row.Raw, '}')
-	var model struct{ Decision string }
-	if start < 0 || end < start || json.Unmarshal([]byte(row.Raw[start:end+1]), &model) != nil ||
-		!strings.EqualFold(strings.TrimSpace(model.Decision), row.Decision) {
+	if !row.Answered {
 		return "MISSING", row.ID, errors.New("Keeper audit has no matching model verdict")
 	}
 	switch row.Decision {
@@ -678,7 +676,7 @@ func (d opsDataset) backup() (string, string, error) {
 	if !checked.Valid || checked.Size == 0 || len(m.Contents.Crews) != 1 || m.Contents.Crews[0].ID != d.crew || len(m.Contents.MissingContainerCrews) > 0 {
 		return "", "", errors.New("demo backup verification failed")
 	}
-	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.key(), "as_crew": "order-archive-check", "dry_run": true}, nil); e != nil {
+	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.key(), "dry_run": true}, nil); e != nil {
 		return "", "", e
 	}
 	return status, m.Checksums.PayloadSHA256, nil

@@ -29,7 +29,7 @@ interface BottomPanelTerminalProps {
 function StatusDot({ status }: { status: TerminalStatus }) {
   if (status === "connecting") return <Spinner className="h-3 w-3 text-warn" />
   if (status === "connected") return <span className="h-1.5 w-1.5 rounded-full bg-success inline-block" />
-  if (status === "error") return <WifiOff className="h-3 w-3 text-destructive" />
+  if (status === "error" || status === "denied") return <WifiOff className="h-3 w-3 text-destructive" />
   return <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground inline-block" />
 }
 
@@ -78,9 +78,14 @@ export function BottomPanelTerminal({
           </button>
         )}
       </div>
+      {status === "denied" && (
+        <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">
+          This terminal is for members of the crew who are not viewers. Ask a workspace owner or admin for access, then open it again.
+        </p>
+      )}
       <div
         ref={containerRef}
-        className={cn("flex-1 min-h-0", offline && "opacity-60")}
+        className={cn("flex-1 min-h-0", offline && "opacity-60", status === "denied" && "invisible")}
       />
     </div>
   )

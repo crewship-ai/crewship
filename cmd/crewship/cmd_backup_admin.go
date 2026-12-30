@@ -313,7 +313,7 @@ returns the canary result with an "ok" boolean and per-stage timing.`,
 
 var backupRotateCmd = &cobra.Command{
 	Use:   "rotate",
-	Short: "Apply retention policy — drop bundles over --keep-last or older than --keep-days",
+	Short: "Keep the newest --keep-last bundles (at least one) and apply --keep-days to the rest",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
 			return err

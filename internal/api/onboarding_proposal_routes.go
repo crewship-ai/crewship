@@ -22,6 +22,9 @@ func (r *Router) registerOnboardingProposalRoutes() {
 
 	h := NewOnboardingProposalHandler(r.db, r.logger)
 	h.SetJournal(r.Journal())
+	if r.provisioning != nil {
+		h.SetPreparer(r.provisioning)
+	}
 
 	r.authedMut("POST", "/api/v1/onboarding/proposals", roleCreate, h.Create)
 	r.mux.Handle("GET /api/v1/onboarding/proposals/{id}", authed(wsCtx(http.HandlerFunc(h.Get))))

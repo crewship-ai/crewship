@@ -45,7 +45,7 @@ func TestJournalChainCheckpoints_RoundTrips(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	if _, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       created.Path,
 		Passphrase: passphrase,
 		Actor:      actor,

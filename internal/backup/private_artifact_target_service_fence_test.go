@@ -64,7 +64,7 @@ func TestPrivateArtifactTargetRefusalPrecedesServiceFence(t *testing.T) {
 					}
 				}
 				probe := &privateArtifactFenceProbe{}
-				_, restoreErr := RestoreBackup(t.Context(), db, RestoreOptions{Path: bundle.Path, Identities: []age.Identity{identity}, Actor: actor, Replace: true, DryRun: dry, ServiceSnapshots: probe})
+				_, restoreErr := RestoreConfirmed(t.Context(), db, RestoreOptions{Path: bundle.Path, Identities: []age.Identity{identity}, Actor: actor, Replace: true, DryRun: dry, ServiceSnapshots: probe})
 				if protected {
 					if restoreErr == nil || !strings.Contains(restoreErr.Error(), "private artifact") {
 						t.Errorf("protected replacement must refuse, including dry-run: %v", restoreErr)

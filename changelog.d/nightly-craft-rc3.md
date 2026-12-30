@@ -1,1 +1,1 @@
-- **Nightly builds publish again.** Since #5696 pinned GridCraft 0.19.1 and WordCraft 0.18.1, every nightly stopped at the Word and Sheet check because `tools/craft-components/nightly-source.json` still named the older v0.1.0-rc.2 packages. The nightly now takes the signed pair from v0.1.0-rc.3, which release.yml built for those pins.
+- **Nightly builds with GridCraft 0.19.1 and WordCraft 0.18.1 used the signed packages from rc.3.** This fixed a mismatch with the rc.2 packages.

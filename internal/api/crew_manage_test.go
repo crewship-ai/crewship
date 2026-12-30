@@ -19,6 +19,7 @@ type crewManageHTTPFixture struct {
 	owner, user, subject, workspace, crew, member string
 	beforeBody                                    func()
 	do                                            func(string, string, string, string) *httptest.ResponseRecorder
+	doToken                                       func(string, string, string) *httptest.ResponseRecorder
 }
 
 func newCrewManageHTTPFixture(t *testing.T, opts ...RouterOption) *crewManageHTTPFixture {
@@ -60,6 +61,14 @@ func newCrewManageHTTPFixture(t *testing.T, opts ...RouterOption) *crewManageHTT
 		req.Header.Set("Authorization", "Bearer "+tokens[actor])
 		req.Header.Set("X-Workspace-ID", workspace)
 		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+	f.doToken = func(token, method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Workspace-ID", workspace)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 		return rr

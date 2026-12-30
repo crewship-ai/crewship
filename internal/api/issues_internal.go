@@ -13,6 +13,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/untrusted"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -223,6 +224,8 @@ func (h *InternalIssueHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scope, scopeArgs := issueReadScope(r)
+
 	var issue issueResponse
 	var authorAgentID, createdByUserID, authoredVia, creatorName sql.NullString
 	err := h.db.QueryRowContext(r.Context(), `
@@ -238,8 +241,8 @@ func (h *InternalIssueHandler) Get(w http.ResponseWriter, r *http.Request) {
 		       END
 		FROM missions m
 		LEFT JOIN crews c ON m.crew_id = c.id
-		WHERE m.identifier = ? AND m.workspace_id = ?`,
-		ident, wsID).Scan(
+		WHERE m.identifier = ? AND m.workspace_id = ? AND `+scope,
+		append([]any{ident, wsID}, scopeArgs...)...).Scan(
 		&issue.ID, &issue.WorkspaceID, &issue.CrewID, &issue.CrewName, &issue.CrewSlug,
 		&issue.Number, &issue.Identifier, &issue.Title, &issue.Description, &issue.Status,
 		&issue.Priority, &issue.AssigneeType, &issue.AssigneeID,
@@ -1182,10 +1185,11 @@ func (h *InternalIssueHandler) ListComments(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	scope, scopeArgs := issueReadScope(r)
 	var missionID string
 	if err := h.db.QueryRowContext(r.Context(),
-		`SELECT id FROM missions WHERE identifier = ? AND workspace_id = ?`,
-		ident, wsID).Scan(&missionID); err != nil {
+		`SELECT m.id FROM missions m WHERE m.identifier = ? AND m.workspace_id = ? AND `+scope,
+		append([]any{ident, wsID}, scopeArgs...)...).Scan(&missionID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeProblem(w, r, http.StatusNotFound, "Issue not found")
 			return
@@ -1219,6 +1223,7 @@ func (h *InternalIssueHandler) ListComments(w http.ResponseWriter, r *http.Reque
 			internalError(w, r, h.logger, "internal list comments: scan", err)
 			return
 		}
+		c.Body = setupfail.AgentWorkText(c.AuthorType, c.Body)
 		result = append(result, c)
 	}
 	if err := rows.Err(); err != nil {

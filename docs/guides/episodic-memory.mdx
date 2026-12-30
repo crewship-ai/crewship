@@ -45,8 +45,8 @@ func shouldEmbed(entryType string, severity string) bool {
 
 | Entry type | When embedded |
 |---|---|
-| `peer.escalation` | Always |
-| `summary.generated` | Always |
+| `peer.escalation` | Always, except questions raised in a person's chat |
+| `summary.generated` | Always, except verdicts on runs from a person's chat |
 | `memory.consolidated` | Always |
 | `approval.denied` | Always |
 | `eval.regression_detected` | Always |
@@ -200,6 +200,13 @@ is one term, not `dr` plus a fragment.
   actually carried the question. Anything shorter than three characters is
   therefore searched exactly, never as a prefix.
 </Note>
+
+Recall skips agent replies, run output, outcome verdicts, work handed between
+agents and questions to a person that came from a person's chat (`chat.agent_response`,
+`exec.output_chunk`, `summary.generated`, `peer.conversation`, `assignment.*`, `peer.escalation`). One agent serves many people, and
+recall has no reader to check, so that text stays in the chat it belongs to.
+Routine, mission and other machine-opened chats are recalled as before. The
+indexer creates no embedding for the skipped entries.
 
 Note the journal's FTS5 index is tokenized `porter ascii`, which stems English
 but does **not** fold non-ASCII case or accents: a Czech word typed without its

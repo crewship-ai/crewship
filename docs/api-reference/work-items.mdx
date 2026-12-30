@@ -68,6 +68,14 @@ conversation itself, so the API returns its fingerprint (`input_sha256`) and
 the revision it was accepted against instead. No response on this page carries
 conversation text, credentials or model output.
 
+`state_reason`, `start_reason`, `end_reason` and each event's `reason` are fixed
+sentences for every role. They say what kind of thing happened and how far the
+run got, for example `the run failed before the agent started: the crew did not
+start`. They never quote an error, a command or its output, and this also holds
+for work recorded by earlier versions. A reason that is not one of these
+sentences is served as `the cause is not shown because it may contain private
+data`. The text a person writes when they resolve work is kept in the audit log.
+
 A receipt is an identifier, not a capability. Holding a `work_id` or a
 `delivery_id` grants nothing: every route below requires an authenticated
 session or CLI token, membership of `{workspaceId}`, and — for the two `POST`
@@ -145,7 +153,9 @@ A replay is not a retry. A retry keeps the work id and mints a new run id, and
 the queue does that on its own for a repeatable failure. A replay is a new
 authorization: it creates a new work item carrying `replay_of`, your reason,
 **your** identity rather than the original requester's, and the original
-input. Terminal history is never rewritten.
+input. Terminal history is never rewritten. Everyone who may read the work
+item, including a VIEWER, sees the reason you write, so do not put a secret in
+it.
 
 `target_revision` is inherited from the original unless you name one. Running
 against a different revision has to be explicit, and an unrecognised field in

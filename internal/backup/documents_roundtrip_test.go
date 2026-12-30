@@ -112,7 +112,7 @@ func TestDocumentBackupWorkspaceRoundtrip(t *testing.T) {
 			if fork {
 				options.AsWorkspace = "document-fork"
 			}
-			if _, err := backup.RestoreBackup(t.Context(), target, options); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), target, options); err != nil {
 				t.Fatal(err)
 			}
 			assertBackupDocument(t, target, 1)
@@ -207,7 +207,7 @@ func TestDocumentReceiptEvidenceBeyondTenThousandSurvivesEncryptedRestore(t *tes
 		t.Fatal(err)
 	}
 	target := openMigratedDB(t)
-	if _, err = backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: "receipt-evidence-passphrase", Actor: actor}); err != nil {
+	if _, err = backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: "receipt-evidence-passphrase", Actor: actor}); err != nil {
 		t.Fatal(err)
 	}
 	var count int

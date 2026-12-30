@@ -329,6 +329,10 @@ func (h *RecipeHandler) Install(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Could not allocate crew slug")
 		return
 	}
+	if err := addCrewCreatorTx(r.Context(), tx, workspaceID, crewID, user.ID, now); err != nil {
+		replyInternalError(w, h.logger, "install recipe", err)
+		return
+	}
 	resp.CrewID = crewID
 	resp.CrewSlug = resolvedSlug
 

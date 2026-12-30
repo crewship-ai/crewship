@@ -387,6 +387,12 @@ func (m *AuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 				return
 			}
 
+			// Only a cookie is shared between tabs. A session token sent as
+			// Bearer was chosen by the caller for this very request.
+			if r.Header.Get("Authorization") == "" && refuseOtherSession(w, r, m.validator, claims.Sid) {
+				return
+			}
+
 			// JWT signed by us and not yet expired — but the session
 			// may have been revoked since this token was minted.
 			// user_sessions is the source of truth for "is this

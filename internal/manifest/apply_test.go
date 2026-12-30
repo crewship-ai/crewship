@@ -31,6 +31,7 @@ type fakeAPIClient struct {
 	notifyChannels     []map[string]any            // existing notification channels
 	failChannelList    bool                        // make the channel list return 500
 	composioBindings   []map[string]any            // agent→toolkit grants
+	composioRead       func() *http.Response       // replaces the answer to reading them
 	agentCredBindings  map[string][]map[string]any
 
 	// Error-injection knob: when non-zero, GET /api/v1/credentials
@@ -112,6 +113,9 @@ func (f *fakeAPIClient) Get(_ context.Context, path string) (*http.Response, err
 		}
 		return resp(200, out), nil
 	case strings.HasSuffix(path, "/bind"):
+		if f.composioRead != nil {
+			return f.composioRead(), nil
+		}
 		return resp(200, map[string]any{"bindings": f.composioBindings}), nil
 	case path == "/api/v1/agents":
 		// Workspace-wide, used by lookups that name an agent without naming
@@ -158,6 +162,8 @@ func (f *fakeAPIClient) Post(_ context.Context, path string, body any) (*http.Re
 	f.record("POST", path, body)
 	b, _ := body.(map[string]any)
 	switch {
+	case strings.HasSuffix(path, "/bind"):
+		return resp(200, map[string]any{}), nil
 	case path == "/api/v1/crews":
 		f.crewID++
 		id := stringID("crew", f.crewID)

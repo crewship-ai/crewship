@@ -504,13 +504,11 @@ func TestSendWorkspaceInvitation(t *testing.T) {
 			t.Errorf("send: %v", err)
 		}
 	})
-	// Deliberately no longer claims an email went out — nothing is wired to
-	// send one, and the old wording sent admins away believing the invitee
-	// had been contacted.
-	if !strings.Contains(out, "Invitation recorded for a@b.c (ADMIN role).") {
+	// Without mail nobody has been contacted, and the person cannot come in yet.
+	if !strings.Contains(out, "Invited a@b.c as ADMIN. They have no access until they accept.") {
 		t.Errorf("output:\n%s", out)
 	}
-	if !strings.Contains(out, "No email was sent") {
+	if !strings.Contains(out, "This server sends no email. Ask an instance administrator") {
 		t.Errorf("the warning that nothing was delivered is missing:\n%s", out)
 	}
 	calls := stub.CallsFor("POST", "/api/v1/workspaces/"+covWS+"/invitations")

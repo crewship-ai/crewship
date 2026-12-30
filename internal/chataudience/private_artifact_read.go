@@ -69,11 +69,12 @@ func CanReadArtifactConversation(ctx context.Context, db *sql.DB, chatID, userID
 	return true, nil
 }
 
-// FilterReadableArtifactConversations refreshes a bounded catalog in one SQL
-// snapshot after enrichment. Only protected rows require individual delivery
-// checks/audits; ordinary rows retain a batched read. Callers preserve order
-// by projecting this ID set onto their already-loaded rows.
-func FilterReadableArtifactConversations(ctx context.Context, db *sql.DB, workspace, user string, ids []string) (map[string]bool, error) {
+// FilterReadableConversations refreshes a bounded catalog in one SQL snapshot
+// after enrichment. Only protected rows require individual delivery
+// checks/audits; ordinary rows retain a batched read, and those only a role
+// opens are recorded together. Callers preserve order by projecting this ID set
+// onto their already-loaded rows.
+func FilterReadableConversations(ctx context.Context, db *sql.DB, workspace, user string, surface Surface, ids []string) (map[string]bool, error) {
 	result := map[string]bool{}
 	if len(ids) == 0 {
 		return result, nil
@@ -81,27 +82,28 @@ func FilterReadableArtifactConversations(ctx context.Context, db *sql.DB, worksp
 	if db == nil || workspace == "" || user == "" || len(ids) > 100 {
 		return nil, ErrPrivateArtifactContext
 	}
-	args := []any{user, workspace}
+	args := append([]any{user}, append(Args(user), user, workspace)...)
 	placeholders := make([]string, len(ids))
 	for i, id := range ids {
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
 	args = append(args, Args(user)...)
-	rows, err := db.QueryContext(ctx, `SELECT c.id,(`+privateArtifactSourceSQL+`)
+	rows, err := db.QueryContext(ctx, `SELECT c.id,(`+privateArtifactSourceSQL+`),`+openMachineChatSQL+` OR COALESCE(c.created_by,'')=? OR (`+personally(VisibleSQL)+`)
  FROM chats c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=?
  JOIN users u ON u.id=wm.user_id AND u.suspended_at IS NULL
  JOIN workspaces w ON w.id=c.workspace_id AND w.deleted_at IS NULL
  JOIN agents a ON a.id=c.agent_id AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
- WHERE c.workspace_id=? AND c.id IN (`+strings.Join(placeholders, ",")+`) AND (`+VisibleSQL+`) AND (`+PrivateArtifactContextSQL+`)`, args...)
+ WHERE c.workspace_id=? AND c.id IN (`+strings.Join(placeholders, ",")+`) AND (`+OversightVisibleSQL+`) AND (`+PrivateArtifactContextSQL+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	var protected []string
+	var foreign []overseen
 	for rows.Next() {
 		var id string
-		var sealed bool
-		if err := rows.Scan(&id, &sealed); err != nil {
+		var sealed, own bool
+		if err := rows.Scan(&id, &sealed, &own); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -109,11 +111,17 @@ func FilterReadableArtifactConversations(ctx context.Context, db *sql.DB, worksp
 			protected = append(protected, id)
 		} else {
 			result[id] = true
+			if !own {
+				foreign = append(foreign, overseen{"chat", id})
+			}
 		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
+		return nil, err
+	}
+	if err := recordOversight(ctx, db, workspace, user, "allowed", surface, foreign); err != nil {
 		return nil, err
 	}
 	for _, id := range protected {

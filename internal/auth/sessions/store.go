@@ -34,6 +34,8 @@ const (
 	ReasonAdminForce     = "admin_force"
 	ReasonRotation       = "rotation"
 	ReasonPasswordChange = "password_change"
+	// ReasonNewSignIn: somebody signed in again in the same browser.
+	ReasonNewSignIn = "new_sign_in"
 )
 
 // LastUsedThrottle is the minimum interval between two persisted
@@ -497,7 +499,10 @@ func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, cl
 	if err != nil {
 		return RotateOutcome{}, fmt.Errorf("rotate jti: %w", err)
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return RotateOutcome{}, fmt.Errorf("rotate jti: %w", err)
+	}
 	if n == 1 {
 		if err := tx.Commit(); err != nil {
 			return RotateOutcome{}, fmt.Errorf("rotate jti: commit: %w", err)

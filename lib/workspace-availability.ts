@@ -1,8 +1,10 @@
+import { serverRequestTarget } from "./server-origin"
 import { observeServer } from "./server-back"
 
 /** Client availability fence, never a substitute for server authorization. */
 let workspaceId: string | null = null
 let sessionId: string | null = null
+let sessionEpoch = 0
 let available = true
 let epoch = 0
 const pending = new Map<AbortController, number>()
@@ -24,17 +26,76 @@ const NOT_MEMBER = "not_workspace_member"
 /** Looks at a refusal without using up the caller's body or making the caller wait. */
 export function noticeWorkspaceRefusal(response: Response, captured: number | null) {
   if (response.status !== 403 || captured === null) return
+  const session = sessionEpoch
   void (async () => {
     const body = await response.clone().json() as { code?: unknown } | null
-    if (body?.code === NOT_MEMBER) onRefused?.()
+    if (body?.code === NOT_MEMBER && session === sessionEpoch) onRefused?.()
   })().catch(() => { /* no readable reason: an ordinary refusal */ })
 }
 export function setWorkspaceRequestSession(id: string | null) {
   if (sessionId === id) return
   sessionId = id
+  sessionEpoch++
   available = id === null
   advance()
 }
+/** Names the session this page was opened under. All tabs share the cookies, so after a sign-in in another tab a
+ *  request from here would run as that person; the server refuses one whose tag is not the cookie's session.
+ *  Only requests to this page's own origin carry it. One to a server at another address goes out without, and that
+ *  server runs it under whichever session its cookie holds. */
+export const SESSION_TAG_HEADER = "X-Crewship-Session"
+let sessionTag: string | null = null
+export class SessionChangedError extends Error {
+  readonly code = "SESSION_CHANGED"
+  constructor() { super("Another session began in this browser. Nothing was sent under it."); this.name = "SessionChangedError" }
+}
+let onSessionChanged: (() => void) | null = null
+/** The auth provider asks who is signed in when the server refuses this page's session. Returns the release. */
+export function onRequestSessionChanged(check: () => void) {
+  onSessionChanged = check
+  return () => { if (onSessionChanged === check) onSessionChanged = null }
+}
+const settledWaiters = new Set<() => void>()
+/** Waits, after a refusal, until the page knows who is signed in. */
+export function sessionQuestionSettled(): Promise<void> { return new Promise(resolve => { settledWaiters.add(resolve) }) }
+export function settleSessionQuestion() { for (const wake of settledWaiters) wake(); settledWaiters.clear() }
+/** The tag and the epoch change in one step, so no request pairs one session's epoch with another's tag. */
+export function setRequestSessionTag(human: string | null, tag: string | null) {
+  if (sessionTag === tag) return
+  const known = sessionTag !== null
+  sessionTag = tag
+  sessionEpoch++
+  // The screens of the person before are still there until they are redrawn.
+  if (sessionId !== null && sessionId !== human) available = false
+  if (known) advance()
+}
+export function requestSessionTag(): string | null { return sessionTag }
+/** Adds the tag once. A repeated request keeps the tag it began with. */
+export function withSessionTag(input: RequestInfo | URL, init?: RequestInit): RequestInit | undefined {
+  if (sessionTag === null) return init
+  const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+  const here = typeof location === "undefined" ? "http://workspace.invalid" : location.origin
+  const url = new URL(raw, here)
+  if (url.origin !== here || !url.pathname.startsWith("/api/")) return init
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+  if (headers.has("Authorization") || headers.has(SESSION_TAG_HEADER)) return init
+  headers.set(SESSION_TAG_HEADER, sessionTag)
+  return { ...init, headers }
+}
+/** True for the server's refusal of the page's session, never for an ordinary conflict. */
+export function isSessionChanged(response: Response): boolean {
+  return response.status === 409 && response.headers?.get?.(SESSION_TAG_HEADER) === "changed"
+}
+/** Reports that refusal once per session: a late one about the session before changes nothing. */
+export function reportSessionChanged(sent: string | null) { if (sent !== null && sent === sessionTag) onSessionChanged?.() }
+function acceptedSession(response: Response, init?: RequestInit): Response {
+  if (!isSessionChanged(response)) return response
+  void response.body?.cancel().catch(() => {})
+  reportSessionChanged(new Headers(init?.headers).get(SESSION_TAG_HEADER))
+  throw new SessionChangedError()
+}
+/** Changes with every sign-in, sign-out and change of account in this page. */
+export function requestSessionEpoch(): number { return sessionEpoch }
 export function setWorkspaceRequestAvailability(id: string | null, ready: boolean) {
   if (workspaceId === id && available === ready) return
   workspaceId = id
@@ -54,6 +115,7 @@ function independent(input: RequestInfo | URL, init?: RequestInit) {
   const self: Record<string, readonly string[]> = {
     "/api/auth/csrf": ["GET"], "/api/auth/session": ["GET"],
     "/api/auth/callback/credentials": ["POST"], "/api/auth/signout": ["POST"],
+    "/api/auth/signin/withdraw": ["POST"],
     "/api/auth/token/refresh": ["POST"], "/api/v1/auth/config": ["GET"],
     "/api/v1/auth/invitation/accept": ["POST"],
     "/api/v1/auth/sessions": ["GET"], "/api/v1/auth/cli-tokens": ["GET", "POST"],
@@ -135,14 +197,16 @@ function fencedResponse(response: Response, captured: number, abort: AbortContro
 /** Fence dispatch, clones, active streams and late body parsing. A request
  * already admitted by the server cannot be undone by this client boundary. */
 export async function workspaceFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const captured = captureWorkspaceRequest(input, init)
+  const target = serverRequestTarget(input)
+  const captured = captureWorkspaceRequest(target, init)
+  init = withSessionTag(target, init)
   const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-  if (captured === null) return observeServer(() => fetch(input, init), callerSignal)
+  if (captured === null) return acceptedSession(await observeServer(() => fetch(target, init), callerSignal), init)
   const controller = new AbortController()
   const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal
   const finish = track(controller)
   try {
-    const response = await observeServer(() => fetch(input, {...init, signal}), signal)
+    const response = acceptedSession(await observeServer(() => fetch(target, {...init, signal}), signal), init)
     assertWorkspaceRequest(captured)
     return fencedResponse(response, captured, controller)
   } catch (error) { assertWorkspaceRequest(captured); throw error }

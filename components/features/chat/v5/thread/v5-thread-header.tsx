@@ -1,5 +1,6 @@
 "use client"
 
+import { PrivateChatInfo } from "../private-chat-note"
 import { toast } from "@/lib/toast"
 import { writeClipboard } from "@/lib/clipboard"
 import { useEffect, useRef, useState } from "react"
@@ -7,7 +8,6 @@ import { Check, Download, Link2, Lock, MoreHorizontal, PanelRight, Pencil, Plus,
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { V5AgentCardLive, type V5AgentCardAgent } from "./v5-agent-card"
 
@@ -124,17 +124,10 @@ export function V5ThreadHeader({ agent, sessionTitle, isPrivate = false, onNewSe
             ? <button type="button" onClick={onRename} title={`${title} · Rename`} className="-mx-1 min-w-0 truncate rounded-md px-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 coarse:min-h-[44px]" data-testid="v5-session-title">{title}</button>
             : <span className="min-w-0 truncate" data-testid="v5-session-title">{title}</span>}
           {isPrivate && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span tabIndex={0} data-testid="v5-private-chip" aria-label="Private session: only you and workspace admins can see it"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-1.5 py-px text-micro font-normal text-muted-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-                    <Lock className="size-3" aria-hidden="true" />Private
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>Private session · only you and workspace admins can see it</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            <PrivateChatInfo data-testid="v5-private-chip" label="Private chat. Who can see this chat"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-1.5 py-px coarse:min-h-[44px] coarse:min-w-[44px] text-micro font-normal text-muted-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 hover:bg-accent">
+              <Lock className="size-3" aria-hidden="true" />Private
+            </PrivateChatInfo>
           )}
         </h1>
         <p data-testid="v5-header-status" className={cn("flex min-w-0 items-center gap-1 text-micro max-sm:hidden", blocked ? "text-destructive" : "text-muted-foreground")}>

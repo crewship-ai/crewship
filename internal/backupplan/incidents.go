@@ -3,10 +3,13 @@ package backupplan
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/backup"
 	"math"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -323,4 +326,40 @@ func incidentLabel(plan *Plan) string {
 		return "Manual"
 	}
 	return plan.Name
+}
+
+// gapSet is the gaps without their order. The sentence is part of a gap: it is
+// where the crew is named. Symbolic links and executable files come and go with
+// everyday work, so their number and examples do not make a new gap; for every
+// other kind a higher number is a new loss.
+func gapSet(items []backup.IncompleteItem) map[string]int {
+	set := map[string]int{}
+	for _, it := range items {
+		if it.Kind == backup.IncompleteLinkSkipped || it.Kind == backup.IncompleteModeLost {
+			set[it.Kind+"\x00"+it.Workspace]++
+			continue
+		}
+		set[strings.Join([]string{it.Kind, it.Workspace, it.Detail}, "\x00")] += it.Count
+	}
+	return set
+}
+
+// sameGapsAsBefore reports whether the plan's previous finished run of the
+// same workspace was incomplete with exactly the gaps of r. A run made by hand
+// (no plan) always counts as new: somebody is waiting for its answer.
+func sameGapsAsBefore(ctx context.Context, db *sql.DB, r *Run) bool {
+	if r.PlanID == "" {
+		return false
+	}
+	var status, gaps string
+	if err := db.QueryRowContext(ctx, `SELECT status, COALESCE(incomplete, '') FROM backup_runs
+		WHERE plan_id = ? AND COALESCE(workspace_id, '') = ? AND id <> ? AND status NOT IN ('running', 'skipped')
+		ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC LIMIT 1`, r.PlanID, r.WorkspaceID, r.ID).Scan(&status, &gaps); err != nil {
+		return false
+	}
+	var before []backup.IncompleteItem
+	if status != StatusIncomplete || json.Unmarshal([]byte(gaps), &before) != nil {
+		return false
+	}
+	return reflect.DeepEqual(gapSet(before), gapSet(r.Incomplete))
 }

@@ -48,7 +48,7 @@ func TestArtifactAddressesReturnOnlyToTheirWorkspace(t *testing.T) {
 					}
 				}
 			}
-			res, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor, AsWorkspace: c.as, DryRun: c.dryRun})
+			res, err := backup.RestoreConfirmed(t.Context(), target, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor, AsWorkspace: c.as, DryRun: c.dryRun})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,14 +69,14 @@ func TestArtifactAddressesReturnOnlyToTheirWorkspace(t *testing.T) {
 }
 
 // A restore into the installation the bundle came from, after the App was
-// deleted or its address changed there.
+// deleted or its address changed there. An App that is here keeps its addresses.
 func TestArtifactAddressesReturnToARestoredApp(t *testing.T) {
 	for name, c := range map[string]struct {
 		change string
 		want   string // name:current, by name
 	}{
 		"deleted App":     {`DELETE FROM pages WHERE id='sales'`, "sales-before:0,sales-now:1"},
-		"changed address": {`DELETE FROM artifact_addresses WHERE name='sales-now'; UPDATE artifact_addresses SET is_current=1`, "sales-before:1,sales-now:0"},
+		"changed address": {`DELETE FROM artifact_addresses WHERE name='sales-now'; UPDATE artifact_addresses SET is_current=1`, "sales-before:1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := openDurableArtifactBackupDB(t)
@@ -87,6 +87,7 @@ func TestArtifactAddressesReturnToARestoredApp(t *testing.T) {
 					t.Fatalf("%v: %s", err, q)
 				}
 			}
+			exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-owner','` + ws + `','u_admin','OWNER')`)
 			exec(`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('sales','` + ws + `','sales','Sales','u_admin','{}')`)
 			exec(`INSERT INTO artifact_addresses(name,workspace_id,page_id,is_current,created_at) VALUES('sales-now','` + ws + `','sales',1,'2026-12-23T00:00:00Z'),('sales-before','` + ws + `','sales',0,'2026-12-22T00:00:00Z')`)
 			bundle, err := backup.CreateBackup(t.Context(), db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Passphrase: artifactAddressesPass, Actor: artifactFilesActor})
@@ -94,7 +95,7 @@ func TestArtifactAddressesReturnToARestoredApp(t *testing.T) {
 				t.Fatal(err)
 			}
 			exec(c.change)
-			if _, err := backup.RestoreBackup(t.Context(), db, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor}); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), db, backup.RestoreOptions{Path: bundle.Path, Passphrase: artifactAddressesPass, Actor: artifactFilesActor}); err != nil {
 				t.Fatal(err)
 			}
 			var got string

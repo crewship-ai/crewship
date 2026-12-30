@@ -3,6 +3,7 @@ package chatnotify
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/testutil"
 	_ "modernc.org/sqlite"
 )
@@ -25,6 +27,7 @@ func newNotifyTestDB(t *testing.T) *sql.DB {
 		`INSERT INTO workspaces (id, name, slug) VALUES ('ws1', 'W', 'w')`,
 		`INSERT INTO users (id, email, full_name) VALUES ('u1', 'u1@x.io', 'U One')`,
 		`INSERT INTO users (id, email, full_name) VALUES ('u2', 'u2@x.io', 'U Two')`,
+		`INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m1', 'ws1', 'u1', 'MEMBER'), ('m2', 'ws1', 'u2', 'MEMBER')`,
 		`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('cr1', 'ws1', 'C', 'c')`,
 		`INSERT INTO agents (id, workspace_id, crew_id, name, slug, agent_role) VALUES ('ag1', 'ws1', 'cr1', 'Atlas', 'atlas', 'AGENT')`,
 		`INSERT INTO chats (id, agent_id, workspace_id, created_by, title, status) VALUES ('c1', 'ag1', 'ws1', 'u1', 'Deploy help', 'ACTIVE')`,
@@ -41,16 +44,16 @@ func newNotifyTestDB(t *testing.T) *sql.DB {
 // and records inbox.updated broadcasts.
 type fakeHub struct {
 	subscribed map[string]bool // key: channel + "|" + userID
-	broadcasts []string        // workspace ids that got inbox.updated
+	broadcasts []string        // channels that got inbox.updated, with what it says
 }
 
 func (f *fakeHub) IsUserSubscribed(channel, userID string) bool {
 	return f.subscribed[channel+"|"+userID]
 }
 
-func (f *fakeHub) BroadcastWorkspace(wsID, eventType string, payload any) {
+func (f *fakeHub) BroadcastChannel(prefix, id, eventType string, payload any) {
 	if eventType == "inbox.updated" {
-		f.broadcasts = append(f.broadcasts, wsID)
+		f.broadcasts = append(f.broadcasts, fmt.Sprint(prefix, ":", id, " ", payload))
 	}
 }
 
@@ -97,8 +100,8 @@ func TestNotify_CreatorGetsInboxItemWhenNotWatching(t *testing.T) {
 	if !strings.Contains(payload, `"replied_at":"2026-07-02T10:00:00.123Z"`) {
 		t.Errorf("payload %q must carry exact reply persist timestamp", payload)
 	}
-	if len(hub.broadcasts) != 1 || hub.broadcasts[0] != "ws1" {
-		t.Errorf("broadcasts = %v, want one inbox.updated on ws1", hub.broadcasts)
+	if len(hub.broadcasts) != 1 || hub.broadcasts[0] != "user:u1 map[source:chat_reply]" {
+		t.Errorf("broadcasts = %v, want one to the recipient without the chat", hub.broadcasts)
 	}
 }
 
@@ -327,5 +330,119 @@ func TestNotify_EmptyReplyOrMissingChatIsNoop(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("rows = %d, want 0", count)
+	}
+}
+
+// Being on the list of a chat is no right to read it. The preview is written
+// only for those who may, and for nobody when that cannot be checked.
+func TestNotify_OnlyThoseWhoMayReadTheChat(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change string
+		want   string
+	}{
+		"both may read":             {``, "u1,u2"},
+		"left the workspace":        {`DELETE FROM workspace_members WHERE user_id='u2'`, "u1"},
+		"guest without access":      {`UPDATE workspace_members SET access_mode='restricted' WHERE user_id='u2'`, "u1"},
+		"chat closed during a run":  {`UPDATE chats SET visibility='private', private_artifact_author_user_id='u1'`, "u1"},
+		"group chat, source of one": {`UPDATE chats SET private_artifact_author_user_id='u1'`, ""},
+		"author left the workspace": {`DELETE FROM workspace_members WHERE user_id='u1'`, "u2"},
+		"cannot be checked":         {`ALTER TABLE workspace_members RENAME TO unavailable_members`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newNotifyTestDB(t)
+			for _, q := range []string{`UPDATE chats SET visibility='group'`, `INSERT INTO chat_participants(chat_id,user_id) VALUES('c1','u2')`, tc.change} {
+				if _, err := db.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hub := &fakeHub{}
+			rn := baseNotification()
+			rn.Visibility, rn.AuthorUserID = "group", ""
+			New(db, hub, quietLogger()).NotifyAssistantReply(t.Context(), rn)
+			var got string
+			if err := db.QueryRow(`SELECT COALESCE(group_concat(target_user_id),'') FROM (SELECT target_user_id FROM inbox_items ORDER BY target_user_id)`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want || len(hub.broadcasts) != len(strings.FieldsFunc(tc.want, func(r rune) bool { return r == ',' })) {
+				t.Errorf("notified %q, live %v, want %q", got, hub.broadcasts, tc.want)
+			}
+		})
+	}
+}
+
+// Somebody who is taken out of the chat while the notice is being written gets
+// none: either they are out first, or the removal waits for the notice.
+func TestNotify_RemovedBetweenTheCheckAndTheWrite(t *testing.T) {
+	db := newNotifyTestDB(t)
+	for _, q := range []string{`UPDATE chats SET visibility='group'`, `INSERT INTO chat_participants(chat_id,user_id) VALUES('c1','u2')`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), `PRAGMA busy_timeout=50`); err != nil {
+		t.Fatal(err)
+	}
+	n := New(db, &fakeHub{}, quietLogger())
+	checks, removed := 0, false
+	n.afterCheck = func() {
+		checks++
+		_, err := conn.ExecContext(context.Background(), `DELETE FROM chat_participants WHERE chat_id='c1' AND user_id='u2'`)
+		removed = err == nil
+		if err != nil && !strings.Contains(err.Error(), "locked") {
+			t.Errorf("remove: %v", err)
+		}
+	}
+	rn := baseNotification()
+	rn.Visibility, rn.AuthorUserID = "group", "u1"
+	n.NotifyAssistantReply(t.Context(), rn)
+
+	var rows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM inbox_items WHERE target_user_id='u2'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("checked %d recipients, want 1", checks)
+	}
+	if removed && rows != 0 {
+		t.Error("somebody already taken out of the chat was sent its text")
+	}
+	if !removed && rows != 1 {
+		t.Errorf("the removal waited, but %d notices were written", rows)
+	}
+}
+
+type sentItems struct {
+	db   *sql.DB
+	seen []int
+}
+
+func (s *sentItems) NotifyInboxItem(ctx context.Context, item inbox.Item) {
+	var stored int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE source_id=? AND target_user_id=?`, item.SourceID, item.TargetUserID).Scan(&stored)
+	s.seen = append(s.seen, stored)
+}
+
+// Nothing leaves the server for a notice that is not stored, and one that is
+// stored leaves once.
+func TestNotify_SendsOutOnlyWhatIsStored(t *testing.T) {
+	db := newNotifyTestDB(t)
+	sent := &sentItems{db: db}
+	t.Cleanup(inbox.SetExternalNotifierForTesting(sent))
+	n := New(db, &fakeHub{}, quietLogger())
+	n.NotifyAssistantReply(t.Context(), baseNotification())
+	if len(sent.seen) != 1 || sent.seen[0] != 1 {
+		t.Fatalf("sent %v, want one stored notice", sent.seen)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON inbox_items BEGIN SELECT RAISE(ABORT,'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	n.NotifyAssistantReply(t.Context(), baseNotification())
+	if len(sent.seen) != 1 {
+		t.Errorf("sent %v after a write that failed", sent.seen)
 	}
 }

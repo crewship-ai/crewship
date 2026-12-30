@@ -237,6 +237,15 @@ func (s *Server) handleAgentStop(w http.ResponseWriter, r *http.Request) {
 	outcome, err := s.orchestrator.StopAgentOutcome(ctx, id)
 	if err != nil {
 		s.logger.Warn("agent stop not confirmed", "agent_id", id, "error", err)
+		// The agent certainly goes on working; that outranks both others.
+		if errors.Is(err, orchestrator.ErrStopRefused) {
+			code := orchestrator.AgentStopCodeRefused
+			if errors.Is(err, orchestrator.ErrStopUnsupported) {
+				code = orchestrator.AgentStopCodeUnsupported
+			}
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "runtime stop refused", "code": code})
+			return
+		}
 		// A possibly live process outranks an unreadable runtime.
 		if errors.Is(err, orchestrator.ErrStopNotConfirmed) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "runtime stop not confirmed", "code": orchestrator.AgentStopCodeNotConfirmed})

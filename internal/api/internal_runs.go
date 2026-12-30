@@ -727,6 +727,15 @@ func (h *InternalHandler) generateRunVerdict(ctx context.Context, workspaceID, a
 		h.logger.Debug("run verdict: flush before read", "error", err, "run_id", runID)
 	}
 
+	// The verdict is written from what was said in the run's chat, so it keeps
+	// that chat's audience. Without the chat there is no telling who may read it.
+	var chatID string
+	if err := h.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(json_extract(payload,'$.chat_id')),'') FROM journal_entries
+		WHERE workspace_id=? AND trace_id=? AND entry_type='run.started' AND json_valid(payload)`, workspaceID, runID).Scan(&chatID); err != nil {
+		h.logger.Debug("run verdict: source chat", "error", err, "run_id", runID)
+		return
+	}
+
 	entries, _, err := journal.List(ctx, h.db, journal.Query{WorkspaceID: workspaceID, TraceID: runID, Limit: 500})
 	if err != nil {
 		h.logger.Debug("run verdict: fetch entries", "error", err, "run_id", runID)
@@ -745,6 +754,9 @@ func (h *InternalHandler) generateRunVerdict(ctx context.Context, workspaceID, a
 		CrewID:      crewID.String,
 		AgentID:     agentID,
 		TraceID:     runID,
+	}
+	if chatID != "" {
+		base.Payload = map[string]any{"chat_id": chatID}
 	}
 	// Resolved here rather than held on the handler: an aux-slot edit made
 	// while the server was up must reach THIS verdict (#1556) — including

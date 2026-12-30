@@ -114,17 +114,59 @@ search on Tools finds apps and also tools by name across every connected app
 marked. The CLI equivalent is `crewship integration composio tools <app>
 --search <text>`.
 
-**Enabling.** Add a Composio **project API key** either per-workspace from the app (Integrations → **API key**, or `crewship integration composio key set`) — validated and stored encrypted — or server-wide via the `COMPOSIO_API_KEY` env. The effective key resolves workspace-first, then env. Billing is by tool calls (Composio free tier = 20K/mo), not by number of users or connected accounts.
+**Enabling.** An owner or admin of the workspace adds a Composio **project API key** in the app (Integrations → **API key**) or with `crewship integration composio key set`. It is validated and stored encrypted. Each workspace needs its own; the server's `COMPOSIO_API_KEY` is not used. Billing is by tool calls (Composio free tier = 20K/mo), not by number of users or connected accounts.
 
 <Warning>
-**Multi-tenant isolation.** A Composio API key maps to a single Composio
-**project**, which is the isolation boundary — every connected account, user,
-and trigger under that key is visible to anyone with access to a workspace
-using it. The server-wide `COMPOSIO_API_KEY` env therefore puts **all**
-workspaces in **one shared project**: do not back multiple independent tenant
-workspaces with it. For true per-tenant isolation, give each workspace its own
-key (Integrations → API key) so it maps to a separate Composio project.
+**One key opens one Composio project.** Every connected account, user and
+trigger in that project is visible to anyone who works with Composio in a
+workspace with a key to it. Two different keys alone do not prove two separate
+projects: Composio can issue several keys for one project. To keep workspaces
+apart, create a separate Composio project for each of them.
 </Warning>
+
+### Replacing or removing the key
+
+When an owner or admin saves another key or removes the key, Crewship switches off
+all Composio apps of the workspace's agents, clears the default connector and
+withdraws the copy of the old key it kept for them. New runs do not get it. The
+apps stay listed, so you see what to connect again: connect the accounts with the
+new key and give each agent its apps. Saving the same key again changes nothing.
+
+The key itself stays valid in Composio. To make it useless, revoke it there.
+
+Crewship keeps that copy as a credential named `composio-managed-key`. If you have a
+secret of your own with this name, Crewship does not use or overwrite it. It asks you
+to rename or delete the secret first.
+
+### After an upgrade: connect the apps again
+
+Earlier versions could use one key from the server's configuration for every
+workspace, also when the workspace had its own. The upgrade therefore switches
+off **every** Composio app and clears the default connector. A key that somebody
+saved for the workspace stays. The apps stay listed, without a key, and agents do
+not get them: **Integrations → Tools** and `crewship integration composio key show`
+name each agent and app to connect again. To drop one from the list instead, run
+`crewship integration composio unbind <agent> --app <app>`.
+
+1. If the server ever had `COMPOSIO_API_KEY` or `composio.api_key`, revoke that
+   key **in Composio** before agents work again. Do the same with every earlier
+   key it had, and check that they no longer work. Crewship cannot check this:
+   removing a variable does not invalidate a key, and a key that was removed
+   earlier leaves no trace on the server.
+2. Look through the usage of those keys in Composio.
+3. In each workspace, an owner or admin saves a key from the workspace's own
+   Composio project, connects the accounts and gives each agent its apps again.
+   Saving the key alone switches nothing on.
+
+The upgrade erases no key. A stored key that may be a copy of a shared one is
+suspended: agents do not get it, its value is not shown and it cannot be
+assigned. Revoke it in Composio, then delete the credential, or enter its value
+again if it is yours. A key stays only while it is clear that a person entered it.
+Crewship may not recognize a renamed copy. Revoke all former server keys in Composio
+even if the upgrade reports no copies. A secret whose value an earlier version
+replaced with the key in use can't be recognized either, if somebody renamed it later.
+
+Restoring an older workspace backup does the same with the rows it brings back.
 
 **Inspecting the inventory.** The operator view of the catalog and connected accounts (grouped by user):
 
@@ -237,7 +279,7 @@ Commands that reach Composio's live API (`toolkits`, `inventory`, `connect`,
 
 | Message starts with | Meaning | Fix |
 |---|---|---|
-| `Composio rejected the configured API key (… HTTP 401/403 …)` | The effective key (workspace or `COMPOSIO_API_KEY` env) is a placeholder, revoked, or from the wrong project | `crewship integration composio key set --key ak_…`, or fix the server env |
+| `Composio rejected the configured API key (… HTTP 401/403 …)` | The workspace's key is a placeholder, revoked, or from the wrong project | `crewship integration composio key set --key ak_…` |
 | `Composio rate-limited the request (… HTTP 429 …)` | Project hit Composio's rate limit | Retry shortly |
 | `Composio upstream error (… HTTP 5xx …)` | Composio itself is degraded | Retry shortly; check Composio status |
 | `Composio rejected the request (… HTTP 4xx …)` | Bad request parameters (e.g. an invalid toolkit slug) | The included upstream message says what to change |

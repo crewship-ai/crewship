@@ -4,19 +4,22 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/testutil/emptycrew"
 )
 
 // Record the actual streams handed to container extraction, after preflight.
 type crewLanding struct {
+	emptycrew.Crew
 	backup.DockerOps
 	files map[string]string
 }
@@ -39,7 +42,7 @@ func (c *crewLanding) CopyToPath(_ context.Context, _ string, spec backup.Extrac
 		if err != nil {
 			return err
 		}
-		c.files[spec.Dest+"/"+h.Name] = string(b)
+		c.files[emptycrew.Dest(spec.Dest)+"/"+h.Name] = string(b)
 	}
 }
 
@@ -62,39 +65,41 @@ func TestLegacyCrewLoginsStayOutOfRestore(t *testing.T) {
 	if err := os.WriteFile(p, bundle.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, filesOnly := range []bool{false, true} {
-		t.Run(fmt.Sprintf("files-only=%t", filesOnly), func(t *testing.T) {
-			db := openMigratedDB(t)
-			land := &crewLanding{files: map[string]string{}}
-			opts := restoreOpts(p, id, t.TempDir())
-			opts.DockerOps = land
-			opts.ContainerFor = func(id, slug string) string { return id }
-			if filesOnly {
-				opts.AsWorkspace = "restored-crew"
-				fork, err := backup.RestoreBackup(t.Context(), db, opts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				opts.AsWorkspace = ""
-				opts.FilesOnly = true
-				opts.ResumeWorkspaceID = fork.RestoredWorkspaceID
+	db := openMigratedDB(t)
+	if _, err := db.Exec(`INSERT INTO workspaces(id,name,slug) VALUES(?,?,?)`, fxWorkspace, fxWorkspaceSlug, fxWorkspaceSlug); err != nil {
+		t.Fatal(err)
+	}
+	land := &crewLanding{files: map[string]string{}}
+	opts := restoreOpts(p, id, t.TempDir())
+	opts.DockerOps = land
+	opts.ContainerFor = func(id, slug string) string { return id }
+	// The crew comes back with the rows, its files once it is here.
+	if _, err := restoreConfirmed(t.Context(), db, opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.FilesOnly, opts.ResumeWorkspaceID = true, fxWorkspace
+	if _, err := restoreConfirmed(t.Context(), db, opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{"/crew/agents/ada/", "/crew/runs/ada/run1/"} {
+		for _, file := range []string{".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json"} {
+			if _, ok := land.files[home+file]; ok {
+				t.Errorf("landed %s%s", home, file)
 			}
-			if _, err := backup.RestoreBackup(t.Context(), db, opts); err != nil {
-				t.Fatal(err)
-			}
-			for _, home := range []string{"/crew/agents/ada/", "/crew/runs/ada/run1/"} {
-				for _, file := range []string{".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json"} {
-					if _, ok := land.files[home+file]; ok {
-						t.Errorf("landed %s%s", home, file)
-					}
-				}
-				if got := land.files[home+".codex/config.toml"]; got != "fixture" {
-					t.Errorf("lost %s config: %q", home, got)
-				}
-			}
-			if got := land.files["/crew/shared/.memory/CREW.md"]; got != fxCrewMemory {
-				t.Errorf("crew memory = %q", got)
-			}
-		})
+		}
+		if got := land.files[home+".codex/config.toml"]; got != "fixture" {
+			t.Errorf("lost %s config: %q", home, got)
+		}
+	}
+	// Memory is prepared in a folder of its own, so only the end of the path is
+	// the crew's.
+	var memory []string
+	for name, content := range land.files {
+		if strings.HasSuffix(name, "/shared/.memory/CREW.md") {
+			memory = append(memory, content)
+		}
+	}
+	if !slices.Equal(memory, []string{fxCrewMemory}) {
+		t.Errorf("crew memory = %q", memory)
 	}
 }

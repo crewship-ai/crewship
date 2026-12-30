@@ -160,6 +160,11 @@ func (h *SkillBulkImportHandler) Import(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, http.StatusInternalServerError, "bulk import policy is invalid")
 		return
 	}
+	userID := ""
+	if user := UserFromContext(r.Context()); user != nil {
+		userID = user.ID
+	}
+	imp.MayRewrite = mayRewriteSkill(userID, RoleFromContext(r.Context()))
 	res, err := imp.BulkImport(r.Context(), skills.BulkImportRequest{
 		WorkspaceID:        WorkspaceIDFromContext(r.Context()),
 		GitURL:             body.GitURL,

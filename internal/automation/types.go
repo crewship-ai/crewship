@@ -189,11 +189,16 @@ type Automation struct {
 	// database is not a supported topology. A shared-store backend would make
 	// the effective cap N× the configured one, silently.
 	// Pinned by TestHourlyBudgetIsPerProcessAndDoesNotSurviveARestart.
-	MaxPerHour int        `json:"max_per_hour"`
-	CreatedBy  string     `json:"created_by,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+	MaxPerHour int    `json:"max_per_hour"`
+	CreatedBy  string `json:"created_by,omitempty"`
+	// SavedByUserID is the signed-in person who creates the rule, "" for an
+	// agent or the server. The request body never names them.
+	SavedByUserID string     `json:"-"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	// Notice is written by the API for the rule's author; it is not stored.
+	Notice string `json:"notice,omitempty"`
 }
 
 // Default burst controls, applied when a caller leaves them unset. They match

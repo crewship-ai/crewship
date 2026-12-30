@@ -151,7 +151,8 @@ interface CrewListEntry {
   id: string
   slug: string
   name: string
-  devcontainer_config: string | null
+  devcontainer_config?: string | null
+  environment?: { features: string[] }
   cached_image: string | null
 }
 
@@ -160,6 +161,8 @@ interface ProvisionStatusResponse {
   error?: string
   cached_image?: string | null
   devcontainer_config?: string | null
+  /** Always present on a current server: every crew has an environment. */
+  environment?: { configured: boolean }
   step?: number
   total?: number
   message?: string
@@ -281,6 +284,7 @@ export function useProvisioningStatus(
               slug: typeof c.slug === "string" ? c.slug : "",
               name: typeof c.name === "string" ? c.name : "",
               devcontainer_config: c.devcontainer_config ?? null,
+              environment: c.environment,
             } as CrewListEntry)
           }
         } catch {
@@ -295,10 +299,10 @@ export function useProvisioningStatus(
       const results = await Promise.allSettled(
         crews.map(async (c): Promise<ProvisioningCrewState> => {
           const r = await apiFetch(`/api/v1/crews/${c.id}/provision?workspace_id=${workspaceId}`)
-          const featureIds = extractFeatureIds(c.devcontainer_config)
+          const featureIds = c.environment?.features ?? extractFeatureIds(c.devcontainer_config)
           if (!r.ok) return { id: c.id, slug: c.slug, name: c.name, status: "idle", featureIds }
           const data: ProvisionStatusResponse = await r.json()
-          const hasConfig = Boolean(data.devcontainer_config)
+          const hasConfig = Boolean(data.environment || data.devcontainer_config)
           const hasImage = Boolean(data.cached_image)
           let status: ProvisioningCrewState["status"] = "idle"
           if (data.status === "running" || data.status === "pending") status = "running"
@@ -695,7 +699,7 @@ function appendTail(prev: string[] | undefined, message: string): string[] {
  * Pull feature refs out of a stringified devcontainer.json. Tolerant of
  * NULL / malformed JSON — the badge should never crash the toolbar.
  */
-function extractFeatureIds(raw: string | null): string[] {
+function extractFeatureIds(raw: string | null | undefined): string[] {
   if (!raw) return []
   try {
     const parsed = JSON.parse(raw) as { features?: Record<string, unknown> }

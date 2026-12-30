@@ -21,11 +21,6 @@ func TestLegacyCurrentHeadCutoverRequiresPersistedInsertAcknowledgement(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ENCRYPTION_KEY", strings.Repeat("a1b2c3d4", 8))
-			db := migrationBoundaryDB(t, `PRAGMA foreign_keys=ON`)
-			var fk int
-			if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
-				t.Fatalf("SETUP native FK: %d %v", fk, err)
-			}
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			foundation, cutover := 0, 0
 			for _, m := range migrations {
@@ -39,8 +34,10 @@ func TestLegacyCurrentHeadCutoverRequiresPersistedInsertAcknowledgement(t *testi
 			if foundation == 0 || cutover <= foundation {
 				t.Fatal("SETUP actual ordered migrations absent")
 			}
-			if err := applyMigrationsUpTo(t.Context(), db, foundation, logger); err != nil {
-				t.Fatalf("SETUP T1: %v", err)
+			db := openBoundaryCopy(t, afterAuthorityPath(t, foundation), true)
+			var fk int
+			if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+				t.Fatalf("SETUP native FK: %d %v", fk, err)
 			}
 			mustExecCtx(t, db, t.Context(), `INSERT INTO workspaces(id,name,slug) VALUES('g1-ack-w','ACK','g1-ack-w')`)
 			raw := " {\"name\":\"exact ACK capture\",\"steps\":[]} "

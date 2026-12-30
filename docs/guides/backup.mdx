@@ -26,9 +26,9 @@ Quota-enforced services with persistent volumes are captured through the configu
 
 Backups are cheap to make and expensive to wish you'd made. The five canonical reasons to run `crewship backup create`:
 
-- **Before any destructive admin write.** Before `crewship admin reset-password`, before a database migration on a binary upgrade, before a large schema-changing PR lands in prod — capture the current state first. The bundle is the one-command rollback if anything goes wrong.
-- **Disaster recovery / hot spare.** Schedule a nightly `crewship backup create --scope=workspace --passphrase-file …` cron and ship the bundle to a separate host. If the primary disk dies, restoring onto a fresh binary is one `crewship backup restore` away — no replication agent, no streaming WAL, no extra moving parts.
-- **Workspace migration to another host.** Moving a workspace from a dev VM to a prod host (or between two prod hosts) is exactly what bundles are for. Create on the source, scp the file, `crewship backup restore --as-workspace <new-slug>` on the destination, start the crews, then `crewship backup restore … --files-only` to land their filesystem state. The `--as-workspace` rename avoids the "two `acme` workspaces colliding" hazard; the third step is not optional — without it the rows migrate and every crew's workspace files and memory tree stay behind.
+- **Before any destructive admin write.** Before `crewship admin reset-password`, before a database migration on a binary upgrade, before a large schema-changing PR lands in prod, capture the current state first. To be able to go back to it, take a backup of the [whole instance](#instance-backup-and-recovery): a workspace backup only brings back what is missing.
+- **Disaster recovery / hot spare.** Schedule nightly backups of the [whole instance](#instance-backup-and-recovery) and ship them to a separate host. If the primary disk dies, `crewship recover` restores the instance there. A workspace backup alone cannot do this: it is restored only into the workspace it was made of.
+- **Moving to another host.** Back up the [whole instance](#moving-to-a-new-host) and recover it on the new host. This version cannot move a single workspace to another server.
 - **Legal hold or compliance archive.** Customer leaves; you need to keep their workspace state on cold storage for N years. One AGE-encrypted `.tar.zst` is a forever-readable artefact — no live database, no service required. `inspect` later proves the bundle's contents without decrypting.
 - **Forensic snapshot before incident response.** Suspected compromise of an admin account, or a "what was the state when X happened" investigation. `backup create` + immediate offsite copy preserves the audit trail before anyone (you, the attacker, the well-meaning oncall) starts changing things.
 
@@ -47,8 +47,7 @@ that they predate Document creation; missing evidence is refused, not inferred
 from omitted tables. Protected bundles require a migrated target schema.
 
 A valid older bundle cannot remove newer private conversation classification
-from its target. Workspace `--replace` refuses a target with retained private
-artifact conversations. Offline `recover --force` checks the existing database
+from its target. Offline `recover --force` checks the existing database
 before replacing it and refuses such a target too; recover into an empty data
 directory instead. These operations do not replace per-agent diagnostic logs,
 so the retained audience proof must remain available.
@@ -65,15 +64,15 @@ so the retained audience proof must remain available.
 | **Passphrase keyring** | Opt-in cache at `~/.crewship/backup-keyring.enc` (AGE-encrypted with a single OS-keyring-stored key) so operators don't retype the passphrase on every `rotate` / `verify`. Enabled via `--use-keyring` on `create` / `restore`. |
 | **Advisory lock** | A row in the `backup_locks` table, primary-keyed on workspace ID. Taken before any DB dump or docker pause; released by `defer Release()` on the happy path. 1-hour TTL (`DefaultLockTTL`) so a crashed backup self-heals after the window. |
 | **`refuseIfBackupInProgress` guard** | A shared middleware wired into the assignments, peer-query, and webhook handlers. Reads the lock state and refuses *new* agent runs while a backup is in progress — closes the TOCTOU window between `ensureAgentsIdle` (initial check) and `docker pause` (the actual freeze). |
-| **Dry-run restore** | `--dry-run` on `crewship backup restore`. Decrypts, validates the manifest and payload, and applies every refusal the real restore applies before its first write against the target database (run admission, private artifact context, issued Mooring delivery, Mooring and GridCraft history collisions) inside a read-only transaction. With `--replace`, the refusals the wipe repeats under its deleting transaction (a bundle without a workspace row, private artifacts or workbooks in the target without `--discard-workbooks`, live run admission in the target) are applied before the dry run returns. One kind of refusal still appears only on the real run: the dry run does not execute the inserts, so a constraint only an insert can hit (a foreign key or unique conflict) is not checked. Before #5593 the dry run skipped those target checks and could report success for a restore the real run then refused. The only side effect is one `backup.restore.dry_run` audit row — distinct from `backup.restore` so auditors can tell "verified" apart from "actually restored". |
-| **`--as-workspace` / `--as-crew` rename** | Restore the bundle under a new slug instead of the original. Skips the docker phase — the crews it just created have no containers yet — and names the crews whose files are therefore not landed. Finish with `crewship crew start` then `crewship backup restore … --files-only`. Avoids "two `acme` workspaces colliding" during DR drills. |
-| **`--files-only` resume** | Step 3 of a renamed restore: lands per-crew container state (workspace, memory tree, named volumes, `/var/lib`) into crews that already exist, changing no database rows. Authorised by the `backup_restore_origins` row the rename wrote — the caller's workspace must be one this instance created by restoring **this** bundle, matched on payload digest. Resolves each bundle crew through that record, so it writes to the crew the rename created rather than the crew the manifest names. |
+| **Dry-run restore** | `--dry-run` on `crewship backup restore`. Decrypts, validates the manifest and payload, and applies every refusal the real restore applies before its first write against the target database (run admission, private artifact context, issued Mooring delivery, Mooring and GridCraft history collisions) inside a read-only transaction. It says which crew files would be added and how many stay, and lists the people to confirm. One kind of refusal still appears only on the real run: the dry run does not execute the inserts, so a constraint only an insert can hit (a foreign key or unique conflict) is not checked. Before #5593 the dry run skipped those target checks and could report success for a restore the real run then refused. The only side effect is one `backup.restore.dry_run` audit row — distinct from `backup.restore` so auditors can tell "verified" apart from "actually restored". |
+| **Same-workspace restore** | A workspace or crew backup is restored only into the workspace it was made of, while that workspace is on this server. The restore adds what is missing and keeps everything else as it is today. See [What a restore changes](#what-a-restore-changes). |
+| **`--files-only`** | Adds only the missing crew files (workspace, memory, tools, home) to the workspace the backup was made of and changes no database rows. Use it for a crew that was not here during the restore, once it runs. |
 | **Retention sweep** | `crewship backup rotate --keep-last N --keep-days D`. Per-workspace — never touches another workspace's bundles. The N newest bundles are always kept, however old; `--keep-days` applies only beyond them, and pinned bundles are never deleted. `--dry-run` lists what would be deleted without touching disk. |
 | **Stale lock** | A lock whose holder process is dead but whose row still exists. Detected when `acquired_at + DefaultLockTTL < now()`. Auto-released on next `create`; manually clearable via `crewship backup unlock --force` (admin-only, with confirmation). |
 | **Pre-migration snapshot** | An automatic safety net distinct from the manual bundle system. Whenever `crewship start` finds any migration this binary declares missing from the database's ledger (including one numbered below the newest applied version), `database.SnapshotBeforeMigrate` writes a page-level copy of the live SQLite database through SQLite's online backup API to `<dbpath>.pre-migrate-vN-to-vM-<UTC>.bak` before any DDL runs. Last 10 snapshots are retained per database; opt out with `CREWSHIP_SKIP_MIGRATION_BACKUP=1`. **Not a substitute** for proper backups — it's the binary upgrade safety net, not a disaster-recovery primitive. |
 | **Memory-version blobs** | Workspace-scope bundles carry the `memory_versions` audit-trail rows (agent/crew/workspace/pins/learned tiers) — but a row is only a pointer. The actual content lives in a content-addressed blob store at `{MemoryRoot}/versions/<sha[:2]>/<sha>`. The bundle collects the blob for every row it dumps into a `memory-blobs/` section inside the SAME AGE-sealed payload as the DB dump, and restore writes them back to the target's blob root **and rewrites each row's `payload_ref`** to the target's path (it's an absolute path baked in at write time, not portable across instances as-is). A row whose blob is already missing on disk at backup time is skipped, not fatal — reported via `manifest.contents.memory_blobs_missing`. On restore each blob is checked against its SHA-256 before it is written; a blob whose bytes do not match is not written, a warning is logged, and that version has no content afterwards. Agent persona history is the exception to "a row points at a blob": the persona editor records each save as a reference to the live `PERSONA.md`, not as a copy, so a backup does not report those rows as missing, and after a restore only the version matching the current `PERSONA.md` can be read. Showing or reverting an older one answers `409` ("memory version content does not match its sha256"); a version whose content file is gone answers `404` on show. |
 
-Crewship omits the generated Codex, Gemini and OpenCode login files in shared agent homes and per-run homes under `/crew`. Workspace restore (including `--files-only`) and instance recovery also skip those paths in older archives. The next agent run generates login files from its current credential grants. Keep older archives encrypted because they can still contain these files.
+Crewship omits the generated Codex, Gemini and OpenCode login files in shared agent homes and per-run homes under `/crew`. Workspace restore and instance recovery also skip those paths in older archives. The next agent run generates login files from its current credential grants. Keep older archives encrypted because they can still contain these files.
 
 ## Usage
 
@@ -116,8 +115,7 @@ crewship-<scope>-<slug>-<iso-ts>.tar.zst
 Explicit resource-preset choice provenance is included as informational metadata
 alongside canonical resource grants. Workspace backups carry only the historical
 selecting users actually referenced by that workspace, including selectors no
-longer in its roster. Fork restores remap typed membership/resource IDs while
-preserving the immutable definition hash. Older bundles have no saved choices;
+longer in its roster. Older bundles have no saved choices;
 restore does not infer one from matching grants. Custom category subsets omit
 choice labels whose resource or membership is not carried, leaving canonical
 grants unchanged. This foundation does not enable preset application or revive
@@ -164,7 +162,7 @@ Bundles written before this section existed carried the rows and none of the
 files: restoring one lands attachments whose downloads fail.
 
 On restore each file is written back under the workspace the restored row
-belongs to — the new workspace on a `--as-workspace` fork — and its SHA-256 is
+belongs to, and its SHA-256 is
 checked before it is put in place. A file already at that path is never
 overwritten: identical bytes count as already present, different bytes are
 left alone and reported as a conflict.
@@ -189,12 +187,44 @@ in each workspace. It is a dry run unless you pass `--apply`, copies a batch at
 a time, and leaves the original files in the agents' folders. Take a new
 backup afterwards.
 
+**When crew containers cannot be read.** A backup reads containers through
+Docker or Podman. When Crewship runs without access to it, for example because
+it was started with `--no-docker`, the backup still completes, is marked
+incomplete and names each crew (`container_missing`). An instance bundle still
+holds the crews' `/workspace`, `/output` and `/crew` folders, because it copies
+them from the server's own storage. That copy leaves out symbolic links, and
+scripts come back without their executable permission; an archive read through
+Docker or Podman keeps both. The home folder, installed tools and system files
+kept only inside the container are not in the bundle. A workspace or crew bundle
+holds none of the container's files. Start Crewship with Docker or Podman
+running and without `--no-docker`, and back up again.
+
+A crew counts when it has a built environment or, on a ready-made image, when
+the journal holds a completed run of it. A crew on a ready-made image whose
+journal was cleared since is not named. When the journal cannot be read, the crew
+is named and the message says that it is not known whether it ever ran.
+
+**Apple containers** cannot be read by a backup, so a backup with a crew that
+has run in one is marked incomplete. Use an instance backup there: it holds the
+`/workspace`, `/output` and `/crew` folders. After a recovery, create the
+symbolic links again and give scripts their executable permission back
+(`chmod +x`). The home folder in an Apple container exists only in memory and is gone
+whenever the container stops.
+
+A plan that finds the same gaps for the same crews and workspaces night after
+night keeps one open incident and sends one message. It writes again when the gaps
+change, or when they come back after a complete backup. A channel that did not
+get the message is tried again on the next night. Every night is still recorded as
+incomplete in the history, and the command still exits with `10`. A different
+number of symbolic links or executable files alone does not count as a change; a
+different number of missing attachments or other files does.
+
 Nothing a bundle lacks is silent. When a file the rows reference is not on disk
 at backup time (or attachment storage is not configured), the backup still
 completes, and the manifest records it: `contents.attachments_included`,
 `contents.attachments_missing`, and `contents.incomplete` — one item per kind of
 gap (`attachment_missing`, `memory_blob_missing`, `container_missing` for a
-provisioned crew whose container was gone, `environment_failed` for a crew
+crew whose container was not found or could not be read, `environment_failed` for a crew
 whose complete environment could not be captured), each with a count and a
 sentence. The restore response repeats them with what the restore itself found
 (`attachments_restored`, `attachments_already_present`, `attachments_missing`,
@@ -319,7 +349,7 @@ A backup freezes each crew container only as far as the container's own state al
 | **running** | Pauses for the duration of the file collection, preventing writes from that container, then resumes — on success, on failure, always. Host-backed paths and mounts shared with other containers may still change during collection. If the resume itself fails, the backup is reported as failed with `container left paused; manual unpause required` rather than pretending nothing happened. |
 | **already paused** | Collects under the existing pause and **leaves it paused**. A backup does not resume a container someone else deliberately suspended. |
 | **stopped / created** | Collects as-is, without starting it. Docker's archive API reads a stopped container's filesystem fine. The stopped container cannot write, but host-backed paths and shared mounts may still change during collection. The container stays stopped. |
-| **missing from the daemon** | A crew that was **never provisioned** (no cached image) is DB-rows-only and nothing is missing. A crew whose **provisioned container is gone** is also backed up DB-rows-only — but the bundle says so everywhere an operator looks: `missing_container_crews` on the create response and in the manifest (plus a per-crew `container_missing` flag), a CLI warning, and the `backup.create` audit row. A container that vanishes *mid*-collection fails the whole backup — an incomplete export never gets sealed as a complete bundle. |
+| **missing from the daemon** | A crew that has **no built environment and no completed run** is DB-rows-only and nothing is missing. A crew that **had a container**, which is gone or cannot be read (for example because Crewship runs with `--no-docker`), is also backed up DB-rows-only — but the bundle says so everywhere an operator looks: `missing_container_crews` on the create response and in the manifest (plus a per-crew `container_missing` flag), a CLI warning, and the `backup.create` audit row. A container that vanishes *mid*-collection fails the whole backup — an incomplete export never gets sealed as a complete bundle. |
 
 Restore is the one flow with the opposite requirement: it writes through `tar` inside the container, so the target crew must be **running** — see [The target crew must be running](#the-target-crew-must-be-running).
 
@@ -389,21 +419,19 @@ instance bundle, and each download is recorded in the instance audit log.
 
 1. Confirm the target server, workspace and backup date. Check that the bundle
    includes `pages` if you need artifacts.
-2. Run `crewship backup restore BUNDLE --dry-run` with the intended destination
-   flags. This checks compatibility, checksum and decryption and records an audit
-   entry. For a rehearsal use `--as-workspace NEW-SLUG` with an unused slug.
-3. Review the result before repeating the command without `--dry-run`.
-   Confirm the reported workspace and row counts.
-4. If the restore reports skipped container files, follow the
-   [three-step restore](#restoring-under-a-new-identity-takes-three-steps).
-   Use the **new workspace ID** from the restore result. Run
-   `crewship crew start CREW -w NEW_ID` for each listed crew. Once all are
-   running, run `crewship backup restore BUNDLE -w NEW_ID --files-only`
-   with the same bundle and without `--as-workspace`. Confirm that the
-   container files were restored.
-5. Sign in as a member and check the restored roles and sharing permissions.
-   Open a known document and check its saved content and history. Confirm that
-   a viewer cannot edit and an editor can obtain a fresh lease.
+2. Run `crewship backup restore BUNDLE --dry-run`. This checks compatibility,
+   checksum and decryption and records an audit entry. It lists the people to
+   confirm, the crew files that would be added, and the agent memory that would
+   come back.
+3. Review the result before repeating the command without `--dry-run`. If it
+   lists people, add the `--confirm-people` code it prints.
+4. If the restore names crews whose files are not added yet, start each one with
+   `crewship crew start CREW`. Once all are running, run
+   `crewship backup restore BUNDLE --files-only` with the same bundle.
+5. Let the other members back in and turn on what should run, see
+   [People and rights](#people-and-rights-after-a-restore). Then sign in as a
+   member, open a known document and check its saved content and history.
+   Confirm that a viewer cannot edit and an editor can obtain a fresh lease.
 6. Review pending work and grant fresh permissions before restarting automation.
 
 ### Restore a bundle
@@ -416,7 +444,83 @@ crewship backup restore ~/.crewship/backups/crewship-workspace-acme-…tar.zst
 # ✓ Restore complete — workspace=acme crews=4 rows=312 id=ws_abc123
 ```
 
-The server rejects the restore if a workspace (or crew) with the same slug already exists. Override with `--as-workspace <new-slug>` or `--as-crew <new-slug>` to land the payload under a fresh identity.
+### What a restore changes
+
+A workspace or crew backup is restored only into the workspace it was made of.
+The restore adds what is missing there and keeps the rest as it is today:
+
+| | |
+|---|---|
+| Rows that are here | They stay as they are today, also when the backup holds an older version. The result says how many there are. |
+| Rows that are missing | They come back, also those deleted since the backup. [People and rights](#people-and-rights-after-a-restore) follow their own rules. |
+| Crew files that are here | They stay, with their content, owner and permissions. This holds for files, folders and links. |
+| Crew files that are missing | They come back, also those deleted since the backup. **This includes agent memory that somebody deleted on purpose.** The dry run and the result name up to 20 such files per crew: delete again what should stay deleted. |
+| A crew that was deleted | Its rows come back, unless it [stays in the trash](#what-stays-in-the-trash). Start the crew, then add its files with `--files-only`. |
+
+#### What stays in the trash
+
+An agent, crew, routine, conversation or tool server that was deleted here is
+still in the trash. It returns only when nothing on this server uses it any more
+and no other one has its name or place. Otherwise it stays in the trash exactly
+as it is, with everything that uses it. **An agent that has chats today is
+therefore not brought back by a restore into the same workspace.** Create a new
+agent, or recover a backup of the whole instance into an empty folder to look at
+the old one.
+
+- What the backup holds for such an agent or crew and is missing here is not
+  added: chats and their messages, issues of the crew, memory and files. For an
+  agent these are its own folders, also with `--files-only`. Files that the crew
+  shares come back.
+- Work of others that names the agent comes back and still names it. The agent
+  does not work on it.
+- The folders of an agent are those under every name it had in the crew. A folder
+  that no agent is known by is left out too, and listed, when an agent of that
+  crew stays in the trash. This also applies to folders in the crew's output,
+  except the crew's own folder with the progress of its issues. Single files
+  there come back. Memory versions are saved under the name alone, so when two
+  agents had the same name and one of them does not return, those are left out as
+  well. An unused agent that was renamed or moved to another
+  crew stays in the trash, because its older files are kept for it there.
+- An unused agent returns with the skills it has here today and today's creator.
+  When a person responsible for its approvals was recorded, it stays in the trash.
+- An unused routine or conversation returns only when all it has is the same as in
+  the backup and has no parts of its own. Most of them therefore stay.
+- An agent, crew or routine that is not here at all, and whose name another one
+  has now, is not added either.
+- The dry run and the result list each one with its id and the reason. The
+  result is `partial`.
+- When something cannot be left out on its own, such as a folder that needs a
+  crew that stays in the trash, the restore stops before it writes anything and
+  names both. The dry run stops too.
+
+Before any file is added, the restore checks once more that nothing that was here
+is missing. If it is, the database goes back to what it was and the message says
+what was affected. The dry run writes nothing, so it cannot run this last check:
+in a rare case it can succeed where the restore then stops.
+
+Every crew is checked before the first one gets a file, so a crew that cannot
+take its files stops the restore with nothing added. Files are prepared in a
+folder of the restore's own, and each appears at once, complete.
+
+If the restore fails later, for example on a full disk, the database stays as it
+was, but files that were added stay. The message says for each crew whether it is
+complete, incomplete or untouched. Run the same restore again: it adds the rest.
+It also removes the folders an interrupted restore left behind, which it knows by
+a mark inside, never by their name alone.
+
+What such a restore cannot do in this version:
+
+- **Go back to an older version** of a file, of an agent's memory or of
+  anything else that is still here.
+- **Bring back a deleted workspace.**
+- **Make a copy of a workspace, replace one, or move one to another server.**
+  `--as-workspace`, `--as-crew` and `--replace` are refused before anything
+  changes, and so is a backup whose workspace is not on this server.
+
+For all of these, restore a backup of the
+[whole instance](#instance-backup-and-recovery) with `crewship recover`. You can
+recover it into an empty folder next to the running server, look at the older
+state there and copy out what you need.
 
 ### Result and exit codes
 
@@ -427,11 +531,10 @@ output lists attachment counts, a **Not restored** list and one line per
 environment, including the settings not carried over for safety.
 
 A restore is `partial` when anything in the bundle did not come back: crew
-files were not landed (a `--as-workspace` / `--as-crew` fork of a bundle
-with crew files, until `--files-only` runs), a credential's security level was clamped, columns were
-dropped, payload row counts do not match the manifest, fewer rows landed than
-recorded, attachments are missing or conflict, the `incomplete` list is not
-empty, or an environment was not restored.
+files were not added because the crew is not here now, a credential's security level was clamped, columns were
+dropped, payload row counts do not match the manifest, rows were lost, attachments are missing or conflict, the `incomplete` list is not
+empty, or an environment was not restored. Rows and files that are here already
+are not a loss, and a restore with nothing to add is `ok`.
 
 | Exit code | `crewship backup restore` |
 |---|---|
@@ -441,8 +544,7 @@ empty, or an environment was not restored.
 | `2`–`8` | The request itself failed (validation, not found, permission, conflict, server or connection error), as for every CLI command |
 
 So a script can tell "restored, with gaps to review" apart from "did not
-restore". A forked restore of a bundle with crew files exits `10` until its
-`--files-only` step has run.
+restore".
 With `-f json`, `-f yaml` or `-f ndjson` the server's whole response goes to
 stdout (`result`, `report_id`, `incomplete`, `attachments_restored`,
 `attachments_already_present`, `attachments_missing`,
@@ -459,42 +561,102 @@ nothing is restored:
 | **Bundle from a newer Crewship** | Its format version is newer than this server reads ("bundle is format vN, written by Crewship X; this Crewship reads v2–v4. Upgrade Crewship to read it"), or its schema lists a migration this build does not know, including one numbered between migrations it does know (a sibling nightly build). Upgrade the restoring server; restoring newer data into an older schema would drop what the older schema cannot hold. Uploading such a bundle answers `422` with the same versions. |
 | **Unencrypted bundle with a key** | The manifest says the bundle is unencrypted although you gave a passphrase or identity ("claims to be unencrypted although a key was supplied … Nothing was restored"). No release writes unencrypted bundles, so such a manifest was changed or the file was not written by Crewship. Restore another copy. |
 | **Payload of another workspace** | The payload's workspace id, its workspace name, or any row's `workspace_id` differs from the workspace the manifest names. The error names the manifest's workspace and the tables that disagree. Restore an unmodified copy. |
-| **`--replace` with the id and the name in two workspaces** | The bundle's workspace id belongs to one live workspace and its name to another (renamed, then the old name reused). `--replace` would wipe both, so it is refused with `409` and both are named. Rename or delete the one you do not want replaced, or restore with `--as-workspace`. The restore-target check (Recovery › Checks, `restore-checks --target replace`) names every workspace a replace would wipe, including a renamed one that still holds the backup's id. |
+| **Any other place than its own workspace** | `--as-workspace`, `--as-crew` and `--replace` are refused in this version (`409`), and so is a backup whose workspace was deleted or is not on this server. A workspace of the same name is not enough. Restore a backup of the whole instance with `crewship recover`. |
 | **Passphrase bundle with an extreme work factor** | Crewship writes scrypt work factor 18 and refuses a bundle that demands more than 20, before deriving any key. |
 
 ### Who may restore
 
 Restore is open to the workspace's OWNER and ADMIN and to instance
-administrators, with two exceptions:
+administrators.
 
-- `--replace` (and its dry run) needs the workspace **OWNER** or an instance
-  administrator. A workspace ADMIN gets `403`, and can still run a restore
-  without `--replace`.
-- A bundle whose manifest names no workspace (an instance bundle, or one put
-  together by hand) can be restored through the workspace restore only by an
-  instance administrator, unless the instance has no workspace yet. Every
-  workspace and crew bundle Crewship writes names its workspace, so ordinary
-  bundles are not affected.
+When the workspace a bundle was made of is still on this server, you need to be
+its OWNER or ADMIN today as well. Otherwise an instance administrator has to
+run the restore.
+
+### People and rights after a restore
+
+A backup carries the work and the names of its authors. It does not decide who
+may do what: that is decided on the server you restore to, as it is today.
+
+**Confirm who the people are.** When somebody in the bundle has the same address
+as an account here, the restore stops before it writes anything and lists each
+pair. An instance administrator checks them outside the backup and runs the same
+command again with the code from the message:
+
+```bash
+crewship backup restore BUNDLE --confirm-people CODE
+```
+
+One code confirms the whole list. It is valid only for this bundle and these
+people, and a dry run asks for it too. The confirmation joins the history (author,
+requester) to the account and nothing else: the password, sign-in methods, state
+and roles of the account stay. A person whose id belongs to a different address
+here is refused, and no code helps. Anybody who is not an instance administrator
+learns only that they need one. The confirmation is in the instance audit log.
+
+| | After the restore |
+|---|---|
+| Members of the workspace | They keep today's roles, crews and grants. Nobody's role rises. |
+| Members in the bundle who are not members here | They wait as invitations. An instance administrator approves each one, then the person signs in and accepts. An OWNER is invited as ADMIN. Guests are not invited: share with them again. |
+| People in the bundle without an account here | They are added suspended and without a password, so that their work keeps its author. |
+| Artifacts that were deleted here | Each comes back whole, with its history and files, to its author alone. The author is its owner, or the person who wrote the first version of a crew's artifact, and must be an active full member of the workspace with the same account. Artifacts without such an author, and those an agent made for a crew, are not added: the dry run and the result name them. They are still in the backup. A restore of the whole instance brings them back. |
+| Folders, conversations and artifacts that are here | One that is here keeps today's list of people, owner and privacy. One that comes with the bundle brings its own list, which works only for members. |
+| The person responsible for an agent's approvals | An agent that is here keeps what is set today, also when nobody is. One that comes with the bundle brings its own record. An agent without a recorded creator and without such a person is named in the dry run and the result: a request that needs a second approver can then only be rejected. An Owner or Admin sets the person in the agent's settings, rejects the request and lets the agent ask again. |
+| Schedules, webhooks, automations and recurring issues | They come back switched off. Turn on those that should run. |
+| Invitations from the bundle that nobody accepted | They are withdrawn, unless the same one is open here today. |
+| Runs, missions and queued work that were under way in the backup | They are marked as failed, interrupted or cancelled, and nothing continues by itself. A routine that waits for a person's approval still waits, and an issue that a person works on stays open. The reason is written in each of them. To go on: `crewship mission resume <id>` for a mission, `crewship routine replay <run_id>` for a routine run, and for an issue set its status back to To do and start it. |
+| Open ports, artifact webhooks and standing approvals of routine steps | They work only when the same one works here today, and as it does today. Otherwise they come back ended: create them again. |
+| The address secret of an agent webhook | Kept only when it is the one that works here today. Otherwise create a new one. |
+
+To let a person back in, check who they are, then:
+
+```bash
+crewship admin instance reactivate EMAIL   # only if they were added suspended
+crewship admin instance invitations                # lists those who wait and how to approve them
+```
 
 ### What a restore never brings back
 
 A workspace or crew bundle never grants authority on the instance it lands
 on:
 
-- **Instance roles.** A user the restore creates lands with no instance role
-  and a clean sign-in lockout state, whatever the bundle says. Users already
-  on the target keep their own rows.
+- **Passwords and sign-in.** A workspace or crew backup carries no password,
+  sign-in method or lockout state. A bundle made by an earlier release can
+  contain password hashes: they are ignored. Keep such files as secret as the
+  passwords themselves, and delete those you no longer need.
+- **Instance roles.** Nobody gets an instance role from a bundle.
+- **Public links of artifacts.** They come back revoked. Share again to get a
+  new link.
+- **The kept origin of an inbox message.** When
+  retention deletes a routine run, its inbox messages keep where they came from,
+  so Crewship can still check who may read them. A bundle cannot vouch for that,
+  so a restore leaves it out, also into the same workspace. A message that comes
+  back without its original run hides its title, text and sender from everybody,
+  owners included. Messages that are already here stay as they are.
 - **Recorded revocations.** A plain restore keeps existing target rows for
   revoked webhooks, credentials, invitations, public links, port exposures
-  and trust grants. Replacement refuses before wiping revocation records.
-  A credential marked `REVOKED` blocks replacement. For a credential with approved hosts, replacement requires the same credential and host set in the bundle. This check also runs during a dry run. The error names the affected table. A capability physically erased without
+  and trust grants. A capability physically erased without
   a record may still be present in an older backup.
 - **Credential fields and delivery grants.** Removing an agent assignment,
   individual credential field, crew link or slot binding physically deletes
   its row. For an existing live credential, the bundle must match the
   target for every such relationship it brings back. A missing grant or
-  field, a changed lease or a changed field value causes a conflict before
-  import, including for older bundles, dry runs, replacements and forks.
+  field, a changed lease or a field that is no longer secret causes a conflict
+  before import, including for older bundles and dry runs. The message names the
+  agent and the credential, never a value. Use a newer workspace backup, or look
+  at the older data in a backup of the **whole instance** that you already have:
+  `crewship recover --bundle <instance-bundle> --identity <key-file> --data-dir <empty-dir>`.
+  A workspace backup is not enough for that.
+  The value of a field may differ, for example after a sign-in renewed itself:
+  today's value stays. An agent in the trash whose own access is different today
+  [stays there](#what-stays-in-the-trash), and the rest is restored. Deleting a
+  crew keeps the credentials it was given, so it does not cause a conflict;
+  taking one away from a crew does, also when the crew is in the trash. A backup
+  of a single crew holds no credentials and none of this applies to it.
+  A credential that is deleted here stays deleted, and what it was given to does
+  not return: its slots stay free for the credential that replaces it. If a
+  credential was deleted after the backup, the dry run and the result name it
+  when its links or fields are left out.
   A field restored into an empty installation has no target value to compare.
   Review the recovered access before use. After an intentional new grant or
   field change, take a fresh backup to capture the current settings.
@@ -503,15 +665,12 @@ on:
   restore skips that person's workspace membership, their crew memberships in
   that workspace and the access grants on their membership. The record
   decides, not the bundle's creation time, so a source clock that runs ahead
-  cannot bring the person back. This applies on
-  a plain restore, with `--replace` and on a fork (`--as-workspace`,
-  `--as-crew`), which checks the removals of the workspace it was copied
-  from. The skipped rows are reported under `revoked_rows_kept`
+  cannot bring the person back. The skipped rows are reported under `revoked_rows_kept`
   (`workspace_members`, `crew_members`, …) and are not counted as missing.
   Adding the person back by any route (invitation, adding them directly)
   ends the removal. The record stays on this instance: it is not in any
-  workspace or crew bundle, `--replace` does not wipe it, and a restore into
-  another instance lands the bundle's members as they were. `crewship recover`
+  workspace or crew bundle. A person removed here
+  is not invited by a restore either. `crewship recover`
   returns the whole instance to the backup point, removals included.
 
 ### Older bundles and migration replays
@@ -539,8 +698,8 @@ assertion they were saved with.
 
 ### A crew whose image is missing
 
-A restore that does not land a crew's environment — `--as-workspace`, a move
-to another host, or a bundle without a captured environment — may restore a
+A restore that does not land a crew's environment, for example from a bundle
+without a captured one, may restore a
 crew whose recorded image this server does not have. The crew is restored and
 marked for a rebuild: its image reference is cleared, so its next start
 builds the environment again, and that build may resolve newer dependencies
@@ -574,10 +733,8 @@ When a large bundle runs out of a restore allowance, the error names the
 ### Agent chat transcripts
 
 Workspace and crew bundles include the complete structured JSONL transcripts
-for their included agent chats inside the encrypted payload. A fork remaps the
-chat and agent identities while retaining message IDs, additive fields and run
-IDs used by durable card anchors. Host transcripts are restored in the first
-step; they do not require a crew container or `--files-only`.
+for their included agent chats inside the encrypted payload. Transcripts do not
+require a crew container.
 
 The database dump is completed first. Collection then briefly fences transcript
 writers to pin the included files and their byte lengths. Validation and
@@ -591,8 +748,8 @@ Restore validates and stages private files without pausing chat writers.
 Decryption, dry-run, image/container restoration and transcript-free restores do
 not acquire the conversation fence. The fence is taken only for comparison and
 publication of staged transcripts through the database commit or rollback,
-closing cached append handles before replacement. Normal partial restores keep
-existing chats' live history; only `--replace` deliberately replaces that history.
+closing cached append handles before replacement. Existing chats keep
+their live history.
 The actual inserted chat rows must belong to the restored workspace before any
 transcript is published. JSON key order alone is not a history conflict.
 Returned transaction failures remove newly published transcripts and recover
@@ -608,99 +765,6 @@ from card references. The separate conversation search/feedback index is not
 rebuilt by this restore. An already pending best-effort search-mirror write may
 complete after replacement and require reconciliation; JSONL remains the source
 of truth.
-
-### Restoring under a new identity takes three steps
-
-A rewritten restore forks the bundle's rows under a new workspace id and slug. It cannot land container state in the same call, because the crews it just created have no containers yet. So the flow is:
-
-```bash
-# 1. Fork the bundle's rows under a new identity.
-crewship backup restore bundle.tar.zst --as-workspace acme-dr
-# ⚠ Docker phase skipped (--as-workspace/--as-crew supplied) — crew files are NOT restored yet.
-#   Crews still missing their container state: engineering, research.
-#   Finish the restore with:
-#     crewship crew start <crew> -w ws_new123
-#     crewship backup restore bundle.tar.zst -w ws_new123 --files-only
-
-# 2. Start the forked crews. --files-only writes by exec'ing into the
-#    container, so it has to be RUNNING, not merely built. `crew start`
-#    provisions the image first when the crew has none.
-crewship crew start engineering -w ws_new123
-crewship crew start research -w ws_new123
-
-# 3. Land the container state.
-crewship backup restore bundle.tar.zst -w ws_new123 --files-only
-# ✓ Container state landed for 2 crew(s); no database rows were changed.
-```
-
-`--files-only` restores the per-crew filesystem sections (workspace, memory tree, named volumes, `/var/lib`) and changes no database rows. It is authorised by provenance, not by the flag: step 1 records which bundle the new workspace was forked from — matched on the bundle's payload digest — and step 3 is permitted only for a workspace that record covers. A bundle that was never restored into your current workspace is refused exactly as it was before.
-
-That provenance authorises **only** `--files-only`. Running the plain restore against a forked workspace is refused, and deliberately so: without a rewrite flag it takes the ordinary docker phase, whose crew identities come from the manifest — on a same-instance restore those are the *source* crews, and it would overwrite their live workspace and agent memory with the older backup while `INSERT OR IGNORE` kept the row counts looking untroubled.
-
-<Note>
-Step 3 is what earlier versions described as "re-run restore without the rewrite flag". That never worked and could not: the forked workspace's id and slug match neither of the bundle's, so the tenant guard rejected it every time. `--files-only` is the step that replaces it. It also addresses the crews the fork created rather than the crews the bundle names — the manifest still carries the source crew's slug, so on a same-instance restore the older advice would have written a sibling's backup over the source crew's live data.
-</Note>
-
-Restoring under the ORIGINAL identity (same workspace, or a genuinely empty instance) is unaffected: the docker phase runs in the same call and there is no step 3.
-
-A fork regenerates **identity**, not merely primary keys: alongside every row's id it also mints a fresh value for the columns that have to be unique across the whole instance rather than within a workspace — a mission's `trace_id` is the one that exists today. Without that the fork's row would collide with the source row still holding the value and be dropped in silence, taking its children down with it (#2260). Columns that are unique only *within* a workspace are left alone on purpose: an issue identifier like `ENG-14` is scoped by the workspace id the fork already remapped, so the fork keeps the identifiers your team knows.
-
-A fork also leaves its **source untouched**. Besides declared foreign keys, the remap follows a listed set of references that the schema stores as plain text. They include the `workspace_id` of notification channels, notification preferences, automations, routine and run tags and routine step overrides. They also include an agent's MCP binding (to a workspace or a crew integration), the agent assignee of issues, recurring issues and triage rules, crew, agent, issue and agent budgets, an ephemeral agent's parent lead, and the crew, agent, issue and activity a journal entry names. Before #5575 those rows kept the source's ids. A fork then added a duplicate notification channel or automation to the *source* workspace, the forked agent lost its integration, and a recurring issue in the fork kept assigning work to the source's agent. A value that names a row the bundle does not carry, such as a deleted agent in an old journal entry, is left as it was. Automations and notification channels land **enabled** in the fork, so a fork beside its live source delivers each of them twice until you disable one copy.
-
-A fork also carries the crew file explorer's state to the new crew: each
-person's file access grants, the crew file trash and the file activity
-history name the restored crew, so grants keep applying and trashed items can
-still be restored. Keys that name another crew are left as they are. Only
-bundles from builds that have the crew file explorer carry these rows; rc.1 to
-rc.4 bundles have none, and a restore under the original ids was never
-affected.
-
-### A fork does not inherit live capabilities
-
-Workspace invitations, port exposures, pipeline webhooks, page public links and page webhooks are authorised by a **capability token** — a secret whose knowledge is the whole of the check. A fork re-keys every one of them (#2274): the token and its digest are minted fresh, together, through the same digest primitive the auth layer verifies with, so **no secret that worked against the source works against the fork**. Anyone who ever learned a source URL — including from a leaked database file — holds nothing on the copy.
-
-What lands, and what you have to do:
-
-| Capability | On the fork |
-|---|---|
-| Pending invitations | The row lands with a fresh digest, invalidating the source link. Newly forked pending rows are expired because no recipient holds the discarded proof. Use `workspace invite reissue <id>` on the fork to obtain a new link; accepted historical timestamps and the source rows are unchanged. |
-| Port exposures | The row lands with a re-keyed secret nobody can present, carried as **REVOKED** (`revoked_at` + reason naming the fork) — the same state the exposure list and proxy path already understand, so nothing shows as live that cannot route. Re-request the exposure on the fork after its crews are started. |
-| Pipeline webhooks | The row lands (name, pipeline binding, rate limit) with a re-keyed secret, carried **disabled** (`enabled = 0` — the store's own dead-state). Re-create the webhook on the fork to hand senders the new URL. |
-| Page public links / page webhooks | The rows land with re-keyed digests and **`revoked_at` set**: both public paths resolve only unrevoked tokens, and the lists show them revoked. Mint new ones from the page. |
-
-The restore **says so**, on the committed path and on a dry run alike: a `capability_tokens_reminted` note per table in the CLI output, the API response and the `backup.restore` audit row. A webhook that arrives revoked is a fact to act on, not a footnote.
-
-Two related keys stopped being instance-global at the same time: `inbox_items`' dedupe key and `message_feedback`'s feedback key are now scoped per workspace, so a fork keeps its inbox and its message feedback instead of silently losing every row to the source's (#2274). Nothing about single-workspace behaviour changed — one user still cannot file the same signal twice on the same message, and a producer still gets one open item per source.
-
-### Forked restores re-sign the journal chain
-
-The crew journal is tamper-evident: every entry carries a keyed HMAC over its own content *and* the hash of the entry before it, so an after-the-fact edit or a mid-chain delete is detectable (see [Audit & tamper-evidence](/security/audit)).
-
-Identity columns are inside that HMAC — the entry's own id and its workspace id among them — and `--as-workspace` / `--as-crew` regenerate exactly those. A fork therefore **cannot** keep the bundle's signatures: they attest to ids that no longer exist. So the restore recomputes them, and the forked workspace gets a **new genesis** under this installation's chain key.
-
-What that means in practice:
-
-- The fork's journal verifies clean. `crewship journal verify -w <fork>` (and the admin integrity endpoint) report `ok` immediately after the restore, instead of calling every restored row tampered.
-- The fork's chain attests to **this instance, from this restore onward**. It carries no cryptographic link back to the source workspace. If you need to prove the source's history, verify it on the source (or on a `--replace` / same-identity restore, which remaps nothing and keeps the original signatures intact).
-- For each workspace where the restore re-signs at least one chained entry or verified compaction checkpoint, it appends one `backup.chain_resigned` entry to the new chain. The notice records the number of entries and checkpoints re-signed, the source workspace ID, and the bundle digest. An empty journal with no checkpoints stays empty. If compaction removed every entry but a verified checkpoint remains, the fork still gets a notice after the compacted history.
-- Signed compaction checkpoints follow the fork and are re-signed under the new workspace id, so a journal that was legitimately compacted before the backup does not read as a malicious mid-chain delete afterwards. They are no longer duplicated into the source workspace's checkpoint set.
-
-A restore that cannot re-sign the chain **fails** rather than landing a fork whose journal would report as tampered. The failure happens before any row is written, so nothing is half-applied.
-
-A **crew** bundle carries only that crew's journal entries, but their sequence numbers come from the whole workspace's chain, so the extract has a gap wherever another crew wrote an entry. A crew-scope fork therefore renumbers the extract into a contiguous chain before re-signing it. The `backup.chain_resigned` entry records `crew_extract_renumbered: true` and the source range (`source_seq_first`, `source_seq_last`). Before #5578 the gaps were kept, and `crewship journal verify` on an `--as-crew` copy reported a sequence gap straight after the restore. The decision is taken from the encrypted payload, not from the manifest: the dump must hold only the tables a crew backup selects, exactly the one crew the manifest names, no compaction checkpoints, and only that crew's chained entries. A workspace bundle whose plaintext manifest was relabelled as crew scope is therefore not renumbered. A workspace fork never renumbers: a gap there is a real missing row, and the fork keeps reporting it exactly as the source does. The price of renumbering is that a crew extract cannot show a deletion of one of the crew's own entries in the source. Verify the source workspace when you need that proof.
-
-Rows that predate the hash chain (schema v152) were never signed; a fork carries them across exactly as they are, no better and no worse than the source.
-
-`crewship backup restore` reports the counts:
-
-```
-✓ Restore complete — workspace=acme-dr crews=2 rows=8412 id=ws_new123
-✓ Journal chain re-signed: 1284 entries, 3 compaction checkpoints.
-  The fork starts a NEW chain under this instance's key — it no longer links back to the source workspace.
-  Recorded in the fork's own journal as a `backup.chain_resigned` entry.
-```
-
-The same two counts come back on the API as `journal_entries_resigned` / `journal_checkpoints_resigned`, and land on the `backup.restore` audit row.
 
 ### The target crew must be running
 
@@ -725,7 +789,8 @@ operators round the loop once more before they got here.
 
 The preflight also refuses when a path the bundle writes to cannot be
 written by the agent — a directory or file left owned by root or by the
-memory sidecar. That is a refusal with **nothing written**, which is the
+memory sidecar. It looks at all crews first, so that is a refusal with **no
+files added to any crew** (empty memory folders may already be there), which is the
 point: the same restore used to fail partway through, after earlier
 sections had already landed. Hand the named path to the agent
 (`chown -R 1001:1001 <path>`) and re-run. Paths the bundle never touches
@@ -851,8 +916,9 @@ crewship backup rotate --keep-last 10 --keep-days 30 --dry-run
 
 `rotate` applies retention per workspace — it never touches another workspace's bundles, and crew bundles are counted separately from workspace bundles (and per crew), so one never pushes the other out. Either flag must be positive:
 
-- `--keep-last N` is a floor: the N newest bundles are always kept, however old they are. Beyond them, with no `--keep-days`, everything goes.
+- `--keep-last N` is a floor: the N newest bundles are always kept, however old they are.
 - `--keep-days D` applies only beyond that floor: a bundle past the N newest is kept while it is younger than D days. With `--keep-days` alone the floor is one bundle — no rotation deletes the last copy.
+- More than N can remain. The newest bundle recorded as complete is always kept, which adds one when the N newest have gaps or it is not recorded whether they do (a file copied in by hand, a bundle from an older version). The N newest bundles without recorded gaps whose contents were checked and the newest complete one whose test restore succeeded are kept too.
 - A bundle pinned with `crewship admin instance backups pin <path>` is never deleted by rotation.
 
 Before 2026-09-30 a bundle was dropped when it was beyond N **or** older than D days, so a workspace whose backups had stopped for longer than D days lost every copy at the next rotation.
@@ -901,13 +967,12 @@ User=crewship
 Environment=CREWSHIP_DATA_DIR=/var/lib/crewship
 ExecStart=/usr/bin/crewship backup create \
   --scope=workspace \
-  --passphrase-file=/etc/crewship/backup.pw \
-  --use-keyring
-ExecStartPost=/usr/bin/rsync -a --remove-source-files \
+  --passphrase-file=/etc/crewship/backup.pw
+ExecStartPost=/usr/bin/rsync -a \
   /var/lib/crewship/backups/ \
   backup-host:/srv/crewship-backups/prod/
 ExecStartPost=/usr/bin/crewship backup rotate \
-  --keep-last=14 --keep-days=14 --force
+  --keep-last=14 --keep-days=14
 ```
 
 The paths are the ones the `.deb` and `.rpm` packages use: the binary in
@@ -916,62 +981,38 @@ The paths are the ones the `.deb` and `.rpm` packages use: the binary in
 tarball or installer script puts the binary where you chose; adjust
 `ExecStart` to match.
 
-Paired with a `crewship-backup.timer` that fires at 02:37 daily (off-the-hour to avoid clustering with the rest of the fleet). The `--use-keyring` flag means the passphrase is read once and cached — the timer doesn't have to redeliver it. The `rotate` step runs after the rsync so local-disk pressure is bounded even on long runs without a remote-side sweep.
+Pair this service with a `crewship-backup.timer` that runs daily at 02:37. The `crewship` user needs an authenticated CLI profile with the target workspace selected, read access to the passphrase file and permission to copy the backup directory to the remote host. The service reads the file on every run. After a successful copy, rotation keeps the 14 newest local bundles and any others from the last 14 days. Configure retention separately on the remote host.
 
-### Workspace migration to a new host
+### Moving to a new host
 
-The `acme` workspace lives on `crewship-old`. You're moving it to `crewship-new` to retire the old host. The destination already has its own workspaces, so a same-slug restore would conflict.
+Move the whole instance. This version cannot move a single workspace.
 
 ```bash
-# On crewship-old:
-crewship backup create --scope=workspace --passphrase-file backup.pw
-# ✓ Backup created: /home/admin/.crewship/backups/crewship-workspace-acme-2026-05-14T03-12-00Z.tar.zst
+# On the old host: back up the whole instance.
+crewship admin instance backups run --scope instance --recipient age1… --wait
 
-# Ship it:
-scp ~/.crewship/backups/crewship-workspace-acme-*.tar.zst crewship-new:/tmp/
-
-# On crewship-new — pick a new slug because the host already has things:
-crewship backup restore /tmp/crewship-workspace-acme-*.tar.zst \
-  --as-workspace=acme-migrated \
-  --passphrase-file=backup.pw
-# ⚠ Docker phase skipped (--as-workspace supplied) — crew files are NOT restored yet.
-#   Crews still missing their container state: engineering, research.
-#   Finish the restore with:
-#     crewship crew start <crew> -w ws_new123
-#     crewship backup restore /tmp/crewship-workspace-acme-*.tar.zst -w ws_new123 --files-only
-
-# Stand the crews up under the new slug — provision each crew by slug
-# (provision takes one crew per call):
-crewship crew start <crew-slug> -w ws_new123
-crewship crew start <another-crew-slug> -w ws_new123
-
-# THEN land their filesystem state. Skipping this step migrates the rows
-# and leaves every crew's workspace files and memory tree behind.
-crewship backup restore /tmp/crewship-workspace-acme-*.tar.zst \
-  -w ws_new123 --files-only --passphrase-file=backup.pw
-# ✓ Container state landed for 2 crew(s); no database rows were changed.
+# On the new host: ship the bundle there and recover it into an empty folder.
+crewship recover --bundle <path> --identity ops.key --data-dir /var/lib/crewship
 ```
 
-Once the new instance has parity (sanity-check via the UI), users get the new URL, and `acme` on the old host gets archived to cold storage before its workspace row is deleted.
+[Recovering an instance](#recovering-an-instance) has the details. Stop the old
+server before you start the new one: both hold the same schedules and links.
 
 ### DR drill with `--dry-run`
 
-Every quarter the team proves the disaster-recovery bundle is actually restorable, without disturbing production state. Run the drill on a throwaway VM:
+Every quarter the team proves that the workspace bundle can be restored, without changing anything. Run it on the server the workspace lives on. To prove the whole instance on a throwaway folder, use an [instance drill](#proving-a-backup).
 
 ```bash
-# 1. Copy the most recent prod bundle to the drill host:
-scp prod:/var/lib/crewship/backups/crewship-workspace-acme-latest.tar.zst .
-
-# 2. Inspect the manifest first (no passphrase needed):
+# 1. Inspect the manifest first (no passphrase needed):
 crewship backup inspect crewship-workspace-acme-latest.tar.zst | jq '.format_version, .contents.workspace.slug'
 # 1
 # "acme"
 
-# 3. Verify checksum end-to-end:
+# 2. Verify checksum end-to-end:
 crewship backup verify crewship-workspace-acme-latest.tar.zst
 # ✓ VALID — crewship-workspace-acme-latest.tar.zst (487 MiB)
 
-# 4. Replay the restore inside a transaction, then roll back:
+# 3. Check everything the restore would check, and see what it would add:
 crewship backup restore crewship-workspace-acme-latest.tar.zst \
   --dry-run \
   --passphrase-file=backup.pw
@@ -990,7 +1031,7 @@ The backup surface is CLI-first — every operation is reachable via `crewship b
 | `GET`  | `/api/v1/admin/backups` | List bundles on disk for the current workspace. |
 | `GET`  | `/api/v1/admin/backups/inspect` | Plaintext manifest only — equivalent to `crewship backup inspect`. Takes the bundle as a query param; no passphrase required. |
 | `GET`  | `/api/v1/admin/backups/verify` | SHA-256 integrity check of the sealed bytes against the manifest, plus a completeness check for an unencrypted bundle (#2009) — payload row counts vs. `manifest.contents.table_row_counts`. **Does not decrypt** — no passphrase required, so an encrypted bundle's completeness is reported unverifiable rather than checked. No DB writes. |
-| `POST` | `/api/v1/admin/backups/restore` | Restore. Body accepts `dry_run`, `as_workspace`, `as_crew`, and `replace` (v3 DR wipe-and-replace of existing workspace contents — workspace-scope only, incompatible with `as_workspace`/`as_crew`; needs the workspace OWNER or an instance administrator). The response carries `result` (`ok`, `partial`, `failed`) and `report_id`. **Holds the lock for the whole call.** |
+| `POST` | `/api/v1/admin/backups/restore` | Restore. Body accepts `dry_run`, `files_only` and `confirm_people`. `as_workspace`, `as_crew` and `replace` are refused in this version. The response carries `result` (`ok`, `partial`, `failed`) and `report_id`. **Holds the lock for the whole call.** |
 | `DELETE` | `/api/v1/admin/backups` | Delete a bundle. Idempotent — 404 is not an error in scripted use. Stays `204`; when environment layer cleanup was postponed because another bundle beside the store cannot be read, the response carries `X-Backup-Environment-Gc: deferred` and the server log names that file. |
 | `POST` | `/api/v1/admin/backups/rotate` | Retention sweep. Body accepts `keep_last`, `keep_days`, `dry_run`. |
 | `GET`  | `/api/v1/admin/backups/status` | Inspect the advisory lock state (used by `crewship backup status`). |
@@ -1118,10 +1159,13 @@ reporting, ingest the `backup.*` rows from `audit_log`.
 
 ## Instance backup and recovery
 
-An **instance bundle** is the whole Crewship in one file: a page-level
+An **instance bundle** is one file with the data of the whole Crewship: a page-level
 snapshot of the entire database, every file store (attachment and workspace
 files, memory and its version history, page projects, chats, skills — each
-file listed with its SHA-256), and every workspace's crew containers. It is
+file listed with its SHA-256), and the files of every crew container the backup
+could read. When it also records [complete container
+environments](#complete-container-environments), their image layers are kept
+beside the bundle unless you choose to have them inside. It is
 the disaster-recovery path for a host: restore it offline into an empty data
 directory and boot a server from it.
 
@@ -1137,7 +1181,7 @@ recipients are preferred over a passphrase.
 # Take one now and wait for it
 crewship admin instance backups run --scope instance --recipient age1… --wait
 
-# Prove its contents (proof level 2), then prove it restores (proof level 3)
+# Check the server address first. The contents check sends the key to that server.
 crewship admin instance backups check <path> --identity ops.key
 crewship backup drill --bundle <path> --identity ops.key --post
 
@@ -1146,6 +1190,15 @@ crewship recover --bundle <path> --identity ops.key --data-dir /var/lib/crewship
 crewship admin instance holds list
 crewship admin instance holds resume routines
 ```
+
+This applies only to a bundle that recorded complete container environments
+(environment mode `complete`; in a plan, the runs its environment schedule
+covers): copy the `environments` folder that lies beside the bundle together with
+it, and keep it beside the bundle when you recover. Without it the data comes
+back, but those environments are rebuilt and the recovery is partial (exit
+`10`). A bundle made with `CREWSHIP_BACKUP_ENV_INLINE=1` carries them inside. A
+bundle with environment mode `files` has no such folder, and its recovery is not
+partial for that reason.
 
 ### The quiet window
 
@@ -1181,7 +1234,7 @@ only, so a crash mid-window comes back with nothing held. Packing and
 encryption run **after** the hold is released; the run reports how long writes
 were refused (`hold_ms`, the write drain plus the copy). Anything the bundle should hold and does not — attachment files
 missing from the storage root, memory versions without content, a provisioned
-crew whose container was gone, a vault key the server could not resolve — is
+crew whose container could not be read, a vault key the server could not resolve — is
 recorded in `contents.incomplete`, never left out silently.
 
 #### What the window guarantees, and what it does not
@@ -1274,13 +1327,22 @@ every secret in every bundle.
 checksum, decrypts, refuses a non-empty data directory (unless `--force`),
 lands the database and every file store and checks each file against the
 bundle's index, runs the migrations this build has and the bundle lacks,
-drops every sign-in session, clears locks and leases, rotates the session
+drops every sign-in session, revokes every CLI token, clears locks and leases, rotates the session
 signing key, and writes the kit's keys to `<data-dir>/recovered-keys.env`
 (mode `0600`) — or says plainly that credentials stay unreadable when the
 bundle has no kit. Its report (`ok`, `partial` with every gap, or `failed`)
 is printed and stored in the restored database's restore history.
 `crewship recover` exits `0` for `ok`, `10` for `partial` and `1` for
 `failed` or any refusal.
+
+This applies only to a bundle that recorded complete container environments
+(environment mode `complete`; in a plan, the runs its environment schedule
+covers): copy the `environments` folder that lies beside the bundle together with
+it, and keep it beside the bundle when you recover. Without it the data comes
+back, but those environments are rebuilt and the recovery is partial (exit
+`10`). A bundle made with `CREWSHIP_BACKUP_ENV_INLINE=1` carries them inside. A
+bundle with environment mode `files` has no such folder, and its recovery is not
+partial for that reason.
 
 Recovery refuses, before it writes anything:
 
@@ -1311,14 +1373,14 @@ instance off from credentials that were issued on the source:
 | Issued on the source | After recovery |
 |---|---|
 | Browser sign-in sessions, CLI pairings | Dropped. Everyone signs in again. |
-| Session tokens and ADMIN-tier CLI tokens (`crewship_admin_…`) | Stop working: `NEXTAUTH_SECRET` and `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` are rotated. |
+| Session tokens | Stop working: `NEXTAUTH_SECRET` is rotated. |
 | Pending account setup, password reset and e-mail verification links | Deleted and counted in the report. Send new invitations; users request a new reset. |
-| Ordinary CLI tokens (`crewship_cli_…`) | **Keep working.** They are stored as unkeyed digests in the database. Revoke them if the bundle or the source may have leaked. |
-| Capability links: pending workspace invitation links, pipeline webhook URLs, page public links, port exposure links | **Keep working**, for the same reason. Revoke and reissue them if the bundle or the source may have leaked. |
+| CLI tokens, STANDARD and ADMIN tier (`crewship_cli_…`, `crewship_admin_…`) | Revoked and counted in the report. The records stay. Issue new tokens for your automations before you resume the holds. |
+| Capability links: pending workspace invitation links, pipeline webhook URLs, page public links, port exposure links | **Keep working.** They are stored as unkeyed digests in the database. Revoke and reissue them if the bundle or the source may have leaked. |
 
 A recovery is a restore of the source's whole state, so something revoked on
 the source **after** the bundle was taken is live again on the recovered
-instance. Repeat those revocations before you resume the holds.
+instance, except for the CLI tokens above. Repeat those revocations before you resume the holds.
 
 **Files the bundle could not keep exactly.** An instance bundle stores file
 contents and names, not links or permissions. Files come back `0600` and
@@ -1417,6 +1479,10 @@ source's credentials, from boot until it is resumed:
 - pipeline runs that were in flight are not resumed at boot and keep their
   running or queued state instead of being marked interrupted.
 
+A decision on an approval is saved during the hold, but its run waits. The
+person who approves reads `Approved. Waiting for an administrator to resume the
+queue.` in the app and in the CLI.
+
 Nothing is dropped. After `holds resume queue`, missions re-attach and
 pipeline runs resume within about 5 seconds, and held assignments drain on the
 next stuck-queue sweep, which runs every minute and picks up assignments that
@@ -1447,8 +1513,13 @@ Three proofs, never collapsed into one flag:
 | Proof | How | What it shows |
 |---|---|---|
 | 1 · checksum | every new bundle | the file is the one that was written |
-| 2 · contents checked | `crewship admin instance backups check <path>` | decrypted, every section read, row counts and file digests match the manifest, and SQLite's `integrity_check` and `foreign_key_check` find nothing in the database snapshot (a bundle that predates the recorded check reads as unverified) |
-| 3 · test restore | `crewship backup drill --bundle <path> --post` | restored in isolation; the database passes its integrity checks, attachments open, chats are readable and hold every message in the search index, memory loads, credentials unlock, journals verify, routines stay held, service data and environments are staged |
+| 2 · contents checked | `crewship admin instance backups check <path> --identity <key-file>` | decrypted, every section read, row counts and file digests match the manifest, and SQLite's `integrity_check` and `foreign_key_check` find nothing in the database snapshot (a bundle that predates the recorded check reads as unverified) |
+| 3 · test restore | `crewship backup drill --bundle <path> --identity <key-file> --post` | restored in isolation; the database passes its integrity checks, attachments open, chats are readable and hold every message in the search index, memory loads, credentials unlock, journals verify, routines stay held, service data and environments are staged |
+
+The contents check sends the key or passphrase to the server for this
+request. Verify the server address first. A drill decrypts locally.
+For a passphrase-encrypted bundle, replace `--identity <key-file>` with
+`--passphrase-file <file>`. Supply exactly one of these options.
 
 A drill runs the same restore as `crewship recover` into a throwaway directory
 with nothing started — no message sent, no webhook called, no model run paid
@@ -1575,6 +1646,13 @@ pre-restore copies away. A manual run still starts, so you can back up the
 restored server whenever you choose.
 </Note>
 
+The record of who set up a schedule, a webhook or an automation is not part of a
+backup of a workspace or a crew. Where a [second
+approver](/guides/credentials#segregation-of-duties-second-approver) is required,
+save each of them again after restoring such a backup. Until then, a request for a
+credential from their runs can only be rejected. The person responsible for an
+agent's approvals is part of a backup of a workspace, not of a crew.
+
 A custom backup never counts as protecting a workspace: the Overview judges
 protection by full backups only, and a plan's `counts_as_protection` says
 false. The categories and what each needs:
@@ -1600,8 +1678,7 @@ blobs — no chats, no issues, no container working files. Issues, inbox items
 and approvals have no category of their own and ride full backups only.
 `crewship admin instance backups plans preview --contents memory` shows the
 resolution before you save. The bundle's manifest records `kind: custom` and
-its categories, and a restore with `--replace` from a custom bundle is
-refused, because replacing would delete everything the bundle does not hold.
+its categories.
 
 ### When plans run
 
@@ -1645,8 +1722,9 @@ start a future retry early. Stored timestamp formats remain unchanged.
   `keep_daily` days, `keep_weekly` weeks and `keep_monthly` months. The
   newest `keep_min` checked copies are kept too, and a copy that recorded
   gaps (incomplete) never counts as one of them. Whatever newer copies exist,
-  retention never removes the newest complete copy whose test restore
-  succeeded, nor the newest complete copy whose contents were checked — a
+  retention never removes the newest complete copy, the newest complete copy
+  whose test restore succeeded, nor the newest complete copy whose contents
+  were checked — a
   string of incomplete runs cannot rotate away the last copy known to be
   whole, and those copies keep their off-site copies as well. Pinned
   bundles, manual bundles and other plans' bundles are never touched. A
@@ -1906,6 +1984,56 @@ makes the restore `partial`.
 - **Newer records.** An environment record, or a service-snapshot section,
   written by a newer Crewship is refused with "upgrade Crewship".
 
+### Recover after damage
+
+Use this when the server does not start because its database is damaged, or when
+[`crewship db restore-snapshot`](/cli/db) says so. That command compares the
+access in the snapshot with the current database. When the damage makes that
+impossible, it stops, also with `--force`: nobody can tell whose access the
+snapshot would bring back. An index that leaves rows out counts as damage too.
+
+When only records of what happened are damaged, such as the journal, and SQLite can list every problem, the command
+names them, warns that work since the snapshot may be lost, and goes on after
+you agree. The damaged database stays beside the restored one, with everything
+from its `-wal` file.
+
+1. **Stop every writer and keep everything.** Stop the server and every program
+   that uses its files. Delete nothing. Keep the whole data directory with the
+   `-wal` and `-shm` files, the snapshots and their `.json` records, and every
+   other folder where the server keeps files, such as attachments, page projects
+   and backups.
+2. **Recover the last instance backup into a new, empty folder.** Read the
+   report. `partial` means that something is missing, and says what.
+
+   ```bash
+   crewship recover --bundle /path/to/bundle.tar.zst --identity /path/to/ops.key \
+     --data-dir /path/to/new-folder
+   ```
+
+3. **Start it isolated in both directions.** Nobody but the administrator may
+   reach the server, and the server may reach nothing outside. Give it the keys
+   from `recovered-keys.env` and the paths that the report names. Automations
+   are on hold.
+4. **Check who can get in.** The backup does not know what happened after it was
+   made. Passwords, accounts, memberships, rights and links that were changed or
+   removed since then **work again**. Compare them with a list that does not come
+   from the backup, and repeat every removal. Sign-ins and CLI tokens do not
+   come back.
+5. **Check the data.** Open some attachments, pages and chats. Files of crews
+   wait in `restore-staging`, see
+   [After an offline recover](#after-an-offline-recover).
+6. **Open it to people, and resume automations last.**
+
+   ```bash
+   crewship admin instance holds list
+   ```
+
+<Warning>
+Without an instance backup, this version has no command that brings the data
+back from a damaged database. Keep the files from step 1 and ask for help before
+you run anything else on them.
+</Warning>
+
 ### After an offline recover
 
 `crewship recover` runs without a server and usually without Docker, so for
@@ -1961,8 +2089,9 @@ elsewhere). Files land as `0600`.
 Holds stay on until you resume them, and that includes chat messages that
 were queued in the source. A queued message whose sender's authority does not
 survive the recovery is refused after `holds resume queue`, with a note in
-that chat. CLI tokens issued on the source keep working after recovery; only
-browser sessions are dropped. To sign a person out everywhere, CLI tokens
+that chat. Browser sessions and CLI tokens issued on the source stop working
+after recovery. Issue new tokens for your automations before you resume the
+holds. To sign a person out everywhere, CLI tokens
 included, use `crewship admin user sign-out` (see [admin](/cli/admin)), or have
 them run `crewship auth passwd --revoke-cli-tokens`.
 
@@ -2036,7 +2165,7 @@ instance. One incident per plan and kind:
 | `stale` | The plan's newest good backup is older than `stale_alert_hours` (36). | A good run. |
 | `offsite` | An upload failed or did not verify. | The next verified upload. |
 | `drill` | A recorded test restore failed or was partial. | A drill that passes. |
-| `drill` (reminder) | No test restore for longer than `drill_reminder`: weekly (7 days) or monthly (31 days, the default). Counts from the oldest backup when none was ever drilled; nothing is raised while no backup exists. One instance-wide incident, not per plan. | Any recorded drill (`crewship backup drill --post`, or a drill recorded under Recovery), or `drill_reminder` set to `off`. |
+| `drill` (reminder) | No test restore for longer than `drill_reminder`: weekly (7 days) or monthly (31 days, the default). Counts from the oldest backup when none was ever drilled; nothing is raised while no backup exists. One instance-wide incident, not per plan. | Any drill recorded with `--post` or under Recovery, or `drill_reminder` set to `off`. |
 
 A single skipped run pages nobody: one night the server stayed busy, or the
 writes in progress did not drain in time, is shown as `skipped` with its reason
@@ -2090,13 +2219,16 @@ channels that were told it opened). The message reads:
 
 ```
 Backup needs attention
-Plan: Nightly
-What happened: Nightly backup failed. Last successful backup: 32 hours ago.
-Detail: <the run's error>
+What happened: A backup failed.
 Repeats: 3 times since 2026-09-28T02:00:00Z · one incident
 Last good backup: 32 hours ago
 Open Backups: https://crewship.example.com/admin/backups
 ```
+
+The plan and the error are in the app, under the link: a channel is outside
+Crewship, and an error can hold what a storage service answered. A webhook
+gets the kind of failure as `vars.incident_kind`, and no ID of the plan, run or
+incident.
 
 The link is made absolute against `CREWSHIP_PUBLIC_URL`; without it the
 message carries the path alone. Delivery is the notification system's own:
@@ -2454,10 +2586,9 @@ The following items are intentionally deferred to v0.2. They do
   seal a bundle that opens with the private key. `verify` detects corruption,
   not deliberate tampering. Keep bundles where only you can write them, and
   dry-run any bundle whose history you do not know.
-- **Members removed before this release come back.** Removals are recorded
-  from this release on. A member removed earlier, after the backup was taken,
-  is re-added by a restore of that backup. Review the member list after
-  restoring an older bundle into a live workspace.
+- **Members removed before removals were recorded are invited again.** A restore
+  never re-adds them by itself: they wait as an invitation that an instance
+  administrator approves. Withdraw those who should not return.
 - **Instance bundles keep contents, not links or modes.** Symbolic links and
   executable bits in the file stores are reported (`link_skipped`,
   `mode_lost`) but not recreated by `crewship recover`.
@@ -2497,8 +2628,8 @@ A server reads its own format version and the two before it directly. A bundle w
 Passing both raises a CLI error rather than silently picking one, and `--no-encrypt` is refused outright — every new bundle is encrypted. A bundle encrypted with `--recipient age1…` will not decrypt with a passphrase, and vice versa — match the restore flag to the original create flag.
 </Accordion>
 
-<Accordion title="Same-slug restore refuses by default">
-`crewship backup restore` will not overwrite an existing workspace or crew under the same slug. If the existing one is stale and you want to replace it, delete it first (a crew via `crewship crew delete`; a workspace via `crewship workspace delete <slug> --confirm <slug>` — OWNER only, refused if it is your only workspace, see the [workspace CLI](/cli/workspace#workspace-delete)); if you want both side-by-side, use `--as-workspace=<new-slug>` and then `crewship crew start`.
+<Accordion title="A restore does not bring back an older version">
+A restore into a workspace adds what is missing and keeps what is there. To see or bring back an older version of a file or of an agent's memory, recover a backup of the whole instance into an empty folder, see [What a restore changes](#what-a-restore-changes).
 </Accordion>
 
 <Accordion title="Disk space during restore is not bounded by the heap streaming guarantee">
@@ -2548,7 +2679,28 @@ migrations — the function:
 3. Copies the database page by page through SQLite's online backup API,
    which is safe against concurrent writers.
 4. Chmods the snapshot to `0600`.
-5. Prunes older snapshots, keeping the 10 most recent per database file.
+5. Checks the copy and only then gives it its name. `<snapshot>.json` beside it
+   and a record in the database say which upgrade it belongs to.
+
+When an upgrade is interrupted, for example by a full disk, the next start goes
+on with it and keeps the snapshot from before it. It makes no other one. If that
+snapshot is gone or damaged, the server does not start. Put it back beside the
+database, together with its `.json` file. To finish the upgrade without a way
+back, start once with `CREWSHIP_SKIP_MIGRATION_BACKUP=1`.
+
+The upgrade has to be finished by the version that began it, or a newer one. A
+version in between stops and says so.
+
+Older snapshots are removed only after an upgrade is complete:
+
+- the one from before the last upgrade always stays;
+- the others stay up to 10 snapshots and 20 GB together;
+- a snapshot with a `<snapshot>.keep` file beside it stays:
+  `touch crewship.db.pre-migrate-v66-to-v87-20260514T143012Z.bak.keep`;
+- snapshots made by older versions have no record. The server does not remove
+  them. Delete them by hand when you do not need them.
+
+When you move the database, move its snapshots and their `.json` files too.
 
 On error the boot aborts before any migration runs — silently
 continuing without a rollback point would defeat the entire purpose.
@@ -2568,9 +2720,9 @@ If `crewship start` succeeds, applies a migration, then exhibits
 runtime errors that point at schema drift:
 
 <Steps>
-  <Step title="Find the most recent pre-migration snapshot">
+  <Step title="Find the snapshot from before the upgrade">
     ```bash
-    ls -t ~/.crewship/crewship.db.pre-migrate-*.bak | head -1
+    crewship db restore-snapshot --list --local
     ```
   </Step>
   <Step title="Stop crewship">
@@ -2579,11 +2731,20 @@ runtime errors that point at schema drift:
     ```
   </Step>
   <Step title="Replace the current DB with the snapshot">
+    Use the binary you have now, before you put the older one back:
     ```bash
-    mv ~/.crewship/crewship.db ~/.crewship/crewship.db.bad
-    cp ~/.crewship/crewship.db.pre-migrate-v66-to-v87-20260514T143012Z.bak \
-       ~/.crewship/crewship.db
+    crewship db restore-snapshot crewship.db.pre-migrate-v66-to-v87-20260514T143012Z.bak --local
     ```
+    If the command lists crew volumes, follow its instructions to
+    [protect them](/cli/db#volumes-of-crews-that-the-snapshot-does-not-have)
+    before retrying. Keep the listed containers in place after rollback.
+
+    The command compares who can get in. If the snapshot would bring back access
+    that was removed or changed since, it stops, leaves the current database in place and lists what
+    would return: stay on the current version then, see
+    [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade). Otherwise it
+    copies the current database aside, puts the snapshot in place and removes the
+    sign-ins stored in it. Everybody signs in again.
   </Step>
   <Step title="Run with the PREVIOUS binary (the one that wrote the snapshot)">
     ```bash
@@ -2592,7 +2753,9 @@ runtime errors that point at schema drift:
   </Step>
 </Steps>
 
-The snapshot is a complete SQLite file — no special tooling needed.
+The snapshot is a complete SQLite file. Do not copy it into place by hand:
+the command also checks that no old access returns, removes old sign-ins and
+marks its documents as restored.
 Tools like `sqlite3` open it directly for inspection. On a `.deb` or `.rpm`
 install, follow the package steps in
 [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade) instead: they
@@ -2609,7 +2772,7 @@ manager to go back to the older version.
 | Captures container state | No | Yes (snapshots running containers) |
 | Cross-version restore | Snapshot binary only | Older bundles restore on newer builds (with migration replays, or after `convert`); newer bundles are refused |
 | Triggered automatically | Yes, on pending migration | No (manual or scheduled) |
-| Retention | 10 newest per DB file | Operator-controlled via `rotate` |
+| Retention | The one from before the last upgrade, and up to 10 together | Operator-controlled via `rotate` |
 
 **Use both.** Pre-migration snapshots cover binary upgrades; `crewship
 backup` covers DR, host migration, legal hold, and forensic

@@ -18,7 +18,7 @@ func TestReviewedDefinitionDoesNotApplyMutableStepOverrides(t *testing.T) {
 	}
 	_, err := NewWiredExecutor(deps).Run(t.Context(), RunInput{
 		PipelineID: p.ID, WorkspaceID: "ws_test", Mode: ModeRun,
-		UseReviewedDefinition: true,
+		UseReviewedDefinition: true, TriggeredVia: TriggeredViaWebhook,
 	})
 	if err != nil {
 		t.Fatal(err)

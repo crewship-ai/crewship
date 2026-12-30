@@ -18,7 +18,7 @@ const (
 // client's payloadString() ignores non-string values, so
 // a bare json_extract(...) comparison would count a number or an object as present.
 func inboxTextNonEmpty(key string) string {
-	return `(json_type(payload_json, '$.` + key + `') = 'text' AND json_extract(payload_json, '$.` + key + `') != '')`
+	return `(json_type(` + inboxPayloadJSON + `, '$.` + key + `') = 'text' AND json_extract(` + inboxPayloadJSON + `, '$.` + key + `') != '')`
 }
 
 // inboxActionableSQL is isActionableInboxItem (components/features/inbox-v2/
@@ -28,9 +28,9 @@ func inboxTextNonEmpty(key string) string {
 var inboxActionableSQL = `(
 	kind = 'waitpoint'
 	OR (kind = 'escalation' AND (
-		(json_type(payload_json, '$.kind') = 'text' AND json_extract(payload_json, '$.kind') IN ('skill_proposal', 'routine_proposal'))
+		(json_type(` + inboxPayloadJSON + `, '$.kind') = 'text' AND json_extract(` + inboxPayloadJSON + `, '$.kind') IN ('skill_proposal', 'routine_proposal'))
 		OR ` + inboxTextNonEmpty("escalation_type") + `
-		OR (json_extract(payload_json, '$.request_type') = 'access' AND ` + inboxTextNonEmpty("request_id") + `)
+		OR (json_extract(` + inboxPayloadJSON + `, '$.request_type') = 'access' AND ` + inboxTextNonEmpty("request_id") + `)
 	))
 	OR (kind != 'escalation' AND blocking = 1)
 	OR (kind = 'memory_consolidation' AND ` + inboxTextNonEmpty("proposal_id") + `)
@@ -95,18 +95,23 @@ func (h *InboxHandler) Counts(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, badFilter)
 		return
 	}
+	items := `SELECT * FROM inbox_items WHERE workspace_id = ?` + visClause
+	itemArgs := append([]interface{}{workspaceID}, visArgs...)
 	if kind := r.URL.Query().Get("kind"); kind != "" {
-		filters.clause += " AND kind = ?"
-		filters.args = append(filters.args, kind)
+		items += " AND kind = ?"
+		itemArgs = append(itemArgs, kind)
 	}
+	// One pass over the items: the text of each is decided once, and every
+	// number comes from the same rows.
+	facets, args := filters.facetSums()
 	query := `SELECT kind,
 		CASE WHEN state = 'resolved' THEN '` + inboxSpaceHistory + `'
 		     WHEN ` + inboxActionableSQL + ` THEN '` + inboxSpaceAction + `'
 		     ELSE '` + inboxSpaceUpdates + `' END AS space,
 		COUNT(*),
-		SUM(CASE WHEN ` + inboxEffectiveStateExpr + ` = 'unread' THEN 1 ELSE 0 END)
-	FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ?` + visClause + filters.clause + ` GROUP BY kind, space`
-	args := append([]interface{}{user.ID, workspaceID}, visArgs...)
+		SUM(CASE WHEN ` + inboxEffectiveStateExpr + ` = 'unread' THEN 1 ELSE 0 END)` + facets + `
+	FROM ` + inboxForReader(items) + inboxReadsJoinClause + ` WHERE 1` + filters.clause + ` GROUP BY kind, space`
+	args = append(append(args, itemArgs...), user.ID, user.ID, user.ID)
 	args = append(args, filters.args...)
 
 	rows, err := h.db.QueryContext(r.Context(), query, args...)
@@ -122,10 +127,21 @@ func (h *InboxHandler) Counts(w http.ResponseWriter, r *http.Request) {
 		ByAttention: map[string]int{},
 		ByDeadline:  map[string]int{},
 	}
+	for _, k := range inboxAttentionKeys {
+		out.ByAttention[k] = 0
+	}
+	for _, k := range inboxDeadlineKeys {
+		out.ByDeadline[k] = 0
+	}
 	for rows.Next() {
 		var kind, space string
 		var n, unread int
-		if err := rows.Scan(&kind, &space, &n, &unread); err != nil {
+		sums := make([]int, len(inboxAttentionKeys)+len(inboxDeadlineKeys))
+		dest := []interface{}{&kind, &space, &n, &unread}
+		for i := range sums {
+			dest = append(dest, &sums[i])
+		}
+		if err := rows.Scan(dest...); err != nil {
 			// A partial aggregate must not read as a smaller inbox.
 			h.logger.Error("inbox counts scan", "error", err)
 			replyError(w, http.StatusInternalServerError, "counts failed")
@@ -137,51 +153,34 @@ func (h *InboxHandler) Counts(w http.ResponseWriter, r *http.Request) {
 		k := out.ByKind[kind]
 		k.add(space, n)
 		out.ByKind[kind] = k
+		for i, key := range inboxAttentionKeys {
+			out.ByAttention[key] += sums[i]
+		}
+		for i, key := range inboxDeadlineKeys {
+			out.ByDeadline[key] += sums[len(inboxAttentionKeys)+i]
+		}
 	}
 	if err := rows.Err(); err != nil {
 		h.logger.Error("inbox counts iterate", "error", err)
 		replyError(w, http.StatusInternalServerError, "counts failed")
 		return
 	}
-	if err := h.facetCounts(r, &out, user.ID, workspaceID, visClause, visArgs, filters); err != nil {
-		h.logger.Error("inbox facet counts", "error", err)
-		replyError(w, http.StatusInternalServerError, "counts failed")
-		return
-	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// facetCounts fills ByAttention and ByDeadline in one pass over the filtered
-// rows. The deadline buckets carry bound instants, and those placeholders come
-// first in the statement, ahead of the reads join.
-func (h *InboxHandler) facetCounts(r *http.Request, out *inboxCountsResponse, userID, workspaceID, visClause string, visArgs []interface{}, f inboxFilters) error {
-	var cols []string
+// facetSums is a column per attention class and deadline bucket, each preceded by
+// a comma, in the order of inboxAttentionKeys and inboxDeadlineKeys. The deadline
+// buckets carry bound instants, whose arguments it returns.
+func (f inboxFilters) facetSums() (string, []interface{}) {
+	var cols strings.Builder
 	var args []interface{}
 	for _, k := range inboxAttentionKeys {
-		cols = append(cols, `COALESCE(SUM(CASE WHEN `+inboxAttentionSQL+` = '`+k+`' THEN 1 ELSE 0 END), 0)`)
+		cols.WriteString(`, COALESCE(SUM(CASE WHEN ` + inboxAttentionSQL + ` = '` + k + `' THEN 1 ELSE 0 END), 0)`)
 	}
 	for _, k := range inboxDeadlineKeys {
 		sql, a := f.clock.deadlineSQL(k)
-		cols = append(cols, `COALESCE(SUM(CASE WHEN `+sql+` THEN 1 ELSE 0 END), 0)`)
+		cols.WriteString(`, COALESCE(SUM(CASE WHEN ` + sql + ` THEN 1 ELSE 0 END), 0)`)
 		args = append(args, a...)
 	}
-	query := `SELECT ` + strings.Join(cols, ", ") + ` FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ?` + visClause + f.clause
-	args = append(args, userID, workspaceID)
-	args = append(args, visArgs...)
-	args = append(args, f.args...)
-	vals := make([]int, len(cols))
-	ptrs := make([]interface{}, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-	if err := h.db.QueryRowContext(r.Context(), query, args...).Scan(ptrs...); err != nil {
-		return err
-	}
-	for i, k := range inboxAttentionKeys {
-		out.ByAttention[k] = vals[i]
-	}
-	for i, k := range inboxDeadlineKeys {
-		out.ByDeadline[k] = vals[len(inboxAttentionKeys)+i]
-	}
-	return nil
+	return cols.String(), args
 }

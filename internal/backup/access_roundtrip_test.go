@@ -45,6 +45,10 @@ func TestResourceAuthorityBackupPreservesGrantsWithoutAttempts(t *testing.T) {
 	if err = backup.RestoreDump(t.Context(), target, dump); err != nil {
 		t.Fatal(err)
 	}
+	// People who come with a restore start inactive. An administrator lets them in.
+	if _, err = target.Exec(`UPDATE users SET suspended_at=NULL`); err != nil {
+		t.Fatal(err)
+	}
 	restored := access.Store{DB: target}
 	if err = restored.Check(t.Context(), "access-client", workspace, right); err != nil {
 		t.Fatalf("grant lost: %v", err)

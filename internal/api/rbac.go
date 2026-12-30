@@ -15,6 +15,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -198,6 +200,93 @@ func canEditAgentIn(ctx context.Context, db rowQuerier, callerUserID, callerRole
 		}
 	}
 	return false, nil
+}
+
+// requireAgentEditor answers whether the caller may edit the agent in the path
+// and writes the refusal when they may not.
+func (r *Router) requireAgentEditor(w http.ResponseWriter, req *http.Request) bool {
+	userID, role, agentID := "", RoleFromContext(req.Context()), req.PathValue("agentId")
+	if user := UserFromContext(req.Context()); user != nil {
+		userID = user.ID
+	}
+	ok, err := canEditAgent(req.Context(), r.db, userID, role, agentID)
+	if err != nil {
+		replyInternalError(w, r.logger, "agent edit gate", err)
+		return false
+	}
+	if !ok {
+		replyForbidden(w, r.logger, userID, role, "agent.update", "agent:"+agentID)
+	}
+	return ok
+}
+
+var errSkillInUse = errors.New("you may not replace this skill; import it under another name, or ask an administrator")
+
+// mayRewriteSkill lets a person replace the text of a skill only when they may
+// edit every agent that holds it: the text is part of what those agents are
+// told. A skill no agent holds has nobody to ask about.
+func mayRewriteSkill(userID, role string) func(context.Context, *sql.Tx, string) error {
+	return func(ctx context.Context, tx *sql.Tx, skillID string) error {
+		// The role speaks for this workspace only, so a holder outside the
+		// skill's own workspace is never the caller's to edit.
+		var elsewhere bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_skills h JOIN skills s ON s.id = h.skill_id
+			LEFT JOIN agents a ON a.id = h.agent_id
+			WHERE h.skill_id = ? AND a.deleted_at IS NULL AND a.workspace_id IS NOT s.workspace_id)`, skillID).Scan(&elsewhere); err != nil {
+			return fmt.Errorf("agents holding the skill: %w", err)
+		}
+		if elsewhere {
+			return errSkillInUse
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT a.id FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+			WHERE h.skill_id = ? AND a.deleted_at IS NULL`, skillID)
+		if err != nil {
+			return fmt.Errorf("agents holding the skill: %w", err)
+		}
+		var agents []string
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				break
+			}
+			agents = append(agents, id)
+		}
+		if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("agents holding the skill: %w", err)
+		}
+		for _, id := range agents {
+			ok, err := canEditAgentIn(ctx, tx, userID, role, id)
+			if err != nil {
+				return fmt.Errorf("agents holding the skill: %w", err)
+			}
+			if !ok {
+				return errSkillInUse
+			}
+		}
+		return nil
+	}
+}
+
+// onlyCrewReach lets through whoever reaches the crew in the path. The role
+// floor is the route's.
+func (r *Router) onlyCrewReach(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		crewID := req.PathValue("crewId")
+		ok, err := callerReachesCrew(req, r.db, crewID)
+		if err != nil {
+			replyInternalError(w, r.logger, "crew reach gate", err)
+			return
+		}
+		if !ok {
+			userID := ""
+			if user := UserFromContext(req.Context()); user != nil {
+				userID = user.ID
+			}
+			replyForbidden(w, r.logger, userID, RoleFromContext(req.Context()), "crew.update", "crew:"+crewID)
+			return
+		}
+		next(w, req)
+	}
 }
 
 // stringSet is a tiny generic-free set used for scope lookups so

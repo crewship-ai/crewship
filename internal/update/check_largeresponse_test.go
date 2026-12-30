@@ -96,6 +96,7 @@ func TestFetchRelease_ResponseLargerThanOldCap(t *testing.T) {
 	cases := []struct {
 		name    string
 		tags    []string
+		single  bool
 		fetch   func(context.Context, string) (string, string, string, error)
 		wantTag string
 	}{
@@ -108,11 +109,11 @@ func TestFetchRelease_ResponseLargerThanOldCap(t *testing.T) {
 			wantTag: "nightly-20260722-r010",
 		},
 		{
-			// The same reader backs the pre-release channel, which also uses
-			// a list endpoint and is one busy release cycle away from the
-			// same failure.
-			name:    "prerelease list endpoint",
-			tags:    []string{"v0.1.0-beta.3", "v0.1.0-beta.2", "v0.1.0-beta.1"},
+			// The same reader backs the single release that the stable and
+			// the pre-release channel read.
+			name:    "single release endpoint",
+			tags:    []string{"v0.1.0-beta.3"},
+			single:  true,
 			fetch:   fetchLatest,
 			wantTag: "v0.1.0-beta.3",
 		},
@@ -121,6 +122,9 @@ func TestFetchRelease_ResponseLargerThanOldCap(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := buildReleaseListJSON(t, tc.tags, 2*oldResponseCap)
+			if tc.single {
+				body = body[1 : len(body)-1]
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write(body)
@@ -167,16 +171,20 @@ func setMaxReleaseResponseBytes(n int64) func() {
 // a response exactly at the limit is legal.
 func TestFetchRelease_OverCapFailsLoudly(t *testing.T) {
 	endpoints := []struct {
-		name  string
-		tags  []string
-		fetch func(context.Context, string) (string, string, string, error)
+		name   string
+		tags   []string
+		single bool
+		fetch  func(context.Context, string) (string, string, string, error)
 	}{
-		{"nightly list endpoint", []string{"nightly-20260722-r010", "nightly-20260721-r638"}, fetchLatestNightly},
-		{"prerelease list endpoint", []string{"v0.1.0-beta.3", "v0.1.0-beta.2"}, fetchLatest},
+		{"nightly list endpoint", []string{"nightly-20260722-r010", "nightly-20260721-r638"}, false, fetchLatestNightly},
+		{"single release endpoint", []string{"v0.1.0-beta.3"}, true, fetchLatest},
 	}
 
 	for _, ep := range endpoints {
 		body := buildReleaseListJSON(t, ep.tags, 256<<10)
+		if ep.single {
+			body = body[1 : len(body)-1]
+		}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(body)
@@ -245,8 +253,8 @@ func TestFetchRelease_ValidDocumentThenOversizedSuffix(t *testing.T) {
 			fetchLatestNightly,
 		},
 		{
-			"prerelease list endpoint",
-			`[{"tag_name":"v0.1.0-beta.3","html_url":"https://example.test/b","body":"notes","draft":false}]`,
+			"single release endpoint",
+			`{"tag_name":"v0.1.0-beta.3","html_url":"https://example.test/b","body":"notes","draft":false}`,
 			fetchLatest,
 		},
 	}

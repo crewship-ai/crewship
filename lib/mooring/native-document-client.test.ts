@@ -1,10 +1,12 @@
 // @vitest-environment node
+import {subscribeAgentVersions} from "./native-agent-version"
 import { describe,it,expect,vi } from "vitest"
 import {createServer,type Server} from "node:http"
 import type {AddressInfo} from "node:net"
 import {createNativeDocumentClient,initializeNativeWorkbook,NativeExportError,NativeMetadataTransportError} from "./native-document-client"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
 import {NativeSaveError,type NativeSaveRequest} from "./single-editor-save"
+import {SessionChangedError} from "../workspace-availability"
 const signal=()=>new AbortController().signal
 const request:NativeSaveRequest={workspaceId:"ws",pageId:"page",applicationId:"wordcraft",enginePin:"e".repeat(64),baseVersion:"9007199254740993",generation:"9007199254740995",sessionId:"public-session",editorRevision:"10:47:3",contentHash:"sha256:"+"a".repeat(64),bytes:new Uint8Array([0,128,255])}
 describe("native document client",()=>{
@@ -151,6 +153,19 @@ describe("native authorized metadata stream",()=>{
    expect(await attempt).toBeInstanceOf(NativeMetadataTransportError)
   }finally{vi.useRealTimers()}
  })
+ it("refreshes the authorized version without attributing the change to anyone",async()=>{
+  const text='event: document_version\ndata: {"version":"2"}\n\nevent: session_retired\ndata: {"delivery":"stopped","reason":"authority_changed","draft":"purge"}\n\n'
+  const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response(text,{headers:{"Content-Type":"text/event-stream"}}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  const versions:unknown[]=[]
+  const off=subscribeAgentVersions("page",event=>versions.push(event))
+  try{
+   await client.open(signal())
+   await client.events(signal(),()=>{})
+   expect(versions).toEqual([{pageId:"page",version:"2"}])
+   expect(send).toHaveBeenCalledTimes(2)
+  }finally{off()}
+ })
  it("decodes split SSE metadata with the closure bearer and no mutation retry",async()=>{
   const text='event: lease\ndata: {"generation":"9007199254740995","holder":null}\n\nevent: session_retired\ndata: {"delivery":"stopped","reason":"authority_changed","draft":"purge"}\n\n'
   const stream=new ReadableStream<Uint8Array>({start(c){for(const part of [text.slice(0,17),text.slice(17,43),text.slice(43)])c.enqueue(new TextEncoder().encode(part));c.close()}})
@@ -213,6 +228,18 @@ describe("native authorized metadata stream",()=>{
   await expect(client.lease(signal())).rejects.toThrow();expect(client.heard!()).toBe(3)
   const stop=new AbortController(),seen=vi.fn(),stream=client.events(stop.signal,seen);stream.catch(()=>{})
   await vi.waitFor(()=>expect(seen).toHaveBeenCalled());expect(client.heard!()).toBe(5);stop.abort()
+ })
+ it("counts a refusal because another session began as heard, for a request and for an upload",async()=>{
+  const send=vi.fn<typeof fetch>().mockResolvedValueOnce(admission()).mockRejectedValueOnce(new SessionChangedError()).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  const upload=vi.fn().mockRejectedValueOnce(new SessionChangedError()).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send,upload})
+  await client.open(signal());expect(client.heard!()).toBe(1)
+  await expect(client.lease(signal())).rejects.toBeInstanceOf(SessionChangedError);expect(client.heard!()).toBe(2)
+  await expect(client.save(request,signal(),()=>{})).rejects.toBeInstanceOf(SessionChangedError);expect(client.heard!()).toBe(3)
+  // Nothing came back for these two.
+  await expect(client.lease(signal())).rejects.toThrow('Failed to fetch');expect(client.heard!()).toBe(3)
+  await expect(client.save(request,signal(),()=>{})).rejects.toThrow('Failed to fetch');expect(client.heard!()).toBe(3)
+  expect(upload).toHaveBeenCalledTimes(2)
  })
  it("reauthorizes explicitly without creating or replacing the mounted session",async()=>{
   const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response('{"renewed":true}'))

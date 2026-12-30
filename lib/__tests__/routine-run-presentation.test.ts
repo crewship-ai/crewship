@@ -79,6 +79,16 @@ describe("client run explanations", () => {
       routineRunExplanation({ status: "completed", outcome: "SUCCEEDED", output: "false" }).title,
     ).toBe("Completed")
   })
+  it.each([
+    ["script cancelled or timed out; process termination could not be confirmed, so the script may still finish, with its effects: x", true],
+    ["agent exec detached and still running; the step has no confirmed result", true],
+    ["script cancelled or timed out; process group stopped", false],
+    [undefined, false],
+  ])("says on a stopped run whether its step may still finish: %s", (error_message, stays) => {
+    const { title, detail } = routineRunExplanation({ status: "cancelled", error_message })
+    expect(title).toBe("Run stopped")
+    expect(detail.includes("may still finish")).toBe(stays)
+  })
   it("does not report stale waits as active after stop", () => {
     expect(routineRunExplanation({ status: "cancelled" }, "approval").title).toBe("Run stopped")
   })

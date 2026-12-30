@@ -63,11 +63,10 @@ export async function fetchAndWait(destinationId: string, key: string, opts: { i
 }
 
 /**
- * Where the wizard restores to. "crew_in_place" is a crew archive restored as
- * itself, without --as-crew (the server refuses --replace for a crew archive);
- * the checks know it as "crew".
+ * Where the wizard restores to. "in_place" is the workspace the archive was made
+ * of, under its own names; the only place this version restores one to.
  */
-export type WizardTarget = RestoreTarget | "crew_in_place"
+export type WizardTarget = RestoreTarget | "in_place"
 
 export interface RestoreRequest {
   path: string
@@ -81,14 +80,29 @@ export interface RestoreRequest {
   recover_services?: boolean
   /** Replace only: acknowledge that the target's open workbooks are discarded. */
   discard_workbooks?: boolean
+  /** The code of the dry run whose list of people was confirmed. */
+  confirm_people?: string
+}
+
+/** Someone in the archive whom the restore takes for an account here. */
+export interface PersonMatch {
+  bundle_id: string
+  bundle_email: string
+  server_id: string
+  server_email: string
+  roles: string[] | null
 }
 
 /** POST …/restore/checks — space, format, runtime, unsafe settings, conflicts. */
 export function restoreChecks(req: Omit<RestoreRequest, "dry_run">): Promise<SendResult<RestoreChecks>> {
-  // In place is the backup under its own names: the server's in_place target,
-  // judged by the same rule the restore applies to a restore with no flags.
-  return send(`${INSTANCE_BACKUPS}/restore/checks`, "POST", { ...req, target: req.target === "crew_in_place" ? "in_place" : req.target, as_crew: req.target === "crew" ? req.as_crew : undefined })
+  return send(`${INSTANCE_BACKUPS}/restore/checks`, "POST", { ...req, as_crew: req.target === "crew" ? req.as_crew : undefined })
 }
+
+/** One line of backup.RestoreChange (internal/backup/restore_consents.go). */
+interface RestoreChange { what: string; state: "not_restored" | "off" | "restricted"; count: number; names?: string[] | null; next: string }
+
+const changeLine = ({ what, state, count, names, next }: RestoreChange) =>
+  `${what}: ${count} ${state.replace("_", " ")}${names?.length ? ` (${names.join(", ")}${count > names.length ? ", …" : ""})` : ""}. ${next}`
 
 interface RowCountMismatch { table: string; recorded: number; actual: number }
 
@@ -111,6 +125,27 @@ interface LegacyRestoreReport {
   dropped_columns?: { table: string; column: string; rows: number }[] | null
   /** The crews' files were not copied into containers (a restore under a new name). */
   docker_phase_skipped?: boolean
+  /** Per crew: files that were missing, and files that are here and stay. */
+  crew_files?: { crew: string; added: number; kept: number; memory_added: number; memory_files: string[] }[] | null
+  /** Rows, per table, that are here and stay. */
+  rows_here?: Record<string, number> | null
+  /** People of the archive with no account here: added suspended, without a password. */
+  users_created?: number
+  /** Per table, rows that were revoked here after the backup and stay so. */
+  revoked_rows_kept?: Record<string, number> | null
+  /** Per table, memberships and grants of the archive that were left out. */
+  rights_not_restored?: Record<string, number> | null
+  /** Of those members, how many wait for an instance administrator. */
+  invitations_waiting?: number
+  /** Schedules, webhooks and automations that came back switched off. */
+  switched_off?: number
+  /** Runs, missions and queued tasks that were under way and are not continued. */
+  work_ended?: number
+  /** Artifacts that are here and stay whole, and those that got a new name. */
+  artifacts_kept?: number
+  artifacts_renamed?: string[] | null
+  /** What of the archive does not come back as it was, and where to turn it on. */
+  changes?: RestoreChange[] | null
   warnings?: string[]
   /** Short addresses of artifacts that stayed with their own workspace. */
   addresses_kept_out?: string[] | null
@@ -127,7 +162,7 @@ export function legacyReport(r: LegacyRestoreReport): RestoreReport {
     ...(r.warnings ?? []),
     ...(r.attachments_missing ? [`${r.attachments_missing} attachment file${r.attachments_missing === 1 ? "" : "s"} missing`] : []),
     ...(r.attachments_conflicts ? [`${r.attachments_conflicts} attachment file${r.attachments_conflicts === 1 ? "" : "s"} conflict with existing ones`] : []),
-    ...(crews.length ? [`crew files not restored: ${crews.join(", ")}`] : []),
+    ...(crews.length ? [`crew files not added yet, start the crew first: ${crews.join(", ")}`] : []),
     ...(r.rows_inserted_shortfalls ?? []).map((m) => `${m.table}: ${m.actual} of ${m.recorded} rows landed`),
     ...(r.payload_row_count_mismatches ?? []).map((m) => `${m.table}: archive holds ${m.actual} rows, its manifest says ${m.recorded}`),
     ...(r.incomplete ?? []).map((i) => i.detail || `${i.count} × ${i.kind}`),
@@ -136,11 +171,30 @@ export function legacyReport(r: LegacyRestoreReport): RestoreReport {
   ]
   const unsafe = [...new Set(envs.flatMap((e) => e.unsafe ?? []))]
   const addresses = r.addresses_kept_out ?? []
+  const rowsHere = Object.values(r.rows_here ?? {}).reduce((sum, n) => sum + n, 0)
+  const members = r.rights_not_restored?.workspace_members ?? 0
+  const waiting = r.invitations_waiting ?? 0
+  const membership = r.dry_run
+    ? `The archive lists ${members} members. The number of invitations awaiting approval is determined during restore`
+    : `${waiting} of the archive's ${members} members wait for an instance administrator to approve them`
+  const revoked = Object.values(r.revoked_rows_kept ?? {}).reduce((sum, n) => sum + n, 0)
   const notes = [
+    ...(r.crew_files ?? []).map((f) => `Crew ${f.crew}: ${f.added} missing files ${r.dry_run ? "would be added" : "added"}, also those deleted since the backup; ${f.kept} that are here stay as they are`),
+    ...(r.crew_files ?? []).filter((f) => f.memory_added > 0).map((f) => `Agent memory of crew ${f.crew} that ${r.dry_run ? "would come" : "came"} back (${f.memory_added}): ${f.memory_files.join(", ")}${f.memory_added > f.memory_files.length ? ", …" : ""}`),
+    ...(rowsHere ? [`${rowsHere} rows are here already and stay as they are today`] : []),
+    ...(r.artifacts_kept ? [`${r.artifacts_kept} artifact${r.artifacts_kept === 1 ? " is here already and stays as it is" : "s are here already and stay as they are"}; nothing from the backup ${r.dry_run ? "would be" : "was"} added to ${r.artifacts_kept === 1 ? "it" : "them"}`] : []),
+    ...(r.artifacts_renamed?.length ? [`Another artifact has the name now, so these ${r.dry_run ? "would come" : "came"} back under a new name: ${r.artifacts_renamed.join(", ")}`] : []),
+    ...(r.users_created ? [`People with no account here: ${r.users_created}. They ${r.dry_run ? "would be" : "were"} added suspended and without a password, so that their work keeps its author; an instance administrator checks each of them before letting them in`] : []),
+    ...(revoked ? [`Revoked here after the backup, so not restored: ${revoked} row${revoked === 1 ? "" : "s"}`] : []),
+    ...(members || waiting ? [`Memberships, roles and grants are not taken from a backup: who is a member here keeps today's role. ${membership}`] : []),
+    ...(r.switched_off ? [`Schedules, webhooks and automations that ${r.dry_run ? "would come" : "came"} back switched off: ${r.switched_off}.${r.dry_run ? "" : " Turn on those that should run"}`] : []),
+    ...(r.work_ended ? [`Runs, missions and queued tasks that were under way when the backup was made: ${r.work_ended}. They ${r.dry_run ? "would not be continued" : "were not continued; start again those that are still needed"}`] : []),
+    ...(r.changes ?? []).map((change) => changeLine(r.dry_run && change.next ? { ...change, next: `After restore: ${change.next}` } : change)),
     ...(addresses.length ? [`Short addresses not restored: ${addresses.join(", ")}`] : []),
     ...(r.dropped_columns ?? []).map((c) => `column dropped: ${c.table}.${c.column} (${c.rows} row${c.rows === 1 ? "" : "s"})`),
     ...(r.docker_phase_skipped ? ["Crew files are not in the containers yet: start each crew, then bring back its files"] : []),
     ...(envs.length ? ["Processes start fresh; what was only in memory is not restored"] : []),
+    ...(r.dry_run ? ["A dry run records an audit event without restoring workspace data. The restore checks once more that nothing here is lost, and stops if something would be"] : []),
     ...(unsafe.length ? [`Not carried over for safety: ${unsafe.join(" · ")}`] : []),
   ]
   // The server's verdict wins; a reason found here can only make it worse.
@@ -159,10 +213,13 @@ export function legacyReport(r: LegacyRestoreReport): RestoreReport {
 export interface RestoreOutcome extends RestoreReport {
   /** The workspace the data landed in (a new one under a new name). */
   restoredWorkspaceId?: string | null
-  /** Crew files are not in the containers yet: bring them back (files_only). */
+  /** Files of some crews are not in their containers yet: add them (files_only). */
   crewFilesPending?: boolean
   /** A complete environment was rebuilt or skipped instead of restored. */
   environmentsPending?: boolean
+  /** A dry run's list of people, and the code that confirms exactly these. */
+  peopleToConfirm?: PersonMatch[]
+  confirmPeople?: string
 }
 
 export async function restore(req: RestoreRequest, workspaceId: string | null): Promise<SendResult<RestoreOutcome>> {
@@ -181,16 +238,19 @@ export async function restore(req: RestoreRequest, workspaceId: string | null): 
         replace: req.target === "replace" ? true : undefined,
         recover_services: req.recover_services ? true : undefined,
         discard_workbooks: req.target === "replace" && req.discard_workbooks ? true : undefined,
+        confirm_people: req.confirm_people || undefined,
       }),
     })
     if (!res.ok) return { ok: false, unavailable: isUnavailableStatus(res.status), error: await readError(res, `HTTP ${res.status}`) }
-    const body = (await res.json().catch(() => ({}))) as LegacyRestoreReport & { restored_workspace_id?: string }
+    const body = (await res.json().catch(() => ({}))) as LegacyRestoreReport & { restored_workspace_id?: string; people_to_confirm?: PersonMatch[] | null; confirm_people?: string }
     return {
       ok: true,
       data: {
         ...legacyReport({ dry_run: req.dry_run, ...body }),
         restoredWorkspaceId: body.restored_workspace_id || null,
-        crewFilesPending: !req.dry_run && body.docker_phase_skipped === true,
+        crewFilesPending: !req.dry_run && (body.docker_phase_skipped === true || !!body.dropped_crew_filesystems?.length),
+        peopleToConfirm: body.people_to_confirm ?? [],
+        confirmPeople: body.confirm_people || undefined,
         environmentsPending: (body.environments ?? []).some((e) => e.result !== "restored"),
       },
     }
@@ -200,10 +260,8 @@ export async function restore(req: RestoreRequest, workspaceId: string | null): 
 }
 
 /**
- * The last step of a restore under a new name: copy each crew's files into
- * the restored workspace's containers, once they exist (POST
- * /admin/backups/restore with files_only). The server authorises it by the
- * provenance the restore wrote, never by the flag alone (#1716).
+ * The last step of a restore that brought back a crew: add its missing files
+ * once its container runs (POST /admin/backups/restore with files_only).
  */
 export async function bringBackCrewFiles(req: Pick<RestoreRequest, "path" | "identity" | "passphrase">, workspaceId: string): Promise<SendResult<RestoreReport>> {
   try {

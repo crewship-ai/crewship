@@ -26,7 +26,15 @@ import (
 type PipelineHandler struct {
 	// syncRunHooks are test seams of runSynchronously; zero in production.
 	syncRunHooks syncRunHooks
-	diffs        *diffComputeBudget
+	// Shorter times for tests of agent runs; zero in production.
+	agentAnswerWithin, agentStopEvery time.Duration
+	// agentStopRequested: see SetAgentStopSignal.
+	agentStopRequested func(runID string) <-chan struct{}
+	// followAgentStop: see SetAgentStopFollower.
+	followAgentStop func(runID string) (ended func(mayFinish bool))
+	// beforeAgentRun is a test seam ahead of an agent's run; nil in production.
+	beforeAgentRun func(context.Context)
+	diffs          *diffComputeBudget
 	// runTokenSecret authenticates optional fresh invocation provenance.
 	runTokenSecret string
 	// queuedKeys serialises same-key manual starts around capacity queuing.
@@ -269,6 +277,19 @@ func (h *PipelineHandler) Emitter() pipeline.Emitter {
 	return h.emitter
 }
 
+// SetAgentStopSignal wires the notice that a person asked to stop an agent run.
+// The channel for a run is closed as soon as they do. Without it a routine
+// learns about the stop from the journal, once the agent's process has ended.
+func (h *PipelineHandler) SetAgentStopSignal(requested func(runID string) <-chan struct{}) {
+	h.agentStopRequested = requested
+}
+
+// SetAgentStopFollower lets a stopped agent run wait for the routines it had
+// started, and say when a script of theirs could not be ended.
+func (h *PipelineHandler) SetAgentStopFollower(follow func(runID string) (ended func(mayFinish bool))) {
+	h.followAgentStop = follow
+}
+
 // SetRunRegistry wires the in-memory cancel + concurrency tracker.
 // Without it, /runs/{runId}/cancel returns 503 and the run-level
 // concurrency_key gate is silently skipped.
@@ -351,6 +372,7 @@ func (h *PipelineHandler) newExecutor() *pipeline.Executor {
 		// builds registers its async verdict goroutine here so shutdown can
 		// drain them all (DrainVerdicts) before the journal writer closes.
 		VerdictWG: &h.verdictWG,
+		Lifetime:  h.webhookDispatchContext(),
 	})
 }
 

@@ -96,10 +96,9 @@ func TestHasScoreJSONColumn_ProbeFailureAssumesModern(t *testing.T) {
 func TestMarkProposalDecided_RaceLostReturnsNotPending(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	applyV89Schema(t, db)
 	if _, err := db.Exec(
-		`INSERT INTO memory_proposals (id, workspace_id, crew_id, proposal_path, status)
-		 VALUES ('mp_done', 'ws_test', 'crew_test', '/tmp/p.md', 'approved')`); err != nil {
+		`INSERT INTO memory_proposals (id, workspace_id, crew_id, proposal_path, status, decided_at, decided_by_user_id)
+		 VALUES ('mp_done', 'ws_test', 'crew_test', '/tmp/p.md', 'approved', datetime('now'), 'u1')`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	err := markProposalDecided(context.Background(), db, "mp_done", "rejected", "u1", time.Now())
@@ -117,7 +116,10 @@ func TestMarkProposalDecided_RaceLostReturnsNotPending(t *testing.T) {
 }
 
 func TestMarkProposalDecided_ExecError(t *testing.T) {
-	db := openDB(t) // no memory_proposals table
+	db := openDB(t)
+	if _, err := db.Exec(`DROP TABLE memory_proposals`); err != nil {
+		t.Fatal(err)
+	}
 	defer db.Close()
 	err := markProposalDecided(context.Background(), db, "mp_x", "approved", "u1", time.Now())
 	if err == nil || errors.Is(err, ErrProposalNotPending) {
@@ -128,7 +130,11 @@ func TestMarkProposalDecided_ExecError(t *testing.T) {
 // --- loadProposalForDecision ---------------------------------------------------------
 
 func TestLoadProposalForDecision_QueryError(t *testing.T) {
-	db := openDB(t) // table missing → non-ErrNoRows query error
+	db := openDB(t)
+	// The table is missing: a query error that is not ErrNoRows.
+	if _, err := db.Exec(`DROP TABLE memory_proposals`); err != nil {
+		t.Fatal(err)
+	}
 	defer db.Close()
 	_, err := loadProposalForDecision(context.Background(), db, "mp_x")
 	if err == nil || errors.Is(err, ErrProposalNotFound) {
@@ -146,7 +152,6 @@ func TestExplainProposal_DecidedFieldsPopulatedAfterApprove(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 
@@ -188,7 +193,6 @@ func TestExplainProposal_DecidedFieldsPopulatedAfterApprove(t *testing.T) {
 func TestExplainProposal_EmptyScoreJSONDefaultsToObject(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	applyV89Schema(t, db)
 	if _, err := db.Exec(
 		`INSERT INTO memory_proposals (id, workspace_id, crew_id, proposal_path, status, score_json)
 		 VALUES ('mp_blank_score', 'ws_test', 'crew_test', '/tmp/p.md', 'pending', '')`); err != nil {
@@ -223,10 +227,9 @@ func TestApproveProposal_VersionRecordFailureDoesNotAbort(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db) // deliberately NO memory_versions table
-	// The mutation ledger is present: a versioned approve writes through it.
-	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
-		"20260910205604_memory_mutation_ledger.sql")
+	if _, err := db.Exec(`DROP TABLE memory_versions`); err != nil {
+		t.Fatal(err)
+	}
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	appr, err := ApproveProposal(context.Background(), db, w, quietLogger(), proposalID, "u1",
@@ -253,7 +256,6 @@ func TestApproveProposal_EmitFailureDoesNotAbort(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 	// nil logger also exercises the slog.Default fallback branch.
@@ -276,7 +278,6 @@ func TestApproveProposal_EmitFailureDoesNotAbort(t *testing.T) {
 func TestRejectProposal_NilLoggerAndMissingRow(t *testing.T) {
 	db := openDB(t)
 	defer db.Close()
-	applyV89Schema(t, db)
 	err := RejectProposal(context.Background(), db, &noopEmitter{}, nil, "mp_missing", "u1", "why not")
 	if !errors.Is(err, ErrProposalNotFound) {
 		t.Errorf("err = %v, want ErrProposalNotFound", err)

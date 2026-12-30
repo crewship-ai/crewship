@@ -559,6 +559,8 @@ func TestOnboardingProposalApply_CreatesCrewWritesAuditAndJournal(t *testing.T) 
 	if applied.Crew.CrewID == "" || applied.Crew.AgentCount != 2 {
 		t.Fatalf("unexpected crew result: %+v", applied.Crew)
 	}
+	wantCrewCreatedBy(t, h.db, applied.Crew.CrewID, userID)
+	wantWebhooksSetUpBy(t, h.db, applied.Crew.CrewID, userID)
 
 	// The crew genuinely exists.
 	var crewCount int
@@ -567,6 +569,10 @@ func TestOnboardingProposalApply_CreatesCrewWritesAuditAndJournal(t *testing.T) 
 	}
 	if crewCount != 1 {
 		t.Errorf("crew count = %d, want 1", crewCount)
+	}
+	var memberCount int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM crew_members WHERE crew_id = ? AND user_id = ? AND role IS NULL`, applied.Crew.CrewID, userID).Scan(&memberCount); err != nil || memberCount != 1 {
+		t.Errorf("applying person's memberships = %d (%v), want 1", memberCount, err)
 	}
 
 	// Proposal row flipped to APPLIED with the terminal fields set.

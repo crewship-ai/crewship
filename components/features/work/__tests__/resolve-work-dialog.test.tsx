@@ -54,3 +54,15 @@ it("says the work was marked failed when running it again is refused", async () 
   expect(mocks.resolve).toHaveBeenCalledWith(expect.objectContaining({ state: "failed", generation: 3 }))
   expect(mocks.toastError).toHaveBeenCalledWith(expect.stringMatching(/marked as failed.*replay refused/i), { duration: Infinity })
 })
+
+it.each([
+  ["failed", "Closes the work; nothing is re-run."],
+  ["succeeded", "Records that it happened"],
+  ["retry", "then runs the work again"],
+] as const)("%s says to stop an agent of unclear start first, and does not promise to free it", (mode, says) => {
+  render(<ResolveWorkDialog workspaceId="ws" item={item} mode={mode} onOpenChange={vi.fn()} />)
+  const text = document.body.textContent
+  expect(text).toContain(says)
+  expect(text).toContain("This does not end the agent: if it is unclear whether it started, first stop its crew's container and check that it has stopped.")
+  expect(text).not.toMatch(/queue moves on|takes new work/)
+})

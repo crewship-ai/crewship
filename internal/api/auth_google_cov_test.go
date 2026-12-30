@@ -152,7 +152,7 @@ func TestGoogleCallbackCov_ExistingEmail_LinksAccount(t *testing.T) {
 	db := setupTestDB(t)
 	h := newTestGoogleHandler(t, db)
 	userID := seedTestUser(t, db) // test@example.com
-	rt := &covGoogleRT{userinfo: `{"sub":"goog-sub-3","email":"test@example.com","name":"Test User"}`}
+	rt := &covGoogleRT{userinfo: `{"sub":"goog-sub-3","email":"test@example.com","email_verified":true,"name":"Test User"}`}
 
 	rr := covGoogleCallback(t, h, rt, "state-g-link", "/")
 	if rr.Code != http.StatusTemporaryRedirect {
@@ -171,7 +171,7 @@ func TestGoogleCallbackCov_ExistingEmail_LinksAccount(t *testing.T) {
 func TestGoogleCallbackCov_UnsafeRedirectFallsBackToRoot(t *testing.T) {
 	db := setupTestDB(t)
 	h := newTestGoogleHandler(t, db)
-	rt := &covGoogleRT{userinfo: `{"sub":"goog-sub-4","email":"u4@ex.com","name":"U4"}`}
+	rt := &covGoogleRT{userinfo: `{"sub":"goog-sub-4","email":"u4@ex.com","email_verified":true,"name":"U4"}`}
 
 	rr := covGoogleCallback(t, h, rt, "state-g-evil", "https://evil.example/phish")
 	if rr.Code != http.StatusTemporaryRedirect {
@@ -228,7 +228,7 @@ func TestGoogleCallbackCov_GhostSessionRevokedOnIssueFailure(t *testing.T) {
 	logger := newTestLogger()
 	v := newTestJWTValidator(t)
 	h := NewGoogleAuthHandler(db, logger, v, nil /* sessions */, "cid", "sec", "http://l")
-	rt := &covGoogleRT{userinfo: `{"sub":"goog-sub-5","email":"u5@ex.com","name":"U5"}`}
+	rt := &covGoogleRT{userinfo: `{"sub":"goog-sub-5","email":"u5@ex.com","email_verified":true,"name":"U5"}`}
 	rr := covGoogleCallback(t, h, rt, "state-g-nosess", "/")
 	if rr.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500 when sessions store missing", rr.Code)

@@ -215,6 +215,7 @@ func TestUpdateWebhook_RetargetAndVersionPin(t *testing.T) {
 	seedWebhookPipeline(t, db, wsID, origPipelineID, "retarget-orig")
 	newPipelineID := "pw-retarget-new"
 	seedWebhookPipeline(t, db, wsID, newPipelineID, "retarget-new")
+	mustExec(t, db, `INSERT INTO pipeline_versions(id,pipeline_id,version,definition_json,definition_hash,author_type,author_id) VALUES('v3',?,3,'{"name":"x","steps":[]}','h3','user','u')`, newPipelineID)
 	wh := seedWebhookRow(t, db, wsID, origPipelineID, "s", true)
 	originalTokenHash := wh.TokenHash
 

@@ -29,6 +29,9 @@ const (
 	// EgressRuleCredentialHosts — a redirect would carry a host-bound
 	// credential to a host its approved allowed_hosts do not cover (#5045).
 	EgressRuleCredentialHosts = "credential_allowed_hosts"
+	// EgressRuleApprovedAddress: a person agreed to send text from a chat to one
+	// address, and it redirected.
+	EgressRuleApprovedAddress = "approved_address"
 )
 
 // EgressBlockedError is the structured error an http step (or hook)
@@ -64,6 +67,13 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 	stepStart := time.Now()
 	if step.HTTP == nil {
 		return "", 0, 0, fmt.Errorf("http step missing body")
+	}
+	if err := in.closedEvent.refuseRequest(step); err != nil {
+		return "", 0, 0, err
+	}
+	asked := in.chatText != nil && carriesRunValues(requestTemplates(step)...)
+	if asked && !in.agreed {
+		return "", 0, 0, fmt.Errorf("http step %q: %w: %s", step.ID, errClosedEvent, chatTextHook)
 	}
 	// {{ secrets.<type> }} in the URL / body / header values resolves the
 	// SAME way credential_ref does (workspace vault, ACTIVE-only), unifying
@@ -193,7 +203,7 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 		var refused *CredentialDeliveryRefusedError
 		if errors.As(credErr, &refused) {
 			hint := refusalHint(refused.Reason)
-			if _, literal := credTarget.step.LiteralOrigin(); !literal {
+			if _, literal := credTarget.step.LiteralOrigin(); !literal && refused.Reason != reasonGitHubBroker {
 				hint = templatedDestinationHint
 			}
 			return "", 0, 0, fmt.Errorf("http step %q: required credential %q was refused (%s): %s; no request was sent",
@@ -245,6 +255,12 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 		AllowPrivate: e.allowPrivateHTTP,
 		MaxRedirects: 10,
 		ExtraHop: func(redirReq *http.Request) error {
+			if asked {
+				return &EgressBlockedError{
+					StepID: step.ID, Host: redirReq.URL.Hostname(), Rule: EgressRuleApprovedAddress,
+					Detail: "the text was approved for another address",
+				}
+			}
 			// A host-bound credential already sits in the request headers or
 			// query; never follow it to a host its approved list does not cover.
 			if credHosts != nil && credHosts.bound && !credhostgate.HostsPermit(credHosts.hosts, redirReq.URL.Hostname()) {
@@ -254,14 +270,10 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 					Detail: "redirect target is not one of the credential's approved hosts",
 				}
 			}
-			// The credential was approved for the request's origin (fourth
-			// security review, #3). net/http copies the original headers to
-			// every hop and drops only Authorization, and only off the
-			// domain, so a custom header would follow any redirect. A hop off
-			// the origin goes without the credential, unless it is a host the
-			// admin bound a non-SEALED credential to.
-			if credHosts != nil && urlOrigin(redirReq.URL) != credHosts.origin &&
-				(!credHosts.bound || credHosts.sealed) {
+			// net/http copies the original headers to every hop and drops
+			// only Authorization, and only off the domain, so a custom header
+			// would follow any redirect.
+			if credHosts != nil && credHosts.leavesCredentialBehind(redirReq.URL) {
 				stripCredential(redirReq, step.HTTP.CredentialRef)
 			}
 			if !hostInEgressTargets(redirReq.URL.Hostname(), parentRender.EgressTargets) {
@@ -318,6 +330,19 @@ func injectCredential(req *http.Request, ref *CredentialRef, value string) {
 		q.Set(ref.QueryName, value)
 		req.URL.RawQuery = q.Encode()
 	}
+}
+
+// leavesCredentialBehind reports whether a redirect to next goes on without the
+// credential. It was approved for the request's origin (fourth security review,
+// #3), so a hop off that origin does not carry it, unless next is a host the
+// admin bound a non-SEALED credential to. Such a host still does not get it over
+// plain http when the approved request was https.
+func (t *credentialTarget) leavesCredentialBehind(next *url.URL) bool {
+	if urlOrigin(next) == t.origin {
+		return false
+	}
+	downgrade := strings.HasPrefix(t.origin, "https://") && !strings.EqualFold(next.Scheme, "https")
+	return !t.bound || t.sealed || downgrade
 }
 
 // stripCredential removes what injectCredential added from a redirect hop.

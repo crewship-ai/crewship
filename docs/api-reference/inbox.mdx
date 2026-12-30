@@ -79,11 +79,16 @@ An item addressed to OWNER never appears for a MEMBER, even if both belong to th
 | `resolved_action` | string \| omitted | `approved`, `rejected`, `retried`, `cancelled` — what the human did. |
 | `created_at` | RFC3339 | |
 | `updated_at` | RFC3339 | |
-| `second_approver_required` | bool \| omitted | `kind=escalation` only. Whether resolving this needs someone other than the owner of the agent that raised it. |
+| `second_approver_required` | bool \| omitted | `kind=escalation` only. Whether approving this needs somebody who had no part in the request. Rejecting does not. |
 | `second_approver_by_workspace` | bool \| omitted | Because the workspace `require_second_approver` toggle is on. |
-| `second_approver_by_tier` | bool \| omitted | Because the linked credential's tier forces it, whatever the toggle says. |
+| `second_approver_by_tier` | bool \| omitted | Because the linked credential's tier, or that of its folder, forces it, whatever the toggle says. |
+| `second_approver_owner_unknown` | bool \| omitted | Nobody answered for the agent when it asked, so the server refuses the approval to everybody. The request can be rejected. |
+| `second_approver_requester_unknown` | bool \| omitted | It is not recorded who asked, so the server refuses the approval to everybody. The request can be rejected. |
+| `requesting_agent_slug` | string \| omitted | The agent the credential is for, where a second approver is required. |
 | `security_level_label` | string \| omitted | The linked credential's tier, e.g. `"L4 · critical"`. |
 | `source_missing` | bool \| omitted | **Detail read only** (`GET /api/v1/inbox/{id}`), `kind` ∈ `{ waitpoint, escalation }` only. Whether the row that would decide this item is gone: `true` when no pending waitpoint token, `PENDING_REVIEW` hire or pending approval backs a waitpoint (or no `escalations` row backs an escalation), `false` when the source is live. Omitted on list rows and on every other kind — absent means "not probed", never "live". It is the same probe the PATCH guard runs, so it predicts whether `state: "resolved"` will be accepted or answer `409`. |
+| `warning` | string \| omitted | Open `waitpoint` only. Says that the step will not be carried out, or may not be, even when it is approved, and why. |
+| `routine_name` | string \| omitted | `message` with `payload.subkind = "approved_not_sent"` only: the routine whose step was not carried out. Omitted when the routine was deleted or the reader may not see routines. |
 
 <Note>
   The four `second_approver_*` / `security_level_label` fields are the same ones
@@ -113,7 +118,7 @@ Paginated, newest-first list. The UI calls this on first load and after every WS
 | `limit` | int | `100` | Capped at `500`. |
 | `offset` | int | `0` | Rows to skip. Offset paging is not stable across a mutating feed — a row that leaves the filter between two requests shifts the window and is never returned. Prefer `cursor`. |
 | `cursor` | string | (unset) | Keyset position: the `next_cursor` of the previous page. Rows are ordered `created_at DESC, id DESC` and the cursor resumes strictly after the last row returned, so a row added, read or resolved mid-walk neither shifts the window nor repeats a row. Opaque; do not build one. Cannot be combined with `offset` (`400`); a malformed one is `400 invalid cursor`. |
-| `q` | string | (unset) | Search, case-insensitive (ASCII folding) and literal — `%` and `_` mean themselves. Matches the title, body, sender name, kind, `payload.agent_name` / `agent_slug`, and the name or slug of the crew and agent the item is about. |
+| `q` | string | (unset) | Search, case-insensitive (ASCII folding) and literal — `%` and `_` mean themselves. Matches the title, body, sender name, kind, `payload.agent_name` / `agent_slug`, and the name or slug of the crew and agent the item is about. On stopped-step messages it also matches the routine name when visible to the reader. |
 | `space` | `action` \| `updates` \| `history` | (unset) | One Inbox space, defined as under [`/inbox/counts`](#get-apiv1inboxcounts). |
 | `unread` | bool | `false` | `true`: only items unread for the caller. |
 | `attention` | `decision` \| `input` \| `review` \| `repair` | (unset) | Active items of one attention class: the row's `attention_class` if set, otherwise derived from its kind (waitpoint → decision, `run_needs_human` → input, `memory_consolidation` → review, failures and schedule alerts → repair, an actionable escalation by its type). |
@@ -335,6 +340,8 @@ Every action writes a **receipt**: an `inbox_acted` event on the issue's event l
 }
 ```
 
+`"queue_paused": true` is added to an answer whose run waits until an administrator resumes the queue. It is never sent as `false`.
+
 | Status | Condition |
 |---|---|
 | `400` | Unknown action, `answer` without input, invalid body |
@@ -420,6 +427,8 @@ least one row was deleted, so open inboxes repaint their list + bell badge.
 | `500` | DB error. |
 
 ## WebSocket event
+
+A new agent reply in a chat is announced only to the people who get it, on their own `user:{userId}` channel, with the payload `{ "source": "chat_reply" }`.
 
 Every successful PATCH broadcasts on the workspace channel:
 

@@ -146,7 +146,10 @@ func (h *PipelineHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// Always an array on the detail — `[]` when nothing is declared.
 	files := []pipeline.FileRef{}
 	if dsl, perr := pipeline.Parse([]byte(p.DefinitionJSON)); perr == nil {
-		files = h.enrichPipelineFiles(r.Context(), p.AuthorCrewID, pipeline.DescribeFiles(dsl))
+		files = pipeline.DescribeFiles(dsl)
+		if h.mayReadAuthorCrewFiles(r, workspaceID, p) {
+			files = h.enrichPipelineFiles(r.Context(), p.AuthorCrewID, files)
+		}
 	}
 	out.Files = &files
 	// Only for a routine actually awaiting review — the lookup is a
@@ -168,6 +171,27 @@ func (h *PipelineHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// mayReadAuthorCrewFiles answers whether the caller may see what the author
+// crew's share says about the files a routine runs. Those are the crew's
+// files, so only people who reach the crew get them, and author_crew_id is a
+// plain column value: a crew of another workspace is refused for everyone,
+// OWNER and ADMIN included. The paths belong to the definition and need no
+// check. A failed check refuses.
+func (h *PipelineHandler) mayReadAuthorCrewFiles(r *http.Request, workspaceID string, p *pipeline.Pipeline) bool {
+	if p.AuthorCrewID == "" {
+		return false
+	}
+	ok, err := crewBelongsToWorkspace(r.Context(), h.db, p.AuthorCrewID, workspaceID)
+	if err == nil && ok {
+		ok, err = callerReachesCrew(r, h.db, p.AuthorCrewID)
+	}
+	if err != nil {
+		h.logger.Warn("pipeline get: crew access", "error", err, "slug", p.Slug)
+		return false
+	}
+	return ok
 }
 
 // Delete soft-deletes a pipeline by slug.
@@ -370,6 +394,19 @@ func (h *PipelineHandler) ImportPipeline(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
+	// An import goes live without a review, so whoever imports is the approver.
+	reasons := dsl.StaticRiskReasons()
+	if !h.requireSecretApprover(w, r, bundle.AuthorCrewID, reasons) {
+		return
+	}
+	importSlug := bundle.Pipeline.Slug
+	if importSlug == "" {
+		importSlug = bundle.Pipeline.Name
+	}
+	live, prior, ok := h.loadRiskProfile(w, r, workspaceID, importSlug)
+	if !ok || !h.requireLiveSecretApprover(w, r, live, bundle.AuthorCrewID, reasons, prior) {
+		return
+	}
 	// Slug: prefer bundle's slug, fall back to slugifyName(name).
 	slug := bundle.Pipeline.Slug
 	if slug == "" {
@@ -385,6 +422,8 @@ func (h *PipelineHandler) ImportPipeline(w http.ResponseWriter, r *http.Request)
 	}
 	now := time.Now().UTC()
 	in := pipeline.SaveInput{
+		Reviewed:       pipeline.ReviewedAs(live),
+		ApprovedBy:     governanceActor(r),
 		WorkspaceID:    workspaceID,
 		Slug:           slug,
 		Name:           bundle.Pipeline.Name,
@@ -403,7 +442,17 @@ func (h *PipelineHandler) ImportPipeline(w http.ResponseWriter, r *http.Request)
 		LastTestRunAt:     &now,
 		LastTestRunPassed: true,
 	}
+	if h.rejectGitHubTokenRoutine(w, r, in.WorkspaceID, in.Author.CrewID, in.DefinitionJSON) {
+		return
+	}
 	saved, err := h.store.Save(r.Context(), in)
+	if errors.Is(err, pipeline.ErrAuthorCrewUnknown) {
+		replyError(w, http.StatusForbidden, "crew does not belong to this workspace")
+		return
+	}
+	if replyRoutineChanged(w, err) {
+		return
+	}
 	if errors.Is(err, pipeline.ErrSlugConflict) {
 		replyError(w, http.StatusConflict, "slug already exists in workspace")
 		return
@@ -416,6 +465,7 @@ func (h *PipelineHandler) ImportPipeline(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusInternalServerError, "Failed to import pipeline")
 		return
 	}
+	h.auditRoutineRepair(r, live, saved)
 	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved, "import")
 	writeJSON(w, http.StatusCreated, toPipelineResponse(saved, true))
 }
@@ -611,7 +661,7 @@ func (h *PipelineHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var notify func()
-	rolled, err := h.store.RollbackAudited(r.Context(), p.ID, body.Version, func(tx *sql.Tx, origin string) (err error) {
+	rolled, err := h.store.RollbackAudited(r.Context(), p.ID, body.Version, governanceActor(r), func(tx *sql.Tx, origin string) (err error) {
 		notify, err = appendSettingsAudit(r, tx, h.policyJournal, "routine.origin_binding.restore", "pipeline", p.ID, map[string]any{"version": body.Version, "previous": map[string]any{"chat_origin_id": nil}, "current": map[string]any{"chat_origin_id": origin}})
 		return err
 	})
@@ -983,7 +1033,14 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 	// routine declaring credentials answers yes to forever — into "is
 	// there anything new to review", which is the question a reviewer is
 	// actually being asked.
-	current, priorReasons := h.currentRiskProfile(r.Context(), workspaceID, body.Slug)
+	live, priorReasons, ok := h.loadRiskProfile(w, r, workspaceID, body.Slug)
+	if !ok {
+		return
+	}
+	current := ""
+	if live != nil {
+		current = live.Status
+	}
 
 	decision := gateDecision(gateInput{
 		currentStatus: current,
@@ -995,6 +1052,13 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		h.logger.Info("pipeline save: review not required",
 			"user_id", user.ID, "role", role, "slug", body.Slug,
 			"risk_reasons", riskReasons, "reason", decision.why)
+	}
+
+	// A live routine that uses secrets is edited only by someone who could have
+	// approved them. The save is refused, not proposed: a proposal would stop
+	// the live routine.
+	if !h.requireLiveSecretApprover(w, r, live, body.AuthorCrewID, riskReasons, priorReasons) {
+		return
 	}
 
 	// skip_governance_gate (OWNER/ADMIN, checked above) forces the save live
@@ -1011,6 +1075,9 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "Review the capability changes before publishing. The draft and live recipe are unchanged.", "risk_reasons": riskReasons})
 			return
 		}
+		if !h.requireSecretApprover(w, r, body.AuthorCrewID, riskReasons) {
+			return
+		}
 		// Same MANAGER+ reviewer authority as Approve, requested explicitly for
 		// this exact draft revision; ordinary draft saves never grant approval.
 		saveStatus = "active"
@@ -1023,6 +1090,7 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 	}
 	in := pipeline.SaveInput{
 		Publication:         publication,
+		Reviewed:            pipeline.ReviewedAs(live),
 		WorkspaceID:         workspaceID,
 		Slug:                body.Slug,
 		Name:                body.Name,
@@ -1078,8 +1146,11 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		h.logger.Info("pipeline save: test gate skipped", "user_id", user.ID, "role", role, "slug", body.Slug)
 	}
 
+	if h.rejectGitHubTokenRoutine(w, r, in.WorkspaceID, in.Author.CrewID, in.DefinitionJSON) {
+		return
+	}
 	saved, sched, err := h.store.SaveWithTrigger(r.Context(), in, trigger)
-	if writeRoutineOriginError(w, err) {
+	if writeRoutineOriginError(w, err) || replyRoutineChanged(w, err) {
 		return
 	}
 	if replyScheduleConflict(w, err) {
@@ -1108,6 +1179,10 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
+	if errors.Is(err, pipeline.ErrAuthorCrewUnknown) {
+		replyError(w, http.StatusForbidden, "crew does not belong to this workspace")
+		return
+	}
 	if errors.Is(err, pipeline.ErrSlugConflict) {
 		replyError(w, http.StatusConflict, "slug already exists in workspace")
 		return
@@ -1124,6 +1199,7 @@ func (h *PipelineHandler) saveWithPublication(w http.ResponseWriter, r *http.Req
 		replyError(w, http.StatusInternalServerError, "Failed to save pipeline")
 		return
 	}
+	h.auditRoutineRepair(r, live, saved)
 	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, saved, "save")
 	// Only raise the maker-checker review item when the save actually landed
 	// as 'proposed'. A re-save of a routine the store kept 'disabled' (the
@@ -1186,10 +1262,10 @@ func (h *PipelineHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// workspace first. For a crew-bound (crwv1) token this also FILLS IN an
 	// omitted author_crew_id with the token's own crew (#1222), so the
 	// saved pipeline is never left author-less.
-	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &body.AuthorCrewID) {
+	if !h.provenAgentCrew(w, r, body.WorkspaceID, &body.AuthorCrewID) {
 		return
 	}
-	sourceAgentID := body.AuthorAgentID
+	sourceAgentID, callerCrew := body.AuthorAgentID, body.AuthorCrewID
 	// Delegated authorship, for the onboarding Guide only: re-point the write
 	// from the crew that CALLED to the crew it is building for. Runs after the
 	// assert above, which is what proves AuthorCrewID is the caller's own crew
@@ -1207,6 +1283,20 @@ func (h *PipelineHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// ValidateCrewshipActingAgent instead.
 	if body.TargetCrewSlug != "" {
 		body.AuthorAgentID = ""
+	}
+	// The slug may already name a routine another crew owns. Same rule as the
+	// draft route: an agent changes only its own crew's routines, and moving one
+	// between crews takes a person. An agent without a crew has only the routines
+	// without one.
+	existing, err := h.store.GetBySlug(r.Context(), body.WorkspaceID, body.Slug)
+	if err != nil && !errors.Is(err, pipeline.ErrNotFound) {
+		h.logger.Error("pipeline internal save: load existing routine", "error", err, "slug", body.Slug)
+		replyError(w, http.StatusInternalServerError, "Could not check published recipe")
+		return
+	}
+	if err == nil && existing.AuthorCrewID != body.AuthorCrewID {
+		replyError(w, http.StatusForbidden, "published recipe belongs to another crew")
+		return
 	}
 
 	// Parse + validate before save so the agent gets a clean error
@@ -1272,22 +1362,31 @@ func (h *PipelineHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnprocessableEntity, triggerErr.Error())
 		return
 	}
+	agent := &pipeline.ScheduleAgent{Crew: body.AuthorCrewID, Caller: callerCrew}
 	if trigger != nil {
 		// The internal save path is an agent's, whatever caller header it
 		// carries: its schedule never gives a routine artifact access.
 		trigger.CreatorKind = pipeline.ScheduleCreatorAgent
+		trigger.Agent = agent
 	}
 
 	// Governance maker-checker (mirrors the user save path): classify the
 	// agent-authored save. Risky → 'proposed' (MANAGER+ approval before it can
 	// run) + an inbox review item; safe → 'active' as before.
 	risky, riskReasons := h.classifyRoutineRisk(r.Context(), body.WorkspaceID, body.AuthorCrewID, dsl)
+	live, ok := h.agentMayReplace(w, r, body.WorkspaceID, body.Slug, riskReasons)
+	if !ok {
+		return
+	}
 
 	description := ""
 	if body.Description != nil {
 		description = *body.Description
 	}
 	in := pipeline.SaveInput{
+		Reviewed:            pipeline.ReviewedAs(live),
+		OwnerCrewID:         &body.AuthorCrewID,
+		Agent:               agent,
 		SourceRunID:         body.SourceRunID,
 		SourceAgentID:       sourceAgentID,
 		WorkspaceID:         body.WorkspaceID,
@@ -1334,14 +1433,29 @@ func (h *PipelineHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		h.logger.Info("pipeline internal save: cleared via save_token", "crew", body.AuthorCrewID, "slug", body.Slug)
 	}
 
+	if h.rejectGitHubTokenRoutine(w, r, in.WorkspaceID, in.Author.CrewID, in.DefinitionJSON) {
+		return
+	}
 	saved, sched, err := h.store.SaveWithTrigger(r.Context(), in, trigger)
-	if writeRoutineOriginError(w, err) {
+	if writeRoutineOriginError(w, err) || replyRoutineChanged(w, err) {
+		return
+	}
+	if errors.Is(err, pipeline.ErrOwnerCrewMismatch) {
+		replyError(w, http.StatusForbidden, "published recipe belongs to another crew")
+		return
+	}
+	if errors.Is(err, pipeline.ErrRoutinePlanned) {
+		replyCode(w, http.StatusConflict, "routine_needs_review", "A schedule in a strict crew depends on this routine, so it needs a person to change. It was not changed. Use get_routine_draft and save_routine_draft, then ask someone to publish the draft.")
 		return
 	}
 	if errors.Is(err, pipeline.ErrTestRunGateFailed) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
 			"error": "save requires a fresh, passing test_run (within 5 minutes)",
 		})
+		return
+	}
+	if errors.Is(err, pipeline.ErrAuthorCrewUnknown) {
+		replyError(w, http.StatusForbidden, "crew does not belong to this workspace")
 		return
 	}
 	if errors.Is(err, pipeline.ErrSlugConflict) {
@@ -1370,12 +1484,18 @@ func (h *PipelineHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// receipt pinning the version the trigger was created against. This is
 	// what the routine-author skill's final message and the CLI's saved
 	// output name as the first fire time / awaiting-approval state.
-	if sched != nil && sched.Activation == pipeline.TriggerActivationDraft {
+	if sched != nil && trigger.Kept == nil && sched.Activation == pipeline.TriggerActivationDraft {
 		h.proposeTriggerActivationInbox(r.Context(), body.WorkspaceID, saved, sched, "Agent routine author")
 	}
 	h.broadcastRoutinesChanged(body.WorkspaceID, "saved")
-	writeJSON(w, http.StatusCreated, pipelineSaveResponse{
+	out := pipelineSaveResponse{
 		pipelineResponse: toPipelineResponse(saved, true),
 		Trigger:          toTriggerResponse(trigger, sched),
-	})
+	}
+	if agent.Pinned != nil {
+		h.noticePinnedSchedules(r.Context(), body.WorkspaceID, saved, agent.Pinned)
+		out.PinnedSchedules = &pinnedSchedulesResponse{Count: agent.Pinned.Schedules, Version: agent.Pinned.Version,
+			Message: "The routine is saved. Its schedules keep running the earlier version until a person moves them to the new one."}
+	}
+	writeJSON(w, http.StatusCreated, out)
 }

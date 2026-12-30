@@ -70,6 +70,17 @@ func (h *PageHandler) artifactDataAuthority(r *http.Request, k artifacts.Version
 		if run != nil {
 			isOwner = run.HumanUserID == owner
 		}
+		if run != nil && isOwner {
+			rec, e := h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
+			if e != nil {
+				return "", e
+			}
+			sharedOnly, e := h.runReadsSharedOnly(ctx, tx, rec)
+			if e != nil {
+				return "", e
+			}
+			isOwner = !sharedOnly
+		}
 		isEditor := false
 		var rec *pageRecord
 		// A run answering a question reads the asked version with the person's

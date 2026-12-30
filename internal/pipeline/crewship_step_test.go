@@ -248,6 +248,9 @@ func (r *recordingCrewship) Do(_ context.Context, req CrewshipRequest) (string, 
 func TestExecutor_CrewshipStep_DispatchesRenderedArgs(t *testing.T) {
 	store, resolver, cleanup := openExecutorTestDB(t)
 	defer cleanup()
+	if _, err := store.db.Exec(`INSERT INTO crews (id, workspace_id) VALUES ('crew_author', 'ws_test')`); err != nil {
+		t.Fatal(err)
+	}
 	actions := &recordingCrewship{}
 	exec := NewExecutor(store, resolver, newMockRunner(), nil).WithCrewshipActions(actions)
 

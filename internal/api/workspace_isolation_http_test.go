@@ -147,7 +147,7 @@ func TestTenWorkspaceHTTPIsolation(t *testing.T) {
 					userReq(t, "PATCH", "/api/v1/workspaces/"+a.ws+"/members/"+b.member, `{"role":"VIEWER"}`, 404)
 					request(t, crewToken, "X-Internal-Token", b.ws, "GET", "/api/v1/internal/credentials?workspace_id="+b.ws, "", 403)
 					request(t, crewToken, "X-Internal-Token", b.ws, "GET", "/api/v1/internal/agents/"+b.agent+"/resolve", "", 404)
-					request(t, crewToken, "X-Internal-Token", b.ws, "PATCH", "/api/v1/internal/credentials/"+b.cred, `{"status":"REVOKED"}`, 404)
+					request(t, crewToken, "X-Internal-Token", b.ws, "PATCH", "/api/v1/internal/credentials/"+b.cred, `{"status":"REVOKED"}`, 403)
 				})
 			}
 		})

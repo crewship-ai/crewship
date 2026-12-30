@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/automation"
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/buildinfo"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/chatnotify"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
@@ -35,6 +37,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/crashreport"
+	"github.com/crewship-ai/crewship/internal/crewnetworks"
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -328,8 +331,27 @@ var startCmd = &cobra.Command{
 		if err := database.SnapshotBeforeMigrate(context.Background(), db, logger); err != nil {
 			return fmt.Errorf("failed to snapshot database before migrations: %w", err)
 		}
+		newInstallation, err := crewnetworks.BeginInstallation(context.Background(), db.DB, crewnetworks.NewInstallations)
+		if err != nil {
+			return err
+		}
 		if err := database.Migrate(context.Background(), db.DB, logger); err != nil {
 			return fmt.Errorf("failed to run migrations: %w", err)
+		}
+		// Said at every start until each of these people has been checked.
+		if lines, err := database.OpenAccountReviews(context.Background(), db.DB); err != nil {
+			logger.Error("read the accounts the upgrade suspended", "error", err)
+		} else {
+			for _, line := range lines {
+				logger.Warn(line)
+			}
+		}
+		// Also after a crash between the last migration and this record.
+		if err := database.FinishUpgrade(context.Background(), db, logger); err != nil {
+			return err
+		}
+		if err := chooseCrewNetworks(context.Background(), db.DB, cfg, newInstallation); err != nil {
+			return err
 		}
 		// A rotate-key interrupted between its audit commit and the keyring
 		// rename is finished now; anything its audit entry does not vouch
@@ -347,6 +369,9 @@ var startCmd = &cobra.Command{
 					return fmt.Errorf("load rotated audit keyring: %w", err)
 				}
 			}
+		}
+		if cfg.Composio.APIKey != "" {
+			logger.Warn(config.ComposioServerKeyNotice)
 		}
 		// Automations an instance restore left held (`crewship recover`):
 		// schedulers, inbound webhooks and queued work read this in-memory
@@ -464,7 +489,16 @@ var startCmd = &cobra.Command{
 			}
 		}()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancelServer := context.WithCancel(context.Background())
+		// Set once routines can run. They must know that the server leaves
+		// before their context ends, or they would record themselves cancelled.
+		var leaveRoutines atomic.Pointer[func()]
+		cancel := func() {
+			if leave := leaveRoutines.Load(); leave != nil {
+				(*leave)()
+			}
+			cancelServer()
+		}
 		defer cancel()
 
 		ctx = logging.WithContext(ctx, logger)
@@ -517,6 +551,9 @@ var startCmd = &cobra.Command{
 		deps.DB = db.DB
 		if hostDocker, ok := deps.Container.(*docker.Provider); ok {
 			hostDocker.SetServiceOperationGate(servicelifecycle.ServiceOperations(db.DB))
+		}
+		if err := settleCrewNetworks(ctx, db.DB, cfg, deps.Container); err != nil {
+			return err
 		}
 		deps.License = lic
 		deps.Admission = admissionCtl
@@ -741,6 +778,8 @@ var startCmd = &cobra.Command{
 				// terminal, which failed on it.
 				crewstart.SetImageGate(ph.EnsureCrewImage)
 				crewstart.SetImageAcquirer(ph.AcquireCrewImages)
+				ph.PrepareNewInstallation()
+				ph.RefreshRecentCrews()
 			}
 		}
 
@@ -763,6 +802,7 @@ var startCmd = &cobra.Command{
 				// composed cycle re-enters the process with a fresh budget —
 				// which is exactly how a two-rule loop ran 59 hops past a cap
 				// of 8.
+				autoReg.SetEventReaders(automation.DBEventReaders(deps.DB))
 				autoReg.SetChainSource(pipeline.NewRunChainReader(deps.DB))
 				// A4 (PRD-ISSUES-AND-ROUTINES-2026.md §17, F20): without this,
 				// a repeated enqueue failure still gets its per-failure
@@ -891,7 +931,8 @@ var startCmd = &cobra.Command{
 			if derr != nil {
 				return fmt.Errorf("shared agent work dispatcher: %w", derr)
 			}
-			defer stopDispatcher()
+			srv.OwnWorkDispatcher(stopDispatcher)
+			defer srv.StopWorkDispatcher()
 			if err := sched.SetDurableAcceptance(scheduleAcceptor, work.NewDiskGuard(filepath.Dir(dbFile)), scheduleHint); err != nil {
 				return err
 			}
@@ -1144,6 +1185,7 @@ var startCmd = &cobra.Command{
 				// Async + best-effort: delivery never slows or fails a run.
 				notifyDispatcher := notify.NewDispatcher(
 					notify.NewChannelStore(deps.DB), mailer.NewFromEnv(), logger, deps.DB)
+				notifyDispatcher.SetPrivateRun(chataudience.RoutineRunIsPrivate(deps.DB))
 				rs := runStore
 				rs.SetTerminalNotifier(func(_ context.Context, runID string, status pipeline.RunStatus) {
 					et := notify.EventTypeForStatus(string(status))
@@ -1186,7 +1228,7 @@ var startCmd = &cobra.Command{
 							RoutineSlug:   rec.PipelineSlug,
 							Status:        string(status),
 							AuthorCrewID:  authorCrewID,
-							OutputPreview: rec.Output,
+							OutputPreview: runNotificationPreview(bg, deps.DB, logger, rec),
 							TriggeredBy:   rec.InvokingUserID,
 						})
 					}()
@@ -1226,6 +1268,13 @@ var startCmd = &cobra.Command{
 			// needed because runs are tracked, not goroutines.
 			runRegistry := pipeline.NewRunRegistry()
 			srv.APIRouter().PipelinesHandler.SetRunRegistry(runRegistry)
+			leave := srv.LeaveRoutines
+			leaveRoutines.Store(&leave)
+			srv.APIRouter().PipelinesHandler.SetAgentStopSignal(srv.Orchestrator().RunStopRequested)
+			srv.APIRouter().PipelinesHandler.SetAgentStopFollower(srv.Orchestrator().FollowStop)
+			if runStore != nil {
+				runStore.SetSourceStopped(srv.Orchestrator().StopEndsRoutines)
+			}
 			logger.Info("pipeline run registry wired (cancel + concurrency_key gating)")
 
 			// Wire the waitpoint sweeper's resume path (#1425). When an
@@ -1260,6 +1309,7 @@ var startCmd = &cobra.Command{
 						// Share the pipeline handler's verdict WaitGroup so
 						// this boot executor's async verdicts drain at shutdown.
 						VerdictWG: srv.APIRouter().PipelinesHandler.VerdictWaitGroup(),
+						Lifetime:  ctx,
 					})
 					wpStore.SetTimeoutResumer(func(runID string) {
 						timeoutResumeExec.ResumeAfterApproval(runID, logger)
@@ -1321,6 +1371,23 @@ var startCmd = &cobra.Command{
 					logger.Warn("pipeline journal terminal reconcile failed", "error", err)
 				} else if n > 0 {
 					logger.Info("pipeline runs given a missing journal terminal", "count", n)
+				}
+				// A stop that the previous process took but could not carry out.
+				// The agent of a step can have started a routine as well.
+				for {
+					n, err := runStore.CancelRunsOfStoppedAgents(ctx)
+					if err != nil {
+						logger.Error("could not cancel every routine whose agent was stopped", "error", err)
+					} else if n > 0 {
+						logger.Info("routines cancelled with their stopped agent runs", "count", n)
+					}
+					steps, err := srv.StopStepsOfCancelledRoutines(ctx)
+					if err != nil {
+						logger.Error("could not stop every agent of a cancelled routine", "error", err)
+					}
+					if steps == 0 {
+						break
+					}
 				}
 				ph := srv.APIRouter().PipelinesHandler
 				if pipelineResumeEnabled() && ph.Runner() != nil {
@@ -1749,6 +1816,10 @@ var startCmd = &cobra.Command{
 			if err := database.RunPostDeployMigrations(ctx, db.DB, logger); err != nil {
 				logger.Error("post-deployment migrations did not complete; "+
 					"run `crewship db migration-status` for what is outstanding", "error", err)
+				return
+			}
+			if err := database.FinishUpgrade(ctx, db, logger); err != nil && ctx.Err() == nil {
+				logger.Error("the finished upgrade could not be recorded; the next start tries again", "error", err)
 			}
 		}()
 
@@ -1925,7 +1996,9 @@ func dockerProviderConfig(cfg *config.Config, gate provider.AdmissionGate) docke
 		RuntimeImage:             cfg.Container.RuntimeImage,
 		DefaultRuntime:           cfg.Container.DefaultRuntime,
 		EgressFenceCrews:         cfg.Container.EgressFenceCrews,
-		CrewNetworkAll:           cfg.Container.CrewNetworkAll,
+		CrewNetworkAll:           cfg.Container.SeparateCrewNetworks(),
+		CrewNetworkAuto:          cfg.Container.CrewNetworkAuto,
+		CrewNetworkSource:        cfg.Container.CrewNetworkSource,
 		CrewNetworkCrews:         cfg.Container.CrewNetworkCrews,
 		CrewNetworkPool:          cfg.Container.CrewNetworkPool,
 		Network:                  cfg.Container.Network,
@@ -1951,6 +2024,10 @@ func appleProviderConfig(cfg *config.Config, gate provider.AdmissionGate) apple.
 		SidecarBinaryPath: cfg.Container.SidecarBinaryPath,
 		EntrypointPath:    cfg.Container.EntrypointPath,
 		Admission:         gate,
+		CrewNetworkAll:    cfg.Container.SeparateCrewNetworks(),
+		CrewNetworkAuto:   cfg.Container.CrewNetworkAuto,
+		CrewNetworkSource: cfg.Container.CrewNetworkSource,
+		CrewNetworkCrews:  cfg.Container.CrewNetworkCrews,
 	}
 }
 

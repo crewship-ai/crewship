@@ -225,7 +225,7 @@ func TestDraftBaseIgnoresRunCountersAndIsWorkspaceScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := publishInput(d)
-	other.WorkspaceID = "other"
+	other.WorkspaceID, other.Author.CrewID = "other", ""
 	if _, err = s.Save(ctx, other); !errors.Is(err, ErrDraftConflict) {
 		t.Fatalf("foreign publish: %v", err)
 	}

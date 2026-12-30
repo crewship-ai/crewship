@@ -211,6 +211,9 @@ for (const width of [1280, 390]) {
     await panel.getByRole("button", { name: conclusion, exact: true }).click()
     await expect(panel.getByRole("paragraph").filter({ hasText: conclusion })).toBeVisible()
     await panel.getByRole("button", { name: "Forget", exact: true }).click()
+    // Widen the gap between the backdrop and content exit animations. Reopen
+    // through the normal controls while the previous content could still be mounted.
+    await page.addStyleTag({ content: '[data-slot="alert-dialog-content"][data-state="closed"] { animation-duration: 2s }' })
     await page.getByRole("alertdialog").getByRole("button", { name: "Forget preference", exact: true }).click()
     await expect(panel.getByText("No preferences saved for this agent yet.")).toBeVisible()
     await panel.getByRole("button", { name: "Turn off and forget", exact: true }).click()

@@ -5,7 +5,7 @@ import * as React from "react"
 import Link from "next/link"
 import { toast } from "@/lib/toast"
 import {
-  Archive, Cloud, FlaskConical, History, KeyRound, ListChecks, ListTodo, MapPin, PauseCircle, ShieldCheck, Terminal, TriangleAlert, CircleCheck,
+  Archive, Cloud, FlaskConical, History, KeyRound, ListChecks, ListTodo, MapPin, PauseCircle, ShieldCheck, Terminal, TriangleAlert, CircleCheck, Users,
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -84,27 +84,18 @@ export function archiveKind(r: Pick<BackupRun, "scope" | "kind" | "legacy" | "wo
 
 interface TargetOption { key: WizardTarget; label: string; about: React.ReactNode; named?: "workspace" | "crew" }
 
+const IN_PLACE: TargetOption = { key: "in_place", label: "The workspace it was made of", about: "Adds what is missing there. What changed since the backup stays as it is today." }
+
 const TARGETS: Record<ArchiveKind, TargetOption[]> = {
   instance: [
     { key: "empty_server", label: "Empty server", about: <>The whole instance, from the command line on the new server: <code className="font-mono text-xs">crewship recover --bundle … --identity ops-2026.key</code></> },
     { key: "isolated", label: "Isolated instance", about: "The same restore into a throwaway instance, to prove the backup." },
   ],
-  workspace: [
-    { key: "new_workspace", label: "Into a new workspace", about: "A copy beside the original; nothing that exists is touched.", named: "workspace" },
-    { key: "replace", label: "Replace a workspace", about: "The workspace goes back to the backup; newer work in it is lost." },
-  ],
-  custom: [
-    { key: "new_workspace", label: "Into a new workspace", about: "Only what the archive holds, beside what exists.", named: "workspace" },
-  ],
-  crew: [
-    { key: "crew", label: "Crew under a new name", about: "Lands as a new workspace of that name, holding just this crew; nothing that exists is touched.", named: "crew" },
-    { key: "crew_in_place", label: "The crew where it was", about: "Back under its own name; conflicts are checked first." },
-  ],
-  unknown: [
-    { key: "new_workspace", label: "Into a new workspace", about: "A copy beside the original; nothing that exists is touched.", named: "workspace" },
-    { key: "replace", label: "Replace a workspace", about: "The workspace goes back to the backup; newer work in it is lost." },
-    { key: "crew", label: "One crew", about: "Into an existing workspace, under a new name.", named: "crew" },
-  ],
+  // The server refuses "new_workspace", "crew" and "replace" in this version.
+  workspace: [IN_PLACE],
+  custom: [IN_PLACE],
+  crew: [{ ...IN_PLACE, label: "The crew where it was" }],
+  unknown: [IN_PLACE],
 }
 
 const RESULT_TONE: Record<string, StatusTone> = { ok: "success", partial: "warn", failed: "danger" }
@@ -221,7 +212,7 @@ export function RestoreWizard({ ctx, now = new Date() }: { ctx: SectionCtx; now?
     if (out) setReport(out)
   }
   const doRestore = async () => {
-    const out = ctx.demo ? restorePhasesFixture() : await perform(false, () => restore({ ...req, dry_run: false, ...switches }, restoreWs), "", "The restore failed")
+    const out = ctx.demo ? restorePhasesFixture() : await perform(false, () => restore({ ...req, dry_run: false, ...switches, confirm_people: report?.confirmPeople }, restoreWs), "", "The restore failed")
     if (!out) throw new Error("restore failed")
     setOutcome(out)
     setStep(5)
@@ -294,8 +285,8 @@ export function RestoreWizard({ ctx, now = new Date() }: { ctx: SectionCtx; now?
                 <Input id="restore-as-name" value={asName} onChange={(e) => setAsName(e.target.value)} className={settingsControl} />
               </SettingsRow>
             )}
-            {kind === "custom" && (
-              <SettingsRow label="Replace is not offered" description="This archive holds only some kinds of data; replacing a workspace from it would delete the rest.">{null}</SettingsRow>
+            {kind !== "instance" && (
+              <SettingsRow label="Going back, a deleted workspace or another server" description={<>These need a backup of the whole instance, restored with <code className="font-mono text-xs">crewship recover</code>.</>}>{null}</SettingsRow>
             )}
           </SettingsCard>
           <div><Button size="sm" className="h-7 text-xs" onClick={() => setStep(3)} disabled={!!option.named && !asName.trim()}>Next</Button></div>
@@ -345,11 +336,21 @@ export function RestoreWizard({ ctx, now = new Date() }: { ctx: SectionCtx; now?
           {report && (
             <>
               <ReportCard icon={FlaskConical} title="Dry run" report={report} />
+              {!!report.peopleToConfirm?.length && (
+                <SettingsCard icon={Users} title="Are these the same people?" description="Check each of them outside this backup. Their work is joined to the account here; no role or access from the backup comes with it.">
+                  {report.peopleToConfirm.map((p) => (
+                    <SettingsRow key={p.bundle_id} label={`${p.bundle_email} (${p.bundle_id}) in the backup`} description={p.roles?.length ? `Not restored: ${p.roles.join(", ")}` : undefined}>
+                      <span className="text-xs text-muted-foreground">{p.server_email} ({p.server_id}) here</span>
+                    </SettingsRow>
+                  ))}
+                </SettingsCard>
+              )}
               <div><Button size="sm" variant="destructive" className="h-7 text-xs" onClick={() => setConfirm(true)}>Restore…</Button></div>
               <ConfirmDialog open={confirm} onOpenChange={setConfirm} destructive title={target === "replace" ? "Replace the workspace?" : "Restore this backup?"}
                 description="The restore runs now and can take minutes; keep this page open until it finishes."
                 consequences={[
                   ...(target === "replace" ? [{ tone: "lost" as const, text: "Everything in the workspace now is replaced by the backup." }] : []),
+                  ...(report.peopleToConfirm?.length ? [{ tone: "warn" as const, text: `You confirm that the ${report.peopleToConfirm.length} listed people are the same as the accounts here.` }] : []),
                   ...report.warnings.map((w) => ({ tone: "warn" as const, text: w })),
                   ...(target !== "replace" ? [{ tone: "kept" as const, text: "Nothing that exists on this server is overwritten." }] : []),
                 ]}
@@ -379,9 +380,9 @@ export function RestoreWizard({ ctx, now = new Date() }: { ctx: SectionCtx; now?
 
 const KIND_NOTE: Record<ArchiveKind, string> = {
   instance: "An instance archive restores offline on an empty server, or opens as an isolated drill",
-  workspace: "A workspace archive restores as that workspace, in place or under a new name",
-  custom: "A partial archive restores only beside what exists, under a new name",
-  crew: "A crew archive restores as that crew, in place or under a new name",
+  workspace: "A workspace archive restores only into the workspace it was made of",
+  custom: "A partial archive restores only into the workspace it was made of",
+  crew: "A crew archive restores only into the workspace it was made of",
   unknown: "Where this backup can go is confirmed by the checks",
 }
 
@@ -400,8 +401,8 @@ function ReportCard({ icon, title, report }: { icon: typeof Archive; title: stri
 
 /**
  * After an online restore: the server's verdict as it is, then what is left
- * when the data landed but the crews' files did not (a restore under a new
- * name copies no files into containers that do not exist yet).
+ * when the data landed but some crews' files did not: files go into a running
+ * container, and a crew the restore brought back has none yet.
  */
 function ResultView({ outcome, demo, req, workspaceId, onReset }: {
   outcome: RestoreOutcome
@@ -438,10 +439,10 @@ function ResultView({ outcome, demo, req, workspaceId, onReset }: {
         <SettingsCard icon={ListTodo} title="To finish" description="The data is in; these steps bring the crews back to work">
           {outcome.crewFilesPending && (
             <>
-              <SettingsRow label="Start each crew once" description="In the restored workspace, so its containers exist">
+              <SettingsRow label="Start each crew once" description="The crews listed above, so their containers exist">
                 <StatusPill tone="muted" label="to do" />
               </SettingsRow>
-              <SettingsRow label="Bring back crew files" description="Copies each crew’s files into its new container, checked against this archive">
+              <SettingsRow label="Bring back crew files" description="Adds the files that are missing; those that are here stay as they are">
                 {files === "done"
                   ? <StatusPill tone="success" label="done" />
                   : <Button size="sm" variant="outline" className="h-7 text-xs" disabled={files === "busy"} onClick={() => void bringBack()}>{files === "busy" ? "Copying…" : "Bring back crew files"}</Button>}

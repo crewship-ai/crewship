@@ -9,14 +9,15 @@ import (
 )
 
 // WorkspaceCrewTelemetry is a read-only, workspace-scoped fleet sample for
-// in-crew routines. It reports absent metrics as null instead of zero.
+// in-crew routines. It reports absent metrics as null instead of zero. A crew's
+// sidecar gets that crew alone, also for a script that names no agent.
 func (h *InternalHandler) WorkspaceCrewTelemetry(w http.ResponseWriter, r *http.Request) {
 	workspaceID := r.URL.Query().Get("workspace_id")
 	if workspaceID == "" {
 		replyError(w, http.StatusBadRequest, "workspace_id required")
 		return
 	}
-	rows, err := h.db.QueryContext(r.Context(), `SELECT id,name,slug FROM crews WHERE workspace_id=? AND deleted_at IS NULL AND COALESCE(kind,'') <> 'setup' ORDER BY name`, workspaceID)
+	rows, err := h.db.QueryContext(r.Context(), `SELECT id,name,slug FROM crews WHERE workspace_id=?1 AND deleted_at IS NULL AND COALESCE(kind,'') <> 'setup' AND (?2 = '' OR id = ?2) ORDER BY name`, workspaceID, InternalTokenCrewFromContext(r.Context()))
 	if err != nil {
 		replyInternalError(w, h.logger, "fleet telemetry: list crews", err)
 		return

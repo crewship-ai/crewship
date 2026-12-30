@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/emailidentity"
+	"github.com/crewship-ai/crewship/internal/passwordstate"
 )
 
 // Provisioning a workspace member.
@@ -53,6 +54,8 @@ type provisionRequest struct {
 	Email      string         `json:"email"`
 	Role       string         `json:"role"`
 	FullName   string         `json:"full_name"`
+	// ConfirmAdmin: see createInvitationRequest.
+	ConfirmAdmin bool `json:"confirm_admin"`
 }
 
 type provisionResponse struct {
@@ -67,6 +70,20 @@ type provisionResponse struct {
 	ExpiresAt   string `json:"expires_at"`
 }
 
+// provisionInvited answers somebody who does not administer the instance. It
+// is the same whether the address has an account or not, and carries nothing
+// that opens one.
+type provisionInvited struct {
+	Status       string `json:"status"`
+	InvitationID string `json:"invitation_id"`
+	Email        string `json:"email"`
+	Role         string `json:"role"`
+	ExpiresAt    string `json:"expires_at"`
+	// See invitationResponse.
+	Delivery string   `json:"delivery"`
+	Contacts []string `json:"contacts,omitempty"`
+}
+
 // provisionableRoles mirrors the roles the membership API already accepts.
 // OWNER is absent on purpose: transferring ownership is its own operation
 // with its own consequences, not something to do while adding a colleague.
@@ -75,7 +92,10 @@ var provisionableRoles = map[string]bool{
 }
 
 // ProvisionMember creates (or reuses) an account and adds it to the
-// workspace, returning a one-time setup link.
+// workspace, returning a one-time setup link. Only for an instance
+// administrator: a setup link chooses the password of an account, and the
+// account opens every workspace it belongs to, now or later. From anybody
+// else the request becomes an invitation, which the person has to accept.
 // POST /api/v1/workspaces/{workspaceId}/members/provision
 func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
@@ -116,6 +136,25 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 	}
 	if req.AccessMode != "trusted" && req.AccessMode != "restricted" || req.AccessMode == "trusted" && len(req.Rights) > 0 || req.AccessMode == "restricted" && role == "ADMIN" {
 		replyError(w, 400, "Guest access requires a non-administrator role and explicit resource grants")
+		return
+	}
+	if !isInstanceAdmin(r, h.db) {
+		if req.CreateOnly {
+			// Answering whether the address is new would tell them who has
+			// an account on this instance.
+			replyError(w, http.StatusForbidden, "Only an instance administrator can create an account")
+			return
+		}
+		inv, ok := h.createInvitation(w, r, createInvitationRequest{
+			Email: email, Role: role, AccessMode: req.AccessMode, Rights: req.Rights, ConfirmAdmin: req.ConfirmAdmin,
+		})
+		if !ok {
+			return
+		}
+		writeJSON(w, http.StatusAccepted, provisionInvited{
+			Status: inv.Status, InvitationID: inv.ID, Email: inv.Email, Role: inv.Role, ExpiresAt: inv.ExpiresAt,
+			Delivery: inv.Delivery, Contacts: inv.Contacts,
+		})
 		return
 	}
 	origin := setupLinkOrigin(r)
@@ -223,6 +262,11 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 
 	memberID := uuid.NewString()
 	now := time.Now().UTC().Format(time.RFC3339)
+	// First, because ending a place changes the revision of a membership.
+	if err := leaveGroupChatsTx(r.Context(), tx, workspaceID, userID); err != nil {
+		replyInternalError(w, h.logger, "provision", err)
+		return
+	}
 	if result, err := tx.ExecContext(r.Context(),
 		`INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
@@ -297,6 +341,15 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	var suspended bool
+	if err := tx.QueryRowContext(r.Context(), `SELECT suspended_at IS NOT NULL FROM users WHERE id=?`, userID).Scan(&suspended); err != nil {
+		replyInternalError(w, h.logger, "provision: suspended check", err)
+		return
+	}
+	if suspended {
+		replyError(w, http.StatusConflict, "this account is suspended; an instance administrator must reactivate it first")
+		return
+	}
 	rawToken, expires, err := issueSetupTokenTx(r.Context(), tx, email)
 	if err != nil {
 		replyInternalError(w, h.logger, "provision: setup token", err)
@@ -351,7 +404,7 @@ func accountClaimedTx(ctx context.Context, tx interface {
 		`SELECT COUNT(*) FROM accounts WHERE userId = ?`, userID).Scan(&oauthLinks); err != nil {
 		return false, err
 	}
-	return (password.Valid && password.String != "") ||
+	return passwordstate.Usable(password.String) ||
 		oauthLinks > 0 ||
 		(verified.Valid && verified.String != ""), nil
 }

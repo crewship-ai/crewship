@@ -842,10 +842,6 @@ A token value captured before the upgrade no longer names the waitpoint on the
 authenticated routes either; read the new one from `list`.
 </Warning>
 
-A forked restore (`--as-workspace` / `--as-crew`) gives each copied waitpoint a
-new `wp_` id and **no** callback digest: a fork does not inherit the source's
-live capabilities.
-
 ## How to read this in operation
 
 When `crewshipd` starts, it logs each migration as it applies:
@@ -870,7 +866,7 @@ snapshot taken before the upgrade ("<database>.pre-migrate-*.bak", alongside you
 database file).
 ```
 
-The `*.pre-migrate-*.bak` snapshot is the one Crewship takes automatically before applying pending migrations (see below) — so a bad upgrade is a one-step rollback: put the old binary back **and** restore the matching snapshot.
+The `*.pre-migrate-*.bak` snapshot is the one Crewship takes automatically before applying pending migrations (see below) — so after a bad upgrade you can put the old binary back **and** restore the matching snapshot. Work since the upgrade does not come along, see [Work since the upgrade](/cli/db#work-since-the-upgrade).
 
 <Warning>
 The guard runs in the binary that boots, so it only protects you if the version

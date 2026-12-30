@@ -146,14 +146,15 @@ always enabled for crew containers.`,
 
 // crewInfo is a minimal projection of GET /api/v1/crews/{id} fields we need.
 type crewInfo struct {
-	ID                 string  `json:"id" yaml:"id"`
-	Name               string  `json:"name" yaml:"name"`
-	Slug               string  `json:"slug" yaml:"slug"`
-	RuntimeImage       *string `json:"runtime_image" yaml:"runtime_image"`
-	DevcontainerConfig *string `json:"devcontainer_config" yaml:"devcontainer_config"`
-	MiseConfig         *string `json:"mise_config" yaml:"mise_config"`
-	CachedImage        *string `json:"cached_image" yaml:"cached_image"`
-	ConfigHash         *string `json:"config_hash" yaml:"config_hash"`
+	ID                 string           `json:"id" yaml:"id"`
+	Name               string           `json:"name" yaml:"name"`
+	Slug               string           `json:"slug" yaml:"slug"`
+	RuntimeImage       *string          `json:"runtime_image" yaml:"runtime_image"`
+	DevcontainerConfig *string          `json:"devcontainer_config" yaml:"devcontainer_config"`
+	MiseConfig         *string          `json:"mise_config" yaml:"mise_config"`
+	CachedImage        *string          `json:"cached_image" yaml:"cached_image"`
+	ConfigHash         *string          `json:"config_hash" yaml:"config_hash"`
+	Environment        *crewEnvironment `json:"environment" yaml:"environment"`
 }
 
 // provisionStatus is a minimal projection of GET /api/v1/crews/{id}/provision.
@@ -253,6 +254,7 @@ func showCrewConfig(cmd *cobra.Command, client *cli.Client, crewID string) error
 		Status:             status.Status,
 		DevcontainerConfig: parsedOrRaw(devStr),
 		MiseConfig:         parsedOrRaw(miseStr),
+		Environment:        info.Environment,
 	}
 
 	return resolvedFormatter(cmd).AutoHuman(result, func() {
@@ -263,6 +265,17 @@ func showCrewConfig(cmd *cobra.Command, client *cli.Client, crewID string) error
 		fmt.Printf("Config Hash:   %s\n", derefOrDash(info.ConfigHash))
 		fmt.Printf("Status:        %s\n", status.Status)
 		fmt.Println()
+		if info.Environment.hidden() {
+			fmt.Println(crewConfigHiddenNote)
+			fmt.Printf("Privileged:    %t\n", info.Environment.Privileged)
+			fmt.Printf("Features:      %s\n", strings.Join(info.Environment.Features, ", "))
+			tools := make([]string, 0, len(info.Environment.Tools))
+			for _, t := range info.Environment.Tools {
+				tools = append(tools, strings.TrimSpace(t.Name+" "+t.Version))
+			}
+			fmt.Printf("Tools:         %s\n", strings.Join(tools, ", "))
+			return
+		}
 		fmt.Println("Devcontainer Config:")
 		fmt.Println(prettyJSON(devStr))
 		fmt.Println()
@@ -273,14 +286,15 @@ func showCrewConfig(cmd *cobra.Command, client *cli.Client, crewID string) error
 
 // crewConfigShowResult is the machine-readable form of `crew config --show`.
 type crewConfigShowResult struct {
-	Name               string `json:"name" yaml:"name"`
-	Slug               string `json:"slug" yaml:"slug"`
-	RuntimeImage       string `json:"runtime_image" yaml:"runtime_image"`
-	CachedImage        string `json:"cached_image" yaml:"cached_image"`
-	ConfigHash         string `json:"config_hash" yaml:"config_hash"`
-	Status             string `json:"status" yaml:"status"`
-	DevcontainerConfig any    `json:"devcontainer_config" yaml:"devcontainer_config"`
-	MiseConfig         any    `json:"mise_config" yaml:"mise_config"`
+	Name               string           `json:"name" yaml:"name"`
+	Slug               string           `json:"slug" yaml:"slug"`
+	RuntimeImage       string           `json:"runtime_image" yaml:"runtime_image"`
+	CachedImage        string           `json:"cached_image" yaml:"cached_image"`
+	ConfigHash         string           `json:"config_hash" yaml:"config_hash"`
+	Status             string           `json:"status" yaml:"status"`
+	DevcontainerConfig any              `json:"devcontainer_config" yaml:"devcontainer_config"`
+	MiseConfig         any              `json:"mise_config" yaml:"mise_config"`
+	Environment        *crewEnvironment `json:"environment,omitempty" yaml:"environment,omitempty"`
 }
 
 // derefOrEmpty is derefOrDash's machine twin: a missing value is an empty
@@ -316,6 +330,11 @@ func exportCrewConfig(client *cli.Client, crewID string) error {
 	info, err := fetchCrewInfo(client, crewID)
 	if err != nil {
 		return err
+	}
+
+	if info.Environment.hidden() {
+		// An export with empty configuration would clear the crew when applied.
+		return fmt.Errorf("the configuration cannot be exported. %s", crewConfigHiddenNote)
 	}
 
 	out := map[string]interface{}{
@@ -403,6 +422,9 @@ func setCrewSecurity(client *cli.Client, crewID string,
 	info, err := fetchCrewInfo(client, crewID)
 	if err != nil {
 		return err
+	}
+	if info.Environment.hidden() {
+		return fmt.Errorf("the privilege controls cannot be changed. %s", crewConfigHiddenNote)
 	}
 	if info.DevcontainerConfig == nil || *info.DevcontainerConfig == "" {
 		return fmt.Errorf("crew has no devcontainer_config; set a base config with --devcontainer <file> before toggling privilege controls")

@@ -54,9 +54,9 @@ func TestAgentInbox_Consolidated(t *testing.T) {
 	}
 
 	// Seed chats so assignments + peer_conversations FK constraints pass
-	_, err = db.Exec(`INSERT INTO chats (id, workspace_id, agent_id, status, created_at)
-		VALUES ('chat-1', ?, 'agent-alpha', 'ACTIVE', ?),
-		       ('chat-2', ?, 'agent-alpha', 'ACTIVE', ?)`,
+	_, err = db.Exec(`INSERT INTO chats (id, workspace_id, agent_id, status, origin, created_at)
+		VALUES ('chat-1', ?, 'agent-alpha', 'ACTIVE', 'ROUTINE', ?),
+		       ('chat-2', ?, 'agent-alpha', 'ACTIVE', 'ROUTINE', ?)`,
 		wsID, time.Now().Format(time.RFC3339),
 		wsID, time.Now().Format(time.RFC3339))
 	if err != nil {

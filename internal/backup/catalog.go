@@ -512,7 +512,7 @@ func manifestIncomplete(m *Manifest) []IncompleteItem {
 	}
 	for _, slug := range m.Contents.MissingContainerCrews {
 		out = append(out, IncompleteItem{Kind: IncompleteContainerMissing, Count: 1, Workspace: wsID,
-			Detail: fmt.Sprintf("crew %s had a provisioned container that was gone when the backup ran", slug)})
+			Detail: fmt.Sprintf("none of the files in the container of crew %s are in the bundle", slug)})
 	}
 	return out
 }

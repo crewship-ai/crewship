@@ -139,22 +139,11 @@ VALUES (?, ?, ?, ?, ?)`, id, wsID, crewID, "/tmp/"+id+".md", payload); err != ni
 func TestMigrate_V92_PreExistingV91Row_GetsDefaultScoreJSON(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	db, err := Open("file:" + filepath.Join(dir, "v91-then-v92.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, 92)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
-	// Step 1: land migrations up to v91 ONLY — this is the schema
-	// state every install on the previous release ran. applyMigrationsUpTo
-	// lives in migrate_v89_test.go and is exported package-local.
-	if err := applyMigrationsUpTo(ctx, db.DB, 91, logger); err != nil {
-		t.Fatalf("apply v01..v91: %v", err)
-	}
-
+	// The copy contains only migrations through v91.
 	// Step 2: seed a fully-shaped pre-v92 proposal row. No score_json
 	// column exists on disk yet, so we explicitly omit it from the
 	// INSERT — exactly the shape of a beta-installed row.

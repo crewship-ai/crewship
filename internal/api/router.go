@@ -78,6 +78,10 @@ type Router struct {
 	// craftInstallFailed names the applications whose last finished
 	// installation failed; see craftEditorState.
 	craftInstallFailed map[string]bool
+	// craftEarlierWordFailed holds the earlier Word versions documents need
+	// and the last attempt could not add, with the reason last logged; see
+	// craftEditorState.
+	craftEarlierWordFailed map[craftNativeDocumentPin]string
 	// craftInstallCtx ends background installations at Shutdown.
 	craftInstallCtx    context.Context
 	craftInstallCancel context.CancelFunc
@@ -258,6 +262,7 @@ type Router struct {
 	imageBuilder         devcontainer.ImageBuilder
 	featureCacheDir      string
 	provisionBuildLimits devcontainer.BuildLimits
+	prepareCrewsAhead    bool
 	legacyImageEviction  bool
 	installationID       string
 	portExposeRegistry   *PortExposeRegistry // closed via Shutdown() on server stop

@@ -250,6 +250,7 @@ func (h *PipelineHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) 
 	}
 
 	in := pipeline.SaveWebhookInput{
+		SavedByUserID:         signedInSaver(r),
 		IngressProfile:        body.IngressProfile,
 		WorkspaceID:           workspaceID,
 		Name:                  defaultIfBlank(body.Name, slug),
@@ -264,6 +265,9 @@ func (h *PipelineHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) 
 	}
 	saved, err := h.webhooks.Save(r.Context(), in)
 	if err != nil {
+		if writeVersionNotApproved(w, err) {
+			return
+		}
 		if errors.Is(err, pipeline.ErrInvalidSignalDelivery) {
 			replyError(w, http.StatusBadRequest, signalDeliveryConfigMsg(err))
 			return
@@ -445,6 +449,7 @@ func (h *PipelineHandler) UpdateWebhook(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	in := pipeline.SaveWebhookInput{
+		SavedByUserID:         signedInSaver(r),
 		IngressProfile:        existing.IngressProfile,
 		ID:                    webhookID,
 		WorkspaceID:           workspaceID,
@@ -463,6 +468,9 @@ func (h *PipelineHandler) UpdateWebhook(w http.ResponseWriter, r *http.Request) 
 	}
 	saved, err := h.webhooks.Save(r.Context(), in)
 	if err != nil {
+		if writeVersionNotApproved(w, err) {
+			return
+		}
 		if errors.Is(err, pipeline.ErrInvalidSignalDelivery) {
 			replyError(w, http.StatusBadRequest, signalDeliveryConfigMsg(err))
 			return

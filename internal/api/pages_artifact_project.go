@@ -836,6 +836,12 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			return "", artifacts.VersionSelection{}, loadErr
 		}
 		out.private = rec.PrivateAudience
+		if sharedOnly, reachErr := h.runReadsSharedOnly(ctx, tx, rec); reachErr != nil {
+			return "", artifacts.VersionSelection{}, reachErr
+		} else if sharedOnly {
+			out.owner, out.editor, out.adminRead = false, false, false
+			return actor, artifacts.VersionSelection{Version: selected, SharedOnly: true}, nil
+		}
 		scopedRun := h.artifactRunModesRun(context.WithValue(ctx, pageAuthReaderKey{}, tx))
 		var viewer *pageViewer
 		var viewerErr error

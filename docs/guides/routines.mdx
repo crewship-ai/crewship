@@ -166,7 +166,8 @@ collapse to a short row. The run page leads with its verdict, error and failed
 step, and opens failed, current or waiting steps automatically. The result and
 the next step come before run provenance and the shareable evidence, which stay
 further down the same page. Missing evidence is distinguished from an empty
-result. Stopping a run does not undo prior actions.
+result. Stopping a run does not undo prior actions. Stopping an agent's reply in chat
+also cancels the routines that reply is waiting for.
 
 The overview pane and the header Activity menu load running and waiting runs
 from their own list, so a long run stays visible however many runs started
@@ -1058,9 +1059,10 @@ Legacy deadline recovery looks up top-level steps only. Existing nested event-wa
 rows that cannot be matched use the one-hour fallback, even if their nested step
 configured a longer timeout. Newly armed nested waits persist their configured
 timeout.
-Shutdown cancels event-resumed work already executing, matching other
-lifecycle-owned runs; parked waits and expirations awaiting a slot remain
-recoverable at the next boot.
+A shutdown interrupts the work that an event had resumed, like that of any other
+run, and the next start continues it: the event stays delivered, and only the
+interrupted step runs again. Parked waits and expirations awaiting a slot are
+recovered at the next start too.
 
 **Async, non-blocking.** Hitting a `kind: approval` gate does **not** hold a goroutine or fail the run. A foreground `crewship routine run` returns promptly with `status: WAITING` (exit 0) and a waitpoint token, and **releases its execution slot** while it waits. Approving **or** rejecting resumes the run from the gate (already-completed steps are restored/skipped); a rejection resolves the run to `FAILED` cleanly rather than stranding it. Parked approvals whose `timeout_sec` elapsed are reconciled at the next boot scan.
 
@@ -1553,8 +1555,8 @@ steps:
   run` (without `--async`) returns `WAITING` with that item's token as soon
   as the step starts waiting, and the run continues without the CLI; other
   items' cards are in `crewship routine waitpoints list`. Such a run shows as
-  `running` (it keeps its slot), and a server restart cancels it and its
-  cards. A held action in a nested routine still blocks a synchronous call;
+  `running` (it keeps its slot). After a server restart it continues with the
+  same card; a card of a nested routine is replaced by a new one. A held action in a nested routine still blocks a synchronous call;
   use `--async` there. Approving
   runs the action once, with the step's operation key; denial, timeout and
   cancellation fail the step. The approval is bound to that exact call — run,
@@ -1804,9 +1806,10 @@ When a routine is saved (by an agent via the sidecar, or by a user via the UI/CL
 - it declares an `integrations_required` the author crew can't currently satisfy (the same resolver the [run gate](#required-integrations) uses);
 - it has any `http`/egress step (or routine-level `egress_targets`);
 - it has any `code`-runtime step;
-- it declares `credentials_required`.
+- it declares `credentials_required`;
+- any step, hook or `foreach` body names a credential with [`{{ secrets.… }}`](#secrets-secrets-type). The reason names the credential, so putting another one into an approved routine is a new risk.
 
-Otherwise it's **safe** — only `agent_run` / `transform` / `call_pipeline` / `wait` steps over satisfiable integrations, no egress, no credentials.
+Otherwise it's **safe** — only `agent_run` / `transform` / `call_pipeline` / `wait` steps over satisfiable integrations, or `script` steps that are handed no credential. No egress, no credentials.
 
 - **Safe → `active`.** Goes live immediately, exactly as before.
 - **Risky → `proposed`.** The routine is persisted but **not runnable**, and a **blocking inbox item** is raised for `MANAGER+` (the same Inbox surface as proposed skills). Approve it to go live, or reject it.
@@ -1824,8 +1827,12 @@ crewship routine approve <slug>   # status → active, resolves the inbox item
 crewship routine reject  <slug>   # removes the routine, resolves the inbox item
 ```
 
-- `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve` — `MANAGER+`. Flips to `active`.
+- `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve` — `MANAGER+`. Flips to `active`. A routine that hands a stored secret to a step needs an `OWNER`, an `ADMIN`, or a `MANAGER` who is a member of the routine's crew; the same goes for importing one, publishing its draft, and editing it while it is live. Anyone else's edit of a live one is refused with `403`, and the live version keeps running.
 - `POST /api/v1/workspaces/{ws}/pipelines/{slug}/reject` — `MANAGER+`. Soft-deletes the proposed routine.
+
+A schedule, a webhook or a run that names an older version needs an approval of that version: `crewship routine approve <slug> --version <n>`.
+
+The approval covers the routine's definition, not the files it runs. A script in `/crew/shared` can be changed by the crew's agents afterwards, so approve a secret only for a crew you trust with it.
 
 ### Disable / enable (OWNER/ADMIN airbag)
 
@@ -1859,6 +1866,13 @@ in draft, and a `proposed` routine's trigger — created disabled either way,
 since nothing runs before the routine itself is approved — waits on both.
 Activate with `crewship routine schedules activate <schedule_id>` (see
 [Triggers](#triggers) below), which resolves that one inbox item.
+
+**Scheduled runs that already wait in a strict crew.** When an agent saves a new
+version of a routine and the routine's crew, or the agent's own crew, has
+`autonomy_level: strict`, a scheduled run that is already waiting to start keeps the
+version it would have run. This holds also when a person has since changed or deleted
+the schedule. When that version cannot be kept, the agent's save is refused and only a
+person can change the routine. A save by a person is not refused by this rule.
 
 ## Triggers
 
@@ -2444,7 +2458,9 @@ The estimate is intentionally labelled "estimated" everywhere it surfaces — it
 
 ## Versioning + rollback
 
-Publishing a changed definition creates a new immutable row in `pipeline_versions` (v79 migration); saving a draft does not. The `pipelines.head_version` column points at the current. Rollback repoints HEAD at the target version and makes its definition live — no new row is created (versions are deduped by content hash), and `routine versions` marks the new HEAD:
+Saving a draft leaves the live version unchanged. A workspace OWNER or ADMIN
+can roll back to a stored version. This moves HEAD and records approval of
+that version without creating a new one.
 
 **Check the diff and HTTP destinations before confirming.** Rollback can
 approve sending credentials to those URLs. The preview shows the credential
@@ -2544,7 +2560,7 @@ At boot, the server scans for runs left in `queued`/`running` from the previous 
 
 - **Completed steps are restored, not re-executed.** Their outputs feed downstream `{{ steps.X.output }}` templates exactly as if the process had never died.
 - **The in-flight step re-executes from scratch** — at-least-once semantics. For an `agent_run` step this means the agent call is re-issued (and re-billed); `http`/`code`/`script` steps with external side effects may fire twice. Design steps to be idempotent where that matters.
-- **Runs parked on a `wait` approval step re-attach to the original waitpoint token.** No duplicate approval card is created; the pending inbox item stays answerable across the restart, and approving it resumes the run.
+- **Runs parked on a `wait` approval step re-attach to the original waitpoint token.** No duplicate approval card is created; the pending inbox item stays answerable across the restart, and approving it resumes the run. A called routine starts over, so its pending card is cancelled and a new one asks again.
 - **Runs parked on a `wait: event` step re-attach the same way** (#1409): the wait durably ARMs a `pipeline_signal_waits` row before parking, so a signal delivered via `POST .../signal` at any point — including while the process was down — lands in that row rather than an in-memory-only channel. Resume checks for an already-delivered payload first; pending top-level waits park again with the original deadline, and elapsed deadlines produce the normal timeout failure. A valid consumed payload can be replayed if a crash happened before the step output was saved.
 - **DAG runs (`needs:`) resume at wave granularity** — the parallel scheduler flushes state when each wave completes, so a kill mid-wave re-executes that wave's unfinished steps.
 - **`call_pipeline` boundaries are NOT persisted.** A kill while a nested pipeline is executing re-runs the **entire nested pipeline** on resume — the parent's `call_pipeline` step is the unit of recovery, and the nested run's own per-step progress is not checkpointed. Keep nested pipelines short or idempotent if a mid-flight kill matters to you.
@@ -2562,9 +2578,9 @@ When persisted state is insufficient to resume safely, the run is stamped `inter
 
 The Runs page (`GET /api/v1/runs`) reads a routine's status from the journal, not from `pipeline_runs`, so every path that ends a run outside its step loop also writes the journal terminal: a run stamped `interrupted` (at boot, after an approval or event it can no longer resume, or when a resume fails) gets a `pipeline.run.failed` entry with `status: FAILED` and the same `error_message`, and a run cancelled while it was being resumed gets one with `status: CANCELLED`. At boot, before the resume scan, the server also repairs runs that an earlier version left without a terminal: a run whose `pipeline_runs` row already ended in a previous lifetime but whose journal has no `pipeline.run.completed` or `pipeline.run.failed` entry gets one, so it no longer shows `RUNNING` forever. The repaired entry is dated at the run's `ended_at`, so its finished time and duration on the Runs page are the real ones, and its payload carries `settled_by: boot_reconcile`. Group chat channels that follow routine activity do not post these repaired entries, because the run ended before the restart. Automations armed on `pipeline.run.failed` or `pipeline.run.completed` still see them. No path writes a second terminal for a run whose journal already has one.
 
-Graceful shutdowns are different: an in-flight run cancelled by shutdown is finalized as `cancelled` (a terminal state) and is **not** resumed at next boot. Resume targets hard kills, where no terminal write could land.
+A normal shutdown, restart or upgrade works the same way: the server stops the step at work, waits up to six seconds for it to end, and leaves the run `running` for the next start. The interrupted step runs again from its beginning. A run that somebody cancelled, before or during the shutdown, stays `cancelled` and is not resumed.
 
-`cancelled` covers every way a run's context is CANCELLED, not just the Cancel button. The default synchronous `POST .../run` hands the executor the HTTP request's own context, and Go cancels that context when the client connection goes away — so a closed tab, a proxy hanging up, or a CLI whose own per-call deadline fired and closed the socket all reach the server as `context.Canceled` and land a `cancelled` row reading `run cancelled at step <id>`. That matters beyond the label: cancelled runs mint no error fingerprint, page no failure notification and run no `on_failure` hook.
+`cancelled` also covers other ways a run's context is CANCELLED, not just the Cancel button. The default synchronous `POST .../run` hands the executor the HTTP request's own context, and Go cancels that context when the client connection goes away — so a closed tab, a proxy hanging up, or a CLI whose own per-call deadline fired and closed the socket all reach the server as `context.Canceled` and land a `cancelled` row reading `run cancelled at step <id>`. That matters beyond the label: cancelled runs mint no error fingerprint, page no failure notification and run no `on_failure` hook.
 
 A DEADLINE is not a cancellation. A step that blew its own `timeout_seconds`, a run whose own context carried a deadline and exceeded it, and an approval nobody answered before its `timeout_seconds` all stay `failed`, keep their fingerprint and page as before: the work ran out of the time it was given, which is a result, not an interruption. The distinction is `context.Canceled` versus `context.DeadlineExceeded`, and the run row follows it.
 
@@ -2788,7 +2804,7 @@ crewship routine run cost-spike-probe \
   --metadata '{"source":"manual","ticket":"OPS-42"}'
 ```
 
-**Tags** are workspace-scoped labels (max 10/run, lowercased) surfaced on the run detail and usable as a filter (`crewship routine runs <slug> --tag prod`); replays inherit the source run's tags. **Metadata** is a free-form JSON object stored on the run and returned by `GET /api/v1/workspaces/{ws}/pipeline-runs/{runId}` — set at invoke time today (mid-run mutation and `{{ run.metadata.X }}` templating are a follow-up).
+**Tags** are workspace-scoped labels (max 10/run, lowercased) surfaced on the run detail and usable as a filter (`crewship routine records <slug> --tag prod`); replays inherit the source run's tags. **Metadata** is a free-form JSON object stored on the run and returned by `GET /api/v1/workspaces/{ws}/pipeline-runs/{runId}` — set at invoke time today (mid-run mutation and `{{ run.metadata.X }}` templating are a follow-up).
 
 ### Replay & error fingerprinting
 
@@ -2801,6 +2817,8 @@ crewship routine bulk-replay --fingerprint <fp>      # replay every run in a fin
 ```
 
 A replay is stamped `is_replay=true` + `replay_of=<run_id>`; gate a step on `{{ env.is_replay }}` to skip a side effect (e.g. a notification) on replay. Full reference: [Run observability: tags, metadata, replay, errors](/manifest/routine).
+
+A replay belongs to the person who starts it. When the source run was started by a webhook, every replay of it, also a bulk replay or a replay of a replay, keeps the webhook protections: the restricted outbound access and the untrusted fence. Crewship does not record which value came from the sender, so in a replay every input value is fenced, including inputs the person changed. The same applies when the origin of the values is not known. A run started by a webhook fences `event`, `raw` and `headers`; once it has waited and continues, all its inputs are fenced.
 
 Three terminal-side observability surfaces, ordered by when you'd reach for each:
 

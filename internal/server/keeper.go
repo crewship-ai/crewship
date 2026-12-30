@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 
 	"github.com/crewship-ai/crewship/internal/keeper/secrets"
@@ -11,13 +12,33 @@ import (
 // secretsAdapter adapts *secrets.Store to the api.SecretGetter interface,
 // which expects Get(credentialID string) (plainValue string, found bool).
 type secretsAdapter struct {
-	store *secrets.Store
+	store  *secrets.Store
+	db     *sql.DB
+	logger *slog.Logger
 }
 
-// Get returns the plaintext value for the given credential ID.
+// Get returns the plaintext value for the given credential ID, or a miss when
+// the cached value is not the one stored now: the cache is filled once at
+// start, and a value rotated since then must not be handed out. On a miss
+// /keeper/execute reads the vault itself.
 func (a *secretsAdapter) Get(credentialID string) (string, bool) {
 	cred, found := a.store.Get(credentialID)
-	return cred.PlainValue, found
+	if !found {
+		return "", false
+	}
+	var current string
+	err := a.db.QueryRow(`SELECT encrypted_value FROM credentials
+		WHERE id = ? AND status = 'ACTIVE' AND deleted_at IS NULL`, credentialID).Scan(&current)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			a.logger.Error("keeper: check cached secret", "credential_id", credentialID, "error", err)
+		}
+		return "", false
+	}
+	if current != cred.Sealed {
+		return "", false
+	}
+	return cred.PlainValue, true
 }
 
 // newSecretsAdapter creates a secrets store, loads all SECRET credentials from
@@ -33,5 +54,5 @@ func newSecretsAdapter(ctx context.Context, db *sql.DB, logger *slog.Logger) *se
 	}
 	count := store.Count()
 	logger.Info("keeper secrets store loaded", "secret_credentials", count)
-	return &secretsAdapter{store: store}
+	return &secretsAdapter{store: store, db: db, logger: logger}
 }

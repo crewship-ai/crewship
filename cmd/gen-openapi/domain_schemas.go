@@ -123,7 +123,7 @@ func executionSchemaComponents() map[string]any {
 		"wake_check_count": integer(), "wake_fire_count": integer(), "last_wake_at": timeString(), "last_wake_status": str(),
 		"catchup_policy": str(), "last_missed_count": integer(),
 		"spread_seconds": integer(), "spread_offset_seconds": integer(), "next_occurrence_at": timeString(), "consecutive_failures": integer(),
-		"max_consecutive_failures": integer(), "disabled_reason": str(), "created_at": timeString(), "updated_at": timeString(),
+		"max_consecutive_failures": integer(), "disabled_reason": str(), "activation_revision": str(), "created_at": timeString(), "updated_at": timeString(),
 		// creator_kind / creator_user_id (#5339): who created or last saved
 		// the schedule — "human" (with that user) or "agent"; omitted when
 		// unknown (saved before it was recorded).
@@ -138,9 +138,9 @@ func executionSchemaComponents() map[string]any {
 	})
 	warning := obj(map[string]any{"stage": str(), "message": str(), "at": timeString()})
 	span := obj(map[string]any{"seq": integer(), "kind": str(), "name": str(), "started_at": timeString(), "duration_ms": integer(), "status": str(), "detail": anyObject, "input": anyObject, "output": anyObject, "input_truncated": boolean(), "output_truncated": boolean()})
-	stateEntry := obj(map[string]any{"key": str(), "value": str(), "updated_at": timeString()})
+	stateEntry := obj(map[string]any{"key": str(), "value": str(), "updated_at": timeString(), "withheld": boolean()})
 	stateBucket := obj(map[string]any{"schedule_id": str(), "entries": arr(refOrString("StateEntry"))})
-	waitpoint := obj(map[string]any{"decision_form": obj(map[string]any{"fields": arr(map[string]any{"type": "object", "additionalProperties": true}), "actions": arr(obj(map[string]any{"id": str(), "label": str(), "approved": map[string]any{"type": "boolean"}}))}), "token": str(), "pipeline_run_id": str(), "step_id": str(), "kind": str(), "prompt": str(), "invoking_crew_id": str(), "timeout_at": timeString(), "created_at": timeString(), "callback_available": boolean()})
+	waitpoint := obj(map[string]any{"decision_form": obj(map[string]any{"fields": arr(map[string]any{"type": "object", "additionalProperties": true}), "actions": arr(obj(map[string]any{"id": str(), "label": str(), "approved": map[string]any{"type": "boolean"}}))}), "token": str(), "pipeline_run_id": str(), "step_id": str(), "kind": str(), "prompt": str(), "prompt_withheld": boolean(), "invoking_crew_id": str(), "timeout_at": timeString(), "created_at": timeString(), "callback_available": boolean()})
 	// pipeline_runs_replay.go's replayOutcome: only source_run_id is
 	// unconditional; the other three carry omitempty.
 	replayOutcome := obj(map[string]any{"source_run_id": str(), "new_run_id": str(), "status": str(), "error": str()}, "source_run_id")
@@ -195,7 +195,7 @@ func executionSchemaComponents() map[string]any {
 		"AccessMeDecision":   accessDecision,
 		"RoutineAccessMe":    obj(map[string]any{"routine": str(), "actions": accessActions("read", "run", "edit", "approve", "disable", "replay", "manage_schedules")}, "routine", "actions"),
 		"CredentialAccessMe": obj(map[string]any{"credential_id": str(), "actions": accessActions("read", "edit", "rotate", "manage_bindings", "reveal", "delete", "lower_sensitivity")}, "credential_id", "actions"),
-		"RunResult":          runResult, "DryRunStep": dryRunStep, "DryRunResult": dryRunResult, "PipelineRun": pipelineRun, "PipelineRunDetail": pipelineRunDetail, "AcceptedPipelineRun": acceptedPipelineRun, "RunFailure": runFailure, "PipelineRunList": obj(map[string]any{"rows": arr(refOrString("PipelineRun")), "count": integer()}), "ActiveRunList": arr(activeRun),
+		"RunResult":          runResult, "DryRunStep": dryRunStep, "DryRunResult": dryRunResult, "PipelineRun": pipelineRun, "PipelineRunDetail": pipelineRunDetail, "AcceptedPipelineRun": acceptedPipelineRun, "RunFailure": runFailure, "PipelineRunList": obj(map[string]any{"rows": arr(refOrString("PipelineRun")), "count": integer(), "withheld": boolean()}), "ActiveRunList": arr(activeRun),
 		"RunRecord": runRecord, "RunRecordList": arr(refOrString("RunRecord")), "PipelineRunTree": arr(obj(map[string]any{"id": str(), "parent_id": str(), "pipeline_slug": str(), "status": str(), "triggered_via": str(), "cost_usd": number()})),
 		"RunLogEntry": obj(map[string]any{"ts": timeString(), "level": str(), "message": str(), "type": str()}), "RunLogList": arr(refOrString("RunLogEntry")),
 		"Schedule": schedule, "ScheduleList": arr(refOrString("Schedule")), "SchedulePreview": schedulePreview, "RoutineState": obj(map[string]any{"slug": str(), "buckets": arr(refOrString("StateBucket"))}),

@@ -47,7 +47,9 @@ func checkAuthorCrew(client doctorHTTPGetter, crewID string) doctorCheck {
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return doctorCheck{Name: "author_crew", Level: doctorWarn, Message: "could not decode crew status response"}
 	}
-	if status.DevcontainerConfig == nil || *status.DevcontainerConfig == "" {
+	// Without the right to see the configuration the summary stands in for it:
+	// every crew has an environment, its own or the default.
+	if status.Environment == nil && (status.DevcontainerConfig == nil || *status.DevcontainerConfig == "") {
 		return doctorCheck{
 			Name:    "author_crew",
 			Level:   doctorWarn,

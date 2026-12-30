@@ -111,10 +111,10 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		draft, reason := m.retirementFinding(r.Context(), entry)
 		send("session_retired", map[string]any{"delivery": "stopped", "reason": reason, "draft": draft})
 	}
-	// live repeats the stream's authority immediately before one frame. A pass
+	// Repeat Edit immediately before each editor-only frame. A pass
 	// may send several, with ledger reads and a slow client in between.
-	live := func(event string, value any) bool {
-		if _, e := m.bound(r); e != nil {
+	editorFrame := func(event string, value any) bool {
+		if _, e := m.boundForDelivery(r, true, nil); e != nil {
 			retire()
 			return false
 		}
@@ -126,9 +126,47 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		ticks = ticker.C
 	}
 	agentVersions := m.agentVersionCursor(r.Context(), entry.scope, craftNativePrincipal(entry))
+	var shown int64
+	// Recheck the version after any preceding frame. The shared pin can move
+	// independently of the session's permission generation.
+	refreshReader := func() bool {
+		var version int64
+		if _, err := m.boundForDelivery(r, false, &version); err != nil {
+			retire()
+			return false
+		}
+		if version > 0 && version != shown && !send("document_version", map[string]string{"version": strconv.FormatInt(version, 10)}) {
+			return false
+		}
+		shown = version
+		return true
+	}
 	if entry.chatID != "" {
-		m.streamSheetPresence(r, entry, ticks, live, retire, agentVersions)
-		return
+		if entry.realtimeWrite {
+			m.streamSheetPresence(r, entry, ticks, editorFrame, retire, agentVersions)
+			return
+		}
+		// The empty snapshot establishes the workbook connection. A preview
+		// follows the visible head, independent of who last changed the file.
+		if _, err := m.bound(r); err != nil {
+			retire()
+			return
+		}
+		if !send("sheet_agent_presence_snapshot", craftSheetPresenceSnapshot{Operations: []craftSheetPresenceEvent{}}) {
+			return
+		}
+		for {
+			agentVersions.arm()
+			if !refreshReader() {
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticks:
+			case <-agentVersions.wake():
+			}
+		}
 	}
 	for {
 		agentVersions.arm()
@@ -163,7 +201,12 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 			view.CanWrite = false
 			view.Draft = "retain"
 		}
-		freshEntry, e = m.bound(r)
+		var version int64
+		var reader *int64
+		if !view.CanEdit {
+			reader = &version
+		}
+		freshEntry, e = m.boundForDelivery(r, view.CanEdit, reader)
 		if e != nil {
 			retire()
 			return
@@ -172,7 +215,11 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		if !send("lease", view) {
 			return
 		}
-		if !agentVersions.announce(r.Context(), live) {
+		if reader == nil {
+			if !agentVersions.announce(r.Context(), editorFrame) {
+				return
+			}
+		} else if version != shown && !refreshReader() {
 			return
 		}
 		select {
@@ -187,7 +234,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 // streamSheetPresence runs only for admissions with verified private read of
 // the page and its chat. It uses the heartbeat to repeat both reader and run
 // authorization and to refresh the expiry displayed in a connected editor.
-// send repeats the reader's authority before every frame.
+// send repeats the editor's authority before every frame.
 func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativeSession, ticks <-chan time.Time, send func(string, any) bool, retire func(), agentVersions *craftAgentVersionCursor) {
 	scope := craftSheetPresenceScope{page: entry.scope, chat: entry.chatID}
 	var previous map[string]craftSheetPresenceEvent
@@ -204,15 +251,8 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 				current[event.OpID] = event
 			}
 		}
-		fresh, err := m.bound(r)
-		if err != nil {
+		if _, err := m.boundForDelivery(r, true, nil); err != nil {
 			retire()
-			return
-		}
-		if fresh.realtimeWrite && !m.realtimeLeaseView(r, fresh).CanWrite {
-			if !send("session_retired", map[string]any{"delivery": "stopped", "reason": "write_revoked", "draft": "retain"}) {
-				return
-			}
 			return
 		}
 		if previous != nil {
@@ -238,7 +278,7 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 		// Read the durable history on wake, heartbeat, and initial connection
 		// so a missing tool result or reconnect cannot hide a committed change.
 		var committed int64
-		err = m.pages.db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(version),0) FROM craft_version_ops
+		err := m.pages.db.QueryRowContext(r.Context(), `SELECT COALESCE(MAX(version),0) FROM craft_version_ops
 			WHERE workspace_id=? AND page_id=? AND chat_id=? AND actor_kind='agent'`,
 			scope.page.WorkspaceID, scope.page.ArtifactID, scope.chat).Scan(&committed)
 		if previous == nil || (err == nil && committed > announced) {

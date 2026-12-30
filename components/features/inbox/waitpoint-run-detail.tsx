@@ -78,6 +78,7 @@ export function WaitpointRunDetail({
   const [pipeline, setPipeline] = useState<PipelineDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [unavailable, setUnavailable] = useState(false)
 
   // Pipeline definition is fetched once per slug — it doesn't change
   // mid-flight. Run state, by contrast, is polled every 3s while the
@@ -89,11 +90,18 @@ export function WaitpointRunDetail({
   useEffect(() => {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
+    let withheld: string | null = null
 
     const fetchRun = async (): Promise<RunResponse | null> => {
       const res = await apiFetch(
         `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipeline-runs/${encodeURIComponent(pipelineRunId)}`,
       )
+      // Gone, or not told apart from it. A run this person may not read says why.
+      if (!cancelled) setUnavailable(res.status === 404)
+      if (res.status === 403) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null
+        if (body?.error) withheld = body.error
+      }
       if (!res.ok) return null
       return (await res.json()) as RunResponse
     }
@@ -113,7 +121,7 @@ export function WaitpointRunDetail({
         if (cancelled) return
         if (!runData) {
           if (initial) {
-            setError(`run lookup failed`)
+            setError(withheld ?? `run lookup failed`)
             setLoading(false)
             return
           }
@@ -175,6 +183,13 @@ export function WaitpointRunDetail({
         <Skeleton className="h-12 w-full" />
         <Skeleton className="h-12 w-full" />
       </div>
+    )
+  }
+  if (error && unavailable) {
+    return (
+      <p className="rounded-md border border-foreground/[0.06] bg-card/30 p-3 text-xs text-muted-foreground">
+        The details of this run are not available to you. It may belong to a private chat, or it has been removed. You can still decide.
+      </p>
     )
   }
   if (error) {

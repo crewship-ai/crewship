@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -180,4 +181,14 @@ func validateIssueAction(a *IssueAction) error {
 		return errors.New("automation: action.issue.title required")
 	}
 	return nil
+}
+
+// pointToEvent makes an issue without the text of its event usable: it says why
+// something is missing and leads those who may read the event to it. The journal
+// itself decides who that is.
+func (in *IssueIntent) pointToEvent(entryID string) {
+	if in.Title = strings.TrimSpace(in.Title); in.Title == "" {
+		in.Title = in.AutomationName
+	}
+	in.Body = strings.TrimSpace(in.Body + "\n\nThis issue was opened by an event from a conversation, so the text of the event is left out here. If you can read that conversation, [open the event](/activity?entry=" + url.QueryEscape(entryID) + ").")
 }

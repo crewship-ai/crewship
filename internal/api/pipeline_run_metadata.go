@@ -1,10 +1,12 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
@@ -23,6 +25,9 @@ func (h *PipelineHandler) UpdateRunMetadata(w http.ResponseWriter, r *http.Reque
 		replyError(w, http.StatusBadRequest, "runId required")
 		return
 	}
+	if !h.requireRunChange(w, r, workspaceID, runID) {
+		return
+	}
 	if h.runStore == nil {
 		replyError(w, http.StatusServiceUnavailable, "run store not wired")
 		return
@@ -36,7 +41,11 @@ func (h *PipelineHandler) UpdateRunMetadata(w http.ResponseWriter, r *http.Reque
 		replyError(w, http.StatusBadRequest, "no metadata ops (pass set, increment, and/or append)")
 		return
 	}
-	merged, err := h.runStore.UpdateMetadata(r.Context(), workspaceID, runID, ops)
+	// The answer carries everything noted on the run, so the change and the record
+	// of reading it stand together: a repeated increment would count twice.
+	merged, err := h.runStore.UpdateMetadata(r.Context(), workspaceID, runID, ops, func(tx *sql.Tx) error {
+		return chataudience.RecordRunReads(r.Context(), tx, workspaceID, runViewer(r), []string{runID})
+	})
 	if errors.Is(err, pipeline.ErrRunNotFoundInStore) {
 		replyError(w, http.StatusNotFound, "run not found")
 		return
@@ -87,6 +96,9 @@ func (h *PipelineHandler) SignalRun(w http.ResponseWriter, r *http.Request) {
 	// from a non-existent one.
 	if h.runStore == nil {
 		replyError(w, http.StatusServiceUnavailable, "run store not wired")
+		return
+	}
+	if !h.requireRunChange(w, r, workspaceID, runID) {
 		return
 	}
 	if rec, err := h.runStore.Get(r.Context(), runID); err != nil || rec.WorkspaceID != workspaceID {
@@ -140,6 +152,9 @@ func (h *PipelineHandler) GetRunTree(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "runId required")
 		return
 	}
+	if !h.requireRunRead(w, r, workspaceID, runID) {
+		return
+	}
 	if h.runStore == nil {
 		replyError(w, http.StatusServiceUnavailable, "run store not wired")
 		return
@@ -165,6 +180,9 @@ func (h *PipelineHandler) GetRunTree(w http.ResponseWriter, r *http.Request) {
 	out := make([]node, 0, len(nodes))
 	for _, n := range nodes {
 		out = append(out, node{n.ID, n.ParentID, n.PipelineSlug, n.Status, n.TriggeredVia, n.CostUSD})
+	}
+	if !h.recordRunReads(w, r, workspaceID, []string{runID}) {
+		return
 	}
 	writeCostAwareJSON(w, r, http.StatusOK, map[string]any{"nodes": out})
 }

@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 	"syscall"
 )
 
-// openPlainDir opens a memory directory for server-side writes and deletes.
+// openPlainDir opens a memory directory for server-side memory operations.
 //
 // The memory directories live in a mount an agent container can write
 // (<base>/crews/<id>/agents/<slug>/.memory, <base>/crews/<id>/shared/.memory),
@@ -23,17 +24,8 @@ import (
 //
 // A directory outside that layout (tests, tools) must itself not be a link.
 func openPlainDir(dir string) (*os.Root, error) {
-	if crew, rel, ok := splitCrewDir(dir); ok {
-		root, err := os.OpenRoot(crew)
-		if err != nil {
-			return nil, err
-		}
-		defer root.Close()
-		sub, err := root.OpenRoot(rel)
-		if err != nil {
-			return nil, fmt.Errorf("memory: %s is not inside its crew directory: %w", dir, err)
-		}
-		return sub, nil
+	if root, inCrew, err := openCrewMemoryDir(dir); inCrew || err != nil {
+		return root, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -45,14 +37,103 @@ func openPlainDir(dir string) (*os.Root, error) {
 	return os.OpenRoot(dir)
 }
 
-// RemovePlainFile removes a single entry from a confined memory directory.
-func RemovePlainFile(dir, name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return fs.ErrInvalid
+// Reject parent components for staged skill removal before splitCrewDir cleans the path,
+// or a traversal could erase the boundary or select a sibling.
+func hasParentComponent(dir string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if part == ".." {
+			return true
+		}
 	}
+	return false
+}
+
+// openCrewMemoryDir pins the server-managed crew directory before walking
+// any agent-writable components.
+func openCrewMemoryDir(dir string) (*os.Root, bool, error) {
+	root, rel, inCrew, err := crewRootFor(dir)
+	if err != nil || !inCrew {
+		return nil, inCrew, err
+	}
+	defer root.Close()
+	sub, err := root.OpenRoot(rel)
+	if err != nil {
+		return nil, true, fmt.Errorf("memory: %s is not inside its crew directory: %w", dir, err)
+	}
+	return sub, true, nil
+}
+
+// maxPlainFileBytes bounds one server-side read from a crew tree. The files
+// read this way are capped at a few kilobytes by their writers; an agent can
+// put anything in their place.
+const maxPlainFileBytes = 10 << 20
+
+// ReadPlainFile reads a file from a memory directory an agent can write to.
+//
+// The directory is resolved by openPlainDir, so a link that leaves the crew
+// directory is refused. The file itself must be a regular file: a link is
+// refused as it is on the write path, and a named pipe is refused instead of
+// blocking the caller until someone writes to it. A missing file or directory
+// is reported as fs.ErrNotExist.
+func ReadPlainFile(path string) ([]byte, error) {
+	root, err := openPlainDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return ReadPlainFileRoot(root, filepath.Base(path))
+}
+
+// ReadPlainFileRoot is ReadPlainFile for a directory that is already open.
+func ReadPlainFileRoot(root *os.Root, name string) ([]byte, error) {
+	f, err := openRootNoFollow(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("memory: %s is not a regular file", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPlainFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxPlainFileBytes {
+		return nil, fmt.Errorf("memory: %s is larger than %d bytes", name, maxPlainFileBytes)
+	}
+	return data, nil
+}
+
+// readPlainDir lists a memory directory an agent can write to, sorted by name.
+func readPlainDir(dir string) ([]os.DirEntry, error) {
 	root, err := openPlainDir(dir)
 	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return fs.ReadDir(root.FS(), ".")
+}
+
+// RemovePlainFile removes one staged skill from a crew memory directory.
+// Approval and rejection resolve the request's crew ID and stored slug via
+// HostCrewTopicsDir. Never fall back to a standalone directory for deletion.
+func RemovePlainFile(dir, name string) error {
+	if hasParentComponent(dir) || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fs.ErrInvalid
+	}
+	root, inCrew, err := openCrewMemoryDir(dir)
+	if err != nil {
 		return err
+	}
+	if !inCrew {
+		return fs.ErrInvalid
 	}
 	defer root.Close()
 	info, err := root.Lstat(name)

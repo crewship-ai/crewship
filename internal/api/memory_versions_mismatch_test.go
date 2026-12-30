@@ -33,7 +33,7 @@ func TestMemoryVersions_Show_ContentMismatch_409(t *testing.T) {
 
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions/"+sha+"?path=crew:c1/AGENT.md", nil)
 	req.SetPathValue("sha", sha)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Show(rr, req)
 	if rr.Code != http.StatusConflict {
@@ -53,7 +53,7 @@ func TestMemoryVersions_Show_MissingContent_404(t *testing.T) {
 	}
 	req := httptest.NewRequest("GET", "/api/v1/memory/versions/"+sha+"?path=crew:c1/AGENT.md", nil)
 	req.SetPathValue("sha", sha)
-	req = withWorkspaceUser(req, userID, wsID, "MEMBER")
+	req = withWorkspaceUser(req, userID, wsID, "MANAGER")
 	rr := httptest.NewRecorder()
 	h.Show(rr, req)
 	if rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), ref) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
@@ -627,5 +628,24 @@ func TestRunAuthorityRealHost_ARunAbsentFromTheLedgerIsDurablyRevoked(t *testing
 	}
 	if _, _, _, _, ok := s2.identityForRunToken(boot); ok {
 		t.Error("premise changed: the boot run survived the authority probe against an empty ledger")
+	}
+}
+
+// The path, the token and the answer that GitHub access hangs on, against the
+// real router: a run the server does not execute is a plain no, not an error.
+func TestGitHubRunAuthorityAgreesWithTheRealHost(t *testing.T) {
+	router, err := api.NewRouter(testutil.MigratedSQLDB(t), hostAuthorityJWTSecret, runTestLogger(),
+		api.WithInternalToken(runTestMaster), api.WithOrchestrator(&orchestrator.Orchestrator{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+	token := internaltoken.DeriveCrewToken(runTestMaster, hostAuthorityWorkspace, hostAuthorityCrew)
+	if active, err := newGitHubRunAuthority(&IPCConfig{BaseURL: srv.URL, Token: token}).runIsActive(context.Background(), "run-a"); err != nil || active {
+		t.Errorf("active %v, err %v; want a plain no", active, err)
+	}
+	if _, err := newGitHubRunAuthority(&IPCConfig{BaseURL: srv.URL, Token: "wrong"}).runIsActive(context.Background(), "run-a"); err == nil {
+		t.Error("a refused caller was given an answer about the run")
 	}
 }

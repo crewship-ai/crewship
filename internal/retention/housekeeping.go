@@ -50,6 +50,6 @@ func Housekeeping() []HousekeepingItem {
 		{Key: "credential_audit_unattributed", Label: "Unattributed credential reads", Value: fmt.Sprintf("%d days", DefaultCredentialAuditDays),
 			Detail: "Credential audit rows that belong to no workspace."},
 		{Key: "pre_migration_snapshots", Label: "Pre-upgrade database snapshots", Value: fmt.Sprintf("last %d", database.MigrationBackupRetention),
-			Detail: "A copy of the database taken before each schema upgrade; older copies are removed."},
+			Detail: "A copy of the database from before each upgrade. The one from before the last finished upgrade always stays, and copies made by older versions are not removed."},
 	}
 }

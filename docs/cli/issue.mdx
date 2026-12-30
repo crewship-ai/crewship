@@ -386,10 +386,10 @@ crewship issue start BE-42
 
 ## `crewship issue stop`
 
-Stop an issue. Ships in two tiers, both fired by this one command:
+Stop an issue. No further step starts, and the agents that are running for it are asked to end. The command does not wait for that end: check the run with `crewship issue runs <identifier>`.
 
-- **Tier 1 (cooperative, always applied).** Marks pending/in-progress tasks `CANCELLED` and stamps `cancel_requested_at` on every live assignment; a run that hasn't started its exec yet never starts, and the runner polls the stamp at every step boundary. No further step is scheduled.
-- **Tier 2 (hard, opt in with `--hard`).** After the Tier 1 stamp lands, ends each live run's own tmux session (`tmux kill-session -t agent-{slug}`, run as a brand-new exec into the run's *same* container), escalating to a direct `kill -KILL` on that session's own process group if it hasn't exited after a short grace period. Most agent runs own a tmux session named for their own agent slug -- a container-visible identity -- so this never runs a container-level kill and never signals by OS pid: the crew's container is shared by every agent on the crew, and a pid resolved from outside the container is not safe to signal from inside it ([#2365](https://github.com/crewship-ai/crewship/issues/2365) -- the pre-fix mechanism did exactly that and silently signalled nothing). Only the run's own session is ever touched; a sibling agent's session keeps running untouched. A run whose exec bypassed tmux entirely (an oversized prompt delivered via stdin, or a container without tmux installed) has no session to end -- confirmed first by listing its pane pids before touching anything, then reported `NOT_FOUND` immediately rather than sending a signal that reaches nothing. Bounded to a few seconds; what was signalled and the result (`TERMINATED_TERM`, `TERMINATED_KILL`, `ALREADY_EXITED`, `NOT_FOUND`, `PENDING_EXEC` -- the run was `RUNNING` but its exec had not appeared within the wait window, so there was nothing to signal yet; Tier 1's stamp still ends it `CANCELLED` when it reports back -- `UNSUPPORTED`, `ERROR`) is recorded on the run (also readable via `crewship issue runs -f json`'s `hard_stop_result`/`hard_stop_at`) and in the issue's journal. Without `--hard`, a step already mid-exec simply finishes that exec and is then recorded `CANCELLED` regardless of what it reports -- nothing mid-exec is interrupted.
+- **Tier 1 (always applied).** Marks pending/in-progress tasks `CANCELLED` and stamps `cancel_requested_at` on every live assignment. A run that has not started yet never starts. A run that is already working is asked to end, and ended if it does not; its work closes as cancelled once that end is confirmed. When the end cannot be confirmed, or a command may still finish, the work waits for a person to settle it. This does not need `--hard` or `tmux`.
+- **Tier 2 (hard, opt in with `--hard`).** Only for a run without a work record, which an older Crewship version started; every other run is ended by Tier 1 and skipped here. Ends the run's own tmux session (`tmux kill-session -t agent-{slug}`, run as a brand-new exec into the run's *same* container), escalating to a direct `kill -KILL` on that session's own process group if it hasn't exited after a short grace period. Most agent runs own a tmux session named for their own agent slug -- a container-visible identity -- so this never runs a container-level kill and never signals by OS pid: the crew's container is shared by every agent on the crew, and a pid resolved from outside the container is not safe to signal from inside it ([#2365](https://github.com/crewship-ai/crewship/issues/2365) -- the pre-fix mechanism did exactly that and silently signalled nothing). Only the run's own session is ever touched; a sibling agent's session keeps running untouched. A run whose exec bypassed tmux entirely (an oversized prompt delivered via stdin, or a container without tmux installed) has no session to end -- confirmed first by listing its pane pids before touching anything, then reported `NOT_FOUND` immediately rather than sending a signal that reaches nothing. Bounded to a few seconds; what was signalled and the result (`TERMINATED_TERM`, `TERMINATED_KILL`, `ALREADY_EXITED`, `NOT_FOUND`, `PENDING_EXEC` -- the run was `RUNNING` but its exec had not appeared within the wait window, so there was nothing to signal yet; Tier 1's stamp still ends it `CANCELLED` when it reports back -- `UNSUPPORTED`, `ERROR`) is recorded on the run (also readable via `crewship issue runs -f json`'s `hard_stop_result`/`hard_stop_at`) and in the issue's journal. Without `--hard`, such an older run finishes what it is executing and is then recorded `CANCELLED` regardless of what it reports.
 
 Also reaches a run an `@mention` dispatched on an issue that was never started (`BACKLOG`/`TODO`): the assignment gets the same `cancel_requested_at` stamp (and, with `--hard`, the same signal if it's already RUNNING), and the issue's own status is left unchanged. `stop` still refuses when the issue is not `IN_PROGRESS`/`REVIEW` and has no live run to reach.
 
@@ -401,7 +401,7 @@ crewship issue stop BE-42 --hard
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--hard` | `bool` | `false` | Also terminate the running process (Tier 2). Cooperative stop alone only prevents further work from starting; a step already mid-exec is left to finish on its own. |
+| `--hard` | `bool` | `false` | Also try to end a run started by an older Crewship version (Tier 2). Other runs stop the same way without it. |
 
 ---
 
@@ -924,7 +924,7 @@ version and current credential's deletion eligibility. Private comments and
 execution history are not returned.
 
 ```bash
-crewship issue shared-delete-preview CLIENT-1 -o json
+crewship issue shared-delete-preview CLIENT-1 --format json
 ```
 
 ## `crewship issue shared-delete`

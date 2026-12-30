@@ -164,7 +164,8 @@ func TestPipelineScheduler_RunWakeCheck_ProbeFailedRun(t *testing.T) {
 		`{"dsl_version":"1.0","name":"probe","steps":[{"id":"x","type":"transform","transform":{"input":"{{ steps.ghost.output }}","expression":"MISSING("}}]}`)
 	row := mustSaveWakeSchedule(t, store, "pipe_probe")
 
-	proceed, status := sched.runWakeCheck(context.Background(), row)
+	wake := sched.runWakeCheck(context.Background(), row)
+	proceed, status := wake.proceed, wake.status
 	if !proceed {
 		t.Error("failed probe must fail OPEN (proceed=true)")
 	}

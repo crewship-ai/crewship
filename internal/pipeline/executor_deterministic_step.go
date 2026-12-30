@@ -44,6 +44,9 @@ var DeterministicStepTypes = map[StepType]bool{
 // container, with real side effects; only the "this belongs to a run"
 // bookkeeping is absent.
 func (e *Executor) RunDeterministicStep(ctx context.Context, step Step, renderCtx RenderContext, in RunInput, runID string) (output string, costUSD float64, durationMs int64, err error) {
+	if err := e.checkAuthorCrew(ctx, in); err != nil {
+		return "", 0, 0, err
+	}
 	switch step.Type {
 	case StepHTTP:
 		return e.runHTTPStep(ctx, step, renderCtx, in)

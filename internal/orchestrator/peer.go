@@ -58,7 +58,10 @@ To hand a whole task to a crew member (not a question — /query is for question
     -K /dev/fd/3 3<<AUTH
 header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
 AUTH
-Then poll: curl -s http://localhost:9119/results/<assignment_id>
+Then poll:
+  curl -s http://localhost:9119/results/<assignment_id> -K /dev/fd/3 3<<AUTH
+header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
+AUTH
 (until status is COMPLETED or FAILED).
 If the connection is refused, this crew has no sidecar running right now —
 that is not a refusal to answer, there is simply nobody to ask. Do the work

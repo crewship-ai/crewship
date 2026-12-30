@@ -69,3 +69,25 @@ func TestChatProposalMCPUsesSameTransport(t *testing.T) {
 		t.Fatalf("%d %s calls %d", rr.Code, rr.Body, calls)
 	}
 }
+
+// The proposal routes answer once; the request must not run on into the proxy.
+func TestChatProposalRoutesAnswerOnce(t *testing.T) {
+	server, key := newRunIdentityServer(t)
+	const answer = `{"proposal":{"status":"draft"}}`
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer host.Close()
+	server.ipc.BaseURL = host.URL
+	for _, path := range []string{"/chat/proposal/create", "/chat/proposal/p1/edit"} {
+		req := httptest.NewRequest("POST", "http://127.0.0.1:9119"+path, strings.NewReader(`{"operation_key":"k","title":"t","items":[]}`))
+		req.RemoteAddr = "127.0.0.1:5000"
+		req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-boot", "run-boot"))
+		rr := httptest.NewRecorder()
+		server.buildHandler(server.proxy).ServeHTTP(rr, req)
+		if rr.Code != 200 || strings.TrimSpace(rr.Body.String()) != answer {
+			t.Errorf("%s: %d %q", path, rr.Code, rr.Body)
+		}
+	}
+}

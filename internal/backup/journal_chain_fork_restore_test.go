@@ -134,7 +134,7 @@ func TestJournalChain_SurvivesForkedRestore(t *testing.T) {
 
 	// Fork it beside the original, on the SAME instance — the documented
 	// --as-workspace use case.
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -224,7 +224,7 @@ func TestJournalChain_SurvivesPlainRestore(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	if _, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       created.Path,
 		Passphrase: passphrase,
 		Actor:      actor,
@@ -293,7 +293,7 @@ func TestJournalChainCheckpoints_OrphanedByForkedRestore(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	res, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        created.Path,
 		Passphrase:  passphrase,
 		Actor:       actor,
@@ -339,7 +339,7 @@ func TestJournalChain_ForkNoticeCannotReplaceOriginal(t *testing.T) {
 		WHEN NEW.summary = 'chained entry 2' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 		t.Fatal(err)
 	}
-	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+	res, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "fork-missing-entry",
 	})
 	if err != nil {

@@ -126,7 +126,7 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 	})
 
 	cacheImage := object(map[string]any{
-		"tag": str(), "size": integer(), "created_at": integer(), "referenced_by": stringArray(),
+		"tag": str(), "size": integer(), "created_at": integer(), "referenced_by": stringArray(), "used_by_another_workspace": boolean(), "kept_for_rollback": boolean(),
 	})
 	memoryVersion := object(map[string]any{
 		"id": str(), "path": str(), "tier": str(), "sha256": str(), "bytes": integer(),
@@ -345,6 +345,24 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 			Request: object(map[string]any{"email": str(), "full_name": str(), "memberships": array(instanceMembership)}, "email"),
 			Response: object(map[string]any{"user_id": str(), "email": str(), "memberships": array(instanceMembership), "setup_url": str(), "expires_at": str()},
 				"user_id", "email", "memberships", "setup_url", "expires_at")},
+		"GET /api/v1/admin/instance/invitations": {Response: array(object(map[string]any{
+			"id": str(), "workspace_id": str(), "workspace_name": str(), "email": str(), "role": str(), "role_meaning": str(), "guest": boolean(),
+			"invited_by": str(), "created_at": str(), "expires_at": str(), "approved": boolean(), "account": map[string]any{"type": "string", "enum": []string{"none", "not_set_up", "active", "suspended"}},
+		}, "id", "workspace_id", "workspace_name", "email", "role", "role_meaning", "guest", "invited_by", "created_at", "expires_at", "approved", "account"))},
+		"POST /api/v1/admin/instance/invitations/{invitationId}/approve": {
+			Request:  object(map[string]any{"workspace_id": str(), "email": str(), "role": str()}, "workspace_id", "email", "role"),
+			Response: object(map[string]any{"id": str(), "user_id": str(), "email": str(), "setup_url": str(), "expires_at": str()}, "id", "user_id", "email", "setup_url", "expires_at")},
+		"GET /api/v1/auth/invitations": {Response: array(object(map[string]any{
+			"id": str(), "workspace_name": str(), "role": str(), "role_meaning": str(), "guest": boolean(), "expires_at": str(),
+		}, "id", "workspace_name", "role", "role_meaning", "guest", "expires_at"))},
+		"GET /api/v1/admin/instance/account-reviews": {Response: array(object(map[string]any{
+			"user_id": str(), "email": str(), "full_name": str(), "result": map[string]any{"type": "string", "enum": []string{"suspended", "listed"}},
+			"evidence":               map[string]any{"type": "string", "enum": []string{"workspace_link", "administrator_link", "unrecorded"}},
+			"instance_administrator": boolean(), "workspaces": array(str()), "otherwise_suspended": boolean(), "suspended_reason": str(),
+		}, "user_id", "email", "full_name", "result", "evidence", "instance_administrator", "workspaces", "otherwise_suspended", "suspended_reason"))},
+		"POST /api/v1/admin/instance/account-reviews/{userId}": {
+			Request:  object(map[string]any{"email": str(), "decision": map[string]any{"type": "string", "enum": []string{"renew", "keep"}}}, "email", "decision"),
+			Response: object(map[string]any{"user_id": str(), "email": str(), "setup_url": str(), "expires_at": str(), "suspended": boolean()}, "user_id", "email", "setup_url", "expires_at", "suspended")},
 		"POST /api/v1/admin/instance/people/{userId}/suspend": {Request: object(map[string]any{"reason": str()}),
 			Response: object(map[string]any{"user_id": str(), "suspended_at": str(), "sessions_revoked": integer(), "cli_tokens_revoked": integer()},
 				"user_id", "suspended_at", "sessions_revoked", "cli_tokens_revoked")},
@@ -412,9 +430,9 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		"GET /api/v1/admin/instance/keeper/requests": {Response: object(map[string]any{
 			"items": array(object(withProps(map[string]any{
 				"id": str(), "agent_id": str(), "agent_name": str(), "crew_id": str(), "credential_id": str(), "credential_name": str(),
-				"intent": str(), "request_type": str(), "command": nullable(str()), "decision": nullable(str()), "reason": nullable(str()),
-				"risk_score": nullable(integer()), "exit_code": nullable(integer()), "ollama_prompt": nullable(str()), "ollama_raw_response": nullable(str()),
-				"created_at": str(), "decided_at": nullable(str()), "judge_profile": nullable(str()),
+				"request_type": str(), "decision": nullable(str()),
+				"risk_score": nullable(integer()), "exit_code": nullable(integer()),
+				"created_at": str(), "decided_at": nullable(str()), "judge_profile": nullable(str()), "judge_answered": boolean(),
 			}, map[string]any{"workspace_id": str(), "workspace_name": str()}), "id", "agent_id", "request_type", "created_at", "workspace_id", "workspace_name")),
 			"total":        integer(),
 			"counts":       object(map[string]any{"allow": integer(), "deny": integer(), "escalate": integer(), "pending": integer()}, "allow", "deny", "escalate", "pending"),

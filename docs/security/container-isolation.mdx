@@ -191,7 +191,7 @@ reach each other. They leave the sidecar egress policy, egress fence selection
 and private endpoint permissions unchanged. Check for dependencies on another
 crew's service alias or direct container address before switching.
 
-**Before enabling**, run crewshipd natively with a local Docker daemon and a
+**Before enabling**, run crewshipd natively with a local Docker or Podman daemon and a
 named instance bridge (default `crewship-agents`). Remote daemons, the TCP
 socket proxy and containerised servers cannot provision these bridges. The
 Apple provider does not implement this setting. Check that the instance bridge
@@ -204,6 +204,10 @@ default pool is `10.231.0.0/16`. Choose a `container.crew_network_pool` between
 When Crewship cannot verify the daemon host's routes, as on Docker Desktop,
 set the pool explicitly after checking it on that host. An unusable or full
 pool blocks provisioning for crews needing a new bridge.
+
+`crewship doctor` shows an instance administrator what was requested, who chose
+it and how many running crews are on a network of their own. While crews share
+the bridge it warns that they can reach each other's services.
 
 1. **Pilot.** Set `container.crew_network_crews` to a list of crew IDs or
    slugs and restart crewshipd. Prefer IDs so renaming a crew keeps the same

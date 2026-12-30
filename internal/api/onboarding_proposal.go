@@ -38,6 +38,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 )
 
 // journalEntryOnboardingProposalApplied marks the one journal entry Apply
@@ -347,7 +348,12 @@ type OnboardingProposalHandler struct {
 	db      *sql.DB
 	logger  *slog.Logger
 	journal journal.Emitter
+	// preparer builds the applied crew's environment before its first message.
+	preparer crewAheadPreparer
 }
+
+// SetPreparer wires preparation ahead of the first message.
+func (h *OnboardingProposalHandler) SetPreparer(p crewAheadPreparer) { h.preparer = p }
 
 // NewOnboardingProposalHandler creates an OnboardingProposalHandler. Journal
 // emitter defaults to noopEmitter — call SetJournal to wire up the real one,
@@ -616,7 +622,7 @@ func (h *OnboardingProposalHandler) Get(w http.ResponseWriter, r *http.Request) 
 // This both survives a template update/removal after proposal time and avoids
 // the old partial-success state where crew creation committed but recording
 // APPLIED failed, leaving a permanently conflicting PENDING proposal.
-func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.Context, wsID, id string) (*deployCrewResult, onboardingProposalPayload, string, error) {
+func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.Context, wsID, creatorID, id string) (*deployCrewResult, onboardingProposalPayload, string, error) {
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, onboardingProposalPayload{}, "", fmt.Errorf("begin proposal apply: %w", err)
@@ -657,6 +663,9 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 		database.DefaultCrewNetworkMode, payload.MiseConfig, now, now); err != nil {
 		return nil, payload, "", fmt.Errorf("create proposal crew: %w", err)
 	}
+	if err := addCrewCreatorTx(ctx, tx, wsID, crewID, creatorID, now); err != nil {
+		return nil, payload, "", err
+	}
 
 	agentIDs := make([]string, 0, len(payload.Agents))
 	for _, agent := range payload.Agents {
@@ -668,15 +677,18 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO agents (id, workspace_id, crew_id, name, slug, role_title, agent_role,
 				cli_adapter, llm_provider, llm_model, tool_profile, system_prompt_legacy,
-				timeout_seconds, memory_enabled, webhook_secret, avatar_seed, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1800, 1, ?, ?, ?, ?)`,
+				timeout_seconds, memory_enabled, webhook_secret, avatar_seed, created_by_user_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1800, 1, ?, ?, NULLIF(?, ''), ?, ?)`,
 			agentID, wsID, crewID, agent.Name, agent.Slug, agent.RoleTitle, agent.AgentRole,
 			agent.CLIAdapter, agent.LLMProvider, agent.LLMModel, agent.ToolProfile,
-			agent.SystemPrompt, storedSecret, avatarstyle.Seed(nil, agent.Slug), now, now); err != nil {
+			agent.SystemPrompt, storedSecret, avatarstyle.Seed(nil, agent.Slug), creatorID, now, now); err != nil {
 			return nil, payload, "", fmt.Errorf("create proposal agent %s: %w", agent.Name, err)
 		}
 		if err := bundled.AssignDefaultCraftSkill(ctx, tx, agentID); err != nil {
 			return nil, payload, "", fmt.Errorf("assign default Craft skill to %s: %w", agent.Name, err)
+		}
+		if err := triggerauthor.Save(ctx, tx, triggerauthor.AgentWebhook, agentID, wsID, creatorID); err != nil {
+			return nil, payload, "", err
 		}
 		agentIDs = append(agentIDs, agentID)
 	}
@@ -762,7 +774,7 @@ func (h *OnboardingProposalHandler) Apply(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	result, payload, createdAt, err := h.deployStoredOnboardingProposal(r.Context(), wsID, id)
+	result, payload, createdAt, err := h.deployStoredOnboardingProposal(r.Context(), wsID, user.ID, id)
 	if err != nil {
 		if errors.Is(err, errOnboardingProposalAlreadyApplied) {
 			result, replayErr := h.replayAppliedResult(r.Context(), wsID, id)
@@ -835,6 +847,10 @@ func (h *OnboardingProposalHandler) Apply(w http.ResponseWriter, r *http.Request
 
 	h.logger.Info("onboarding proposal applied",
 		"proposal_id", id, "crew_id", result.CrewID, "template", payload.TemplateSlug, "agents", result.AgentCount)
+
+	if h.preparer != nil {
+		h.preparer.PrepareAhead(result.CrewID, wsID)
+	}
 
 	writeJSON(w, http.StatusCreated, onboardingProposalApplyResponse{
 		ProposalID:     id,

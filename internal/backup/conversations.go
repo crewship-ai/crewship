@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"sort"
 	"strings"
@@ -72,13 +73,8 @@ func safeConversationRestoreRow(table string, row map[string]any, assignments ma
 	if len(changes) == 0 {
 		return row
 	}
-	copyRow := make(map[string]any, len(row)+len(changes))
-	for k, v := range row {
-		copyRow[k] = v
-	}
-	for k, v := range changes {
-		copyRow[k] = v
-	}
+	copyRow := copyRestoreRow(row)
+	maps.Copy(copyRow, changes)
 	return copyRow
 }
 

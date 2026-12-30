@@ -69,10 +69,7 @@ func fenceLegacyRestoredWork(ctx context.Context, tx *sql.Tx, table string, row 
 			return nil, err
 		}
 		if err == nil {
-			copyRow := make(map[string]any, len(row)+1)
-			for k, v := range row {
-				copyRow[k] = v
-			}
+			copyRow := copyRestoreRow(row)
 			copyRow["chat_origin_id"] = stored
 			return copyRow, nil
 		}
@@ -88,10 +85,7 @@ func fenceLegacyRestoredWork(ctx context.Context, tx *sql.Tx, table string, row 
 		}
 		cache[workspace] = id
 	}
-	copyRow := make(map[string]any, len(row)+1)
-	for k, v := range row {
-		copyRow[k] = v
-	}
+	copyRow := copyRestoreRow(row)
 	copyRow["chat_origin_id"] = id
 	return copyRow, nil
 }

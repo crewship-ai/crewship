@@ -154,13 +154,7 @@ func TestPendingStartRecoveryDispatchesStableIdentityAfterCrash(t *testing.T) {
 			recorder := newEffectRecorder()
 			server := recorder.server(t)
 			rig := newEffectRig(t, "crash-recovery", effectDSL(server.URL, 0))
-			schemaDB := newPendingDB(t)
-			defer schemaDB.Close()
-			var schema string
-			if err := schemaDB.QueryRow(`SELECT sql FROM sqlite_schema WHERE type='table' AND name='pending_runs'`).Scan(&schema); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := rig.store.db.Exec(schema + `;` + idempotencySchemaSQL); err != nil {
+			if _, err := rig.store.db.Exec(idempotencySchemaSQL); err != nil {
 				t.Fatal(err)
 			}
 			idem := NewIdempotencyStore(rig.store.db)

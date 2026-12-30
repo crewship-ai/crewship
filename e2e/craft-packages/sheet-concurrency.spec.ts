@@ -4,6 +4,7 @@ import { strToU8, unzipSync, strFromU8, zipSync } from "fflate"
 import { workbookHeaders, WORKBOOK_MEDIA } from "../../lib/mooring/workbook-wire"
 import { loginStorageState } from "../acceptance/prd/auth"
 import * as native from "../acceptance/prd/outage-lostack/native"
+import { watchSheetClick } from "./sheet-click-report"
 
 const origin = process.env.CRAFT_GATE_ORIGIN!
 const workspace = process.env.CRAFT_GATE_WORKSPACE!
@@ -699,6 +700,7 @@ test("Sheet autosaves the full cell input when typing continues after a partial 
   try {
     const { name, craft, url } = await fixture(context.request)
     const page = await context.newPage()
+    const report = await watchSheetClick(page)
     await page.goto(url)
     await page.getByRole("button", { name: `Open ${name}`, exact: true }).click()
     const frame = await openEditor(page)
@@ -709,8 +711,13 @@ test("Sheet autosaves the full cell input when typing continues after a partial 
     const partial = saved(2)
     await frame.locator("canvas").first().click({ position: { x: 104, y: 239 } })
     await page.keyboard.type("1")
-    await frame.waitForFunction(() => document.activeElement?.tagName === "INPUT")
-    await partial
+    // Both are needed, and the save's 25 s still end the test. It then says why before it fails.
+    try {
+      await Promise.all([partial, frame.waitForFunction(() => document.activeElement?.tagName === "INPUT")])
+    } catch (error) {
+      await report(frame, [{ x: 54, y: 240 }, { x: 104, y: 239 }])
+      throw error
+    }
     const first = await readWorkbook(context.request, craft)
     expect((await workbookCell(page, first.bytes, "Data", "B2")).value).toBe("1")
 

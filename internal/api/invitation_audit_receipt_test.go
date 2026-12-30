@@ -58,6 +58,7 @@ func TestInvitationAuditFinalBusinessReceipt(t *testing.T) {
 					}
 					return s
 				}
+				code := mailedInvitationCode(t, db, inv.ID)
 				before := read()
 				if fault != "healthy" {
 					execOrFatal(t, db, `CREATE TABLE invitation_before_receipt AS SELECT * FROM workspace_invitations WHERE id=?`, inv.ID)
@@ -74,7 +75,7 @@ func TestInvitationAuditFinalBusinessReceipt(t *testing.T) {
 				if operation == "accepted" {
 					authHandler := NewAuthHandler(db, newTestLogger(), nil, nil, false)
 					authHandler.invitationJournal = writer
-					authHandler.AcceptInvitation(response, withWorkspaceUser(httptest.NewRequest("POST", "/accept", strings.NewReader(`{"token":"`+inv.Token+`"}`)), subject, workspace, "MEMBER"))
+					authHandler.AcceptInvitation(response, withWorkspaceUser(httptest.NewRequest("POST", "/accept", strings.NewReader(`{"token":"`+code+`"}`)), subject, workspace, "MEMBER"))
 				} else {
 					req := withWorkspaceUser(httptest.NewRequest("POST", "/invitation", nil), owner, workspace, "OWNER")
 					req.SetPathValue("invitationId", inv.ID)

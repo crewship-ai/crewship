@@ -37,3 +37,12 @@ func TestForkActivityLinksFollowWorkspaceButHumanTextDoesNot(t *testing.T) {
 		t.Fatal("rewrote human text")
 	}
 }
+
+func TestRestoreRowFromNil(t *testing.T) {
+	if row := safeConversationRestoreRow("workspace_conversation_activity", nil, nil); row["issues"] != 0 || row["routines"] != 0 {
+		t.Fatal("missing activity defaults")
+	}
+	if safeConversationRestoreRow("unrelated", nil, nil) != nil {
+		t.Fatal("changed an untouched nil row")
+	}
+}

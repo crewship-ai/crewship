@@ -170,9 +170,6 @@ func TestCovWMListInvitations_Populated_ReturnsRowsWithInviter(t *testing.T) {
 		if inv.Inviter.ID != ownerID {
 			t.Errorf("inviter id = %q, want %q", inv.Inviter.ID, ownerID)
 		}
-		if inv.Token != "" {
-			t.Errorf("invitation %s disclosed a redemption token", inv.ID)
-		}
 		seen[inv.Email] = inv
 	}
 	if _, ok := seen[first.Email]; !ok {

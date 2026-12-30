@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -282,7 +281,7 @@ func TestCrewTemplateRebuildSurvivesOrphanedWorkspaceRow(t *testing.T) {
 		t.Fatal("no migration named `crew_template_slug_workspace_scope` in the registry")
 	}
 
-	path := filepath.Join(t.TempDir(), "orphan.db")
+	path := beforeMigrationPath(t, version)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
@@ -291,9 +290,6 @@ func TestCrewTemplateRebuildSurvivesOrphanedWorkspaceRow(t *testing.T) {
 	loose, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(OFF)")
 	if err != nil {
 		t.Fatalf("open loose handle: %v", err)
-	}
-	if err := applyMigrationsUpTo(ctx, loose, version-1, logger); err != nil {
-		t.Fatalf("migrate to the version before the rebuild: %v", err)
 	}
 	mustExec := func(query string, args ...any) {
 		t.Helper()

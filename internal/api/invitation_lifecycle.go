@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// ReissueInvitation rotates a pending invitation's proof. It never adds a
-// membership or returns a previously issued proof.
+// ReissueInvitation rotates a pending invitation's proof, which ends an earlier
+// approval too. It never adds a membership and never returns a proof.
 func (h *WorkspaceHandler) ReissueInvitation(w http.ResponseWriter, r *http.Request) {
 	h.mutateInvitation(w, r, true)
 }
@@ -49,7 +49,7 @@ func (h *WorkspaceHandler) mutateInvitation(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var inv invitationResponse
-	var oldProof string
+	var oldProof, code string
 	err = tx.QueryRowContext(r.Context(), `SELECT id,workspace_id,email,role,token,created_at FROM workspace_invitations WHERE id=? AND workspace_id=? AND accepted_at IS NULL`, id, workspace).Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.Role, &oldProof, &inv.CreatedAt)
 	if err == sql.ErrNoRows {
 		replyError(w, 404, "Invitation unavailable")
@@ -85,12 +85,12 @@ func (h *WorkspaceHandler) mutateInvitation(w http.ResponseWriter, r *http.Reque
 			replyInternalError(w, h.logger, "generate invitation proof", e)
 			return
 		}
-		inv.Token = "wi1_" + raw
+		code = "wi1_" + raw
 		inv.Status = "pending"
-		stored = invitationTokenHash(inv.Token)
-		inv.ExpiresAt = now.Add(7 * 24 * time.Hour).Format(time.RFC3339)
+		stored = invitationTokenHash(code)
+		inv.ExpiresAt = now.Add(invitationTTL).Format(time.RFC3339)
 	}
-	result, err := tx.ExecContext(r.Context(), `UPDATE workspace_invitations SET token=?,expires_at=?,invited_by=? WHERE id=? AND workspace_id=? AND token=? AND accepted_at IS NULL`, stored, inv.ExpiresAt, user.ID, id, workspace, oldProof)
+	result, err := tx.ExecContext(r.Context(), `UPDATE workspace_invitations SET token=?,expires_at=?,invited_by=?,approved_at=NULL,approved_by=NULL WHERE id=? AND workspace_id=? AND token=? AND accepted_at IS NULL`, stored, inv.ExpiresAt, user.ID, id, workspace, oldProof)
 	if err != nil {
 		replyInternalError(w, h.logger, "mutate invitation", err)
 		return
@@ -119,6 +119,7 @@ func (h *WorkspaceHandler) mutateInvitation(w http.ResponseWriter, r *http.Reque
 	publishAudit()
 	if reissue {
 		inv.InvitedBy = user.ID
+		h.deliverInvitation(r.Context(), &inv, code)
 		writeJSON(w, http.StatusOK, inv)
 		return
 	}

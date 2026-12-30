@@ -177,7 +177,7 @@ func (h *MemoryHybridSearchHandler) SearchInternal(w http.ResponseWriter, r *htt
 			Severity:    journal.SeverityInfo,
 			Summary:     "memory search returned " + strconv.Itoa(len(hits)) + " hit(s)",
 			Payload: map[string]any{
-				"query":         body.Query,
+				"query_key":     h.queryKey(wsID, body.Query),
 				"scope":         string(scope),
 				"hit_count":     len(hits),
 				"hit_chunk_ids": hitIDs,

@@ -395,9 +395,9 @@ func captureInput(input map[string]any) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	// Scrub AFTER marshalling: a token in an arg value would otherwise be
-	// persisted verbatim (wrapScrubHandler only scrubs event.Content, never
-	// the tool_call input map). Redaction may break strict JSON validity —
+	// Scrub AFTER marshalling: wrapScrubHandler already redacted the input
+	// map, and this keeps the recorder safe when driven from a raw stream in
+	// tests. Redaction may break strict JSON validity —
 	// acceptable: the FE renders it best-effort as text when it can't parse.
 	scrubbed := spanDetailScrubber.Scrub(string(raw))
 	return truncateBytes(scrubbed, RunAgentSpanInputMaxBytes)

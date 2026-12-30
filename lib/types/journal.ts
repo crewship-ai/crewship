@@ -187,6 +187,7 @@ export const JOURNAL_ENTRY_TYPES = [
   // Runs (extended)
   "run.agent_span",
   "agent.error",
+  "agent.caller_unproven",
   // The CLI session a run happened inside — model, binary version, and the
   // MCP servers it started WITHOUT. Severity carries the difference.
   "run.session_init",

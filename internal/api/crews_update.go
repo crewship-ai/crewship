@@ -667,8 +667,8 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 	metadata := map[string]any{"name": c.Name, "fields": changedCrewFields(&req)}
 	if req.DevcontainerConfig != nil {
 		current := ""
-		if c.DevcontainerConfig != nil {
-			current = *c.DevcontainerConfig
+		if c.storedDevcontainer != nil {
+			current = *c.storedDevcontainer
 		}
 		metadata["previous"], metadata["current"] = previousSecurity, crewPrivilegeAudit(current)
 	}
@@ -853,6 +853,13 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 	}
 
 	c.MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), c.MCPConfigJSON)
+	// The transaction above required the right to change this crew. If it is
+	// gone by now, or cannot be read, the saved configuration is left out.
+	visible, err := mayReadCrewSetup(r.Context(), h.db, r, crewID)
+	if err != nil {
+		h.logger.Warn("read crew Manage grant", "crew_id", crewID, "error", err)
+	}
+	c.showEnvironment(visible)
 	writeJSON(w, http.StatusOK, crewResponseWithAdvisories{crewResponse: c, Warnings: advisories})
 
 	h.broadcastCrewEvent("crew.updated", workspaceID, map[string]string{
@@ -865,7 +872,7 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 	// config, so partial updates (only mise, only devcontainer) resolve the
 	// combined need correctly.
 	if req.DevcontainerConfig != nil || req.MiseConfig != nil || req.RuntimeImage != nil {
-		h.maybeAutoProvision(crewID, workspaceID, derefStr(c.DevcontainerConfig), derefStr(c.MiseConfig))
+		h.maybeAutoProvision(crewID, workspaceID, derefStr(c.storedDevcontainer), derefStr(c.storedMise))
 	}
 
 	// Restart crew container when network policy or sidecar services

@@ -37,7 +37,27 @@ func (s *Store) SearchAgentsForUser(ctx context.Context, agentIDs []string, user
 	if userID == "" {
 		return nil, fmt.Errorf("user_id is required")
 	}
-	return s.searchAgents(ctx, agentIDs, userID, query, limit)
+	hits, err := s.searchAgents(ctx, agentIDs, userID, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	// Decide again per conversation and record what only a role opens, before
+	// any text is handed out.
+	readable := map[string]bool{}
+	out := hits[:0]
+	for _, h := range hits {
+		allowed, seen := readable[h.SessionID]
+		if !seen {
+			if allowed, err = chataudience.ReadConversation(ctx, s.db, h.SessionID, userID, "", chataudience.SurfaceChatSearch, false); err != nil {
+				return nil, fmt.Errorf("authorize search hit: %w", err)
+			}
+			readable[h.SessionID] = allowed
+		}
+		if allowed {
+			out = append(out, h)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) searchAgents(ctx context.Context, agentIDs []string, userID, query string, limit int) ([]SearchHit, error) {
@@ -77,7 +97,7 @@ func (s *Store) searchAgents(ctx context.Context, agentIDs []string, userID, que
 	if userID != "" {
 		audienceJoin = ` JOIN chats c ON c.id=cm.session_id AND c.agent_id=cm.agent_id
 			JOIN agents a ON a.id=c.agent_id AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
-			AND (` + chataudience.VisibleSQL + `)`
+			AND (` + chataudience.OversightVisibleSQL + `)`
 		args = append(args, chataudience.Args(userID)...)
 	}
 	args = append(args, ids...)

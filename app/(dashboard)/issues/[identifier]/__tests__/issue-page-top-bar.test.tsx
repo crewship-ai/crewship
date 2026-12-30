@@ -55,13 +55,9 @@ let calls: Call[] = []
 const json = (body: unknown, status = 200) =>
   Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body), headers: new Headers({ "X-Total-Count": "3" }) } as unknown as Response)
 
-const originalLocation = Object.getOwnPropertyDescriptor(window, "location")
+const originalURL = window.location.href
 function at(search: string) {
-  Object.defineProperty(window, "location", {
-    configurable: true,
-    writable: true,
-    value: { ...window.location, pathname: "/issues/OPS-4", search, href: `https://x/issues/OPS-4${search}`, origin: "https://x" },
-  })
+  window.history.replaceState(null, "", `/issues/OPS-4${search}`)
 }
 
 beforeEach(() => {
@@ -80,7 +76,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
-  if (originalLocation) Object.defineProperty(window, "location", originalLocation)
+  window.history.replaceState(null, "", originalURL)
 })
 
 async function ready() {

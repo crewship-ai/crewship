@@ -36,7 +36,7 @@ func TestGuestIssueRoutingAndHistoricalAudiencesSurviveBackup(t *testing.T) {
 			if fork {
 				options.AsWorkspace = "guest-issue-fork"
 			}
-			result, err := backup.RestoreBackup(t.Context(), target, options)
+			result, err := backup.RestoreConfirmed(t.Context(), target, options)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -6,7 +6,9 @@ import * as decoding from "lib0/decoding"
 import { designConflicts, designNodes, type DesignConflict } from "./design-document"
 
 export type DesignConnection = "connecting" | "connected" | "offline" | "denied" | "rejected" | "quota"
-export type DesignAdmission = "ready" | "denied" | "retry"
+/** `ticket`: the short-lived ticket of the session this page belongs to. The socket opens only with one. */
+export type DesignAdmission = { ticket: string } | "denied" | "retry"
+const PROTOCOL = "crewship.design.v1", TICKET_PROTOCOL = "crewship.ticket."
 /** Another person on the canvas: name and colour from the server, pointer and selected layer from their browser. */
 export interface DesignPeer { clientId: number; name: string; color: string; cursor?: { x: number; y: number }; selection?: string[] }
 const REMOTE = "design-server"
@@ -279,14 +281,15 @@ export class DesignProvider {
   if (!this.prepare) { this.open(generation); return }
   void this.prepare().catch(() => "retry" as const).then(admission => {
    if (this.stopped || generation !== this.generation) return
-   if (admission === "ready") { this.canEdit = this.admittedEdit; this.status("connecting"); this.open(generation) }
+   if (typeof admission === "object") { this.canEdit = this.admittedEdit; this.status("connecting"); this.open(generation, admission.ticket) }
    else if (admission === "denied") { this.canEdit = false; this.status("denied") }
    else { this.status("offline"); this.retry = setTimeout(() => this.connect(recovering), 2000) }
   })
  }
- private open(generation: number) {
+ private open(generation: number, ticket?: string) {
   if (this.stopped || generation !== this.generation) return
-  const socket = new WebSocket(this.url)
+  // Not in the URL, which proxies and the history keep.
+  const socket = new WebSocket(this.url, ticket ? [PROTOCOL, TICKET_PROTOCOL + ticket] : [])
   this.socket = socket
   socket.binaryType = "arraybuffer"
   socket.onopen = () => {

@@ -192,6 +192,10 @@ func (s *Server) handleMissionStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 
 	missionID := strings.TrimPrefix(r.URL.Path, "/mission/")
 	if missionID == "" || strings.ContainsAny(missionID, missionIDInjectionChars) {

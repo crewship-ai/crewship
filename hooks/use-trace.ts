@@ -55,11 +55,14 @@ export function useTrace(workspaceId: string | null | undefined, runId: string |
   const [dsl, setDsl] = useState<PipelineDSL | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Why this person may not read the run, in the server's words.
+  const [withheld, setWithheld] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   const refresh = useCallback(async () => {
     abortRef.current?.abort()
     setError(null)
+    setWithheld(null)
     if (!workspaceId || !runId) {
       setRun(null)
       setDsl(null)
@@ -88,6 +91,12 @@ export function useTrace(workspaceId: string | null | undefined, runId: string |
         // 404 == run not found. Don't treat as transient.
         setError(`run: ${runRes.status}`)
         if (runRes.status === 404) { setRun(null); setDsl(null) }
+        if (runRes.status === 403) {
+          setRun(null)
+          setDsl(null)
+          const body = (await runRes.json().catch(() => null)) as { error?: string } | null
+          if (!ctrl.signal.aborted && body?.error) setWithheld(body.error)
+        }
         return
       }
       const runData: RunDetailResponse = await runRes.json()
@@ -159,5 +168,5 @@ export function useTrace(workspaceId: string | null | undefined, runId: string |
   useRealtimeEvent("pipeline.step.failed", handleRunEvent)
   useRealtimeEvent("pipeline.waitpoint.created", handleRunEvent)
 
-  return { run, dsl, loading, error, refresh }
+  return { run, dsl, loading, error, withheld, refresh }
 }

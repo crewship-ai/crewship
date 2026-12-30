@@ -64,7 +64,7 @@ type mutRoute struct {
 //     pre-empt: the v109 role-OR-capability gate
 //     (requireRoleOrCapabilityOrForbid — a MEMBER holding an explicit
 //     capability passes) or the per-agent owner / per-crew-elevation gate
-//     (canEditAgent / effectiveRole). Gating these on the plain workspace
+//     (effectiveRole). Gating these on the plain workspace
 //     role in middleware would wrongly refuse a legitimately-elevated MEMBER,
 //     so the middleware passes through and the handler decides.
 const (
@@ -72,6 +72,13 @@ const (
 	roleManage = "manage"
 	roleSelf   = "self"
 	roleInline = "inline"
+
+	// roleAgentEditor lets through whoever may edit the agent in the path
+	// (canEditAgent). What an agent is told, taught, connected to and called
+	// by is part of the agent, so every route that changes one of those
+	// declares this. agent_editors_test.go lists the routes that do not and
+	// says why.
+	roleAgentEditor = "agent-editor"
 )
 
 // scopeSelf marks a mutation route as scope-exempt: the route acts on the
@@ -81,7 +88,7 @@ const (
 // on its own principal cannot exceed any resource scope, so canScope is not
 // consulted for these. Recorded (not skipped) so the scope enumeration
 // invariant still sees the route as declared. Every roleSelf / authedSelfMut
-// route resolves to scopeSelf.
+// route resolves to scopeSelf, except pages and page folders (selfPageScope).
 const scopeSelf = "self"
 
 // scopeForRoute maps a workspace-scoped mutation route to the CLI-token scope
@@ -225,11 +232,50 @@ func scopeForRoute(pattern string) string {
 	}
 }
 
+func isPagePattern(pattern string) bool {
+	return strings.HasPrefix(pattern, "/api/v1/pages/") || strings.HasPrefix(pattern, "/api/v1/page-folders/")
+}
+
+// selfPageScope is the scope of a roleSelf route. An ownership-gated change to
+// a page or a page folder needs pages:write. The Craft and Mooring routes keep
+// scopeSelf: the same route opens a document to read or to edit, so the handler
+// asks for pages:read or pages:write from the request, and requireAnyPageScope
+// refuses a token that has neither before the request is read.
+func selfPageScope(pattern string) string {
+	switch pattern {
+	case "/api/v1/crews/{crewId}/shared-files/{attachmentId}/document",
+		"/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document",
+		"/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share",
+		"/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}",
+		"/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}":
+		// A document made from a chat's file, a change to one, or an agent
+		// allowed to add content to an App.
+		return "pages:write"
+	}
+	if !isPagePattern(pattern) ||
+		strings.HasPrefix(pattern, "/api/v1/pages/{slug}/craft/") ||
+		strings.HasPrefix(pattern, "/api/v1/pages/{slug}/mooring/") {
+		return scopeSelf
+	}
+	return "pages:write"
+}
+
+// requireAnyPageScope refuses a scoped token that was not issued for pages.
+func requireAnyPageScope(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if !canScope(req.Context(), "pages:read") && !canScope(req.Context(), "pages:write") {
+			writeProblem(w, req, http.StatusForbidden, "Forbidden")
+			return
+		}
+		next(w, req)
+	}
+}
+
 // isDeclaredRole reports whether role is one of the recognised declarations.
 // The enumeration test uses it so a typo'd or empty role fails the build.
 func isDeclaredRole(role string) bool {
 	switch role {
-	case roleCreate, roleManage, roleSelf, roleInline, roleInstance:
+	case roleCreate, roleManage, roleSelf, roleInline, roleAgentEditor, roleInstance:
 		return true
 	default:
 		return false
@@ -255,6 +301,10 @@ func (r *Router) requireRoleScopeMW(role, scope string, h http.HandlerFunc) http
 		switch role {
 		case roleSelf, roleInline:
 			// Handler-authoritative — see the role-const doc comment.
+		case roleAgentEditor:
+			if !r.requireAgentEditor(w, req) {
+				return
+			}
 		default:
 			if !canRole(RoleFromContext(req.Context()), role) {
 				writeProblem(w, req, http.StatusForbidden, "Forbidden")
@@ -284,7 +334,12 @@ func (r *Router) authedMut(method, pattern, role string, h http.HandlerFunc, bef
 	if role == roleSelf {
 		// Self-scoped: gated by ownership in the handler, not a resource
 		// capability. Mark scope-exempt regardless of the path's family.
-		scope = scopeSelf
+		// Pages are the exception: whose page it is says nothing about
+		// whether this token was issued for pages at all.
+		scope = selfPageScope(pattern)
+		if scope == scopeSelf && isPagePattern(pattern) {
+			h = requireAnyPageScope(h)
+		}
 	}
 	r.recordMut(method, pattern, role, scope)
 	if credentialMutationRoute(pattern) {

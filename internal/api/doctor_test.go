@@ -180,6 +180,10 @@ func TestDoctor_WorkspaceFaults(t *testing.T) {
 	if c.Status != doctorWarn || len(c.Next) != 1 || c.Next[0] != "crewship work get work-lost" {
 		t.Fatalf("reconciliation = %+v", c)
 	}
+	// Resolving the work closes it; it is no proof that the agent has ended.
+	if !strings.Contains(c.Message, "check that the agent has ended before you resolve") || strings.Contains(c.Message, "until someone resolves") {
+		t.Fatalf("reconciliation message = %q", c.Message)
+	}
 	c = findCheck(t, out, "WORK_LEASE_EXPIRED")
 	if len(c.Next) != 1 || c.Next[0] != "crewship work get work-stale" {
 		t.Fatalf("a fresh lease was reported stuck, or the stale one was not: %+v", c)

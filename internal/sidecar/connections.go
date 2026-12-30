@@ -20,6 +20,10 @@ func (s *Server) handleConnectionsList(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 
 	// Build connections from crew_connections via crewshipd (live query).
 	// Filter to only connections involving this crew (not the entire workspace graph).
@@ -101,6 +105,10 @@ func (s *Server) handleConnectionSendMessage(w http.ResponseWriter, r *http.Requ
 // handleConnectionListMessages handles GET /connections/{crew-slug}/messages
 // Returns messages between this crew and the target crew.
 func (s *Server) handleConnectionListMessages(w http.ResponseWriter, r *http.Request) {
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	targetCrewID, ok := s.resolveConnectionTarget(w, r)
 	if !ok {
 		return
@@ -121,6 +129,10 @@ func (s *Server) handleConnectionListMessages(w http.ResponseWriter, r *http.Req
 // handleConnectionReadFiles handles GET /connections/{crew-slug}/files
 // Reads files from the target crew's shared directory.
 func (s *Server) handleConnectionReadFiles(w http.ResponseWriter, r *http.Request) {
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	targetCrewID, ok := s.resolveConnectionTarget(w, r)
 	if !ok {
 		return
@@ -143,6 +155,7 @@ func (s *Server) handleConnectionReadFiles(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
+	setRunProof(req, ctx)
 
 	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
@@ -164,6 +177,10 @@ func (s *Server) handleConnectionReadFiles(w http.ResponseWriter, r *http.Reques
 // handleConnectionWriteFiles handles POST /connections/{crew-slug}/files
 // Uploads a file to the target crew's shared incoming directory.
 func (s *Server) handleConnectionWriteFiles(w http.ResponseWriter, r *http.Request) {
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 	targetCrewID, ok := s.resolveConnectionTarget(w, r)
 	if !ok {
 		return
@@ -217,6 +234,7 @@ func (s *Server) handleConnectionWriteFiles(w http.ResponseWriter, r *http.Reque
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
+	setRunProof(req, ctx)
 
 	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
@@ -273,6 +291,7 @@ func (s *Server) resolveCrewIDBySlug(ctx context.Context, slug string) (string, 
 		return "", err
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
+	setRunProof(req, ctx)
 
 	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {

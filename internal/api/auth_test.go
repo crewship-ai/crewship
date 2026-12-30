@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // armBootstrapForTest reads the same private file a local operator uses.
@@ -468,4 +469,52 @@ func TestAuthBootstrap_SecureCookieOnHTTPS(t *testing.T) {
 	if !gotSecure {
 		t.Error("expected __Secure-authjs.session-token under HTTPS")
 	}
+}
+
+func TestBootstrapDoesNotWarnAboutMissingAdministrator(t *testing.T) {
+	t.Setenv("CREWSHIP_OWNER_EMAIL", "")
+	path := filepath.Join(t.TempDir(), "fresh.db")
+	db, err := database.Open("file:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var warnings strings.Builder
+	logger := slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	if err := database.Migrate(t.Context(), db.DB, logger); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(warnings.String(), "NO INSTANCE ADMINISTRATOR") || strings.Contains(warnings.String(), database.RestoreAccountCommand) {
+		t.Error("fresh migration advised account recovery")
+	}
+	check := func(want database.AdministratorSignIn) {
+		t.Helper()
+		got, err := database.AdministratorLeft(t.Context(), db.DB, nil)
+		if err != nil || got != want {
+			t.Fatalf("administrator status %q, want %q, error %v", got, want, err)
+		}
+		lines, err := database.OpenAccountReviews(t.Context(), db.DB)
+		if err != nil || len(lines) != 0 {
+			t.Errorf("unexpected account reviews %v, error %v", lines, err)
+		}
+		report := database.CheckUpgrade(t.Context(), db.DB, path)
+		if !report.Complete {
+			t.Error("incomplete upgrade check")
+		}
+		for _, f := range report.Findings {
+			if f.Code == "no_administrator_left" || f.Code == "administrator_unconfirmed" || f.Code == "suspended_accounts" {
+				t.Errorf("unexpected upgrade finding %s", f.Code)
+			}
+		}
+	}
+	check(database.NoAccounts)
+	h := NewAuthHandler(db.DB, logger, newTestJWTValidator(t), sessions.NewDBStore(db.DB), false)
+	code := armBootstrapForTest(t, h)
+	body := strings.NewReader(`{"setup_token":"` + code + `","full_name":"First Admin","email":"first@example.test","password":"longenough"}`)
+	rr := httptest.NewRecorder()
+	h.Bootstrap(rr, httptest.NewRequest("POST", "/api/v1/bootstrap", body))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("bootstrap status %d", rr.Code)
+	}
+	check(database.AdministratorSignsIn)
 }

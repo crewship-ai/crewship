@@ -55,6 +55,11 @@ func newRunVerdictHook(db *sql.DB, emitter Emitter, resolve runverdict.Resolver,
 			logger.Debug("run verdict: fetch entries", "error", err, "run_id", runID)
 			return
 		}
+		ctx, _, err = withRunChatAudience(ctx, db, workspaceID, runID)
+		if err != nil {
+			logger.Debug("run verdict: read chat audience", "error", err, "run_id", runID)
+			return
+		}
 
 		base := journal.Entry{
 			WorkspaceID: workspaceID,

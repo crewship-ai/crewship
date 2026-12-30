@@ -13,6 +13,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/manifest/crewfile"
+	"github.com/crewship-ai/crewship/internal/manifest/kinds"
 	"github.com/crewship-ai/crewship/internal/skills"
 )
 
@@ -137,24 +138,25 @@ type CrewResponse struct {
 	// Missing acknowledgements must be distinguishable from explicit false.
 	AllowCodexOuterSandbox *bool `json:"allow_codex_outer_sandbox"`
 
-	ID                    string   `json:"id"`
-	WorkspaceID           string   `json:"workspace_id"`
-	Name                  string   `json:"name"`
-	Slug                  string   `json:"slug"`
-	Description           *string  `json:"description"`
-	Color                 *string  `json:"color"`
-	Icon                  *string  `json:"icon"`
-	ContainerMemoryMB     *int     `json:"container_memory_mb"`
-	ContainerCPUs         *float64 `json:"container_cpus"`
-	ContainerTTLHours     *int     `json:"container_ttl_hours"`
-	NetworkMode           *string  `json:"network_mode"`
-	AllowedDomains        []string `json:"allowed_domains"`
-	AllowPrivateEndpoints *bool    `json:"allow_private_endpoints"`
-	RuntimeImage          *string  `json:"runtime_image"`
-	DevcontainerConfig    *string  `json:"devcontainer_config"`
-	MiseConfig            *string  `json:"mise_config"`
-	ServicesJSON          *string  `json:"services_json"`
-	MCPConfigJSON         *string  `json:"mcp_config_json"`
+	ID                    string                 `json:"id"`
+	WorkspaceID           string                 `json:"workspace_id"`
+	Name                  string                 `json:"name"`
+	Slug                  string                 `json:"slug"`
+	Description           *string                `json:"description"`
+	Color                 *string                `json:"color"`
+	Icon                  *string                `json:"icon"`
+	ContainerMemoryMB     *int                   `json:"container_memory_mb"`
+	ContainerCPUs         *float64               `json:"container_cpus"`
+	ContainerTTLHours     *int                   `json:"container_ttl_hours"`
+	NetworkMode           *string                `json:"network_mode"`
+	AllowedDomains        []string               `json:"allowed_domains"`
+	AllowPrivateEndpoints *bool                  `json:"allow_private_endpoints"`
+	RuntimeImage          *string                `json:"runtime_image"`
+	DevcontainerConfig    *string                `json:"devcontainer_config"`
+	MiseConfig            *string                `json:"mise_config"`
+	Environment           *kinds.CrewEnvironment `json:"environment"`
+	ServicesJSON          *string                `json:"services_json"`
+	MCPConfigJSON         *string                `json:"mcp_config_json"`
 }
 
 // ListCrews returns every crew in the workspace, caching the result

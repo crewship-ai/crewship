@@ -23,12 +23,8 @@ package backup_test
 //     through ListCatalog. Existing unit tests assert each leg
 //     separately; this exercises the full sequence via the public
 //     surface.
-//   - Restore is workspace-scoped: bundle made from workspace A
-//     restored into a target that already holds workspace A's rows
-//     surfaces ErrNoOpRestore (every PK collided), proving that
-//     restoring into a "different workspace identity" without
-//     --as-workspace is rejected loudly rather than silently
-//     overwriting data.
+//   - A restore into the workspace as it is adds nothing and is no
+//     failure.
 //   - Lock acquire/release/IsLockHeld lifecycle on the public
 //     SQLLockManager API: acquire -> IsLockHeld(true) -> release ->
 //     IsLockHeld(false), plus the double-acquire-without-release
@@ -372,10 +368,8 @@ func TestBackup_RestoreSameWorkspaceTwice_RejectsAsNoOp(t *testing.T) {
 	}
 
 	// Restore back into the SAME DB. Every workspace/crew/agent row
-	// already exists, so RestoreDumpTx's INSERT OR IGNORE drops the
-	// lot. The runner detects the collision and returns
-	// ErrNoOpRestore — that is the loud-rejection contract.
-	_, err = backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	// already exists and stays, so nothing is added.
+	again, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:       res.Path,
 		Passphrase: passphrase,
 		Actor: backup.Actor{
@@ -384,11 +378,8 @@ func TestBackup_RestoreSameWorkspaceTwice_RejectsAsNoOp(t *testing.T) {
 			Role:   "ADMIN",
 		},
 	})
-	if err == nil {
-		t.Fatal("RestoreBackup into self returned nil error; expected ErrNoOpRestore (silent overwrite would be data loss)")
-	}
-	if !errors.Is(err, backup.ErrNoOpRestore) {
-		t.Errorf("RestoreBackup into self err = %v; want errors.Is(..., ErrNoOpRestore)", err)
+	if err != nil || again.RowsInserted != 0 {
+		t.Fatalf("restore into self: %+v %v; want nothing added", again, err)
 	}
 
 	// Sanity: the same bundle restored with --as-workspace into the
@@ -396,7 +387,7 @@ func TestBackup_RestoreSameWorkspaceTwice_RejectsAsNoOp(t *testing.T) {
 	// We don't deeply assert the new rows — that contract is owned
 	// by TestE2E_AsWorkspace_SurfacesDroppedFilesystems — we only
 	// pin that the rewrite flag is the canonical escape hatch.
-	rewrite, err := backup.RestoreBackup(ctx, source, backup.RestoreOptions{
+	rewrite, err := backup.RestoreConfirmed(ctx, source, backup.RestoreOptions{
 		Path:        res.Path,
 		Passphrase:  passphrase,
 		AsWorkspace: "rescoped-target-ws",
@@ -414,33 +405,54 @@ func TestBackup_RestoreSameWorkspaceTwice_RejectsAsNoOp(t *testing.T) {
 	}
 }
 
-func TestBackup_NoOpRestoreDoesNotWriteCrewFiles(t *testing.T) {
+// fullCrew is a crew where every file of the bundle is there already.
+type fullCrew struct{ *recordingOps }
+
+func (fullCrew) ExecWithInput(_ context.Context, _, _ string, _ []string, names io.Reader) (int, []byte, error) {
+	asked, err := io.ReadAll(names)
+	return 0, bytes.Repeat([]byte("f"), bytes.Count(asked, []byte{0})), err
+}
+
+// The rows are all here. Files that are here stay untouched, and the missing
+// ones are still added.
+func TestRestoreWithoutNewRowsAddsOnlyMissingFiles(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedDB(t)
 	workspaceID := seedWorkspace(t, db)
-	ops := &recordingOps{}
 	actor := backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"}
 	containerFor := func(id, _ string) string { return "owned-" + id }
 	created, err := backup.CreateBackup(ctx, db, backup.CreateOptions{
 		Scope: backup.ScopeWorkspace, WorkspaceID: workspaceID,
 		OutputDir: t.TempDir(), Actor: actor, Passphrase: "no-op-file-guard",
-		CrewContainerName: containerFor, DockerOps: ops,
+		CrewContainerName: containerFor, DockerOps: &recordingOps{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
-		Path: created.Path, Passphrase: "no-op-file-guard", Actor: actor,
-		ContainerFor: containerFor, DockerOps: ops,
-	})
-	if !errors.Is(err, backup.ErrNoOpRestore) {
-		t.Fatalf("expected collision rejection, got %v", err)
-	}
-	if result == nil || result.RowsInserted != 0 || result.RestoredWorkspaceID != workspaceID {
-		t.Fatalf("lost rejection metadata: %+v", result)
-	}
-	if len(ops.written) != 0 {
-		t.Fatalf("rejected restore already changed crew files: %v", ops.written)
+	for _, missing := range []bool{false, true} {
+		record := &recordingOps{}
+		var ops backup.DockerOps = fullCrew{record}
+		if missing {
+			ops = record
+		}
+		result, err := backup.RestoreConfirmed(ctx, db, backup.RestoreOptions{
+			Path: created.Path, Passphrase: "no-op-file-guard", Actor: actor,
+			ContainerFor: containerFor, DockerOps: ops,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.RowsInserted != 0 || result.RestoredWorkspaceID != workspaceID || len(result.CrewFiles) != 2 {
+			t.Fatalf("missing %t: %+v", missing, result)
+		}
+		if (len(record.written) != 0) != missing {
+			t.Errorf("missing %t: wrote %v", missing, record.written)
+		}
+		for _, files := range result.CrewFiles {
+			if (files.Added != 0) != missing || (files.Kept != 0) == missing {
+				t.Errorf("missing %t: reported %+v", missing, files)
+			}
+		}
 	}
 }
 

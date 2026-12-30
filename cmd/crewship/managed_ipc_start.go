@@ -94,7 +94,7 @@ func managedIPCConfigError(cfg *config.Config) error {
 		return errors.New("managed IPC requires a stable installation")
 	case cfg.Container.Network != "crewship-agents":
 		return fmt.Errorf("managed IPC requires crews on crewship-agents, not %q", cfg.Container.Network)
-	case cfg.Container.CrewNetworkAll || len(cfg.Container.CrewNetworkCrews) != 0:
+	case cfg.Container.SeparateCrewNetworks() || len(cfg.Container.CrewNetworkCrews) != 0:
 		return errors.New("managed IPC requires only the shared internal crew network, not per-crew networks")
 	}
 	return nil

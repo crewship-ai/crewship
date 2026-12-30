@@ -102,6 +102,18 @@ type OnboardingHandler struct {
 	db     *sql.DB
 	svc    *services.OnboardingService
 	logger *slog.Logger
+	// preparer builds a new crew's environment before its first message. Nil
+	// leaves the build to that message.
+	preparer crewAheadPreparer
+}
+
+// SetPreparer wires preparation ahead of the first message.
+func (h *OnboardingHandler) SetPreparer(p crewAheadPreparer) { h.preparer = p }
+
+func (h *OnboardingHandler) prepareAhead(crewID, workspaceID string) {
+	if h.preparer != nil {
+		h.preparer.PrepareAhead(crewID, workspaceID)
+	}
 }
 
 // NewOnboardingHandler creates an OnboardingHandler with the given dependencies.
@@ -205,8 +217,12 @@ func (h *OnboardingHandler) Status(w http.ResponseWriter, r *http.Request) {
 	// side conversation partner could not be created.
 	if wsID := target.workspaceID; target.role == "OWNER" {
 		if h.workspaceHasCredential(r.Context(), wsID) {
-			if _, err := ensureOnboardingSetupCrew(r.Context(), h.db, h.logger, wsID, user.ID); err != nil {
+			if info, err := ensureOnboardingSetupCrew(r.Context(), h.db, h.logger, wsID, user.ID); err != nil {
 				h.logger.Warn("onboarding status: ensure Crewship Guide", "error", err, "workspace_id", wsID)
+			} else if !completed {
+				// Only until onboarding is completed: after that this poll says
+				// nothing about whether anyone will talk to the Guide.
+				h.prepareAhead(info.CrewID, wsID)
 			}
 		}
 	}
@@ -661,6 +677,7 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 		h.persistOnboardingPrefs(r.Context(), workspaceID, req)
 	}
 
+	h.prepareAhead(result.CrewID, workspaceID)
 	writeJSON(w, http.StatusCreated, result)
 }
 
@@ -826,7 +843,7 @@ func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Req
 	// model survives. Validation stays where it already is, on the credential
 	// branch above.
 	ovProvider, _ := resolveLLMProvider(req.LlmProvider)
-	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, noopEmitter{}, workspaceID, req.CrewTemplateSlug, crewName, "",
+	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, noopEmitter{}, workspaceID, userID, req.CrewTemplateSlug, crewName, "",
 		deployOverrides{LLMModel: strings.TrimSpace(req.LlmModel), Provider: ovProvider.provider})
 	if err != nil {
 		// Roll back the onboarding_completed=1 flag we claimed above
@@ -857,6 +874,7 @@ func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Req
 	if len(result.AgentIDs) > 0 {
 		firstAgentID = result.AgentIDs[0]
 	}
+	h.prepareAhead(result.CrewID, workspaceID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"workspace_id": workspaceID,
 		"crew_id":      result.CrewID,

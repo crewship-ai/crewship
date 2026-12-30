@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/lookout"
 )
 
@@ -41,6 +43,8 @@ func Recall(ctx context.Context, db *sql.DB, emb Embedder, q Query) ([]Hit, erro
 	if err != nil {
 		return nil, err
 	}
+
+	conds = append(conds, chataudience.ChatContentRecallSQL("e"))
 
 	// Cap the candidate set the cosine pass scans in Go. The package
 	// docstring assumes "a few thousand rows per agent" but workspace-
@@ -101,6 +105,7 @@ func Recall(ctx context.Context, db *sql.DB, emb Embedder, q Query) ([]Hit, erro
 		}
 		c.AgentID = agentID.String
 		c.Payload = decodeJSONMap(payloadStr)
+		c.Summary, c.Payload = keeperFacts(c.Hit)
 		if ts, ok := parseEpisodicTS(tsStr); ok {
 			c.Age = time.Since(ts)
 		}
@@ -292,4 +297,10 @@ func decodeJSONMap(s string) map[string]any {
 		return nil
 	}
 	return m
+}
+
+// keeperFacts is what a hit says to its reader, see journal.ReadableEntry.
+func keeperFacts(h Hit) (string, map[string]any) {
+	e := journal.ReadableEntry(journal.Entry{Type: journal.EntryType(h.EntryType), AgentID: h.AgentID, Summary: h.Summary, Payload: h.Payload})
+	return e.Summary, e.Payload
 }

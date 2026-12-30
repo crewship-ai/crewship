@@ -19,7 +19,7 @@ func (h *AuthHandler) checkInvitationAdmission(ctx context.Context, tx *sql.Tx, 
 // Tagged stored hashes cannot be used as bearer proof through legacy lookup.
 func invitationTokenHash(raw string) string { return "sha256:v1:" + hashResetToken(raw) }
 func validInvitationProof(raw string) bool {
-	if raw == "" || len(raw) > 8192 || strings.HasPrefix(raw, "sha256:") {
+	if raw == "" || len(raw) > 8192 || strings.HasPrefix(raw, "sha256:") || strings.HasPrefix(strings.ToLower(raw), "revoked:") {
 		return false
 	}
 	if strings.HasPrefix(raw, "wi1_") {

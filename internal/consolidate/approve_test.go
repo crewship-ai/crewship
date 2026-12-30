@@ -45,7 +45,6 @@ func TestApproveProposal_HappyPath(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 
@@ -123,7 +122,6 @@ func TestApproveProposal_NonPending_Returns409(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 	if _, err := ApproveProposal(context.Background(), db, w, quietLogger(), proposalID, "u1", ApprovalOptions{}); err != nil {
@@ -140,7 +138,6 @@ func TestApproveProposal_MissingProposal_Returns404(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	_, err := ApproveProposal(context.Background(), db, w, quietLogger(), "mp_doesnotexist", "u1", ApprovalOptions{})
 	if !errors.Is(err, ErrProposalNotFound) {
@@ -153,7 +150,6 @@ func TestApproveProposal_FileMissing_RowUntouched(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 
@@ -183,7 +179,6 @@ func TestRejectProposal_HappyPath(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 
@@ -223,26 +218,6 @@ func TestApproveProposal_RecordsVersion(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	// memory_versions table — minimal v90 schema, same shape the
-	// hook test uses.
-	if _, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS memory_versions (
-    id           TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    path         TEXT NOT NULL,
-    tier         TEXT NOT NULL CHECK (tier IN ('agent','crew','workspace','pins','learned')),
-    sha256       TEXT NOT NULL,
-    bytes        INTEGER NOT NULL,
-    written_at   TEXT NOT NULL DEFAULT (datetime('now','subsec')),
-    written_by   TEXT,
-    parent_sha   TEXT,
-    payload_ref  TEXT NOT NULL
-);`); err != nil {
-		t.Fatalf("v90 schema: %v", err)
-	}
-	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
-		"20260910205604_memory_mutation_ledger.sql")
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	blobRoot := filepath.Join(outputDir, "versions")
@@ -289,10 +264,6 @@ func TestApproveProposal_NoBlobRoot_SkipsVersioning(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS memory_versions (id TEXT PRIMARY KEY, workspace_id TEXT, path TEXT, tier TEXT, sha256 TEXT, bytes INTEGER, written_at TEXT, written_by TEXT, parent_sha TEXT, payload_ref TEXT NOT NULL)`); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 	appr, err := ApproveProposal(context.Background(), db, w, quietLogger(), proposalID, "u1", ApprovalOptions{})
@@ -316,7 +287,6 @@ func TestRejectProposal_NonPending_Returns409(t *testing.T) {
 	defer db.Close()
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
-	applyV89Schema(t, db)
 
 	proposalID, _ := seedPendingProposal(t, db, w)
 	if _, err := ApproveProposal(context.Background(), db, w, quietLogger(), proposalID, "u1", ApprovalOptions{}); err != nil {

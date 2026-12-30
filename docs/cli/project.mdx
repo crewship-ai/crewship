@@ -40,6 +40,17 @@ The three verbs written `<id-or-slug>` accept either. `/api/v1/projects/{project
 
 ## Flags
 
+### `project list`
+
+Use `crewship project list --status planned,in_progress --sort updated_at --format json`
+to see matching projects in ascending order of last update. The JSON output of
+`project list` and `project get` includes `updated_at` when available.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--status <csv>` | (all) | Match any listed project status, using the lowercase values below. Unknown statuses or sort fields return an error listing valid choices. |
+| `--sort <field>` | `name` | Sort ascending by `name`, `created_at` or `updated_at`. |
+
 ### `project create`
 
 | Flag | Default | Effect |

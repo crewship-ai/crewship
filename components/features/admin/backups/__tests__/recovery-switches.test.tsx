@@ -4,8 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 // Restore › Checks: the two switches the server accepts on an online restore
 // (restoreRequest in internal/api/backup.go). "Retry interrupted quota service maintenance"
 // (recover_services) goes with any online restore; "Discard open workbooks"
-// (discard_workbooks) only with Replace, which is not offered for a partial
-// archive. An instance archive is never restored online, so it has neither.
+// (discard_workbooks) only with a replace, which this version does not offer. An instance archive is never restored online, so it has neither.
 
 const h = vi.hoisted(() => ({ api: vi.fn(), runs: [] as unknown[], toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), info: vi.fn() } }))
 vi.mock("sonner", () => ({ toast: h.toast }))
@@ -38,14 +37,12 @@ const ctx = (over: Partial<SectionCtx> = {}): SectionCtx => ({
 })
 const bodies = (part: string) => h.api.mock.calls.filter(([u]) => String(u).includes(part)).map(([, i]) => JSON.parse(String((i as RequestInit).body ?? "{}")))
 
-async function toChecks(choice?: string) {
+async function toChecks() {
   h.api.mockImplementation((url: string, init?: RequestInit) => {
     if (String(url).endsWith("/restore/checks")) return Promise.resolve(new Response("404", { status: 404 }))
     return json(JSON.parse(String(init?.body ?? "{}")).dry_run ? { result: "ok", dry_run: true } : { result: "ok" })
   })
   render(<RestoreWizard ctx={ctx()} />)
-  if (choice) fireEvent.click(screen.getByRole("radio", { name: choice }))
-  else fireEvent.change(screen.getByLabelText("New workspace name"), { target: { value: "B copy" } })
   fireEvent.click(screen.getByRole("button", { name: "Next" }))
   fireEvent.change(screen.getByLabelText("AGE identity"), { target: { value: "AGE-SECRET-KEY-1TEST" } })
   fireEvent.click(screen.getByRole("button", { name: "Run the checks" }))
@@ -59,39 +56,16 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("Restore › Checks: the switches", () => {
-  it("under a new name: quota maintenance only, off, and sent only when on, never to the checks", async () => {
+  it("quota maintenance only, off, and sent only when on, never to the checks", async () => {
     await toChecks()
     expect(screen.getByRole("switch", { name: "Retry interrupted quota service maintenance" })).not.toBeChecked()
     expect(screen.queryByRole("switch", { name: "Discard open workbooks" })).toBeNull()
     fireEvent.click(screen.getByRole("switch", { name: "Retry interrupted quota service maintenance" }))
     fireEvent.click(screen.getByRole("button", { name: "Run the dry run" }))
     await waitFor(() => expect(bodies("/admin/backups/restore").length).toBe(1))
-    expect(bodies("/admin/backups/restore")[0]).toMatchObject({ dry_run: true, recover_services: true, as_workspace: "B copy" })
+    expect(bodies("/admin/backups/restore")[0]).toMatchObject({ dry_run: true, recover_services: true })
     expect(bodies("/admin/backups/restore")[0].discard_workbooks).toBeUndefined()
     expect(bodies("/restore/checks")[0].recover_services).toBeUndefined()
-  })
-
-  it("Replace offers Discard open workbooks, and sends it with replace", async () => {
-    await toChecks("Replace a workspace")
-    fireEvent.click(screen.getByRole("switch", { name: "Discard open workbooks" }))
-    fireEvent.click(screen.getByRole("button", { name: "Run the dry run" }))
-    await waitFor(() => expect(bodies("/admin/backups/restore").length).toBe(1))
-    expect(bodies("/admin/backups/restore")[0]).toMatchObject({ replace: true, discard_workbooks: true })
-    expect(bodies("/admin/backups/restore")[0].recover_services).toBeUndefined()
-  })
-
-  it("Replace without the switch sends no discard_workbooks: the server refuses a target with workbooks", async () => {
-    await toChecks("Replace a workspace")
-    fireEvent.click(screen.getByRole("button", { name: "Run the dry run" }))
-    await waitFor(() => expect(bodies("/admin/backups/restore").length).toBe(1))
-    expect(bodies("/admin/backups/restore")[0].discard_workbooks).toBeUndefined()
-  })
-
-  it("a partial archive is never replaced, so there is nothing to discard", () => {
-    h.runs = [run({ kind: "custom" })]
-    render(<RestoreWizard ctx={ctx()} />)
-    expect(screen.queryByRole("radio", { name: "Replace a workspace" })).toBeNull()
-    expect(screen.getByText(/Replace is not offered/)).toBeInTheDocument()
   })
 
   it("an instance archive is never restored online: command line only, no restore request, no switches", async () => {

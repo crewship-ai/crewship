@@ -7,6 +7,11 @@ func directRunPIDFile(runID string) string { return "/tmp/crewship-direct-" + ru
 // A direct exec needs a container-local process identity too. setsid isolates
 // its process group; argv and stdin are preserved, including large prompts.
 // The kernel start time protects against signalling a reused PID.
+//
+// The runtime usually starts an exec as the leader of a session of its own.
+// setsid would then have to fork and wait, and the runtime would know only that
+// waiting wrapper: ending the exec through the runtime would leave the CLI
+// running. So the CLI takes the exec's own process whenever it already leads.
 func directRunCommand(runID string, argv []string) []string {
 	return directRunCommandWithPIDFile(directRunPIDFile(runID), argv)
 }
@@ -20,7 +25,17 @@ stamp=$(awk '{print $22}' /proc/$$/stat) || exit 125
 printf '%s %s\n' "$$" "$stamp" > "$1" || exit 125
 shift
 exec "$@"`
-	return append([]string{"stdbuf", "-oL", "setsid", "--wait", "sh", "-c", script, "crewship-direct", pidFile}, argv...)
+	leads := `own=$(awk -v self="$$" '{ s = $0; sub(/^.*\) /, "", s); split(s, f, " "); print (f[3] == self && f[4] == self) }' /proc/$$/stat 2>/dev/null)
+script=$1; shift
+if [ "$own" = 1 ]; then exec sh -c "$script" crewship-direct "$@"; fi
+exec setsid --wait sh -c "$script" crewship-direct "$@"`
+	return append([]string{"stdbuf", "-oL", "sh", "-c", leads, "crewship-direct", script, pidFile}, argv...)
+}
+
+// isDirectRunCommand reports that the exec's own process becomes the CLI. In a
+// terminal session it is only a client of the session.
+func isDirectRunCommand(argv []string) bool {
+	return len(argv) > 8 && argv[0] == "stdbuf" && argv[5] == "crewship-direct"
 }
 
 // Returns before the tmux probe when a direct-exec identity exists. Missing
@@ -45,7 +60,10 @@ func managedDirectRunProbeAt(pidFile string, stop bool) string {
 var stopSignals = map[string]bool{"TERM": true, "INT": true, "KILL": true}
 
 // managedDirectRunProbeAtSignal is the probe that, with a non-empty signal,
-// first sends that signal to the run's process group. An unknown signal name
+// first sends that signal to the run's process group. The start time is field 22
+// of the stat line, read as the 20th after the name: the running program chooses
+// its name, and a space in it would shift the fields and hide the process from
+// every stop. An unknown signal name
 // falls back to TERM so a caller can never splice text into the script.
 func managedDirectRunProbeAtSignal(pidFile, sig string) string {
 	signal := ""
@@ -73,7 +91,7 @@ crewship_probe_group() {
 read -r pid stamp < '%s' || { echo UNKNOWN; exit; }
 case "$pid:$stamp" in *[!0-9:]*|:*) echo UNKNOWN; exit;; esac
 [ "$pid" -gt 1 ] 2>/dev/null && [ -n "$stamp" ] || { echo UNKNOWN; exit; }
-current=$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)
+current=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $20}')
 if [ "$current" = "$stamp" ]; then
 %screwship_probe_group "$pid"
 else

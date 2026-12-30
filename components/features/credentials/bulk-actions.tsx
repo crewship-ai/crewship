@@ -99,7 +99,10 @@ export function BulkDeleteDialog({
   const list = (names: string[]) => (names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", "))
 
   const consequences: Consequence[] = [
-    { tone: "lost", text: `${n === 1 ? targets[0].name : `${n} secrets`} ${n === 1 ? "is" : "are"} deleted for good. This cannot be undone.` },
+    { tone: "lost", text: `${n === 1 ? targets[0].name : `${n} secrets`} ${n === 1 ? "is" : "are"} deleted from Crewship. This cannot be undone.` },
+    { tone: "warn", text: n === 1
+      ? "Older backups and upgrade snapshots may still contain the value. If it leaked, revoke it at the issuing service."
+      : "Older backups and upgrade snapshots may still contain the values. If they leaked, revoke them at the issuing service." },
   ]
   if (agents.length > 0) {
     consequences.push({ tone: "warn", text: `${agents.length} agent${agents.length === 1 ? "" : "s"} lose access at the next run: ${list(agents)}.` })

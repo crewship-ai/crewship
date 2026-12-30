@@ -131,7 +131,8 @@ administrator has Word or Sheet draining or off, it reports `can_edit: false`
 and, if you have Edit, `edit_refusal: app_draining` or `app_disabled`: the
 reason a lease `acquire` would be refused with. While the server cannot open
 the document's editor, `editor_state` is `preparing`, `failed` (an administrator
-has to finish the installation) or `off`; it is left out once the editor is
+has to finish the installation, or add the earlier Word version the document
+needs) or `off`; it is left out once the editor is
 there. `connect`
 creates one session with `POST /api/v1/pages/{slug}/craft/sessions`, prints only
 its public `session_id`, then reads one JSON action per stdin line. The private

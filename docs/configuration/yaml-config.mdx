@@ -58,6 +58,11 @@ container:
                                 # CREWSHIP_QUOTA_HELPER_NAMESPACE
   default_memory_mb: 8192       # Default container memory limit
   default_cpus: 2.0             # Default container CPU limit
+  prepare_crews_ahead: true     # Build crew environments created by onboarding, and
+                                # the stock one of a new installation, before the
+                                # first message, and refresh recently used crews
+                                # after a start. Env override:
+                                # CREWSHIP_PREPARE_CREWS_AHEAD
   sidecar_enabled: false        # Enable sidecar proxy for credential injection
   sidecar_binary_path: ""       # Host path to crewship-sidecar, bind-mounted into
                                 # every crew container. Empty = autodetect next to
@@ -72,7 +77,8 @@ container:
                                 # runc only; a listed crew that cannot be fenced
                                 # does not start. Empty = off.
                                 # Env override: CREWSHIP_EGRESS_FENCE_CREWS (comma list)
-  crew_network_all: false       # Give each crew its own Docker bridge. Turning this
+  # crew_network_all: true      # Give each crew its own Docker bridge. Not set: crews
+                                # share one network. Turning this
                                 # off restores crew_network_crews. Requires native
                                 # crewshipd and a local daemon. Running crews move
                                 # on runtime replacement in either direction.
@@ -226,7 +232,7 @@ server:
   shutdown_timeout: 10s
 ```
 
-The `shutdown_timeout` controls how long the server waits for in-flight requests to complete during graceful shutdown. The server port must be between 1 and 65535.
+The `shutdown_timeout` controls how long the server waits for in-flight requests to complete during graceful shutdown. The limit applies to up to three steps one after another. If you raise it above `10s`, also raise the time your service manager allows for stopping by three times the difference: `stop_grace_period` in Docker Compose or `TimeoutStopSec` in systemd. See [Time to stop](/guides/install#time-to-stop). The server port must be between 1 and 65535.
 
 ### Container
 
@@ -371,7 +377,7 @@ Set env vars only when you need to override a default (different port, external 
 server:
   host: "0.0.0.0"
   port: 8080
-  shutdown_timeout: 30s
+  shutdown_timeout: 10s
 
 container:
   provider: "docker"

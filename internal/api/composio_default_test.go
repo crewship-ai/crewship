@@ -24,9 +24,8 @@ func TestEnsureDefault_SingleUser_AutoDerive(t *testing.T) {
 		`{"items":[{"id":"ac_gm","name":"gmail-x","status":"ENABLED","toolkit":{"slug":"gmail"}}]}`,
 		`{"items":[{"id":"ca_1","user_id":"user-a","status":"ACTIVE","toolkit":{"slug":"gmail"},"auth_config":{"id":"ac_gm","auth_scheme":"OAUTH2","is_composio_managed":true}}]}`)
 
-	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{
-		Enabled: true, APIKey: "ak_test", BaseURL: srv.URL, DefaultConnector: true,
-	})
+	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{BaseURL: srv.URL, DefaultConnector: true})
+	composioOwnKey(t, db, "ak_test")
 
 	req := withWorkspaceUser(httptest.NewRequest("PUT", "/", nil), userID, wsID, "OWNER")
 	gotUser, gotServer, err := h.ensureDefaultComposioServer(req, wsID, "")
@@ -68,9 +67,8 @@ func TestEnsureDefault_MultipleUsers_Errors(t *testing.T) {
 			{"id":"ca_2","user_id":"user-b","status":"ACTIVE","toolkit":{"slug":"gmail"},"auth_config":{"id":"ac_gm"}}
 		]}`)
 
-	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{
-		Enabled: true, APIKey: "ak_test", BaseURL: srv.URL, DefaultConnector: true,
-	})
+	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{BaseURL: srv.URL, DefaultConnector: true})
+	composioOwnKey(t, db, "ak_test")
 
 	req := withWorkspaceUser(httptest.NewRequest("PUT", "/", nil), userID, wsID, "OWNER")
 	_, _, err := h.ensureDefaultComposioServer(req, wsID, "")
@@ -93,9 +91,8 @@ func TestEnsureDefault_ZeroUsers_Errors(t *testing.T) {
 	wsID := seedTestWorkspace(t, db, userID)
 
 	srv := fakeComposioAPI(t, `{"items":[]}`, `{"items":[]}`)
-	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{
-		Enabled: true, APIKey: "ak_test", BaseURL: srv.URL, DefaultConnector: true,
-	})
+	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{BaseURL: srv.URL, DefaultConnector: true})
+	composioOwnKey(t, db, "ak_test")
 
 	req := withWorkspaceUser(httptest.NewRequest("PUT", "/", nil), userID, wsID, "OWNER")
 	_, _, err := h.ensureDefaultComposioServer(req, wsID, "")
@@ -125,9 +122,8 @@ func TestEnsureDefault_ExplicitUser_Overrides(t *testing.T) {
 			{"id":"ca_2","user_id":"user-b","status":"ACTIVE","toolkit":{"slug":"gmail"},"auth_config":{"id":"ac_gm"}}
 		]}`)
 
-	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{
-		Enabled: true, APIKey: "ak_test", BaseURL: srv.URL, DefaultConnector: true,
-	})
+	h := NewComposioHandler(db, newComposioTestLogger(), &config.ComposioConfig{BaseURL: srv.URL, DefaultConnector: true})
+	composioOwnKey(t, db, "ak_test")
 
 	req := withWorkspaceUser(httptest.NewRequest("PUT", "/", nil), userID, wsID, "OWNER")
 	gotUser, gotServer, err := h.ensureDefaultComposioServer(req, wsID, "user-b")

@@ -52,11 +52,14 @@ func TestHumanAccountLifecycleAtDeferredExecution(t *testing.T) {
 					t.Fatal(rec.Status)
 				}
 			} else {
-				mode := ModeRun
+				mode, started := ModeRun, TriggeredViaManual
+				if queued.InvokingUserID == "" {
+					started = TriggeredViaWebhook
+				}
 				if scenario == "dry-run" {
 					mode = ModeDryRun
 				}
-				res, err := exec.Run(t.Context(), RunInput{PipelineID: queued.PipelineID, WorkspaceID: queued.WorkspaceID, InvokingUserID: queued.InvokingUserID, InvocationAuthority: queued.InvocationAuthority, Mode: mode})
+				res, err := exec.Run(t.Context(), RunInput{PipelineID: queued.PipelineID, WorkspaceID: queued.WorkspaceID, InvokingUserID: queued.InvokingUserID, InvocationAuthority: queued.InvocationAuthority, Mode: mode, TriggeredVia: started})
 				if scenario == "dry-run" {
 					if err != nil || res == nil || res.Status != "DRY_RUN_OK" {
 						t.Fatalf("dry-run compatibility: %+v %v", res, err)

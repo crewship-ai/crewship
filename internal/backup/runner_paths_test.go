@@ -118,7 +118,7 @@ func TestCreateBackup_RejectsNonAdminRole(t *testing.T) {
 func TestRestoreBackup_RejectsMissingPath(t *testing.T) {
 	ctx := context.Background()
 	target := openMigratedDB(t)
-	_, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	_, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "Path") {
@@ -129,7 +129,7 @@ func TestRestoreBackup_RejectsMissingPath(t *testing.T) {
 func TestRestoreBackup_RejectsMissingActor(t *testing.T) {
 	ctx := context.Background()
 	target := openMigratedDB(t)
-	_, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	_, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path: "/tmp/anything.tar.zst",
 	})
 	if err == nil || !strings.Contains(err.Error(), "Actor") {
@@ -140,7 +140,7 @@ func TestRestoreBackup_RejectsMissingActor(t *testing.T) {
 func TestRestoreBackup_RejectsNonAdmin(t *testing.T) {
 	ctx := context.Background()
 	target := openMigratedDB(t)
-	_, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	_, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:  "/tmp/anything.tar.zst",
 		Actor: backup.Actor{UserID: "u_viewer", Role: "VIEWER"},
 	})
@@ -152,7 +152,7 @@ func TestRestoreBackup_RejectsNonAdmin(t *testing.T) {
 func TestRestoreBackup_RejectsMissingBundleFile(t *testing.T) {
 	ctx := context.Background()
 	target := openMigratedDB(t)
-	_, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	_, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:  t.TempDir() + "/nope.tar.zst",
 		Actor: backup.Actor{UserID: "u_admin", Role: "ADMIN"},
 	})
@@ -179,7 +179,7 @@ func TestCreateRestore_RoundTripScopeLevels(t *testing.T) {
 				WorkspaceID: workspaceID,
 				Level:       level,
 				OutputDir:   t.TempDir(),
-				Actor:       backup.Actor{UserID: "u_admin", Email: "a@b", Role: "ADMIN"},
+				Actor:       backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 				NoEncrypt:   true,
 			})
 			if err != nil {
@@ -190,10 +190,10 @@ func TestCreateRestore_RoundTripScopeLevels(t *testing.T) {
 			}
 
 			target := openMigratedDB(t)
-			restoreRes, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+			restoreRes, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 				Path:    res.Path,
 				Replace: true,
-				Actor:   backup.Actor{UserID: "u_admin", Email: "a@b", Role: "ADMIN"},
+				Actor:   backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"},
 			})
 			if err != nil {
 				t.Fatalf("restore level=%s: %v", level, err)

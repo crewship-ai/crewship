@@ -40,7 +40,7 @@ func admissionTestConfig() *config.Config {
 func TestDockerProviderConfig_CarriesTheAdmissionGateAndEveryField(t *testing.T) {
 	gate := noopGate{}
 	cfg := admissionTestConfig()
-	cfg.Container.CrewNetworkAll = true
+	cfg.Container.CrewNetworkAll = new(true)
 	cfg.Container.CrewNetworkCrews = []string{"pilot"}
 	cfg.Container.CrewNetworkPool = "10.231.0.0/20"
 	got := dockerProviderConfig(cfg, gate)

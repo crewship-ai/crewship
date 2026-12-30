@@ -157,7 +157,7 @@ func TestLLMRunner_ProviderForWorkspace_QueryError(t *testing.T) {
 		t.Errorf("expected query error, got %v", err)
 	}
 	// And resolveAgentSystemPrompt's generic error path too.
-	if _, _, err := r.resolveAgentSystemPrompt(context.Background(), "crew-a", "worker"); err == nil || !strings.Contains(err.Error(), "resolve agent") {
+	if _, _, err := r.resolveAgentSystemPrompt(context.Background(), "ws1", "crew-a", "worker"); err == nil || !strings.Contains(err.Error(), "resolve agent") {
 		t.Errorf("expected resolve error, got %v", err)
 	}
 }

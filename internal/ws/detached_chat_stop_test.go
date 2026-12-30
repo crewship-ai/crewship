@@ -14,12 +14,12 @@ func TestCancelWithoutLiveRunStopsDetachedTurn(t *testing.T) {
 		t.Run(map[bool]string{true: "stopped", false: "nothing-to-stop"}[stopped], func(t *testing.T) {
 			hub := newRunningHub(t)
 			calls := make(chan [2]string, 1)
-			hub.SetDetachedChatStopper(func(ctx context.Context, userID, chatID string) bool {
+			hub.SetDetachedChatStopper(func(ctx context.Context, userID, chatID string) (bool, string) {
 				if _, ok := ctx.Deadline(); !ok {
 					t.Error("detached stop runs without a deadline")
 				}
 				calls <- [2]string{userID, chatID}
-				return stopped
+				return stopped, ""
 			})
 			c := newClient(t, hub, "u1")
 			requestCancel(c, "s1", "stop-1")

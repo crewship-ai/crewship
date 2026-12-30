@@ -2436,3 +2436,13 @@ mark[data-highlight="pink"] { background-color: var(--doc-mark-pink); }
   white-space: nowrap;
 }
 .ProseMirror-selectednode.document-chip { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+/* A page the browser brought back from its history, until the server says who is signed in (hooks/use-auth.tsx).
+   Covers dialogs and frames too. */
+html[data-return-check] body *:not([data-return-check-notice]):not([data-return-check-notice] *) {
+  visibility: hidden !important;
+  transition: none !important;
+}
+html[data-return-check] [data-return-check-notice] {
+  visibility: visible;
+}

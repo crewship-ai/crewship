@@ -84,6 +84,8 @@ const BASE_ESCALATION: Escalation = {
   second_approver_required: false,
   second_approver_by_workspace: false,
   second_approver_by_tier: false,
+  second_approver_owner_unknown: false,
+  second_approver_requester_unknown: false,
   security_level_label: null,
 }
 
@@ -238,14 +240,54 @@ describe("the notice names the requesting agent, not the sender", () => {
   })
 })
 
+describe("what is left for whoever reads the notice", () => {
+  afterEach(cleanup)
+  const L4 = { second_approver_required: true, second_approver_by_tier: true, security_level_label: "L4 · critical" }
+
+  it.each(["access", "execute"])("says who may only deny a Keeper request (%s)", (request_type) => {
+    renderInbox({ ...L4, payload: { request_type, request_id: "kr_1", agent_name: "Riley" } })
+    const notice = screen.getByTestId("escalation-four-eyes")
+    expect(notice).toHaveTextContent("answers for @Riley can deny this request, but can’t approve it. Another Owner or Admin has to approve it.")
+    expect(notice).toHaveTextContent("Invite another Owner or Admin to the workspace.")
+  })
+
+  it("says who may only reject an escalation", () => {
+    renderInbox(L4)
+    expect(screen.getByTestId("escalation-four-eyes")).toHaveTextContent("Whoever started the run, set up what started it or answers for @casey can reject this request, but can’t approve it.")
+  })
+
+  it("tells a lone owner to invite somebody, and promises nothing of the level", () => {
+    renderInbox(L4)
+    const notice = screen.getByTestId("escalation-four-eyes")
+    expect(notice).toHaveTextContent("Nobody else here? Invite another Owner, Admin or Manager to the workspace.")
+    expect(notice).not.toHaveTextContent(/lower/i)
+  })
+
+  it("leads to the agent's settings when nobody answered for it", () => {
+    renderInbox({ ...L4, second_approver_owner_unknown: true, requesting_agent_slug: "casey" })
+    const notice = screen.getByTestId("escalation-four-eyes")
+    expect(notice).toHaveTextContent("Nobody can approve this")
+    expect(notice).toHaveTextContent("Then reject this request and let @casey ask again.")
+    expect(screen.getByRole("link", { name: "the agent’s settings" })).toHaveAttribute("href", "/crews?agent=casey&tab=settings")
+    expect(notice).not.toHaveTextContent(/invite|has to approve/i)
+  })
+
+  it("says to save the trigger again when it is not recorded who asked", () => {
+    renderInbox({ ...L4, second_approver_requester_unknown: true, payload: { request_type: "access", request_id: "kr_1", agent_name: "Riley" } })
+    const notice = screen.getByTestId("escalation-four-eyes")
+    expect(notice).toHaveTextContent("It is not recorded who asked for this. You can deny it and let @Riley ask again.")
+    expect(notice).toHaveTextContent("a schedule, a webhook or an automation")
+    expect(notice).not.toHaveTextContent(/invite|has to approve/i)
+  })
+})
+
 describe("four-eyes notices with incomplete identity metadata", () => {
   afterEach(cleanup)
 
   it.each([true, false])("keeps the tier requirement explicit without a tier label (workspace rule: %s)", (byWorkspace) => {
     render(<FourEyesNotice required byWorkspace={byWorkspace} byTier securityLevelLabel={null} />)
     const notice = screen.getByTestId("escalation-four-eyes")
-    expect(notice).toHaveTextContent("Whoever owns the agent that raised this")
-    expect(notice).toHaveTextContent("approve, reject or redirect")
+    expect(notice).toHaveTextContent("answers for the agent can reject this request")
     expect(notice).toHaveTextContent(byWorkspace ? "require one regardless of that setting" : "require one anyway")
     expect(notice).not.toHaveTextContent("undefined")
     expect(notice).not.toHaveTextContent("null")

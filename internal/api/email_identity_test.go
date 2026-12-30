@@ -153,7 +153,7 @@ func TestGoogleSignIn_RefusesAnAmbiguousAddress(t *testing.T) {
 	mustExec(t, h.db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
 	mustExec(t, h.db, `INSERT INTO users (id, email) VALUES ('g-a', 'gee@ex.com'), ('g-b', 'Gee@Ex.com')`)
 	req := httptest.NewRequest("GET", "/api/v1/auth/google/callback", nil)
-	_, err := h.findOrCreateUser(req, googleUserInfo{Sub: "sub-gee", Email: "GEE@EX.COM", Name: "Gee"}, &oauth2.Token{AccessToken: "at", Expiry: time.Now().Add(time.Hour)})
+	_, err := h.findOrCreateUser(req, googleUserInfo{Sub: "sub-gee", Email: "GEE@EX.COM", EmailVerified: true, Name: "Gee"}, &oauth2.Token{AccessToken: "at", Expiry: time.Now().Add(time.Hour)})
 	if !errors.Is(err, errGoogleEmailAmbiguous) {
 		t.Fatalf("findOrCreateUser = %v, want the ambiguous-address refusal", err)
 	}
@@ -163,7 +163,7 @@ func TestGoogleSignIn_RefusesAnAmbiguousAddress(t *testing.T) {
 	}
 	// A legacy mixed-case account alone is that person.
 	mustExec(t, h.db, `INSERT INTO users (id, email) VALUES ('g-legacy', 'Legacy.G@Ex.com')`)
-	if id, err := h.findOrCreateUser(req, googleUserInfo{Sub: "sub-legacy", Email: "legacy.g@ex.com"}, &oauth2.Token{AccessToken: "at", Expiry: time.Now().Add(time.Hour)}); err != nil || id != "g-legacy" {
+	if id, err := h.findOrCreateUser(req, googleUserInfo{Sub: "sub-legacy", Email: "legacy.g@ex.com", EmailVerified: true}, &oauth2.Token{AccessToken: "at", Expiry: time.Now().Add(time.Hour)}); err != nil || id != "g-legacy" {
 		t.Fatalf("legacy account = %q (err %v), want g-legacy", id, err)
 	}
 }

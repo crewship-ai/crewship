@@ -194,6 +194,10 @@ func (s *Server) handleStandup(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
 		return
 	}
+	r, ok := s.routeCaller(w, r)
+	if !ok {
+		return
+	}
 
 	since := r.URL.Query().Get("since")
 

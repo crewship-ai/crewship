@@ -51,7 +51,7 @@ func TestArtifactFeedbackBackupPreservesThreadsWithoutRuntimeAuthority(t *testin
 			if fork {
 				opts.AsWorkspace = "feedback-fork"
 			}
-			if _, err := backup.RestoreBackup(t.Context(), target, opts); err != nil {
+			if _, err := backup.RestoreConfirmed(t.Context(), target, opts); err != nil {
 				t.Fatal(err)
 			}
 			var threads int

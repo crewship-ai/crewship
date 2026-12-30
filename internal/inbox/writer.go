@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -564,6 +565,12 @@ func ResolveByPipeline(ctx context.Context, db *sql.DB, logger *slog.Logger, wor
 	}
 }
 
+// OriginKey is the payload field that only run retention writes: where the text
+// of an item came from, once its run is gone (chataudience.KeepInboxOrigins).
+// It decides who reads the text, so no producer may set it, and new text on a
+// card does not inherit it.
+const OriginKey = "run_origin"
+
 // marshalPayload is Insert/Upsert/WriteThreaded's shared encoding for
 // Item.Payload — '{}' on nil or a marshal failure, matching the convention
 // every existing caller already depends on (a producer that races a bad
@@ -571,6 +578,10 @@ func ResolveByPipeline(ctx context.Context, db *sql.DB, logger *slog.Logger, wor
 func marshalPayload(payload map[string]interface{}) []byte {
 	if payload == nil {
 		return []byte("{}")
+	}
+	if _, set := payload[OriginKey]; set {
+		payload = maps.Clone(payload)
+		delete(payload, OriginKey)
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -605,6 +616,7 @@ func marshalActions(actions []Action) []byte {
 func mergeJSONObjects(baseJSON, incomingJSON string) string {
 	base := map[string]interface{}{}
 	_ = json.Unmarshal([]byte(baseJSON), &base)
+	delete(base, OriginKey)
 	incoming := map[string]interface{}{}
 	_ = json.Unmarshal([]byte(incomingJSON), &incoming)
 	for k, v := range incoming {

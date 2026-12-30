@@ -175,9 +175,11 @@ func validateDAG(dsl *DSL) error {
 // same identity inside the runDAG loop and inside executeOneStep —
 // otherwise the type assertion `f.(*dagStepFailure)` would mismatch.
 type dagStepFailure struct {
-	stepID    string
-	message   string
-	isCostCap bool
+	stepID  string
+	message string
+	// unreportedStop is RunResult.unreportedStop of the step.
+	unreportedStop bool
+	isCostCap      bool
 }
 
 // runDAG schedules the steps as a DAG: ready steps (all Needs
@@ -386,6 +388,7 @@ func (e *Executor) runDAG(
 
 		if f := firstErr.Load(); f != nil {
 			fail := f.(*dagStepFailure)
+			result.unreportedStop = fail.unreportedStop
 			return e.failRun(ctx, in, emit, result, fail.stepID, fail.message, true, startedAt), nil
 		}
 	}
@@ -535,7 +538,7 @@ func (e *Executor) executeOneStep(
 		resMu.Lock()
 		result.CostUSD += stepCost
 		resMu.Unlock()
-		f := &dagStepFailure{stepID: step.ID, message: stepErr.Error()}
+		f := &dagStepFailure{stepID: step.ID, message: stepErr.Error(), unreportedStop: unreportedStop(stepErr)}
 		firstErr.CompareAndSwap(nil, f)
 		dagCancel()
 		return

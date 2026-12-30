@@ -42,18 +42,20 @@ func TestMisePreflightRejectsMissingInstallation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mise"), []byte("#!/bin/sh\nprintf 'glab 999.0.0 (missing)\\n'\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	var printed string
 	run := func(_ctx context.Context, _id string, cmd []string, _user string, _env []string) (string, int, error) {
 		c := exec.Command(cmd[0], cmd[1:]...)
 		c.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
 		out, err := c.CombinedOutput()
+		printed = string(out)
 		if e, ok := err.(*exec.ExitError); ok {
 			return string(out), e.ExitCode(), nil
 		}
 		return string(out), 0, err
 	}
 	err := verifyMiseShims(context.Background(), "fixture", run)
-	if !errors.Is(err, ErrMiseInstallFailed) || !strings.Contains(err.Error(), "missing mise installations: glab 999.0.0") {
-		t.Fatalf("expected actionable failed preflight, got %v", err)
+	if !errors.Is(err, ErrMiseInstallFailed) || !strings.Contains(printed, "missing mise installations: glab 999.0.0") {
+		t.Fatalf("expected a failed preflight, got %v, printed %q", err, printed)
 	}
 }
 

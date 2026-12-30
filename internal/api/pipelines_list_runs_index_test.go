@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // A routine's run list seeks idx_journal_ws_pipeline_ts instead of reading
@@ -44,7 +46,8 @@ func TestPipelineListRuns_UsesPipelineIndexAndSkipsMalformedPayloads(t *testing.
 		t.Fatalf("entries = %+v, want only je-run", got)
 	}
 
-	rows, err := h.db.Query(`EXPLAIN QUERY PLAN `+pipelineRunEntriesSQL, wsID, "pipeline.%", "pl-idx", 50)
+	args := append(chataudience.JournalTextWithheldArgs("u"), wsID, "pipeline.%", "pl-idx")
+	rows, err := h.db.Query(`EXPLAIN QUERY PLAN `+pipelineRunEntriesSQL, append(append(args, chataudience.JournalTextReadArgs("u")...), 50)...)
 	if err != nil {
 		t.Fatal(err)
 	}

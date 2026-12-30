@@ -6,7 +6,8 @@ stability: stable
 tag: Stable
 ---
 
-This page is for users who used the earlier `pipelines` API or CLI before the [Routines](/guides/routines) feature was finalized. **TL;DR: nothing breaks.** The user-facing label changed from "Pipeline" to "Routine", but every backend identifier — table, package, route paths, journal types, WS event types, command-line aliases — stays the same. Existing scripts, agents, and saved pipelines keep working.
+The CLI now calls pipelines **routines**. The `pipeline` alias and API paths
+still work. Check scripts that save definitions or run pinned versions.
 
 ## What changed
 
@@ -50,7 +51,8 @@ Beyond the rename itself, the same release shipped the following net-new capabil
 
 ### Versioning
 
-- **Immutable history + rollback** — every save creates a new `pipeline_versions` row (v79). `crewship routine versions <slug>`, `crewship routine rollback <slug> --to N`.
+- Saving a draft leaves version history unchanged. Use `crewship routine versions <slug>` to inspect published versions. A workspace owner or admin can [roll back](/guides/routines#versioning-+-rollback).
+- A schedule, webhook or run pinned to an older version needs approval for that version. Review it before running `crewship routine approve <slug> --version <n>`.
 
 ### Step types
 
@@ -94,17 +96,17 @@ Nothing to change. `pipeline` is a cobra alias on the top-level command, so `cre
 
 ### "I'm using the API"
 
-Nothing to change. All `/api/v1/.../pipelines/*` route paths are unchanged. The new endpoints (`/api/v1/workspaces/{ws}/pipelines/save` for UI authoring + `/api/v1/workspaces/{ws}/pipeline-schedules`, `/api/v1/workspaces/{ws}/pipeline-webhooks` etc.) are additive.
-
-The `/test_run` response now includes a `save_token` field (omitempty); legacy clients that ignore unknown fields see no change.
+Keep the `/api/v1/workspaces/{workspaceId}/pipelines` routes. When saving a
+routine, send the `save_token` from a successful `/test_run` to `/save` within
+five minutes, with the same user, workspace and definition. A timestamp
+alone fails with `422`. The CLI handles this for `crewship routine save`.
 
 ### "My agents author pipelines via the sidecar"
 
-Nothing to change. The sidecar `localhost:9119/pipelines/*` paths are unchanged. The agent system prompt now says `[AVAILABLE ROUTINES]` instead of `[AVAILABLE PIPELINES]`, but agents read the bracket label as a section header, not a method name — they still POST to `/pipelines/save` and `/pipelines/{slug}/run`.
-
-<Tip>
-If you have skills or agent personas that explicitly mention "pipeline" in their prompts, consider updating them to "routine" for user-facing consistency. The agents themselves don't care — but humans reading agent transcripts will see "I created a pipeline" vs "I created a routine".
-</Tip>
+When an agent calls `/pipelines/save`, the sidecar runs the internal
+`test_run` first and forwards its `save_token` with the definition.
+The internal save returns `422` without a valid token for that workspace,
+authoring crew and definition. Agents cannot skip this check.
 
 ### "I have a saved bundle export from before the rename"
 
@@ -125,7 +127,8 @@ Five migrations land in this release:
 All migrations apply automatically on first boot of a server with the new binary. Backup integrity is preserved — `crewship backup create` includes the new tables. Rollback path: `restore.go` for v78 returns nil (data-bearing tables can't be partial-rolled-back); for downstream rollback use the archive snapshot from before the upgrade.
 
 <Warning>
-Multi-instance dev (`/opt/crewship_N` ports 808N) shares a single SQLite file by default. Migrations run once on first-instance boot. If you have stale instances on older binaries, restart them in version order so they don't try to apply already-applied migrations.
+`dev.sh` gives each checkout its own data directory by default. Check which
+installation you are upgrading before setting `CREWSHIP_HOME` or `CREWSHIP_DATA_DIR`.
 </Warning>
 
 ## Tier override behavior change

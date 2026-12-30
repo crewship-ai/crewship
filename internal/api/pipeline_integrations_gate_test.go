@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
 // seedComposioServer inserts a workspace_mcp_servers row shaped like the
@@ -24,9 +26,11 @@ func seedComposioServer(t *testing.T, db *sql.DB, wsID, agentID, toolkit string)
 		serverID, wsID, name, display); err != nil {
 		t.Fatalf("seed composio server: %v", err)
 	}
+	mustExec(t, db, `INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, created_by)
+		VALUES (?, ?, ?, 'enc', 'API_KEY', 'CUSTOM', 'WORKSPACE', (SELECT id FROM users LIMIT 1))`, "cred_"+serverID, wsID, "cred_"+serverID)
 	if _, err := db.Exec(`INSERT INTO agent_mcp_bindings
-		(id, agent_id, mcp_server_id, mcp_server_scope, cred_type, cred_header, enabled, created_at)
-		VALUES (?, ?, ?, 'workspace', 'api_key', 'x-api-key', 1, datetime('now'))`,
+		(id, agent_id, mcp_server_id, mcp_server_scope, credential_id, cred_type, cred_header, enabled, created_at)
+		VALUES (?, ?, ?, 'workspace', 'cred_' || ?3, 'api_key', 'x-api-key', 1, datetime('now'))`,
 		"bind_"+serverID, agentID, serverID); err != nil {
 		t.Fatalf("seed composio binding: %v", err)
 	}
@@ -54,8 +58,8 @@ func TestComposioToolkitFromServer(t *testing.T) {
 		{"Some other server", "legacy-server", ""},
 	}
 	for _, c := range cases {
-		if got := composioToolkitFromServer(c.display, c.name); got != c.want {
-			t.Errorf("composioToolkitFromServer(%q,%q) = %q, want %q", c.display, c.name, got, c.want)
+		if got := pipeline.ComposioToolkit(c.display, c.name); got != c.want {
+			t.Errorf("pipeline.ComposioToolkit(%q,%q) = %q, want %q", c.display, c.name, got, c.want)
 		}
 	}
 }
@@ -85,8 +89,8 @@ func TestResolveCrewIntegrations_DefaultConnectorWildcard(t *testing.T) {
 	h, _, wsID := newPipelineHandlerForCRUDTest(t)
 	crewID := seedCrewRow(t, h.db, "crew_ig2", wsID, "Ops", "ops")
 	_ = seedAgentRow(t, h.db, "ag_ig2", wsID, crewID, "Max", "max", "LEAD")
-	if _, err := h.db.Exec(`INSERT INTO composio_settings (workspace_id, encrypted_api_key, default_user_id, default_mcp_server_id)
-		VALUES (?, 'enc', 'user-x', 'srv-x')`, wsID); err != nil {
+	if _, err := h.db.Exec(`INSERT INTO composio_settings (workspace_id, encrypted_api_key, label, default_user_id, default_mcp_server_id)
+		VALUES (?, 'enc', '', 'user-x', 'srv-x')`, wsID); err != nil {
 		t.Fatalf("seed composio settings: %v", err)
 	}
 	set, err := resolveCrewIntegrations(context.Background(), h.db, wsID, crewID)
@@ -171,7 +175,7 @@ func TestRunGate_NoOpWhenNoneDeclared(t *testing.T) {
 	}
 }
 
-func TestRunGate_FailOpenOnResolverError(t *testing.T) {
+func TestRunGate_ResolverErrorStartsNothing(t *testing.T) {
 	h, userID, wsID := newPipelineHandlerForCRUDTest(t)
 	runner := &stubRunner{output: "ok"}
 	h.SetRunner(runner)
@@ -187,11 +191,16 @@ func TestRunGate_FailOpenOnResolverError(t *testing.T) {
 
 	rr := httptest.NewRecorder()
 	h.Run(rr, covPE2Req(t, "POST", "/x", `{"inputs":{}}`, userID, wsID, "fop"))
-	if rr.Code == http.StatusUnprocessableEntity {
-		t.Fatalf("fail-open expected: a resolver error must allow the run, got 422; body=%s", rr.Body.String())
+	// Not 422: nobody knows that an integration is missing.
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body=%s", rr.Code, rr.Body.String())
 	}
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (fail-open); body=%s", rr.Code, rr.Body.String())
+	if !strings.Contains(rr.Body.String(), `"start_check_failed"`) {
+		t.Errorf("body = %s", rr.Body.String())
+	}
+	var runs int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM pipeline_runs`).Scan(&runs); err != nil || runs != 0 {
+		t.Errorf("%d runs (%v), want none", runs, err)
 	}
 }
 

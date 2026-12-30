@@ -14,7 +14,7 @@ latest one.
 
 <Note>
 Artifact projects are **on by default** through the `artifact_projects`
-feature flag. A workspace manager can turn them off for one workspace
+feature flag. A workspace owner or admin can turn them off for one workspace
 (`crewship feature-flag disable artifact_projects`), and an instance admin for
 every workspace without an override (see
 [Turning Projects off](/configuration/artifacts#turning-projects-off)). While
@@ -128,8 +128,9 @@ and publish again.
 
 ## Sharing
 
-A new project is private to its owner. `share` pins one retained version as
-the version everyone else reads:
+A new project starts private. Trusted [workspace owners and admins](/guides/artifacts/sharing-and-access#workspace-owners-and-admins)
+can read even unshared versions. Crewship records those reads in the audit log.
+Use `share` to pin the version readers with Read or Comment access see.
 
 ```bash
 crewship page artifact share demo --base-version 3 --version 2

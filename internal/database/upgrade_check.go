@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
-
-	"github.com/crewship-ai/crewship/internal/diskusage"
 )
 
 // UpgradeCheck contains only fixed labels and aggregate numbers. Never forward
@@ -16,6 +16,7 @@ type UpgradeCheck struct {
 	Blocked        bool             `json:"blocked"`
 	Complete       bool             `json:"complete"`
 	DatabaseBytes  uint64           `json:"database_bytes"`
+	RequiredBytes  uint64           `json:"required_bytes"` // free space for the snapshot
 	AvailableBytes uint64           `json:"available_bytes"`
 	Findings       []UpgradeFinding `json:"findings"`
 }
@@ -72,8 +73,11 @@ func upgradeLedger(ctx context.Context, tx *sql.Tx) (map[int]bool, error) {
 				continue
 			}
 		}
-		if !known || expected != name {
+		if !known {
 			return nil, errors.New("migration ledger does not match this build")
+		}
+		if expected != name {
+			return nil, versionCollision(version, name, expected)
 		}
 		applied[version] = true
 	}
@@ -118,6 +122,40 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string) UpgradeCheck {
 			r.add(q.code, "warning", n, q.action)
 		}
 	}
+	// A previous suspension can leave the instance without an administrator
+	// even when this upgrade changes no accounts.
+	var accounts []SetupLinkAccount
+	if !applied[setupLinkAccountsVersion] {
+		accounts, err = SetupLinkAccounts(ctx, tx)
+	}
+	var administrator AdministratorSignIn
+	if err == nil {
+		administrator, err = administratorWarningLeft(ctx, tx, accounts)
+	}
+	var suspended int64
+	for _, a := range accounts {
+		if a.Suspend {
+			suspended++
+		}
+	}
+	if err != nil {
+		r.incomplete("suspended_accounts")
+	}
+	timing := "After the upgrade "
+	if applied[setupLinkAccountsVersion] {
+		timing = "Currently, "
+	}
+	switch administrator {
+	case NoAdministratorSignsIn:
+		r.add("no_administrator_left", "warning", 1, timing+"no instance administrator can sign in. Have access to the server ready and run there: "+RestoreAccountCommand)
+	case NoAdministratorNamed:
+		r.add("no_administrator_left", "warning", 1, timing+"there is no instance administrator. Have access to the server ready. "+NameAdministratorAdvice)
+	case AdministratorUnconfirmed:
+		r.add("administrator_unconfirmed", "warning", 1, timing+"the instance administrators who are left sign in only through another service, which was not checked. Have access to the server ready. If none of them gets in, run there: "+RestoreAccountCommand)
+	}
+	if suspended > 0 {
+		r.add("suspended_accounts", "warning", suspended, "The upgrade suspends these accounts until an instance administrator checks each person. List them first: crewship doctor setup-links")
+	}
 	// dbstat reports pages belonging to the journal table, excluding indexes.
 	for _, q := range []struct{ code, query, action string }{
 		{"journal_rows", "SELECT count(*) FROM journal_entries", "Journal entries in this snapshot."},
@@ -130,21 +168,35 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string) UpgradeCheck {
 			r.add(q.code, "info", n, q.action)
 		}
 	}
-	var pages, size uint64
-	space, err := diskusage.Usage(path)
-	if err != nil || tx.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages) != nil || tx.QueryRowContext(ctx, "PRAGMA page_size").Scan(&size) != nil {
-		r.incomplete("storage")
-	} else {
-		r.DatabaseBytes = pages * size
-		r.AvailableBytes = space.FreeBytes
-		if space.FreeBytes < r.DatabaseBytes {
-			r.add("snapshot_space", "warning", 1, "Allow space for a full backup, WAL growth and temporary indexes before upgrading.")
-		}
-	}
+	checkUpgradeSpace(ctx, tx, path, &r)
 	if ctx.Err() != nil {
 		r.incomplete("snapshot")
 	}
 	return r
+}
+
+// checkUpgradeSpace counts as the upgrade itself does. The snapshot is written
+// beside the database, so the space of that folder matters.
+func checkUpgradeSpace(ctx context.Context, tx *sql.Tx, path string, r *UpgradeCheck) {
+	size, need, err := snapshotRoom(ctx, tx)
+	if err == nil {
+		_, err = os.Stat(path)
+	}
+	var free int64
+	if err == nil {
+		free, err = freeBytes(filepath.Dir(path))
+	}
+	if err != nil {
+		r.incomplete("storage")
+		return
+	}
+	r.DatabaseBytes, r.RequiredBytes, r.AvailableBytes = uint64(size), uint64(need), uint64(free)
+	switch {
+	case free < need:
+		r.add("snapshot_space", "warning", 1, "The upgrade will not start: its snapshot needs the size of the database and 16 MiB. Free more than that, also for WAL growth, temporary indexes and one more temporary copy after an interrupted start.")
+	case free < need+size:
+		r.add("snapshot_space_restart", "warning", 1, "There is room for one snapshot only. If the first start is interrupted right after it, the next start needs room for one more temporary copy of the whole database. Allow space for WAL growth and temporary indexes too.")
+	}
 }
 
 func checkUpgradeConflicts(ctx context.Context, tx *sql.Tx, applied map[int]bool, r *UpgradeCheck) {

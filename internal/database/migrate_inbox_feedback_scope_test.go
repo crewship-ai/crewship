@@ -14,7 +14,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -22,22 +21,11 @@ import (
 func TestMigrate_InboxFeedbackScope_UpgradeWithExistingRows(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	db, err := Open("file:" + filepath.Join(dir, "pre-scoping.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := openBeforeMigration(t, 20260924132900)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 
-	// The schema as it shipped immediately before the scoping
-	// migrations (20260922182944 is the last older stamp in the
-	// registry; 20260924141200/1 are the two under test).
-	if err := applyMigrationsUpTo(ctx, db.DB, 20260922182944, logger); err != nil {
-		t.Fatalf("apply pre-scoping migrations: %v", err)
-	}
-
+	// Start after work_run_outcomes (20260922182944), before keeper_approval_consume.
 	// Seed rows legal under the OLD (instance-wide) keys — that is all
 	// an upgrading database can hold, by definition of the old key.
 	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES

@@ -189,7 +189,9 @@ func (s *Store) Validate(ctx context.Context, id, token string) (Grant, error) {
 		JOIN agents a ON a.id=sh.agent_id AND a.workspace_id=sh.workspace_id AND a.deleted_at IS NULL
 		LEFT JOIN crews cr ON cr.id=a.crew_id AND cr.workspace_id=a.workspace_id AND cr.deleted_at IS NULL
 		JOIN workspace_members wm ON wm.workspace_id=sh.workspace_id AND wm.user_id=sh.issued_by_user_id
+		JOIN users issuer ON issuer.id=wm.user_id AND issuer.suspended_at IS NULL
 		WHERE sh.id=? AND c.mode='CHAT'
+		  AND NOT EXISTS (SELECT 1 FROM workspace_members guest WHERE guest.user_id=wm.user_id AND guest.access_mode='restricted')
 		  AND (c.origin IS NULL OR c.origin IN ('UI','CLI'))
 		  AND c.created_by IS NOT NULL
 		  AND (a.crew_id IS NULL OR cr.id IS NOT NULL)

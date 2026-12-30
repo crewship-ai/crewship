@@ -65,8 +65,8 @@ func TestCanSubscribeMatrix(t *testing.T) {
 		{"session missing denied", "u-good", "session:nope", false},
 		{"session stranger denied", "u-bad", "session:chat-1", false},
 
-		// Keeper (alias for workspace).
-		{"keeper allowed", "u-good", "keeper:ws-1", true},
+		// Keeper (owners and admins, covered in full below).
+		{"keeper member denied", "u-good", "keeper:ws-1", false},
 		{"keeper stranger denied", "u-bad", "keeper:ws-1", false},
 
 		// Files (alias for crew workspace).
@@ -125,12 +125,37 @@ func TestCanSubscribeFailsClosedOnDBError(t *testing.T) {
 	}
 }
 
+// The Keeper channel carries what an agent asked for and why. It is for the
+// roles that read the Keeper log and rule on escalations, checked again for
+// every frame.
+func TestKeeperChannelIsForOwnersAndAdmins(t *testing.T) {
+	db := seededDB(t)
+	authorizer := NewDBChannelAuthorizer(db)
+	for role, want := range map[string]bool{"OWNER": true, "ADMIN": true, "MANAGER": false, "MEMBER": false, "VIEWER": false} {
+		if _, err := db.Exec(`UPDATE workspace_members SET role=? WHERE user_id='u-good'`, role); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustVerdict(t, authorizer, "u-good", "keeper:ws-1"); got != want {
+			t.Errorf("%s subscribes=%v, want %v", role, got, want)
+		}
+		if got, err := authorizer.CanDeliver(t.Context(), "u-good", "keeper:ws-1"); err != nil || got != want {
+			t.Errorf("%s receives=%v %v, want %v", role, got, err, want)
+		}
+		if !mustVerdict(t, authorizer, "u-good", "workspace:ws-1") {
+			t.Errorf("%s lost the workspace channel", role)
+		}
+	}
+}
+
 // Account authority must be checked at subscription and immediately before
 // queued delivery, independently of retained workspace membership.
 func TestRealtimeAccountAuthorityRevocation(t *testing.T) {
 	for _, state := range []string{"timestamp", "empty", "deleted"} {
 		t.Run(state, func(t *testing.T) {
 			db := seededDB(t)
+			if _, err := db.Exec(`UPDATE workspace_members SET role='ADMIN' WHERE user_id='u-good'`); err != nil {
+				t.Fatal(err)
+			}
 			authorizer := NewDBChannelAuthorizer(db)
 			channels := []string{"workspace:ws-1", "crew:crew-live", "agent:agent-live", "keeper:ws-1", "journal:ws-1", "files:crew-live", "mission:mission-1", "user:u-good", "providers:global"}
 			for _, channel := range channels {

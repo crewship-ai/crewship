@@ -283,12 +283,12 @@ crewship inspect r_abc --watch 2s     # follow a running mission
 
 ## Filtering with jq: `--filter`
 
-Most JSON-emitting commands accept `--filter '<jq-expr>'` so you don't
+Commands such as `inspect` and `agent files` accept `--filter '<jq-expr>'` so you don't
 need a shell pipe just to extract one field. `jq` must be installed; the
 filter is silently bypassed otherwise.
 
 ```bash
-crewship history --format json --filter '.[] | select(.status=="failed") | .id'
+crewship history --status failed --format json
 crewship inspect r_abc --filter '.entries[] | select(.severity=="error")'
 crewship agent files viktor --filter '.[] | .name'
 ```

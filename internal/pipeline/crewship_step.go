@@ -453,6 +453,12 @@ func IsCrewshipApprovalStepKey(stepID string) bool {
 	return strings.Contains(stepID, crewshipApprovalMarker)
 }
 
+// crewshipApprovalStep is the step such a waitpoint belongs to.
+func crewshipApprovalStep(stepID string) string {
+	step, _, _ := strings.Cut(stepID, crewshipApprovalMarker)
+	return step
+}
+
 // HeldActionDeciderRoles are the workspace roles that may decide a held
 // crewship action's approval: the same tier as POST /approvals/{id}/decide,
 // which decides the agent path's autonomy holds.

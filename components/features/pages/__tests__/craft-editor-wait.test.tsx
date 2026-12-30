@@ -46,6 +46,19 @@ it("says the editor is getting ready, then opens the document by itself", async 
   expect(m.fetch).toHaveBeenCalledTimes(2)
 })
 
+it("opens an earlier Word document automatically when its own profile becomes ready", async () => {
+  const word = { application: "wordcraft", applications: { wordcraft: "open" } }
+  answer({ ...word, editor_state: "preparing" })
+  await open()
+  expect(screen.getByRole("status")).toHaveTextContent("Word is getting ready")
+  await pass(5_000)
+  expect(screen.queryByText("host")).toBeNull()
+  answer(word)
+  await pass(7_500)
+  expect(screen.getByText("host")).toBeInTheDocument()
+  expect(m.fetch).toHaveBeenCalledTimes(3)
+})
+
 it("tells its surroundings why the editor waits, and when it no longer does", async () => {
   const onAvailability = vi.fn()
   answer({ editor_state: "preparing" })
@@ -143,4 +156,15 @@ it("does not promise a file to someone who needs Edit to open it", async () => {
   answer({ editor_state: "preparing", enabled: false, can_edit: false, application: undefined })
   await open({ application: "cadcraft" })
   expect(screen.getByRole("alert")).toHaveTextContent("You need Edit access")
+})
+
+it("says a Word document needs a version of Word the server lacks, not that Word itself is unfinished", async () => {
+  answer({ editor_state: "failed", application: "wordcraft", applications: { wordcraft: "open" } })
+  await open()
+  expect(screen.getByText("Your document is safe. It needs a version of Word that isn’t on this server. An administrator can add it. After that, the document opens here by itself.")).toBeInTheDocument()
+  expect(screen.queryByText(/finish installing/)).toBeNull()
+  cleanup()
+  m.admin = true
+  await open()
+  expect(screen.getByText(/If the card says Word is ready, this document needs an earlier Word version\. The server log says why/)).toBeInTheDocument()
 })

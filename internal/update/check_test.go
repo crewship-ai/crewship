@@ -342,27 +342,6 @@ func TestFetchLatest_StableEndpoint(t *testing.T) {
 	}
 }
 
-// TestFetchLatest_PrereleaseEndpoint exercises the array-shape response from
-// /releases?per_page=N, which we use when the local build is itself a
-// pre-release.
-func TestFetchLatest_PrereleaseEndpoint(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[
-			{"tag_name": "v0.1.0-beta.3", "html_url": "https://x/y", "body": "beta3", "draft": false},
-			{"tag_name": "v0.1.0-beta.2", "html_url": "https://x/y2", "body": "beta2", "draft": false}
-		]`))
-	}))
-	defer srv.Close()
-
-	tag, _, _, err := fetchLatest(context.Background(), srv.URL)
-	if err != nil {
-		t.Fatalf("fetchLatest: %v", err)
-	}
-	if tag != "v0.1.0-beta.3" {
-		t.Errorf("tag = %q, want v0.1.0-beta.3", tag)
-	}
-}
-
 // TestFetchLatest_404IsSoftError covers the bootstrapping case where no
 // release has been cut yet: the API returns 404. We want a controlled
 // "no published release" error rather than a panic or noisy banner.

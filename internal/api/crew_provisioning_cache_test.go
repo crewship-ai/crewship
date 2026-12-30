@@ -16,7 +16,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// crew_provisioning_cache.go — CacheList / CacheDelete / referencedCacheImages
+// crew_provisioning_cache.go — CacheList / CacheDelete / cacheImageUses
 //
 // Critical paths covered:
 //   - RBAC: role gates on read (CacheList) and delete (CacheDelete)
@@ -257,8 +257,10 @@ func TestCacheDelete_RefusesReferenced_AcrossWorkspaces(t *testing.T) {
 		t.Fatalf("decode 409 response: %v body=%s", err, rr.Body.String())
 	}
 	refs, _ := body["referenced_by"].([]any)
-	if len(refs) != 1 || refs[0] != "crew-x" {
-		t.Errorf("referenced_by = %v, want [crew-x]", refs)
+	// The refusal says that it is used, not by whom: the crew's name belongs
+	// to the other workspace. This used to expect [crew-x].
+	if len(refs) != 0 || body["used_by_another_workspace"] != true || strings.Contains(rr.Body.String(), "crew-x") {
+		t.Errorf("answer = %s, want the other workspace unnamed", rr.Body)
 	}
 	if len(fake.removedImages) != 0 {
 		t.Errorf("conflict must not call ImageRemove, got %v", fake.removedImages)
@@ -392,11 +394,11 @@ func TestReferencedCacheImages_AcrossWorkspacesIgnoresDeleted(t *testing.T) {
 		t.Fatalf("attach deleted: %v", err)
 	}
 
-	refs, err := h.referencedCacheImages(context.Background())
+	uses, err := h.cacheImageUses(context.Background(), wsID)
 	if err != nil {
-		t.Fatalf("referencedCacheImages: %v", err)
+		t.Fatalf("cacheImageUses: %v", err)
 	}
-	got := append([]string(nil), refs["crewship-cache:shared"]...)
+	got := append(append([]string(nil), uses.own["crewship-cache:shared"]...), uses.others["crewship-cache:shared"]...)
 	sort.Strings(got)
 	want := []string{"alpha", "beta"}
 	if len(got) != len(want) {

@@ -270,7 +270,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
   const refusal = cancelled ? "The upload was cancelled. The empty Sheet was created: choose the file again to continue, or open it from the library." : created ? `${created.name} was created but not put in ${created.folder}: ${created.error}` : create.error?.message ?? null
 
   return <CreateSurface open size="lg" restoreOpenerFocus restoreFocusTo={opener} onOpenChange={next => { if (!next) close() }} onSubmit={() => { if (canSubmit) void submit() }} ariaLabel="New artifact">
-    <CreateSurfaceHeader icon={Plus} context={folder ? `in ${folder.name}` : "Artifacts"} title="New artifact" description="Pick what you are making. An artifact holds one kind of content." onClose={busy ? undefined : close} />
+    <CreateSurfaceHeader icon={Plus} context={folder && !created ? `in ${folder.name}` : "Artifacts"} title="New artifact" description="Pick what you are making. An artifact holds one kind of content." onClose={busy ? undefined : close} />
     <CreateSurfaceBody className="flex flex-col gap-3.5">
       {kindFrozen && kind && !kind.live(caps) && !created && <CreateSurfaceNotice tone="info">
         {kind.label} is unavailable. Your creation is kept. Retry when it is available again.
@@ -309,7 +309,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
 
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Eye aria-hidden className="size-3.5 shrink-0" />
-          <span>Who can open: <b className="font-medium text-foreground">{folder ? `People with access to ${folder.name}` : kind.key === "docs" ? "You, and workspace owners and admins. Others only after you share it." : "Only you until you share it"}</b></span>
+          <span>Who can open: <b className="font-medium text-foreground">{folder && !created ? `People with access to ${folder.name}` : "You, and workspace owners and admins. Others only after you share it."}</b></span>
           <span className="ml-auto text-micro text-muted-foreground-soft max-sm:hidden">Change in Share after</span>
         </p>
 

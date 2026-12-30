@@ -77,6 +77,8 @@ export function usePipelineRunRecords(
   const [records, setRecords] = useState<PipelineRunRecord[]>([])
   const [loading, setLoading] = useState(!!workspaceId && !!slug)
   const [error, setError] = useState<string | null>(null)
+  // Some runs are left out because this person may not read them.
+  const [withheld, setWithheld] = useState(false)
   // legacy=true means the server returned 503 (no runStore wired);
   // callers fall back to /runs without surfacing this as an error.
   const [legacy, setLegacy] = useState(false)
@@ -85,6 +87,7 @@ export function usePipelineRunRecords(
   const refresh = useCallback(async () => {
     abortRef.current?.abort()
     setError(null)
+    setWithheld(false)
     if (!workspaceId || !slug) {
       setRecords([])
       setLegacy(false)
@@ -124,6 +127,7 @@ export function usePipelineRunRecords(
         return
       }
       setRecords(data ?? [])
+      setWithheld(res.headers?.get("X-Runs-Withheld") === "true")
     } catch (e) {
       if (ctrl.signal.aborted) return
       setLegacy(false)
@@ -150,5 +154,5 @@ export function usePipelineRunRecords(
   useRealtimeEvent("pipeline.run.completed", refresh)
   useRealtimeEvent("pipeline.run.failed", refresh)
 
-  return { records, loading, error, legacy, refresh }
+  return { records, withheld, loading, error, legacy, refresh }
 }

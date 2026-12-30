@@ -341,7 +341,7 @@ func loadRecallMetrics(ctx context.Context, db *sql.DB, workspaceID string, evid
 		args = append(args, eid)
 	}
 	q := `
-		SELECT DISTINCT je.id, COALESCE(json_extract(je.payload, '$.query'), '') AS q
+		SELECT DISTINCT je.id, COALESCE(json_extract(je.payload, '$.query_key'), json_extract(je.payload, '$.query'), '') AS q
 		FROM journal_entries je, json_each(json_extract(je.payload, '$.hit_chunk_ids')) AS hits
 		WHERE je.workspace_id = ?
 		  AND je.entry_type = 'memory.searched'

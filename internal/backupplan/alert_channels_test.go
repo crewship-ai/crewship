@@ -144,17 +144,17 @@ func TestChannelAlerts_OneMessagePerStateChange(t *testing.T) {
 		{"opened", func(r *alertRig) {
 			var opened bool
 			inc, opened = r.raise(IncidentFailed, "Manual backup failed. Last successful backup: never.", true)
-			r.alerter.Raised(ctx, inc, opened, "disk full")
+			r.alerter.Raised(ctx, inc, opened)
 		}, []string{AlertTitleRaised}},
 		{"the same opening again is not sent twice", func(r *alertRig) {
-			r.alerter.Raised(ctx, inc, true, "disk full")
+			r.alerter.Raised(ctx, inc, true)
 		}, []string{AlertTitleRaised}},
 		{"a repeat is a new state change", func(r *alertRig) {
 			inc, _ = r.raise(IncidentFailed, "Manual backup failed. Last successful backup: never.", true)
-			r.alerter.Raised(ctx, inc, false, "disk full")
+			r.alerter.Raised(ctx, inc, false)
 		}, []string{AlertTitleRaised, AlertTitleRaised}},
 		{"the same repeat again is not sent twice", func(r *alertRig) {
-			r.alerter.Raised(ctx, inc, false, "disk full")
+			r.alerter.Raised(ctx, inc, false)
 		}, []string{AlertTitleRaised, AlertTitleRaised}},
 		{"resolved", func(r *alertRig) {
 			closed, err := ResolveIncidents(ctx, r.db, "", []string{IncidentFailed}, r.clock.Now())
@@ -190,7 +190,7 @@ func TestChannelAlerts_OneMessagePerStateChange(t *testing.T) {
 		t.Fatalf("outbox keys %v", keys)
 	}
 	body, _ := r.hook.last()["body"].(string)
-	if !strings.Contains(body, "Plan: Manual backups") || !strings.Contains(body, "Resolved: ") || !strings.Contains(body, "Last good backup: never") {
+	if !strings.Contains(body, "Resolved: A backup failed.") || !strings.Contains(body, "Last good backup: never") {
 		t.Fatalf("resolved body:\n%s", body)
 	}
 }
@@ -199,7 +199,7 @@ func TestChannelAlerts_OneMessagePerStateChange(t *testing.T) {
 func TestChannelAlerts_NoRouteNoDelivery(t *testing.T) {
 	r := newAlertRig(t, true)
 	inc, opened := r.raise(IncidentFailed, "failed", true)
-	r.alerter.Raised(context.Background(), inc, opened, "")
+	r.alerter.Raised(context.Background(), inc, opened)
 	r.alerter.Wait()
 	if n := len(r.hook.titles()); n != 0 || len(r.deliveries()) != 0 {
 		t.Fatalf("posts %d, deliveries %v", n, r.deliveries())
@@ -220,27 +220,27 @@ func TestAlertMessage_Format(t *testing.T) {
 		t.Fatal(err)
 	}
 	inc.Count, inc.FirstAt = 3, "2026-09-28T02:00:00Z"
-	cases := []struct {
-		event, detail string
-		title, prio   string
-		want          []string
-	}{
-		{AlertEventOpened, "", AlertTitleRaised, "high", []string{"Plan: Nightly", "What happened: Nightly backup failed.", "Repeats: 3 times since 2026-09-28T02:00:00Z · one incident", "Last good backup: 32 hours ago"}},
-		{alertEventRepeat(3), strings.Repeat("x", 600), AlertTitleRaised, "high", []string{"Detail: " + strings.Repeat("x", 500) + "…"}},
-		{AlertEventResolved, "", AlertTitleResolved, "low", []string{"Plan: Nightly", "Resolved: Nightly backup failed.", "It happened 3 times since", "Last good backup: 32 hours ago"}},
+	want := map[string][]string{
+		AlertEventOpened:    {"What happened: A backup failed.", "Repeats: 3 times since 2026-09-28T02:00:00Z · one incident", "Last good backup: 32 hours ago"},
+		alertEventRepeat(3): {"What happened: A backup failed.", "Repeats: 3 times"},
+		AlertEventResolved:  {"Resolved: A backup failed.", "It happened 3 times since", "Last good backup: 32 hours ago"},
 	}
-	for _, tc := range cases {
-		m := AlertMessage(ctx, r.db, inc, tc.event, tc.detail, r.clock.Now())
-		if m.Title != tc.title || m.Priority != tc.prio || m.Category != notify.CategorySystemHealth {
-			t.Fatalf("%s: title %q priority %q category %q", tc.event, m.Title, m.Priority, m.Category)
+	for event, parts := range want {
+		title, prio := AlertTitleRaised, "high"
+		if event == AlertEventResolved {
+			title, prio = AlertTitleResolved, "low"
 		}
-		for _, w := range tc.want {
+		m := AlertMessage(ctx, r.db, inc, event, r.clock.Now())
+		if m.Title != title || m.Priority != prio || m.Category != notify.CategorySystemHealth {
+			t.Fatalf("%s: title %q priority %q category %q", event, m.Title, m.Priority, m.Category)
+		}
+		for _, w := range parts {
 			if !strings.Contains(m.Body, w) {
-				t.Fatalf("%s: body lacks %q:\n%s", tc.event, w, m.Body)
+				t.Fatalf("%s: body lacks %q:\n%s", event, w, m.Body)
 			}
 		}
 		if len(m.Links) != 1 || m.Links[0].Path != AlertLink {
-			t.Fatalf("%s: links %v", tc.event, m.Links)
+			t.Fatalf("%s: links %v", event, m.Links)
 		}
 	}
 	// The link is made absolute against the instance's public base URL at
@@ -249,7 +249,7 @@ func TestAlertMessage_Format(t *testing.T) {
 	r.route(r.channel.ID)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := NewChannelAlerter(r.db, notify.NewDispatcher(notify.NewChannelStore(r.db), nil, logger, r.db), logger)
-	a.Raised(ctx, inc, false, "")
+	a.Raised(ctx, inc, false)
 	a.Wait()
 	if got, _ := r.hook.last()["url"].(string); got != "https://crewship.example.com"+AlertLink {
 		t.Fatalf("delivered url %q", got)
@@ -264,7 +264,7 @@ func TestChannelAlerts_FailureIsRecordedAndRetried(t *testing.T) {
 	r.route(r.channel.ID)
 	r.hook.status.Store(http.StatusInternalServerError)
 	inc, opened := r.raise(IncidentFailed, "failed", true)
-	r.alerter.Raised(ctx, inc, opened, "")
+	r.alerter.Raised(ctx, inc, opened)
 	r.alerter.Wait()
 
 	last := LastAlertDelivery(ctx, r.db, r.channel.ID)
@@ -334,7 +334,7 @@ func TestChannelAlerts_RecoveryDropsWhatNoLongerApplies(t *testing.T) {
 			r.route(r.channel.ID)
 			r.hook.status.Store(http.StatusBadGateway)
 			inc, opened := r.raise(IncidentFailed, "failed", true)
-			r.alerter.Raised(ctx, inc, opened, "")
+			r.alerter.Raised(ctx, inc, opened)
 			r.alerter.Wait()
 			tc.after(r, inc)
 			r.hook.status.Store(http.StatusOK)
@@ -361,7 +361,7 @@ func TestChannelAlerts_SSRFGuardHolds(t *testing.T) {
 	r := newAlertRig(t, false)
 	r.route(r.channel.ID)
 	inc, opened := r.raise(IncidentFailed, "failed", true)
-	r.alerter.Raised(ctx, inc, opened, "")
+	r.alerter.Raised(ctx, inc, opened)
 	r.alerter.Wait()
 	if n := len(r.hook.titles()); n != 0 {
 		t.Fatalf("a loopback receiver was reached %d time(s)", n)
@@ -401,7 +401,7 @@ func TestChannelAlerts_UnusableChannelIsRecorded(t *testing.T) {
 			r.route(r.channel.ID)
 			tc.break_(r)
 			inc, opened := r.raise(IncidentFailed, "failed", true)
-			r.alerter.Raised(ctx, inc, opened, "")
+			r.alerter.Raised(ctx, inc, opened)
 			r.alerter.Wait()
 			d := r.deliveries()
 			if len(d) != 1 || d[0].Status != notifyroute.StatusFailed || d[0].Error != tc.want || len(r.hook.titles()) != 0 {
@@ -504,12 +504,12 @@ func TestAlertChannels_ListAndValidate(t *testing.T) {
 	// Chat providers deliver through the same seam.
 	r.route(discord)
 	inc, opened := r.raise(IncidentOffsite, "no off-site copy", true)
-	r.alerter.Raised(ctx, inc, opened, "")
+	r.alerter.Raised(ctx, inc, opened)
 	r.alerter.Wait()
 	fp.mu.Lock()
 	sent := append([]string(nil), fp.sent...)
 	fp.mu.Unlock()
-	if len(sent) != 1 || !strings.HasPrefix(sent[0], AlertTitleRaised+"\n") || !strings.Contains(sent[0], "no off-site copy") || !strings.Contains(sent[0], AlertLink) {
+	if len(sent) != 1 || !strings.HasPrefix(sent[0], AlertTitleRaised+"\n") || !strings.Contains(sent[0], "no verified off-site copy") || !strings.Contains(sent[0], AlertLink) {
 		t.Fatalf("discord got %q", sent)
 	}
 }
@@ -539,5 +539,53 @@ func TestChannelAlerts_Test(t *testing.T) {
 	}
 	if _, err := r.alerter.Test(ctx, r.channel.ID); !IsValidation(err) {
 		t.Fatalf("switched-off channel: %v", err)
+	}
+}
+
+// Whatever a storage service answered, and the plan, the run and the incident
+// it is about, stay in the app: when an alert goes out, when a retry sends it
+// again, and when it resolves.
+func TestChannelAlerts_CarryNoDetail(t *testing.T) {
+	const secret = "ZEBRA7731"
+	ctx := context.Background()
+	for _, kind := range []string{IncidentFailed, IncidentIncomplete, IncidentStale, IncidentOffsite, IncidentDrill, "added_later"} {
+		r := newAlertRig(t, true)
+		r.route(r.channel.ID)
+		p := r.plan(func(p *Plan) { p.Name = "Plan " + secret })
+		if _, err := r.db.Exec(`INSERT INTO backup_runs (id, plan_id, trigger, scope, status, started_at, error) VALUES (?, ?, 'schedule', 'workspaces', 'failed', '2026-09-28T02:00:00Z', ?)`,
+			"run_"+secret, p.ID, "s3: "+secret); err != nil {
+			t.Fatal(err)
+		}
+		inc := &Incident{ID: "bin_" + secret, PlanID: &p.ID, Kind: kind, State: "open", Count: 1, FirstAt: "2026-09-28T02:00:00Z", LastAt: "2026-09-28T02:00:00Z", Message: "upload to " + secret + " failed"}
+		run := "run_" + secret
+		inc.RunID = &run
+		if _, err := r.db.Exec(`INSERT INTO backup_incidents (id, plan_id, kind, state, count, first_at, last_at, message, run_id) VALUES (?, ?, 'failed', 'open', 1, ?, ?, ?, ?)`,
+			inc.ID, p.ID, inc.FirstAt, inc.LastAt, inc.Message, run); err != nil {
+			t.Fatal(err)
+		}
+		var sent []map[string]any
+		r.alerter.Raised(ctx, inc, true)
+		r.alerter.Wait()
+		sent = append(sent, r.hook.last())
+		retry, err := deriveAlert(ctx, r.db, notifyroute.Delivery{ChannelID: r.channel.ID, SourceID: inc.ID, DedupKey: alertDedupKey(inc.ID, AlertEventOpened)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent = append(sent, map[string]any{"retry": retry})
+		r.alerter.Resolved(ctx, inc)
+		r.alerter.Wait()
+		sent = append(sent, r.hook.last())
+		if n := len(r.hook.titles()); n != 2 {
+			t.Fatalf("%s: %d alerts, want 2", kind, n)
+		}
+		for i, m := range sent {
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), secret) || strings.Contains(string(raw), p.ID) {
+				t.Errorf("%s, message %d: %s", kind, i, raw)
+			}
+		}
 	}
 }

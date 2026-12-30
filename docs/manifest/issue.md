@@ -141,7 +141,6 @@ is the global apply/export flow:
 | Command | Description |
 |---|---|
 | `crewship apply --file issue.yaml` | Declarative create/update from manifest. |
-| `crewship apply --dir ./manifests/` | Walk a directory; RecurringIssues/TriageRules and Issue FKs (crews, projects, labels) resolve in topo order. |
 | `crewship apply --file issue.yaml --dry-run` | Plan only — surfaces dangling crew/project/assignee/label slugs before any mutation. |
 | `crewship export workspace` | Round-trip — emits one `kind: Issue` document per row (see "Round-trip via export"). |
 

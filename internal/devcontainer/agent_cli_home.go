@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Adapter CLIs installed into the agent's home do not belong there.
@@ -52,7 +54,7 @@ func relocateHomeAgentCLIs(ctx context.Context, containerID string, bins []strin
 		return fmt.Errorf("move adapter CLIs out of the agent home: %w", err)
 	}
 	if exitCode != 0 {
-		return fmt.Errorf("move adapter CLIs out of the agent home exited %d: %s", exitCode, strings.TrimSpace(output))
+		return setupfail.Exit("agent_cli_move", "", exitCode, output, nil)
 	}
 	return nil
 }

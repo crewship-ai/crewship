@@ -298,3 +298,36 @@ func TestSkillProposed_Reject_AlreadyGone_Idempotent(t *testing.T) {
 		t.Errorf("removed=true on missing file; want false")
 	}
 }
+
+func TestSkillProposedRelativeStorageRemovesStagedFile(t *testing.T) {
+	for _, action := range []string{"approve", "reject"} {
+		t.Run(action, func(t *testing.T) {
+			h, _, userID, wsID, crewID, slug := newSkillProposedHandlerTest(t, action+"-crew")
+			root, name := stagedSkillFixture(t, crewID, slug, "relative-storage")
+			work := filepath.Join(root, "server")
+			if err := os.Mkdir(work, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(work)
+			h.SetStorageBasePath("..")
+			body, err := json.Marshal(approveBody{CrewID: crewID, FileName: name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/api/v1/skills/proposed/"+action, bytes.NewReader(body))
+			req = withWorkspaceUser(req, userID, wsID, "MANAGER")
+			rr := httptest.NewRecorder()
+			if action == "approve" {
+				h.Approve(rr, req)
+			} else {
+				h.Reject(rr, req)
+			}
+			if rr.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", rr.Code)
+			}
+			if _, err := os.Lstat(filepath.Join(hostProposedDir(t, root, crewID, slug), name)); !os.IsNotExist(err) {
+				t.Errorf("staged file was not removed: %v", err)
+			}
+		})
+	}
+}

@@ -72,7 +72,7 @@ func TestAutomations_RoundTrip(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	if _, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path:       created.Path,
 		Passphrase: passphrase,
 		Actor:      actor,
@@ -99,8 +99,8 @@ func TestAutomations_RoundTrip(t *testing.T) {
 		t.Errorf("action_config_json = %q, want %q — without the routine slug the rule fires nothing",
 			gotAction, action)
 	}
-	if gotEnabled != 1 {
-		t.Errorf("enabled = %d, want 1 — a rule restored switched off is indistinguishable from one a user paused", gotEnabled)
+	if gotEnabled != 0 {
+		t.Error("the restored rule starts routines before anybody looked at it")
 	}
 
 	var deletedAt string

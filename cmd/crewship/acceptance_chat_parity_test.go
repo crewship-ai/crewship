@@ -316,8 +316,14 @@ func TestAcceptance_ChatStop_WaitTimesOutWithoutARun(t *testing.T) {
 	}
 }
 
-func TestAcceptance_ChatStop_WithoutWaitOnlySends(t *testing.T) {
+func TestAcceptance_ChatStop_WithoutWaitReturnsOnceTaken(t *testing.T) {
 	s := newChatParityStub(t)
+	s.onFrame = func(conn *websocket.Conn, f cli.WSMessage) bool {
+		if f.Type == "cancel_message" {
+			sendCancelAccepted(conn, f) // the run goes on; nothing confirms its end
+		}
+		return true
+	}
 	_, errOut, err := s.run("chat", "stop", parityChatID)
 	if err != nil {
 		t.Fatalf("chat stop: %v\n%s", err, errOut)

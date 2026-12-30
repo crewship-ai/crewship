@@ -19,7 +19,7 @@ import (
 // the BM25 lane underneath it needed no embedder at all. Removing that
 // guard without this fix would panic instead.
 func TestHybridRecall_NilEmbedder_ServesSparseLane(t *testing.T) {
-	db := openTestDBWithFTSEpisodic(t)
+	db := openTestDB(t)
 	defer db.Close()
 
 	insertEntry(t, db, journal.Entry{
@@ -48,7 +48,8 @@ func TestHybridRecall_NilEmbedder_ServesSparseLane(t *testing.T) {
 // a recall that fails the run is worse than a recall that finds
 // nothing (pre-migration-55 databases hit exactly this).
 func TestHybridRecall_NilEmbedder_NoFTS5Table(t *testing.T) {
-	db := openTestDB(t) // schema has no journal_entries_fts
+	db := openTestDB(t)
+	dropFTS(t, db)
 	defer db.Close()
 
 	hits, err := HybridRecall(context.Background(), db, nil, Query{

@@ -360,7 +360,7 @@ func TestRestoreBackup_PayloadRowCountMismatchIsReported(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged []string
-			result, err := RestoreBackup(ctx, openMigratedDBCov(t), RestoreOptions{
+			result, err := RestoreConfirmed(ctx, openMigratedDBCov(t), RestoreOptions{
 				Path:   bundle,
 				Actor:  covAdminActor(),
 				DryRun: tc.dryRun,
@@ -402,26 +402,32 @@ func TestRestoreBackup_RowsInsertedShortfallIsReported(t *testing.T) {
 		wsID, "Shortfall Co", "shortfall-co"); err != nil {
 		t.Fatalf("pre-seed workspace: %v", err)
 	}
+	// Another crew has the name now, so one crew of the bundle cannot land. The
+	// workspace row is here already, which is no loss.
+	if _, err := target.ExecContext(ctx, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('c_other', ?, 'Other', 'taken')`, wsID); err != nil {
+		t.Fatalf("pre-seed crew: %v", err)
+	}
 
 	dumpJSON := fmt.Sprintf(`{
 		"workspace_id": %q,
 		"tables": {
 			"workspaces": [{"id": %q, "name": "Shortfall Co (bundle copy)", "slug": "shortfall-co"}],
-			"crews": [{"id": "c_shortfall", "workspace_id": %q, "name": "New Crew", "slug": "new-crew"}]
+			"crews": [{"id": "c_shortfall", "workspace_id": %q, "name": "New Crew", "slug": "new-crew"},
+				{"id": "c_name_taken", "workspace_id": %q, "name": "Taken", "slug": "taken"}]
 		}
-	}`, wsID, wsID, wsID)
+	}`, wsID, wsID, wsID, wsID)
 	m := newValidManifest()
 	m.Encryption = Encryption{}
 	m.Contents.Workspace = &WorkspaceSummary{ID: wsID, Slug: "shortfall-co", Name: "Shortfall Co"}
 	m.Contents.Crews = nil
 	// Matches the payload exactly — PayloadRowCountMismatches must be
 	// clean; only the TARGET-side insert is short.
-	m.Contents.TableRowCounts = map[string]int{"workspaces": 1, "crews": 1}
+	m.Contents.TableRowCounts = map[string]int{"workspaces": 1, "crews": 2}
 	payload := buildPayloadTarZst(t, []payloadEntry{{name: "db/dump.json", body: []byte(dumpJSON)}})
 	bundle := writeRawBundle(t, t.TempDir(), m, payload, WriteBundleOptions{NoEncrypt: true}, "")
 
 	var logged []string
-	result, err := RestoreBackup(ctx, target, RestoreOptions{
+	result, err := RestoreConfirmed(ctx, target, RestoreOptions{
 		Path:   bundle,
 		Actor:  covAdminActor(),
 		Logger: func(msg string) { logged = append(logged, msg) },
@@ -432,12 +438,12 @@ func TestRestoreBackup_RowsInsertedShortfallIsReported(t *testing.T) {
 	if len(result.PayloadRowCountMismatches) != 0 {
 		t.Errorf("PayloadRowCountMismatches = %+v, want none — the payload matches the manifest", result.PayloadRowCountMismatches)
 	}
-	want := []TableRowCountMismatch{{Table: "workspaces", Recorded: 1, Actual: 0}}
+	want := []TableRowCountMismatch{{Table: "crews", Recorded: 2, Actual: 1}}
 	if !sameTableRowCountMismatches(result.RowsInsertedShortfalls, want) {
 		t.Fatalf("RowsInsertedShortfalls = %+v, want %+v", result.RowsInsertedShortfalls, want)
 	}
 	joined := strings.Join(logged, "\n")
-	if !strings.Contains(joined, "rows inserted") || !strings.Contains(joined, "workspaces") {
+	if !strings.Contains(joined, "rows inserted") || !strings.Contains(joined, "crews") {
 		t.Errorf("operator warning missing from:\n%s", joined)
 	}
 	// The crew row landed fine despite the workspace collision.

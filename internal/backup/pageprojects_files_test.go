@@ -85,7 +85,7 @@ func TestPageProjectsEncryptedBackupCleanAndForkRestore(t *testing.T) {
 				directory = store.Directory
 				asWorkspace = "forked-pages"
 			}
-			result, err := RestoreBackup(ctx, target, RestoreOptions{Path: created.Path, Passphrase: "pages-fixture-passphrase", Actor: actor, PageProjectsPath: directory, AsWorkspace: asWorkspace})
+			result, err := RestoreConfirmed(ctx, target, RestoreOptions{Path: created.Path, Passphrase: "pages-fixture-passphrase", Actor: actor, PageProjectsPath: directory, AsWorkspace: asWorkspace})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -311,7 +311,9 @@ func TestKeeperResolve_RefusesARequestThatIsAlreadySettled(t *testing.T) {
 // Four-eyes. L4 forces SecondApprover (tier.go), so the owner of the requesting
 // agent may not approve what that agent asked for. Approving your own agent's
 // production request is the event this control exists to catch, which is why the
-// blocked attempt is journaled rather than merely refused.
+// blocked attempt is journaled rather than merely refused. The refusal carries
+// the same machine code as an escalation, so a client can tell it from a missing
+// role.
 func TestKeeperResolve_OwnerOfTheRequestingAgentCannotApproveIt(t *testing.T) {
 	db := setupTestDB(t)
 	wsID, crewID, agentID, _ := seedKeeperFixture(t, db)
@@ -335,12 +337,31 @@ func TestKeeperResolve_OwnerOfTheRequestingAgentCannotApproveIt(t *testing.T) {
 			(id, request_type, requesting_agent_id, requesting_crew_id, credential_id, intent, decision)
 		VALUES ('kr-4eyes', 'access', ?, ?, 'cred-l4', 'migrate the orders table', 'ESCALATE')`,
 		agentID, crewID)
+	proveOwnerAsked(t, db, originKeeper, "kr-4eyes", wsID, agentID)
 
 	rr := httptest.NewRecorder()
 	h.HandleResolve(rr, resolveReq(t, wsID, "ADMIN", alice, "kr-4eyes",
 		map[string]any{"decision": "ALLOW"}))
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("the agent's own owner approved it: got %d, want 403: %s", rr.Code, rr.Body.String())
+	}
+	if code := keeperRefusalCode(t, rr); code != refusedSelf {
+		t.Errorf("refusal code is %q, want %q: %s", code, refusedSelf, rr.Body.String())
+	}
+
+	// Nobody can approve a request without a recorded requester.
+	execOrFatal(t, db, `DELETE FROM credential_request_origins WHERE request_id = 'kr-4eyes'`)
+	rr = httptest.NewRecorder()
+	h.HandleResolve(rr, resolveReq(t, wsID, "ADMIN", alice, "kr-4eyes", map[string]any{"decision": "ALLOW"}))
+	if code := keeperRefusalCode(t, rr); rr.Code != http.StatusForbidden || code != refusedUnproven {
+		t.Errorf("without a requester: got %d %q, want 403 %q: %s", rr.Code, code, refusedUnproven, rr.Body.String())
+	}
+
+	// A missing role is a 403 as well, but no verdict on who may approve.
+	rr = httptest.NewRecorder()
+	h.HandleResolve(rr, resolveReq(t, wsID, "MEMBER", alice, "kr-4eyes", map[string]any{"decision": "ALLOW"}))
+	if code := keeperRefusalCode(t, rr); rr.Code != http.StatusForbidden || code != "" {
+		t.Errorf("missing role: got %d %q, want 403 without a code: %s", rr.Code, code, rr.Body.String())
 	}
 
 	var decision string
@@ -351,6 +372,17 @@ func TestKeeperResolve_OwnerOfTheRequestingAgentCannotApproveIt(t *testing.T) {
 	if decision != "ESCALATE" {
 		t.Errorf("decision is %q, want it left at ESCALATE — still waiting for somebody else", decision)
 	}
+}
+
+func keeperRefusalCode(t *testing.T, rr *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the refusal: %v: %s", err, rr.Body.String())
+	}
+	return body.Code
 }
 
 // DENY is not gated by four-eyes: the rule guards against somebody waving their

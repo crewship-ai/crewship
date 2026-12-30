@@ -56,6 +56,7 @@ import { formatDurationDecimal, relTime } from "@/lib/time"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/lib/toast"
 import { waitpointDecide } from "@/lib/api/waitpoints"
+import { approvedText } from "@/lib/approval-outcome"
 import { useWorkspaceWaitpoints } from "@/hooks/use-run-waitpoints"
 import { usePipelineRuns } from "@/hooks/use-pipeline-runs"
 import { usePipelineSchedules } from "@/hooks/use-pipeline-schedules"
@@ -620,7 +621,7 @@ function WaitpointRow({
     const res = await waitpointDecide(workspaceId, item.token, approved)
     setDeciding(false)
     if (res.ok) {
-      toast.success(approved ? "Approved" : "Denied")
+      toast.success(approved ? approvedText(res) : "Denied")
       onDecided()
       return
     }

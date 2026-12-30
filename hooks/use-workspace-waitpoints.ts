@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { readQueuePaused, savedDecision, type DecisionResult } from "@/lib/approval-outcome"
 import { listAnswer } from "@/lib/list-answer"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import type { PendingWaitpoint } from "@/hooks/use-pending-approval"
@@ -56,7 +57,7 @@ export function useWorkspaceWaitpoints(workspaceId: string | null | undefined) {
   useRealtimeEventSafe("inbox.updated", refresh)
 
   const decide = useCallback(
-    async (runId: string, approved: boolean): Promise<boolean> => {
+    async (runId: string, approved: boolean): Promise<DecisionResult> => {
       const pending = (list: PendingWaitpoint[] | null) => list?.find((w) => w.pipeline_run_id === runId && w.kind === "approval")
       const wp = pending(waitpoints) ?? pending(await refresh())
       if (!workspaceId || !wp) return false
@@ -68,7 +69,7 @@ export function useWorkspaceWaitpoints(workspaceId: string | null | undefined) {
       if (!res.ok) return false
       setWaitpoints((list) => list.filter((w) => w.token !== wp.token))
       void refresh()
-      return true
+      return savedDecision(await readQueuePaused(res))
     },
     [waitpoints, workspaceId, refresh],
   )

@@ -32,6 +32,20 @@ func (r *Router) craftEditorState(ctx context.Context, apps *craftAppsGate, app 
 	}
 	r.craftComponentsMu.Lock()
 	defer r.craftComponentsMu.Unlock()
+	cfg := &r.craftNativeHTTPConfig
+	if app == craftapps.Word && cfg.InstallEarlierWord != nil {
+		want := CraftWordIdentity{EngineRevision: pin.revision, EngineSHA256: pin.sha256, EditorBundle: pin.bundle}
+		// An earlier release has its own download and failure history.
+		if cfg.EarlierWordDownloads[want] {
+			if r.craftEarlierWordFailed[pin] != "" {
+				return craftEditorFailed
+			}
+			return craftEditorPreparing
+		}
+		if cfg.Components[app].Available && r.craftEarlierWordFailed[pin] == "" {
+			return craftEditorPreparing
+		}
+	}
 	if r.craftInstallFailed[app] {
 		return craftEditorFailed
 	}

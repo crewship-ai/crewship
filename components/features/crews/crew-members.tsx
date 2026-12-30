@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { toast } from "@/lib/toast"
 import { apiFetch } from "@/lib/api-fetch"
+import { useSessionSafe } from "@/hooks/use-auth"
 import { AddMemberDialog } from "./add-member-dialog"
 import type { CrewMember, CrewMemberRole } from "@/lib/types/crew"
 
@@ -77,6 +78,7 @@ const roleCls: Record<CrewMemberRole, string> = {
 }
 
 export function CrewMembers({ members, crewId, workspaceId, canEdit, canManage = canEdit, onMembersChange }: CrewMembersProps) {
+  const { data: session } = useSessionSafe()
   const [addDialogOpen, setAddDialogOpen] = useState(false)
   const [removingId, setRemovingId] = useState<string | null>(null)
   // Inline-edit state for the role column. Holds the member id
@@ -345,6 +347,7 @@ export function CrewMembers({ members, crewId, workspaceId, canEdit, canManage =
         workspaceId={workspaceId}
         existingMemberIds={members.map((m) => m.user_id)}
         onMembersRead={onMembersChange}
+        notSelf={canEdit ? undefined : session?.user.id}
         onMemberAdded={handleMemberAdded}
       />
     </div>

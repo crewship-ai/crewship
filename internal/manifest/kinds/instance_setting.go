@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/crewnetworks"
 	"github.com/crewship-ai/crewship/internal/manifest/internalapi"
 )
 
@@ -67,6 +68,7 @@ var protectedInstanceKeys = map[string]struct{}{
 	"instance.bootstrap_at":  {},
 	"instance.first_user_id": {},
 	"schema.version":         {},
+	crewnetworks.SettingKey:  {},
 }
 
 // IsProtectedInstanceKey reports whether the given key is on the

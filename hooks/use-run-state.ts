@@ -6,12 +6,13 @@
  * the v5 chat chooses where each line appears.
  */
 import { useMemo } from "react"
-import type { ChatRunState } from "@/lib/chat-run-state"
+import type { ChatRunState, ChatStopState } from "@/lib/chat-run-state"
 
 export type RunStateView =
   | { kind: "none" }
   | { kind: "working"; label: string }
-  | { kind: "stopped"; label: string }
+  | { kind: "held"; label: string; stopState?: ChatStopState }
+  | { kind: "stopped"; label: string; stopState?: ChatStopState }
   | { kind: "interrupted"; label: string; savedNote?: string; canContinue: boolean; cause?: string; at?: string }
 
 export interface RunStateViewInput {
@@ -25,10 +26,14 @@ export interface RunStateViewInput {
 }
 
 export function runStateView({ runState, isStreaming = false, agentName, canSend = true }: RunStateViewInput): RunStateView {
+  // A run the server holds without a stream: working is not certain, so it is not claimed.
+  if (runState?.status === "running" && (runState.stopState || (runState.held && !isStreaming))) {
+    return { kind: "held", label: "The agent may still be working", ...(runState.stopState ? { stopState: runState.stopState } : {}) }
+  }
   if (isStreaming || runState?.status === "running") return { kind: "working", label: "Agent is working" }
   switch (runState?.status) {
     case "stopped":
-      return { kind: "stopped", label: "Stopped" }
+      return { kind: "stopped", label: "Stopped", ...(runState.stopState ? { stopState: runState.stopState } : {}) }
     case "interrupted":
       return {
         kind: "interrupted",

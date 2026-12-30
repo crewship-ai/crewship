@@ -103,7 +103,7 @@ func TestIssueMutationOutboxRestoreAndForkKeepDeliveryBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	filtered := openMigratedDB(t)
-	if _, err = backup.RestoreBackup(t.Context(), filtered, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
+	if _, err = backup.RestoreConfirmed(t.Context(), filtered, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor}); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"issue_mutation_outbox", "mission_comments"} {

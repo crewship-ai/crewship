@@ -196,10 +196,10 @@ export function OverviewTab({
   }))
 
   const toolItems: DetailCellItem[] = toolkits.map((t, idx): DetailCellItem => ({
-    id: `${t.toolkit || idx}`, icon: CONCEPT_ICON.tools, tone: "notice",
+    id: `${t.toolkit || idx}`, icon: CONCEPT_ICON.tools, tone: t.suspended ? "muted" : "notice",
     title: t.toolkit || "connector",
-    subtitle: t.tools?.length ? `Composio · ${t.tools.length} tools` : `Composio · ${t.mode}`,
-    tag: "all",
+    subtitle: t.suspended ? "Composio · off, connect it again" : t.tools?.length ? `Composio · ${t.tools.length} tools` : `Composio · ${t.mode}`,
+    tag: t.suspended ? "off" : "all", dimmed: t.suspended,
   }))
 
   const channelItems: DetailCellItem[] = channels.map((c): DetailCellItem => ({

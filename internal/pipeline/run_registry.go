@@ -46,8 +46,10 @@ type RunInfo struct {
 // for the run's context plus the metadata exposed via Active().
 type runEntry struct {
 	info     RunInfo
+	ctx      context.Context
 	cancel   context.CancelFunc
 	released chan struct{}
+	leaving  bool // it ends only because the server does, see ServerLeaves
 }
 
 // RunRegistry tracks in-flight pipeline runs for cancel + concurrency
@@ -69,6 +71,7 @@ type RunRegistry struct {
 	// seen. Runs with an empty concurrency key are not tracked here —
 	// they don't compete for a slot.
 	keyCounts map[string]int
+	leaving   bool
 }
 
 // NewRunRegistry builds an empty registry. One per process.
@@ -132,7 +135,7 @@ func (r *RunRegistry) Acquire(parent context.Context, opts AcquireOpts) (context
 		}
 	}
 
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(context.WithValue(parent, registeredRunKey{}, opts.RunID))
 	entry := &runEntry{
 		info: RunInfo{
 			RunID:          opts.RunID,
@@ -142,8 +145,13 @@ func (r *RunRegistry) Acquire(parent context.Context, opts AcquireOpts) (context
 			ConcurrencyKey: opts.ConcurrencyKey,
 			StartedAt:      time.Now(),
 		},
+		ctx:      ctx,
 		cancel:   cancel,
 		released: make(chan struct{}),
+	}
+	if r.leaving {
+		entry.leaving = true
+		cancel()
 	}
 	r.runs[opts.RunID] = entry
 	if countKey != "" {
@@ -234,6 +242,39 @@ func (r *RunRegistry) Cancel(runID string) error {
 	return nil
 }
 
+// ServerLeaves ends every run here because the server goes away. Call it before
+// their contexts end with the server. Nobody asked for these runs to stop, so
+// they keep their row for the next server: see EndsWithServer. A run that
+// somebody cancelled before, or cancels until it has ended, is cancelled.
+func (r *RunRegistry) ServerLeaves() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.leaving = true
+	for _, entry := range r.runs {
+		if entry.ctx.Err() == nil {
+			entry.leaving = true
+			entry.cancel()
+		}
+	}
+}
+
+// registeredRunKey names, in the context of a run and of every routine it calls,
+// the run that has the entry here.
+type registeredRunKey struct{}
+
+// EndsWithServer reports whether the run that ctx belongs to ends only because
+// of ServerLeaves.
+func (r *RunRegistry) EndsWithServer(ctx context.Context) bool {
+	if r == nil || !errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	runID, _ := ctx.Value(registeredRunKey{}).(string)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.runs[runID]
+	return entry != nil && entry.leaving && !entry.info.CancelRequested
+}
+
 // IsLive reports whether a run with the given id is currently
 // tracked by this registry, i.e. executing on this process. The boot
 // resume scan uses it as a lifetime fence: a pipeline_runs row whose
@@ -312,6 +353,30 @@ func (r *RunRegistry) AwaitRelease(ctx context.Context, runID string) bool {
 		return true
 	case <-ctx.Done():
 		return false
+	}
+}
+
+// WaitIdle waits until no run is live here, and returns how many still are when
+// ctx ends first. An ended run leaves only after it has ended its script, so
+// a server that goes without waiting can leave that script to finish alone.
+func (r *RunRegistry) WaitIdle(ctx context.Context) int {
+	for {
+		r.mu.Lock()
+		live := len(r.runs)
+		var next *runEntry
+		for _, entry := range r.runs {
+			next = entry
+			break
+		}
+		r.mu.Unlock()
+		if next == nil {
+			return 0
+		}
+		select {
+		case <-next.released:
+		case <-ctx.Done():
+			return live
+		}
 	}
 }
 

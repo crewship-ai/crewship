@@ -11,6 +11,7 @@ import { artifactDraftKey, loadArtifactDraft, mergeArtifactDraft, admittedArtifa
 import { createLocalDraftCipher, LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import { registerDocumentDraftWriter } from "@/lib/document-queue"
 import { apiFetch, tryRefresh } from "@/lib/api-fetch"
+import { SessionChangedError, sessionQuestionSettled } from "@/lib/workspace-availability"
 import { artifactsDesign } from "@/lib/feature-flags"
 import { getAuthMode, resolveWsBase } from "@/lib/server-base"
 import { DesignProvider, type DesignConnection, type DesignPeer } from "./design-provider"
@@ -301,6 +302,8 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
    if (getAuthMode() !== "bearer") {
     const refreshed = await tryRefresh()
     if (!active) return "denied"
+    // Asked again only once the page knows who is signed in, not every two seconds.
+    if (refreshed === "session_changed") { await sessionQuestionSettled(); return active ? "retry" : "denied" }
     if (refreshed !== "ok") return refreshed === "auth_failed" ? "denied" : "retry"
    }
    try {
@@ -312,8 +315,14 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
      void client.invalidateQueries({ queryKey: ["artifact-design", workspaceId, slug, userId] })
      return "denied"
     }
-    return "ready"
+    // The cookies may change before the socket opens; the ticket stays with this page's session.
+    const response = await apiFetch("/api/v1/ws-token")
+    const ticket = response.ok ? (await response.json().catch(() => null))?.token : undefined
+    if (!active) return "denied"
+    if (typeof ticket === "string" && ticket) return { ticket }
+    return response.status === 401 || response.status === 403 || response.status === 404 ? "denied" : "retry"
    } catch (error) {
+    if (error instanceof SessionChangedError) { await sessionQuestionSettled(); return active ? "retry" : "denied" }
     const status = (error as { status?: number }).status
     return status === 401 || status === 403 || status === 404 ? "denied" : "retry"
    }

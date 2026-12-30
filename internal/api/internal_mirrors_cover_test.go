@@ -15,7 +15,6 @@ import (
 func TestCredentialAdapter_Create_NilHandler(t *testing.T) {
 	a := NewCredentialInternalAdapter(nil)
 	r := httptest.NewRequest(http.MethodPost, "/?workspace_id=ws-1", strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", "u-x")
 	w := httptest.NewRecorder()
 	a.Create(w, r)
 	if w.Code != 500 {
@@ -59,7 +58,6 @@ func TestCredentialAdapter_Create_PassesCapabilityGate(t *testing.T) {
 func TestCredentialAdapter_Rotate_NilHandler(t *testing.T) {
 	a := NewCredentialInternalAdapter(nil)
 	r := httptest.NewRequest(http.MethodPost, "/?workspace_id=ws-1", strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", "u-x")
 	w := httptest.NewRecorder()
 	a.Rotate(w, r)
 	if w.Code != 500 {
@@ -117,7 +115,7 @@ func TestSkillAdapter_PassesCapabilityGate(t *testing.T) {
 	a := NewSkillInternalAdapter(gen)
 	r := httptest.NewRequest(http.MethodPost,
 		"/?workspace_id="+wsID, strings.NewReader(`not json`))
-	r.Header.Set("X-Caller-User-Id", ownerID)
+	stampSignedCaller(r, forgedTestMaster, wsID, ownerID)
 	w := httptest.NewRecorder()
 	a.Generate(w, r)
 
@@ -147,7 +145,7 @@ func TestRoutineAdapter_DeniesUserWithoutCapability(t *testing.T) {
 	a := NewRoutineInternalAdapter(pipes)
 	r := httptest.NewRequest(http.MethodPost,
 		"/?workspace_id="+wsID, strings.NewReader(`{}`))
-	r.Header.Set("X-Caller-User-Id", chatOnlyID)
+	stampSignedCaller(r, forgedTestMaster, wsID, chatOnlyID)
 	w := httptest.NewRecorder()
 	a.CreateSchedule(w, r)
 

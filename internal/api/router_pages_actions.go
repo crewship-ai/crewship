@@ -17,7 +17,7 @@ package api
 // (pipelines_exec.go:71). Declaring that floor here means a page button can
 // never be a cheaper way to run a routine than the routine's own surface, and
 // it keeps the route's CLI-token scope at `workspace:admin` (scopeForRoute's
-// `pages` case) instead of the scope exemption roleSelf carries. The per-object
+// `pages` case) instead of the pages:write of the roleSelf page routes. The per-object
 // half — can this caller SEE the panel — is the handler's, and refuses with 404
 // rather than 403 so a sealed panel is not enumerable (pages_actions.go).
 //

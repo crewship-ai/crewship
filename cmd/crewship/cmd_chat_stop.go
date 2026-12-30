@@ -26,6 +26,12 @@ import (
 // confirmation (use-chat.ts, 30 s), so the two surfaces give up together.
 const chatStopDefaultWait = 30 * time.Second
 
+// chatStopAnswerWait bounds how long a stop without --wait waits to hear that
+// the server took it. A server answers at once, except for a reply that a
+// restart left behind: ending that one may take it 15 s, and only then does it
+// answer. A server without cancel confirmation never does.
+const chatStopAnswerWait = 20 * time.Second
+
 var chatStopCmd = &cobra.Command{
 	Use:   "stop <chat-id>",
 	Short: "Stop the agent run you started in a chat session",
@@ -36,10 +42,12 @@ native Craft and Mooring tasks use their separate task cancellation controls.
 The cancel is scoped to you: it stops a run you started on this chat, from any
 terminal or browser tab, and is ignored for a run another member started.
 
-Without --wait the request is sent and the command returns. With --wait it
-stays connected until the server confirms cancellation of your exact request, and exits
-non-zero if no confirmation arrives within --timeout (no run of yours was
-active, or it belongs to someone else).
+Without --wait the command returns as soon as the server has taken the stop,
+or says that nothing was running. It exits non-zero when the server did not take
+the stop: it is restarting, the connection was lost, no answer came within 20
+seconds, or the run in progress is not yours to stop. With --wait it stays
+connected until the server confirms cancellation of your exact request, and
+exits non-zero if no confirmation arrives within --timeout.
 
 Confirmation needs a server with cancel confirmation (cancel_accepted /
 cancel_result). Against an older server, once the run's done arrives without
@@ -95,13 +103,21 @@ Examples:
 			return fmt.Errorf("send stop: %w", err)
 		}
 
-		status := "requested"
+		var status string
 		if wait {
 			fmt.Fprintf(os.Stderr, "%s[stopping…]%s waiting for the run to confirm\n", cli.Dim, cli.Reset)
 			if err := waitForRunEnd(ws, chatID, requestID, timeout); err != nil {
 				return err
 			}
 			status = "stopped"
+		} else {
+			status, err = waitForStopAnswer(ws, chatID, requestID, chatStopAnswerWait)
+			if errors.Is(err, errStopNoRun) {
+				status, err = chatStopNotRunning, confirmNothingRuns(client, chatID)
+			}
+			if err != nil {
+				return err
+			}
 		}
 
 		out := map[string]string{"chat_id": chatID, "status": status}
@@ -109,9 +125,12 @@ Examples:
 		if !f.RoutesToHuman() {
 			return f.Machine(out)
 		}
-		if wait {
+		switch status {
+		case "stopped":
 			cli.PrintSuccess(fmt.Sprintf("Run in chat %s stopped.", chatID))
-		} else {
+		case chatStopNotRunning:
+			cli.PrintSuccess(fmt.Sprintf("Nothing was running in chat %s.", chatID))
+		default:
 			cli.PrintSuccess(fmt.Sprintf("Stop requested for chat %s (use --wait to confirm).", chatID))
 		}
 		return nil
@@ -172,21 +191,19 @@ func stopEndedUnconfirmedError() error {
 // so this only expires against an older server. A var so tests can shorten it.
 var stopResultGrace = 3 * time.Second
 
-// waitForRunEnd requires the private result of this request. Shared done and
-// unrelated request IDs cannot confirm cancellation.
-func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Duration) error {
-	type read struct {
-		msg *cli.WSMessage
-		err error
-	}
-	reads := make(chan read, 1)
-	done := make(chan struct{})
-	defer close(done)
+type stopRead struct {
+	msg *cli.WSMessage
+	err error
+}
+
+// readStopFrames reads ws until it fails or done is closed.
+func readStopFrames(ws *cli.WSClient, done <-chan struct{}) <-chan stopRead {
+	reads := make(chan stopRead, 1)
 	go func() {
 		for {
 			msg, err := ws.ReadMessage()
 			select {
-			case reads <- read{msg, err}:
+			case reads <- stopRead{msg, err}:
 			case <-done:
 				return
 			}
@@ -195,6 +212,105 @@ func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Dura
 			}
 		}
 	}()
+	return reads
+}
+
+// stopLostError is a stop whose connection ended before the server answered.
+// The server may have taken it or never have read it.
+func stopLostError() error {
+	return fmt.Errorf("%w: the connection to the server was lost before it answered this stop. The agent may still be working. Stop it again", errStopUnconfirmed)
+}
+
+// chatStopNotRunning is the status of a stop that found nothing to stop.
+const chatStopNotRunning = "not_running"
+
+// errStopNoRun is a stop for which the server found no run of the caller's.
+// Somebody else's run may still be going.
+var errStopNoRun = errors.New("no run of yours is active on this chat")
+
+// confirmNothingRuns returns nil only when the server says that the chat has no
+// run in progress at all. Then there was nothing to stop, which is no failure.
+func confirmNothingRuns(client *cli.Client, chatID string) error {
+	var head struct {
+		RunState *chatRunState `json:"run_state" yaml:"run_state"`
+	}
+	if err := getJSON(client, "/api/v1/chats/"+url.PathEscape(chatID)+"/messages", &head); err != nil {
+		return fmt.Errorf("%w: %w, and the state of the chat could not be read: %w", errStopUnconfirmed, errStopNoRun, err)
+	}
+	if head.RunState != nil {
+		switch head.RunState.Status {
+		case "idle", "completed", "stopped", "interrupted":
+			return nil
+		case "running":
+			return fmt.Errorf("%w: a run is in progress on this chat, but the server found none that you can stop. Check it with `crewship chat state %s`", errStopUnconfirmed, chatID)
+		}
+	}
+	return fmt.Errorf("%w: %w, and the server did not say whether another one is in progress. Check it with `crewship chat state %s`", errStopUnconfirmed, errStopNoRun, chatID)
+}
+
+// waitForStopAnswer waits until the server has taken the stop ("requested") or
+// has already ended the run ("stopped"). Anything else is an error: a command
+// that exits 0 must not leave behind a stop that nobody took.
+func waitForStopAnswer(ws *cli.WSClient, chatID, requestID string, timeout time.Duration) (string, error) {
+	done := make(chan struct{})
+	defer close(done)
+	reads := readStopFrames(ws, done)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	var closeReason string
+	for {
+		select {
+		case <-deadline.C:
+			return "", fmt.Errorf("%w: the server did not say within %s whether it took this stop; an older server never does. The agent may still be working. Check it with `crewship chat state %s`", errStopUnconfirmed, timeout, chatID)
+		case r := <-reads:
+			if r.err != nil {
+				if closeReason != "" {
+					return "", fmt.Errorf("server rejected the connection: %s", closeReason)
+				}
+				return "", stopLostError()
+			}
+			if reason, ok := cli.CloseReason(r.msg); ok {
+				closeReason = reason
+				continue
+			}
+			if cancellationAccepted(r.msg, chatID, requestID) {
+				return "requested", nil
+			}
+			if matched, cancelled := cancellationResult(r.msg, chatID, requestID); matched {
+				if !cancelled && cancellationReason(r.msg) == "no_active_run" {
+					return "", errStopNoRun
+				}
+				if err := stopResultError(r.msg, cancelled); err != nil {
+					return "", err
+				}
+				return "stopped", nil
+			}
+		}
+	}
+}
+
+// stopResultError explains a cancel_result that did not confirm the stop, and
+// prints the note of one that did.
+func stopResultError(msg *cli.WSMessage, cancelled bool) error {
+	why := stopReasonText[cancellationReason(msg)]
+	if !cancelled {
+		if why == "" {
+			why = "server did not confirm cancellation of an active run of yours"
+		}
+		return fmt.Errorf("%w: %s", errStopUnconfirmed, why)
+	}
+	if why != "" {
+		fmt.Fprintf(os.Stderr, "%s[note]%s %s\n", cli.Yellow, cli.Reset, why)
+	}
+	return nil
+}
+
+// waitForRunEnd requires the private result of this request. Shared done and
+// unrelated request IDs cannot confirm cancellation.
+func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Duration) error {
+	done := make(chan struct{})
+	defer close(done)
+	reads := readStopFrames(ws, done)
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	var closeReason string
@@ -215,7 +331,10 @@ func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Dura
 				if closeReason != "" {
 					return fmt.Errorf("server rejected the connection: %s", closeReason)
 				}
-				return fmt.Errorf("ws read: %w", r.err)
+				if sawDone && !accepted {
+					return stopEndedUnconfirmedError()
+				}
+				return stopLostError()
 			}
 			if reason, ok := cli.CloseReason(r.msg); ok {
 				closeReason = reason
@@ -226,10 +345,7 @@ func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Dura
 				continue
 			}
 			if matched, cancelled := cancellationResult(r.msg, chatID, requestID); matched {
-				if !cancelled {
-					return fmt.Errorf("%w: server did not confirm cancellation of an active run of yours", errStopUnconfirmed)
-				}
-				return nil
+				return stopResultError(r.msg, cancelled)
 			}
 			if ev, err := cli.ParseChatEvent(r.msg); err == nil && ev != nil && ev.Type == "done" && !accepted && legacy == nil {
 				// Possibly an older server: wait briefly for its answer,
@@ -414,6 +530,40 @@ func cancellationResult(msg *cli.WSMessage, chatID, requestID string) (bool, boo
 		return false, false
 	}
 	return true, result.Cancelled
+}
+
+// stopReasonText explains a cancel_result reason, or the stop_state of a run
+// state. Unknown values have no text.
+var stopReasonText = map[string]string{
+	"stop_refused":       stopRefusedText,
+	"refused":            stopRefusedText,
+	"stop_unsupported":   stopUnsupportedText,
+	"unsupported":        stopUnsupportedText,
+	"stop_unconfirmed":   stopUnconfirmedText,
+	"stop_not_taken":     "The server could not take this stop, for example because it is restarting. The agent may still be working. Stop it again.",
+	"unconfirmed":        stopUnconfirmedText,
+	"command_may_finish": "The agent has stopped. A command or routine step it had started could not be stopped and may still finish, with its effects.",
+
+	"no_active_run":                  "No run of yours is active on this chat.",
+	"run_ended_without_cancellation": "The run had already ended, not because of this stop.",
+}
+
+const (
+	stopRefusedText     = "The stop did not reach the agent. The agent and a command it started may still be running. " + stopRoutinesText
+	stopUnsupportedText = "Stopping this agent is not verified with the container runtime of this server. The agent and a command it started may still be running. " + stopRoutinesText
+	stopRoutinesText    = "Routines the reply was waiting for are cancelled separately; their own pages show the result."
+	stopUnconfirmedText = "The stop could not be confirmed. The agent and a command it started may still be running. " + stopRoutinesText
+)
+
+// cancellationReason is the reason of a cancel_result, "" when it has none.
+func cancellationReason(msg *cli.WSMessage) string {
+	var result struct {
+		Reason string `json:"reason" yaml:"reason"`
+	}
+	if msg == nil || json.Unmarshal(msg.Payload, &result) != nil {
+		return ""
+	}
+	return result.Reason
 }
 
 // cancellationAccepted reports this exact request's acknowledgement: the

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
+import { toast } from "sonner"
 import { RoutineApprovalBanner } from "../routine-approval-banner"
 import type { PendingWaitpoint } from "@/hooks/use-pending-approval"
 
@@ -39,6 +40,22 @@ describe("<RoutineApprovalBanner> Approve button", () => {
     render(<RoutineApprovalBanner waitpoint={waitpoint()} deciding={false} onDecide={vi.fn()} />)
     expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /reject/i })).toBeInTheDocument()
+  })
+})
+
+describe("<RoutineApprovalBanner> withheld request", () => {
+  it("says who sees the request instead of an empty line", async () => {
+    render(
+      <RoutineApprovalBanner
+        waitpoint={waitpoint({ prompt: "", prompt_withheld: true })}
+        deciding={false}
+        onDecide={vi.fn()}
+      />,
+    )
+    const note = /shown to people who can read this run or decide/
+    expect(screen.getByText(note)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /view request/i }))
+    await waitFor(() => expect(screen.getAllByText(note)).toHaveLength(2))
   })
 })
 
@@ -84,5 +101,22 @@ describe("<RoutineApprovalBanner> decisions", () => {
     render(<RoutineApprovalBanner waitpoint={waitpoint()} deciding onDecide={vi.fn()} />)
     expect(screen.getByRole("button", { name: /approve/i })).toBeDisabled()
     expect(screen.getByRole("button", { name: /reject/i })).toBeDisabled()
+  })
+})
+
+describe("<RoutineApprovalBanner> while the queue is paused", () => {
+  const PAUSED = "Approved. Waiting for an administrator to resume the queue."
+  const form = { fields: [], actions: [{ id: "ship", label: "Ship", approved: true }, { id: "stop", label: "Stop", approved: false }] }
+  it.each([
+    ["Approve", undefined, { queuePaused: true }, [PAUSED]], ["Approve", undefined, { queuePaused: false }, ["Approved"]],
+    ["Approve", undefined, true, ["Approved"]], ["Reject", undefined, { queuePaused: true }, ["Rejected"]],
+    ["Ship", form, { queuePaused: true }, [PAUSED]], ["Ship", form, true, []], ["Stop", form, { queuePaused: true }, []],
+  ])("%s with a form %o, answer %o: %o", async (name, decision_form, answer, said) => {
+    vi.mocked(toast.success).mockClear()
+    const onDecide = vi.fn().mockResolvedValue(answer)
+    render(<RoutineApprovalBanner waitpoint={waitpoint({ decision_form } as Partial<PendingWaitpoint>)} deciding={false} onDecide={onDecide} />)
+    fireEvent.click(screen.getByRole("button", { name }))
+    await waitFor(() => expect(onDecide).toHaveBeenCalled())
+    await waitFor(() => expect(vi.mocked(toast.success).mock.calls.map(([text]) => text)).toEqual(said))
   })
 })

@@ -31,7 +31,7 @@ vi.mock("@/lib/local-draft-seal", () => {
  } }
 })
 const store = vi.hoisted(() => ({ mergeGate: Promise.resolve() as Promise<unknown>, reads: new Map<string, Promise<unknown>>(), failRead: "", failMerges: false, failConflictMerge: false, killAfterWrites: null as number | null, failKey: "", merges: [] as string[], loads: [] as string[] }))
-const server = vi.hoisted(() => ({ synchronize: (() => Promise.resolve()) as () => Promise<void>, status: 200, post401: false, actorId: "same-user", bearer: false, pageId: "old-private-page", authorityRevision: "1", canEdit: true, readOnly: false, nodes: [] as Record<string, unknown>[], providers: [] as { receive: (value: boolean) => void; admittedEdit: boolean; editable: boolean; destroyed: boolean; deny: () => void; connect: () => void; prepare?: () => Promise<string>; dirty: () => void; tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; synced?: (value: boolean) => void; conflicts?: (found: unknown[]) => void } }[], urls: [] as string[], calls: [] as { url: string; method: string; skipRefresh?: boolean }[] }))
+const server = vi.hoisted(() => ({ synchronize: (() => Promise.resolve()) as () => Promise<void>, status: 200, ticket: "ticket-1", ticketStatus: 200, post401: false, actorId: "same-user", bearer: false, pageId: "old-private-page", authorityRevision: "1", canEdit: true, readOnly: false, nodes: [] as Record<string, unknown>[], providers: [] as { receive: (value: boolean) => void; admittedEdit: boolean; editable: boolean; destroyed: boolean; deny: () => void; connect: () => void; drop: () => void; prepare?: () => Promise<unknown>; dirty: () => void; tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; synced?: (value: boolean) => void; conflicts?: (found: unknown[]) => void } }[], urls: [] as string[], calls: [] as { url: string; method: string; skipRefresh?: boolean }[] }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "same-user", name: "Owner" } } }) }))
 vi.mock("@/lib/server-base", () => ({ resolveWsBase: () => "ws://localhost", getAuthMode: () => server.bearer ? "bearer" : "cookie" }))
 vi.mock("@/lib/api-fetch", () => ({ tryRefresh: vi.fn(async () => "ok"), apiFetch: async (url: string, init?: RequestInit & { skipRefresh?: boolean }) => {
@@ -39,6 +39,7 @@ vi.mock("@/lib/api-fetch", () => ({ tryRefresh: vi.fn(async () => "ok"), apiFetc
  if (init?.method === "POST" && server.post401) return new Response(JSON.stringify({ error: "session_expired" }), { status: 401 })
  if (init?.method === "POST" && url.includes("/@old-private-page/") && server.pageId !== "old-private-page") return new Response(JSON.stringify({ error: "not found" }), { status: 404 })
  if (server.status !== 200 && !url.includes("/comments?") && !url.includes("/versions?")) return new Response(JSON.stringify({ error: "not found" }), { status: server.status })
+ if (url === "/api/v1/ws-token") return new Response(JSON.stringify(server.ticket ? { token: server.ticket } : {}), { status: server.ticketStatus })
  const common = { latest_version: 1, shared_version: 0 }
  const data = url.includes("/comments?") ? { comments: [] } : url.includes("/versions?") ? { ...common, versions: [] } : { ...common, page_id: server.pageId, authority_revision: server.authorityRevision, read_only: server.readOnly, can_edit: server.canEdit, version: 1, nodes: server.nodes, order: [], actor: { id: server.actorId, name: "Owner" } }
  return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } })
@@ -47,7 +48,7 @@ vi.mock("../design-provider", () => ({ DesignProvider: class {
  admittedEdit: boolean
  editable: boolean
  destroyed = false
- constructor(_doc: unknown, url: string, editable: boolean, _user: unknown, private status: (status: "connected" | "denied") => void, readonly dirty: () => void, readonly prepare?: () => Promise<string>, readonly tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; synced?: (value: boolean) => void; conflicts?: (found: unknown[]) => void }) {
+ constructor(_doc: unknown, url: string, editable: boolean, _user: unknown, private status: (status: "connected" | "denied" | "offline") => void, readonly dirty: () => void, readonly prepare?: () => Promise<unknown>, readonly tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; synced?: (value: boolean) => void; conflicts?: (found: unknown[]) => void }) {
   this.admittedEdit = editable
   this.editable = editable
   server.urls.push(url)
@@ -55,6 +56,7 @@ vi.mock("../design-provider", () => ({ DesignProvider: class {
  }
  deny() { this.editable = false; this.status("denied") }
  connect() { this.status("connected") }
+ drop() { this.status("offline") }
  awareness = { on: () => {}, off: () => {}, getStates: () => new Map() }
  ready = true
  synced = false
@@ -75,6 +77,8 @@ beforeEach(() => {
  server.providers = []
  server.post401 = false
  server.status = 200
+ server.ticket = "ticket-1"
+ server.ticketStatus = 200
  server.actorId = "same-user"
  server.bearer = false
  store.mergeGate = Promise.resolve(); store.reads.clear(); store.failRead = ""; store.failMerges = false; store.failConflictMerge = false; store.killAfterWrites = null; store.failKey = ""; store.merges = []; store.loads = []
@@ -630,6 +634,19 @@ describe("Design conflict record", () => {
   await waitFor(() => expect(JSON.parse(drafts.get(conflictKey)!)).toHaveLength(1))
   expect(view.result.current.conflicts).toHaveLength(1)
  })
+ it("keeps an offline canvas it could not store through the reads that go on", async () => {
+  const view = await mounted()
+  const document = view.result.current.doc
+  act(() => server.providers[0].drop())
+  store.failMerges = true
+  await edit(view, layer("only-here"))
+  await waitFor(() => expect(view.result.current.draftError).toBe(true))
+  for (let read = 0; read < 3; read++) await act(async () => { await clients[0].invalidateQueries({ queryKey: ["artifact-design"] }) })
+  expect(view.result.current).toMatchObject({ connection: "offline", editable: true })
+  expect(view.result.current.doc).toBe(document)
+  expect(server.providers).toHaveLength(1)
+  expect(ids(view.result.current.doc!)).toEqual(["only-here"])
+ })
  it("keeps a conflict found while the first read is pending, and what that read returns", async () => {
   drafts.set(conflictKey, JSON.stringify([lost({ id: "stored", mine: "Stored" })]))
   let open = () => {}
@@ -738,10 +755,11 @@ describe("Design local draft identity", () => {
   const view = mount()
   await waitFor(() => expect(server.providers).toHaveLength(1))
   const original = server.providers[0]
-  let admission: string | undefined
+  let admission: unknown
   await act(async () => { admission = await original.prepare!() })
-  expect(admission).toBe("ready")
-  expect(server.calls.at(-1)?.url).toContain("/pages/@old-private-page/design?")
+  expect(admission).toEqual({ ticket: "ticket-1" })
+  expect(server.calls.at(-1)?.url).toBe("/api/v1/ws-token")
+  expect(server.calls.at(-2)?.url).toContain("/pages/@old-private-page/design?")
   if (changed === "actor") server.actorId = "different-user"
   if (changed === "page") server.pageId = "different-page"
   if (changed === "authority") server.authorityRevision = "2"
@@ -755,6 +773,14 @@ describe("Design local draft identity", () => {
    expect(server.providers).toHaveLength(1)
   }
  })
+ it.each([["refused", 401, "denied"], ["not offered", 404, "denied"], ["out of reach", 503, "retry"], ["empty", 200, "retry"]] as const)("opens no socket when the ticket is %s", async (_how, status, expected) => {
+  server.pageId = "old-private-page"
+  mount()
+  await waitFor(() => expect(server.providers).toHaveLength(1))
+  server.ticket = ""
+  server.ticketStatus = status
+  expect(await server.providers[0].prepare!()).toBe(expected)
+ })
  it("does not admit a failed cookie refresh and skips cookie rotation for bearer mode", async () => {
   server.pageId = "old-private-page"
   mount()
@@ -765,7 +791,7 @@ describe("Design local draft identity", () => {
   expect(server.calls.some(call => call.url.includes("/@old-private-page/design?"))).toBe(false)
   vi.mocked(tryRefresh).mockClear()
   server.bearer = true
-  expect(await original.prepare!()).toBe("ready")
+  expect(await original.prepare!()).toEqual({ ticket: "ticket-1" })
   expect(tryRefresh).not.toHaveBeenCalled()
  })
  it("does not let the shared HTTP wrapper replay a snapshot after credential expiry", async () => {

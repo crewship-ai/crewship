@@ -11,6 +11,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/credname"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
@@ -390,6 +391,13 @@ func (h *AgentHandler) AddCredential(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Credential not found")
 		return
 	}
+	if suspended, err := credentialSuspended(r.Context(), h.db, req.CredentialID); err != nil {
+		replyInternalError(w, h.logger, "check suspended credential", err)
+		return
+	} else if suspended {
+		replyError(w, http.StatusConflict, database.ComposioKeyOriginUnknown)
+		return
+	}
 
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
@@ -435,6 +443,9 @@ func (h *AgentHandler) AddCredential(w http.ResponseWriter, r *http.Request) {
 		autoResolveEscalationsForCredential(r.Context(), h.db, h.logger, h.hub, h.journal, workspaceID, agentID, credName.String)
 	}
 
+	auditCredentialAccess(r, h.db, h.logger, req.CredentialID, agentID, map[string]any{
+		"action": "assigned", "assignment_id": id, "env_var_name": req.EnvVarName, "expires_at": expiresAt.String})
+
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
 }
 
@@ -451,19 +462,22 @@ func (h *AgentHandler) RemoveCredential(w http.ResponseWriter, r *http.Request) 
 	}
 
 	workspaceID := WorkspaceIDFromContext(r.Context())
-	res, err := h.db.ExecContext(r.Context(),
+	var credID, envVar string
+	err := h.db.QueryRowContext(r.Context(),
 		`DELETE FROM agent_credentials WHERE id = ? AND agent_id = ?
-		 AND agent_id IN (SELECT id FROM agents WHERE workspace_id = ? AND deleted_at IS NULL)`,
-		assignmentID, agentID, workspaceID)
+		 AND agent_id IN (SELECT id FROM agents WHERE workspace_id = ? AND deleted_at IS NULL)
+		 RETURNING credential_id, COALESCE(env_var_name, '')`,
+		assignmentID, agentID, workspaceID).Scan(&credID, &envVar)
+	if errors.Is(err, sql.ErrNoRows) {
+		replyError(w, http.StatusNotFound, "Assignment not found")
+		return
+	}
 	if err != nil {
 		replyInternalError(w, h.logger, "remove agent credential", err)
 		return
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		replyError(w, http.StatusNotFound, "Assignment not found")
-		return
-	}
+	auditCredentialAccess(r, h.db, h.logger, credID, agentID, map[string]any{
+		"action": "unassigned", "assignment_id": assignmentID, "env_var_name": envVar})
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 

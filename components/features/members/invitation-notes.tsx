@@ -27,6 +27,13 @@ export function HttpLinkNote({ link }: { link: string }) {
   )
 }
 
+/** Where an invitation goes next, in the words of the person who sent it. */
+export function invitationNextStep(delivery: unknown, contacts: unknown): string {
+  if (delivery === "email") return "The invitation is on its way to that address. Only the person who reads it there can accept."
+  const names = Array.isArray(contacts) ? contacts.filter((c): c is string => typeof c === "string") : []
+  return `This server sends no email. Ask ${names.length ? names.join(" or ") : "an instance administrator"} to check the person and approve the invitation in Admin, People & workspaces.`
+}
+
 /** Under the Guest choice: with sign-up closed the invitation alone does not
  *  bring in somebody who has no account. Silent until the server says so. */
 export function GuestSignupNote() {

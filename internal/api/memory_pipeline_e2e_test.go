@@ -116,6 +116,7 @@ func TestMemoryPipeline_E2E_ConsolidateDiffApproveStatsCompose(t *testing.T) {
 	// Seed >= MinEntries (10) journal entries the consolidator
 	// will pick up. EntryPeerEscalation is in candidateTypes
 	// (consolidator.go:42), so these are eligible.
+	seedSharedChat(t, db, wsID)
 	entryIDs := seedE2EJournalEntries(t, jw, wsID, crewID, 12)
 	if err := jw.Flush(context.Background()); err != nil {
 		t.Fatalf("flush journal: %v", err)
@@ -178,7 +179,7 @@ func TestMemoryPipeline_E2E_ConsolidateDiffApproveStatsCompose(t *testing.T) {
 	t.Run("diff_before_approve", func(t *testing.T) {
 		diffReq := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 		diffReq.SetPathValue("id", proposalID)
-		diffReq = withWorkspaceUser(diffReq, userID, wsID, "MEMBER")
+		diffReq = withWorkspaceUser(diffReq, userID, wsID, "MANAGER")
 		diffRR := httptest.NewRecorder()
 		diffH.Diff(diffRR, diffReq)
 		if diffRR.Code != http.StatusOK {
@@ -249,7 +250,7 @@ func TestMemoryPipeline_E2E_ConsolidateDiffApproveStatsCompose(t *testing.T) {
 		// preview should not be a special case.
 		diffReq2 := httptest.NewRequest("GET", "/api/v1/consolidate/proposed/"+proposalID+"/diff", nil)
 		diffReq2.SetPathValue("id", proposalID)
-		diffReq2 = withWorkspaceUser(diffReq2, userID, wsID, "MEMBER")
+		diffReq2 = withWorkspaceUser(diffReq2, userID, wsID, "MANAGER")
 		diffRR2 := httptest.NewRecorder()
 		diffH.Diff(diffRR2, diffReq2)
 		if diffRR2.Code != http.StatusOK {
@@ -358,6 +359,7 @@ func seedE2EJournalEntries(t *testing.T, w *journal.Writer, wsID, crewID string,
 			// string — 12 leaked TempDirs per test run × any
 			// -count=N multiplier. Simple counter is plenty.
 			Summary: fmt.Sprintf("escalation #%d", i),
+			Refs:    map[string]any{"chat_id": "shared-chat"},
 			Payload: map[string]any{
 				"i":       i,
 				"context": "e2e pipeline test seed",

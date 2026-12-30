@@ -124,10 +124,17 @@ type EvalRequest struct {
 	Request        keeper.Request
 	CredentialName string
 	SecurityLevel  keeper.SecurityLevel
-	ConvHistory    string // last N messages of requesting agent
+	ConvHistory    string // last N messages of the chat the request comes from
 	AgentName      string
 	CrewName       string
 	Command        string // non-empty for /execute requests: the command to run with the credential
+	// NeedsConversation says that the caller looked for the conversation of this
+	// request. When there is none, or nothing of it fits the prompt, an ALLOW of a
+	// tier whose checks rely on it becomes an ESCALATE: the judge had nothing to
+	// find support in.
+	NeedsConversation bool
+	// historyShown is set by buildAccessPrompt.
+	historyShown *bool
 	// Evidence is the computed, database-sourced facts about this request
 	// (internal/keeper/evidence). Supplied by the CALLER, exactly as ConvHistory
 	// is, so this package stays free of database access and the collection can be
@@ -566,7 +573,13 @@ func (g *Gatekeeper) Evaluate(ctx context.Context, req EvalRequest) (keeper.Gate
 		}, nil
 	}
 
+	var historyShown bool
+	req.historyShown = &historyShown
 	prompt := g.buildPrompt(req, watch)
+	conversation := keeper.ConversationLeftOut
+	if historyShown {
+		conversation = keeper.ConversationShown
+	}
 	g.logger.Debug("keeper: LLM prompt", "prompt_len", len(prompt))
 
 	// Attach lookout scope so the paymaster middleware can attribute the
@@ -632,6 +645,7 @@ func (g *Gatekeeper) Evaluate(ctx context.Context, req EvalRequest) (keeper.Gate
 			Reason:       reason,
 			RiskScore:    10,
 			InfraFailure: true,
+			Conversation: conversation,
 		}, nil
 	}
 
@@ -669,6 +683,11 @@ func (g *Gatekeeper) Evaluate(ctx context.Context, req EvalRequest) (keeper.Gate
 				"agent", req.AgentName, "credential", req.CredentialName,
 				"tier", tier.Label, "decision", decision)
 		}
+		// The lower tiers do not ask the judge to look for support.
+		if decision == string(keeper.DecisionAllow) && req.NeedsConversation && !historyShown && !tier.SelfServiceDelivery {
+			decision = string(keeper.DecisionEscalate)
+			reason += fmt.Sprintf(" — %s credential: there is no conversation to check this request against, so a person must approve it", tier.Label)
+		}
 	}
 
 	return keeper.GatekeeperResponse{
@@ -678,6 +697,7 @@ func (g *Gatekeeper) Evaluate(ctx context.Context, req EvalRequest) (keeper.Gate
 		Prompt:         truncatePromptForAudit(prompt),
 		RawLLMResponse: truncateForAudit(raw),
 		InfraFailure:   unparseable,
+		Conversation:   conversation,
 	}, nil
 }
 
@@ -865,6 +885,7 @@ func (g *Gatekeeper) buildAccessPrompt(req EvalRequest, watch string) string {
 		sb.WriteString(req.Evidence.RenderOnly(req.EvidenceFacts))
 	}
 
+	shown := false
 	if req.ConvHistory != "" {
 		delim, ok := randomDelimiter()
 		if ok {
@@ -889,9 +910,15 @@ func (g *Gatekeeper) buildAccessPrompt(req EvalRequest, watch string) string {
 			fmt.Fprintf(&sb, "--- %s begin ---\n", delim)
 			sb.WriteString(history)
 			fmt.Fprintf(&sb, "--- %s end ---\n\n", delim)
+			shown = history != historyTruncationNotice
 		} else {
 			g.logger.Warn("keeper: random delimiter unavailable; skipping conversation history")
 		}
+	} else if req.NeedsConversation {
+		sb.WriteString("[BACKGROUND — NO CONVERSATION]\nNo conversation belongs to this request. When the request needs support from one, answer ESCALATE.\n\n")
+	}
+	if req.historyShown != nil {
+		*req.historyShown = shown
 	}
 
 	sb.WriteString("========== CURRENT REQUEST TO EVALUATE ==========\n")

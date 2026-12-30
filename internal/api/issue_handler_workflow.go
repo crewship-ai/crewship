@@ -12,6 +12,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/missionactivity"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // Named so Start's 400 body is grep-able and a test can assert exactly
@@ -223,6 +224,10 @@ func (h *IssueHandler) ListActivity(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&a.ID, &a.MissionID, &a.ActorType, &a.ActorID, &a.Action, &a.Details, &a.CreatedAt, &a.ActorName); err != nil {
 			h.logger.Error("scan activity", "error", err)
 			continue
+		}
+		if a.Details != nil {
+			text := setupfail.AgentWorkText(a.ActorType, *a.Details)
+			a.Details = &text
 		}
 		result = append(result, a)
 	}
@@ -436,8 +441,13 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if taskCount > 0 && pendingTasks == 0 {
+		var author, comment string
+		if err = tx.QueryRowContext(r.Context(), `SELECT author_type,body FROM mission_comments WHERE mission_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, missionID).Scan(&author, &comment); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			internalError(w, r, h.logger, "start: last comment", err)
+			return
+		}
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO mission_tasks(id,mission_id,assigned_agent_id,title,description,status,task_order,depends_on,created_at,updated_at)
- SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || COALESCE((SELECT body FROM mission_comments WHERE mission_id=missions.id ORDER BY created_at DESC,id DESC LIMIT 1),''),'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), executionNow, executionNow, missionID)
+ SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), setupfail.AgentWorkText(author, comment), executionNow, executionNow, missionID)
 		if err != nil {
 			internalError(w, r, h.logger, "start: corrective task", err)
 			return
@@ -599,9 +609,9 @@ func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	// observes the issue as CANCELLED while a task or assignment it owns
 	// still looks live (or vice versa).
 	//
-	// This is Tier 1 (cooperative) only: there is no kill primitive for a
-	// shared crew container (internal/provider/container.go has
-	// Exec/ExecInspect, no Kill), so a running exec is not interrupted here.
+	// A run with a work record is cancelled in this transaction too, and the
+	// dispatcher then ends its agent. A run without one (an earlier version
+	// started it) is only marked here; ?hard=true also signals its exec below.
 	// cancel_requested_at is the cooperative signal the runner checks before
 	// starting any further work (assignments_run.go's runAssignment) and
 	// consults when an already-in-flight run finishes late (finishAssignment)

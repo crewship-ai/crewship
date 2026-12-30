@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -115,6 +117,7 @@ type Registry struct {
 	// gates existed. See issue.go.
 	issues  IssueOpener
 	chains  ChainSource
+	readers EventReaders
 	journal journal.Emitter
 	logger  *slog.Logger
 	now     func() time.Time
@@ -210,15 +213,20 @@ type intent struct {
 	pipelineSlug   string
 	debounceKey    string
 	inputsJSON     string
+	// event is the entry the inputs or the issue were rendered from, the last
+	// one of a burst. Flush looks up who may read it.
+	event journal.Entry
 	// actionKind decides which sink Flush hands this intent to. Copied off
 	// the rule at match time like everything else here, so a rule edited
 	// mid-burst cannot change the destination of an intent already forming.
 	actionKind string
 	// issue is the rendered issue this intent will open, for an issue-kind
 	// rule. Nil for a routine rule.
-	issue         *IssueIntent
-	fireAt        time.Time
-	debounceMaxAt time.Time
+	issue            *IssueIntent
+	issueWithoutText *IssueIntent
+	rule             Resolved
+	fireAt           time.Time
+	debounceMaxAt    time.Time
 	// originCandidates names the run whose work produced the triggering entry,
 	// best first, taken from the entry at match time — NOT looked up, because
 	// Observer runs on the journal write path. Flush resolves them there, off
@@ -465,6 +473,39 @@ func NewRegistry(store loader, enq Enqueuer, opts Options) *Registry {
 // the same degrade-quietly contract SetIssueOpener documents for issue-kind
 // rules with no opener wired.
 func (r *Registry) SetInboxAlerter(a InboxAlerter) { r.inbox = a }
+
+// EventReaders answers who may read the entry that fired a rule: everybody in the
+// workspace, or the readers of one chat. An open entry that comes with a chat names
+// one that is not open to everybody.
+type EventReaders func(ctx context.Context, e journal.Entry) (open bool, chat string, err error)
+
+// SetEventReaders installs that lookup. Without one nothing is known about the
+// entry, and its text is kept from everybody who does not read all chats.
+func (r *Registry) SetEventReaders(f EventReaders) { r.readers = f }
+
+// DBEventReaders is the rule of the journal itself.
+func DBEventReaders(db chataudience.Queryer) EventReaders {
+	return func(ctx context.Context, e journal.Entry) (bool, string, error) {
+		return chataudience.JournalText{
+			WorkspaceID: e.WorkspaceID, EntryType: string(e.Type), TraceID: e.TraceID, MissionID: e.MissionID,
+			Summary: e.Summary, Refs: e.Refs, Payload: e.Payload,
+		}.Audience(ctx, db)
+	}
+}
+
+func (r *Registry) eventReaders(ctx context.Context, it *intent) chataudience.TriggerEvent {
+	event := chataudience.TriggerEvent{ID: it.event.ID}
+	if r.readers == nil {
+		return event
+	}
+	open, chat, err := r.readers(ctx, it.event)
+	if err != nil {
+		r.logger.Error("automation: who may read the event is unknown, its text is withheld", "err", err, "automation_id", it.automationID)
+		return event
+	}
+	event.Open, event.Chat = open, chat
+	return event
+}
 
 // Load installs a rule set directly, without reading the database. Refresh
 // funnels through it, and so do tests.
@@ -718,6 +759,9 @@ func (r *Registry) coalesceLocked(rule Resolved, e journal.Entry, key string, no
 		r.pending[key] = it
 	}
 	it.coalesced++
+	it.rule = rule
+	it.event = e
+	it.event.Payload, it.event.Refs = maps.Clone(e.Payload), maps.Clone(e.Refs)
 	it.fireAt = now.Add(time.Duration(rule.DebounceSeconds) * time.Second)
 	if it.fireAt.After(it.debounceMaxAt) {
 		it.fireAt = it.debounceMaxAt
@@ -728,6 +772,12 @@ func (r *Registry) coalesceLocked(rule Resolved, e journal.Entry, key string, no
 		// and the freshest description of it is the honest one.
 		it.issue = renderIssueIntent(rule, e)
 		it.issue.Coalesced = it.coalesced
+		// The same issue without what the entry says, for an entry that not
+		// everybody who opens the issue may read.
+		bare := e
+		bare.Payload = nil
+		it.issueWithoutText = renderIssueIntent(rule, bare)
+		it.issueWithoutText.Coalesced = it.coalesced
 		// No origin candidates: an issue is not a run and joins no chain, so
 		// there is nothing for Flush to price. See issue.go on what bounds it
 		// instead.
@@ -817,7 +867,25 @@ func (r *Registry) Flush(ctx context.Context) int {
 
 	n := 0
 	for _, it := range pending {
+		event := r.eventReaders(ctx, it)
+		if !event.Open && matchesOnText(it.rule, it.event) {
+			r.logger.Info("automation: the rule matches on text not everybody may read, not firing", "automation_id", it.automationID)
+			continue
+		}
+		if event.Open && event.Chat != "" {
+			// Everybody reads such a run, so it works with the entry as everybody
+			// gets it. The chat is not written down either.
+			event.Chat = ""
+			if !it.withholdChat() {
+				r.logger.Info("automation: the rule matches on a chat not everybody may read, not firing", "automation_id", it.automationID)
+				continue
+			}
+		}
 		if it.actionKind == ActionKindIssue {
+			if !event.Open {
+				it.issue = it.issueWithoutText
+				it.issue.pointToEvent(it.event.ID)
+			}
 			if r.openIssue(ctx, it) {
 				n++
 			}
@@ -827,10 +895,11 @@ func (r *Registry) Flush(ctx context.Context) int {
 			continue
 		}
 		meta, _ := json.Marshal(map[string]any{
-			"automation_id":      it.automationID,
-			"automation_name":    it.automationName,
-			"trigger_event_type": it.eventType,
-			"coalesced_events":   it.coalesced,
+			"automation_id":              it.automationID,
+			"automation_name":            it.automationName,
+			"trigger_event_type":         it.eventType,
+			"coalesced_events":           it.coalesced,
+			chataudience.TriggerEventKey: event,
 		})
 		// Price the hop. The budget is ONE budget: pipeline.GuardChainDepth is
 		// the same answer runCallPipelineStep spends from, so a cycle that leaves

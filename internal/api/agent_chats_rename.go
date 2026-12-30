@@ -78,8 +78,10 @@ type chatResponse struct {
 	Visibility      string `json:"visibility"`
 	CreatedByCaller bool   `json:"created_by_caller"`
 	// CallerParticipates: the caller created this chat or was added to it.
-	// False for a chat an administrator can read only through their role.
+	// False for a chat somebody can read only through their role.
 	CallerParticipates bool `json:"caller_participates"`
+	// CallerCanWrite is false for a manager reading somebody else's chat.
+	CallerCanWrite bool `json:"caller_can_write"`
 	// The session's live state for the chat v5 list (`?states=1` only;
 	// absent otherwise, so absent means "the server did not say", never
 	// "no"). See chatLiveStates for where each one comes from.
@@ -95,6 +97,12 @@ type chatResponse struct {
 // callerParticipatesSQL reads over `chats c`; it binds the caller twice.
 const callerParticipatesSQL = `(COALESCE(c.created_by = ?, 0) OR (c.visibility = 'group' AND EXISTS (
 				SELECT 1 FROM chat_participants cp WHERE cp.chat_id = c.id AND cp.user_id = ?)))`
+
+// callerArgs binds what a chat row says about its caller: created_by_caller,
+// caller_participates and caller_can_write.
+func callerArgs(userID string) []any {
+	return append([]any{userID, userID, userID}, chataudience.Args(userID)...)
+}
 
 // errChatTitleEmpty and errChatTitleTooLong are the two ways a title is
 // refused. Named so the handler's 400s read as one decision.
@@ -276,13 +284,13 @@ func (h *AgentHandler) chatRowByID(r *http.Request, chatID, userID string) (*cha
 			COALESCE(c.last_activity_at,
 				strftime('%Y-%m-%dT%H:%M:%fZ', c.started_at),
 				c.started_at) AS last_activity_at,
-			c.visibility, COALESCE(c.created_by = ?, 0), `+callerParticipatesSQL+`
+			c.visibility, COALESCE(c.created_by = ?, 0), `+callerParticipatesSQL+`, (`+chataudience.VisibleSQL+`)
 		FROM chats c
 		WHERE c.id = ?
-	`, userID, userID, userID, chatID).Scan(&c.ID, &c.AgentID, &c.WorkspaceID, &c.Title,
+	`, append(callerArgs(userID), chatID)...).Scan(&c.ID, &c.AgentID, &c.WorkspaceID, &c.Title,
 		&c.Mode, &c.Status, &c.MessageCount,
 		&c.StartedAt, &c.EndedAt, &c.CreatedAt, &c.Origin,
-		&c.LastActivityAt, &c.Visibility, &c.CreatedByCaller, &c.CallerParticipates); err != nil {
+		&c.LastActivityAt, &c.Visibility, &c.CreatedByCaller, &c.CallerParticipates, &c.CallerCanWrite); err != nil {
 		return nil, err
 	}
 	c.Kind = ChatKindOf(c.Mode, derefOr(c.Origin, ""))

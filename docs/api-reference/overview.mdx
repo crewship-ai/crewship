@@ -348,6 +348,7 @@ JSON body. **Response:** NextAuth JSON or redirect. **Statuses:** `200` success;
 | `POST /api/auth/callback/credentials` | Login with email/password |
 | `POST /api/auth/token/refresh` | Refresh the session token (NextAuth-compatible token rotation) |
 | `GET /api/auth/signin` | Sign-in page redirect |
+| `POST /api/auth/signin/withdraw` | End one sign-in of a browser that lost its [slot](/api-reference/auth#one-sign-in-at-a-time) |
 | `POST /api/auth/signout` | Sign out (clears cookie) |
 | `GET /api/auth/error` | NextAuth error page redirect |
 

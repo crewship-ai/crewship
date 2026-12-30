@@ -39,9 +39,9 @@ func TestRemoveMemberWritesLedger_RestoreKeepsMemberOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const passphrase = "synthetic-member-removal-api-passphrase"
 	actor := backup.Actor{UserID: owner, Email: "test@example.com", Role: "OWNER"}
-	created, err := backup.CreateBackup(t.Context(), h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Passphrase: passphrase})
+	recipients, identities := restoreFixtureKeys(t)
+	created, err := backup.CreateBackup(t.Context(), h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestRemoveMemberWritesLedger_RestoreKeepsMemberOut(t *testing.T) {
 		t.Fatalf("removed_at %s is not after the backup %s", at, created.Manifest.CreatedAt)
 	}
 
-	result, err := backup.RestoreBackup(t.Context(), h.db, backup.RestoreOptions{Path: created.Path, Passphrase: passphrase, Actor: actor})
+	result, err := restoreConfirmed(t.Context(), h.db, backup.RestoreOptions{Path: created.Path, Identities: identities, Actor: actor})
 	if err != nil && !errors.Is(err, backup.ErrNoOpRestore) {
 		t.Fatal(err)
 	}

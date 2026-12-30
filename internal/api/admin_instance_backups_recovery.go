@@ -49,6 +49,7 @@ type InstanceRecoveryConfig struct {
 	OutputDir         string // "" = the default backups directory
 	DataDir           string // for free-space checks
 	DockerOps         backup.DockerOps
+	AppleContainers   bool // crews run in Apple containers, which a backup cannot read
 	DockerPing        func(ctx context.Context) error
 	CrewContainerName func(id, slug string) string
 	CrewshipVersion   string
@@ -356,7 +357,7 @@ func (h *InstanceBackupsHandler) RestoreChecks(w http.ResponseWriter, r *http.Re
 		return
 	}
 	in := backup.RestoreCheckInput{Manifest: m, BundleSize: entry.Size, Target: req.Target,
-		AsWorkspace: strings.TrimSpace(req.AsWorkspace), AsCrew: strings.TrimSpace(req.AsCrew), Slugs: backup.DBSlugLookup(h.db),
+		AsWorkspace: strings.TrimSpace(req.AsWorkspace), AsCrew: strings.TrimSpace(req.AsCrew), Slugs: backup.DBSlugLookup(h.db), WorkspaceByID: backup.DBWorkspaceByID(h.db),
 		TargetLedger: func() ([]int, error) { return database.ReadAppliedMigrationVersions(ctx, h.db) }}
 	cfg := h.recoveryConfig()
 	dataDir := cfg.DataDir
@@ -721,6 +722,7 @@ func (r *Router) instanceRecoveryConfig() InstanceRecoveryConfig {
 			PageProjects: r.pageProjectsPath,
 		},
 		CrewshipVersion: os.Getenv("CREWSHIP_VERSION"),
+		AppleContainers: r.runsAppleContainers(),
 	}
 	if r.memoryVersionsBlobRoot != "" {
 		cfg.Paths.Memory = filepath.Dir(r.memoryVersionsBlobRoot)

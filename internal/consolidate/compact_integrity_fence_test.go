@@ -49,29 +49,6 @@ func emitOldChunk(t *testing.T, w *journal.Writer, summary string, prio journal.
 	return id
 }
 
-// createPriorityLedger adds the v166 append-only edit ledger to the package's
-// minimal test schema. It lives here rather than in testSchema because only the
-// #1572 fence tests need it, and loadPriorityLedger treats the table as
-// optional (a pre-v166 DB has none).
-func createPriorityLedger(t *testing.T, db *sql.DB) {
-	t.Helper()
-	if _, err := db.Exec(`
-		CREATE TABLE journal_entry_priorities (
-			id TEXT PRIMARY KEY,
-			entry_id TEXT NOT NULL,
-			workspace_id TEXT NOT NULL,
-			seq INTEGER NOT NULL,
-			previous_priority TEXT NOT NULL,
-			priority TEXT NOT NULL,
-			reason TEXT,
-			set_by TEXT,
-			set_at TEXT NOT NULL,
-			UNIQUE(entry_id, seq)
-		)`); err != nil {
-		t.Fatalf("create priority ledger: %v", err)
-	}
-}
-
 func rowExists(t *testing.T, db *sql.DB, id string) bool {
 	t.Helper()
 	var n int
@@ -201,7 +178,6 @@ func TestCompactor_NeverDeletesAnEntryPinnedAtEmit(t *testing.T) {
 	defer w.Close()
 	ctx := context.Background()
 
-	createPriorityLedger(t, db)
 	pinned := emitOldChunk(t, w, "pinned at emit, unpinned by a forged ledger", journal.PriorityPermanent)
 	for i := 0; i < 12; i++ {
 		emitOldChunk(t, w, "chunk", journal.PriorityNormal)

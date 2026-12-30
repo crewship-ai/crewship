@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -13,6 +14,7 @@ import (
 // id so caller can assert against it if needed.
 func seedSearchEvent(t *testing.T, db *sql.DB, id, workspaceID, query string, hitChunkIDs []string, ts time.Time) {
 	t.Helper()
+	seedWorkspace(t, db, workspaceID, workspaceID+"_crew")
 	payload, err := json.Marshal(map[string]any{
 		"query":         query,
 		"hit_chunk_ids": hitChunkIDs,
@@ -187,5 +189,22 @@ func TestComputeProposalScoresWithRecall_NilDB_LegacyZeroBehaviour(t *testing.T)
 	got := scores["x"]
 	if got.RecallCount != 0 || got.UniqueQueries != 0 {
 		t.Errorf("nil db should yield zero counters; got recall=%d unique=%d", got.RecallCount, got.UniqueQueries)
+	}
+}
+
+// Entries hold a key in place of the query now; older ones still hold the query.
+func TestLoadRecallMetrics_CountsQueryKeys(t *testing.T) {
+	db := openDB(t)
+	defer db.Close()
+	now := time.Now()
+	for i, payload := range []string{`{"query_key":"a","hit_chunk_ids":["j_001"]}`, `{"query_key":"a","hit_chunk_ids":["j_001"]}`,
+		`{"query_key":"b","hit_chunk_ids":["j_001"]}`, `{"query":"old","hit_chunk_ids":["j_001"]}`} {
+		if _, err := db.Exec(`INSERT INTO journal_entries(id,workspace_id,ts,entry_type,severity,actor_type,summary,payload) VALUES(?,'ws_test',?,'memory.searched','info','system','search',?)`,
+			fmt.Sprintf("s%d", i), now.Add(-time.Hour).UTC().Format(time.RFC3339Nano), payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if recall, unique := loadRecallMetrics(context.Background(), db, "ws_test", []string{"j_001"}, now.Add(-24*time.Hour)); recall != 4 || unique != 3 {
+		t.Errorf("recall, unique = %d, %d; want 4, 3", recall, unique)
 	}
 }

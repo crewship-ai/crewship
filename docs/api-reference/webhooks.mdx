@@ -259,7 +259,7 @@ After triggering, use these endpoints to monitor execution:
 | Endpoint | Description |
 |---|---|
 | `GET /api/v1/agents/{agentId}/runs` | List execution history (filter by trigger type) |
-| `GET /api/v1/agents/{agentId}/logs` | Get agent logs |
+| `GET /api/v1/agents/{agentId}/logs` | Get agent logs (`OWNER`/`ADMIN` only) |
 | WebSocket `workspace:{workspaceId}` | Real-time `agent.log` events |
 
 ---

@@ -32,8 +32,9 @@ Crewship binary itself.
 
 **The boundary that contains this adversary is the crew, not the agent.**
 A prompt-injected agent is contained from the host and from other crews'
-containers, volumes and workspaces — **but not from them by network**: all
-crews share one Docker bridge (see [the crew-to-crew boundary](#the-crew-to-crew-boundary)).
+containers, volumes and workspaces — **but by default not from them by
+network**: unless per-crew networks are turned on, all crews share one bridge
+(see [the crew-to-crew boundary](#the-crew-to-crew-boundary)).
 It is **not** contained from its own siblings: agents in one crew share a container, a UID and a process
 namespace, so a compromised agent reaches its crewmates' files, environment
 and tokens. That is a deliberate product decision — a crew is a unit that
@@ -112,30 +113,39 @@ boundary between sibling agents. The defaults applied in
 - Agent-writable persistent mounts include `/workspace`, `/output`, `/crew`
   and `/home/agent`; see [Container isolation](/security/container-isolation)
   for their different sharing, persistence and `noexec` properties.
-- `NetworkMode` is **instance-wide**, set from the server config
-  (`p.cfg.Network`) — *not* per-agent. Operators who need per-agent
-  network isolation must build it at the host network layer (e.g.
-  per-crew Docker networks) rather than rely on the runtime default.
+- The network is chosen **per crew at most, never per agent**. By default every
+  crew joins the instance network (`p.cfg.Network`); with per-crew networks
+  turned on, a crew gets its own bridge (`crew_network.go`). Agents of one crew
+  share a container and therefore always share its network.
 
 ### The crew-to-crew boundary
 
 Because the crew is the trust boundary, what separates two crews matters more
-than what separates two agents. Today that separation is **resource-level, not
-network-level**:
+than what separates two agents. By default that separation is
+**resource-level, not network-level**:
 
 - **Separated:** container names, volumes and workspaces are namespaced by the
   globally-unique crew id, so two crews — including two tenants whose crews
   share a slug — never collide on a container or a volume
   (`tenant_collision_test.go` locks this).
-- **Not separated:** the Docker network. `NetworkMode` comes from a single
-  instance-wide setting (`p.cfg.Network`, `docker_container.go`), so **every
-  crew container on an instance sits on one bridge** and can reach the others
-  by IP. The Crewship API is the *intended* path between crews; it is not an
-  enforced one.
+- **Not separated by default:** the network. A new install and an upgraded one
+  both put **every crew container and service on one instance bridge**, where
+  they can reach each other by IP. The Crewship API is the *intended* path
+  between crews; on the shared bridge it is not an enforced one.
 - **A concrete consequence:** a crew's service containers register a DNS alias
   that is the bare service name (`sidecar.go`), not a crew-scoped one. Two
   crews that each declare a `postgres` service register the same alias on the
-  same bridge, and which one an agent resolves is up to Docker's round-robin.
+  shared bridge, and which one an agent resolves is up to Docker's round-robin.
+- **Separated on request:** `container.crew_network_all` or
+  `container.crew_network_crews` gives a crew, together with its services, a
+  bridge of its own. The bare service alias is then scoped to that crew.
+
+| Deployment | Crews by default | Per-crew networks |
+|---|---|---|
+| Native server, local Docker or Podman | One shared bridge with a route out | Available. An explicit `container.crew_network_pool` is required where the server cannot verify the daemon host's routes, such as Docker Desktop |
+| Docker Compose | One shared `internal` bridge without a route out; proxied traffic leaves through the server's egress relay | Not supported |
+| Remote Docker daemon or TCP socket proxy | One shared bridge | Not supported |
+| Apple containers | One shared network; each crew runs in its own VM | Not supported |
 
 <Warning>
 By default, treat **one Crewship instance as one network trust domain**. Two
@@ -148,8 +158,19 @@ can give crews their own bridges; see
 ### Egress: what is enforced, and what only looks enforced
 
 The sidecar's domain allowlist binds clients that honour `HTTP_PROXY`. It is a
-guardrail for cooperating tools, not containment: a process that ignores the
-proxy env vars or opens a raw socket leaves unchecked.
+guardrail for cooperating tools, not containment: on a native server a process
+that ignores the proxy env vars or opens a raw socket leaves unchecked. Two
+deployments close that gap at the network layer:
+
+- **Docker Compose:** the crew bridge is `internal`. The sidecar reaches the
+  outside only through the server's egress relay, which applies the crew's
+  policy again and always refuses metadata and server addresses. Private
+  addresses are refused in restricted mode unless the crew opted in; `free`
+  mode can reach the LAN.
+- **Egress fence pilot:** on Docker and Podman, a restricted crew listed in
+  `container.egress_fence_crews` may send packets only through the sidecar. It
+  is off by default; see
+  [the fence](/security/container-isolation#network-layer-egress-fence-pilot).
 
 The *policy* default is right — `DefaultCrewNetworkMode` is `restricted`, and
 migration v148 (#1366) both backfilled every grandfathered `free` row and
@@ -157,7 +178,7 @@ rewrote the column DEFAULT, so a crew is restricted by construction whichever
 path creates it. `free` is an explicit opt-out. What is missing is not the
 default; it is enforcement below the cooperating-client layer.
 
-The repository does ship a real L3 control — `docker/crewship-sandbox/init-firewall.sh`
+The repository also ships an L3 script for the sandbox image — `docker/crewship-sandbox/init-firewall.sh`
 sets a default `OUTPUT DROP` policy and explicitly refuses to ipset-allow
 private, loopback and link-local ranges, which would close direct cross-crew
 IP reach as well. **It cannot be reached through the supported configuration
@@ -213,10 +234,10 @@ Specifically:
    - Forwards the response back.
 4. **Credentials selected for proxy delivery are loaded into the sidecar over
    stdin**
-   as a JSON payload. In transit the JSON is base64-wrapped inside the
-   container launch command (`echo '<b64>' | base64 -d | crewship-sidecar`)
-   so the shell never interprets credential bytes; the pipeline decodes it
-   before the sidecar reads stdin. They are never written to the
+   as a JSON payload. The JSON is base64-wrapped in a launch script that the
+   container's `sh` reads from its own stdin, so the shell never interprets
+   credential bytes and they never appear in a process's arguments. They are
+   never written to the
    agent environment. Credentials on direct env/file delivery paths are not
    covered by this property.
 
@@ -239,10 +260,10 @@ Subject to those limits, an agent cannot:
   the `HTTP_PROXY` / `HTTPS_PROXY` env vars** that orchestrator
   injects (`http://127.0.0.1:9119`). Well-behaved Go/Python/Node HTTP
   clients honor this; clients that ignore proxy env vars (or that
-  open raw sockets) can bypass it. Hard egress filtering at the
-  network layer is the operator's responsibility — see
-  [Container isolation](/security/container-isolation) for hardening
-  options.
+  open raw sockets) can bypass it, unless the crew's network has no
+  route out (Docker Compose) or the crew is in the egress fence pilot. See
+  [Container isolation](/security/container-isolation) for both and for
+  hardening options.
 - Persist common credential shapes into the journal or web UI without the
   output scrubber (Layer 3) attempting to redact them. The scrubber is not an
   exfiltration boundary and cannot protect data sent directly over the network.
@@ -275,7 +296,7 @@ scrubber owns **17 credential-shaped patterns** today:
 - OpenRouter keys (`sk-or-...`)
 - xAI keys (`xai-...`)
 - Groq keys (`gsk_...`)
-- GitHub PATs (`ghp_`, `gho_`, `ghs_`, `ghr_`, `github_pat_`)
+- GitHub PATs (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`)
 - GitLab PATs (`glpat-...`)
 - Slack tokens (`xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`)
 - AWS access keys (`AKIA...`)
@@ -286,6 +307,11 @@ scrubber owns **17 credential-shaped patterns** today:
 </Accordion>
 
 The list grows as the maintainer encounters new shapes in the wild.
+
+An event's text and its metadata (tool arguments, results and raw CLI records)
+both pass through the scrubber, so the live chat, the stored conversation and
+the agent log file carry the same redacted version. String and error attributes
+in the server log use the same patterns, without the run's own values.
 
 A scrub hit replaces the matched substring with a `[REDACTED:<type>]`
 marker. The operator can search journal entries for the marker to
@@ -571,8 +597,8 @@ A CI lint-gate (`TestIngressFenceGate`) fails the build if a new caller interpol
 | Agent tries to read API keys from env | **Adapter-dependent** — Layer 2 keeps a proxy-routed provider key out of the environment (only a dummy is there); OAuth/CLI tokens, file-delivered secrets and the keys of adapters with no endpoint override are readable there. See the [adapter matrix](/guides/credentials#adapter-delivery-matrix) |
 | A sibling agent reads a peer's bearer token or direct credential material | **Not handled** — every agent in the crew runs as UID 1001 in one process namespace, so this is intra-crew theft, not a boundary crossing. See [Per-agent identity on the shared sidecar](#per-agent-identity-on-the-shared-sidecar) |
 | Agent tries to echo a stolen key in output | **Partially** — Layer 3 redacts known key shapes, plus common encodings of the injected secret on the `/execute` path. An unlisted shape, an unanticipated transform, or a tool that never prints the value all pass |
-| Agent tries to reach an arbitrary URL | **Only while it cooperates** — the sidecar allowlist binds clients that honour `HTTP_PROXY`. There is no network-layer containment by default; a raw socket or a proxy-ignoring client leaves unchecked |
-| Agent reaches another crew's container over the network | **Not handled** — all crews share one Docker bridge; separation between crews is by container, volume and credential scope, not by network |
+| Agent tries to reach an arbitrary URL | **Only while it cooperates** — the sidecar allowlist binds clients that honour `HTTP_PROXY`. On a native server there is no network-layer containment by default; a raw socket or a proxy-ignoring client leaves unchecked. On Docker Compose the crew network has no route out, so only relayed traffic leaves |
+| Agent reaches another crew's container over the network | **Not handled by default** — crews share one bridge and are separated by container, volume and credential scope. Handled for crews with [their own network](/security/container-isolation#roll-out-per-crew-networks) |
 | Agent tries to call a sensitive internal API | **Not gated as such** — Keeper sees credential requests, not tool calls or arbitrary HTTP. The controls that do apply are the Layer 2 allowlist and host network policy |
 | Agent breaks out of container runtime | Layer 1 — host hardening |
 | Operator's `ENCRYPTION_KEY` is exfiltrated | **Out of scope** — host compromise |
@@ -591,8 +617,9 @@ describes the **current implementation**, with these gaps:
 
 - **Egress is `HTTP_PROXY`-style, not network-enforced.** Agents that
   bypass `HTTP_PROXY` or open raw sockets exit the allowlist
-  unchecked. Operators who need hard egress control must layer Docker
-  network policies (`--internal`, custom networks, egress firewall)
+  unchecked on a native server. Docker Compose puts crews on an internal
+  network without a route out. Elsewhere, operators who need hard egress
+  control must use the egress fence pilot or layer their own network policy
   on top.
 - **`NET_RAW` is dropped by default** (it was previously granted for
   `ping`). Crews that need raw sockets / ICMP must opt in explicitly

@@ -60,14 +60,15 @@ What it does, in order:
      stores (attachments, memory and its version history, page projects,
      chats, skills), checking each file against the bundle's own index;
   4. applies database migrations forward to this Crewship version;
-  5. drops every sign-in session, clears locks and leases, and rotates the
-     session signing key;
+  5. drops every sign-in session, revokes every CLI token, clears locks and
+     leases, and rotates the session signing key;
   6. writes the recovery kit's vault keys to <data-dir>/recovered-keys.env
      (mode 0600) — or says plainly that credentials stay unreadable when the
      bundle carries no kit;
   7. holds routines and schedules, inbound webhooks (503) and queued work, so
      the server boots with nothing firing until you resume each one with
-     'crewship admin instance holds resume <key>'.
+     'crewship admin instance holds resume <key>'. Issue new CLI tokens for
+     your automations before you resume them.
 
 With --force, stop all writers first. Recovery works in a private copy on the
 same filesystem and switches --data-dir to the recovered copy atomically.

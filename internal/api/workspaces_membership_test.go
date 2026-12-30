@@ -139,6 +139,44 @@ func TestWorkspaceMembership_ListMembers_CrossWorkspace_OnlyReturnsCallersWorksp
 
 // ── AddMember ───────────────────────────────────────────────────────────
 
+// An account joins a workspace only after its person agrees. Whoever does not
+// administer the instance gets one answer, whether the id is an account, a
+// member already or nothing at all, and nothing changes.
+func TestWorkspaceMembership_AddMember_OnlyForInstanceAdministrators(t *testing.T) {
+	h, userID, wsID := membershipRig(t)
+	seedOtherUser(t, h, "user-target", "target@example.com")
+	// Without any administrator the first owner would become one.
+	mustExec(t, h.db, `INSERT INTO users(id,email,instance_role) VALUES('administrator','administrator@example.com','ADMIN')`)
+	mustExec(t, h.db, `INSERT INTO agents(id,workspace_id,name,slug) VALUES('atlas',?,'Atlas','atlas')`, wsID)
+	mustExec(t, h.db, `INSERT INTO chats(id,agent_id,workspace_id,created_by,visibility) VALUES('group','atlas',?,?,'group')`, wsID, userID)
+	mustExec(t, h.db, `INSERT INTO chat_participants(chat_id,user_id) VALUES('group','user-target')`)
+	add := func(id, role string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		h.AddMember(rr, withWorkspaceUser(httptest.NewRequest("POST", "/", strings.NewReader(`{"user_id":"`+id+`","role":"`+role+`"}`)), userID, wsID, "OWNER"))
+		return rr
+	}
+	var answer string
+	for _, id := range []string{"user-target", userID, "nobody", ""} {
+		rr := add(id, "ADMIN")
+		if answer == "" {
+			answer = rr.Body.String()
+		}
+		if rr.Code != http.StatusForbidden || rr.Body.String() != answer || !strings.Contains(answer, "email address") {
+			t.Errorf("%q: %d %s", id, rr.Code, rr.Body)
+		}
+	}
+	if n := invitationCount(t, h.db, `SELECT count(*) FROM workspace_members WHERE user_id='user-target'`); n != 0 {
+		t.Error("the account became a member")
+	}
+	if n := invitationCount(t, h.db, `SELECT count(*) FROM chat_participants WHERE user_id='user-target'`); n != 1 {
+		t.Error("the refused request changed their chats")
+	}
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
+	if rr := add("user-target", "MEMBER"); rr.Code != http.StatusCreated {
+		t.Errorf("instance administrator: %d %s", rr.Code, rr.Body)
+	}
+}
+
 // Forbidden gate: only OWNER/ADMIN ("manage") can add members. A
 // MEMBER-level caller must be rejected before any DB work happens.
 func TestWorkspaceMembership_AddMember_MemberRole_Returns403(t *testing.T) {
@@ -184,6 +222,7 @@ func TestWorkspaceMembership_AddMember_AdminAssigningAdmin_Returns403(t *testing
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "ADMIN",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusForbidden {
@@ -205,6 +244,7 @@ func TestWorkspaceMembership_AddMember_EmailIsNotAGlobalLookup(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -234,6 +274,7 @@ func TestWorkspaceMembership_AddMember_MissingUserID_Returns400(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -250,6 +291,7 @@ func TestWorkspaceMembership_AddMember_BadJSON_Returns400(t *testing.T) {
 			strings.NewReader(`{NOT_JSON`)),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -269,6 +311,7 @@ func TestWorkspaceMembership_AddMember_InvalidRole_Returns400(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -287,6 +330,7 @@ func TestWorkspaceMembership_AddMember_OwnerRoleAttempt_Returns400(t *testing.T)
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusBadRequest {
@@ -306,6 +350,7 @@ func TestWorkspaceMembership_AddMember_UnknownUser_Returns404(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusNotFound {
@@ -324,6 +369,7 @@ func TestWorkspaceMembership_AddMember_AlreadyMember_Returns409(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusConflict {
@@ -343,6 +389,7 @@ func TestWorkspaceMembership_AddMember_HappyPath_Returns201AndPersists(t *testin
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -379,6 +426,7 @@ func TestWorkspaceMembership_AddMember_EmptyRoleDefaultsToMember(t *testing.T) {
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsID+"/members", body),
 		userID, wsID, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, userID)
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -411,6 +459,7 @@ func TestWorkspaceMembership_AddMember_CrossWorkspace_DoesNotTouchOtherTenant(t 
 		httptest.NewRequest("POST", "/api/v1/workspaces/"+wsA+"/members", body),
 		"user-B", wsB, "OWNER",
 	)
+	mustExec(t, h.db, `UPDATE users SET instance_role='ADMIN' WHERE id=?`, "user-B")
 	rr := httptest.NewRecorder()
 	h.AddMember(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -640,8 +689,7 @@ func TestWorkspaceMembership_CreateInvitation_AdminInvitingAdmin_Returns403(t *t
 }
 
 // Happy path: OWNER invites a brand-new email; row lands in
-// workspace_invitations with a generated token. The response body
-// includes the token (used in the magic-link URL).
+// workspace_invitations. The response body never includes its code.
 func TestWorkspaceMembership_CreateInvitation_HappyPath_Returns201AndPersists(t *testing.T) {
 	h, userID, wsID := membershipRig(t)
 	// UserFromContext is read inside the handler — withWorkspaceUser
@@ -663,8 +711,8 @@ func TestWorkspaceMembership_CreateInvitation_HappyPath_Returns201AndPersists(t 
 	if got.Email != "invitee@example.com" || got.Role != "MEMBER" || got.WorkspaceID != wsID {
 		t.Errorf("response mismatch: %+v", got)
 	}
-	if got.Token == "" {
-		t.Error("expected non-empty invitation token")
+	if strings.Contains(rr.Body.String(), "wi1_") {
+		t.Error("the answer carries the invitation code")
 	}
 	// Persisted?
 	var dbEmail, dbRole string

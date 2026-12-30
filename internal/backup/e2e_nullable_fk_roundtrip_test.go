@@ -127,7 +127,7 @@ func TestE2E_NullableScopeColumns_RowsSurviveRoundTrip(t *testing.T) {
 	}
 
 	target := openMigratedDB(t)
-	if _, err := backup.RestoreBackup(ctx, target, backup.RestoreOptions{
+	if _, err := backup.RestoreConfirmed(ctx, target, backup.RestoreOptions{
 		Path: createResult.Path,
 		Actor: backup.Actor{
 			UserID: "u_nullfk",

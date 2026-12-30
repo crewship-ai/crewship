@@ -22,6 +22,9 @@ type hostChatOutcomeResolver struct{ *ipcOutcomeResolver }
 func (r *hostChatOutcomeResolver) CreateRun(ctx context.Context, id, agent, chat, workspace, trigger string, metadata map[string]interface{}) error {
 	return r.ipc.CreateRun(ctx, id, agent, chat, workspace, trigger, metadata)
 }
+func (r *hostChatOutcomeResolver) UpdateRun(ctx context.Context, id, status string, exitCode *int, errorMsg *string, metadata map[string]interface{}) error {
+	return r.ipc.UpdateRun(ctx, id, status, exitCode, errorMsg, metadata)
+}
 func (r *hostChatOutcomeResolver) takeHostChatWork(id string) bool { return r.ipc.takeHostChatWork(id) }
 func (r *hostChatOutcomeResolver) hostChatPhase(ctx context.Context, id, phase string) error {
 	return r.ipc.hostChatPhase(ctx, id, phase)

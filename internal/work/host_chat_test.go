@@ -3,6 +3,7 @@ package work
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -120,9 +121,15 @@ func TestHostChatUnconfirmedExitRetainsCustody(t *testing.T) {
 }
 
 func TestHostChatNoCreationAndGateRefusalReleaseOnlyOwnAttempt(t *testing.T) {
-	for _, requested := range []bool{false, true} {
-		t.Run(map[bool]string{false: "never_requested", true: "gate_refused"}[requested], func(t *testing.T) {
-			s, _, _ := newTestStore(t)
+	for name, result := range map[string]HostChatResult{
+		"never_requested":         {Status: "FAILED"},
+		"gate_refused":            {Status: "FAILED", ExecRefused: true},
+		"not_started":             {Status: "FAILED", NotStarted: true},
+		"stopped_while_it_starts": {Status: "CANCELLED", NotStarted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requested := name != "never_requested"
+			s, db, _ := newTestStore(t)
 			r := hostChatRequest("msg_refused")
 			if _, _, err := s.BeginHostChat(t.Context(), r); err != nil {
 				t.Fatal(err)
@@ -132,12 +139,19 @@ func TestHostChatNoCreationAndGateRefusalReleaseOnlyOwnAttempt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := s.FinishHostChat(t.Context(), r.RunID, HostChatResult{Status: "FAILED", ExecRefused: requested}); err != nil {
+			if err := s.FinishHostChat(t.Context(), r.RunID, result); err != nil {
 				t.Fatal(err)
 			}
 			p, _, err := s.RunProjection(t.Context(), r.RunID)
-			if err != nil || !p.Ready || p.Status != "FAILED" {
+			if err != nil || !p.Ready || p.Status != result.Status {
 				t.Fatalf("refusal: %+v %v", p, err)
+			}
+			var state, reason, evidence string
+			if err := db.QueryRow(`SELECT w.state,a.end_reason,a.exit_evidence FROM work_items w JOIN work_attempts a ON a.work_id=w.id WHERE a.run_id=?`, r.RunID).Scan(&state, &reason, &evidence); err != nil {
+				t.Fatal(err)
+			}
+			if state != strings.ToLower(result.Status) || SafeReason(reason) != reason || result.NotStarted && evidence != "process_not_started" {
+				t.Fatalf("settled as %s, %q, %q", state, reason, evidence)
 			}
 			if _, _, err = s.BeginHostChat(t.Context(), hostChatRequest("msg_next")); err != nil {
 				t.Fatalf("refusal retained capacity: %v", err)

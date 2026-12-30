@@ -341,3 +341,43 @@ func TestCovAUHappyUpdate(t *testing.T) {
 		t.Errorf("memory_enabled = %d, want 1 (bool true coerced to int)", mem)
 	}
 }
+
+func TestAgentMemoryRevisionChangesWithTheUpdate(t *testing.T) {
+	h, user, ws := covAUHandler(t)
+	const id = "memory-version"
+	seedAgentRow(t, h.db, id, ws, "", "Memory", "memory", "AGENT")
+	patch := func(body string) {
+		t.Helper()
+		if rr := covAUPatch(t, h, user, ws, "OWNER", id, body); rr.Code != http.StatusOK {
+			t.Fatalf("PATCH %s: %d %s", body, rr.Code, rr.Body)
+		}
+	}
+	revision := func(want int64) {
+		t.Helper()
+		data, err := (&InternalHandler{db: h.db, logger: newTestLogger()}).loadAgentData(httptest.NewRequest("GET", "/", nil), id)
+		if err != nil || data.memoryRevision != want {
+			t.Fatalf("expected memory revision %d, got %v, %v", want, data, err)
+		}
+	}
+	patch(`{"memory_enabled":true}`)
+	revision(1)
+	patch(`{"memory_enabled":false}`)
+	patch(`{"memory_enabled":true}`)
+	revision(2)
+	tx, err := h.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(t.Context(), "UPDATE agents SET memory_enabled=0 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	var rev int64
+	if err := tx.QueryRowContext(t.Context(), "SELECT memory_revision FROM agents WHERE id=?", id).Scan(&rev); err != nil || rev != 3 {
+		t.Fatalf("in transaction: %d %v", rev, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	revision(2)
+}

@@ -637,3 +637,18 @@ describe("work run failure notice", () => {
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith("dismissed"))
   })
 })
+
+describe("an approval while the queue is paused", () => {
+  const PAUSED = "Approved. Waiting for an administrator to resume the queue."
+  const form = { decision_form: { fields: [], actions: [{ id: "ship", label: "Ship", approved: true }, { id: "stop", label: "Stop", approved: false }] } }
+  it.each([
+    ["Approve", undefined, true, 1], ["Approve", undefined, false, 0], ["Approve", undefined, undefined, 0], ["Deny", undefined, true, 0],
+    ["Ship", form, true, 1], ["Ship", form, undefined, 0], ["Stop", form, true, 0],
+  ] as const)("%s with a form %o, paused %s: says it %i times", async (name, payload, queuePaused, times) => {
+    waitpointDecide.mockResolvedValueOnce({ ok: true, queuePaused })
+    mount(item({ kind: "waitpoint", payload }))
+    fireEvent.click(screen.getByRole("button", { name }))
+    await waitFor(() => expect(onRefresh).toHaveBeenCalled())
+    expect(toastSuccess.mock.calls.filter(([text]) => text === PAUSED)).toHaveLength(times)
+  })
+})

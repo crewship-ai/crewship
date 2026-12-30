@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/scheduler"
+	"github.com/crewship-ai/crewship/internal/triggerauthor"
 )
 
 func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -482,6 +483,25 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusBadRequest, "LEAD role requires crew_id")
 			return
 		}
+		// Taking the role from another agent is a change of that agent.
+		var lead string
+		err := tx.QueryRowContext(r.Context(),
+			"SELECT id FROM agents WHERE crew_id = ? AND workspace_id = ? AND agent_role = 'LEAD' AND deleted_at IS NULL AND id != ? LIMIT 1",
+			crewID.String, workspaceID, agentID).Scan(&lead)
+		if err == nil {
+			ok, err := canEditAgentIn(r.Context(), tx, callerUserID, role, lead)
+			if err != nil {
+				replyInternalError(w, h.logger, "check edit of existing lead", err)
+				return
+			}
+			if !ok {
+				replyForbidden(w, h.logger, callerUserID, role, "agent.update", "agent:"+lead)
+				return
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			replyInternalError(w, h.logger, "load existing lead", err)
+			return
+		}
 		// The demoted lead loses its role in this same change; the audit
 		// names it so the role move is visible from both sides.
 		rows, err := tx.QueryContext(r.Context(),
@@ -556,6 +576,10 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			replyInternalError(w, h.logger, "record agent schedule setup", err)
+			return
+		}
+		if err := triggerauthor.Save(r.Context(), tx, triggerauthor.AgentSchedule, agentID, workspaceID, signedInSaver(r)); err != nil {
+			replyInternalError(w, h.logger, "record who saved the agent schedule", err)
 			return
 		}
 	}

@@ -13,13 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/scrubber"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // buildLogScrubber redacts secret-shaped tokens (KEY=secret, bearer tokens,
@@ -322,19 +322,14 @@ const buildNetworkAttempts = 3
 // buildRetryBackoff is the pause before the first retry, doubled after.
 var buildRetryBackoff = 5 * time.Second
 
-// transientBuildFailure matches download failures a retry can fix: a
-// connection reset, a broken HTTP/2 stream, a DNS or TLS hiccup, a timeout.
-// It never matches a failure the build itself caused.
-var transientBuildFailure = regexp.MustCompile(`curl: \((6|7|18|28|35|52|56|92)\)|Temporary failure resolving|Could not resolve host|Connection reset by peer|TLS handshake timeout|i/o timeout|unexpected EOF|Hash Sum mismatch`)
-
 func (b *DockerBuildKitBuilder) buildRetryingNetwork(ctx context.Context, contextDir, tag string, onLog func(string), noCache bool) error {
 	var err error
 	for attempt := 1; attempt <= buildNetworkAttempts; attempt++ {
 		err = b.build(ctx, contextDir, tag, onLog, noCache && attempt == 1)
-		if err == nil || ctx.Err() != nil || !transientBuildFailure.MatchString(err.Error()) || attempt == buildNetworkAttempts {
+		if err == nil || ctx.Err() != nil || !setupfail.IsTransient(err) || attempt == buildNetworkAttempts {
 			return err
 		}
-		b.logger.Warn("image build hit a network failure; retrying", "tag", tag, "attempt", attempt, "error_tail", lastLine(err.Error()))
+		b.logger.Warn("image build hit a network failure; retrying", "tag", tag, "attempt", attempt)
 		if onLog != nil {
 			onLog(fmt.Sprintf("[crewship: a download broke off; retrying the build (attempt %d of %d)]", attempt+1, buildNetworkAttempts))
 		}
@@ -345,14 +340,6 @@ func (b *DockerBuildKitBuilder) buildRetryingNetwork(ctx context.Context, contex
 		}
 	}
 	return err
-}
-
-func lastLine(s string) string {
-	s = strings.TrimRight(s, "\n")
-	if i := strings.LastIndex(s, "\n"); i >= 0 {
-		return s[i+1:]
-	}
-	return s
 }
 
 func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag string, onLog func(string), noCache bool) error {
@@ -398,7 +385,6 @@ func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag strin
 		if onLog != nil {
 			onLog(line)
 		}
-		b.logger.Debug("docker build", "line", line)
 	}
 	// A token-too-long stream stops the loop early and would otherwise leave
 	// the tail silently short — the same class of bug as the one above.
@@ -407,7 +393,7 @@ func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag strin
 	}
 
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("docker build failed for %s: %w%s", tag, err, buildOutputSuffix(tail))
+		return setupfail.Build("image_build", tail.tail(), err)
 	}
 	return nil
 }
@@ -465,26 +451,6 @@ func containerdImageStore(driverStatus string) bool {
 	return false
 }
 
-// buildOutputSuffix renders the retained build-output window for attachment to
-// a build error.
-//
-// Scrubbed on the way out: the window is arbitrary build output, and a
-// feature's `RUN` can echo a build-arg, an env var or a `curl -H` header. This
-// error travels to terminals, CI logs, journal rows and WS payloads, so it goes
-// through the same scrubber the durable build_failed event already uses rather
-// than becoming a second, unfiltered path for the same secrets.
-//
-// Empty output gets a sentence instead of an empty block: a `docker` that died
-// without printing anything is itself the finding (the CLI never reached a
-// daemon), and an empty block reads like the output was cut.
-func buildOutputSuffix(tail *boundedLog) string {
-	scrubbed := buildLogScrubber.Scrub(tail.tail())
-	if strings.TrimSpace(scrubbed) == "" {
-		return " — the build produced no output, which usually means the docker CLI never reached a daemon"
-	}
-	return "\ndocker build output (tail):\n" + scrubbed
-}
-
 // buildFeatureImage stages a build context for the resolved features and builds
 // an intermediate image (tagged crewship-feat:{hash}) on top of baseImage using
 // BuildKit. The returned tag is used as the base for the temp container that
@@ -505,7 +471,7 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, podman *podmanFeatu
 		// immutable parent in the renderer and feature key.
 		id, err := p.podmanFeatureBase(ctx, baseImage)
 		if err != nil {
-			emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
+			emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: setupfail.Wrap(ProvStepImageBuildStart, "", err).Error()})
 			return "", err
 		}
 		if !podman.supportsBase(id) {
@@ -529,7 +495,7 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, podman *podmanFeatu
 	}
 	contextDir, _, featTag, contextKey, err := stageFeatureBuildContext(p.instanceID, baseImage, features, optionsByRef, rootEnv, rebuildToken, usePodman)
 	if err != nil {
-		emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: err.Error()})
+		emitProvision(sink, ProvisionEvent{Step: ProvStepFailed, Status: ProvStatusFailed, Detail: ProvStepImageBuildStart, Error: setupfail.Wrap(ProvStepImageBuildStart, "", err).Error()})
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(contextDir) }()
@@ -603,44 +569,32 @@ func (p *Provisioner) buildFeatureImage(ctx context.Context, podman *podmanFeatu
 			"rebuild", force, "agent_cli_layer_rebuilt", targetedRebuild)
 	}
 
-	// Capture a bounded tail of the BuildKit log so a build failure carries the
-	// output of the failing step without flooding the journal/WS on success.
-	logTail := newBoundedLog(buildLogTailLineCap, buildLogTailByteCap)
-	onLog := func(line string) {
-		logTail.add(line)
-		p.logger.Debug("feature image build", "line", line)
-	}
 	if usePodman {
-		imageRef, err = podman.build(ctx, contextDir, featTag, contextKey, onLog, force)
+		imageRef, err = podman.build(ctx, contextDir, featTag, contextKey, nil, force)
 		if err == nil {
 			err = acquireImage(imageRef)
 		}
 	} else {
-		err = buildProvisionImage(ctx, p.builder, contextDir, featTag, onLog, force && !targetedRebuild)
+		err = buildProvisionImage(ctx, p.builder, contextDir, featTag, nil, force && !targetedRebuild)
 	}
 	if err != nil {
+		safe := setupfail.Wrap(ProvStepImageBuildStart, "", err).Error()
 		emitProvision(sink, ProvisionEvent{
 			Step:       ProvStepFailed,
 			Status:     ProvStatusFailed,
 			Detail:     ProvStepImageBuildStart,
 			Tag:        featTag,
-			Error:      err.Error(),
+			Error:      safe,
 			DurationMs: elapsedMs(buildStart),
 		})
-		// Persist the failing-step output as a dedicated build-failed event
-		// carrying BOTH the error and the scrubbed tail. The sink routes it to
-		// a durable provisioning.build_failed journal row so `crew provision
-		// status` can show WHY the build failed after the live stream is gone
-		// (#829) — not just the (potentially truncated) top-level Error.
-		if tail := buildLogScrubber.Scrub(logTail.tail()); tail != "" {
-			emitProvision(sink, ProvisionEvent{
-				Step:   ProvStepBuildFailed,
-				Status: ProvStatusFailed,
-				Tag:    featTag,
-				Error:  err.Error(),
-				Detail: tail,
-			})
-		}
+		// A row of its own, so that the status still says the build failed after
+		// a restart (#829). What the build printed is in neither event.
+		emitProvision(sink, ProvisionEvent{
+			Step:   ProvStepBuildFailed,
+			Status: ProvStatusFailed,
+			Tag:    featTag,
+			Error:  safe,
+		})
 		return "", fmt.Errorf("building feature image: %w", err)
 	}
 	p.invalidateImageListCache()
@@ -675,15 +629,6 @@ func newAgentCLIRebuildToken() string {
 	}
 	return hex.EncodeToString(b[:])
 }
-
-// buildLogTailLineCap / buildLogTailByteCap bound the trailing BuildKit log we
-// retain for a failure event — enough to see the failing RUN's output, capped
-// on BOTH lines and bytes so a verbose build (or a few pathologically long
-// lines) never balloons memory or the durable failure payload (#829).
-const (
-	buildLogTailLineCap = 100
-	buildLogTailByteCap = 8 * 1024
-)
 
 // buildErrTailLineCap / buildErrTailByteCap bound the window attached to the
 // RETURNED error of a failed build (#1730). Deliberately tighter than the

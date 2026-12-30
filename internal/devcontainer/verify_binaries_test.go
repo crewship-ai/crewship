@@ -33,15 +33,15 @@ func TestVerifyBinariesResolve_RecordedAsBuildLayer(t *testing.T) {
 	}
 }
 
-// A real exec that exits non-zero fails provisioning with the binary named;
+// A real exec that exits non-zero fails provisioning with the check named;
 // an exec transport error is reported as such.
 func TestVerifyBinariesResolve_ExecOutcomes(t *testing.T) {
 	failing := func(_ context.Context, _ string, _ []string, _ string, _ []string) (string, int, error) {
 		return "crewship: adapter CLI not installed in this image: claude (PATH=/usr/bin)", 1, nil
 	}
 	err := VerifyBinariesResolve(context.Background(), "c1", []string{"claude"}, "/x/bin:${containerEnv:PATH}", failing)
-	if err == nil || !strings.Contains(err.Error(), "claude") || !strings.Contains(err.Error(), "not installed") {
-		t.Errorf("expected a failure naming claude, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "agent_cli_check, exit code 1") || strings.Contains(err.Error(), "PATH=") {
+		t.Errorf("expected a failure naming the check only, got %v", err)
 	}
 	broken := func(_ context.Context, _ string, _ []string, _ string, _ []string) (string, int, error) {
 		return "", 0, errors.New("docker exec: connection refused")

@@ -11,6 +11,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/groupchat"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // RunConversationJobs is owned and joined by the server lifecycle.
@@ -206,6 +207,7 @@ func loadConversationJob(ctx context.Context, q interface {
 		return j, nil
 	}
 	j.assignmentFound = err == nil
+	j.reason = setupfail.RunText(j.reason)
 	return j, err
 }
 

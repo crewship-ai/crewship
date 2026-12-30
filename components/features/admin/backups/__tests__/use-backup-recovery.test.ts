@@ -47,7 +47,7 @@ describe("legacyReport reads the server's restore result", () => {
     expect(r.result).toBe("partial")
     expect(r.warnings).toEqual([
       "12 attachment files missing",
-      "crew files not restored: ops, infra",
+      "crew files not added yet, start the crew first: ops, infra",
       "mission_tasks: 7 of 10 rows landed",
       "chats: archive holds 4 rows, its manifest says 5",
       "2 memory files absent",
@@ -73,5 +73,33 @@ describe("legacyReport reads the server's restore result", () => {
   it("a clean server result stays ok", () => {
     const r = legacyReport({ result: "ok", attachments_missing: 0, dropped_crew_filesystems: [], incomplete: [] })
     expect(r).toEqual({ result: "ok", summary: "Restore finished", warnings: [], notes: [] })
+  })
+})
+
+describe("legacyReport distinguishes a preview from a restore", () => {
+  const report = {
+    rights_not_restored: { workspace_members: 4 },
+    work_ended: 2,
+    switched_off: 1,
+    changes: [{ what: "Tasks", state: "off" as const, count: 2, next: "Review the tasks" }],
+  }
+
+  it("reports the audit and leaves invitations and follow-up actions for the restore", () => {
+    const notes = legacyReport({ ...report, dry_run: true, invitations_waiting: 0 }).notes.join(" ")
+    expect(notes).toContain("archive lists 4 members")
+    expect(notes).toContain("determined during restore")
+    expect(notes).toContain("would not be continued")
+    expect(notes).toContain("audit event")
+    expect(notes).toContain("Tasks: 2 off. After restore: Review the tasks")
+    expect(notes).not.toMatch(/0 of|writes nothing|start again|turn on/i)
+  })
+
+  it("keeps actual counts and next steps after restoring", () => {
+    const notes = legacyReport({ ...report, dry_run: false, invitations_waiting: 1 }).notes.join(" ")
+    expect(notes).toContain("1 of the archive's 4 members wait")
+    expect(notes).toContain("start again")
+    expect(notes).toContain("Turn on")
+    expect(notes).toContain("Review the tasks")
+    expect(notes).not.toContain("dry run")
   })
 })

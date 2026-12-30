@@ -130,7 +130,7 @@ describe("Credential request (I03)", () => {
 describe("Routine trigger ready (I04)", () => {
   const ready = item({
     kind: "escalation", source_id: "sched-src",
-    payload: { kind: "routine_trigger_activation", schedule_id: "sch-1", slug: "weekly-scan" },
+    payload: { kind: "routine_trigger_activation", schedule_id: "sch-1", slug: "weekly-scan", revision: "seen-1" },
   })
 
   it("is a decision for a manager, not an admin", () => {
@@ -140,8 +140,16 @@ describe("Routine trigger ready (I04)", () => {
   it("Activate trigger posts the activation of that schedule and refreshes", async () => {
     mount(ready)
     fireEvent.click(screen.getByRole("button", { name: "Activate trigger" }))
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/v1/workspaces/ws/pipeline-schedules/sch-1/activate", expect.objectContaining({ method: "POST" })))
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/v1/workspaces/ws/pipeline-schedules/sch-1/activate", expect.objectContaining({ method: "POST", body: JSON.stringify({ revision: "seen-1" }) })))
     await waitFor(() => expect(onRefresh).toHaveBeenCalledWith("approved"))
+  })
+
+  it("shows the present state when the draft changed since", async () => {
+    apiFetch.mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: "Look at it again", code: "draft_changed" }) })
+    mount(ready)
+    fireEvent.click(screen.getByRole("button", { name: "Activate trigger" }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Look at it again", expect.anything()))
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledWith())
   })
 
   it("has no Dismiss: the only way to leave it is deleting the trigger", () => {

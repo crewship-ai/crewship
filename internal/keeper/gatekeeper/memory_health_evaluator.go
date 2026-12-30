@@ -53,7 +53,8 @@ func NewMemoryHealthEvaluator(gk *Gatekeeper, logger *slog.Logger) *MemoryHealth
 type MemoryHealthRequest struct {
 	WorkspaceID        string
 	CrewID             string
-	AgentName          string
+	AgentID            string // whom the call is billed to; empty when no agent asked
+	AgentName          string // for the prompt only
 	CrewName           string
 	Snapshot           consolidate.HealthSnapshot
 	AgentMDBytes       int
@@ -114,7 +115,7 @@ func (e *MemoryHealthEvaluator) Evaluate(ctx context.Context, req MemoryHealthRe
 	evalReq := EvalRequest{
 		Request: keeper.Request{
 			ID:                fmt.Sprintf("memhealth_%s_%d", req.CrewID, e.now().UnixNano()),
-			RequestingAgentID: req.AgentName,
+			RequestingAgentID: req.AgentID,
 			RequestingCrewID:  req.CrewID,
 			Intent:            "F4.3 daily memory health sweep",
 			WorkspaceID:       req.WorkspaceID,

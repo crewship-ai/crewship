@@ -139,7 +139,7 @@ func TestAskFollowup_RevokedSenderAuthorityRefusesRun(t *testing.T) {
 type keyHeldHost struct{ registers atomic.Int32 }
 
 func (h *keyHeldHost) BeginSessionRun(string) ws.SessionRun { return nopSessionRun{} }
-func (h *keyHeldHost) RegisterServerRun(string, string, context.CancelFunc) (func(bool), bool) {
+func (h *keyHeldHost) RegisterServerRun(string, string, context.CancelFunc) (func(error), bool) {
 	h.registers.Add(1)
 	return nil, false
 }

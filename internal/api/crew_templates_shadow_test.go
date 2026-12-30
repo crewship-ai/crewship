@@ -173,6 +173,8 @@ func TestCrewTemplateShadow_Deploy(t *testing.T) {
 		t.Errorf("deployed crew has %d agents, want 2 — Deploy built the crew from "+
 			"the builtin the workspace overrode", got.AgentCount)
 	}
+	wantCrewCreatedBy(t, db, got.CrewID, userID)
+	wantWebhooksSetUpBy(t, db, got.CrewID, userID)
 }
 
 // ---------------------------------------------------------------------------

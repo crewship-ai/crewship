@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {afterEach,expect,it,vi} from "vitest"
 import {createNativeDocumentClient} from "./native-document-client"
+import {SessionChangedError} from "../workspace-availability"
 const scope={workspaceId:"ws",pageId:"page"}
 const admission=()=>new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}))
 const packet=(event:string,value:unknown)=>new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
@@ -158,4 +159,42 @@ it.each([false,true])("backs off transport-recovery 409 without retrying mutatio
   expect(send.mock.calls.filter(([url])=>String(url).includes("/sessions?"))).toHaveLength(1)
   expect(send.mock.calls.every(([url])=>/\/(events|sessions|sessions\/reauthorize)\?/.test(String(url)))).toBe(true)
  }finally{lifetime.abort();client.close();await running.catch(()=>{})}
+})
+it("does not try the stream again once the browser holds another session",async()=>{
+ const send=vi.fn(async(input:RequestInfo|URL)=>{
+  if(String(input).includes("/sessions?"))return admission()
+  throw new SessionChangedError()
+ })
+ const client=createNativeDocumentClient({...scope,fetch:send}),lifetime=new AbortController()
+ await client.open(lifetime.signal)
+ try{
+  await expect(client.events(lifetime.signal,()=>{})).rejects.toBeInstanceOf(SessionChangedError)
+  expect(send).toHaveBeenCalledTimes(2)
+ }finally{lifetime.abort();client.close()}
+})
+it.each(["renewing the sign-in","asking for the access"])("stops at once when %s finds another session, also inside the stream's recovery",async where=>{
+ const renewal=where==="renewing the sign-in"
+ let changed=false
+ const send=vi.fn(async(input:RequestInfo|URL)=>{
+  const url=String(input)
+  if(url.includes("/sessions?"))return admission()
+  if(url.includes("/sessions/reauthorize?")){if(changed)throw new SessionChangedError();return new Response('{"renewed":false}')}
+  return new Response(null,{status:503})
+ })
+ const refresh=vi.fn(async()=>changed?"session_changed" as const:"ok" as const)
+ const client=createNativeDocumentClient({...scope,fetch:send,bearer:()=>false,...(renewal?{refresh}:{})}),lifetime=new AbortController()
+ vi.useFakeTimers()
+ try{
+  await client.open(lifetime.signal)
+  changed=true
+  // The sign-in is renewed again only after five minutes.
+  vi.setSystemTime(Date.now()+6*60*1000)
+  await expect(client.reauthorize(lifetime.signal)).rejects.toBeInstanceOf(SessionChangedError)
+  const before=send.mock.calls.length
+  const running=client.events(lifetime.signal,()=>{}).then(()=>"ended",error=>error)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await running).toBeInstanceOf(SessionChangedError)
+  // The stream once and at most one question about the access; no backoff loop.
+  expect(send.mock.calls.length-before).toBe(renewal?1:2)
+ }finally{lifetime.abort();client.close()}
 })

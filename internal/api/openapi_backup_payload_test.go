@@ -61,8 +61,8 @@ func TestOpenAPIBackupSchemas_AcceptEncodedResponses(t *testing.T) {
 		{"status with maintenance", "FinalAdminPlatformBackupStatus", backupStatusResponse{ServiceMaintenance: []backup.ServiceMaintenance{{CrewID: "crew", CrewSlug: "crew", Operation: "restore", CreatedAt: "2026-09-30T00:00:00Z", ProducerLive: true}}}},
 		{"verify without diagnostics", "FinalAdminPlatformBackupVerify", backupVerifyResponse{Valid: true}},
 		{"verify with diagnostics", "FinalAdminPlatformBackupVerify", backupVerifyResponse{TableRowCountMismatches: []backup.TableRowCountMismatch{{Table: "missions", Recorded: 2, Actual: 1}}}},
-		{"restore without diagnostics", "FinalAdminPlatformBackupRestore", backupRestoreResponse{}},
-		{"restore with empty diagnostics", "FinalAdminPlatformBackupRestore", backupRestoreResponse{DroppedCrewFilesystems: []string{}, SecurityLevelClamps: []backup.SecurityLevelClamp{}, DroppedColumns: []backup.DroppedColumn{}, PayloadRowCountMismatches: []backup.TableRowCountMismatch{}, RowsInsertedShortfalls: []backup.TableRowCountMismatch{}}},
+		{"restore without diagnostics", "FinalAdminPlatformBackupRestore", backupRestoreResponse{CrewFiles: []backup.CrewFiles{}, Changes: []backup.RestoreChange{}, PeopleToConfirm: []backup.PersonMatch{}}},
+		{"restore with empty diagnostics", "FinalAdminPlatformBackupRestore", backupRestoreResponse{CrewFiles: []backup.CrewFiles{}, Changes: []backup.RestoreChange{{What: "Hooks", State: backup.RestoredOff, Count: 1, Names: []string{"a"}, Next: "Turn it on."}}, PeopleToConfirm: []backup.PersonMatch{}, DroppedCrewFilesystems: []string{}, SecurityLevelClamps: []backup.SecurityLevelClamp{}, DroppedColumns: []backup.DroppedColumn{}, PayloadRowCountMismatches: []backup.TableRowCountMismatch{}, RowsInsertedShortfalls: []backup.TableRowCountMismatch{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			schema, err := compiler.Compile("backup-api.json#/components/schemas/" + tc.component)

@@ -228,16 +228,19 @@ function designUpdateFrame(text: string): number[] {
 /** Opens a Design socket from the page, sends one update frame and reports how the server answered. */
 async function socketWrite(page: Page, workspaceId: string, pageId: string, frame: number[]) {
   const path = scoped(`/api/v1/pages/@${encodeURIComponent(pageId)}/design/ws`, workspaceId)
-  return page.evaluate(({ path, frame }) => new Promise<{ opened: boolean; closed: boolean; code: number | null }>((resolve) => {
+  return page.evaluate(async ({ path, frame }) => {
+   const { token } = await (await fetch("/api/v1/ws-token")).json() as { token: string }
+   return new Promise<{ opened: boolean; closed: boolean; code: number | null }>((resolve) => {
     const url = new URL(path, window.location.href)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-    const socket = new WebSocket(url.href)
+    const socket = new WebSocket(url.href, ["crewship.design.v1", `crewship.ticket.${token}`])
     socket.binaryType = "arraybuffer"
     let opened = false
     const timer = setTimeout(() => { socket.close(); resolve({ opened, closed: false, code: null }) }, 15_000)
     socket.onopen = () => { opened = true; socket.send(new Uint8Array(frame).buffer) }
     socket.onclose = (event) => { clearTimeout(timer); resolve({ opened, closed: true, code: event.code }) }
-  }), { path, frame })
+   })
+  }, { path, frame })
 }
 
 /**

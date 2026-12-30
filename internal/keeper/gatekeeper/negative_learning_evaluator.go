@@ -75,7 +75,8 @@ func NewNegativeLearningEvaluator(gk *Gatekeeper, logger *slog.Logger) *Negative
 type NegativeLearningRequest struct {
 	WorkspaceID    string
 	CrewID         string
-	AgentName      string
+	AgentID        string // whom the call is billed to; empty when no agent asked
+	AgentName      string // for the prompt only
 	CrewName       string
 	AgentMemoryDir string // absolute path under which lessons.md lives
 	Trigger        NegativeTrigger
@@ -132,7 +133,7 @@ func (e *NegativeLearningEvaluator) Evaluate(ctx context.Context, req NegativeLe
 	evalReq := EvalRequest{
 		Request: keeper.Request{
 			ID:                fmt.Sprintf("neglearn_%s_%d", req.AgentName, e.now().UnixNano()),
-			RequestingAgentID: req.AgentName,
+			RequestingAgentID: req.AgentID,
 			RequestingCrewID:  req.CrewID,
 			Intent:            fmt.Sprintf("F4.4 negative learning from %s", req.Trigger),
 			WorkspaceID:       req.WorkspaceID,

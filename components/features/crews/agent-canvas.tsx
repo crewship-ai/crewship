@@ -23,7 +23,7 @@ import { isGhost, effectiveStatus, ttlRemaining, latestHireReason } from "@/lib/
 import { apiFetch } from "@/lib/api-fetch"
 import { toApiError } from "@/lib/api-error"
 import { storeAgentAvatar } from "@/lib/agent-avatar-persist"
-import { stopAgent, stopSuccessMessage } from "@/lib/agent-stop"
+import { stopAgent, stopSuccessKind, stopSuccessMessage } from "@/lib/agent-stop"
 import { entityHref } from "@/lib/entity-links"
 
 import {
@@ -42,6 +42,7 @@ import { AgentInstructionsExtras } from "./agent-instructions-extras"
 import { AgentPageBar } from "./crews-bar"
 import { AgentHumanInbox } from "./agent-human-inbox"
 import { AgentCommandLine } from "./agent-command-line"
+import { AgentApprovalOwner } from "./agent-approval-owner"
 import { RoutinesMovedNote } from "./agent-settings-parts"
 import { CrCard, CrLine, HeadChip, LeadMark } from "./cr-card"
 import { useCrewSpend } from "./crew-spend"
@@ -226,7 +227,7 @@ export function AgentCanvas({
     // none. stopAgent never throws and words the 502s (#2864).
     const result = await stopAgent(agent.id, agent.workspace_id)
     if (result.ok) {
-      toast.success(stopSuccessMessage(result))
+      toast[stopSuccessKind(result)](stopSuccessMessage(result))
     } else {
       toast.error(`Could not stop ${agent.name}`, { description: result.message })
     }
@@ -498,6 +499,7 @@ export function AgentCanvas({
           {tab === "settings" && (
             <>
               <AgentPageForm key={`identity:${agent.id}`} {...editorProps} inlineSections={["identity"]} inlineLabel="Identity" />
+              {isAdmin && <AgentApprovalOwner agentId={agent.id} agentName={agent.name} workspaceId={workspaceId} />}
               <AgentCommandLine agent={agent} />
               {canDelete && (
                 <CrCard title="Danger zone" concept="settings">
