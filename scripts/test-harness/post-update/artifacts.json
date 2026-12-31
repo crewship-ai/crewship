@@ -1,0 +1,8 @@
+{
+  "id": "artifacts",
+  "tests": [
+    {"package": "./internal/api", "name": "TestArtifactProjectCreatePublishReopenContent"},
+    {"package": "./internal/api", "name": "TestCraftNativeVersionSaveRestoreReopenKeepsEveryVersion"},
+    {"package": "./internal/artifacts", "name": "TestVersionStoreManifestCASRestoreShareAndRestart"}
+  ]
+}
