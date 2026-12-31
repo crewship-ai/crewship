@@ -1,0 +1,1 @@
+- **Chats can keep checking the same job until it finishes.** Repeated tool calls no longer stop the run, including during detached output capture. Interactive Claude Code chats also omit the default 50-turn limit. Explicit turn limits, Stop, budgets and background turn limits still apply.
