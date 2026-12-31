@@ -73,7 +73,8 @@ type codexItem struct {
 	Changes []codexFileChange `json:"changes,omitempty"`
 
 	// web_search
-	Query string `json:"query,omitempty"`
+	Query  json.RawMessage `json:"query,omitempty"`
+	Action json.RawMessage `json:"action,omitempty"`
 
 	// mcp_tool_call — canonical field names from codex-rs upstream
 	Server    string          `json:"server,omitempty"`
@@ -428,10 +429,11 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 		switch envelopeType {
 		case "item.started":
 			var input any
-			if len(item.Args) > 0 {
-				_ = json.Unmarshal(item.Args, &input)
-			} else if item.Query != "" {
-				input = map[string]interface{}{"query": item.Query}
+			queries := codexSearchQueries(item)
+			if len(queries) == 1 {
+				input = map[string]any{"query": queries[0]}
+			} else if len(queries) > 1 {
+				input = map[string]any{"queries": queries}
 			}
 			handler(AgentEvent{
 				Type:    "tool_call",
@@ -523,6 +525,44 @@ func codexMCPErrorText(item *codexItem) string {
 	return text
 }
 
+// Codex can supply the query only at completion. Extract it independently
+// on each event, keeping URLs, page patterns and arbitrary args out of chat.
+func codexSearchQueries(item *codexItem) []string {
+	var action struct {
+		Type    string   `json:"type"`
+		Query   string   `json:"query"`
+		Queries []string `json:"queries"`
+	}
+	if len(item.Action) > 0 && string(item.Action) != "null" {
+		if json.Unmarshal(item.Action, &action) != nil || action.Type != "search" {
+			return nil
+		}
+	}
+	var direct string
+	if json.Unmarshal(item.Query, &direct) == nil && strings.TrimSpace(direct) != "" {
+		return []string{direct}
+	}
+	if strings.TrimSpace(action.Query) != "" {
+		return []string{action.Query}
+	}
+	queries := action.Queries[:0]
+	for _, q := range action.Queries {
+		if strings.TrimSpace(q) != "" {
+			queries = append(queries, q)
+		}
+	}
+	if len(queries) > 0 {
+		return queries
+	}
+	var args struct {
+		Query string `json:"query"`
+	}
+	if json.Unmarshal(item.Args, &args) == nil && strings.TrimSpace(args.Query) != "" {
+		return []string{args.Query}
+	}
+	return nil
+}
+
 // Keep tool content on the existing tool channel for scanning and rendering.
 // Only bounded classifications are eligible for the run journal.
 func codexToolResult(item *codexItem) AgentEvent {
@@ -549,8 +589,9 @@ func codexToolResult(item *codexItem) AgentEvent {
 	case "web_search":
 		// The item has no outcome field. Codex sends it when the search ended.
 		known = true
-		if item.Query != "" {
-			body = "Searched: " + item.Query
+		body = ""
+		if queries := codexSearchQueries(item); len(queries) > 0 {
+			body = "Searched: " + strings.Join(queries, "\nSearched: ")
 		}
 	case "mcp_tool_call":
 		meta["transport"] = "mcp"
