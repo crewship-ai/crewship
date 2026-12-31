@@ -14,14 +14,12 @@ func TestReviewStrictPrivacyLoopToolMetadataNeverReachesHostLog(t *testing.T) {
 	const marker = "synthetic-private-tool-name"
 	var log bytes.Buffer
 	o := New(covNewRunContainer(covRunOpts{stream: pollingStream(strings.Replace(claudePoll, "poll", marker, 1)) + pollSuccess + "\n"}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
-	calls := 0
-	err := o.RunAgent(t.Context(), covRunReq().WithStrictContentPrivacy(), func(e AgentEvent) {
-		if e.Type == "tool_call" {
-			calls++
-		}
-	})
-	if err != nil || calls != pollCount {
-		t.Fatalf("calls=%d err=%v", calls, err)
+	req := covRunReq().WithStrictContentPrivacy()
+	started := false
+	req.OnExecStarted = func(string) { started = true }
+	err := o.RunAgent(t.Context(), req, func(AgentEvent) { t.Error("private event reached generic handler") })
+	if err != nil || !started {
+		t.Fatalf("started=%v err=%v", started, err)
 	}
 	if strings.Contains(log.String(), marker) {
 		t.Fatal("child-controlled private tool metadata reached host log")

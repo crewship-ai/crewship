@@ -26,7 +26,7 @@ func TestRunAgentPollingContinues(t *testing.T) {
 	for _, tc := range []struct{ adapter, call, end string }{
 		{"CLAUDE_CODE", claudePoll, `{"type":"assistant","message":{"content":[{"type":"text","text":"complete"}]}}` + "\n" + pollSuccess},
 		{"GEMINI_CLI", `{"type":"tool_use","tool_name":"poll","tool_id":"p%d","parameters":null}`, `{"type":"result","status":"success","response":"complete","stats":{}}`},
-		{"CODEX_CLI", `{"type":"item.started","item":{"type":"mcp_tool_call","id":"p%d","server":"demo","tool":"poll","arguments":null}}`, `{"type":"item.completed","item":{"type":"agent_message","id":"answer","text":"complete"}}` + "\n" + `{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`},
+		{"CODEX_CLI", `{"type":"item.started","item":{"type":"mcp_tool_call","id":"p%[1]d","server":"demo","tool":"poll","arguments":null}}` + "\n" + `{"type":"item.completed","item":{"type":"mcp_tool_call","id":"p%[1]d","server":"demo","tool":"poll","status":"completed","result":{"content":[{"type":"text","text":"pending"}]}}}`, `{"type":"item.completed","item":{"type":"agent_message","id":"answer","text":"complete"}}` + "\n" + `{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`},
 		{"CURSOR_CLI", `{"type":"tool_call","subtype":"started","call_id":"p%d","tool_call":{"readToolCall":{}}}`, pollSuccess},
 		{"FACTORY_DROID", `{"type":"tool_call","id":"p%[1]d","toolId":"t%[1]d","toolName":"shell","parameters":{"cmd":"poll"}}`, pollSuccess},
 		{"OPENCODE", `{"type":"tool_use","sessionID":"s","part":{"id":"p%d","tool":"bash","state":{"status":"running","input":{"cmd":"poll"}}}}`, `{"type":"step_finish","sessionID":"s","part":{"id":"end","reason":"stop","tokens":{"input":10,"output":5}}}`},
