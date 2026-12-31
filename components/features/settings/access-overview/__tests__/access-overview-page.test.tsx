@@ -166,6 +166,30 @@ describe("Settings › Access overview", () => {
     ])
   })
 
+  it("removes a withdrawn crew share on focus and keeps the Guest's separate Chat share", async () => {
+    const chat = { kind: "agent", id: "a1", name: "Scout", operation: "chat", state: "conditional", reason: "Chat granted for this agent." }
+    const crew = { kind: "crew", id: "c1", name: "Engineering", operation: "use", state: "allowed", reason: "Crew Use includes Chat and Run." }
+    effective = () => ok(guest([crew, chat]))
+    renderPage("/settings/access?member=u-gus")
+    expect(await screen.findByText("Crew · Engineering · Use it")).toBeInTheDocument()
+    expect(screen.getByText(crew.reason)).toBeInTheDocument()
+
+    effective = () => ok({ ...guest([chat]), revision: 2 })
+    act(() => { window.dispatchEvent(new Event("focus")) })
+    await waitFor(() => {
+      const shares = within(screen.getByRole("list", { name: "Individual shares" }))
+      expect(shares.getAllByRole("listitem")).toHaveLength(1)
+      expect(shares.getByText("Agent · Scout · Chat with it")).toBeInTheDocument()
+      expect(shares.getByText("With conditions")).toBeInTheDocument()
+    })
+    expect(screen.queryByText(crew.reason)).toBeNull()
+
+    effective = () => ok({ ...guest([]), revision: 3 })
+    act(() => { window.dispatchEvent(new Event("focus")) })
+    expect(await screen.findByText("Nothing is shared with this Guest.")).toBeInTheDocument()
+    expect(screen.queryByRole("list", { name: "Individual shares" })).toBeNull()
+  })
+
   it("says a Guest without shares has none, and does not list stored abilities as theirs", async () => {
     effective = () => ok(guest([]))
     renderPage("/settings/access?member=u-gus")
