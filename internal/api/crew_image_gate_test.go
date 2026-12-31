@@ -22,7 +22,6 @@ import (
 func TestEnsureCrewImageWaitsForTheBuildOfACrewWithoutAnImage(t *testing.T) {
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-gate-build", wsID, "G", "gate-build")
@@ -33,7 +32,7 @@ func TestEnsureCrewImageWaitsForTheBuildOfACrewWithoutAnImage(t *testing.T) {
 	}
 }
 
-// Keep the build running until the gate has reached the polling loop.
+// Keep the build running until the gate has reached the wait for completion.
 // With real sleeps a slow database lookup could outlast the fixture and
 // the gate would enqueue an entirely new build.
 func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID string, failure error, image string) (string, error) {
@@ -54,8 +53,8 @@ func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID string, fa
 			done <- result{img, err}
 		}()
 		synctest.Wait()
-		// Advance the test clock through several polls with the job still running.
-		time.Sleep(3 * h.provisionPollInterval)
+		// The gate must remain blocked while the job is running.
+		time.Sleep(15 * time.Millisecond)
 		synctest.Wait()
 		select {
 		case early := <-done:
@@ -73,13 +72,18 @@ func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID string, fa
 			t.Fatal("gate replaced the running build")
 		}
 		if failure == nil {
-			job.Status = "completed"
+			job.finishLocked("completed")
 		}
 		h.mu.Unlock()
 		if failure != nil {
 			h.markJobFailed(job, "", failure)
 		}
-		got = <-done
+		synctest.Wait()
+		select {
+		case got = <-done:
+		default:
+			t.Fatal("image gate still waiting after the build finished")
+		}
 	})
 	return got.image, got.err
 }
@@ -87,7 +91,6 @@ func awaitCrewImageBuild(t *testing.T, h *ProvisioningHandler, crewID string, fa
 func TestEnsureCrewImageReportsAFailedBuild(t *testing.T) {
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-gate-fail", wsID, "G", "gate-fail")
@@ -163,7 +166,6 @@ func TestEnsureCrewImageReturnsTheImageAfterTheBuild(t *testing.T) {
 	// completer; the one the crew had before the build is stale.
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-gate-tag", wsID, "G", "gate-tag")
@@ -171,4 +173,48 @@ func TestEnsureCrewImageReturnsTheImageAfterTheBuild(t *testing.T) {
 	if err != nil || img != "crewship-cache:rebuilt" {
 		t.Fatalf("EnsureCrewImage = (%q, %v), want crewship-cache:rebuilt", img, err)
 	}
+}
+
+func TestEnsureProvisionedWaitersHaveIndependentDeadlines(t *testing.T) {
+	h := newTestProvisioningHandler(t)
+	h.provisioner = testProvisioner()
+	ws := seedTestWorkspace(t, h.db, seedTestUser(t, h.db))
+	crew := seedCrewRow(t, h.db, "crew-wait", ws, "Wait", "wait")
+	synctest.Test(t, func(t *testing.T) {
+		job := &ProvisionJob{CrewID: crew, Status: "running"}
+		h.mu.Lock()
+		h.jobs[crew] = job
+		h.mu.Unlock()
+		wait := func(ctx context.Context, timeout time.Duration) <-chan error {
+			result := make(chan error, 1)
+			go func() { result <- h.EnsureProvisioned(ctx, crew, ws, timeout) }()
+			synctest.Wait()
+			return result
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first, second := wait(t.Context(), 0), wait(t.Context(), 0)
+		short, canceled := wait(t.Context(), time.Second), wait(ctx, 0)
+		cancel()
+		if err := <-canceled; !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel: %v", err)
+		}
+		if err := <-short; err == nil || !strings.Contains(err.Error(), "did not finish within 1s") {
+			t.Fatalf("timeout: %v", err)
+		}
+		h.mu.Lock()
+		job.finishLocked("completed")
+		h.mu.Unlock()
+		synctest.Wait()
+		for _, result := range []<-chan error{first, second} {
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			default:
+				t.Fatal("completion did not wake every remaining waiter")
+			}
+		}
+	})
 }

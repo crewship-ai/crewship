@@ -49,11 +49,6 @@ type ProvisioningHandler struct {
 	jobs               map[string]*ProvisionJob
 	waitingByWorkspace map[string]int // guarded by mu, counts jobs waiting for a slot
 
-	// provisionPollInterval is how often EnsureProvisioned polls job state
-	// while blocking a dispatch on a build. 0 means the 2s default; tests set
-	// a small value to exercise the wait loop without real wall-clock waits.
-	provisionPollInterval time.Duration
-
 	// Preparation ahead of the first message (crew_prepare_ahead.go).
 	prepareAhead       bool                // set while routes are wired
 	lastBuildDemand    time.Time           // last time a crew was started or built for someone; guarded by mu

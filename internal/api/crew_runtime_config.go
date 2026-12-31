@@ -453,37 +453,43 @@ func (h *ProvisioningHandler) EnsureProvisioned(ctx context.Context, crewID, wor
 	if timeout <= 0 {
 		timeout = 15 * time.Minute
 	}
-	pollInterval := h.provisionPollInterval
-	if pollInterval <= 0 {
-		pollInterval = 2 * time.Second
-	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		h.mu.Lock()
+		job := h.jobs[crewID]
+		if job == nil {
+			h.mu.Unlock()
+			return fmt.Errorf("provisioning crew %s: missing job", crewID)
+		}
+		switch job.Status {
+		case "completed":
+			h.mu.Unlock()
+			return nil
+		case "failed":
+			jobErr := job.failure
+			h.mu.Unlock()
+			if jobErr == nil {
+				jobErr = &setupfail.Error{}
+			}
+			return fmt.Errorf("provisioning crew %s failed: %w", crewID, jobErr)
+		}
+		if job.done == nil {
+			job.done = make(chan struct{})
+		}
+		done := job.done
+		h.mu.Unlock()
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
 			return fmt.Errorf("provisioning crew %s did not finish within %s", crewID, timeout)
-		case <-ticker.C:
-			h.mu.Lock()
-			var status string
-			var jobErr error
-			if job := h.jobs[crewID]; job != nil {
-				status, jobErr = job.Status, job.failure
-			}
-			h.mu.Unlock()
-			switch status {
-			case "completed":
-				return nil
-			case "failed":
-				if jobErr == nil {
-					jobErr = &setupfail.Error{}
-				}
-				return fmt.Errorf("provisioning crew %s failed: %w", crewID, jobErr)
-			}
+		case <-done:
+			// A follow-up build may have replaced this job.
 		}
 	}
 }

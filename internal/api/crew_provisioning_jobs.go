@@ -38,7 +38,18 @@ import (
 // features + mise + commit) without growing the JSON response unboundedly.
 const provisionLogTailCap = 50
 
+// finishLocked wakes all synchronous callers. The job status and signal
+// share h.mu so a caller cannot miss completion while registering.
+func (job *ProvisionJob) finishLocked(status string) {
+	job.Status = status
+	if job.done != nil {
+		close(job.done)
+		job.done = nil
+	}
+}
+
 type ProvisionJob struct {
+	done              chan struct{} // created by the first synchronous waiter under h.mu
 	CrewID            string
 	Status            string // "pending", "running", "completed", "failed"
 	StartedAt         time.Time
@@ -1493,7 +1504,7 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 			var pending []chatbridge.PendingChatMessage
 			h.mu.Lock()
 			if j, ok := h.jobs[crewID]; ok {
-				j.Status = "failed"
+				j.finishLocked("failed")
 				j.Error, j.failure = panicErr, failure
 				now := time.Now()
 				j.CompletedAt = &now
@@ -1793,7 +1804,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 
 	now := time.Now()
 	h.mu.Lock()
-	job.Status = "completed"
+	job.finishLocked("completed")
 	job.CompletedAt = &now
 	job.CachedImage = result.CachedImage
 	job.ConfigHash = result.ConfigHash
@@ -1862,7 +1873,7 @@ func (h *ProvisioningHandler) finishFailedAttempt(ctx context.Context, job *Prov
 	}
 	err = safeSetupError(err)
 	now := time.Now()
-	job.Status = "failed"
+	job.finishLocked("failed")
 	job.CompletedAt = &now
 	job.Error, job.failure = err.Error(), err
 	pending := job.Pending

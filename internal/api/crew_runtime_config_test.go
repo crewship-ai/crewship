@@ -238,7 +238,7 @@ func TestMaybeAutoProvision_EnqueueErrorIsNonFatal(t *testing.T) {
 // (crew-image check plus a DB read) while the job is still running so the
 // AlreadyRunning fast path holds; if the flip lands first, a real build starts
 // and fails without a feature downloader. 20 ms lost that race on a loaded
-// linux-arm64 runner under -race (2026-11-01); the poll timeout is 5 s.
+// linux-arm64 runner under -race (2026-11-01); the wait timeout is 5 s.
 const provisionJobFlipDelay = 500 * time.Millisecond
 
 func TestEnsureProvisioned_NilProvisioner_NoOp(t *testing.T) {
@@ -290,7 +290,6 @@ func TestEnsureProvisioned_NoProvisionNeeded(t *testing.T) {
 func TestEnsureProvisioned_NoConfigNeedsProvisioning(t *testing.T) {
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-ep-noconfig", wsID, "N", "ep-noconfig")
@@ -303,7 +302,7 @@ func TestEnsureProvisioned_NoConfigNeedsProvisioning(t *testing.T) {
 	go func() {
 		time.Sleep(provisionJobFlipDelay)
 		h.mu.Lock()
-		h.jobs[crewID].Status = "completed"
+		h.jobs[crewID].finishLocked("completed")
 		h.mu.Unlock()
 	}()
 
@@ -332,7 +331,6 @@ func TestEnsureProvisioned_CachedImagePresent(t *testing.T) {
 func TestEnsureProvisioned_WaitsForCompletion(t *testing.T) {
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-ep-wait", wsID, "W", "ep-wait")
@@ -348,7 +346,7 @@ func TestEnsureProvisioned_WaitsForCompletion(t *testing.T) {
 	go func() {
 		time.Sleep(provisionJobFlipDelay)
 		h.mu.Lock()
-		h.jobs[crewID].Status = "completed"
+		h.jobs[crewID].finishLocked("completed")
 		h.mu.Unlock()
 	}()
 
@@ -360,7 +358,6 @@ func TestEnsureProvisioned_WaitsForCompletion(t *testing.T) {
 func TestEnsureProvisioned_FailedBuild(t *testing.T) {
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-ep-fail", wsID, "F", "ep-fail")
@@ -374,7 +371,7 @@ func TestEnsureProvisioned_FailedBuild(t *testing.T) {
 	go func() {
 		time.Sleep(provisionJobFlipDelay)
 		h.mu.Lock()
-		h.jobs[crewID].Status = "failed"
+		h.jobs[crewID].finishLocked("failed")
 		h.jobs[crewID].failure = &setupfail.Error{Step: "feature_download"}
 		h.mu.Unlock()
 	}()
@@ -391,7 +388,6 @@ func TestEnsureProvisioned_FailedBuild(t *testing.T) {
 func TestEnsureProvisioned_ContextCancel(t *testing.T) {
 	h := newTestProvisioningHandler(t)
 	h.provisioner = testProvisioner()
-	h.provisionPollInterval = 5 * time.Millisecond
 	userID := seedTestUser(t, h.db)
 	wsID := seedTestWorkspace(t, h.db, userID)
 	crewID := seedCrewRow(t, h.db, "crew-ep-ctx", wsID, "X", "ep-ctx")
