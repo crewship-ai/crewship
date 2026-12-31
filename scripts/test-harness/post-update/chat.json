@@ -1,0 +1,17 @@
+{
+  "id": "chat",
+  "tests": [
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_ChatMailbox_SocketSendToBusyAgentIsQueued"
+    },
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_ChatEntities_RealHostMutationAndCLI"
+    },
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_ChatMailbox_SerialAgentQueuesFivePrivateChats"
+    }
+  ]
+}

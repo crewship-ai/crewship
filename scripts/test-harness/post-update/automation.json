@@ -1,0 +1,17 @@
+{
+  "id": "automation",
+  "tests": [
+    {
+      "package": "./internal/api",
+      "name": "TestRoutineCalendar_PendingLimitAppliesInsideRequestedWindow"
+    },
+    {
+      "package": "./internal/api",
+      "name": "TestPipelineWebhooks_Fire_DuplicateAnswersTheOriginalRun"
+    },
+    {
+      "package": "./internal/scheduler",
+      "name": "TestAcceptDueTx_ConcurrentTicksAcceptOnce"
+    }
+  ]
+}

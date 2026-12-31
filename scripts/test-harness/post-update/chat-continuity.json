@@ -1,0 +1,17 @@
+{
+  "id": "chat-continuity",
+  "tests": [
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestRunAgentPollingContinues"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestRunAgentPollingStop"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestChatContinuity"
+    }
+  ]
+}
