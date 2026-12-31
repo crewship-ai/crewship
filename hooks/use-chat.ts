@@ -2082,9 +2082,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     const pending = clearStopRequest()
     const current = runStateRef.current
     const target = pending?.target
-    // A private Stop reply can arrive after history has already settled or moved on.
-    if (current && current !== target && (current.status !== "running" ||
-      current.runId !== target?.runId || isNewerRevision(current.revision, target?.revision))) {
+    // The transcript can advance while the same run is still streaming.
+    // Only a terminal update or two distinct run IDs supersede this Stop.
+    const differentRun = target?.runId && current?.runId && current.runId !== target.runId
+    if (current && current !== target && (current.status !== "running" || differentRun)) {
       stopPendingRef.current = false
       setStopPending(false)
       if (!canonicalActiveRef.current && current.status !== "running") {

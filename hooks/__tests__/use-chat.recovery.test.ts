@@ -284,3 +284,35 @@ it("does not apply the old Stop to a different run at the same transcript revisi
   expect(f.result.current.runState).toMatchObject({ status: "running", runId: "second" })
   expect(f.result.current.stopping).toBe(false)
 })
+
+it.each([
+  { cancelled: true, done: false },
+  { cancelled: false, done: false },
+  { cancelled: false, done: true },
+])("settles Stop after a revision advance on the same streaming run ($cancelled, done=$done)", ({ cancelled, done }) => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([], { revision: 1 }))
+  act(() => { f.result.current.sendMessage("Hello") })
+  runState({ status: "running", run_id: "r", revision: 1 })
+  event("text", "Partial answer")
+  event("status", "Working")
+  socket.send.mockClear()
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame).find(frame => frame.type === "cancel_message")
+  expect(assistants(f).at(-1)?.cancelRequested).toBe(true)
+  runState({ status: "running", run_id: "r", revision: 2 })
+  if (done) event("done", "", { message_id: "a1" })
+  act(() => socket.message({ type: "cancel_result", payload: {
+    ...JSON.parse(cancel.payload), cancelled, reason: cancelled ? undefined : "stop_unconfirmed",
+  } }))
+  expect(f.result.current.stopping).toBe(false)
+  expect(assistants(f).at(-1)?.cancelRequested).toBeFalsy()
+  expect(f.result.current.runState).toMatchObject({ runId: "r", revision: 2, status: cancelled ? "stopped" : "running" })
+  expect(f.result.current.isStreaming).toBe(!cancelled && !done)
+  if (cancelled) expect(assistants(f).at(-1)?.turnState).toBe("cancelled")
+  else {
+    expect(f.result.current.runState?.stopState).toBe("unconfirmed")
+    expect(socket.send.mock.calls.some(([frame]) => frame.type === "resume")).toBe(true)
+    if (done) expect(assistants(f).at(-1)?.id).toBe("a1")
+  }
+})
