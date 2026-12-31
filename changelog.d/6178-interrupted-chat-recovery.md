@@ -1,0 +1,1 @@
+- **An interrupted chat could keep blocking new messages after a server restart.** If the server lost track of a reply before it could confirm the outcome, it now checks the original container again. Once the server confirms the container has stopped or is gone, you can send another message. Saved partial output is preserved.
