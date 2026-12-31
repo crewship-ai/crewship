@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,10 +70,13 @@ func (w continuityOutput) Write(p []byte) (int, error) {
 
 type continuityRuntime struct {
 	mockContainer
-	exits  sync.Map
-	starts atomic.Int32
-	gates  chan io.WriteCloser
-	ctx    context.Context
+	exits     sync.Map
+	processes sync.Map
+	signalled atomic.Int32
+	confirmed chan int
+	starts    atomic.Int32
+	gates     chan io.WriteCloser
+	ctx       context.Context
 }
 
 func (c *continuityRuntime) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
@@ -92,9 +97,31 @@ func (c *continuityRuntime) Exec(_ context.Context, cfg provider.ExecConfig) (*p
 	cmdline := strings.Join(cfg.Cmd, " ")
 	if !strings.Contains(cmdline, "tmux new-session") {
 		if strings.Contains(cmdline, "tmux kill-session") {
+			if c.confirmed == nil {
+				return reply("ABSENT")
+			}
+			// Translate the target of the real Stop request into a signal for the
+			// matching local process. The test does not execute the shell probe.
+			m := regexp.MustCompile("tmux kill-session -t '=([^']+)'").FindStringSubmatch(cmdline)
+			if len(m) != 2 {
+				return nil, fmt.Errorf("missing target")
+			}
+			v, ok := c.processes.LoadAndDelete(m[1])
+			if !ok {
+				return reply("ABSENT")
+			}
+			proc := v.(*os.Process)
+			c.signalled.Add(1)
+			if err := proc.Signal(os.Interrupt); err != nil {
+				return nil, err
+			}
 			return reply("ABSENT")
 		}
 		return reply("")
+	}
+	m := regexp.MustCompile("tmux new-session -d -s '([^']+)'").FindStringSubmatch(cmdline)
+	if len(m) != 2 {
+		return nil, fmt.Errorf("missing session")
 	}
 	cmd := exec.CommandContext(c.ctx, os.Args[0], "-test.run=^TestChatContinuity$")
 	cmd.Env = []string{"CREWSHIP_CONTINUITY_CHILD=yes"}
@@ -107,15 +134,20 @@ func (c *continuityRuntime) Exec(_ context.Context, cfg provider.ExecConfig) (*p
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	c.processes.Store(m[1], cmd.Process)
 	id := fmt.Sprintf("cli%d", c.starts.Add(1))
 	c.exits.Store(id, -2)
 	go func() {
 		err := cmd.Wait()
 		code := cmd.ProcessState.ExitCode()
-		c.exits.Store(id, code)
-		if code == 143 {
+		if status := cmd.ProcessState.Sys().(syscall.WaitStatus); c.confirmed != nil && status.Signaled() && status.Signal() == syscall.SIGINT {
+			c.confirmed <- cmd.Process.Pid
+			code = 130
+			err = nil
+		} else if c.confirmed == nil && code == 143 {
 			err = nil
 		}
+		c.exits.Store(id, code)
 		_ = w.CloseWithError(err)
 	}()
 	c.gates <- input
@@ -156,6 +188,14 @@ func TestChatContinuity(t *testing.T) {
 		continuityCLI()
 		return
 	}
+	testChatContinuity(t, false)
+}
+
+// The blocked child receives no input after Stop. Only the provider's
+// targeted signal can produce the required OS exit status.
+func TestChatStopProcess(t *testing.T) { testChatContinuity(t, true) }
+
+func testChatContinuity(t *testing.T, signalStop bool) {
 	cfg := config.Default()
 	cfg.Storage.BasePath = t.TempDir()
 	cfg.Storage.LogPath = t.TempDir()
@@ -175,6 +215,9 @@ func TestChatContinuity(t *testing.T) {
 	defer cancel()
 	var active sync.WaitGroup
 	runtime := &continuityRuntime{ctx: ctx, gates: make(chan io.WriteCloser, 8)}
+	if signalStop {
+		runtime.confirmed = make(chan int, 3)
+	}
 	// Rebuild the server and bridge, including the on-disk state and transcript
 	// readers. Only the migrated SQLite database and storage directory survive.
 	boot := func() (*Server, *chatbridge.Bridge, func()) {
@@ -246,6 +289,22 @@ func TestChatContinuity(t *testing.T) {
 	checkReplay("alpha", "first-alpha")
 	if err := beta.stop.Request(); err != nil {
 		t.Fatal(err)
+	}
+	if signalStop {
+		select {
+		case pid := <-runtime.confirmed:
+			t.Logf("Stop confirmed SIGINT by waitpid pid=%d", pid)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no process exit, signals %d", runtime.signalled.Load())
+		}
+		if runtime.signalled.Load() != 1 {
+			t.Fatal("wrong signal count")
+		}
+	} else {
+		if _, err := io.WriteString(beta.input, "s"); err != nil {
+			t.Fatal(err)
+		}
+		_ = beta.input.Close()
 	}
 	beta.finish(t, ctx, true)
 	alpha.finish(t, ctx, false)
@@ -357,14 +416,11 @@ func (c *continuityTurn) observe(e ws.ChatEvent) {
 
 func (c *continuityTurn) finish(t *testing.T, ctx context.Context, stopped bool) {
 	t.Helper()
-	signal := "x"
-	if stopped {
-		signal = "s"
-	}
-	_, err := io.WriteString(c.input, signal)
-	_ = c.input.Close()
-	if err != nil {
-		t.Fatal(err)
+	if !stopped {
+		if _, err := io.WriteString(c.input, "x"); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.input.Close()
 	}
 	select {
 	case err := <-c.done:
