@@ -30,38 +30,43 @@ var errMissingStopOwner = fmt.Errorf("missing active agent: %w", sql.ErrNoRows)
 type stopOwner struct{ run, agent, workspace string }
 
 // Only the periodic worker keeps this state. Remember at most one batch
-// (100 records), so a resolved error will be reported again if it returns.
+// (100 records). Rotating batches or a skipped drain can produce fresh
+// details, but no count follows a resolved owner into another incident.
 type stopRetryWarnings struct {
-	last     map[stopOwner]bool
-	repeated int
+	last map[stopOwner]int
 }
 
 func (s *Server) retryRecoveredStops(ctx context.Context, w *stopRetryWarnings, tick int) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	previous := w.last
-	w.last = make(map[stopOwner]bool)
+	w.last = make(map[stopOwner]int)
 	err := s.flushRecoveredStopsBatch(ctx, func(run orchestrator.RunState, err error) bool {
 		if !errors.Is(err, errMissingStopOwner) {
 			return false
 		}
 		key := stopOwner{run.ID, run.AgentID, run.WorkspaceID}
-		w.last[key] = true
-		if !previous[key] {
-			return false
+		count, seen := previous[key]
+		if seen {
+			count++
 		}
-		w.repeated++
-		return true
+		w.last[key] = count
+		return seen
 	})
 	// Report new failures immediately and summarize repeats every five minutes.
-	if err != nil {
-		s.logger.Warn("confirmed stop history pending retry", "error", err, "repeated_missing_owner", w.repeated)
-	} else if tick%10 == 0 && len(w.last) > 0 {
-		s.logger.Warn("confirmed stop history pending retry", "missing_owners", len(w.last), "repeated_missing_owner", w.repeated)
-	} else {
+	if err == nil && (tick%10 != 0 || len(w.last) == 0) {
 		return
 	}
-	w.repeated = 0
+	repeated := 0
+	for key, count := range w.last {
+		repeated += count
+		w.last[key] = 0
+	}
+	if err != nil {
+		s.logger.Warn("confirmed stop history pending retry", "error", err, "repeated_missing_owner", repeated)
+	} else {
+		s.logger.Warn("confirmed stop history pending retry", "missing_owners", len(w.last), "repeated_missing_owner", repeated)
+	}
 }
 
 // flushRecoveredStopsBatch bounds work by count and honors the caller's time
