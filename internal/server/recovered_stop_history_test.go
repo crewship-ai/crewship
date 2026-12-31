@@ -189,7 +189,7 @@ func TestRecoveredStopHistoryMakesBoundedProgressPastUnresolvedRuns(t *testing.T
 	// even when unresolved entries retain their durable pending marker.
 	unresolvedErrors := 0
 	for i := 0; i < 3; i++ {
-		if err := s.flushRecoveredStopsBatch(ctx); err != nil {
+		if err := s.flushRecoveredStopsBatch(ctx, nil); err != nil {
 			unresolvedErrors++
 		}
 	}
