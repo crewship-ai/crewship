@@ -39,3 +39,12 @@ export function staleSheetOfNotRun(metadata: Record<string, unknown> | undefined
   const id: unknown = refs[0]?.page_id
   return typeof id === "string" && /^[A-Za-z0-9_.@-]{1,128}$/.test(id) ? id : undefined
 }
+
+/** Older transcripts persisted the bridge notice without its live event code. */
+export function lostRunNotice(content: string): boolean {
+  return /^(?:Your message was saved but did not run\. )?(?:The agent|The previous turn in this chat) is held by a run the server lost track of \(work item /.test(content)
+}
+
+export function savedBehindRun(id: string, metadata: Record<string, unknown> | undefined, content: string): boolean {
+  return id.startsWith(NOT_RUN_PREFIX) && (metadata?.code === "held_for_reconciliation" || lostRunNotice(content))
+}

@@ -113,6 +113,7 @@ export interface V5ChatPanelSurfaceProps {
   hideComposer?: boolean
   unavailable: ReactNode
   sharedRestrictedChat: boolean
+  runCheck?: ReactNode
   threadFooter: ReactNode
   aboveComposer: ReactNode
   composer: ReactNode
@@ -163,7 +164,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
     connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onTakeBack, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
-    recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
+    recovery, hideComposer = false, unavailable, sharedRestrictedChat, runCheck, threadFooter, aboveComposer, composer, overlays,
   } = props
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
   const readsPreflight = !!canChat && !!verifiedChatReadScope
@@ -227,7 +228,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       : runView.kind === "interrupted" ? <V5InterruptedBlock agentName={name} partialSaved={!!runView.savedNote} onContinue={runView.canContinue ? onContinue : undefined} cause={runView.cause} at={runView.at} />
       : null
     : null
-  const stopNotice = !stopping && (runView.kind === "held" || (runView.kind === "stopped" && runView.stopState)) ? <V5StopNotice stopState={runView.stopState} /> : null
+  const stopNotice = !stopping && (runView.kind === "held" || (runView.kind === "stopped" && runView.stopState)) ? <V5StopNotice stopState={runView.stopState} actions={runCheck} /> : null
   // The person's message that opened each exchange, for the cards anchored to it.
   const triggers: (string | undefined)[] = []
   let trigger: string | undefined

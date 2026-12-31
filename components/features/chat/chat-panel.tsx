@@ -1,6 +1,7 @@
 "use client"
 
 import { HeldSends } from "./held-sends"
+import { RunCheck } from "./run-check"
 import { NetworkAccessRequests } from "@/components/features/crews/network-access-requests"
 import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
@@ -2015,7 +2016,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }
   showSheetNow.current = showSheetAgain
   const sendAgain = (() => {
-    if (!canChat || isStreaming || !notRunId) return undefined
+    if (!canChat || isStreaming || runState?.status === "running" || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
     if (!staleRetryPage) return { turnId, run: () => { if (resendNotRun(notRunId)) setPinNonce((n) => n + 1) } }
     // Until the profile is verified, openSheet cannot accept a selection.
@@ -2443,6 +2444,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       <SheetTitle className="sr-only">Proposal detail</SheetTitle>{proposalPanel}
     </SheetContent>
   </Sheet> : null
+  const runCheck = !historyDenied && sessionId && workspaceId && runState?.status === "running" && (runState.held || runState.stopState)
+    ? <RunCheck checking={historyLoading} failed={historyProblem?.sessionId === sessionId}
+        onCheck={() => { setHistoryLoading(true); requestHistoryReload() }} /> : null
   const networkRequestCards = !historyDenied && !historyLoading && currentUserId && workspaceId && sessionId
     ? <NetworkAccessRequests key={chatReadScope} workspaceId={workspaceId} chatId={sessionId} /> : null
   const entityStatus = accessMode === "loading" || executionProfile === "pending" ? null : entities.state === "unavailable" ? <p role="status" className="px-4 py-2 text-xs text-muted-foreground">Unavailable</p>
@@ -2489,7 +2493,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       onEditUserMessage={canChat && !isStreaming ? editAndResendWithPin : undefined}
       resolveAuthorName={resolveAuthorName}
       resolveAskProvenance={resolveAskProvenance}
-      footer={<>{networkRequestCards}{entityStatus}{documentResultCards}{artifactContextCards}<StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} /></>}
+      footer={<>{runCheck}{networkRequestCards}{entityStatus}{documentResultCards}{artifactContextCards}<StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} /></>}
     />
   ) : (
     <Conversation>
@@ -2552,7 +2556,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             />
           ))}
         </AnimatePresence>
-        {networkRequestCards}{entityStatus}
+        {runCheck}{networkRequestCards}{entityStatus}
         {documentResultCards}
         {artifactContextCards}
         <StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} />
@@ -2832,6 +2836,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         hideComposer={v5Unavailable}
         unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
+        runCheck={runCheck}
         threadFooter={<>{networkRequestCards}{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
         aboveComposer={<>
           {prepareProjectInputs}

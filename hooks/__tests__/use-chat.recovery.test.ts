@@ -247,3 +247,40 @@ describe("Stop after a reload into a running turn", () => {
     expect(socket.send.mock.calls.some(([frame]) => (frame as { type: string }).type === "cancel_message")).toBe(false)
   })
 })
+
+it.each([true, false])("keeps the answer that beat Stop (cancelled=%s)", cancelled => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", runId: "r", held: true, revision: 1, partialSaved: false } }))
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "cancel_message")!
+  act(() => f.result.current.loadHistory([question, answer], { revision: 2, runState: { status: "completed", runId: "r", revision: 2, partialSaved: false } }))
+  act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled, reason: "stop_unconfirmed" } }))
+  runState({ status: "running", held_reason: "needs_reconciliation", run_id: "r", revision: 1 })
+  expect(f.result.current.runState).toMatchObject({ status: "completed", revision: 2 })
+  expect(f.result.current.stopping).toBe(false)
+  expect(assistants(f).map(turn => turn.id)).toEqual(["a1"])
+})
+
+it("reads the current state after a held saved echo without replaying it", () => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question], { revision: 1 }))
+  socket.send.mockClear()
+  event("agent_busy", "Held", { status: "not_run", message_id: "u1", code: "held_for_reconciliation", work_id: "demo" })
+  expect(f.result.current.turns.at(-1)?.metadata?.code).toBe("held_for_reconciliation")
+  expect(f.reset).toHaveBeenCalledTimes(1)
+  runState({ status: "running", held_reason: "needs_reconciliation", run_id: "r", revision: 2 })
+  expect(f.result.current.resendNotRun("u1")).toBe(false)
+  runState({ status: "completed", run_id: "r", revision: 3 })
+  expect(socket.send.mock.calls.some(([frame]) => frame.type === "send_message")).toBe(false)
+})
+
+it("does not apply the old Stop to a different run at the same transcript revision", () => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", runId: "first", held: true, revision: 1, partialSaved: false } }))
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame).find(frame => frame.type === "cancel_message")
+  runState({ status: "running", run_id: "second", revision: 1 })
+  act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled: true } }))
+  expect(f.result.current.runState).toMatchObject({ status: "running", runId: "second" })
+  expect(f.result.current.stopping).toBe(false)
+})

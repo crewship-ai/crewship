@@ -21,15 +21,15 @@ export function stopStateText(stopState?: ChatStopState): { title: string; body:
     case "refused": return { title: "The stop did not reach the agent.", body: "The agent and a command it started may still be running. Press Stop to try again. Routines the reply was waiting for are cancelled separately; their own pages show the result." }
     case "unsupported": return { title: "Stopping this agent is not verified on this server.", body: "The agent and a command it started may still be running. Routines the reply was waiting for are cancelled separately; their own pages show the result." }
     case "command_may_finish": return { title: "The agent has stopped.", body: "A command or routine step it had started could not be stopped and may still finish, with its effects." }
-    case "unconfirmed": return { title: "The stop could not be confirmed.", body: "The agent and a command it started may still be running. Press Stop to try again. Routines the reply was waiting for are cancelled separately; their own pages show the result." }
-    default: return { title: "Crewship lost track of this run.", body: "The agent and a command it started may still be running. Press Stop to try again." }
+    case "unconfirmed": return { title: "The stop could not be confirmed.", body: "The agent or a command it started may still be running. Check the status before sending again." }
+    default: return { title: "Crewship lost track of this run.", body: "The agent may still be running. Check the status before sending again." }
   }
 }
 
 /** A run that a stop did not certainly end. The box below keeps its Stop, to ask again. */
-export function V5StopNotice({ stopState }: { stopState?: ChatStopState }) {
+export function V5StopNotice({ stopState, actions }: { stopState?: ChatStopState; actions?: React.ReactNode }) {
   const { title, body } = stopStateText(stopState)
-  return <V5StateBlock icon={AlertTriangle} tone="warn" testId="v5-stop-notice" title={title}>{body}</V5StateBlock>
+  return <V5StateBlock icon={AlertTriangle} tone="warn" actions={actions} testId="v5-stop-notice" title={title}>{body}</V5StateBlock>
 }
 
 /** "10:14" today, "2 Dec, 10:14" on another day; null for no or a bad time. */

@@ -1,5 +1,7 @@
 "use client"
 
+import { SavedBehindRun } from "@/components/features/chat/run-check"
+import { savedBehindRun } from "@/lib/chat-not-run"
 import { UnconfirmedNote } from "./unconfirmed-note"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MessageFiles } from "./messages/message-files"
@@ -302,6 +304,9 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
   if (turn.role === "system") {
     const part = turn.parts[0]
     const content = part?.content ?? ""
+    if (savedBehindRun(turn.id, turn.metadata, part?.content ?? "")) {
+      return <div data-turn-id={turn.id} data-role="system"><SavedBehindRun onSendAgain={onSendAgain} /></div>
+    }
     const isError = part?.type === "error"
     const isInit = part?.type === "system_init"
     const isCrewProvisioning = part?.type === "crew_provisioning"

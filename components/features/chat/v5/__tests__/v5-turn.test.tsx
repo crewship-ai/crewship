@@ -252,3 +252,11 @@ it("offers to take a message that was not confirmed back, and says nothing on an
   view.rerender(<V5Turn {...base} turn={{ ...own, unconfirmed: undefined }} onTakeBack={onTakeBack} />)
   expect(screen.queryByText(/Not confirmed/)).toBeNull()
 })
+
+it("keeps a historical not-run note without a live alert or CLI instructions", () => {
+  const turn = t({ role: "system", id: "notrun-msg", parts: [part({ id: "p", type: "error", content: "Your message was saved but did not run. The agent is held by a run the server lost track of (work item demo, waiting for reconciliation). Check it with `crewship work get demo`." })] })
+  render(<V5Turn {...base} turn={turn} />)
+  expect(screen.getByText(/Message saved/)).toBeVisible()
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByText(/crewship work get/)).toBeNull()
+})

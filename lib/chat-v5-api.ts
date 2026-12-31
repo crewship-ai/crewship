@@ -5,6 +5,7 @@
  * additions inside your own section so merges stay mechanical.
  */
 
+import { lostRunNotice } from "@/lib/chat-not-run"
 import { chatTimestampSchema } from "@/lib/chat-event-contract"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -138,6 +139,9 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     }
   }
   const code = KNOWN_CODES.includes(body.code as ChatStartErrorCode) ? (body.code as ChatStartErrorCode) : "unknown"
+  if (res.status === 409 && code === "agent_busy" && typeof body.error === "string" && lostRunNotice(body.error)) {
+    throw new ChatStartError("An earlier run may still be active. Check the conversation before sending again.", res.status, code, typeof body.chat_id === "string" ? body.chat_id : null)
+  }
   throw new ChatStartError(typeof body.error === "string" && body.error ? body.error : "The message was not sent. Try again.", res.status, code, typeof body.chat_id === "string" ? body.chat_id : null)
 }
 

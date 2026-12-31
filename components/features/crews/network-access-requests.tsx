@@ -124,13 +124,23 @@ export function NetworkAccessRequests({ workspaceId, chatId }: { workspaceId: st
   const query = useNetworkRequests({ actor, workspaceId, chatId })
   if (!actor || query.isError || !query.data?.length) return null
   const now = Date.now()
-  const shown = query.data.filter((request) => request.state !== "active" || now - Date.parse(request.approved_at || request.last_requested_at) < ACTIVE_CARD_MS)
-  if (!shown.length) return null
+  const pending = query.data.filter(request => request.state !== "active")
+  const available = query.data.filter((request) => request.state === "active" && now - Date.parse(request.approved_at || request.last_requested_at) < ACTIVE_CARD_MS)
+  if (!pending.length && !available.length) return null
+  const card = (request: NetworkRequest) => (
+    <NetworkRequestCard key={request.id} request={request} workspaceId={workspaceId} chatId={chatId} actor={actor} />
+  )
   return (
     <section aria-label="Network access requests" className="mx-auto my-3 grid w-full max-w-3xl gap-2">
-      {shown.map((request) => (
-        <NetworkRequestCard key={request.id} request={request} workspaceId={workspaceId} chatId={chatId} actor={actor} />
-      ))}
+      {pending.map(card)}
+      {available.length > 0 && (
+        <details>
+          <summary className="min-h-[44px] cursor-pointer py-3 text-body text-muted-foreground">
+            Available sites ({available.length})
+          </summary>
+          <div className="grid max-h-[40dvh] gap-2 overflow-y-auto">{available.map(card)}</div>
+        </details>
+      )}
     </section>
   )
 }
