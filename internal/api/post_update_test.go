@@ -18,7 +18,9 @@ const postUpdateInternal = "fixture-internal-only"
 
 // Run the public and internal APIs on loopback with a migrated test database.
 // Never include response bodies or credentials in failure messages.
-func postUpdateHTTP(t *testing.T, r *Router) func(*testing.T, string, string, string, any, int, any) {
+type postUpdateCall func(*testing.T, string, string, string, any, int, any)
+
+func postUpdateHTTP(t *testing.T, r *Router) (postUpdateCall, func()) {
 	t.Helper()
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
@@ -58,7 +60,7 @@ func postUpdateHTTP(t *testing.T, r *Router) func(*testing.T, string, string, st
 		if out != nil && json.Unmarshal(data, out) != nil {
 			t.Fatalf("invalid response for %s", path)
 		}
-	}
+	}, srv.Close
 }
 
 func postUpdateSecret(name string) map[string]string {
@@ -73,13 +75,19 @@ func TestPostUpdateVault(t *testing.T) {
 	seedCrew(t, db, "vault-crew", ws, "Fixture", "fixture")
 	seedAgent(t, db, "vault-agent", ws, "vault-crew", "Worker", "worker")
 	tok := mintTokenFor(t, db, owner, "vaultowner0000000000000000")
-	gk := &mockEvaluator{resp: keeper.GatekeeperResponse{Decision: string(keeper.DecisionAllow), Reason: "fixture approved", RiskScore: 1}}
-	ctr := &mockContainerExec{output: "ready " + postUpdateMarker, execID: "fixture-exec"}
-	r, err := NewRouter(db, "this-is-a-32-char-test-secret-pad", newTestLogger(), WithInternalToken(postUpdateInternal), WithKeeperGatekeeper(gk), WithKeeperContainer(ctr), WithKeeperSecrets(&mockSecretGetter{secrets: map[string]string{}}))
-	if err != nil {
-		t.Fatal(err)
+	start := func() (postUpdateCall, func(), *mockContainerExec) {
+		gk := &mockEvaluator{resp: keeper.GatekeeperResponse{Decision: string(keeper.DecisionAllow), Reason: "fixture approved", RiskScore: 1}}
+		ctr := &mockContainerExec{output: "ready " + postUpdateMarker, execID: "fixture-exec"}
+		r, err := NewRouter(db, "this-is-a-32-char-test-secret-pad", newTestLogger(),
+			WithInternalToken(postUpdateInternal), WithKeeperGatekeeper(gk),
+			WithKeeperContainer(ctr), WithKeeperSecrets(&mockSecretGetter{secrets: map[string]string{}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		call, closeServer := postUpdateHTTP(t, r)
+		return call, closeServer, ctr
 	}
-	call := postUpdateHTTP(t, r)
+	call, closeServer, ctr := start()
 	var created credentialResponse
 	call(t, "POST", "credentials", tok, postUpdateSecret("VAULT_SAMPLE"), http.StatusCreated, &created)
 	if created.ID == "" || created.Status != "ACTIVE" {
@@ -100,15 +108,27 @@ func TestPostUpdateVault(t *testing.T) {
 	use := keeperExecuteBody{RequestingAgentID: "vault-agent", RequestingCrewID: "vault-crew", WorkspaceID: ws, CredentialID: created.ID, Intent: "check fixture status", Command: "redis-cli ping", EnvVar: "VAULT_SAMPLE", ContainerID: "test-container"}
 	var result keeper.ExecuteResult
 	call(t, "POST", "internal/keeper/execute", postUpdateInternal, use, http.StatusOK, &result)
+	call(t, "PUT", path+"/sensitivity", tok, map[string]string{"sensitivity": SensitivitySealed}, http.StatusOK, nil)
+	closeServer()
 	if result.Decision != keeper.DecisionAllow || result.ExitCode != 0 || !strings.Contains(result.Output, "ready") || !slices.Contains(ctr.lastExecEnv, "VAULT_SAMPLE="+postUpdateMarker) {
 		t.Fatal("approved use did not deliver the stored value to the simulated execution")
 	}
-	call(t, "PUT", path+"/sensitivity", tok, map[string]string{"sensitivity": SensitivitySealed}, http.StatusOK, nil)
-	ctr.lastExecEnv = nil
-	ctr.lastExecContainerID = ""
+	// Restart the HTTP fixture with the same database. The identical command
+	// must reach the persisted SEALED policy, outside the prior server's retry cache.
+	call, closeServer, ctr = start()
+	var sealed credentialResponse
+	call(t, "GET", path, tok, nil, http.StatusOK, &sealed)
+	if sealed.ID != created.ID || sealed.Sensitivity != SensitivitySealed {
+		t.Fatal("sealed classification did not persist")
+	}
 	call(t, "POST", "internal/keeper/execute", postUpdateInternal, use, http.StatusForbidden, nil)
+	closeServer()
 	if len(ctr.lastExecEnv) != 0 || ctr.lastExecContainerID != "" {
 		t.Fatal("sealed credential reached execution")
+	}
+	rows := deliveryAuditRows(t, db, created.ID)
+	if len(rows) == 0 || rows[len(rows)-1]["outcome"] != "refused" {
+		t.Fatal("missing delivery refusal audit")
 	}
 }
 
@@ -120,7 +140,7 @@ func TestPostUpdateRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := postUpdateHTTP(t, r)
+	call, _ := postUpdateHTTP(t, r)
 	for _, tc := range []struct {
 		name, role string
 		caps       []string
