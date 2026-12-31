@@ -135,7 +135,7 @@ export function NetworkAccessRequests({ workspaceId, chatId }: { workspaceId: st
       {pending.map(card)}
       {available.length > 0 && (
         <details>
-          <summary className="min-h-[44px] cursor-pointer py-3 text-body text-muted-foreground">
+          <summary className="coarse:min-h-[44px] cursor-pointer py-3 text-body text-muted-foreground">
             Available sites ({available.length})
           </summary>
           <div className="grid max-h-[40dvh] gap-2 overflow-y-auto">{available.map(card)}</div>
