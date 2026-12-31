@@ -11,6 +11,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runoutput"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -214,6 +215,29 @@ func (s *Server) projectRetainedOutput(ctx context.Context, run orchestrator.Run
 	return err
 }
 
+// A zero exit without the CLI's final event proves neither a successful
+// reply nor the end of any helpers. Only a parked host chat may close as
+// failed here, and only after the entire recorded container is gone.
+func (s *Server) missingReplyRuntimeGone(ctx context.Context, run orchestrator.RunState, store *work.Store) (bool, error) {
+	if s.container == nil || run.ContainerID == "" || run.ExecID == "" {
+		return false, nil
+	}
+	attempt, host, err := store.HostChatAttempt(ctx, run.ID)
+	if err != nil || !host || !attempt.Ended || attempt.State != work.StateNeedsReconciliation {
+		return false, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	status, err := s.container.ContainerStatus(probe, run.ContainerID)
+	if errors.Is(err, provider.ErrContainerNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status != nil && status.ID == run.ContainerID && status.State == "stopped", nil
+}
+
 func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot) error {
 	if err := snapshot.Validate(); err != nil || !snapshot.Complete {
 		return errors.New("retained completion lacks terminal evidence")
@@ -226,7 +250,7 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	if err != nil {
 		return err
 	}
-	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed
+	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed && !analysis.Unknown
 	result := work.RunResult{CompletedAt: snapshot.Result.CompletedAt, ExitCode: &code, Metadata: analysis.Metadata}
 	status := "FAILED"
 	if success {
@@ -246,10 +270,21 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	if owned && (p.WorkspaceID != run.WorkspaceID || p.AgentID != run.AgentID || (p.CrewID != "" && p.CrewID != run.CrewID)) {
 		return errors.New("retained work scope differs")
 	}
-	if analysis.Unknown && (!owned || !p.Ready || p.Status == "COMPLETED") {
+	if analysis.Unknown && (!owned || p.Ready && p.Status == "COMPLETED") {
 		return errors.New("retained CLI output lacks a terminal envelope")
 	}
 	if owned && !p.Ready {
+		if analysis.Unknown {
+			gone, err := s.missingReplyRuntimeGone(ctx, run, store)
+			if err != nil {
+				return err
+			}
+			if !gone {
+				return fmt.Errorf("%w: retained CLI output lacks a terminal envelope", orchestrator.ErrHostCaptureUnconfirmed)
+			}
+			message := "The agent ended without a final reply. Check any partial output before retrying."
+			result.ErrorMessage = &message
+		}
 		// The capture proves the main process ended, not that what it
 		// started has. A forced end (cancel, output limit) settles work only
 		// once the runtime is gone or a whole-tree stop receipt exists;
