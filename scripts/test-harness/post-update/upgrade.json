@@ -1,0 +1,21 @@
+{
+  "id": "upgrade",
+  "tests": [
+    {
+      "package": "./internal/database",
+      "name": "TestCrewManageUpgradePreservesAuthorityAndRollsBackDDL"
+    },
+    {
+      "package": "./internal/database",
+      "name": "TestGuestIssueUpgradeKeepsExistingCommentsPrivate"
+    },
+    {
+      "package": "./internal/backup",
+      "name": "TestWriteReadBundle_Passphrase"
+    },
+    {
+      "package": "./internal/backup",
+      "name": "TestExportAndImportEncryptedCredentials"
+    }
+  ]
+}
