@@ -1,0 +1,1 @@
+- **Chat could keep showing a warning after a run recovered.** Check status refreshes the conversation without resending a saved message. Earlier notices stay in the history, and available sites fold into one list.
