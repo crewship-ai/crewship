@@ -226,12 +226,11 @@ Example: `CREWSHIP_AUX_CURATOR_MODEL=llama3.1 CREWSHIP_AUX_CURATOR_PROVIDER=olla
 
 Delegated **worker** sub-agents (a lead handing a bounded sub-task to a crew member) rarely need the top model tier. Set `CREWSHIP_SUBAGENT_MODEL` to route them to a cheaper model; the lead planner keeps its own configured model. Unset = each agent uses its own model (no downgrade), so this is a pure opt-in.
 
-### Turn caps & loop guard
+### Turn caps and polling
 
-Two independent guards stop a confused agent from burning budget:
+In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you set a positive limit. For example, `crewship run <agent> --max-turns 15 "..."` caps that run at 15 turns. The same option works with `crewship ask`. A value of `0` leaves the limit unset in chat. Scheduled routines keep their 20-turn cap and other non-interactive Claude Code runs default to 50 turns.
 
-- **`--max-turns`** — the adapter-side loop cap. Interactive runs default to `50`; **scheduled / routine runs default to `20`** (`orchestrator.RoutineMaxTurns`) because an unattended job with no human watching is where a stuck loop runs up the bill unnoticed. Override it per-run from the CLI: `crewship run <agent> --max-turns 15 "..."` (also on `crewship ask`). `0` (the default) leaves the built-in cap in place.
-- **Loop guard** — the orchestrator aborts a run when the agent repeats the **identical** tool call (same name + same input) five times in a row, emitting an `exec.command` journal entry with `reason: loop_detected` so cost triage can tell a runaway loop apart from a real crash. Adapter-agnostic — it observes the normalized tool-call stream, so it covers every CLI.
+An agent may poll the same job many times before it finishes. Across all adapters, the number of calls, identical arguments and missing or null input do not trigger a stop or a run failure. This applies to captured output as well. You can still use **Stop**. Permissions, configured budgets and timeouts still apply.
 
 ## Rate-card snapshotting
 
