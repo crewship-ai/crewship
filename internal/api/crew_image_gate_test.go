@@ -218,3 +218,73 @@ func TestEnsureProvisionedWaitersHaveIndependentDeadlines(t *testing.T) {
 		}
 	})
 }
+
+func TestProvisionWaitAcrossAheadReplacement(t *testing.T) {
+	for _, timing := range []string{"before registration", "after wake"} {
+		for _, ready := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/ready=%t", timing, ready), func(t *testing.T) {
+				h, _, _, ws := aheadRig(t)
+				crew := seedCrewRow(t, h.db, "crew-next", ws, "Next", "next")
+				synctest.Test(t, func(t *testing.T) {
+					a := &ProvisionJob{CrewID: crew, Status: "running"}
+					b := &ProvisionJob{CrewID: crew, Status: "running", ahead: &aheadBuild{}}
+					h.mu.Lock()
+					h.jobs[crew] = a
+					h.mu.Unlock()
+					res, err := h.EnqueueForCrew(t.Context(), crew, ws)
+					if err != nil || res.job != a {
+						t.Fatalf("join A: %v", err)
+					}
+					result := make(chan error, 1)
+					start := func() {
+						go func() { result <- h.waitForProvisionJob(t.Context(), res.job, ws, time.Minute) }()
+						synctest.Wait()
+					}
+					if timing == "after wake" {
+						start()
+					}
+					if ready {
+						mustExec(t, h.db, "UPDATE crews SET cached_image='image-a' WHERE id=?", crew)
+					}
+					h.mu.Lock()
+					a.finishLocked("completed")
+					h.jobs[crew] = b
+					h.mu.Unlock()
+					if timing == "before registration" {
+						start()
+					}
+					synctest.Wait()
+					withdrawn := h.withdrawAhead(b, errNoRoomAhead)
+					if withdrawn != ready {
+						t.Errorf("B withdrawn = %t, want %t", withdrawn, ready)
+					}
+					if ready {
+						// With B gone, even a completed C cannot wake a waiter
+						// stranded on B's channel.
+						h.mu.Lock()
+						h.jobs[crew] = &ProvisionJob{CrewID: crew, Status: "completed"}
+						h.mu.Unlock()
+					} else {
+						select {
+						case <-result:
+							t.Fatal("returned before replacement was ready")
+						default:
+						}
+						h.mu.Lock()
+						b.finishLocked("completed")
+						h.mu.Unlock()
+					}
+					synctest.Wait()
+					select {
+					case err := <-result:
+						if err != nil {
+							t.Fatal(err)
+						}
+					default:
+						t.Fatal("waiter stranded on the replacement")
+					}
+				})
+			})
+		}
+	}
+}
