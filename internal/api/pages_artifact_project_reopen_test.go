@@ -13,7 +13,7 @@ import (
 
 // A successful publish receipt alone does not prove a new reader sees the edit.
 func TestArtifactProjectCreatePublishReopenContent(t *testing.T) {
-	h, ws, owner, call := artifactProjectFixture(t)
+	h, ws, owner, token, call := artifactProjectFixtureWithToken(t)
 	initial := strings.TrimPrefix(artifactProjectBody(0, "Original"), "{")
 	created := call(owner, http.MethodPost, "artifacts", `{"slug":"three-screens","name":"Three screens",`+initial)
 	var first, second artifactProjectMutationResponse
@@ -38,7 +38,7 @@ func TestArtifactProjectCreatePublishReopenContent(t *testing.T) {
 	reader := NewPageHandler(reopened.DB, nil, newTestLogger())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/three-screens/artifact", nil)
 	req.SetPathValue("slug", "three-screens")
-	req.Header.Set("Authorization", "Bearer "+mintTokenFor(t, reopened.DB, owner, "reopen-project"))
+	req.Header.Set("Authorization", "Bearer "+token)
 	ctx := withWorkspace(withUser(req.Context(), &AuthUser{ID: owner}), ws, "OWNER")
 	out := httptest.NewRecorder()
 	reader.GetArtifactProject(out, req.WithContext(context.WithValue(ctx, ctxAuthKind, AuthKindCLIToken)))
