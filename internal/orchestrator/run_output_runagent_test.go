@@ -93,7 +93,7 @@ func (e runAgentHostExecutor) Start(context.Context, runoutput.HostCommand) (*ru
 		return &runoutput.HostExecution{ID: "host-heavy-exec", Stdout: reader, Stderr: io.NopCloser(strings.NewReader(""))}, nil
 	}
 
-	stdout := `{"type":"result","subtype":"success","is_error":false,"result":"complete","usage":{"input_tokens":5,"output_tokens":2}}` + "\n"
+	stdout := pollingStream(claudePoll) + `{"type":"result","subtype":"success","is_error":false,"result":"complete","usage":{"input_tokens":5,"output_tokens":2}}` + "\n"
 	var reader io.ReadCloser = io.NopCloser(strings.NewReader(stdout))
 	if e.delay {
 		r, w := io.Pipe()
@@ -195,8 +195,16 @@ func TestHostRunAgentCompletesThroughDetachedHelperAndPreservesLiteralLaunch(t *
 			t.Errorf("wrong execID %q", id)
 		}
 	}
-	if err := o.RunAgent(t.Context(), req, nil); err != nil {
+	calls := 0
+	if err := o.RunAgent(t.Context(), req, func(e AgentEvent) {
+		if e.Type == "tool_call" {
+			calls++
+		}
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if calls != pollCount {
+		t.Fatalf("received %d polls", calls)
 	}
 	if starts != 1 || len(p.prepared) != 1 {
 		t.Fatalf("starts=%d captures=%d", starts, len(p.prepared))
