@@ -112,6 +112,34 @@ sys.exit(%d)
         self.assertEqual(check(both), "PASS")
         self.assertEqual(check(both + [("TestExpected/sub", "skip")]), "SKIP")
 
+    def test_clean_checkout(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git("init", "-q")
+        tracked = repo / "tracked"
+        tracked.write_text("before")
+        git("add", "tracked")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "fixture", "--no-gpg-sign")
+        head = git("rev-parse", "HEAD")
+        with patch.object(runner, "ROOT", repo):
+            self.assertTrue(runner.clean_checkout(head))
+            self.assertFalse(runner.clean_checkout(SHA))
+            nested = repo / "nested"
+            nested.mkdir()
+            extra = nested / "untracked"
+            extra.touch()
+            self.assertFalse(runner.clean_checkout(head))
+            extra.unlink()
+            tracked.write_text("after")
+            self.assertFalse(runner.clean_checkout(head))
+            git("add", "tracked")
+            self.assertFalse(runner.clean_checkout(head))
+
     def test_real_go_renamed_test(self):
         (self.root / "go.mod").write_text("module " + runner.MODULE + "\n\ngo 1.22\n")
         package = self.root / "internal/example"

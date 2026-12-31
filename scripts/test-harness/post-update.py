@@ -110,6 +110,15 @@ def elapsed(start):
     return int((time.monotonic() - start) * 1000)
 
 
+def clean_checkout(revision):
+    status = subprocess.run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"],
+        cwd=ROOT, capture_output=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    return (status.returncode == head.returncode == 0 and not status.stdout
+            and head.stdout.strip() == revision)
+
+
 def run(args):
     start = time.monotonic()
     checks = []
@@ -118,9 +127,12 @@ def run(args):
     if args.scenario:
         scenarios = [args.scenario]
     mode = "live" if args.release or args.driver else "isolated"
+    blocked = args.require_all and not clean_checkout(args.revision)
     for scenario in scenarios:
         then = time.monotonic()
         try:
+            if blocked:
+                raise OSError("unclean checkout")
             packages = groups(INVENTORY / (scenario + ".json"))
             status = live(args, scenario) if mode == "live" else isolated(packages)
         except OSError:
@@ -129,6 +141,10 @@ def run(args):
             status = "FAIL"
         checks.append(dict(id=scenario, status=status, code=CODES[status],
                            duration_ms=elapsed(then), mode=mode))
+    if args.require_all and not blocked and not clean_checkout(args.revision):
+        for check in checks:
+            if check["status"] == "PASS":
+                check.update(status="BLOCKED", code=CODES["BLOCKED"])
     status = aggregate([c["status"] for c in checks])
     return dict(schema=1, suite="post-update", run_id=args.run_id, commit=args.revision,
                 digest=args.digest, status=status, code=CODES[status],

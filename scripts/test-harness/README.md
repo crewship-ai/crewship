@@ -29,6 +29,8 @@ include its ID in `REQUIRED` to prevent removal or renaming from reducing covera
 Every selected test must run and pass under `go test -count=1 -json`. A package
 with no matching test fails. A skipped subtest prevents a pass. For a targeted
 CI gate run both commands from a checkout containing all scenario dependencies.
+The --require-all gate checks HEAD and rejects staged, unstaged or untracked
+changes before and after the tests. Keep reports outside the checkout.
 
 ```sh
 python3 -B scripts/test-harness/test_post_update.py

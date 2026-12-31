@@ -12,6 +12,14 @@
     {
       "package": "./internal/scheduler",
       "name": "TestAcceptDueTx_ConcurrentTicksAcceptOnce"
+    },
+    {
+      "package": "./internal/pipeline",
+      "name": "TestSQLInboxNotifier_InsertsAndDedupes"
+    },
+    {
+      "package": "./internal/inbox",
+      "name": "TestInsert_DedupedRetryDoesNotRefireExternalNotifier"
     }
   ]
 }
