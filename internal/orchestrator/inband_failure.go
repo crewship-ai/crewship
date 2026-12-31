@@ -115,10 +115,7 @@ type inBandFailure struct {
 // maxTurnsSubtype is Claude Code's result subtype for "the agent-loop turn cap
 // was reached before the task finished". It gets its own copy in Err() because
 // the generic message ("check the journal") tells a user nothing about a limit
-// they can actually raise — and because the cap is stamped on every run
-// (adapter_claude.go passes --max-turns unconditionally; unattended routine runs
-// carry the tighter RoutineMaxTurns), so this is the in-band failure operators
-// are most likely to meet.
+// they can actually raise.
 const maxTurnsSubtype = "error_max_turns"
 
 // observe inspects one streamed AgentEvent and records the first run-level

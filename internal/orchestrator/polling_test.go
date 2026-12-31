@@ -36,6 +36,7 @@ func TestRunAgentPollingContinues(t *testing.T) {
 			o := New(covNewRunContainer(covRunOpts{stream: pollingStream(tc.call) + tc.end + "\n"}), state, covQuietLogger())
 			req := covRunReq()
 			req.CLIAdapter = tc.adapter
+			req.InteractiveChat = true
 			req.RequireCompleteChatOutput = true
 			calls, results := 0, 0
 			err := o.RunAgent(t.Context(), req, func(e AgentEvent) {

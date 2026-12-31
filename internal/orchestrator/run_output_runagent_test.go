@@ -28,6 +28,7 @@ func init() {
 	}
 	input, err := runoutput.ReadHostInput(os.Stdin)
 	var fixture struct {
+		Polling             bool   `json:"polling"`
 		TestFixture         bool   `json:"test_fixture"`
 		Delay               bool   `json:"delay"`
 		CompletionPath      string `json:"completion_path"`
@@ -42,7 +43,7 @@ func init() {
 	if fixture.ProviderStopReceipt {
 		stopDirectory = input.Directory
 	}
-	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory})
+	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory})
 	if err != nil {
 		os.Exit(125)
 	}
@@ -56,6 +57,7 @@ func init() {
 }
 
 type runAgentHostExecutor struct {
+	polling       bool
 	delay         bool
 	stopPath      string
 	stopDirectory string
@@ -78,10 +80,14 @@ func runAgentHostOutputRoot(t *testing.T) string {
 
 func (e runAgentHostExecutor) Start(context.Context, runoutput.HostCommand) (*runoutput.HostExecution, error) {
 
+	prefix := ""
+	if e.polling {
+		prefix = pollingStream(claudePoll)
+	}
 	if e.stopPath != "" {
 		reader, writer := io.Pipe()
 		go func() {
-			_, _ = io.WriteString(writer, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}`+"\n")
+			_, _ = io.WriteString(writer, prefix+`{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}`+"\n")
 			for {
 				if _, err := os.Stat(e.stopPath); err == nil {
 					break
@@ -93,7 +99,7 @@ func (e runAgentHostExecutor) Start(context.Context, runoutput.HostCommand) (*ru
 		return &runoutput.HostExecution{ID: "host-heavy-exec", Stdout: reader, Stderr: io.NopCloser(strings.NewReader(""))}, nil
 	}
 
-	stdout := pollingStream(claudePoll) + `{"type":"result","subtype":"success","is_error":false,"result":"complete","usage":{"input_tokens":5,"output_tokens":2}}` + "\n"
+	stdout := prefix + `{"type":"result","subtype":"success","is_error":false,"result":"complete","usage":{"input_tokens":5,"output_tokens":2}}` + "\n"
 	var reader io.ReadCloser = io.NopCloser(strings.NewReader(stdout))
 	if e.delay {
 		r, w := io.Pipe()
@@ -136,6 +142,7 @@ func (e runAgentHostExecutor) Stop(_ context.Context, id string) error {
 }
 
 type runAgentHostProvider struct {
+	polling bool
 	*covContainer
 	prepared            []provider.ExecConfig
 	delay               bool
@@ -152,6 +159,7 @@ func (*runAgentHostProvider) QualifyHostCapture(context.Context, string) (bool, 
 func (p *runAgentHostProvider) PrepareHostCapture(_ context.Context, cfg provider.ExecConfig, _ string, _ []string) (string, json.RawMessage, error) {
 	p.prepared = append(p.prepared, cfg)
 	fixture := map[string]any{"test_fixture": true, "delay": p.delay}
+	fixture["polling"] = p.polling
 	fixture["provider_stop_receipt"] = p.providerStopReceipt
 	if p.stopPath != "" {
 		fixture["stop_path"] = p.stopPath
@@ -181,7 +189,7 @@ func TestHostRunAgentCompletesThroughDetachedHelperAndPreservesLiteralLaunch(t *
 	}
 	defer state.Close()
 	completionPath := filepath.Join(t.TempDir(), "capture-complete")
-	p := &runAgentHostProvider{covContainer: covNewRunContainer(covRunOpts{}), completionPath: completionPath}
+	p := &runAgentHostProvider{covContainer: covNewRunContainer(covRunOpts{}), completionPath: completionPath, polling: true}
 	o := New(p, state, covQuietLogger())
 	o.ipcToken = "fixture-key"
 	o.SetHostOutputRoot(runAgentHostOutputRoot(t))
@@ -360,14 +368,18 @@ func awaitRunAgentHostFixtureCompletion(t *testing.T, completionPath string, dea
 }
 
 func TestHostRunAgentExplicitStopRequiresRetainedTerminal(t *testing.T) {
-	testHostRunAgentExplicitStop(t, false)
+	testHostRunAgentExplicitStop(t, false, false)
 }
 
 func TestHostRunAgentExplicitStopConfirmsProviderCancelledReceipt(t *testing.T) {
-	testHostRunAgentExplicitStop(t, true)
+	testHostRunAgentExplicitStop(t, true, false)
 }
 
-func testHostRunAgentExplicitStop(t *testing.T, providerStopReceipt bool) {
+func TestHostRunAgentPollingStop(t *testing.T) {
+	testHostRunAgentExplicitStop(t, false, true)
+}
+
+func testHostRunAgentExplicitStop(t *testing.T, providerStopReceipt, polling bool) {
 	t.Helper()
 	requireProtectedHostTestUID(t)
 	state, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))
@@ -381,7 +393,7 @@ func testHostRunAgentExplicitStop(t *testing.T, providerStopReceipt bool) {
 		_ = os.WriteFile(stopPath, []byte("cleanup"), 0600)
 		awaitRunAgentHostFixtureCompletion(t, completion, time.Now().Add(3*time.Second))
 	}()
-	p := &runAgentHostProvider{covContainer: covNewRunContainer(covRunOpts{}), stopPath: stopPath, completionPath: completion, providerStopReceipt: providerStopReceipt}
+	p := &runAgentHostProvider{covContainer: covNewRunContainer(covRunOpts{}), stopPath: stopPath, completionPath: completion, providerStopReceipt: providerStopReceipt, polling: polling}
 	o := New(p, state, covQuietLogger())
 	o.ipcToken = "fixture-key"
 	o.SetHostOutputRoot(runAgentHostOutputRoot(t))
@@ -389,12 +401,25 @@ func testHostRunAgentExplicitStop(t *testing.T, providerStopReceipt bool) {
 	req.RunID = "host-explicit-stop"
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	req.OnExecStarted = func(string) { cancel(ws.ErrExplicitStopRequested) }
+	if !polling {
+		req.OnExecStarted = func(string) { cancel(ws.ErrExplicitStopRequested) }
+	}
 	var completedAt string
 	req.CapturedExit = func(at string) { completedAt = at }
 	var observed []int
 	req.OnExecTerminal = func(code int) { observed = append(observed, code) }
-	err = o.RunAgent(ctx, req, nil)
+	calls := 0
+	err = o.RunAgent(ctx, req, func(e AgentEvent) {
+		if polling && e.Type == "tool_call" {
+			calls++
+			if calls == 60 {
+				cancel(ws.ErrExplicitStopRequested)
+			}
+		}
+	})
+	if polling && calls < 60 {
+		t.Fatalf("only %d calls before stop: %v", calls, err)
+	}
 	if !errors.Is(err, ErrExecutionStopConfirmed) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("explicit protected stop not confirmed: %v", err)
 	}

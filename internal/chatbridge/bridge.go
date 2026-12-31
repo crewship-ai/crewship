@@ -2222,6 +2222,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// caller: scheduler, webhook, routine step, agent-start IPC.
 	req.SuppressSessionStream = true
 	req = withoutMemoryForArtifacts(req, hasArtifactRefs)
+	req.InteractiveChat = true
 	req.RequireCompleteChatOutput = true
 	// Chat v5 B5: tell the chat what the composed context holds and keep the
 	// latest summary for an explicit request. The figures also go on the saved

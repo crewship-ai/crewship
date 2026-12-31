@@ -10,21 +10,18 @@ import (
 	"testing"
 )
 
-func loopGuardClaudeStream(toolName string) string {
-	var stream strings.Builder
-	for i := range loopGuardThreshold {
-		fmt.Fprintf(&stream, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"loop-%d","name":%q,"input":{"private":"value"}}]}}`+"\n", i, toolName)
-	}
-	return stream.String()
-}
-
 func TestReviewStrictPrivacyLoopToolMetadataNeverReachesHostLog(t *testing.T) {
 	const marker = "synthetic-private-tool-name"
 	var log bytes.Buffer
-	o := New(covNewRunContainer(covRunOpts{stream: loopGuardClaudeStream(marker)}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
-	_ = o.RunAgent(context.Background(), covRunReq().WithStrictContentPrivacy(), nil)
-	if !strings.Contains(log.String(), "loop guard tripped") {
-		t.Fatal("fixture did not trigger actual loop guard")
+	o := New(covNewRunContainer(covRunOpts{stream: pollingStream(strings.Replace(claudePoll, "poll", marker, 1)) + pollSuccess + "\n"}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
+	calls := 0
+	err := o.RunAgent(t.Context(), covRunReq().WithStrictContentPrivacy(), func(e AgentEvent) {
+		if e.Type == "tool_call" {
+			calls++
+		}
+	})
+	if err != nil || calls != pollCount {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 	if strings.Contains(log.String(), marker) {
 		t.Fatal("child-controlled private tool metadata reached host log")
