@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import tempfile
 import unittest
@@ -132,7 +133,22 @@ sys.exit(%d)
             nested = repo / "nested"
             nested.mkdir()
             extra = nested / "untracked"
-            extra.touch()
+            def change_during_test(packages):
+                extra.touch()
+                return "PASS"
+
+            args = SimpleNamespace(scenario=None, release=False, driver=None, require_all=True,
+                                   revision=head, digest=None, run_id=RUN)
+            with patch.object(runner, "INVENTORY", self.inventory), \
+                    patch.object(runner, "isolated", side_effect=change_during_test) as execute:
+                report = runner.run(args)
+                self.assertEqual(execute.call_count, len(runner.REQUIRED))
+                self.assertEqual(report["status"], "BLOCKED")
+                self.assertTrue(all(c["status"] == "BLOCKED" for c in report["checks"]))
+                execute.reset_mock()
+                self.assertEqual(runner.run(args)["status"], "BLOCKED")
+                execute.assert_not_called()
+
             self.assertFalse(runner.clean_checkout(head))
             extra.unlink()
             tracked.write_text("after")
