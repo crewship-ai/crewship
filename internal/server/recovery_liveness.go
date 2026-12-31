@@ -75,6 +75,24 @@ func (s *Server) captureRecoveredRunResult(ctx context.Context, key string, run 
 	return updated
 }
 
+// A controller error can precede inspection. Match only the parked attempt
+// of this chat, never a background run or a newer generation.
+func (s *Server) parkedDirectChat(ctx context.Context, key string, run orchestrator.RunState) (bool, error) {
+	if !run.DirectChatError() || key != run.ID {
+		return false, nil
+	}
+	var parked bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts a
+ JOIN work_items w ON w.id=a.work_id AND w.generation=a.generation
+ WHERE a.run_id=? AND a.runtime_locator='agent-run:'||a.run_id AND a.runtime_phase='confirmed'
+ AND a.ended_at IS NOT NULL AND a.exit_evidence='execution_outcome_unknown'
+ AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
+ AND w.source='chat' AND w.domain_kind=? AND w.state='needs_reconciliation'
+ AND w.workspace_id=? AND w.agent_id=? AND w.session_id=? AND COALESCE(w.crew_id,'')=?)`,
+		run.ID, work.DomainHostChatTurn, run.WorkspaceID, run.AgentID, run.ChatID, run.CrewID).Scan(&parked)
+	return parked, err
+}
+
 // closedAttemptSQL finds an attempt with an outcome, for example one a person
 // marked as failed, that left no result. The dispatcher publishes only results,
 // so such an outcome never ends the run in the history.
@@ -86,6 +104,17 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 		// retained terminal result must be replayed before any absence-based
 		// fallback. Unknown versions/locations also stay unresolved.
 		return false
+	}
+	if run.DirectChatError() && ctx.Err() == nil && s.container != nil && s.orchestrator != nil {
+		parked, err := s.parkedDirectChat(ctx, run.ID, run)
+		if err != nil || !parked {
+			return false
+		}
+		// A missing leader says nothing about helpers left in a live container.
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		status, err := s.container.ContainerStatus(probe, run.ContainerID)
+		return errors.Is(err, provider.ErrContainerNotFound) || (err == nil && status != nil && status.ID == run.ContainerID && status.State == "stopped")
 	}
 	if run.Status != "running" || run.ID == "" || run.ID == run.AgentID || run.ContainerID == "" || run.AgentSlug == "" || s.container == nil || s.orchestrator == nil || ctx.Err() != nil {
 		return false
@@ -194,7 +223,7 @@ func (s *Server) reconcileRecoveredRuntimes(ctx context.Context) {
 		if err = json.Unmarshal(raw, &current); err != nil {
 			continue
 		}
-		if current.Status != "running" || !orchestrator.SameRecoveredIdentity(current, expected) {
+		if !orchestrator.SameRecoveryCandidate(current, expected) {
 			delete(s.recoveredRuntimes, key)
 			continue
 		}

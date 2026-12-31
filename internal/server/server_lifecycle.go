@@ -1256,7 +1256,12 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 				return
 			}
 			run = s.reconcileRecoveredRuntimeAtBoot(probeCtx, key, s.adoptWorkCancel(ctx, key, s.reopenUnsettledCancel(ctx, key, run)))
-			if run.Status == "running" && run.ID != "" && run.ID != run.AgentID && key == run.ID {
+			parked, lookupErr := s.parkedDirectChat(ctx, key, run)
+			if lookupErr != nil {
+				s.logger.Warn("check interrupted chat", "run_id", run.ID, "error", lookupErr)
+			}
+			track := run.Status == "running" || parked || lookupErr != nil
+			if track && run.ID != "" && run.ID != run.AgentID && key == run.ID {
 				s.recoveredRuntimesMu.Lock()
 				if s.recoveredRuntimes == nil {
 					s.recoveredRuntimes = make(map[string]orchestrator.RunState)
@@ -1264,7 +1269,7 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 				s.recoveredRuntimes[key] = run
 				s.recoveredRuntimesMu.Unlock()
 			}
-			if run.Status == "running" && run.AgentID != "" {
+			if track && run.AgentID != "" {
 				protectedAgents[run.AgentID] = true
 				if run.ID == "" || run.ID == run.AgentID {
 					legacyAgents[run.AgentID] = true
