@@ -471,12 +471,18 @@ func (h *ProvisioningHandler) waitForProvisionJob(ctx context.Context, job *Prov
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	for {
+	waitErr := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if waitCtx.Err() != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			return fmt.Errorf("provisioning crew %s did not finish within %s", crewID, timeout)
+		}
+		return nil
+	}
+	for {
+		if err := waitErr(); err != nil {
+			return err
 		}
 		h.mu.Lock()
 		switch job.Status {
@@ -489,6 +495,11 @@ func (h *ProvisioningHandler) waitForProvisionJob(ctx context.Context, job *Prov
 			// The original build may have published a usable image. Otherwise join
 			// the current build under the original caller's deadline.
 			next, err := h.provisionIfNeeded(waitCtx, crewID, workspaceID)
+			// Image inspection treats transport failures as inconclusive.
+			// A canceled inspection cannot establish readiness for this caller.
+			if stopped := waitErr(); stopped != nil {
+				return stopped
+			}
 			if err != nil || next == nil {
 				return err
 			}

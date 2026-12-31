@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -286,5 +289,56 @@ func TestProvisionWaitAcrossAheadReplacement(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+type blockedImageInspect struct{ started chan struct{} }
+
+func (tr blockedImageInspect) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(req.URL.Path, "/images/image-a/json") {
+		return nil, fmt.Errorf("unexpected request %s", req.URL.Path)
+	}
+	close(tr.started)
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestProvisionWaitCanceledDuringReplacementInspect(t *testing.T) {
+	for _, mode := range []string{"deadline", "parent cancellation"} {
+		t.Run(mode, func(t *testing.T) {
+			h, _, _, ws := aheadRig(t)
+			crew := seedCrewRow(t, h.db, "crew-inspect", ws, "Inspect", "inspect")
+			mustExec(t, h.db, "UPDATE crews SET cached_image='image-a' WHERE id=?", crew)
+			synctest.Test(t, func(t *testing.T) {
+				tr := blockedImageInspect{started: make(chan struct{})}
+				cli, err := client.New(client.WithAPIVersion("1.45"), client.WithHTTPClient(&http.Client{Transport: tr}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cli.Close()
+				h.docker = cli
+				a := &ProvisionJob{CrewID: crew, Status: "completed"}
+				h.mu.Lock()
+				h.jobs[crew] = &ProvisionJob{CrewID: crew, Status: "running", ahead: &aheadBuild{}}
+				h.mu.Unlock()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- h.waitForProvisionJob(ctx, a, ws, time.Second) }()
+				select {
+				case <-tr.started:
+				case err := <-result:
+					t.Fatalf("did not inspect image: %v", err)
+				}
+				if mode == "parent cancellation" {
+					cancel()
+					if err := <-result; !errors.Is(err, context.Canceled) {
+						t.Fatalf("want cancellation, got %v", err)
+					}
+				} else if err := <-result; err == nil || !strings.Contains(err.Error(), "did not finish within 1s") {
+					t.Fatalf("want timeout, got %v", err)
+				}
+			})
+		})
 	}
 }
