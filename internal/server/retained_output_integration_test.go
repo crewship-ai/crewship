@@ -234,7 +234,7 @@ exit 7
 	}
 	deadline := time.Now().Add(45 * time.Second)
 	input := runoutput.HostInput{Endpoint: cli.DaemonHost(), Authority: authority, Directory: directory, Deadline: deadline, MaxBytes: runoutput.DefaultLimit, Command: runoutput.HostCommand{ContainerID: created.ID, User: "1001:1001", Args: []string{"/bin/sh", "-c", `test "$(id -u)" = 1001 || exit 90; printf x >> /tmp/starts; printf 'before\n'; printf '%0200d\n' 0; while [ ! -e /tmp/release ]; do sleep 0.02; done; printf 'after\n'; printf 'diagnostic\n' >&2; printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"fixture denied","usage":{"input_tokens":31,"output_tokens":7}}'; exit 7`}}}
-	run := orchestrator.RunState{ID: runID, AgentID: "retained-agent", AgentSlug: "retained", WorkspaceID: "retained-ws", ContainerID: created.ID, Status: "running", StartedAt: time.Now().UTC(), Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(directory, "output"), Deadline: deadline, Adapter: "CLAUDE_CODE", Endpoint: input.Endpoint, Authority: authority}}
+	run := orchestrator.RunState{ID: runID, AgentID: "retained-agent", AgentSlug: "retained", WorkspaceID: "retained-ws", ContainerID: created.ID, Status: "running", StartedAt: time.Now().UTC(), Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(directory, "output"), Deadline: deadline, Adapter: "CLAUDE_CODE", Endpoint: input.Endpoint, Authority: authority, Secrets: &orchestrator.RunSecretProof{}}}
 	statePath := filepath.Join(root, "state.db")
 	data, err := json.Marshal(retainedDockerControllerInput{Input: input, Run: run, StatePath: statePath, Binary: binary})
 	if err != nil {

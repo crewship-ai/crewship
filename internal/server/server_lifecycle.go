@@ -312,6 +312,7 @@ func (s *Server) Start(ctx context.Context) error {
 			var stopWarnings stopRetryWarnings
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
+			var pending repeatedError
 			for tick := 0; ; tick++ {
 				if res := s.orchestrator.StopDeletedAgentRuns(ctx, "", lookup); res.Stopped > 0 || res.Pending > 0 {
 					s.logger.Info("deleted agent runs", "stopped", res.Stopped, "pending", res.Pending, "error", errors.Join(res.Errors...))
@@ -320,8 +321,8 @@ func (s *Server) Start(ctx context.Context) error {
 					s.logger.Warn("close chat turns that were left open", "error", err)
 				}
 				s.reconcileRecoveredRuntimes(ctx)
-				if err := s.flushRetainedOutput(ctx); err != nil {
-					s.logger.Warn("retained output pending projection", "error", err)
+				if text := pending.changed(s.flushRetainedOutput(ctx)); text != "" {
+					s.logger.Warn("retained output pending projection", "error", text)
 				}
 				s.retryRecoveredStops(ctx, &stopWarnings, tick)
 				if err := s.announceParkedChats(ctx); err != nil {
