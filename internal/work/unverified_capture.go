@@ -14,13 +14,21 @@ import (
 // output may belong to somebody else.
 const ReasonUnverifiedCapture = "The agent has ended. Its output is not shown, because the server cannot verify whose run it belongs to. Check what it did before you send your message again."
 
+// ReasonUnverifiedCaptureCommand is the same after a stop that could not rule out
+// that something the agent had started still runs.
+const ReasonUnverifiedCaptureCommand = "The agent has stopped. Its output is not shown, because the server cannot verify whose run it belongs to. A command or routine step it had started may still finish, with its effects. Check what it did before you send your message again."
+
 // SettleUnverifiedCapture fails the parked host chat turn of runID without its
 // output. The caller has proven that the agent ended. workspaceID and agentID
 // are what the run record says; a turn of anybody else is left alone, and so is
-// one that has an outcome. The boolean reports whether this call settled it.
-func (s *Store) SettleUnverifiedCapture(ctx context.Context, runID, workspaceID, agentID string) (bool, error) {
-	message := ReasonUnverifiedCapture
-	result, err := json.Marshal(RunResult{ErrorMessage: &message, Metadata: map[string]any{"output_withheld": true}})
+// one that has an outcome. mayFinish says that something it started may still
+// run. The boolean reports whether this call settled it.
+func (s *Store) SettleUnverifiedCapture(ctx context.Context, runID, workspaceID, agentID string, mayFinish bool) (bool, error) {
+	message, metadata := ReasonUnverifiedCapture, map[string]any{"output_withheld": true}
+	if mayFinish {
+		message, metadata["command_may_finish"] = ReasonUnverifiedCaptureCommand, true
+	}
+	result, err := json.Marshal(RunResult{ErrorMessage: &message, Metadata: metadata})
 	if err != nil {
 		return false, err
 	}

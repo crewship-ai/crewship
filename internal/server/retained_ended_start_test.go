@@ -244,8 +244,14 @@ func TestUnverifiedCaptureEndsOnlyItsOwnTurn(t *testing.T) {
 			state, p := c.outcome(t)
 			require.Equal(t, work.StateFailed, state)
 			require.Equal(t, "FAILED", p.Status)
-			require.Equal(t, work.ReasonUnverifiedCapture, *p.Result.ErrorMessage)
-			require.Len(t, c.replies(t), 1)
+			replies := c.replies(t)
+			require.Len(t, replies, 1)
+			require.Equal(t, *p.Result.ErrorMessage, replies[0].Content)
+			if end == "stop" {
+				require.Contains(t, replies[0].Content, "may still finish", "its container runs on")
+			} else {
+				require.Equal(t, work.ReasonUnverifiedCapture, replies[0].Content)
+			}
 			for _, secret := range []string{"late answer", "foreign", "Secret owner"} {
 				require.NotContains(t, strings.ReplaceAll(c.stored(t), before, ""), secret)
 			}
@@ -307,6 +313,98 @@ func TestLostCaptureWithoutARecordedStart(t *testing.T) {
 				require.Equal(t, ws.CancelReasonEnded, why)
 			}
 			c.requireFreed(t, unknownResultChatMessage)
+		})
+	}
+}
+
+// A finished reply that cannot be read right now is not lost.
+func TestUnreadableReplyIsShownLater(t *testing.T) {
+	for _, file := range []string{"identity.json", "output/checkpoint.json", "output/events.jsonl"} {
+		for _, stop := range []bool{false, true} {
+			t.Run(file+map[bool]string{false: " recovery", true: " stop"}[stop], func(t *testing.T) {
+				c, box := newLostChat(t, 0, "exited")
+				path := filepath.Join(filepath.Dir(c.run.Output.Directory), file)
+				require.NoError(t, os.Chmod(path, 0))
+				t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+				if _, err := os.ReadFile(path); err == nil {
+					t.Skip("this user reads every file")
+				}
+				box.restarted = true
+				if stop {
+					_, why := c.stop(t)
+					require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				}
+				c.requireHeld(t)
+				require.NoError(t, os.Chmod(path, 0600))
+				c.passes(t)
+				replies := c.replies(t)
+				require.Len(t, replies, 1)
+				require.Equal(t, "late answer", replies[0].Content)
+				require.NoError(t, c.nextTurn(t))
+			})
+		}
+	}
+}
+
+// Nobody waits for good for a file that stays unreadable.
+func TestReplyThatStaysUnreadableFreesTheChat(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop bool
+		wait time.Duration
+	}{{"recovery", false, 10 * time.Minute}, {"stop", true, time.Minute}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, box := newLostChat(t, 0, "exited")
+			path := filepath.Join(c.run.Output.Directory, "events.jsonl")
+			require.NoError(t, os.Chmod(path, 0))
+			t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+			if _, err := os.ReadFile(path); err == nil {
+				t.Skip("this user reads every file")
+			}
+			box.restarted = true
+			try := func(ago time.Duration) {
+				if _, seen := c.s.lostCaptures[c.run.ID]; seen {
+					c.s.lostCaptures[c.run.ID] = time.Now().Add(-ago)
+				}
+				if tc.stop {
+					_, _ = c.stop(t)
+				} else {
+					_ = c.s.flushRetainedOutput(t.Context())
+				}
+			}
+			try(0)
+			try(tc.wait - 10*time.Second)
+			require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+			try(tc.wait)
+			c.requireFreed(t, unknownResultChatMessage)
+		})
+	}
+}
+
+// The record of a run whose owner cannot be verified must not keep its crew busy.
+func TestUnverifiedCaptureWithoutAResultFreesTheCrew(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "recovery", true: "stop"}[stop], func(t *testing.T) {
+			c, box := newLostChat(t, 0, "")
+			c.run.CrewID = "crew"
+			c.saveRun(t)
+			mustExec(t, c.s.db, `INSERT INTO workspaces(id,name,slug) VALUES('foreign','Foreign','foreign')`)
+			mustExec(t, c.s.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,ts,entry_type,severity,actor_type,summary,payload,trace_id) VALUES('foreign-start','foreign','foreign-agent','2026-12-31T00:00:00.000Z','run.started','info','system','started','{}',?)`, c.run.ID)
+			c.requireHeld(t)
+			require.ErrorIs(t, c.s.orchestrator.VerifyCrewPruneIdle(t.Context(), []string{"crew"}), provider.ErrRuntimeOccupied)
+			var before, after int
+			require.NoError(t, c.s.db.QueryRow(`SELECT count(*) FROM journal_entries`).Scan(&before))
+			box.restarted = true
+			if stop {
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonEnded, why)
+			}
+			c.passes(t)
+			require.NoError(t, c.nextTurn(t))
+			require.NoError(t, c.s.orchestrator.VerifyCrewPruneIdle(t.Context(), []string{"crew"}))
+			require.NotErrorIs(t, c.s.orchestrator.VerifyRuntimeIdle(t.Context(), "crew", "runtime"), provider.ErrRuntimeOccupied)
+			require.NoError(t, c.s.db.QueryRow(`SELECT count(*) FROM journal_entries`).Scan(&after))
+			require.Equal(t, before, after)
 		})
 	}
 }

@@ -75,6 +75,13 @@ func (o *Orchestrator) stopRecoveredRun(ctx context.Context, state RunState, ori
 			o.noteStopState(runID, stopStateOf(err))
 			return err
 		}
+		if stopped && origin == ChatStopOrigin && state.Output != nil && state.Output.Version == 2 {
+			// Ending the record now would lose a finished reply for good.
+			if _, readErr := o.ReadRetainedRunResult(ctx, state); CaptureUnreadable(readErr) {
+				o.noteStopState(runID, StopStateUnconfirmed)
+				return fmt.Errorf("stop recovered run %s: %w: %w", runID, ErrStopNotConfirmed, readErr)
+			}
+		}
 		if stopped {
 			err := o.persistEndedRun(ctx, state, origin)
 			if !errors.Is(err, ErrRunEndedUnstopped) {
