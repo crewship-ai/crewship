@@ -28,7 +28,7 @@ func newDiscussionRig(t *testing.T) *discussionRig {
 	mustExec(t, db, `INSERT INTO workspaces(id,name,slug) VALUES('ws','WS','ws')`)
 	mustExec(t, db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('crew','ws','Crew','crew')`)
 	mustExec(t, db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug,agent_role) VALUES('lead','ws','crew','Anna','anna','LEAD'),('worker','ws','crew','Bob','bob','AGENT')`)
-	for _, u := range [][3]string{{"owner", "OWNER", "trusted"}, {"member", "MEMBER", "trusted"}, {"viewer", "VIEWER", "trusted"}, {"guest", "GUEST", "restricted"}} {
+	for _, u := range [][3]string{{"owner", "OWNER", "trusted"}, {"member", "MEMBER", "trusted"}, {"viewer", "VIEWER", "trusted"}, {"guest", "MEMBER", "restricted"}} {
 		mustExec(t, db, `INSERT INTO users(id,email,full_name) VALUES(?,?,?)`, u[0], u[0]+"@example.test", "Name of "+u[0])
 		mustExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES(?,'ws',?,?,?)`, "wm-"+u[0], u[0], u[1], u[2])
 	}

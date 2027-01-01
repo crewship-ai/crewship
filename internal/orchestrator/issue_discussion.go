@@ -146,7 +146,7 @@ func (e *MissionEngine) loadDiscussion(ctx context.Context, missionID string) ([
 		         ELSE 'Crewship' END, 'Unknown'),
 		       mc.author_type = 'user' AND EXISTS(
 		         SELECT 1 FROM workspace_members wm JOIN missions m ON m.workspace_id = wm.workspace_id
-		          WHERE m.id = mc.mission_id AND wm.user_id = mc.author_id AND (wm.role = 'GUEST' OR wm.access_mode = 'restricted'))
+		          WHERE m.id = mc.mission_id AND wm.user_id = mc.author_id AND wm.access_mode = 'restricted')
 		  FROM mission_comments mc
 		 WHERE mc.mission_id = ?
 		 ORDER BY mc.created_at DESC, mc.rowid DESC LIMIT ?`, missionID, discussionMaxComments)
