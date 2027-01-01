@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // PRD §18 scenario 15, second half (B15, #2389): acting on a NEEDS_HUMAN
@@ -112,6 +113,15 @@ func TestInboxAct_Answer_ResumesTheSessionThatAsked(t *testing.T) {
 	}
 	if runAgent != r.f.target || runSession != r.sessionID {
 		t.Fatalf("new run = agent %s session %s, want agent %s session %s", runAgent, runSession, r.f.target, r.sessionID)
+	}
+	// It acts for the person who answered; without that it may not even
+	// comment on the issue.
+	var origin string
+	if err := r.f.db.QueryRow(`SELECT COALESCE(chat_origin_id,'') FROM assignments WHERE id = ?`, resp.Receipt.RunID).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := runauthority.ValidateOriginReceipt(t.Context(), r.f.db, origin, r.f.wsID); err != nil || got.HumanAuthority == nil || got.HumanAuthority.UserID != r.f.userID {
+		t.Fatalf("the resumed run acts for %+v (err %v), want the person who answered", got.HumanAuthority, err)
 	}
 	// Execution and canonical projection consume the answer delivery after
 	// the inbox handler has accepted it and returned its durable receipt.

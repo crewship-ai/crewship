@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 )
@@ -217,10 +218,20 @@ func (h *InboxHandler) Act(w http.ResponseWriter, r *http.Request) {
 		// visible in the thread, and the unread delta the resumed run's
 		// context pack carries (B5).
 		commentID := generateCUID()
-		if _, err := h.db.ExecContext(r.Context(), `
-			INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at)
-			VALUES (?, ?, 'user', ?, ?, ?, ?)`,
-			commentID, missionID, user.ID, body.Input, now, now); err != nil {
+		// The resumed run acts for the person who answered, as after any other
+		// comment of theirs; without the origin it could not even reply.
+		err := database.WithTx(r.Context(), h.db, func(tx *sql.Tx) error {
+			origin, err := captureHumanIssueOrigin(r.Context(), tx, r, missionID)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(r.Context(), `
+			INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at, chat_origin_id)
+			VALUES (?, ?, 'user', ?, ?, ?, ?, NULLIF(?,''))`,
+				commentID, missionID, user.ID, body.Input, now, now, origin)
+			return err
+		})
+		if err != nil {
 			h.logger.Error("inbox act: insert answer comment", "error", err)
 			replyError(w, http.StatusInternalServerError, "could not record the answer")
 			return
