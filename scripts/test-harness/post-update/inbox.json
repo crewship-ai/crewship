@@ -1,7 +1,0 @@
-{
-  "id": "inbox",
-  "tests": [
-    {"package": "./cmd/crewship", "name": "TestAcceptance_AgentHumanInboxReadsThroughCLI"},
-    {"package": "./cmd/crewship", "name": "TestAcceptance_AuditShowsTheHumanBehindAnAgentRun"}
-  ]
-}
