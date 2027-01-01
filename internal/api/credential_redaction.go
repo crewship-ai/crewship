@@ -21,7 +21,7 @@ func CredentialsForRedaction(ctx context.Context, db *sql.DB, workspaceID, agent
 	if workspaceID == "" || !member {
 		return nil, nil // nothing is known, so a run with secrets stays withheld
 	}
-	own, err := workspaceCredentialIDs(ctx, db, workspaceID)
+	own, err := workspaceCredentialClients(ctx, db, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -31,9 +31,22 @@ func CredentialsForRedaction(ctx context.Context, db *sql.DB, workspaceID, agent
 	}
 	out := make([]orchestrator.Credential, 0, len(delivered))
 	for _, d := range delivered {
-		// A handle-only value never reached the agent.
-		if d.HandleOnly || !own[d.ID] {
+		client, ok := own[d.ID]
+		if !ok {
 			continue
+		}
+		// An MCP server gets these by variable name (resolveOneEnvVar).
+		if client.id != "" {
+			out = append(out, orchestrator.Credential{PlainValue: client.id})
+		}
+		// A handle-only value never reached the agent.
+		if d.HandleOnly {
+			continue
+		}
+		if client.secret != "" {
+			if secret, err := encryption.Decrypt(client.secret); err == nil {
+				out = append(out, orchestrator.Credential{PlainValue: secret})
+			}
 		}
 		c := d.orchestratorCredential()
 		if value, err := encryption.Decrypt(d.EncryptedValue); err == nil {
@@ -57,21 +70,26 @@ func CredentialsForRedaction(ctx context.Context, db *sql.DB, workspaceID, agent
 	return appendWorkspaceEndpointSecrets(ctx, db, out, workspaceID, agentID)
 }
 
-func workspaceCredentialIDs(ctx context.Context, db *sql.DB, workspaceID string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id FROM credentials WHERE workspace_id=?`, workspaceID)
+// oauthClient is the client of an OAuth login; secret is still encrypted.
+type oauthClient struct{ id, secret string }
+
+// workspaceCredentialClients has an entry for every credential of the workspace.
+func workspaceCredentialClients(ctx context.Context, db *sql.DB, workspaceID string) (map[string]oauthClient, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(oauth_client_id,''), COALESCE(oauth_client_secret_enc,'') FROM credentials WHERE workspace_id=?`, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	ids := map[string]bool{}
+	clients := map[string]oauthClient{}
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var client oauthClient
+		if err := rows.Scan(&id, &client.id, &client.secret); err != nil {
 			return nil, err
 		}
-		ids[id] = true
+		clients[id] = client
 	}
-	return ids, rows.Err()
+	return clients, rows.Err()
 }
 
 // appendWorkspaceEndpointSecrets adds the local-model endpoints that reach the

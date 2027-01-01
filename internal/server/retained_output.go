@@ -26,7 +26,7 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 		return nil
 	}
 	defer s.retainedOutputMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, retainedSweepTimeout)
 	defer cancel()
 	states, err := s.state.List(ctx, "agent_runs")
 	if err != nil {

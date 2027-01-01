@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +24,12 @@ const (
 	unfinishedReplyChatMessage = "The agent ended before it finished its reply. Check what it did before you send your message again."
 	// supersedeRecovered marks the fragment that a lost observer had saved.
 	supersedeRecovered = "recovered_reply"
-	// finishedCaptureTimeout bounds how long a stop waits for a finished reply.
+	// retainedSweepTimeout bounds one pass over the captured runs. A stop waits a
+	// little longer for a pass that holds the lock.
+	retainedSweepTimeout = 5 * time.Second
+	retainedSweepWait    = retainedSweepTimeout + time.Second
+	// finishedCaptureTimeout bounds how long a stop then takes to settle a
+	// finished reply.
 	finishedCaptureTimeout = 4 * time.Second
 )
 
@@ -133,8 +140,8 @@ func stringLeaves(metadata any) []string {
 				walk(inner)
 			}
 		case map[string]any:
-			for _, inner := range t {
-				walk(inner)
+			for _, key := range slices.Sorted(maps.Keys(t)) {
+				walk(t[key])
 			}
 		}
 	}
@@ -344,35 +351,22 @@ func (s *Server) settleFinishedCapture(ctx context.Context, runID string) bool {
 	if s.state == nil || s.journalWriter == nil {
 		return false
 	}
-	projectCtx, cancel := context.WithTimeout(ctx, finishedCaptureTimeout)
-	defer cancel()
-	raw, err := s.state.Get(projectCtx, "agent_runs", runID)
-	var run orchestrator.RunState
-	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &run) != nil || run.ID != runID || run.Status != "running" ||
-		run.Output == nil || run.Output.Version != 2 || run.Output.Collected || run.Output.Unprojected != "" {
+	// Asked before the wait: a stop of an agent that still works must not wait.
+	run, _, ok := s.finishedCapture(ctx, runID)
+	if !ok {
 		return false
 	}
+	waitCtx, cancelWait := context.WithTimeout(ctx, retainedSweepWait)
+	defer cancelWait()
 	for !s.retainedOutputMu.TryLock() { // a sweep may be at this very run
 		select {
-		case <-projectCtx.Done():
+		case <-waitCtx.Done():
 			return false
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
 	defer s.retainedOutputMu.Unlock()
-	if _, err = s.checkRetainedOwnership(projectCtx, run); err != nil {
-		return false // the sweep settles such a run without its output
-	}
-	snapshot, err := s.orchestrator.ReadRetainedRunResult(projectCtx, run)
-	if err != nil || !snapshot.Complete {
-		return false
-	}
-	// The captured lines reach the journal with the next sweep.
-	if err = s.completeRetainedOutput(projectCtx, run, snapshot); err != nil && s.logger != nil {
-		s.logger.Warn("settle a finished reply before its stop", "run_id", runID, "error", err)
-	}
-	var settled bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'')`, runID).Scan(&settled); err != nil || !settled {
+	if !s.runSettled(ctx, runID) && !s.settleFinishedCaptureLocked(ctx, runID) {
 		return false
 	}
 	// Whatever the agent left running was to be stopped too.
@@ -382,4 +376,39 @@ func (s *Server) settleFinishedCapture(ctx context.Context, runID string) bool {
 		s.logger.Warn("stop what a finished reply left running", "run_id", runID, "error", err)
 	}
 	return true
+}
+
+func (s *Server) settleFinishedCaptureLocked(ctx context.Context, runID string) bool {
+	projectCtx, cancel := context.WithTimeout(ctx, finishedCaptureTimeout)
+	defer cancel()
+	run, snapshot, ok := s.finishedCapture(projectCtx, runID)
+	if !ok {
+		return false
+	}
+	if _, err := s.checkRetainedOwnership(projectCtx, run); err != nil {
+		return false // the sweep settles such a run without its output
+	}
+	// The captured lines reach the journal with the next sweep.
+	if err := s.completeRetainedOutput(projectCtx, run, snapshot); err != nil && s.logger != nil {
+		s.logger.Warn("settle a finished reply before its stop", "run_id", runID, "error", err)
+	}
+	return s.runSettled(ctx, runID)
+}
+
+// finishedCapture returns runID when its agent has ended and its whole output
+// waits to be projected.
+func (s *Server) finishedCapture(ctx context.Context, runID string) (run orchestrator.RunState, snapshot runoutput.Snapshot, ok bool) {
+	raw, err := s.state.Get(ctx, "agent_runs", runID)
+	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &run) != nil || run.ID != runID || run.Status != "running" ||
+		run.Output == nil || run.Output.Version != 2 || run.Output.Collected || run.Output.Unprojected != "" {
+		return run, snapshot, false
+	}
+	snapshot, err = s.orchestrator.ReadRetainedRunResult(ctx, run)
+	return run, snapshot, err == nil && snapshot.Complete
+}
+
+func (s *Server) runSettled(ctx context.Context, runID string) bool {
+	var settled bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'')`, runID).Scan(&settled)
+	return err == nil && settled
 }
