@@ -23,7 +23,7 @@ func busyFixtureDB(t *testing.T) *sql.DB {
 		`CREATE TABLE agents(crew_id TEXT,status TEXT)`,
 		`CREATE TABLE pipeline_runs(workspace_id TEXT,status TEXT)`,
 		`INSERT INTO crews VALUES('a','ws_a'),('b','ws_b'),('c','ws_c')`,
-		`INSERT INTO agents VALUES('a','running'),('a','busy'),('b','idle')`,
+		`INSERT INTO agents VALUES('a','RUNNING'),('a','RUNNING'),('b','IDLE')`,
 		`INSERT INTO pipeline_runs VALUES('ws_b','running'),('ws_a','completed')`,
 	} {
 		if _, err := db.Exec(query); err != nil {
