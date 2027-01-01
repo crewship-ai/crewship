@@ -210,18 +210,21 @@ func TestCrewFileAccess_RelinkVersionChangesOnlyWithAuthority(t *testing.T) {
 	}
 }
 
+// The links are converted by the real migration, run on the verified template with only that step taken back.
+// TestCrewFileAccessMigrationKeepsExistingLinks in internal/database upgrades the same links through the whole
+// history, and proves that the table taken back here is the one the older release had.
 func TestCrewFileAccessUpgradePreservesExistingLinks(t *testing.T) {
-	store, err := database.Open(filepath.Join(t.TempDir(), "links.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	db := store.DB
+	db := setupTestDB(t)
 	logger := newTestLogger()
-	if err := database.MigrateBefore(t.Context(), db, logger, "crew_file_access"); err != nil {
-		t.Fatal(err)
+	execOrFatal(t, db, `
+		ALTER TABLE crew_connections DROP COLUMN forward_file_access;
+		ALTER TABLE crew_connections DROP COLUMN reverse_file_access;
+		ALTER TABLE crew_connections DROP COLUMN access_version;
+		DELETE FROM _migrations WHERE name='crew_file_access'`)
+	if pending, err := database.PendingForegroundMigrations(t.Context(), db); err != nil || pending != 1 {
+		t.Fatalf("pending migrations = %d, %v, want only crew_file_access", pending, err)
 	}
-	_, err = db.ExecContext(t.Context(), `
+	_, err := db.ExecContext(t.Context(), `
 		INSERT INTO workspaces(id,name,slug) VALUES('w','Workspace','workspace');
 		INSERT INTO crews(id,workspace_id,name,slug) VALUES
 			('a','w','Finance','finance'),('b','w','HR','hr'),('c','w','Sales','sales');

@@ -18,6 +18,8 @@ type receipt struct {
 	Fingerprint string `json:"fingerprint"`
 	GoVersion   string `json:"go_version"`
 	RaceEnabled bool   `json:"race_enabled"`
+	// The flags of an older database, absent for the current schema.
+	Variant []string `json:"variant,omitempty"`
 }
 
 func run(args []string) error {
@@ -26,6 +28,10 @@ func run(args []string) error {
 	expected := flags.String("fingerprint", "", "parent's compiled migration fingerprint")
 	goVersion := flags.String("go-version", "", "parent's Go toolchain version")
 	check := flags.Bool("check", false, "verify the source-built helper without opening a database")
+	var variant migratedtemplate.Variant
+	flags.StringVar(&variant.Before, "before", "", "stop ahead of this migration")
+	flags.StringVar(&variant.Without, "without", "", "leave out only this migration")
+	flags.BoolVar(&variant.Memory, "memory", false, "migrate in memory and write the finished image")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -50,11 +56,11 @@ func run(args []string) error {
 		if *output == "" {
 			return fmt.Errorf("fresh private output file is required")
 		}
-		if err := migratedtemplate.Build(context.Background(), *output); err != nil {
+		if err := migratedtemplate.BuildVariant(context.Background(), *output, variant); err != nil {
 			return err
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(receipt{Fingerprint: actual, GoVersion: runtime.Version()})
+	return json.NewEncoder(os.Stdout).Encode(receipt{Fingerprint: actual, GoVersion: runtime.Version(), Variant: variant.Args()})
 }
 
 func main() {

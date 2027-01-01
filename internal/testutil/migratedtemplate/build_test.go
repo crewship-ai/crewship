@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -37,5 +38,29 @@ func TestBuildCanceledMigrationLeavesNoPartialFixture(t *testing.T) {
 		if _, err := os.Lstat(path + suffix); !os.IsNotExist(err) {
 			t.Fatalf("partial fixture remains %s: %v", suffix, err)
 		}
+	}
+}
+
+func TestBuildVariantWritesAPrivateFile(t *testing.T) {
+	for name, variant := range map[string]Variant{
+		"file":   {Before: "add_app_settings"},
+		"memory": {Before: "add_app_settings", Memory: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "fixture.db")
+			if err := BuildVariant(t.Context(), path, variant); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Size() == 0 || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+				t.Fatalf("fixture = %v, %v, want a private file with content", info, err)
+			}
+			if Build(t.Context(), path) == nil {
+				t.Fatal("a finished fixture was replaced")
+			}
+		})
+	}
+	if BuildVariant(t.Context(), filepath.Join(t.TempDir(), "both.db"), Variant{Before: "a", Without: "b"}) == nil {
+		t.Fatal("a fixture that both stops and skips was built")
 	}
 }

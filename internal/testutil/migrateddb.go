@@ -123,13 +123,25 @@ func buildMigratedTemplate() {
 }
 
 func migrateTemplateAt(path string) error {
+	return buildTemplateAt(path, migratedtemplate.Variant{})
+}
+
+// BuildBeforeMigration writes a new database to path, as the release before
+// the named migration left it. A race binary has it built by the same helper
+// without race instrumentation as the current template, so that only the
+// upgrade under test pays for that.
+func BuildBeforeMigration(path, name string) error {
+	return buildTemplateAt(path, migratedtemplate.Variant{Before: name})
+}
+
+func buildTemplateAt(path string, variant migratedtemplate.Variant) error {
 	if migratedTemplateUseNormalHelper {
-		used, err := buildNormalMigratedTemplate(path)
+		used, err := buildNormalMigratedTemplate(path, variant)
 		if used {
 			return err
 		}
 	}
-	return migratedtemplate.Build(context.Background(), path)
+	return migratedtemplate.BuildVariant(context.Background(), path, variant)
 }
 
 // MigratedTemplatePath returns the path of the shared migrated template

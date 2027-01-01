@@ -3,7 +3,10 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"go/build"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -77,7 +80,18 @@ func TestMain(m *testing.M) {
 //
 // Tests that need a particular HOME or data dir still t.Setenv their own,
 // which restores this value afterwards.
+//
+// The Go caches stay where they are. The helper that builds old databases is
+// compiled from here, and would otherwise download every module again.
 func isolateHomeForTests() (cleanup func()) {
+	if os.Getenv("GOMODCACHE") == "" {
+		if paths := filepath.SplitList(build.Default.GOPATH); len(paths) > 0 {
+			os.Setenv("GOMODCACHE", filepath.Join(paths[0], "pkg", "mod"))
+		}
+	}
+	if dir, err := os.UserCacheDir(); err == nil && os.Getenv("GOCACHE") == "" {
+		os.Setenv("GOCACHE", filepath.Join(dir, "go-build"))
+	}
 	home, err := os.MkdirTemp("", "crewship-api-test-home-")
 	if err != nil {
 		panic("api tests: create isolated HOME: " + err.Error())
@@ -85,6 +99,15 @@ func isolateHomeForTests() (cleanup func()) {
 	os.Setenv("HOME", home)
 	os.Unsetenv("CREWSHIP_DATA_DIR")
 	return func() { _ = os.RemoveAll(home) }
+}
+
+func TestIsolatedHomeKeepsTheGoCaches(t *testing.T) {
+	home := os.Getenv("HOME")
+	for _, name := range []string{"GOMODCACHE", "GOCACHE"} {
+		if dir := os.Getenv(name); !filepath.IsAbs(dir) || strings.HasPrefix(dir, home+string(filepath.Separator)) {
+			t.Errorf("%s=%q with the isolated HOME %q", name, dir, home)
+		}
+	}
 }
 
 // lowerBcryptCostForTests is the ONLY write to bcryptCost anywhere, and it
