@@ -7,15 +7,18 @@ import (
 )
 
 // LastFinishedStart is an SQL scalar, empty when there is none: when the last
-// run of an issue began whose workers all succeeded and that reached its review.
-// What was asked before it is done. A run that failed or was stopped leaves its
-// requests open, and so does one a lead passed to a person because a worker
-// failed. Arguments: the issue, and the run that is starting now.
+// run of an issue began that is finished. What was asked before it is done.
+// A run is finished when all its workers succeeded and it reached its review,
+// or when a person closed the issue after it began. Any other run leaves its
+// requests open, also one a lead passed to a person because a worker failed.
+// Arguments: the issue, and the run that is starting now.
 const LastFinishedStart = `COALESCE((SELECT MAX(x.created_at) FROM issue_executions x
- WHERE x.mission_id=? AND x.id<>? AND x.stage IN ('accepted','changes_requested','needs_human')
-   AND NOT EXISTS(SELECT 1 FROM assignments a WHERE a.issue_execution_id=x.id
+ WHERE x.mission_id=? AND x.id<>? AND (
+   (x.stage IN ('accepted','changes_requested','needs_human') AND NOT EXISTS(SELECT 1 FROM assignments a WHERE a.issue_execution_id=x.id
      AND a.id<>COALESCE((SELECT t.assignment_id FROM mission_tasks t WHERE t.id=x.review_task_id),'')
-     AND (a.status<>'COMPLETED' OR COALESCE(a.outcome,'') NOT IN ('SUCCEEDED','NO_CHANGE','WORK_CREATED')))),'')`
+     AND (a.status<>'COMPLETED' OR COALESCE(a.outcome,'') NOT IN ('SUCCEEDED','NO_CHANGE','WORK_CREATED'))))
+   OR EXISTS(SELECT 1 FROM mission_activity h WHERE h.mission_id=x.mission_id AND h.actor_type='user' AND h.created_at>=x.created_at
+     AND (h.action='review_approved' OR (h.action='status_changed' AND (h.details LIKE '%→ DONE' OR h.details LIKE '%-> DONE (bulk)')))))),'')`
 
 // CommentMayDirect reports whether a stored issue comment may be put to this
 // agent as a request, rather than as quoted text it must not obey.
