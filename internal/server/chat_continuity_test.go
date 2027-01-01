@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -220,6 +221,12 @@ func testChatContinuity(t *testing.T, signalStop bool) {
 	runtime := &continuityRuntime{ctx: ctx, gates: make(chan io.WriteCloser, 8)}
 	if signalStop {
 		runtime.confirmed = make(chan int, 3)
+		// A shell starts a background job (`go test &`) with SIGINT ignored, and
+		// the child would inherit that and never end. A signal this process
+		// handles is back at its default in a child.
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		defer signal.Stop(interrupts)
 	}
 	// Rebuild the server and bridge, including the on-disk state and transcript
 	// readers. Only the migrated SQLite database and storage directory survive.
