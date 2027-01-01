@@ -106,7 +106,7 @@ OpenCode-specific:
 - Env-var syntax is `{env:VAR}` (NOT `${VAR}`) — Crewship translates standard `${VAR}` form on write
 - `crewship-notify` carries `"codemode": false`, so the model calls its tools directly and the chat can show their cards. OpenCode offers the tools of the other servers through its `execute` tool
 
-Amazon Bedrock runs ignore configuration in the working directory, so there is no `opencode.json`. Crewship passes the same `mcp` section in `OPENCODE_CONFIG_CONTENT`. Values typed into the MCP configuration instead of a `${VAR}` reference go to private files in the run's HOME, named as `{file:...}`.
+Amazon Bedrock runs ignore configuration in the working directory, so there is no `opencode.json`. Crewship passes the same `mcp` section in `OPENCODE_CONFIG_CONTENT`. Values are passed verbatim: Crewship resolves the references in headers and environment values itself and stores every address, command argument, header value and environment value in a private file in the run's HOME, named as `{file:...}`. A variable the run does not receive resolves to nothing. If the files cannot be written, the run fails with an error.
 
 <Note>
 Crewship can add two sidecar-hosted servers under `mcp` (`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory` and `crewship-routines`, both `type: remote` pointing at `http://127.0.0.1:9119/mcp/memory/<slug>` and `.../mcp/routines`. Crewship adds `crewship-memory` only when [memory](/guides/agent-memory) is enabled for the run and the sidecar is healthy. If the sidecar reports `memory_configured: false`, Crewship skips the built-in memory server. A user-declared server of the same name wins.

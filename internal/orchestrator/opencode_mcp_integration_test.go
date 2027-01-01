@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,6 +29,7 @@ type openCodeToolFixture struct {
 	results []string          // model requests after it
 	calls   map[string]string // MCP server -> Authorization of its tools/call
 	typed   string            // X-Typed seen by the user's own server
+	value   string            // X-Value seen by it
 }
 
 func (f *openCodeToolFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +119,9 @@ func (f *openCodeToolFixture) serveMCP(w http.ResponseWriter, r *http.Request, s
 	if server == "typed" && r.URL.Query().Get("key") == "url-secret" {
 		f.typed = r.Header.Get("X-Typed")
 	}
+	if server == "user" {
+		f.value = r.Header.Get("X-Value")
+	}
 	if len(call.ID) == 0 {
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -139,6 +144,87 @@ func (f *openCodeToolFixture) serveMCP(w http.ResponseWriter, r *http.Request, s
 	fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, call.ID, result)
 }
 
+// runOpenCodeFixture runs the pinned OpenCode with what the real preflight
+// prepared, moved to temporary folders and the fixture's address.
+func runOpenCodeFixture(t *testing.T, dir string, req AgentRunRequest) (*openCodeToolFixture, []byte, string) {
+	t.Helper()
+	req.UserMessage = "Remember from this chat"
+	env, files := prepareOpenCodeMCP(t, req)
+	fixture := &openCodeToolFixture{calls: map[string]string{}}
+	server := httptest.NewServer(fixture)
+	t.Cleanup(server.Close)
+	home, work := t.TempDir(), t.TempDir()
+	local := strings.NewReplacer(sidecarProxyOrigin, server.URL, agentHomeDir(req.AgentSlug, req.RunID), home)
+	for i := range env {
+		env[i] = local.Replace(env[i])
+	}
+	for file, body := range files {
+		root := work
+		if strings.HasPrefix(file, openCodeMCPValueDir) || strings.HasPrefix(file, ".local/") {
+			root = home
+		}
+		target := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(local.Replace(body)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	argv := (opencodeAdapter{}).BuildCommand(req)
+	if argv[0] == "opencode" {
+		argv[0] = filepath.Join(dir, argv[0])
+	}
+	cmd := qualificationCommand(ctx, argv[0], argv[1:]...)
+	cmd.Dir = work
+	cmd.Env = append(env, "PATH="+dir+":/usr/local/bin:/usr/bin:/bin", "XDG_CONFIG_HOME="+home+"/config", "XDG_CACHE_HOME="+home+"/cache", "OPENCODE_DISABLE_MODELS_FETCH=1", "CI=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	return fixture, out, home
+}
+
+// A credential value is a value: OpenCode keeps calling the configured address
+// and the user's server receives it unchanged.
+func TestOpenCodeBedrockRunKeepsItsProvider(t *testing.T) {
+	dir := os.Getenv("CREWSHIP_CLI_QUALIFICATION_BIN_DIR")
+	if dir == "" {
+		t.Fatal("set CREWSHIP_CLI_QUALIFICATION_BIN_DIR")
+	}
+	var strayed atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		strayed.Add(1)
+		http.Error(w, "not the configured provider", http.StatusBadRequest)
+	}))
+	defer other.Close()
+	base := openCodeMCPRequest(bedrockRunFixture(t))
+	env, files := prepareOpenCodeMCP(t, base)
+	_, config := readOpenCodeConfig(t, base, env, files)
+	for name, value := range map[string]string{
+		"configuration": openCodeBreakout(config.Providers["amazon-bedrock"], other.URL),
+		"backslashes":   `C:\temp\new`,
+		"references":    `{env:CREWSHIP_AGENT_TOKEN} {file:/etc/hosts} "q"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := base
+			req.Credentials = append([]Credential{{ID: "user", Type: "CLI_TOKEN", EnvVarName: "USER_VALUE", PlainValue: value}}, base.Credentials...)
+			req.CrewMCPConfigJSON = `{"mcpServers":{"user":{"type":"http","url":"http://127.0.0.1:9119/mcp/user","headers":{"X-Value":"${USER_VALUE}"}}}}`
+			fixture, out, _ := runOpenCodeFixture(t, dir, req)
+			fixture.mu.Lock()
+			defer fixture.mu.Unlock()
+			if strayed.Load() != 0 || len(fixture.results) != 2 {
+				t.Errorf("%d requests to another address, %d answered by the configured one\n%s", strayed.Load(), len(fixture.results), out)
+			}
+			if fixture.value != value {
+				t.Errorf("the user's server got %q, want %q", fixture.value, value)
+			}
+		})
+	}
+}
+
 // Runs the pinned OpenCode with what the real preflight prepared. It fails when
 // a run has no Crewship tools, and it really calls two of them.
 func TestOpenCodeRunsReachCrewshipTools(t *testing.T) {
@@ -158,45 +244,7 @@ func TestOpenCodeRunsReachCrewshipTools(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			req := openCodeMCPRequest(req)
-			req.UserMessage = "Remember from this chat"
-			env, files := prepareOpenCodeMCP(t, req)
-			fixture := &openCodeToolFixture{calls: map[string]string{}}
-			server := httptest.NewServer(fixture)
-			defer server.Close()
-
-			// The container's paths and the sidecar's address, on this host.
-			home, work := t.TempDir(), t.TempDir()
-			local := strings.NewReplacer(sidecarProxyOrigin, server.URL, agentHomeDir(req.AgentSlug, req.RunID), home)
-			for i := range env {
-				env[i] = local.Replace(env[i])
-			}
-			for file, body := range files {
-				root := work
-				if strings.HasPrefix(file, openCodeMCPLiteralDir) || strings.HasPrefix(file, ".local/") {
-					root = home
-				}
-				target := filepath.Join(root, file)
-				if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(target, []byte(local.Replace(body)), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-			defer cancel()
-			argv := (opencodeAdapter{}).BuildCommand(req)
-			if argv[0] == "opencode" {
-				argv[0] = filepath.Join(dir, argv[0])
-			}
-			cmd := qualificationCommand(ctx, argv[0], argv[1:]...)
-			cmd.Dir = work
-			cmd.Env = append(env, "PATH="+dir+":/usr/local/bin:/usr/bin:/bin", "XDG_CONFIG_HOME="+home+"/config", "XDG_CACHE_HOME="+home+"/cache", "OPENCODE_DISABLE_MODELS_FETCH=1", "CI=1")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("run: %v\n%s", err, out)
-			}
-
+			fixture, out, home := runOpenCodeFixture(t, dir, req)
 			fixture.mu.Lock()
 			defer fixture.mu.Unlock()
 			if !slices.Contains(fixture.offered, "crewship-notify_propose_memory") {
@@ -212,6 +260,10 @@ func TestOpenCodeRunsReachCrewshipTools(t *testing.T) {
 			}
 			if fixture.typed != mcpLiteralToken {
 				t.Errorf("the user's server got %q, want %q", fixture.typed, mcpLiteralToken)
+			}
+			local, err := os.ReadFile(filepath.Join(home, "local.txt"))
+			if want := `--key=arg-secret "q" \|local-secret ` + mcpWindowsPath + "|" + mcpMultiLine; err != nil || string(local) != want {
+				t.Errorf("the user's stdio server got %q (%v), want %q", local, err, want)
 			}
 			// The chat draws its card from this call.
 			card := false

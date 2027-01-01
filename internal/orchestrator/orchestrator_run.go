@@ -2614,6 +2614,15 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.failRun(ctx, req, runID, "error")
 		return nil, "", fmt.Errorf("deliver %s login for %s: %w", req.CLIAdapter, req.AgentSlug, flushErr)
 	}
+	if batch.stepFailed(preflightStepOpenCodeMCPValues) {
+		// Without the files the servers would be called with empty headers and
+		// arguments. An earlier read probe may already have flushed the step.
+		if flushErr == nil {
+			flushErr = errors.New("the step failed in an earlier preflight batch")
+		}
+		o.failRun(ctx, req, runID, "error")
+		return nil, "", fmt.Errorf("the MCP server settings of %s could not be written into the container: %w", req.AgentSlug, flushErr)
+	}
 	if hasMCP && batch.stepFailed(preflightStepMCPConfig) {
 		o.failRun(ctx, req, runID, "error")
 		return nil, "", fmt.Errorf("inject MCP config (%s): %w", req.CLIAdapter, flushErr)
