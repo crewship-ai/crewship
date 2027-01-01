@@ -2527,7 +2527,16 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.reportStdioMCPCredentialFindings(ctx, req)
 		o.reportUndeliveredMCPBindings(ctx, req)
 		o.reportMCPConfigNotices(ctx, req)
-		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
+		var err error
+		if req.CLIAdapter == "OPENCODE" && bedrockRun(req) {
+			var withMCP []string
+			if withMCP, err = addOpenCodeMCPToEnv(ctx, batch, req.ContainerID, req, env, o.loggerForRun(req)); err == nil {
+				env = withMCP
+			}
+		} else {
+			err = mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req))
+		}
+		if err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
 				return nil, "", fmt.Errorf("inject MCP config (%s): %w", req.CLIAdapter, err)

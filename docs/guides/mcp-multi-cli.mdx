@@ -15,7 +15,7 @@ Every CLI adapter implements MCP (Model Context Protocol) differently. Crewship'
 | Claude Code | `/crew/runs/<slug>/<run-id>/.mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
 | Codex | `/crew/runs/<slug>/<run-id>/.codex/config.toml` | `[mcp_servers.X]` | TOML literal | `bearer_token_env_var = "VAR"` | none |
 | Gemini | `/output/<slug>/runs/<run-id>/.gemini/settings.json` | `mcpServers` | `${VAR}` or `$VAR` | (in `headers`) | none |
-| OpenCode | `/output/<slug>/runs/<run-id>/opencode.json` | `mcp` | `{env:VAR}` | (in `headers`) | none |
+| OpenCode | `/output/<slug>/runs/<run-id>/opencode.json`; `OPENCODE_CONFIG_CONTENT` for Amazon Bedrock | `mcp` | `{env:VAR}` | (in `headers`) | none |
 | Cursor | Disabled in headless mode | `mcpServers` | `${env:VAR}` | (in `headers`) | `--approve-mcps` |
 | Factory Droid | `/output/<slug>/runs/<run-id>/.factory/mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
 
