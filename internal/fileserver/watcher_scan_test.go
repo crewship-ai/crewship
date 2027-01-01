@@ -160,7 +160,11 @@ func TestWatch_EventsGoBeforeABigNewTree(t *testing.T) {
 	if err := os.Rename(tree, filepath.Join(c.dir, "node_modules")); err != nil {
 		t.Fatal(err)
 	}
-	<-reading
+	select {
+	case <-reading:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing in the new tree was reported")
+	}
 	c.write(t, "live.txt")
 	close(wrote)
 	c.wait(t, "live.txt")
