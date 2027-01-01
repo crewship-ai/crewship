@@ -163,6 +163,13 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 	if pendingTasks > 0 {
 		return true, nil
 	}
+	stopped, err := issueWorkerStopped(ctx, tx, id)
+	if err != nil {
+		return true, err
+	}
+	if stopped {
+		return true, e.settleIssueExecution(ctx, tx, ms, id, "needs_human", "REVIEW", "An agent working on this issue was stopped, so nothing was assigned again. Check what is done and decide how to continue.", now)
+	}
 	// All workers are terminal. Include evidence even on failure so the Lead can
 	// request an explicit corrective step, never silently accept a crashed run.
 	rows, err := tx.QueryContext(ctx, `SELECT a.slug,s.status,COALESCE(s.outcome,''),substr(COALESCE(s.result_summary,''),1,10000) FROM assignments s JOIN agents a ON a.id=s.assigned_to_id WHERE s.issue_execution_id=? ORDER BY s.created_at,s.id LIMIT 30`, id)
@@ -206,6 +213,22 @@ The summary must state what you checked and specific corrections or remaining bl
 	}
 	e.broadcastMissionStatus(ms, status)
 	return true, nil
+}
+
+// issueWorkerStopped reports whether a person stopped an agent in the middle of
+// work for this execution. A Lead review would hand the same work out again. Work
+// that finished before the stop is not affected, and a crash is not a stop.
+//
+// The ledger names the stop on the attempt. After a restart the request can be
+// missing there, and the stored result of the run has the origin instead.
+func issueWorkerStopped(ctx context.Context, tx *sql.Tx, executionID string) (bool, error) {
+	var stopped bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM assignments s
+ JOIN work_items w ON w.source='assignment' AND w.domain_kind='assignment' AND w.domain_id=s.id AND w.workspace_id=s.workspace_id
+ JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
+ WHERE s.issue_execution_id=? AND s.status<>'COMPLETED'
+ AND (a.cancel_requested_by='agent_stop' OR CASE WHEN json_valid(a.run_result_json) THEN json_extract(a.run_result_json,'$.metadata.stop_origin') IS 'agent_stop' ELSE 0 END))`, executionID).Scan(&stopped)
+	return stopped, err
 }
 
 func insertIssueExecutionTask(ctx context.Context, tx *sql.Tx, missionID, executionID, worker, title, note, now string) error {
