@@ -763,8 +763,8 @@ type Orchestrator struct {
 	// detachedWaitBudget and detachedPollInterval parameterise the
 	// detached-exec monitoring loop in RunAgent (see
 	// SetDetachedExecMonitoring). A stream that ends while ExecInspect still
-	// reports the exec alive is monitored for up to the budget before
-	// RunAgent returns ErrDetachedStillRunning.
+	// reports the exec alive is monitored until the run's own time limit, or for
+	// up to the budget when one is set.
 	detachedWaitBudget   time.Duration
 	detachedPollInterval time.Duration
 	// tmuxProbePaths overrides the pane identity file and process-table root
@@ -1680,7 +1680,6 @@ func New(
 		skillInvocationSem:   make(chan struct{}, skillInvocationSemCap),
 		runSem:               make(chan struct{}, runSemCap),
 		runSemCap:            runSemCap,
-		detachedWaitBudget:   defaultDetachedWaitBudget,
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
 	}
@@ -1692,22 +1691,19 @@ func New(
 	return orch
 }
 
-// Defaults for the detached-exec monitoring loop in RunAgent. The budget only
-// bounds how long RunAgent stays synchronous past a stream that ended while
-// the exec lives on; the exec's own timeout is expected to terminate it first.
-// Tests shrink both through the exported setters.
+// Defaults for the detached-exec monitoring loop in RunAgent. The run's own
+// time limit bounds the wait past a stream that ended while the exec lives on;
+// this budget applies only where no limit does.
 const (
 	defaultDetachedWaitBudget   = 30 * time.Minute
 	defaultDetachedPollInterval = 2 * time.Second
 )
 
 // SetDetachedExecMonitoring configures the detached-exec monitoring loop.
-// Zero values restore the defaults. Exposed for tests; production keeps the
+// A zero budget waits for the run's own time limit, a zero poll restores the
+// default. Exposed for tests; production keeps the
 // defaults.
 func (o *Orchestrator) SetDetachedExecMonitoring(budget, poll time.Duration) {
-	if budget <= 0 {
-		budget = defaultDetachedWaitBudget
-	}
 	if poll <= 0 {
 		poll = defaultDetachedPollInterval
 	}
