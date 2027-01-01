@@ -21,7 +21,7 @@ func chatOutputFailure(err *orchestrator.RunOutputError) (status string, message
 		if seconds >= 60 && seconds%60 == 0 {
 			limit = fmt.Sprintf("%d min", seconds/60)
 		}
-		return "TIMEOUT", fmt.Sprintf("The agent exceeded its time limit (%s). Increase the limit in the agent settings.", limit), fields
+		return "TIMEOUT", fmt.Sprintf("The agent exceeded its time limit (%s). Files saved so far are kept. Increase the limit in the agent settings.", limit), fields
 	case orchestrator.RunOutputReader:
 		return "FAILED", "The connection stopped while reading the agent’s response.", fields
 	case orchestrator.RunOutputCanceled:

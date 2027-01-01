@@ -2621,7 +2621,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// through to normal failure/cancellation bookkeeping below.
 			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 			defer cleanCancel()
-			if acc.Text() != "" || len(partAcc.Parts()) > 0 {
+			if outputErr != nil && outputErr.DeadlineSource == orchestrator.RunDeadlineAgent && errors.Is(runErr, orchestrator.ErrDetachedStillRunning) && !ws.StopRequested(ctx) {
+				// Whatever becomes of the process, the limit ended this reply.
+				// The later end of the run finds it explained and adds nothing.
+				_, message, fields := chatOutputFailure(outputErr)
+				b.persistInBandFailureTurn(cleanCtx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), message, alreadySaved)
+				fields["run_id"] = runID
+				streamFn(ws.ChatEvent{Type: "error", Content: message, Metadata: fields})
+			} else if acc.Text() != "" || len(partAcc.Parts()) > 0 {
 				repliedAt := time.Now().UTC()
 				_ = b.convStore.Append(cleanCtx, chatID, conversation.Message{
 					RunID:      runID,

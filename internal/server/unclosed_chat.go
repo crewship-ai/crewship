@@ -175,7 +175,7 @@ func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn, asked bo
 	}
 	// The projection settles the turn as well, but only of a run whose start
 	// the history knows.
-	if _, err := work.NewStore(s.db).SettleInterruptedHostChat(ctx, t.runID); err != nil {
+	if _, err := s.settleGoneChat(ctx, t.runID, recorded.StopOrigin); err != nil {
 		return turnStillOpen, err
 	}
 	s.publishTurnEnd(t.chatID)

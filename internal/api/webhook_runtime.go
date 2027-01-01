@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -702,10 +705,45 @@ func (rt *WebhookRuntime) FlushRunOutcomes(ctx context.Context) error {
 		err = rt.h.resolver.UpdateRun(ctx, id, p.Status, p.Result.ExitCode, p.Result.ErrorMessage, p.Result.Metadata)
 		if err == nil {
 			err = store.MarkRunProjected(ctx, id, p.Status)
+		} else if recorded, lookErr := recordedRunEnd(ctx, rt.h.db, id, p.Status); lookErr == nil && recorded != "" {
+			// The history is never rewritten, so repeating this can only fail
+			// again. Say it once; the attempt keeps its own outcome.
+			if err = store.MarkRunProjected(ctx, id, p.Status); err == nil && rt.h.logger != nil {
+				level := slog.LevelWarn
+				if p.Status == "COMPLETED" {
+					level = slog.LevelError // a result the history does not show
+				}
+				rt.h.logger.Log(ctx, level, "run history and work outcome disagree; both are kept as recorded",
+					"run_id", id, "history", recorded, "work", p.Status)
+			}
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("project run %s: %w", id, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// recordedRunEnd returns the end the history recorded for runID when it is not
+// status, and "" when there is none or one of them agrees.
+func recordedRunEnd(ctx context.Context, db *sql.DB, runID, status string) (string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT entry_type FROM journal_entries
+ WHERE trace_id=? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout')`, runID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	other := ""
+	for rows.Next() {
+		var entry string
+		if err := rows.Scan(&entry); err != nil {
+			return "", err
+		}
+		recorded := strings.ToUpper(strings.TrimPrefix(entry, "run."))
+		if recorded == status {
+			return "", nil
+		}
+		other = recorded
+	}
+	return other, rows.Err()
 }

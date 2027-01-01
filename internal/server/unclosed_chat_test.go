@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,20 +109,20 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 		noName      bool // nobody knows the name the agent had, so only the end of its container counts
 	}{
 		{name: "completed with reply", phase: "confirmed", edit: status("completed", "exec"), reply: true, atOnce: true, status: "COMPLETED"},
-		{name: "completed without reply", phase: "confirmed", edit: status("completed", "exec"), atOnce: true, status: "CANCELLED"},
+		{name: "completed without reply", phase: "confirmed", edit: status("completed", "exec"), atOnce: true, status: "FAILED"},
 		{name: "cancelled", phase: "confirmed", edit: func(r *orchestrator.RunState) {
 			r.Status, r.ExecID = "cancelled", "exec"
 			r.StopRequest = &orchestrator.RunStopRequest{Origin: orchestrator.ChatStopOrigin}
 		}, atOnce: true, status: "CANCELLED", stopped: true},
 		{name: "cancelled, request not stored", phase: "confirmed", edit: status("cancelled", "exec"), atOnce: true, status: "CANCELLED", stopped: true},
-		{name: "error", phase: "confirmed", edit: status("error", "exec"), status: "CANCELLED"},
-		{name: "error without exec id", phase: "requested", edit: status("error", ""), status: "CANCELLED"},
-		{name: "error, start not confirmed", phase: "requested", edit: status("error", "exec"), status: "CANCELLED"},
-		{name: "running, lost by this server", phase: "confirmed", edit: status("running", "exec"), status: "CANCELLED"},
-		{name: "running without container", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.ContainerID = "" }, status: "CANCELLED"},
-		{name: "running without agent slug", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.AgentSlug = "" }, status: "CANCELLED", noName: true},
-		{name: "no record", phase: "confirmed", status: "CANCELLED", noName: true},
-		{name: "unreadable record", phase: "confirmed", corrupt: `{"id":7,"agent_id":"agent"`, status: "CANCELLED", noName: true},
+		{name: "error", phase: "confirmed", edit: status("error", "exec"), status: "FAILED"},
+		{name: "error without exec id", phase: "requested", edit: status("error", ""), status: "FAILED"},
+		{name: "error, start not confirmed", phase: "requested", edit: status("error", "exec"), status: "FAILED"},
+		{name: "running, lost by this server", phase: "confirmed", edit: status("running", "exec"), status: "FAILED"},
+		{name: "running without container", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.ContainerID = "" }, status: "FAILED"},
+		{name: "running without agent slug", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.AgentSlug = "" }, status: "FAILED", noName: true},
+		{name: "no record", phase: "confirmed", status: "FAILED", noName: true},
+		{name: "unreadable record", phase: "confirmed", corrupt: `{"id":7,"agent_id":"agent"`, status: "FAILED", noName: true},
 	} {
 		// The ledger opens a turn before the journal records its start, so a
 		// server can die, or fail to write it, in between.
@@ -157,8 +158,16 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 				}
 				recoveryPass(t, s)
 				require.Equal(t, texts, chatTexts(t, s), "a second pass adds nothing")
-				if tc.status == "CANCELLED" {
+				if tc.status != "COMPLETED" {
 					require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+					// The history has to say the same, or its projection never ends.
+					want := "run." + strings.ToLower(tc.status)
+					if !started {
+						want = "run.recovered_stop"
+					}
+					var entry string
+					require.NoError(t, s.db.QueryRow(`SELECT entry_type FROM journal_entries WHERE id=?`, "recovered-stop:"+interruptedRun).Scan(&entry))
+					require.Equal(t, want, entry)
 				}
 				require.NotEqual(t, chatrunstate.Running, chatStateOf(t, s, false).Status)
 				require.NoError(t, nextChatTurn(store, t))
@@ -267,7 +276,7 @@ func TestLateOutcomeChangesNothing(t *testing.T) {
 				if recoveryFirst {
 					recoveryPass(t, s)
 					if !reply {
-						want = "CANCELLED"
+						want = "FAILED"
 					}
 					require.NoError(t, store.FinishHostChat(t.Context(), interruptedRun, late))
 				} else {
@@ -552,7 +561,7 @@ func TestChatThatStaysUnreadableIsFreed(t *testing.T) {
 		p, _, err := store.RunProjection(t.Context(), interruptedRun)
 		require.NoError(t, err)
 		require.True(t, p.Ready)
-		require.Equal(t, "CANCELLED", p.Status)
+		require.Equal(t, "FAILED", p.Status)
 		require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
 		require.NoError(t, nextChatTurn(store, t))
 	}

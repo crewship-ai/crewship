@@ -78,10 +78,10 @@ func (o *Orchestrator) explicitStopCaused(ctx context.Context, runID string) boo
 // a stream that ends while the exec lives (a detached session) is not a
 // terminal outcome, so the honest move is to keep asking — the exec's own
 // timeout is expected to settle it, which resolves the run with the real
-// exit code and no duplicate execution. Only when the budget or the context
-// runs out first does this give up and leave `running` true for the caller
-// to handle as ErrDetachedStillRunning.
-func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, execID string, logger *slog.Logger) (running bool, exitCode int, inspErr error) {
+// exit code and no duplicate execution. Only when the budget, the run's own
+// time limit (limit is closed) or the context runs out first does this give up
+// and leave `running` true for the caller to stop the process.
+func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger) (running bool, exitCode int, inspErr error) {
 	running, exitCode, inspErr = o.container.ExecInspect(ctx, execID)
 	if inspErr != nil || !running {
 		return running, exitCode, inspErr
@@ -97,6 +97,8 @@ func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, execID s
 	for {
 		select {
 		case <-ctx.Done():
+			return true, exitCode, nil
+		case <-limit:
 			return true, exitCode, nil
 		case <-budget.C:
 			return true, exitCode, nil
@@ -116,7 +118,7 @@ func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, execID strin
 	if execID == "" {
 		return 0, ErrPrivateRunUnqualified
 	}
-	running, code, err := o.awaitExecTerminalWithLogger(ctx, execID, logger)
+	running, code, err := o.awaitExecTerminalWithLogger(ctx, nil, execID, logger)
 	if err != nil || running {
 		return 0, ErrPrivateRunUnqualified
 	}
@@ -1289,14 +1291,16 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 		privateExecMayLive = false
 	} else if req.HostOutputDir == "" && ctx.Err() == nil && !guard.Tripped() {
-		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
+		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req))
 	}
 
 	// A Stop can arrive while the legacy exec is being inspected after EOF.
 	// Check cancellation after that wait so it still takes the exact-stop path.
 	// A cancelled observer alone does not prove its execution stopped.
-	// The loop guard ended only the observer, so its run takes the same path.
-	if req.HostOutputDir == "" && (ctx.Err() != nil || guard.Tripped()) && !req.strictContentPrivacy {
+	// The loop guard ended only the observer, so its run takes the same path, and
+	// so does a run that is still working when its own time limit has passed.
+	limitReached := running && ctx.Err() == nil && !guard.Tripped() && errors.Is(context.Cause(execCtx), errAgentDeadline)
+	if req.HostOutputDir == "" && (ctx.Err() != nil || guard.Tripped() || limitReached) && !req.strictContentPrivacy {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cleanCancel()
 		location := RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}
@@ -1329,7 +1333,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 			o.updateRunStatusForRun(context.Background(), req, runState.ID, "running")
 			heldReq := req
-			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, loopDetected: guard.Tripped() && ctx.Err() == nil, release: releaseRunSlot, startedAt: execStart, finalize: func() {
+			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, loopDetected: guard.Tripped() && ctx.Err() == nil, limitReached: limitReached, release: releaseRunSlot, startedAt: execStart, finalize: func() {
 				releaseRunHome(req.ContainerID, req.AgentSlug, req.RunID)
 				o.cleanupRunHomeWithLogger(req.ContainerID, req.AgentSlug, req.RunID, runEndToken, o.loggerForRun(req))
 				if fileCreds && o.releaseAgentSecrets(req.ContainerID, req.AgentSlug, req.RunID) {
@@ -1340,6 +1344,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 				o.loggerForRun(req).Error("cancel stop hold registration failed; retaining ownership", "run_id", req.RunID, "error", err)
 			}
 			slotTransferredToHold = true
+			if limitReached {
+				return fmt.Errorf("%w: the time limit did not confirm exact execution stop: %w", ErrDetachedStillRunning, errors.Join(stopErr, agentLimitError(timeout)))
+			}
 			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %w", ErrDetachedStillRunning, stopErr)
 		}
 		if guard.Tripped() && ctx.Err() == nil {
@@ -1364,13 +1371,23 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// may still say nothing: a CLI may close its turn and exit cleanly, Codex
 		// always exits with 1, and Podman reports -1 for an exec whose client has let go of it. An end
 		// that no delivered signal preceded stays what it was.
-		endedByStop := (o.explicitStopCaused(ctx, req.RunID) || o.agentStopRequested(req.RunID)) && o.stopDelivered(req.RunID)
-		if endedByStop || endedByRuntime || isStopExit(stoppedExit, o.stopInterrupted(req.RunID)) {
+		askedToStop := o.explicitStopCaused(ctx, req.RunID) || o.agentStopRequested(req.RunID)
+		endedByStop := askedToStop && o.stopDelivered(req.RunID)
+		// A person's stop that arrived while the limit was ending the run is
+		// still a stop. Without one, a run the limit ended has timed out, also
+		// when its CLI answered the signal with a clean exit.
+		endedByLimit := limitReached && !askedToStop &&
+			(o.stopDelivered(req.RunID) || endedByRuntime || isStopExit(stoppedExit, o.stopInterrupted(req.RunID)))
+		if endedByLimit {
+			streamErr = agentLimitError(timeout)
+			outputErr = streamErr
+		}
+		if endedByStop || endedByLimit || endedByRuntime || isStopExit(stoppedExit, o.stopInterrupted(req.RunID)) {
 			stoppedAt := time.Now().UTC()
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
 			}
-			if streamErr != nil && streamErr.Reason == RunOutputDeadline {
+			if streamErr != nil && streamErr.Reason == RunOutputDeadline && (endedByLimit || !limitReached) {
 				streamErr.FinishedAt = stoppedAt
 				streamErr.ExitCode = &stoppedExit
 				o.failRun(cleanCtx, req, runState.ID, "error")
@@ -1378,6 +1395,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 					fmt.Sprintf("%s: execution deadline exceeded", req.AgentSlug), execStart,
 					map[string]any{"reason": streamErr.Reason, "exit_code": stoppedExit})
 				o.markAgentOnline(cleanCtx, req, map[string]any{"reason": streamErr.Reason})
+				if endedByLimit {
+					o.noteRunGone(req.RunID)
+					if o.StopLeftCommands(req.RunID) {
+						return errors.Join(outputErr, ErrStoppedCommandMayFinish)
+					}
+				}
 				return outputErr
 			}
 			if req.RequireCompleteChatOutput && req.CapturedExit != nil {
@@ -1406,6 +1429,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 			if o.explicitStopCaused(ctx, req.RunID) {
 				return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), ErrExecutionStopConfirmed, left))
+			}
+			if ctx.Err() == nil {
+				return errors.Join(ErrAgentStopped, left) // stopped while the limit was ending it
 			}
 			return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), left))
 		}
@@ -1549,7 +1575,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// RunAgent returns, so a stop attempted after the return races the
 		// next run acquiring them. Best-effort and bounded.
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		stopped, stopErr := o.StopRunAt(stopCtx, RunLocation{
+		stopped, stopErr := o.stopDetachedRun(stopCtx, RunLocation{
 			ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil,
 		})
 		stopCancel()
@@ -1565,6 +1591,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			terminalCtx, terminalCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 			defer terminalCancel()
 			o.updateRunStatusForRun(terminalCtx, req, runState.ID, "error") // confirmed end, unknown exit result
+			if live, code, err := o.container.ExecInspect(terminalCtx, result.ExecID); err == nil && !live && req.OnExecTerminal != nil {
+				req.OnExecTerminal(code) // without it a chat turn waits for a recovery
+			}
 			// A stop that ANSWERED "gone" is a confirmed end: emit the
 			// terminal journal entry and return the agent to online now,
 			// then release normally. No live process remains.

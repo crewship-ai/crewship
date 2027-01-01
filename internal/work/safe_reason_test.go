@@ -7,7 +7,7 @@ import (
 
 func TestSafeReasonKeepsTheLedgersOwnSentences(t *testing.T) {
 	for _, own := range []string{
-		"", "accepted", "claimed", "completed", HostChatInterruptedReason,
+		"", "accepted", "claimed", "completed", HostChatInterruptedReason, HostChatLostReason,
 		"cancel requested by user-1", "cancel requested: cancel requested by user-1",
 		"cancelled while held: cancel requested by user-1",
 		"cancel requested and the runtime at agent-run:r1 did not stop within the grace period",
