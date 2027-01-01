@@ -98,6 +98,7 @@ test.describe("Crew Journal — /missions/[id]/timeline", () => {
     expect(created.ok(), `mission create returned ${created.status()}`).toBe(true)
     const { id } = await created.json() as { id: string }
 
+    let removed
     try {
       const response = await page.goto(`/missions/${id}/timeline`)
       expect(response?.status()).toBeLessThan(400)
@@ -107,7 +108,10 @@ test.describe("Crew Journal — /missions/[id]/timeline", () => {
       await expect(page.getByText(id.slice(0, 8), { exact: true })).toBeVisible()
     } finally {
       // Never started, so it is still in PLANNING and can be deleted.
-      await page.request.delete(`${missions}/${id}?${scope}`).catch(() => null)
+      removed = await page.request.delete(`${missions}/${id}?${scope}`).catch(() => null)
     }
+    expect(removed?.ok(), `mission delete returned ${removed?.status()}`).toBe(true)
+    const gone = await page.request.get(`${missions}/${id}?${scope}`)
+    expect(gone.status(), "the test's mission is deleted").toBe(404)
   })
 })
