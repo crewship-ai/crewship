@@ -209,6 +209,51 @@ func TestEnsureCrewRuntime_FinishesAStopNobodyEnds(t *testing.T) {
 	}
 }
 
+// One failed inspect says nothing about the container: the wait goes on. A
+// runtime that never answers again gets no stop, and is not called stopping.
+func TestEnsureCrewRuntime_StopWaitSurvivesAFailedInspect(t *testing.T) {
+	t.Parallel()
+	stopping := map[string]any{"Status": "stopping", "Running": false, "Pid": 42}
+	for name, lasting := range map[string]bool{"once": false, "until the limit": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := covRTConfig(t)
+			covCrewBindDirs(t, cfg)
+			f := &covRT{listBody: covExistingList("stopping")}
+			started := false
+			f.inspectFn = func(call int) (string, int) {
+				switch {
+				case started:
+					return covStateInspect(t, map[string]any{"Status": "running", "Running": true, "Pid": 43}), http.StatusOK
+				case call == 1 || call == 3 && !lasting:
+					return covStateInspect(t, stopping), http.StatusOK
+				case call == 2 || lasting:
+					return `{"message":"database is locked"}`, http.StatusInternalServerError
+				}
+				return covStateInspect(t, map[string]any{"Status": "exited", "Running": false, "Pid": 0}), http.StatusOK
+			}
+			f.startFn = func(string) int { started = true; return http.StatusNoContent }
+			p := f.provider(t, cfg)
+			if lasting {
+				p.stopSettle = 500 * time.Millisecond
+			}
+			id, err := p.EnsureCrewRuntime(t.Context(), covTeam())
+			if lasting {
+				if err == nil || !strings.Contains(err.Error(), "database is locked") || strings.Contains(err.Error(), "still stopping") {
+					t.Errorf("err = %v, want the failed inspect and no claim about the container", err)
+				}
+			} else if err != nil || id != "old-cid" {
+				t.Errorf("id = %q, err = %v, want old-cid", id, err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.stops) != 0 {
+				t.Errorf("stops = %v, want none", f.stops)
+			}
+		})
+	}
+}
+
 // A caller that gave up does not end anyone's stop.
 func TestEnsureCrewRuntime_CallerDeadlineSendsNoStop(t *testing.T) {
 	t.Parallel()

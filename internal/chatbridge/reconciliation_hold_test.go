@@ -92,6 +92,14 @@ func TestReconciliationHold_SessionBusyNamesTheWorkItem(t *testing.T) {
 	if !errors.As(err, &notRun) || notRun.Code != notRunSessionBusyCode {
 		t.Fatalf("session held: %v, want a kept %s refusal", err, notRunSessionBusyCode)
 	}
+	// The message still starts the crew: that is what finishes a stop nobody
+	// ends any more, and with it what holds the turn, without leaving the chat.
+	ctr.mu.Lock()
+	starts := len(ctr.ensureCfgs)
+	ctr.mu.Unlock()
+	if starts != 1 {
+		t.Errorf("crew starts = %d, want 1", starts)
+	}
 	var errEvent ws.ChatEvent
 	for _, e := range events {
 		if e.Type == "error" {
@@ -129,6 +137,11 @@ func TestRuntimeStartCause(t *testing.T) {
 		`native agent CLI probe could not start: exec create: Post "http://%2Frun%2Fuser%2F1000%2Fpodman%2Fpodman.sock/v1.41/containers/abc/exec": context deadline exceeded`: "did not answer in time",
 
 		"failed to connect to the docker API at unix:///run/podman/podman.sock; check if the path is correct and if the daemon is running: dial unix /run/podman/podman.sock: connect: no such file or directory": "container runtime socket",
+
+		// A container that is still stopping is not a runtime that is silent,
+		// also when the caller's own deadline ended the wait.
+		"ensure team runtime: crew runtime 0123456789ab is still stopping, try again once it has stopped":                            "still stopping",
+		"ensure team runtime: crew runtime 0123456789ab is still stopping, try again once it has stopped: context deadline exceeded": "still stopping",
 
 		"something odd happened": "",
 	}

@@ -922,7 +922,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					return "", false, fmt.Errorf("%w: inspect existing container %s: missing state", provider.ErrRuntimeImageUpdatePending, containerName)
 				}
 				if containerLifecycle(inspect.State) == "stopping" {
-					ended, err := p.awaitContainerStop(ctx, c.ID)
+					ended, err := p.awaitContainerStop(ctx, c.ID, inspect.State)
 					if err != nil {
 						return "", false, err
 					}
@@ -1418,8 +1418,13 @@ const stopSettleLimit = (crewStopTimeoutSeconds + 10) * time.Second
 // awaitContainerStop waits until a container that is being stopped has ended
 // and returns its final inspect, or nil when it was removed. Podman refuses to
 // start a container in that moment, and a second one under the same name is no
-// answer either. It fails when the stop outlasts stopSettleLimit or ctx.
-func (p *Provider) awaitContainerStop(ctx context.Context, id string) (*container.InspectResponse, error) {
+// answer either. seen is the state the caller met.
+//
+// A stop whose stopper died with the container's monitor never ends by itself:
+// Podman keeps the state until somebody asks for another stop, and that one
+// corrects it although it reports an error. So a stop that outlasts
+// stopSettleLimit gets one more, unless the caller gave up first.
+func (p *Provider) awaitContainerStop(ctx context.Context, id string, seen *container.State) (*container.InspectResponse, error) {
 	limit := p.stopSettle
 	if limit <= 0 {
 		limit = stopSettleLimit
@@ -1429,26 +1434,62 @@ func (p *Provider) awaitContainerStop(ctx context.Context, id string) (*containe
 	defer cancel()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	for waitCtx.Err() == nil {
 		select {
 		case <-waitCtx.Done():
-			return nil, fmt.Errorf("crew runtime %s is still stopping, try again once it has stopped: %w", provider.ShortID(id), waitCtx.Err())
 		case <-tick.C:
-		}
-		res, err := p.client.ContainerInspect(waitCtx, id, client.ContainerInspectOptions{})
-		switch {
-		case cerrdefs.IsNotFound(err):
-			return nil, nil
-		case waitCtx.Err() != nil:
-			continue // reported above
-		case err != nil:
-			return nil, fmt.Errorf("inspect stopping runtime: %w", err)
-		case res.Container.State == nil || res.Container.State.Status == "":
-			return nil, fmt.Errorf("%w: inspect stopping runtime %s: missing state", provider.ErrRuntimeImageUpdatePending, provider.ShortID(id))
-		case containerLifecycle(res.Container.State) != "stopping":
-			return &res.Container, nil
+			// One failed look says nothing about the container: ask again.
+			if last, done, err := p.stoppingContainer(waitCtx, id); err == nil && done {
+				return last, nil
+			}
 		}
 	}
+	unfinished := func(cause error) error {
+		err := fmt.Errorf("crew runtime %s is still stopping, try again once it has stopped", provider.ShortID(id))
+		if cause != nil {
+			err = fmt.Errorf("%w: %w", err, cause)
+		}
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, unfinished(err)
+	}
+
+	finishCtx, cancelFinish := context.WithTimeout(ctx, limit)
+	defer cancelFinish()
+	last, done, err := p.stoppingContainer(finishCtx, id)
+	if err != nil || done {
+		return last, err
+	}
+	// The id survives a restart. A container that was started since is being
+	// stopped by somebody else now, and that stop has its own time.
+	if seen == nil || last.State.StartedAt != seen.StartedAt || last.State.Pid != seen.Pid {
+		return nil, unfinished(nil)
+	}
+	grace := crewStopTimeoutSeconds
+	if _, err := p.client.ContainerStop(finishCtx, id, client.ContainerStopOptions{Timeout: &grace}); err != nil {
+		p.logger.Warn("repeated stop of a stopping crew container reported an error", "container_id", provider.ShortID(id), "error", err)
+	}
+	last, done, err = p.stoppingContainer(finishCtx, id)
+	if err == nil && !done {
+		return nil, unfinished(nil)
+	}
+	return last, err
+}
+
+// stoppingContainer looks at a container once. done: it is not stopping any
+// more; a nil inspect then means that it was removed.
+func (p *Provider) stoppingContainer(ctx context.Context, id string) (last *container.InspectResponse, done bool, err error) {
+	res, err := p.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	switch {
+	case cerrdefs.IsNotFound(err):
+		return nil, true, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("inspect stopping runtime: %w", err)
+	case res.Container.State == nil || res.Container.State.Status == "":
+		return nil, false, fmt.Errorf("%w: inspect stopping runtime %s: missing state", provider.ErrRuntimeImageUpdatePending, provider.ShortID(id))
+	}
+	return &res.Container, containerLifecycle(res.Container.State) != "stopping", nil
 }
 
 // crewContainerHoldsNoProcesses reports whether a container in this state can

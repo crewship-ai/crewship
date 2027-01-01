@@ -113,3 +113,9 @@ it("says whom to ask instead of Install to a reader who may not change the crew"
   expect(within(card).getByText("Ask an owner or admin")).toBeInTheDocument()
   expect(within(card).getByRole("button", { name: "Build now" })).toBeInTheDocument()
 })
+
+it("does not call a container stopped while it is still stopping", () => {
+  renderOverview({ containers: [{ name: "crewship-team-ops", image: "x", status: "stopping", kind: "crew" }] })
+  expect(screen.getByText("Stopping…")).toBeInTheDocument()
+  expect(screen.queryByText(/Stopped · starts/)).toBeNull()
+})

@@ -1025,7 +1025,7 @@ states rather than errors:
 |---|---|
 | `running` | Container is up |
 | `creating` | Container is (re)starting |
-| `stopping` | Container was told to stop and still has running processes. Reported on Podman; Docker reports `running` until the container has ended |
+| `stopping` | Container was told to stop and still has running processes. Reported on Podman; Docker reports `running` until the container has ended. A crew start waits for the end, and after 40 seconds sends one more stop |
 | `stopped` | Container is not running |
 | `not_configured` | No container runtime / IPC socket is configured on the server |
 | `unknown` | `crewshipd` was unreachable or returned an unparseable response |
