@@ -2322,7 +2322,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           // Not for a repeated frame: a run that was stopped stays stopped.
           patchRunStatus("running")
           currentRunRef.current = { begun: true }
-          if (stopRequestRef.current) stopRequestRef.current.beginsLeft -= 1
+          // Once the run being stopped is done, any later run_begin is another run's.
+          const stop = stopRequestRef.current
+          if (stop) stop.beginsLeft = stop.done ? -1 : stop.beginsLeft - 1
           // What was stopped here is over: this is another run, started from
           // the queue or from another tab, and its message and reply show.
           cancelledRef.current = false
