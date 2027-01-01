@@ -181,3 +181,21 @@ func TestNoPromptPutsABodyOnTheCommandLine(t *testing.T) {
 		}
 	}
 }
+
+// A stopped task ends as CANCELLED. An agent that waits only for the other two
+// ends would ask until its own limit.
+func TestTaskPromptsNameEveryEndOfATask(t *testing.T) {
+	for file, want := range map[string]int{"lead.go": 1, "peer.go": 1, "../sidecar/issues_mcp.go": 1} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if got := strings.Count(text, "COMPLETED, FAILED or CANCELLED"); got != want {
+			t.Errorf("%s names every end of a task %d times, want %d", file, got, want)
+		}
+		if strings.Contains(text, "COMPLETED or FAILED") {
+			t.Errorf("%s leaves out CANCELLED", file)
+		}
+	}
+}

@@ -282,7 +282,7 @@ See [Agent memory](/guides/agent-memory) for the profiles and conflict vocabular
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/v1/internal/assignments` | Create an assignment from inside a container With `source_run_id`, an optional `operation_key` (up to 200 bytes) makes a repeated call return the same assignment (`200`, `replayed`); the key with other work is `409 operation_key_conflict`. |
+| `POST` | `/api/v1/internal/assignments` | Create an assignment from inside a container. With `source_run_id`, an optional `operation_key` (up to 200 bytes) makes a repeated call return the same assignment (`200`, `replayed`); the key with other work is `409 operation_key_conflict`. |
 | `GET` | `/api/v1/internal/assignments/{assignmentId}` | Fetch assignment status. |
 | `POST` | `/api/v1/internal/queries` | Free-form sub-query (e.g. agent asking another agent). Synchronous queries return `409` when the target agent or server execution capacity is busy, rather than waiting for a slot that may belong to the waiting parent. Retry after the active run finishes. |
 | `GET` | `/api/v1/internal/standup` | Fetch the standup digest the agent should read. It leaves out what started in a person's chat, because an agent talks to many people. |

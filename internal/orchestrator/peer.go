@@ -46,7 +46,7 @@ did not answer. If your tools load on demand, search for assign_task first. Only
 you have no such tool, use the shell in exactly this shape:
 ` + sidecarCall + `/assign` + sidecarBody + `{"target":"<slug>","task":"<description>","operation_key":"<unique key of this task>"}` + sidecarBodyEnd + `Then poll:
 ` + sidecarCall + `/results/<assignment_id>
-(until status is COMPLETED or FAILED).
+(until status is COMPLETED, FAILED or CANCELLED; cancelled work was stopped).
 If the connection is refused, this crew has no sidecar running right now —
 that is not a refusal to answer, there is simply nobody to ask. Do the work
 yourself and say that you could not delegate.
