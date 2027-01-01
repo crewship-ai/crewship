@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // PRD §18 scenario 15, second half (B15, #2389): acting on a NEEDS_HUMAN
@@ -48,9 +50,14 @@ func setupNeedsHumanRig(t *testing.T) *needsHumanRig {
 
 func (r *needsHumanRig) act(t *testing.T, cardID, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return r.actAs(t, r.f.userID, "OWNER", cardID, body)
+}
+
+func (r *needsHumanRig) actAs(t *testing.T, userID, role, cardID, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest("POST", "/x", strings.NewReader(body))
 	req.SetPathValue("id", cardID)
-	req = withWorkspaceUser(req, r.f.userID, r.f.wsID, "OWNER")
+	req = withWorkspaceUser(req, userID, r.f.wsID, role)
 	rr := httptest.NewRecorder()
 	r.ih.Act(rr, req)
 	r.f.assign.WaitDispatches()
@@ -272,5 +279,90 @@ func TestCreateOutcomeInboxItem_OffersAnswerTakeOverDismiss(t *testing.T) {
 		if !got[want] {
 			t.Errorf("card actions %s lack %q", actionsJSON, want)
 		}
+	}
+}
+
+// The run that an answer resumes has the rights of the person who answered.
+// Without them the agent was refused even its own comment on the issue.
+func TestInboxAct_Answer_CarriesTheAnswerersAuthority(t *testing.T) {
+	for _, role := range []string{"OWNER", "MEMBER"} {
+		t.Run(role, func(t *testing.T) {
+			r := setupNeedsHumanRig(t)
+			user := r.f.userID
+			if role == "MEMBER" {
+				user = "answering-member"
+				seedAnsweringMember(t, r, user, role)
+				execOrFatal(t, r.f.db, `UPDATE inbox_items SET target_user_id=?, target_role=NULL WHERE id=?`, user, r.cardID)
+			}
+			rr := r.actAs(t, user, role, r.cardID, `{"action":"answer","input":"Use the staging bucket."}`)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d; %s", rr.Code, rr.Body)
+			}
+			var resp struct {
+				Receipt inboxActReceipt `json:"receipt"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			var origin string
+			if err := r.f.db.QueryRow(`SELECT COALESCE(chat_origin_id,'') FROM assignments WHERE id=?`, resp.Receipt.RunID).Scan(&origin); err != nil {
+				t.Fatal(err)
+			}
+			a, err := runauthority.ValidateOrigin(t.Context(), r.f.db, origin, r.f.target, r.f.wsID)
+			if err != nil || a.HumanAuthority == nil || a.HumanAuthority.UserID != user {
+				t.Fatalf("the resumed run has origin %q: %+v %v", origin, a.HumanAuthority, err)
+			}
+			// Once that person's standing changes, the authority is gone.
+			execOrFatal(t, r.f.db, `UPDATE workspace_members SET role='VIEWER' WHERE user_id=?`, user)
+			if _, err := runauthority.ValidateOrigin(t.Context(), r.f.db, origin, r.f.target, r.f.wsID); !errors.Is(err, runauthority.ErrRequesterStale) {
+				t.Fatalf("after the role changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestInboxAct_Answer_RefusesARoleThatMayNotDirectAnAgent(t *testing.T) {
+	r := setupNeedsHumanRig(t)
+	seedAnsweringMember(t, r, "answering-viewer", "VIEWER")
+	execOrFatal(t, r.f.db, `UPDATE inbox_items SET target_user_id='answering-viewer', target_role=NULL WHERE id=?`, r.cardID)
+	rr := r.actAs(t, "answering-viewer", "VIEWER", r.cardID, `{"action":"answer","input":"Delete it all."}`)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status = %d; %s", rr.Code, rr.Body)
+	}
+	var n int
+	if err := r.f.db.QueryRow(`SELECT COUNT(*) FROM mission_comments`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d comments were written, %v", n, err)
+	}
+	if state, _, _, _ := r.card(t); state == "resolved" {
+		t.Error("the card was closed")
+	}
+}
+
+func seedAnsweringMember(t *testing.T, r *needsHumanRig, user, role string) {
+	t.Helper()
+	execOrFatal(t, r.f.db, `INSERT INTO users(id,email,full_name) VALUES(?,?,'Answering Person')`, user, user+"@example.test")
+	execOrFatal(t, r.f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES(?,?,?,?)`, "wm-"+user, r.f.wsID, user, role)
+}
+
+// Reopened work is corrected by what an authorised person said last, not by
+// whoever happened to write the last comment.
+func TestStartIssue_CorrectiveTaskTakesAnAuthorisedComment(t *testing.T) {
+	f := setupMentionFixture(t)
+	f.comment(t, "Paint it BRAVO")
+	execOrFatal(t, f.db, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES
+		('late-agent',?,'agent',?,'AGENTTEXT','2999-01-01T00:00:00Z','2999-01-01T00:00:00Z'),('late-person',?,'user',?,'UNPROVENTEXT','2999-01-02T00:00:00Z','2999-01-02T00:00:00Z')`, f.missionID, f.author, f.missionID, f.userID)
+	execOrFatal(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('done',?,'Done','COMPLETED',1,'[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.missionID)
+	execOrFatal(t, f.db, `UPDATE missions SET delegate_agent_id=? WHERE id=?`, f.author, f.missionID)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.SetPathValue("crewId", f.crewID)
+	req.SetPathValue("identifier", f.ident)
+	rr := httptest.NewRecorder()
+	f.issues.Start(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
+	var task string
+	if err := f.db.QueryRow(`SELECT COALESCE(description,'') FROM mission_tasks WHERE id<>'done'`).Scan(&task); err != nil {
+		t.Fatalf("%v; %d %s", err, rr.Code, rr.Body)
+	}
+	if !strings.Contains(task, "BRAVO") || strings.Contains(task, "AGENTTEXT") || strings.Contains(task, "UNPROVENTEXT") {
+		t.Errorf("corrective task = %q", task)
 	}
 }

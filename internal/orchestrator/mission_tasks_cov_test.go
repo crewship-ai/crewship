@@ -158,7 +158,7 @@ func TestBuildMissionBrief_HandoffDepsCommentsAndRetry(t *testing.T) {
 	covSeed(t, db)
 	ms := covMission(t, db, "m1", "IN_PROGRESS")
 	mustExec(t, db, `UPDATE missions SET description = 'Ship the feature' WHERE id = 'm1'`)
-	mustExec(t, db, `INSERT INTO users (id, name, email) VALUES ('u1', 'Pavel', 'p@x.cz')`)
+	mustExec(t, db, `INSERT INTO users (id, full_name, email) VALUES ('u1', 'Pavel', 'p@x.cz')`)
 	now := time.Now().UTC().Format(time.RFC3339)
 	mustExec(t, db, `INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at)
 		VALUES ('c1', 'm1', 'agent', 'agent-worker', 'I found the root cause', ?, ?)`, now, now)
@@ -185,7 +185,10 @@ func TestBuildMissionBrief_HandoffDepsCommentsAndRetry(t *testing.T) {
 	}
 
 	e := newLifecycleEngine(t, db)
-	brief := e.buildMissionBrief(context.Background(), ms, task, allTasks)
+	brief, err := e.buildMissionBrief(context.Background(), ms, task, allTasks)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(brief, "zzcommandmark") || strings.Count(brief, setup+"environment setup failed: ") != 2 {
 		t.Errorf("the brief quotes a setup command: %s", brief)
 	}
@@ -207,8 +210,8 @@ func TestBuildMissionBrief_HandoffDepsCommentsAndRetry(t *testing.T) {
 		"[ISSUE COMMENTS]",
 		"I found the root cause",  // agent comment body, now fenced
 		"Please also update docs", // user comment body, now fenced
-		"@Bob:",                   // author handle stays unfenced
-		"@Pavel:",                 // author handle stays unfenced
+		"Author: Bob",             // the author's name is theirs, so it is fenced too
+		"Author: Pavel",
 		"[YOUR ASSIGNMENT]",
 		"Wire the parser into the pipeline", // task description, now fenced
 		"Iteration: 2",
@@ -238,7 +241,10 @@ func TestBuildMissionBrief_TruncatesLongDepOutputAndTotal(t *testing.T) {
 	task := TaskInfo{ID: "t-cur", Title: "Next", DependsOn: `["t-dep"]`, Iteration: 1, TaskOrder: 2}
 
 	e := newLifecycleEngine(t, db)
-	brief := e.buildMissionBrief(context.Background(), ms, task, allTasks)
+	brief, err := e.buildMissionBrief(context.Background(), ms, task, allTasks)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(brief, "...(truncated)") {
 		t.Errorf("oversized dependency output must be truncated")
 	}
@@ -246,12 +252,11 @@ func TestBuildMissionBrief_TruncatesLongDepOutputAndTotal(t *testing.T) {
 		t.Errorf("brief length %d exceeds total cap", len(brief))
 	}
 
-	// Total cap: blow past 32KB via a giant description.
+	// An assignment that does not fit is refused, never cut in half.
 	huge := strings.Repeat("y", maxBriefTotalLen+1000)
 	task2 := TaskInfo{ID: "t2", Title: "Huge", Description: &huge, Iteration: 1}
-	brief2 := e.buildMissionBrief(context.Background(), ms, task2, nil)
-	if !strings.Contains(brief2, "...(brief truncated to 32KB)") {
-		t.Errorf("oversized brief must carry the 32KB truncation marker")
+	if brief2, err := e.buildMissionBrief(context.Background(), ms, task2, nil); err == nil || brief2 != "" || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("oversized assignment = %d bytes, %v", len(brief2), err)
 	}
 }
 

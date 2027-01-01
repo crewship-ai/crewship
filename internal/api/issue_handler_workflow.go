@@ -441,13 +441,15 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if taskCount > 0 && pendingTasks == 0 {
-		var author, comment string
-		if err = tx.QueryRowContext(r.Context(), `SELECT author_type,body FROM mission_comments WHERE mission_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, missionID).Scan(&author, &comment); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Only a person who may direct the agent can say what to correct. Every
+		// other comment still reaches the agent, as background in its brief.
+		comment, err := latestDirectingComment(r.Context(), tx, missionID, delegateAgentID.String, wsID)
+		if err != nil {
 			internalError(w, r, h.logger, "start: last comment", err)
 			return
 		}
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO mission_tasks(id,mission_id,assigned_agent_id,title,description,status,task_order,depends_on,created_at,updated_at)
- SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), setupfail.AgentWorkText(author, comment), executionNow, executionNow, missionID)
+ SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), comment, executionNow, executionNow, missionID)
 		if err != nil {
 			internalError(w, r, h.logger, "start: corrective task", err)
 			return
@@ -493,6 +495,40 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	h.logger.Info("issue started", "identifier", ident, "agent", delegateAgentID.String)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "IN_PROGRESS", "identifier": ident})
+}
+
+// latestDirectingComment is the newest comment whose author may give this agent
+// work, or nothing. See runauthority.CommentMayDirect for who that is.
+func latestDirectingComment(ctx context.Context, tx *sql.Tx, missionID, agentID, workspaceID string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,body FROM mission_comments WHERE mission_id=? AND author_type='user' ORDER BY created_at DESC,rowid DESC LIMIT 50`, missionID)
+	if err != nil {
+		return "", err
+	}
+	var found [][2]string
+	for rows.Next() {
+		var c [2]string
+		if err := rows.Scan(&c[0], &c[1]); err != nil {
+			rows.Close()
+			return "", err
+		}
+		found = append(found, c)
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	for _, c := range found {
+		directs, err := runauthority.CommentMayDirect(ctx, tx, c[0], missionID, agentID, workspaceID)
+		if err != nil {
+			return "", err
+		}
+		if directs {
+			return c[1], nil
+		}
+	}
+	return "", nil
 }
 
 // errIssueStopConflict rolls back Stop's transaction when the issue left

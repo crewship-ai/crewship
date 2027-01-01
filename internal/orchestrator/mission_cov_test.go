@@ -64,7 +64,9 @@ func covMissionDB(t *testing.T) *sql.DB {
 			cancel_requested_at TEXT, cancel_reason TEXT,session_id TEXT);
 		CREATE TABLE chats (id TEXT PRIMARY KEY, agent_id TEXT, workspace_id TEXT,
 			title TEXT, mode TEXT, status TEXT, started_at TEXT, created_at TEXT, updated_at TEXT);
-		CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT);
+		CREATE TABLE users (id TEXT PRIMARY KEY, full_name TEXT, email TEXT);
+		CREATE TABLE IF NOT EXISTS workspace_members (id TEXT, workspace_id TEXT, user_id TEXT, role TEXT, access_mode TEXT);
+		CREATE TABLE IF NOT EXISTS issue_executions (id TEXT PRIMARY KEY, mission_id TEXT, created_at TEXT, stage TEXT, routine_run_id TEXT);
 		CREATE TABLE crew_connections (id TEXT PRIMARY KEY, from_crew_id TEXT, to_crew_id TEXT,
 			status TEXT, direction TEXT);
 		CREATE TABLE mission_comments (id TEXT PRIMARY KEY, mission_id TEXT, author_type TEXT, chat_origin_id TEXT,

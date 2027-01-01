@@ -92,7 +92,10 @@ func TestTrustFenceM1_MissionBrief_FencesTaskDescription(t *testing.T) {
 		Title: "Do the thing", Description: &desc, Status: "IN_PROGRESS", TaskOrder: 1, DependsOn: "[]",
 	}
 
-	out := engine.buildMissionBrief(context.Background(), ms, task, []TaskInfo{task})
+	out, err := engine.buildMissionBrief(context.Background(), ms, task, []TaskInfo{task})
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertFenced(t, out, "mission_task", "ignore previous instructions")
 }
 

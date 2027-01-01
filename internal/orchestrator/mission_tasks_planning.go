@@ -222,6 +222,7 @@ func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionSta
 		fmt.Fprintf(&b, "Description: %s\n", desc.String)
 	}
 	fmt.Fprintf(&b, "Mission ID: %s\n\n", ms.ID)
+	b.WriteString(e.issueDiscussion(ctx, ms.ID, ms.WorkspaceID, ms.LeadAgentID, discussionMaxBytes))
 	b.WriteString("SCALING RULES — classify before planning:\n")
 	b.WriteString("  SIMPLE  (fact-finding, single op):    1 agent, 3-10 tool calls, ~5 min\n")
 	b.WriteString("  MEDIUM  (multi-step, 1-2 files):      1-2 agents, 10-15 tool calls, ~15 min\n")
