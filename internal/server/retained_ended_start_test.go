@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runoutput"
 	"github.com/crewship-ai/crewship/internal/work"
@@ -342,19 +343,14 @@ func TestUnreadableReplyIsShownLater(t *testing.T) {
 		for _, stop := range []bool{false, true} {
 			t.Run(file+map[bool]string{false: " recovery", true: " stop"}[stop], func(t *testing.T) {
 				c, box := newLostChat(t, 0, "exited")
-				path := filepath.Join(filepath.Dir(c.run.Output.Directory), file)
-				require.NoError(t, os.Chmod(path, 0))
-				t.Cleanup(func() { _ = os.Chmod(path, 0600) })
-				if _, err := os.ReadFile(path); err == nil {
-					t.Skip("this user reads every file")
-				}
+				repair := c.makeUnreadable(t, file)
 				box.restarted = true
 				if stop {
 					_, why := c.stop(t)
 					require.Equal(t, ws.CancelReasonUnconfirmed, why)
 				}
 				c.requireHeld(t)
-				require.NoError(t, os.Chmod(path, 0600))
+				repair()
 				c.passes(t)
 				replies := c.replies(t)
 				require.Len(t, replies, 1)
@@ -374,12 +370,7 @@ func TestReplyThatStaysUnreadableFreesTheChat(t *testing.T) {
 	}{{"recovery", false, 10 * time.Minute}, {"stop", true, time.Minute}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, box := newLostChat(t, 0, "exited")
-			path := filepath.Join(c.run.Output.Directory, "events.jsonl")
-			require.NoError(t, os.Chmod(path, 0))
-			t.Cleanup(func() { _ = os.Chmod(path, 0600) })
-			if _, err := os.ReadFile(path); err == nil {
-				t.Skip("this user reads every file")
-			}
+			c.makeUnreadable(t, "output/events.jsonl")
 			box.restarted = true
 			try := func(ago time.Duration) {
 				if _, seen := c.s.lostCaptures[c.run.ID]; seen {
@@ -437,7 +428,7 @@ func TestStopOfUnreadableReplyInARunningContainer(t *testing.T) {
 				c, _ := newLostChatSaying(t, codexLateAnswer+codexTurnEnd, 0, "exited")
 				c.run.ExecID = "actual-exec"
 				c.saveRun(t)
-				path := c.makeUnreadable(t, file)
+				repair := c.makeUnreadable(t, file)
 				_, why := c.stop(t)
 				require.Equal(t, ws.CancelReasonUnconfirmed, why)
 				since, seen := c.s.lostCaptures[c.run.ID]
@@ -448,7 +439,7 @@ func TestStopOfUnreadableReplyInARunningContainer(t *testing.T) {
 				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
 				require.Empty(t, c.replies(t))
 				if repaired {
-					require.NoError(t, os.Chmod(path, 0600))
+					repair()
 					c.passes(t)
 					require.Len(t, c.replies(t), 1)
 					require.Equal(t, "late answer", c.replies(t)[0].Content)
@@ -585,15 +576,19 @@ func TestStoppedAgentWithAnUnreadableReplyFreesTheChat(t *testing.T) {
 	require.Len(t, c.replies(t), 1)
 }
 
-func (c retainedChat) makeUnreadable(t *testing.T, file string) string {
+// makeUnreadable puts a link to itself in the place of file: opening it fails for
+// every user, root included. The returned function brings the file back.
+func (c retainedChat) makeUnreadable(t *testing.T, file string) (repair func()) {
 	t.Helper()
 	path := filepath.Join(filepath.Dir(c.run.Output.Directory), file)
-	require.NoError(t, os.Chmod(path, 0))
-	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
-	if _, err := os.ReadFile(path); err == nil {
-		t.Skip("this user reads every file")
+	require.NoError(t, os.Rename(path, path+".away"))
+	require.NoError(t, os.Symlink(path, path))
+	_, err := c.s.orchestrator.ReadRetainedRunResult(t.Context(), c.run)
+	require.True(t, orchestrator.CaptureUnreadable(err), "%v", err)
+	return func() {
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.Rename(path+".away", path))
 	}
-	return path
 }
 
 // The runtime forgets an execution some minutes after its end, while the crew's
