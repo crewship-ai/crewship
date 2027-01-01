@@ -434,6 +434,51 @@ func TestStartIssue_KeepsARequestWhoseRunFailed(t *testing.T) {
 	}
 }
 
+// The worker failed, a person finished the work and closed the issue. Opening
+// it again must not hand out the old request a second time.
+func TestStartIssue_DoesNotRepeatWhatAPersonClosed(t *testing.T) {
+	setDone := func(f *mentionFixture, bulk bool) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		if bulk {
+			req := httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]any{"ids": []string{f.missionID}, "updates": map[string]any{"status": "DONE"}}))
+			f.issues.BulkUpdate(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
+			return rr
+		}
+		req := httptest.NewRequest(http.MethodPatch, "/", jsonBody(map[string]any{"status": "DONE"}))
+		req.SetPathValue("crewId", f.crewID)
+		req.SetPathValue("identifier", f.ident)
+		f.issues.Update(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
+		return rr
+	}
+	for _, tc := range []struct {
+		name         string
+		close, bulk  bool
+		wantsRequest bool
+	}{{"left open", false, false, true}, {"closed", true, false, false}, {"closed in bulk", true, true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupMentionFixture(t)
+			f.comment(t, "DELETE THE OLD ROWS")
+			execOrFatal(t, f.db, `UPDATE mission_comments SET created_at='2026-01-01T00:00:00Z' WHERE mission_id=?`, f.missionID)
+			start := reopened(t, f, "2026-01-02T00:00:00Z")
+			execOrFatal(t, f.db, `UPDATE issue_executions SET stage='failed' WHERE id='previous'`)
+			execOrFatal(t, f.db, `UPDATE missions SET status='REVIEW' WHERE id=?`, f.missionID)
+			if tc.close {
+				if rr := setDone(f, tc.bulk); rr.Code != http.StatusOK {
+					t.Fatalf("close: %d %s", rr.Code, rr.Body)
+				}
+				var status string
+				if err := f.db.QueryRow(`SELECT status FROM missions WHERE id=?`, f.missionID).Scan(&status); err != nil || status != "DONE" {
+					t.Fatalf("status = %q, %v", status, err)
+				}
+			}
+			execOrFatal(t, f.db, `UPDATE missions SET status='TODO' WHERE id=?`, f.missionID)
+			if task := start(); strings.Contains(task, "DELETE THE OLD ROWS") != tc.wantsRequest {
+				t.Errorf("corrective task = %q", task)
+			}
+		})
+	}
+}
+
 // A start whose tasks could not be reset used to report success and do nothing.
 func TestStartIssue_AFailedResetIsNotASuccess(t *testing.T) {
 	f := setupMentionFixture(t)
