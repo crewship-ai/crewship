@@ -5,7 +5,7 @@ import type { ChatAttachment } from "@/lib/crew-files/origins"
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { WSReason } from "@/hooks/use-websocket"
 import { getModelLabel } from "@/lib/cli-adapters"
-import { AttachmentAudienceContext } from "../composer/attachment-audience"
+import { AgentWithoutCrewContext, AttachmentAudienceContext } from "../composer/attachment-audience"
 import type { AgentStripAgent } from "../agent-strip"
 import type { ChatKind } from "../chat-kind"
 import { VirtualConversation } from "../virtual-conversation"
@@ -399,7 +399,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
       composer={hideComposer ? null : (
-        <AttachmentAudienceContext.Provider value={agentMeta?.crew?.name ? { crewName: agentMeta.crew.name } : null}>
+        <AttachmentAudienceContext.Provider value={agentMeta?.current_user_can_share_files && agentMeta.crew_id && agentMeta.crew?.name ? { crewId: agentMeta.crew_id, crewName: agentMeta.crew.name } : null}>
+        <AgentWithoutCrewContext.Provider value={agentMeta?.crew_id === null}>
         {/* With little room it would push the newest reply out of view. The header's Private mark says the same meanwhile. */}
         {isPrivate && canChat && <div data-slot="private-chat-note-row" className={`${V5_COLUMN} pb-2 [@media(max-height:520px)]:hidden max-md:in-data-typing:hidden`}><PrivateChatNote userId={currentUserId} /></div>}
         <V5Composer
@@ -438,6 +439,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         >
           {composer}
         </V5Composer>
+        </AgentWithoutCrewContext.Provider>
         </AttachmentAudienceContext.Provider>
       )}
       rightPanel={rightPanel}

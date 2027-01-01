@@ -207,7 +207,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(in.files) > 0 {
-		scope, ok := h.proxy.resolveChatScope(w, r, agentID, chatID, workspaceID)
+		scope, ok := h.proxy.resolveChatUploadScope(w, r, agentID, chatID, workspaceID)
 		if !ok {
 			return
 		}

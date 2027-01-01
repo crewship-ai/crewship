@@ -884,6 +884,9 @@
             "nullable": true,
             "type": "string"
           },
+          "current_user_can_share_files": {
+            "type": "boolean"
+          },
           "description": {
             "nullable": true,
             "type": "string"

@@ -6,6 +6,7 @@
  */
 
 import { lostRunNotice } from "@/lib/chat-not-run"
+import { uploadAnswerRefusal, uploadFailureLabel } from "@/lib/chat-attachment-queue"
 import { chatTimestampSchema } from "@/lib/chat-event-contract"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -101,6 +102,11 @@ export interface ChatStartRequest {
 
 const KNOWN_CODES: readonly ChatStartErrorCode[] = ["restricted_member", "attachment_failed", "in_progress", "agent_busy", "provisioning", "unavailable", "not_sent"]
 
+/** A picked file the server did not confirm. The message must not go out without it. */
+export function fileNotAttached(name: string, reason: string, status: number, chatId: string | null): ChatStartError {
+  return new ChatStartError(`The message was not sent: ${name} is not attached (${uploadFailureLabel(reason, name)}).`, status, "attachment_failed", chatId)
+}
+
 export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartResult> {
   const url = `/api/v1/agents/${encodeURIComponent(req.agentId)}/chats/start?workspace_id=${encodeURIComponent(req.workspaceId)}`
   let init: RequestInit
@@ -127,7 +133,15 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     if (error instanceof Error && error.name === "AbortError") throw error
     throw new ChatStartError("Couldn't reach the server. Check your connection and try again.", 0, "network", null)
   }
-  const body = (await res.json().catch(() => ({}))) as Partial<ChatStartResult> & { error?: string; code?: string }
+  let json = true
+  const body = (await res.json().catch((error: unknown) => {
+    if (error instanceof Error && error.name === "AbortError") throw error
+    json = false
+    return {}
+  })) as Partial<ChatStartResult> & { error?: string; code?: string }
+  // A sign-in page or a proxy answers with HTML, sometimes even with 200.
+  const foreign = req.files?.length && !json ? uploadAnswerRefusal(res.status, false) : undefined
+  if (foreign) throw fileNotAttached(req.files![0].name, foreign, res.status, null)
   if (res.ok) {
     return {
       chat_id: String(body.chat_id ?? ""),

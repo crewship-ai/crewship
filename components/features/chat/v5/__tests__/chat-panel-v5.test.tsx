@@ -33,7 +33,7 @@ vi.mock("../../files/restricted-files", () => ({ RestrictedFiles: () => null }))
 vi.mock("../../restricted-memory", () => ({ RestrictedMemory: () => null }))
 const composer = vi.hoisted(() => ({ send: null as null | ((text: string, metadata?: Record<string, unknown>) => unknown) }))
 vi.mock("sonner", () => ({ Toaster: () => null, toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn(), message: vi.fn(), dismiss: vi.fn() }) }))
-vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage, contextRequest }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown; contextRequest?: { text: string } }) => { composer.send = sendMessage; return <><textarea aria-label="Message" data-context={contextRequest?.text ?? ""} /><span data-testid="composer-streaming">{String(isStreaming)}</span></> } }))
+vi.mock("../../composer/chat-composer", () => ({ ChatComposer: ({ isStreaming, sendMessage, contextRequest }: { isStreaming: boolean; sendMessage: (text: string, metadata?: Record<string, unknown>) => unknown; contextRequest?: { text: string } }) => { composer.send = sendMessage; return <><textarea aria-label="Message" data-context={contextRequest?.text ?? ""} /><span data-testid="composer-streaming">{String(isStreaming)}</span><AudienceLine /></> } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("../panel/chat-panel-region", async () => {
   const { useDrawerStore } = await import("@/stores/drawer-store")
@@ -45,6 +45,10 @@ vi.mock("../panel/chat-panel-region", async () => {
 })
 
 import { ChatPanel } from "../../chat-panel"
+import { AttachmentAudienceNotice, useAgentCrew } from "../../composer/attachment-audience"
+
+/** The composer above is a stand-in; this is the line the real one shows over the attachments. */
+function AudienceLine() { return <AttachmentAudienceNotice agentId="agent" crew={useAgentCrew()} /> }
 import { askRef } from "./card-fixtures"
 import { useDrawerStore } from "@/stores/drawer-store"
 import { toast } from "sonner"
@@ -382,5 +386,27 @@ describe("ChatPanel v5 · conversation unavailable (ch. 7)", () => {
     expect(onNew).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole("button", { name: "Back to chats" }))
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("who may share a file with the agent's crew", () => {
+  const show = (extra: object) => render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+      <ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={{ ...agentMeta, ...extra } as never} design="v5" sessionTitle="Q3 review" />
+    </QueryClientProvider>,
+  )
+  it("offers the crew only when the server says so, and names an agent without one", async () => {
+    const allowed = show({ crew_id: "c1", current_user_can_share_files: true })
+    expect(await screen.findByTestId("attachment-audience")).toHaveTextContent("shared with crew Finance")
+    allowed.unmount()
+    for (const extra of [{ crew_id: "c1", current_user_can_share_files: false }, { crew_id: "c1" }]) {
+      const view = show(extra)
+      await screen.findByRole("textbox")
+      expect(screen.queryByTestId("attachment-audience")).toBeNull()
+      expect(screen.queryByTestId("attachment-no-crew")).toBeNull()
+      view.unmount()
+    }
+    show({ crew_id: null, crew: null, current_user_can_share_files: false })
+    expect(await screen.findByTestId("attachment-no-crew")).toBeInTheDocument()
   })
 })

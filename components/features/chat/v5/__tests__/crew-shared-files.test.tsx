@@ -13,17 +13,17 @@ describe("who sees an attached file", () => {
   beforeEach(() => useAttachmentAudience.setState({ keepInChat: {} }))
 
   it("says the crew sees files, the text stays private, and the switch keeps them in the chat", () => {
-    render(<AttachmentAudienceNotice agentId="a1" crew={{ crewName: "Finance" }} />)
+    render(<AttachmentAudienceNotice agentId="a1" crew={{ crewId: "c1", crewName: "Finance" }} />)
     expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach here are shared with crew Finance. The message text stays private.")
-    expect(attachmentShare("a1", { crewName: "Finance" })).toBe("crew")
+    expect(attachmentShare("a1", { crewId: "c1", crewName: "Finance" })).toBe("crew")
     fireEvent.click(screen.getByRole("button", { name: "Keep in this chat" }))
     expect(screen.getByTestId("attachment-audience")).toHaveAttribute("data-audience", "chat")
-    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach here aren't shared with Finance. The agent keeps them in its workspace")
-    expect(attachmentShare("a1", { crewName: "Finance" })).toBe("chat")
+    expect(screen.getByTestId("attachment-audience")).toHaveTextContent("Files you attach here stay in this chat and aren't shared with Finance. If the agent saves a copy, its crew may be able to open that copy.")
+    expect(attachmentShare("a1", { crewId: "c1", crewName: "Finance" })).toBe("chat")
     // With little room: fewer words, the same truth.
-    expect(screen.getByText("Not shared, but crew agents can still open these files")).toBeInTheDocument()
+    expect(screen.getByText("Files stay in this chat; agent copies may not")).toBeInTheDocument()
     // The choice is per agent.
-    expect(attachmentShare("a2", { crewName: "Finance" })).toBe("crew")
+    expect(attachmentShare("a2", { crewId: "c1", crewName: "Finance" })).toBe("crew")
   })
 
   it("shows nothing and keeps files in the chat when the agent has no crew", () => {

@@ -223,6 +223,16 @@ func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	shares, err := chatFileShareCrews(r, h.db)
+	if err != nil {
+		replyInternalError(w, h.logger, "check who may share files with a crew", err)
+		return
+	}
+	for i := range result {
+		can := shares(result[i].CrewID)
+		result[i].CurrentUserCanShareFiles = &can
+	}
+
 	// mcp_config_json values only for OWNER / ADMIN (integration_secrets.go).
 	for i := range result {
 		result[i].MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), result[i].MCPConfigJSON)
@@ -333,6 +343,14 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	} else {
 		a.CredentialReadiness = readiness
 	}
+
+	shares, err := chatFileShareCrews(r, h.db)
+	if err != nil {
+		replyInternalError(w, h.logger, "check who may share files with a crew", err)
+		return
+	}
+	can := shares(a.CrewID)
+	a.CurrentUserCanShareFiles = &can
 
 	a.HumanInboxEnabled = h.agentInboxEnabled != nil && h.agentInboxEnabled(workspaceID)
 	a.MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), a.MCPConfigJSON)

@@ -98,7 +98,7 @@ func TestRefusedChatUploadIsLogged(t *testing.T) {
 		{"guest", "u-guest", agent, chat + "/attachments", "", name, 404, uploadRefusedRestricted, true},
 		{"outside the crew", "u-manager", agent, "chat-manager/attachments", "crew", name, 403, uploadRefusedCrewMembers, false},
 		{"someone else's or no chat", owner, agent, "chat-missing/attachments", "", name, 404, uploadRefusedChat, false},
-		{"agent without a crew", owner, "agent-solo", "chat-solo/attachments", "", name, 404, uploadRefusedAgentNoCrew, false},
+		{"agent without a crew", owner, "agent-solo", "chat-solo/attachments", "", name, 409, uploadRefusedAgentNoCrew, false},
 		{"share value", owner, agent, chat + "/attachments", "private-share", name, 400, uploadRefusedShareValue, false},
 		{"no file", owner, agent, chat + "/attachments", "", "", 400, uploadRefusedFileCount, false},
 	} {
