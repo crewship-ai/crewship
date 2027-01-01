@@ -35,6 +35,7 @@ type InternalIssueHandler struct {
 	// human comment path (issue_handler_comments.go). Both doors must parse or
 	// the feature half-works. nil = record and audit, dispatch nothing.
 	mentionDispatch mentionDispatcher
+	missionStarter  MissionStarter
 }
 
 // NewInternalIssueHandler creates a new InternalIssueHandler.
@@ -954,6 +955,14 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 			if _, err := tx.ExecContext(r.Context(), query, args...); err != nil {
 				internalError(w, r, h.logger, "update issue", err)
 				return
+			}
+			// After the write, so a new assignee counts; a refusal rolls back.
+			// A routine step keeps its own meaning of the status.
+			if statusChanged && effectiveStatus == "IN_PROGRESS" && req.AgentID != "" && hostPipelineRunID(r.Context()) == "" {
+				if err := refuseIdleHandover(r.Context(), tx, missionID, ident, req.AgentID); err != nil {
+					writeIssueStartError(w, r, h.logger, err)
+					return
+				}
 			}
 		}
 

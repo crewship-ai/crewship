@@ -1,0 +1,242 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type startRecorder struct {
+	MissionStarter
+	mu  sync.Mutex
+	ids []string
+}
+
+func (s *startRecorder) StartMission(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ids = append(s.ids, id)
+	return nil
+}
+
+func (s *startRecorder) woken() int {
+	time.Sleep(20 * time.Millisecond) // the engine is woken in the background
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.ids)
+}
+
+type startFixture struct {
+	chatIssueFixture
+	engine *startRecorder
+	issue  string // mission id of ENG-1, assigned to agent-worker
+}
+
+func newStartFixture(t *testing.T) startFixture {
+	t.Helper()
+	f := startFixture{chatIssueFixture: newChatIssueFixture(t), engine: &startRecorder{}}
+	f.h.SetMissionStarter(f.engine)
+	// A model whose login the server cannot judge: the verdict is "unknown".
+	execOrFatal(t, f.h.db, `UPDATE agents SET cli_adapter='', llm_provider='', llm_model=''`)
+	f.issue = f.addIssue(t, "ENG-1", "agent-worker")
+	return f
+}
+
+func (f startFixture) addIssue(t *testing.T, ident, delegate string) string {
+	t.Helper()
+	seedIssue(t, f.h.db, f.workspace, f.crew, f.agent, ident, "BACKLOG")
+	execOrFatal(t, f.h.db, `UPDATE missions SET assignee_type='agent', assignee_id=?, delegate_agent_id=? WHERE identifier=?`, delegate, delegate, ident)
+	return f.text(t, `SELECT id FROM missions WHERE identifier=?`, ident)
+}
+
+func (f startFixture) text(t *testing.T, query string, args ...any) (out string) {
+	t.Helper()
+	if err := f.h.db.QueryRow(query, args...).Scan(&out); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return
+}
+
+func (f startFixture) start(t *testing.T, ident, key string) (int, string) {
+	t.Helper()
+	return f.startAs(t, ident, key, f.run)
+}
+
+func (f startFixture) startAs(t *testing.T, ident, key, run string) (int, string) {
+	t.Helper()
+	rr := chatIssueCall(t, f.h.StartWork, "POST", ident, map[string]any{"workspace_id": f.workspace, "agent_id": f.agent, "author_run_id": run, "operation_key": key})
+	return rr.Code, rr.Body.String()
+}
+
+// refused asserts that the start said no with the words and changed nothing.
+func (f startFixture) refused(t *testing.T, ident, key, words string) {
+	t.Helper()
+	before := f.text(t, `SELECT status||COALESCE(chat_origin_id,'') FROM missions WHERE identifier=?`, ident)
+	rounds := f.text(t, `SELECT COUNT(*) FROM issue_executions`)
+	woken := f.engine.woken()
+	code, body := f.start(t, ident, key)
+	if code < 400 || code >= 500 || !strings.Contains(body, words) {
+		t.Errorf("start = %d %s, want a refusal with %q", code, body, words)
+	}
+	if after := f.text(t, `SELECT status||COALESCE(chat_origin_id,'') FROM missions WHERE identifier=?`, ident); after != before {
+		t.Errorf("a refused start changed the issue: %q -> %q", before, after)
+	}
+	if after := f.text(t, `SELECT COUNT(*) FROM issue_executions`); after != rounds || f.engine.woken() != woken {
+		t.Error("a refused start created work")
+	}
+}
+
+func TestAgentStartIssue_StartsTheAssigneeForTheRequester(t *testing.T) {
+	f := newStartFixture(t)
+	code, body := f.start(t, "ENG-1", "go")
+	if code != http.StatusOK || !strings.Contains(body, "IN_PROGRESS") {
+		t.Fatalf("start = %d %s", code, body)
+	}
+	if got := f.text(t, `SELECT status FROM missions WHERE id=?`, f.issue); got != "IN_PROGRESS" {
+		t.Errorf("status = %q", got)
+	}
+	if got := f.text(t, `SELECT assigned_agent_id||' '||status FROM mission_tasks WHERE mission_id=?`, f.issue); got != "agent-worker PENDING" {
+		t.Errorf("task = %q, want one for the assignee", got)
+	}
+	if got := f.text(t, `SELECT delegation_depth||' '||delegated_by_agent_id||' '||delegated_chat_id||' '||stage FROM issue_executions WHERE mission_id=?`, f.issue); got != "1 "+f.agent+" "+f.chat+" working" {
+		t.Errorf("round = %q", got)
+	}
+	if got := f.text(t, `SELECT json_extract(o.human_authority,'$.user_id') FROM missions m JOIN execution_origins o ON o.id=m.chat_origin_id WHERE m.id=?`, f.issue); got != f.user {
+		t.Errorf("the work acts for %q, want the requester %q", got, f.user)
+	}
+	if got := f.text(t, `SELECT actor_type||' '||details FROM mission_activity WHERE mission_id=? AND action='status_changed'`, f.issue); got != "agent BACKLOG → IN_PROGRESS" {
+		t.Errorf("activity = %q", got)
+	}
+	// A retry is the same start; another key finds the work running.
+	if code, body := f.start(t, "ENG-1", "go"); code != http.StatusOK || !strings.Contains(body, `"replayed":true`) {
+		t.Errorf("retry = %d %s", code, body)
+	}
+	f.refused(t, "ENG-1", "again", "already running")
+	if n := f.engine.woken(); n != 1 {
+		t.Errorf("engine woken %d times, want 1", n)
+	}
+}
+
+func TestAgentStartIssue_RefusalsLeaveTheIssueAlone(t *testing.T) {
+	for name, c := range map[string]struct{ setup, words string }{
+		"no assignee":    {`UPDATE missions SET assignee_id=NULL, assignee_type=NULL, delegate_agent_id=NULL WHERE identifier='ENG-1'`, "not assigned to an agent"},
+		"own issue":      {`UPDATE missions SET delegate_agent_id=lead_agent_id WHERE identifier='ENG-1'`, "assigned to you"},
+		"closed":         {`UPDATE missions SET status='DONE' WHERE identifier='ENG-1'`, "is DONE"},
+		"held by person": {`UPDATE issue_work SET mode='human' WHERE mission_id=(SELECT id FROM missions WHERE identifier='ENG-1')`, "person works on"},
+		"held agent":     {`UPDATE agents SET status='PENDING_REVIEW' WHERE id='agent-worker'`, "PENDING_REVIEW"},
+		"switched off":   {`INSERT INTO app_settings(key,value) VALUES('delegation.max_depth','0')`, "switched off"},
+		"no login":       {`UPDATE agents SET cli_adapter='CLAUDE_CODE', llm_provider='ANTHROPIC', llm_model='claude-haiku-4-5' WHERE id='agent-worker'`, "no working login"},
+		"no rights":      {`UPDATE workspace_members SET role='VIEWER'`, "requester"},
+		"other crew":     {`UPDATE agents SET crew_id=(SELECT id FROM crews WHERE id<>agents.crew_id) WHERE id='agent-worker'`, "not connected"},
+		"own subject":    {`INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task,status,mission_id,issue_execution_id) SELECT 'rev',workspace_id,'operation-chat',lead_agent_id,lead_agent_id,'t','RUNNING',id,'x0' FROM missions WHERE identifier='ENG-1'`, "working on ENG-1 yourself"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStartFixture(t)
+			switch name {
+			case "other crew":
+				seedSiblingCrewBIssue(t, f.h.db, f.workspace, "BACKLOG")
+			case "own subject":
+				execOrFatal(t, f.h.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at) VALUES('x0',?,0,0,'changes_requested',?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.issue, f.agent)
+			}
+			execOrFatal(t, f.h.db, c.setup)
+			f.refused(t, "ENG-1", "k", c.words)
+		})
+	}
+	t.Run("blocked", func(t *testing.T) {
+		f := newStartFixture(t)
+		blocker := f.addIssue(t, "ENG-2", "agent-worker")
+		execOrFatal(t, f.h.db, `INSERT INTO mission_relations(id,source_id,target_id,relation_type) VALUES('rel',?,?,'blocks')`, blocker, f.issue)
+		f.refused(t, "ENG-1", "k", "waits for ENG-2")
+		execOrFatal(t, f.h.db, `UPDATE missions SET status='DONE' WHERE identifier='ENG-2'`)
+		if code, body := f.start(t, "ENG-1", "k2"); code != http.StatusOK {
+			t.Errorf("unblocked start = %d %s", code, body)
+		}
+	})
+}
+
+// Issues must not be a way around the caps of a direct delegation.
+func TestSecAgentStartIssue_KeepsTheDelegationCaps(t *testing.T) {
+	t.Run("fan-out", func(t *testing.T) {
+		f := newStartFixture(t)
+		execOrFatal(t, f.h.db, `INSERT INTO app_settings(key,value) VALUES('delegation.max_fanout','1')`)
+		f.addIssue(t, "ENG-2", "agent-worker")
+		if code, body := f.start(t, "ENG-1", "one"); code != http.StatusOK {
+			t.Fatalf("first start = %d %s", code, body)
+		}
+		f.refused(t, "ENG-2", "two", "delegation refused")
+		// The same number bounds a direct delegation from the same chat.
+		if _, _, err := enforceDelegationCaps(t.Context(), f.h.db, agentCaller(f.agent), f.workspace, f.chat); err == nil {
+			t.Error("a direct delegation does not count the started issue")
+		}
+	})
+	t.Run("depth", func(t *testing.T) {
+		f := newStartFixture(t)
+		// The caller itself works on an issue that was handed over at depth 2.
+		parent := f.addIssue(t, "ENG-2", f.agent)
+		execOrFatal(t, f.h.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at,delegation_depth,delegated_by_agent_id) VALUES('x2',?,0,0,'working',?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',2,'agent-worker')`, parent, f.agent)
+		execOrFatal(t, f.h.db, `INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task,status,mission_id,depth) VALUES('deep',?,?,'agent-worker',?,'t','RUNNING',?,0)`, f.workspace, f.chat, f.agent, parent)
+		f.refused(t, "ENG-1", "k", "delegation refused")
+	})
+}
+
+func TestSecAgentStartIssue_StopByAPersonHolds(t *testing.T) {
+	stopAndReopen := func(t *testing.T, f startFixture) {
+		t.Helper()
+		if code, body := f.start(t, "ENG-1", "first"); code != http.StatusOK {
+			t.Fatalf("start = %d %s", code, body)
+		}
+		issues := NewIssueHandler(f.h.db, nil, nil, newTestLogger())
+		req := withWorkspaceUser(httptest.NewRequest("POST", "/x", nil), f.user, f.workspace, "OWNER")
+		req.SetPathValue("crewId", f.crew)
+		req.SetPathValue("identifier", "ENG-1")
+		rr := httptest.NewRecorder()
+		issues.Stop(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("stop = %d %s", rr.Code, rr.Body)
+		}
+		if got := f.text(t, `SELECT actor_type||' '||details FROM mission_activity WHERE mission_id=? ORDER BY seq DESC LIMIT 1`, f.issue); got != "user IN_PROGRESS → CANCELLED" {
+			t.Fatalf("the stop is not in the history: %q", got)
+		}
+		chatIssueJSON(t, chatIssueCall(t, f.h.UpdateStatus, "PATCH", "ENG-1", map[string]any{"workspace_id": f.workspace, "agent_id": f.agent, "author_run_id": f.run, "operation_key": "reopen", "status": "TODO"}), 200)
+	}
+	t.Run("the same run may not start it again", func(t *testing.T) {
+		f := newStartFixture(t)
+		stopAndReopen(t, f)
+		f.refused(t, "ENG-1", "second", "A person stopped ENG-1")
+	})
+	t.Run("a new message of a person may", func(t *testing.T) {
+		f := newStartFixture(t)
+		stopAndReopen(t, f)
+		execOrFatal(t, f.h.db, `UPDATE mission_activity SET created_at='2026-01-01T00:00:00Z'`)
+		if code, body := f.start(t, "ENG-1", "second"); code != http.StatusOK {
+			t.Errorf("start = %d %s", code, body)
+		}
+	})
+}
+
+// A status change alone must not show work that nobody does.
+func TestInternalIssueUpdate_InProgressOfAnotherAgentNeedsAStart(t *testing.T) {
+	f := newStartFixture(t)
+	set := func(key string, extra map[string]any) (int, string) {
+		body := map[string]any{"workspace_id": f.workspace, "agent_id": f.agent, "author_run_id": f.run, "operation_key": key, "status": "IN_PROGRESS"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		rr := chatIssueCall(t, f.h.UpdateStatus, "PATCH", "ENG-1", body)
+		return rr.Code, rr.Body.String()
+	}
+	if code, body := set("a", nil); code != http.StatusConflict || !strings.Contains(body, "start_issue") {
+		t.Errorf("idle hand-over = %d %s, want 409 naming start_issue", code, body)
+	}
+	if got := f.text(t, `SELECT status FROM missions WHERE id=?`, f.issue); got != "BACKLOG" {
+		t.Errorf("status = %q, want it unchanged", got)
+	}
+	// Its own issue, also when it takes it over in the same call.
+	if code, body := set("b", map[string]any{"assignee_id": f.agent, "assignee_type": "agent"}); code != http.StatusOK {
+		t.Errorf("own issue = %d %s", code, body)
+	}
+}
