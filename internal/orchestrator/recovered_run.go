@@ -12,9 +12,10 @@ import (
 
 // DirectChatError identifies a controller failure after a direct chat exec
 // started. Only the work ledger can say whether the turn still needs recovery.
+// A stop that had failed before does not exclude it; a recorded end does.
 func (r RunState) DirectChatError() bool {
 	return r.Status == "error" && r.Output == nil && r.ExecID != "" && r.ContainerID != "" && r.ChatID != "" &&
-		r.ID != "" && r.ID != r.AgentID && r.AgentID != "" && !r.StartedAt.IsZero() && r.StopRequest == nil && !r.StopJournalPending && r.StopOrigin == ""
+		r.ID != "" && r.ID != r.AgentID && r.AgentID != "" && !r.StartedAt.IsZero() && !r.StopJournalPending && r.StopOrigin == ""
 }
 
 // SameRecoveryCandidate fences both the boot snapshot and the atomic write.

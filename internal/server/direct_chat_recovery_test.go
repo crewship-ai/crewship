@@ -3,14 +3,17 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/work"
+	"github.com/crewship-ai/crewship/internal/ws"
 )
 
 func directChatErrorFixture(t *testing.T) (*Server, *work.Store, orchestrator.RunState) {
@@ -113,7 +116,8 @@ func TestRestartDirectChatContainerEvidence(t *testing.T) {
 	}{
 		{"missing", "", fmt.Errorf("inspect: %w", provider.ErrContainerNotFound), true},
 		{"inspect failure", "", context.DeadlineExceeded, false},
-		{"ambiguous provider error", "error", nil, false},
+		{"dead container", "error", nil, true},
+		{"unknown state", "creating", nil, false},
 		{"stopped", "stopped", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,5 +133,172 @@ func TestRestartDirectChatContainerEvidence(t *testing.T) {
 				require.Zero(t, recoveryTerminalCount(t, s, interruptedRun))
 			}
 		})
+	}
+}
+
+// reopenedServer is the next server process on the same database, runtime
+// records and container. Nothing held in memory by the earlier one survives.
+func reopenedServer(t *testing.T, old *Server) *Server {
+	t.Helper()
+	next := New(old.cfg, old.logger, &Deps{DB: old.db, State: old.state, Container: old.container})
+	t.Cleanup(next.StopBackground)
+	next.startedAt = time.Now()
+	next.container = old.container
+	next.orchestrator = orchestrator.New(old.container, next.state, next.logger)
+	next.journalWriter = old.journalWriter
+	return next
+}
+
+// The turn stays parked over any number of restarts while its container works,
+// even once the leader is gone. The end settles it once and never reruns it.
+func TestUnconfirmedChatErrorSurvivesRepeatedRestarts(t *testing.T) {
+	ctx := t.Context()
+	s, store, _ := directChatErrorFixture(t)
+	runtime := s.container.(*recoveredProbeContainer)
+	before, err := s.state.Get(ctx, "agent_runs", interruptedRun)
+	require.NoError(t, err)
+	for range 3 {
+		s = reopenedServer(t, s)
+		s.recoverOrphanedRuns(ctx)
+		s.reconcileRecoveredRuntimes(ctx)
+		require.NoError(t, s.flushRecoveredStops(ctx))
+		require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+		require.Zero(t, recoveryTerminalCount(t, s, interruptedRun))
+		after, err := s.state.Get(ctx, "agent_runs", interruptedRun)
+		require.NoError(t, err)
+		require.JSONEq(t, string(before), string(after))
+	}
+	runtime.state = "stopped"
+	for range 2 {
+		s = reopenedServer(t, s)
+		s.recoverOrphanedRuns(ctx)
+		s.reconcileRecoveredRuntimes(ctx)
+		require.NoError(t, s.flushRecoveredStops(ctx))
+		require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+	}
+	_, _, err = store.BeginHostChat(ctx, work.HostChatRequest{RunID: interruptedRun, WorkspaceID: "ws", AgentID: "agent", ChatID: "chat", UserID: "user", TriggerMessageID: "message"})
+	require.ErrorIs(t, err, work.ErrStaleGeneration)
+	var attempts, queued int
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM work_attempts),(SELECT count(*) FROM work_items WHERE state='queued')`).Scan(&attempts, &queued))
+	require.Equal(t, 1, attempts)
+	require.Zero(t, queued)
+	require.NoError(t, nextChatTurn(store, t))
+}
+
+// Without a restart nobody else looks at a turn parked while the server runs.
+func TestRunningServerReleasesParkedChatError(t *testing.T) {
+	ctx := t.Context()
+	s, store, _ := directChatErrorFixture(t)
+	sweep := func() {
+		s.reconcileRecoveredRuntimes(ctx)
+		require.NoError(t, s.flushRecoveredStops(ctx))
+	}
+	sweep()
+	require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+	require.Zero(t, recoveryTerminalCount(t, s, interruptedRun))
+	s.container.(*recoveredProbeContainer).state = "stopped"
+	sweep()
+	sweep()
+	require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+	require.NoError(t, nextChatTurn(store, t))
+}
+
+// An out-of-memory or dead container is reported as error, and a stop that had
+// failed before the turn was parked does not keep the chat blocked either.
+func TestParkedChatErrorEndsWithItsContainer(t *testing.T) {
+	for _, tc := range []struct{ name, container, stop string }{
+		{"dead container", "error", ""},
+		{"refused stop", "stopped", orchestrator.StopStateRefused},
+		{"unconfirmed stop", "stopped", orchestrator.StopStateUnconfirmed},
+	} {
+		for _, restart := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/restart=%v", tc.name, restart), func(t *testing.T) {
+				ctx := t.Context()
+				s, store, run := directChatErrorFixture(t)
+				if tc.stop != "" {
+					run.StopRequest = &orchestrator.RunStopRequest{Origin: orchestrator.ChatStopOrigin, At: time.Now(), State: tc.stop}
+					raw, err := json.Marshal(run)
+					require.NoError(t, err)
+					require.NoError(t, s.state.Set(ctx, "agent_runs", run.ID, raw))
+				}
+				if restart {
+					s.recoverOrphanedRuns(ctx)
+				}
+				s.reconcileRecoveredRuntimes(ctx)
+				require.NoError(t, s.flushRecoveredStops(ctx))
+				require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+				s.container.(*recoveredProbeContainer).state = tc.container
+				s.reconcileRecoveredRuntimes(ctx)
+				require.NoError(t, s.flushRecoveredStops(ctx))
+				require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+				require.NoError(t, nextChatTurn(store, t))
+			})
+		}
+	}
+}
+
+// Stop ends a parked turn, or says why it could not. It never frees the chat
+// while a process of the run may still work.
+func TestStopParkedChatError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     func(*recoveredProbeContainer)
+		stopped bool
+		reason  string
+		free    bool
+	}{
+		{"working agent", func(c *recoveredProbeContainer) { c.lives = true }, true, "", true},
+		{"ended agent", func(*recoveredProbeContainer) {}, false, ws.CancelReasonEnded, true},
+		{"helper left", func(c *recoveredProbeContainer) { c.left = "SOMETHING" }, false, ws.CancelReasonUnconfirmed, false},
+		{"unreadable runtime", func(c *recoveredProbeContainer) { c.err = errors.New("unavailable") }, false, ws.CancelReasonUnconfirmed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, store, _ := directChatErrorFixture(t)
+			tc.set(s.container.(*recoveredProbeContainer))
+			stopped, reason := s.stopDetachedChat(ctx, "stranger", "chat")
+			require.False(t, stopped)
+			require.Empty(t, reason)
+			stopped, reason = s.stopDetachedChat(ctx, "user", "chat")
+			require.Equal(t, tc.stopped, stopped)
+			require.Equal(t, tc.reason, reason)
+			if !tc.free {
+				require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+				require.Zero(t, recoveryTerminalCount(t, s, interruptedRun))
+				return
+			}
+			s.reconcileRecoveredRuntimes(ctx)
+			require.NoError(t, s.flushRecoveredStops(ctx))
+			require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+			require.NoError(t, nextChatTurn(store, t))
+		})
+	}
+}
+
+// The server can also die after the error was recorded and before the turn was
+// parked. Then the expired lease parks it, with the same unknown outcome.
+func TestChatErrorParkedByExpiredLease(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		ctx := t.Context()
+		s, store, _ := restartedChatServer(t, "ABSENT", true)
+		raw, err := s.state.Get(ctx, "agent_runs", interruptedRun)
+		require.NoError(t, err)
+		var run orchestrator.RunState
+		require.NoError(t, json.Unmarshal(raw, &run))
+		run.Status, run.ExecID = "error", "exec"
+		raw, err = json.Marshal(run)
+		require.NoError(t, err)
+		require.NoError(t, s.state.Set(ctx, "agent_runs", interruptedRun, raw))
+		if restart {
+			s.recoverOrphanedRuns(ctx)
+		}
+		s.reconcileRecoveredRuntimes(ctx)
+		require.NoError(t, s.flushRecoveredStops(ctx))
+		require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+		s.container.(*recoveredProbeContainer).state = "stopped"
+		s.reconcileRecoveredRuntimes(ctx)
+		require.NoError(t, s.flushRecoveredStops(ctx))
+		require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+		require.NoError(t, nextChatTurn(store, t))
 	}
 }

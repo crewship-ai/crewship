@@ -170,6 +170,12 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 		return false, ""
 	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
+	if errors.Is(err, orchestrator.ErrRunNotRecovered) {
+		var run orchestrator.RunState
+		if run, err = s.parkedChatRun(ctx, runID); err == nil {
+			err = s.orchestrator.StopParkedChatRun(ctx, run)
+		}
+	}
 	ended := errors.Is(err, orchestrator.ErrRunEndedUnstopped)
 	if err != nil && !ended {
 		if errors.Is(err, orchestrator.ErrRunNotRecovered) {
