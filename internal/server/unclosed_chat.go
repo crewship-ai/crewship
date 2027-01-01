@@ -170,7 +170,8 @@ func (s *Server) publishTurnEnd(chatID string) {
 }
 
 // savedReply looks for what the chat already shows of runID: any word about it,
-// and whether that is the whole reply.
+// and whether that is the whole reply. A word that recovery itself saved does not
+// count as shown: whoever saved it also tells the open pages about it.
 func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, finished bool) {
 	if s.convStore == nil {
 		return false, false
@@ -184,7 +185,7 @@ func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, f
 			continue
 		}
 		failed := len(m.Parts) > 0 && m.Parts[len(m.Parts)-1].Type == "error"
-		shown = true
+		shown = shown || m.ID != "msg_recovery_"+runID
 		finished = finished || m.Role == conversation.RoleAssistant && !failed
 	}
 	return shown, finished
