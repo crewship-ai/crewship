@@ -62,12 +62,17 @@ func TestQueueWait_ARefusalDropsTheOtherRunsFrames(t *testing.T) {
 	}
 }
 
-// A frame without a channel still announces a close, not a refused send.
+// A denied subscription and a closing connection are not a refused send.
 func TestSendRefused_LeavesAClosingConnectionAlone(t *testing.T) {
 	if err, ok := sendRefused(frameOf(t, wsproto.ServerMessage{Type: "error", Payload: map[string]string{"message": "token expired"}})); ok {
 		t.Errorf("a connection error was read as a refused send: %v", err)
 	}
-	if err, ok := sendRefused(frameOf(t, wsproto.ServerMessage{Type: "error", Channel: "session:chat1", Payload: map[string]string{"message": "access denied"}})); !ok || !strings.Contains(err.Error(), "access denied") || cli.ExitCodeFor(err) == cli.ExitBusy {
+	denied := map[string]string{"message": "access denied"}
+	if err, ok := sendRefused(frameOf(t, wsproto.ServerMessage{Type: "error", Channel: "session:chat1", Payload: denied})); ok {
+		t.Errorf("a denied subscription was read as a refused send: %v", err)
+	}
+	denied["code"] = wsproto.SendRefusedCode
+	if err, ok := sendRefused(frameOf(t, wsproto.ServerMessage{Type: "error", Channel: "session:chat1", Payload: denied})); !ok || !strings.Contains(err.Error(), "access denied") || cli.ExitCodeFor(err) == cli.ExitBusy {
 		t.Errorf("refused send: %v %v", err, ok)
 	}
 }

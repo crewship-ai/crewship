@@ -293,30 +293,34 @@ func (c *Client) costVisibleFrame(authorizer ChannelAuthorizer, msg []byte) ([]b
 // the same reader that already surfaces auth rejections (#1386); "error" is kept
 // for back-compat with existing consumers (e.g. the dashboard) that key on it.
 func (c *Client) sendError(channel, msg string) {
-	c.safeSend(errorFrame(channel, msg, ""))
+	c.safeSend(errorFrame(channel, msg))
 }
 
 // sendRefusedError is sendError for one refused send_message. It names the send
 // by the client_message_id it carried, so a client with several unconfirmed
-// messages gives back the refused one and no other. Older clients ignore it.
+// messages gives back the refused one and no other. SendRefusedCode tells it from
+// the other errors of the same channel, such as a denied subscription. Older
+// clients ignore both.
 func (c *Client) sendRefusedError(channel, msg, clientMessageID string) {
-	c.safeSend(errorFrame(channel, msg, clientMessageID))
+	payload := map[string]string{"message": msg, "error": msg, "code": SendRefusedCode}
+	if clientMessageID != "" {
+		payload["client_message_id"] = clientMessageID
+	}
+	resp, _ := json.Marshal(ServerMessage{Type: "error", Channel: channel, Payload: payload})
+	c.safeSend(resp)
 }
 
 // trySendError is sendError with a non-blocking enqueue (trySend). Hub
 // sweep/notify goroutines use it so one client's full send buffer can't
 // stall the shared loop; the frame is best-effort there.
 func (c *Client) trySendError(channel, msg string) {
-	c.trySend(errorFrame(channel, msg, ""))
+	c.trySend(errorFrame(channel, msg))
 }
 
 // errorFrame builds the unified error frame shared by sendError/trySendError.
 // See sendError for why the reason appears under both "message" and "error".
-func errorFrame(channel, msg, clientMessageID string) []byte {
+func errorFrame(channel, msg string) []byte {
 	payload := map[string]string{"message": msg, "error": msg}
-	if clientMessageID != "" {
-		payload["client_message_id"] = clientMessageID
-	}
 	resp, _ := json.Marshal(ServerMessage{
 		Type:    "error",
 		Channel: channel,

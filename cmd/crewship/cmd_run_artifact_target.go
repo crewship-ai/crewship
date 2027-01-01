@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -99,17 +100,26 @@ func isCrewCapacity(meta any) bool {
 	return isServerCapacity(meta) && metaStr(eventMeta(meta), wsproto.CapacityScopeKey) == wsproto.CapacityScopeCrew
 }
 
-// sendRefused reads the frame that answers a refused send: type "error" on the
-// chat's or the agent's channel. The connection stays open, and when the chat is
-// working, the next frames are somebody else's answer. A frame without a channel
-// announces that the connection closes (cli.CloseReason).
+// sendRefused reads the error frame that answers a refused send. The connection
+// stays open, and when the chat is working, the next frames are another run's
+// answer. Other error frames are not about the send: a denied subscription, or a
+// connection that closes (cli.CloseReason). A server older than SendRefusedCode
+// is understood in the one case that used to lose a message.
 func sendRefused(msg *cli.WSMessage) (error, bool) {
 	if msg == nil || msg.Type != "error" || msg.Channel == "" {
 		return nil, false
 	}
+	var payload struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(msg.Payload, &payload)
 	reason, _ := cli.CloseReason(msg)
 	reason = sanitizeTerminal(reason)
-	if strings.Contains(reason, "already being processed") {
+	working := strings.Contains(reason, "already being processed")
+	if !working && payload.Code != wsproto.SendRefusedCode {
+		return nil, false
+	}
+	if working {
 		return agentBusyError("the agent is still answering in this chat, so your message was not sent. Send it again when it has finished, or add --queue-if-busy to run it next"), true
 	}
 	return fmt.Errorf("the server refused the message: %s", reason), true
