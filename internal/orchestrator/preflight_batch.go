@@ -61,7 +61,9 @@ const (
 	preflightStepClaudeConfig   = "claude-config"
 	preflightStepMCPConfig      = "mcp-config"
 	preflightStepSkillsPrune    = "skills-prune"
-	preflightStepCrewManifest   = "crew-manifest"
+	// preflightStepOpenCodeMCPValues writes what OPENCODE_CONFIG_CONTENT names.
+	preflightStepOpenCodeMCPValues = "opencode-mcp-values"
+	preflightStepCrewManifest      = "crew-manifest"
 
 	// preflightStepMarker prefixes the line each step prints before it runs,
 	// so the captured output reads as a transcript of what the run actually

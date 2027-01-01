@@ -2513,7 +2513,16 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.reportStdioMCPCredentialFindings(ctx, req)
 		o.reportUndeliveredMCPBindings(ctx, req)
 		o.reportMCPConfigNotices(ctx, req)
-		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
+		var err error
+		if req.CLIAdapter == "OPENCODE" && bedrockRun(req) {
+			var withMCP []string
+			if withMCP, err = addOpenCodeMCPToEnv(ctx, batch, req.ContainerID, req, env, o.loggerForRun(req)); err == nil {
+				env = withMCP
+			}
+		} else {
+			err = mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req))
+		}
+		if err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
 				return nil, "", fmt.Errorf("inject MCP config (%s): %w", req.CLIAdapter, err)
@@ -2590,6 +2599,15 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		}
 		o.failRun(ctx, req, runID, "error")
 		return nil, "", fmt.Errorf("deliver %s login for %s: %w", req.CLIAdapter, req.AgentSlug, flushErr)
+	}
+	if batch.stepFailed(preflightStepOpenCodeMCPValues) {
+		// Without the files the servers would be called with empty headers and
+		// arguments. An earlier read probe may already have flushed the step.
+		if flushErr == nil {
+			flushErr = errors.New("the step failed in an earlier preflight batch")
+		}
+		o.failRun(ctx, req, runID, "error")
+		return nil, "", fmt.Errorf("the MCP server settings of %s could not be written into the container: %w", req.AgentSlug, flushErr)
 	}
 	if hasMCP && batch.stepFailed(preflightStepMCPConfig) {
 		o.failRun(ctx, req, runID, "error")
