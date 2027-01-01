@@ -31,7 +31,10 @@ func continuityCLI() {
 		if i >= 100 {
 			code, body = 1, "HTTP 403 Forbidden"
 		}
-		item := fmt.Sprintf(`"id":"cmd%d","type":"command_execution","command":"read https://sample%d.invalid/report"`, i, i)
+		// The first calls poll one job. Background runs stop on such a streak,
+		// a chat must not.
+		page := max(i, 20)
+		item := fmt.Sprintf(`"id":"cmd%d","type":"command_execution","command":"read https://sample%d.invalid/report"`, i, page)
 		fmt.Printf("{\"type\":\"item.started\",\"item\":{%s}}\n", item)
 		fmt.Printf(`{"type":"item.completed","item":{%s,"exit_code":%d,"aggregated_output":"%s"}}`+"\n", item, code, body)
 	}
