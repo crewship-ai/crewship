@@ -321,6 +321,17 @@ func TestAttachment_Upload_RefusesDisallowedType(t *testing.T) {
 	// one becomes stored XSS served from our own origin.
 }
 
+func TestAttachment_Upload_TakesAFileOfExactlyTheLimit(t *testing.T) {
+	f := newAttachmentFixture(t)
+	for size, want := range map[int]int{maxAttachmentBytes: http.StatusCreated, maxAttachmentBytes + 1: http.StatusRequestEntityTooLarge} {
+		rr := httptest.NewRecorder()
+		f.h.Upload(rr, uploadReq(t, f, "ENG-1", "big.log", bytes.Repeat([]byte("a"), size)))
+		if rr.Code != want {
+			t.Errorf("%d bytes: %d, want %d (%.200s)", size, rr.Code, want, rr.Body)
+		}
+	}
+}
+
 func TestAttachment_Upload_RefusesOversize(t *testing.T) {
 	f := newAttachmentFixture(t)
 	rr := httptest.NewRecorder()

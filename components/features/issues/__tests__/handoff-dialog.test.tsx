@@ -70,6 +70,31 @@ describe("Hand off dialog", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
 
+  it("takes no more text while the handoff is on its way", async () => {
+    let answer: (v: unknown) => void = () => {}
+    fetchMock.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    render(<Harness open={{ kind: "handoff", to: "person" }} />)
+    fireEvent.click(screen.getByText("open"))
+    await pickWho(/Petra/)
+    const note = within(dialog()).getByLabelText(/Note \(required\)/)
+    fireEvent.change(note, { target: { value: "Please verify" } })
+    fireEvent.click(primary("Hand off"))
+    await waitFor(() => expect(note).toBeDisabled())
+    answer({ ok: false, status: 500, json: async () => ({ detail: "Try later" }) })
+    await waitFor(() => expect(note).toBeEnabled())
+    expect(note).toHaveValue("Please verify")
+  })
+
+  it.each([["submit", /What you did/, "Submit result"], ["request_changes", /What should change/, "Send back"]] as const)("%s takes no more text while it is on its way", async (kind, label, button) => {
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    render(<Harness open={{ kind } as Exclude<WorkDialog, null>} runWorkflow={() => new Promise(() => {})} />)
+    fireEvent.click(screen.getByText("open"))
+    const note = within(dialog()).getByLabelText(label)
+    fireEvent.change(note, { target: { value: "Text" } })
+    fireEvent.click(primary(button))
+    await waitFor(() => expect(note).toBeDisabled())
+  })
+
   it("a refused handoff keeps the note, refreshes the page and says why", async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 409, json: async () => ({ detail: "Work changed. Refresh before transferring." }) })
     const changed = vi.fn().mockResolvedValue(undefined)

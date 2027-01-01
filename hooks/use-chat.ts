@@ -3602,6 +3602,12 @@ export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your pre
 
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
 
+/** What the server says of a queued message it did not change. Any other code means it could not tell. */
+const QUEUE_REFUSAL: Record<string, string> = {
+  not_author: "Only the author can change a queued message.",
+  not_found: "That queued message is no longer in the queue.",
+}
+
 /** Queue state and verbs for one session. handleFrame consumes queue frames and reports whether it did. */
 export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }, scope = sessionId, unconfirmed?: { handOver: (send: UnconfirmedSend) => boolean; userId?: string }) {
   const [state, setState] = useState<ChatQueueState>(() => emptyQueue(sessionId))
@@ -3709,7 +3715,7 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
         if (result.ok) pending.onRemoved()
       }
       if (!result.ok) {
-        toast.warning(result.error === "not_author" ? "Only the author can change a queued message." : "That queued message is no longer in the queue.")
+        toast.warning(QUEUE_REFUSAL[result.error ?? ""] ?? "The queue could not be read, so nothing was changed. Your message may still be waiting.")
         refresh()
       }
       return true

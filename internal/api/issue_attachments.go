@@ -190,8 +190,9 @@ func (h *AttachmentHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// MaxBytesReader before ParseMultipartForm: the reader is what makes an
-	// oversized body fail at the cap instead of after it has been buffered.
-	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes)
+	// oversized body fail at the cap instead of after it has been buffered. The
+	// file itself is measured below, so the form around it gets its own room.
+	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes+maxAttachmentEnvelope)
 	if err := r.ParseMultipartForm(maxAttachmentBytes); err != nil {
 		// "too large" and "malformed" are different problems with different
 		// fixes, and collapsing them sends someone who sent a broken form off to
