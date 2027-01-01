@@ -418,6 +418,22 @@ func TestStartIssue_DoesNotRepeatAnEarlierRequest(t *testing.T) {
 	}
 }
 
+// The run that had the request failed, so the request is still what to do.
+func TestStartIssue_KeepsARequestWhoseRunFailed(t *testing.T) {
+	for _, stage := range []string{"failed", "superseded"} {
+		t.Run(stage, func(t *testing.T) {
+			f := setupMentionFixture(t)
+			f.comment(t, "DELETE THE OLD ROWS")
+			execOrFatal(t, f.db, `UPDATE mission_comments SET created_at='2026-01-01T00:00:00Z' WHERE mission_id=?`, f.missionID)
+			start := reopened(t, f, "2026-01-02T00:00:00Z")
+			execOrFatal(t, f.db, `UPDATE issue_executions SET stage=? WHERE id='previous'`, stage)
+			if task := start(); !strings.Contains(task, "DELETE THE OLD ROWS") {
+				t.Errorf("corrective task = %q", task)
+			}
+		})
+	}
+}
+
 // A start whose tasks could not be reset used to report success and do nothing.
 func TestStartIssue_AFailedResetIsNotASuccess(t *testing.T) {
 	f := setupMentionFixture(t)

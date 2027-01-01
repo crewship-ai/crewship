@@ -456,8 +456,8 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	if taskCount > 0 && pendingTasks == 0 {
 		// Only a person who may direct the agent can say what to correct, and
-		// only since the last start: what was asked before it is done. Every other
-		// comment still reaches the agent in the discussion of its brief.
+		// only since the last start that finished: what was asked before it is
+		// done. Every other comment still reaches the agent in the discussion.
 		comment, err := latestDirectingComment(r.Context(), tx, missionID, executionID, delegateAgentID.String, wsID)
 		if err != nil {
 			internalError(w, r, h.logger, "start: last comment", err)
@@ -512,12 +512,13 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "IN_PROGRESS", "identifier": ident})
 }
 
-// latestDirectingComment is the newest comment written since the start before
-// executionID whose author may give this agent work, or nothing. See
-// runauthority.CommentMayDirect for who that is.
+// latestDirectingComment is the newest comment whose author may give this agent
+// work and which no finished run had yet, or nothing. A run that failed or was
+// stopped leaves its comment open; executionID is the run that starts now. See
+// runauthority.CommentMayDirect for who may direct.
 func latestDirectingComment(ctx context.Context, tx *sql.Tx, missionID, executionID, agentID, workspaceID string) (string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,body FROM mission_comments WHERE mission_id=? AND author_type='user'
- AND created_at>=COALESCE((SELECT MAX(created_at) FROM issue_executions WHERE mission_id=? AND id<>?),'')
+ AND created_at>=`+runauthority.LastFinishedStart+`
  ORDER BY created_at DESC,rowid DESC LIMIT 50`, missionID, missionID, executionID)
 	if err != nil {
 		return "", err
