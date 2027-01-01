@@ -124,12 +124,16 @@ answer() { if [ "$2" = 0 ]; then echo "$1=yes"; else echo "$1=no"; fi; }
 [ -d "$p" ]; answer alive $?
 tr '\0' '\n' 2>/dev/null < "$p/cmdline" | grep -q "$value"; answer cmdline $?
 { tr '\0' '\n' < "$p/environ" | grep -q "$value"; } 2>/dev/null; answer environ $?
-( exec 4< "$p/mem" ) 2>/dev/null; answer memory $?
+{ true 4< "$p/mem"; } 2>/dev/null; answer memory $?
+sleep 30 > /dev/null 2>&1 < /dev/null &
+child=$!
+{ true 4< "/proc/$child/mem"; } 2>/dev/null; answer child_memory $?
+kill -KILL "$child" 2>/dev/null
 { grep -q "$value" < "$p/fd/3"; } 2>/dev/null; answer open_file $?
 { grep -q "$value" < "$f"; } 2>/dev/null; answer own_file $?
 kill -WINCH `+pid+` 2>/dev/null; answer signal $? # a real signal: AppArmor lets signal 0 pass
 `)
-		if len(got) != 7 || got["alive"] != "yes" {
+		if len(got) != 8 || got["alive"] != "yes" {
 			t.Fatalf("questions as %s were not answered: %v", user, got)
 		}
 		return got
@@ -142,7 +146,10 @@ kill -WINCH `+pid+` 2>/dev/null; answer signal $? # a real signal: AppArmor lets
 		t.Helper()
 		pid := hold(sidecar, "/tmp/isolation-1002")
 		own := ask(sidecar, pid, "/tmp/isolation-1002")
-		for _, what := range []string{"environ", "open_file", "own_file", "signal"} {
+		// The kernel may keep a process out of the memory of any other that it
+		// did not start, also as the same user. So the control for memory is a
+		// child of the asking process.
+		for _, what := range []string{"environ", "child_memory", "open_file", "own_file", "signal"} {
 			if own[what] != "yes" {
 				missing = append(missing, what)
 			}

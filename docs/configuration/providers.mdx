@@ -84,9 +84,7 @@ If it contains `//&crun` and the profile lacks a rule for it:
   still finish.
 - The time limits of an agent's own commands and of a routine's script steps may
   not end the command either.
-- Crewship cannot read the environment of other processes in the container, which
-  is how it recognises a command that has left the agent's process tree. Stop can
-  then say that a command may still finish although it has already ended.
+- Stop can say that a command may still finish although it has already ended.
 
 Agents still cannot read the credentials Crewship holds in the same container.
 Those belong to another user, which separates them with or without the profile.
