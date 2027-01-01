@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -118,71 +121,82 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 		{name: "no record", phase: "confirmed", status: "CANCELLED"},
 		{name: "unreadable record", phase: "confirmed", corrupt: `{"id":7,"agent_id":"agent"`, status: "CANCELLED"},
 	} {
-		start := func(t *testing.T) (*Server, *work.Store, *crewLookupContainer) {
-			s, store, container := unclosedChat(t, tc.phase, tc.edit)
-			if tc.corrupt != "" {
-				require.NoError(t, s.state.Set(t.Context(), "agent_runs", interruptedRun, []byte(tc.corrupt)))
+		// The ledger opens a turn before the journal records its start, so a
+		// server can die, or fail to write it, in between.
+		for _, started := range []bool{true, false} {
+			name := tc.name
+			if !started {
+				name += ", start not recorded"
 			}
-			if tc.reply {
-				appendTurn(t, s, wholeReply)
-			}
-			require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
-			return s, store, container
-		}
-		closed := func(t *testing.T, s *Server, store *work.Store) {
-			p, _, err := store.RunProjection(t.Context(), interruptedRun)
-			require.NoError(t, err)
-			require.True(t, p.Ready)
-			require.Equal(t, tc.status, p.Status)
-			texts := chatTexts(t, s)
-			if tc.reply || tc.stopped {
-				require.NotContains(t, texts, unknownResultChatMessage)
-			} else {
-				require.Contains(t, texts, unknownResultChatMessage)
-			}
-			recoveryPass(t, s)
-			require.Equal(t, texts, chatTexts(t, s), "a second pass adds nothing")
-			if tc.status == "CANCELLED" {
-				require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
-			}
-			require.NotEqual(t, chatrunstate.Running, chatStateOf(t, s, false).Status)
-			require.NoError(t, nextChatTurn(store, t))
-		}
-		t.Run(tc.name+"/recovery", func(t *testing.T) {
-			s, store, container := start(t)
-			recoveryPass(t, s)
-			if !tc.atOnce {
-				require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork, "the container still runs")
-				container.state = "stopped"
-				recoveryPass(t, s)
-			}
-			closed(t, s, store)
-		})
-		t.Run(tc.name+"/restart", func(t *testing.T) {
-			s, store, container := start(t)
-			container.state = "stopped"
-			s.recoverOrphanedRuns(t.Context())
-			recoveryPass(t, s)
-			require.NoError(t, nextChatTurn(store, t))
-		})
-		t.Run(tc.name+"/Stop", func(t *testing.T) {
-			s, store, _ := start(t)
-			stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
-			require.Equal(t, tc.stopped, stopped)
-			if !tc.stopped {
-				require.Equal(t, ws.CancelReasonEnded, reason)
-			}
-			closed(t, s, store)
-		})
-		if !tc.atOnce {
-			t.Run(tc.name+"/Stop without proof", func(t *testing.T) {
-				s, store, container := start(t)
-				container.err = errors.New("unavailable")
-				stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
-				require.False(t, stopped)
-				require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+			start := func(t *testing.T) (*Server, *work.Store, *crewLookupContainer) {
+				s, store, container := unclosedChat(t, tc.phase, tc.edit)
+				if !started {
+					mustExec(t, s.db, `DELETE FROM journal_entries WHERE id='start'`)
+				}
+				if tc.corrupt != "" {
+					require.NoError(t, s.state.Set(t.Context(), "agent_runs", interruptedRun, []byte(tc.corrupt)))
+				}
+				if tc.reply {
+					appendTurn(t, s, wholeReply)
+				}
 				require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+				return s, store, container
+			}
+			closed := func(t *testing.T, s *Server, store *work.Store) {
+				p, _, err := store.RunProjection(t.Context(), interruptedRun)
+				require.NoError(t, err)
+				require.True(t, p.Ready)
+				require.Equal(t, tc.status, p.Status)
+				texts := chatTexts(t, s)
+				if tc.reply || tc.stopped {
+					require.NotContains(t, texts, unknownResultChatMessage)
+				} else {
+					require.Contains(t, texts, unknownResultChatMessage)
+				}
+				recoveryPass(t, s)
+				require.Equal(t, texts, chatTexts(t, s), "a second pass adds nothing")
+				if tc.status == "CANCELLED" {
+					require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+				}
+				require.NotEqual(t, chatrunstate.Running, chatStateOf(t, s, false).Status)
+				require.NoError(t, nextChatTurn(store, t))
+			}
+			t.Run(name+"/recovery", func(t *testing.T) {
+				s, store, container := start(t)
+				recoveryPass(t, s)
+				if !tc.atOnce {
+					require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork, "the container still runs")
+					container.state = "stopped"
+					recoveryPass(t, s)
+				}
+				closed(t, s, store)
 			})
+			t.Run(name+"/restart", func(t *testing.T) {
+				s, store, container := start(t)
+				container.state = "stopped"
+				s.recoverOrphanedRuns(t.Context())
+				recoveryPass(t, s)
+				require.NoError(t, nextChatTurn(store, t))
+			})
+			t.Run(name+"/Stop", func(t *testing.T) {
+				s, store, _ := start(t)
+				stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+				require.Equal(t, tc.stopped, stopped)
+				if !tc.stopped {
+					require.Equal(t, ws.CancelReasonEnded, reason)
+				}
+				closed(t, s, store)
+			})
+			if !tc.atOnce {
+				t.Run(name+"/Stop without proof", func(t *testing.T) {
+					s, store, container := start(t)
+					container.err = errors.New("unavailable")
+					stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+					require.False(t, stopped)
+					require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+					require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+				})
+			}
 		}
 	}
 }
@@ -283,4 +297,136 @@ func TestCapturedRunIsLeftToItsCapture(t *testing.T) {
 			require.Equal(t, []string{"done"}, chatTexts(t, s))
 		})
 	}
+}
+
+// breakTranscript makes the chat unreadable and returns what repairs it.
+func breakTranscript(t *testing.T, s *Server) (repair func()) {
+	t.Helper()
+	var file string
+	require.NoError(t, filepath.WalkDir(s.cfg.Storage.BasePath, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() == "chat.jsonl" {
+			file = path
+		}
+		return err
+	}))
+	require.NotEmpty(t, file)
+	require.NoError(t, os.Rename(file, file+".kept"))
+	require.NoError(t, os.Mkdir(file, 0o755))
+	_, err := s.convStore.ReadTail(t.Context(), "chat", 10)
+	require.Error(t, err)
+	return func() {
+		require.NoError(t, os.Remove(file))
+		require.NoError(t, os.Rename(file+".kept", file))
+	}
+}
+
+// A chat that cannot be read right now does not prove that its reply is missing.
+func TestUnreadableChatDelaysItsClosing(t *testing.T) {
+	t.Run("finished run", func(t *testing.T) {
+		s, store, _ := unclosedChat(t, "confirmed", func(r *orchestrator.RunState) { r.Status, r.ExecID = "completed", "exec" })
+		appendTurn(t, s, wholeReply)
+		repair := breakTranscript(t, s)
+		err := s.closeUnclosedTurns(t.Context())
+		repair()
+		require.Error(t, err)
+		require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+		recoveryPass(t, s)
+		p, _, err := store.RunProjection(t.Context(), interruptedRun)
+		require.NoError(t, err)
+		require.Equal(t, "COMPLETED", p.Status)
+		require.Equal(t, []string{"done"}, chatTexts(t, s))
+	})
+	t.Run("notice of an unknown result", func(t *testing.T) {
+		s, _, container := unclosedChat(t, "confirmed", func(r *orchestrator.RunState) { r.Status, r.ExecID = "error", "exec" })
+		appendTurn(t, s, wholeReply)
+		container.state = "stopped"
+		require.NoError(t, s.closeUnclosedTurns(t.Context()))
+		s.reconcileRecoveredRuntimes(t.Context())
+		repair := breakTranscript(t, s)
+		err := s.flushRecoveredStops(t.Context())
+		repair()
+		require.Error(t, err)
+		require.NoError(t, s.flushRecoveredStops(t.Context()))
+		require.Equal(t, []string{"done"}, chatTexts(t, s))
+		require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+	})
+}
+
+// A turn whose start is not recorded is not closed as long as somebody works on it.
+func TestUnrecordedStartIsNotClosedUnderItsOwner(t *testing.T) {
+	s, store, container := unclosedChat(t, "confirmed", func(r *orchestrator.RunState) { r.Status, r.ExecID = "error", "exec" })
+	mustExec(t, s.db, `DELETE FROM journal_entries WHERE id='start'`)
+	container.state = "stopped"
+	require.NoError(t, s.closeUnclosedTurns(t.Context()))
+	s.reconcileRecoveredRuntimes(t.Context())
+	slot := &slotHandler{busy: true}
+	s.SetChatHandler(slot)
+	require.NoError(t, s.flushRecoveredStops(t.Context()))
+	require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+	require.Zero(t, recoveryTerminalCount(t, s, interruptedRun))
+	slot.busy = false
+	require.NoError(t, s.flushRecoveredStops(t.Context()))
+	require.NoError(t, nextChatTurn(store, t))
+}
+
+// stuckLookup never answers which container a crew has.
+type stuckLookup struct {
+	*crewLookupContainer
+	release chan struct{}
+}
+
+func (c *stuckLookup) FindCrewContainer(ctx context.Context, _, _ string) (string, bool, error) {
+	select {
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	case <-c.release:
+		return "", false, errors.New("released by the test")
+	}
+}
+
+// A container engine that does not answer must not stop the recovery of
+// everything else, nor keep the same turn in front of all others.
+func TestStuckContainerEngineDoesNotHoldRecovery(t *testing.T) {
+	s, store, container := unclosedChat(t, "confirmed", nil)
+	stuck := &stuckLookup{crewLookupContainer: container, release: make(chan struct{})}
+	s.container = stuck
+	now := time.Now().UTC().Format(time.RFC3339)
+	mustExec(t, s.db, `INSERT INTO agents (id, workspace_id, name, slug, status, created_at, updated_at) VALUES ('agent2','ws','Agent 2','agent2','RUNNING',?,?)`, now, now)
+	mustExec(t, s.db, `INSERT INTO chats (id, workspace_id, agent_id, message_count, created_at, updated_at) VALUES ('chat2','ws','agent2',1,?,?)`, now, now)
+	other := work.HostChatRequest{RunID: "msg_zz_other", WorkspaceID: "ws", AgentID: "agent2", ChatID: "chat2", UserID: "user", TriggerMessageID: "other"}
+	_, _, err := store.BeginHostChat(t.Context(), other)
+	require.NoError(t, err)
+	for _, phase := range []string{"request", "started"} {
+		require.NoError(t, store.HostChatPhase(t.Context(), other.RunID, phase))
+	}
+	raw, err := json.Marshal(orchestrator.RunState{ID: other.RunID, WorkspaceID: "ws", AgentID: "agent2", AgentSlug: "agent2", ContainerID: "runtime", ChatID: "chat2", Status: "completed", ExecID: "exec", StartedAt: time.Now()})
+	require.NoError(t, err)
+	require.NoError(t, s.state.Set(t.Context(), "agent_runs", other.RunID, raw))
+	require.NoError(t, s.inheritOpenChats(t.Context()))
+	for range 2 {
+		done := make(chan struct{})
+		go func() { defer close(done); _ = s.closeUnclosedTurns(t.Context()) }()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			close(stuck.release)
+			<-done
+			t.Fatal("the pass waits for the container engine")
+		}
+	}
+	p, _, err := store.RunProjection(t.Context(), other.RunID)
+	require.NoError(t, err)
+	require.True(t, p.Ready, "the other turn never had its turn")
+	require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+}
+
+// When nobody can tell whether a turn holds the chat, the stop is not answered
+// with "nothing is running".
+func TestStopThatCannotLookIsUnconfirmed(t *testing.T) {
+	s, _, _ := unclosedChat(t, "confirmed", nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	stopped, reason := s.stopDetachedChat(ctx, "user", "chat")
+	require.False(t, stopped)
+	require.Equal(t, ws.CancelReasonUnconfirmed, reason)
 }
