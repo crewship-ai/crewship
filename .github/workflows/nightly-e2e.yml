@@ -22,7 +22,7 @@ name: Nightly E2E
 # crews and all seven agents rendered — and 52 tests still failed, because
 # they assert UI that has since changed or moved:
 #
-#   * `crews-redesign.spec.ts` (5 pass / 11 fail) expects `Status:` / `Role:`
+#   * `crews-redesign.spec.ts` (5 pass / 11 fail, since repaired) expected `Status:` / `Role:`
 #     filter buttons in the /crews sub-bar. Today's sub-bar has `+ Crew`,
 #     `+ Agent` and a search box, and no such filters.
 #   * `crew-privilege-controls.spec.ts` (0/6) and `crew-provisioning.spec.ts`
@@ -146,6 +146,8 @@ env:
     e2e/routine-reliability-editor.spec.ts
     e2e/provider-login-onboarding.spec.ts
     e2e/create-crew-wizard.spec.ts
+    e2e/crews-real-workflow.spec.ts
+    e2e/crews-redesign.spec.ts
     e2e/routine-run-inputs.spec.ts
     e2e/shell-overflow.spec.ts
     e2e/slash-run-routine-chat.spec.ts
@@ -177,6 +179,10 @@ env:
   # manual-crews-walkthrough / mobile-crews / smoke, which the main config
   # does not even attempt (its `testIgnore`) because they walk deleted routes.
   #
+  # crews-redesign.spec.ts (15/15) and crews-real-workflow.spec.ts (11/11) were
+  # rewritten against the current UI in #6143 and moved to GATE_SPECS after six
+  # consecutive hosted nightlies passed every test in both.
+  #
   # a11y.spec.ts was moved to GATE_SPECS with the #1617 contrast fixes: it
   # measures 9/9 green against a freshly seeded instance under this exact
   # config (CI=1, workers=2, full seed), first standalone and then alongside
@@ -190,8 +196,6 @@ env:
     e2e/crew-journal.spec.ts
     e2e/crew-privilege-controls.spec.ts
     e2e/crew-provisioning.spec.ts
-    e2e/crews-real-workflow.spec.ts
-    e2e/crews-redesign.spec.ts
     e2e/crews-unification.spec.ts
     e2e/edge-cases.spec.ts
     e2e/full-integration.spec.ts
@@ -838,10 +842,9 @@ jobs:
 
           Known root causes at the time this job was added (24 of 78 main-config tests passed against a healthy seeded instance):
           - the /crews selection-driven canvas deleted \`/crews/agents/[id]/*\` and \`/crews/new\`; the specs in the old \`testIgnore\` list still walk them
-          - \`/crews\` no longer has \`Status:\` / \`Role:\` filter buttons (\`crews-redesign\`)
           - the crew explorer moved out of \`aside\` into \`main\`, so \`crew-privilege-controls\` and \`crew-provisioning\` die in shared setup
           - the legacy MCP connector catalog on \`/integrations\` is behind \`NEXT_PUBLIC_LEGACY_MCP_INTEGRATIONS\` (default off) (\`connectors\`)
-          - \`a11y\`, \`feedback\`, and \`feedback-ui\` have been repaired and promoted to GATE.
+          - \`a11y\`, \`feedback\`, \`feedback-ui\`, \`crews-redesign\`, and \`crews-real-workflow\` have been repaired and promoted to GATE.
 
           This issue is refreshed by every nightly run and auto-closes when the whole drift bucket is green."
 
