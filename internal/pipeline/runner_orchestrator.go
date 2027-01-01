@@ -799,6 +799,9 @@ func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID stri
 	var reason *string
 	if runErr != nil {
 		status = "FAILED"
+		if errors.Is(runErr, context.Canceled) && ctx.Err() != nil {
+			status = "CANCELLED"
+		}
 		message := runErr.Error()
 		reason = &message
 	}
