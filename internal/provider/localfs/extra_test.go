@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
-
 )
 
 func TestListRecursive_Tree(t *testing.T) {
