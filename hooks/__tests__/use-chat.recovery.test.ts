@@ -247,3 +247,165 @@ describe("Stop after a reload into a running turn", () => {
     expect(socket.send.mock.calls.some(([frame]) => (frame as { type: string }).type === "cancel_message")).toBe(false)
   })
 })
+
+it.each([true, false])("keeps the answer that beat Stop (cancelled=%s)", cancelled => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", runId: "r", held: true, revision: 1, partialSaved: false } }))
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "cancel_message")!
+  act(() => f.result.current.loadHistory([question, answer], { revision: 2, runState: { status: "completed", runId: "r", revision: 2, partialSaved: false } }))
+  act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled, reason: "stop_unconfirmed" } }))
+  runState({ status: "running", held_reason: "needs_reconciliation", run_id: "r", revision: 1 })
+  expect(f.result.current.runState).toMatchObject({ status: "completed", revision: 2 })
+  expect(f.result.current.stopping).toBe(false)
+  expect(assistants(f).map(turn => turn.id)).toEqual(["a1"])
+})
+
+it("reads the current state after a held saved echo without replaying it", () => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question], { revision: 1 }))
+  socket.send.mockClear()
+  event("agent_busy", "Held", { status: "not_run", message_id: "u1", code: "held_for_reconciliation", work_id: "demo" })
+  expect(f.result.current.turns.at(-1)?.metadata?.code).toBe("held_for_reconciliation")
+  expect(f.reset).toHaveBeenCalledTimes(1)
+  runState({ status: "running", held_reason: "needs_reconciliation", run_id: "r", revision: 2 })
+  expect(f.result.current.resendNotRun("u1")).toBe(false)
+  runState({ status: "completed", run_id: "r", revision: 3 })
+  expect(socket.send.mock.calls.some(([frame]) => frame.type === "send_message")).toBe(false)
+})
+
+it("does not apply the old Stop to a different run at the same transcript revision", () => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", runId: "first", held: true, revision: 1, partialSaved: false } }))
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame).find(frame => frame.type === "cancel_message")
+  runState({ status: "running", run_id: "second", revision: 1 })
+  act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled: true } }))
+  expect(f.result.current.runState).toMatchObject({ status: "running", runId: "second" })
+  expect(f.result.current.stopping).toBe(false)
+})
+
+it.each([
+  { cancelled: true, done: false },
+  { cancelled: false, done: false },
+  { cancelled: false, done: true },
+])("settles Stop after a revision advance on the same streaming run ($cancelled, done=$done)", ({ cancelled, done }) => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([], { revision: 1 }))
+  act(() => { f.result.current.sendMessage("Hello") })
+  runState({ status: "running", run_id: "r", revision: 1 })
+  event("text", "Partial answer")
+  event("status", "Working")
+  socket.send.mockClear()
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame).find(frame => frame.type === "cancel_message")
+  expect(assistants(f).at(-1)?.cancelRequested).toBe(true)
+  runState({ status: "running", run_id: "r", revision: 2 })
+  if (done) event("done", "", { message_id: "a1" })
+  act(() => socket.message({ type: "cancel_result", payload: {
+    ...JSON.parse(cancel.payload), cancelled, reason: cancelled ? undefined : "stop_unconfirmed",
+  } }))
+  expect(f.result.current.stopping).toBe(false)
+  expect(assistants(f).at(-1)?.cancelRequested).toBeFalsy()
+  expect(f.result.current.runState).toMatchObject({ runId: "r", revision: 2, status: cancelled ? "stopped" : "running" })
+  expect(f.result.current.isStreaming).toBe(!cancelled && !done)
+  if (cancelled) expect(assistants(f).at(-1)?.turnState).toBe("cancelled")
+  else {
+    expect(f.result.current.runState?.stopState).toBe("unconfirmed")
+    expect(socket.send.mock.calls.some(([frame]) => frame.type === "resume")).toBe(true)
+    if (done) expect(assistants(f).at(-1)?.id).toBe("a1")
+  }
+})
+
+function begin(seq: number) {
+  act(() => socket.message({ type: "run_begin", channel: "session:s", seq }))
+}
+function pressStop(f: ReturnType<typeof setup>) {
+  socket.send.mockClear()
+  act(() => f.result.current.stopGeneration())
+  const cancel = socket.send.mock.calls.map(([frame]) => frame as { type: string; payload: string }).find(frame => frame.type === "cancel_message")!
+  return (cancelled: boolean) => act(() => socket.message({ type: "cancel_result", payload: { ...JSON.parse(cancel.payload), cancelled } }))
+}
+/** A chat whose previous run "old" completed, with a second message just sent. */
+function secondTurn() {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question, answer], { revision: 2, runState: { status: "completed", runId: "old", revision: 2, partialSaved: false } }))
+  act(() => { f.result.current.sendMessage("Second") })
+  return f
+}
+
+describe("which run a confirmed Stop belongs to", () => {
+  it.each([
+    { begun: true, done: false },
+    { begun: true, done: true },
+    { begun: false, done: false },
+  ])("stops the run whose ID arrives only after Stop (begun=$begun, done=$done)", ({ begun, done }) => {
+    const f = secondTurn()
+    if (begun) { begin(50); event("text", "Partial") }
+    const settle = pressStop(f)
+    if (!begun) begin(50)
+    runState({ status: "running", run_id: "new", revision: 3 })
+    if (done) event("done")
+    settle(true)
+    expect(f.result.current.runState).toMatchObject({ status: "stopped", runId: "new" })
+    expect(f.result.current.isStreaming).toBe(false)
+    expect(f.result.current.stopping).toBe(false)
+    expect(assistants(f).at(-1)?.turnState).toBe("cancelled")
+    expect(assistants(f).at(-1)?.cancelRequested).toBeFalsy()
+  })
+
+  it("stops a run reported by history when its run_begin is replayed after Stop", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", runId: "r", revision: 1, partialSaved: false } }))
+    const settle = pressStop(f)
+    begin(50)
+    settle(true)
+    expect(f.result.current.runState).toMatchObject({ status: "stopped", runId: "r" })
+  })
+
+  it.each([
+    { named: false, reported: true },
+    { named: false, reported: false },
+    { named: true, reported: true },
+    { named: true, reported: false },
+  ])("leaves a run that began after Stop running (first named=$named, next reported=$reported)", ({ named, reported }) => {
+    const f = secondTurn()
+    begin(50)
+    if (named) runState({ status: "running", run_id: "first", revision: 3 })
+    event("text", "Partial")
+    const settle = pressStop(f)
+    begin(60)
+    if (reported) runState({ status: "running", run_id: "next", revision: 4 })
+    settle(true)
+    expect(f.result.current.runState?.status).toBe("running")
+    expect(f.result.current.stopping).toBe(false)
+    expect(f.result.current.isStreaming).toBe(true)
+    expect(assistants(f).some(turn => turn.turnState === "cancelled")).toBe(false)
+  })
+
+  it("leaves the next run going when the stopped run, known only from run_state, was already done", () => {
+    const f = setup()
+    act(() => f.result.current.loadHistory([question], { revision: 1 }))
+    runState({ status: "running", run_id: "first", revision: 1 })
+    const settle = pressStop(f)
+    event("done")
+    begin(60)
+    settle(true)
+    event("text", "Next answer")
+    event("done", "", { message_id: "a2" })
+    expect(f.result.current.runState?.status).toBe("completed")
+    expect(f.result.current.stopping).toBe(false)
+    expect(assistants(f).at(-1)?.id).toBe("a2")
+    expect(assistants(f).at(-1)?.parts.map(part => part.content)).toEqual(["Next answer"])
+  })
+})
+
+it("does not give a run that just began the id of the run before it", () => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question, answer], { revision: 1, runState: { status: "completed", runId: "before", revision: 1, partialSaved: false } }))
+  act(() => socket.message({ type: "run_begin", channel: "session:s", seq: 1, payload: { from_seq: 0, seq: 1 } }))
+  expect(f.result.current.runState?.status).toBe("running")
+  expect(f.result.current.runState?.runId).toBeUndefined()
+  runState({ status: "running", run_id: "next", revision: 1 })
+  expect(f.result.current.runState?.runId).toBe("next")
+})

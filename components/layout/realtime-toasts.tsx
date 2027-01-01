@@ -1,12 +1,13 @@
 "use client"
 
-import { useCallback, useRef } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { usePathname } from "next/navigation"
 import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { toast } from "@/lib/toast"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { apiFetch } from "@/lib/api-fetch"
+import { onChatRunCompleted } from "@/lib/chat-run-completed"
 import { isViewingAgentChat } from "@/lib/chat-viewing"
 
 function asString(v: unknown): string | undefined {
@@ -79,7 +80,20 @@ export function RealtimeToasts() {
     repeats.current.set(id, n)
     return n > 1 ? `${title} ×${n}` : title
   }
-  const onDismiss = (id: string) => () => { repeats.current.delete(id) }
+  // An agent toast may group failures from several conversations. Only a
+  // single identified failure can be retired by a confirmed chat result.
+  const failedRun = useRef(new Map<string, string>())
+  const onDismiss = (id: string) => () => {
+    repeats.current.delete(id)
+    failedRun.current.delete(id)
+  }
+  useEffect(() => onChatRunCompleted((agentId, runId) => {
+    const id = `run-failed:${agentId}`
+    if (failedRun.current.get(id) !== runId || repeats.current.get(id) !== 1) return
+    failedRun.current.delete(id)
+    repeats.current.delete(id)
+    toast.dismiss(id)
+  }), [])
 
   // The current workspace was deleted out from under this tab (#890). The
   // deleting tab redirects itself via onDelete; this catches every OTHER
@@ -124,6 +138,8 @@ export function RealtimeToasts() {
       if (asString(event.payload.status) === "CANCELLED") return
       const agent = runAgent(event.payload)
       const id = `run-failed:${asString(event.payload.agent_id) ?? agent}`
+      const runId = asString(event.payload.run_id)
+      if (runId && asString(event.payload.agent_id)) failedRun.current.set(id, runId)
       const timedOut = asString(event.payload.status) === "TIMEOUT"
       // No duration: a failure stays until it is closed (lib/toast). The
       // reason is not repeated here: raw errors belong to the run's own

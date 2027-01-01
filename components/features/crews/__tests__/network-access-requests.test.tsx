@@ -96,6 +96,9 @@ describe("network access request card in a chat", () => {
       request({ id: "old", host: "stale.example", state: "active", approved_at: iso(30 * 60 * 60_000) }),
     ])
     expect(await screen.findByText("fresh.example")).toBeTruthy()
+    expect(screen.getByText("fresh.example")).not.toBeVisible()
+    screen.getByText("Available sites (1)").click()
+    expect(screen.getByText("fresh.example")).toBeVisible()
     expect(screen.queryByText("stale.example")).toBeNull()
   })
 

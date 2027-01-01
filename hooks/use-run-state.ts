@@ -49,6 +49,21 @@ export function runStateView({ runState, isStreaming = false, agentName, canSend
   }
 }
 
+/**
+ * Whether a run has started and may still be going. "running" alone does not
+ * say so: a message refused for a missing login or a spent budget opens the
+ * stream too (run_begin). The server names a started run, says that it holds
+ * one or what became of its stop; a reply being written is one as well.
+ */
+export function runHasStarted(
+  runState: ChatRunState | null | undefined,
+  turns: readonly { role: string; isStreaming?: boolean; parts: readonly { type: string }[] }[],
+): boolean {
+  if (runState?.status === "running" && (runState.runId || runState.held || runState.stopState)) return true
+  const last = turns[turns.length - 1]
+  return last?.role === "assistant" && !!last.isStreaming && last.parts.some((part) => part.type !== "status" && part.type !== "error")
+}
+
 /** React wrapper of runStateView. */
 export function useRunState(input: RunStateViewInput): RunStateView {
   const { runState, isStreaming, agentName, canSend } = input

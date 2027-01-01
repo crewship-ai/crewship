@@ -18,6 +18,7 @@ import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/li
 import { AskSubmissionError, askSubmissionError } from "@/lib/ask-submission-error"
 import { ASK_SUBMISSION_METADATA_KEY } from "@/components/features/chat/asks/ask-envelope"
 import { ARTIFACT_CREW_NOT_ALLOWED, BUSY_NOT_SENT_MESSAGE, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
+import { chatRunCompleted } from "@/lib/chat-run-completed"
 import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } from "@/lib/chat-not-run"
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -725,11 +726,19 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const stopRequestRef = useRef<{
     id: string
     done?: { metadata?: Record<string, unknown> }
+    target: ChatRunState | null
+    /** The ID the server gave the run being stopped, if it had named that run yet. */
+    targetRunId?: string
+    /** How many run_begin frames can still belong to the run being stopped: none once it has begun here. */
+    beginsLeft: number
     historyEnded: boolean
     timer: ReturnType<typeof setTimeout>
     /** Whether this page was streaming when Stop was pressed. */
     wasStreaming: boolean
   } | null>(null)
+  // The run going on now. runState keeps the previous run's ID after run_begin,
+  // which names no run, so that ID alone cannot say which run a Stop is for.
+  const currentRunRef = useRef<{ begun: boolean; id?: string }>({ begun: false })
   const clearStopRequest = useCallback(() => {
     const pending = stopRequestRef.current
     stopRequestRef.current = null
@@ -957,6 +966,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     serverRunStatusRef.current = undefined
     reloadAfterRunRef.current = false
     runStateRef.current = null
+    currentRunRef.current = { begun: false }
     setRunStateValue(null)
     setModelRetry(null)
     setContextReport(null)
@@ -966,15 +976,28 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const adoptRunState = useCallback((state: ChatRunState) => {
     const known = runStateRef.current
     if (known && isStaleRevision(state.revision, known.revision)) return
+    const run = currentRunRef.current
+    if (state.status !== "running") currentRunRef.current = { begun: false }
+    else if (state.runId && state.runId !== run.id) currentRunRef.current = { begun: run.begun && !run.id, id: state.runId }
     runStateRef.current = state
     setRunStateValue(state)
-  }, [])
+    // Local done events can still carry a previous run ID. Only a
+    // revisioned server snapshot identifies the completed run.
+    if (agentId && state.status === "completed" && state.runId && state.revision !== undefined) {
+      chatRunCompleted(agentId, state.runId)
+    }
+  }, [agentId])
   /** A live server signal (run_begin, done, cancel_result) moved the run on. */
-  const patchRunStatus = useCallback((status: ChatRunStatus, stopState?: ChatStopState) => {
-    if (status !== "running") setModelRetry(null)
+  const patchRunStatus = useCallback((status: ChatRunStatus, stopState?: ChatStopState, begins = false) => {
+    if (status !== "running") {
+      setModelRetry(null)
+      currentRunRef.current = { begun: false }
+    }
     const known = runStateRef.current
     if (known?.status === status && known.stopState === stopState) return
     const next: ChatRunState = { ...(known ?? {}), status, partialSaved: false, held: undefined, stopState }
+    // A run that begins after another has ended is not that one: the server names it later.
+    if (begins) next.runId = undefined
     runStateRef.current = next
     setRunStateValue(next)
   }, [])
@@ -1901,8 +1924,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
             if (!saved) returned = dropRefusedSend(own)
             else if (refused) unconfirmed.forget(refused)
           }
-          if (saved) { handleNotRunEvent(saved, content || NOT_RUN_FALLBACK); sendRefusedRef.current?.("busy_saved") }
-          else { handleErrorEvent(content); notifyRefused(SEND_REFUSED_BUSY, undefined, returned) }
+          if (saved) {
+            handleNotRunEvent(saved, content || NOT_RUN_FALLBACK, metadata)
+            sendRefusedRef.current?.("busy_saved")
+            if (metadata?.code === "held_for_reconciliation") onStreamResetRef.current?.()
+          } else { handleErrorEvent(content); notifyRefused(SEND_REFUSED_BUSY, undefined, returned) }
           break
         }
       }
@@ -2070,6 +2096,22 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const settleStopRequest = useCallback((id: string, cancelled: boolean, stopState?: ChatStopState, notTaken = false) => {
     if (stopRequestRef.current?.id !== id) return
     const pending = clearStopRequest()
+    const current = runStateRef.current
+    const target = pending?.target
+    // The transcript can advance while the same run is still streaming.
+    // Only a terminal update, two distinct run IDs or a later run_begin supersede this Stop.
+    const differentRun = !!pending && (pending.beginsLeft < 0 ||
+      (!!pending.targetRunId && !!current?.runId && current.runId !== pending.targetRunId))
+    if (current && (differentRun || (current !== target && current.status !== "running"))) {
+      stopPendingRef.current = false
+      setStopPending(false)
+      if (!canonicalActiveRef.current && current.status !== "running") {
+        isStreamingRef.current = false
+        setIsStreaming(false)
+      }
+      return
+    }
+    if (cancelled) patchRunStatus("stopped", stopState)
     if (cancelled && canonicalActiveRef.current) return // The durable turn carries its own terminal state.
     stopPendingRef.current = false
     setStopPending(false)
@@ -2181,7 +2223,6 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         if (payload && payload.session_id === sessionId && typeof payload.request_id === "string" && typeof payload.cancelled === "boolean") {
           const stopState = stopStateOfReason(payload.reason)
           settleStopRequest(payload.request_id, payload.cancelled, stopState, payload.reason === "stop_not_taken")
-          if (payload.cancelled) patchRunStatus("stopped", stopState)
         }
         return
       }
@@ -2281,7 +2322,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         adoptNextSeqRef.current = false
         if (envSeq > lastSeqRef.current) {
           // Not for a repeated frame: a run that was stopped stays stopped.
-          patchRunStatus("running")
+          patchRunStatus("running", undefined, true)
+          currentRunRef.current = { begun: true }
+          // Once the run being stopped is done, any later run_begin is another run's.
+          const stop = stopRequestRef.current
+          if (stop) stop.beginsLeft = stop.done ? -1 : stop.beginsLeft - 1
           // What was stopped here is over: this is another run, started from
           // the queue or from another tab, and its message and reply show.
           cancelledRef.current = false
@@ -2773,7 +2818,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
             // The previous reply is still being written: restricted runs continue after the viewer leaves (O4).
             if (busy) throw new Error(RESTRICTED_STILL_ANSWERING)
             if (!response.ok || !response.body) throw new Error("Restricted text run denied or unavailable")
-            patchRunStatus("running")
+            patchRunStatus("running", undefined, true)
             const reader = response.body.getReader()
             const decoder = new TextDecoder()
             let pending = ""
@@ -2926,7 +2971,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
    * again; no second message is made. False when the note is gone, the chat is busy or the send did not leave.
    */
   const resendNotRun = useCallback((messageId: string, renewedRefs?: readonly { page_id: string; version: string }[], explicit: boolean | (() => void) = false) => {
-    if (pendingSheetSendRef.current || (explicit && !renewedRefs?.length)) return false
+    if (runStateRef.current?.status === "running" || pendingSheetSendRef.current || (explicit && !renewedRefs?.length)) return false
     if (!canSend || !isCurrentAuthority() || isStreaming) return false
     // Restricted chats do not run over the socket, and a pending profile is not decided yet.
     const profile = getExecutionProfile?.() ?? executionProfile
@@ -3024,7 +3069,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }, 95_000)
     // Stop never makes the page stream: a run the server reports (after a
     // reload, or another member's run) keeps the composer where it was.
-    stopRequestRef.current = { id, historyEnded: false, timer, wasStreaming: isStreamingRef.current }
+    const run = currentRunRef.current
+    stopRequestRef.current = { id, target: runStateRef.current, targetRunId: run.id, beginsLeft: run.begun ? 0 : 1, historyEnded: false, timer, wasStreaming: isStreamingRef.current }
     stopPendingRef.current = true
     setStopPending(true)
     setTurns(previous => previous.map(turn => turn.isStreaming ? { ...turn, cancelRequested: true } : turn))

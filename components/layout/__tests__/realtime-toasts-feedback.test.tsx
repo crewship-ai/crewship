@@ -15,13 +15,14 @@ vi.mock("next/navigation", () => ({
   usePathname: () => nav.pathname,
   useRouter: () => ({ push: nav.push, replace: vi.fn() }),
 }))
-const sonner = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() }))
+const sonner = vi.hoisted(() => ({ dismiss: vi.fn(), error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() }))
 // The routine's name is read from the server; these tests use the slug's words.
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: async () => ({ ok: false, json: async () => ({}) }) }))
 vi.mock("sonner", () => ({ toast: sonner }))
 const viewing = vi.hoisted(() => new Set<string>())
 vi.mock("@/lib/chat-viewing", () => ({ isViewingAgentChat: (id: string) => viewing.has(id) }))
 
+import { chatRunCompleted } from "@/lib/chat-run-completed"
 import { RealtimeToasts } from "../realtime-toasts"
 
 const fire = (type: string, payload: Record<string, unknown>) => handlers[type]({ payload })
@@ -85,6 +86,19 @@ describe("realtime toasts — event table", () => {
     expect(sonner.success).toHaveBeenLastCalledWith("Scout finished a run", expect.objectContaining({ duration: 4000 }))
     const titles = sonner.success.mock.calls.map((c) => String(c[0])).join(" ")
     expect(titles).not.toMatch(/@|Run completed/)
+  })
+
+  it("retires only the exact failure, never an aggregate or another run", () => {
+    render(<RealtimeToasts />)
+    fire("run.failed", failed())
+    chatRunCompleted("cmwmhev0x0001", "other")
+    expect(sonner.dismiss).not.toHaveBeenCalled()
+    chatRunCompleted("cmwmhev0x0001", "run-1")
+    expect(sonner.dismiss).toHaveBeenCalledWith("run-failed:cmwmhev0x0001")
+    fire("run.failed", failed())
+    fire("run.failed", failed({ run_id: "other" }))
+    chatRunCompleted("cmwmhev0x0001", "other")
+    expect(sonner.dismiss).toHaveBeenCalledTimes(1)
   })
 
   it("a cancelled run is not a failure", () => {
