@@ -24,14 +24,15 @@ jobs:
           set +e -uo pipefail
           cp -r "$(go env GOCACHE)" "$RUNNER_TEMP/restored-cache" 2>/dev/null || mkdir -p "$RUNNER_TEMP/restored-cache"
           git worktree add -q "$RUNNER_TEMP/before" c3ca6c35795f220879f30111a3ad5cac1ef72bbd
-          git worktree add -q "$RUNNER_TEMP/after" cbc1a95e0b6d8b5625f06018b7091ef029b856ee
+          git worktree add -q "$RUNNER_TEMP/after" 7f5f258c43169022c790953ef4eb20eabd02cc0a
           for v in before after; do (cd "$RUNNER_TEMP/$v" && go test -race -c -o "$RUNNER_TEMP/$v.test" ./internal/api) || exit 1; done
           one() { # version, label, cache, tests
-            local tmp; tmp=$(mktemp -d); cp -r "$3" "$tmp/gocache"
-            (cd "$RUNNER_TEMP/$1/internal/api" && TMPDIR=$tmp GOCACHE=$tmp/gocache "$RUNNER_TEMP/$1.test" -test.v -test.count=1 -test.timeout=20m -test.run "$4") > "$tmp/out" 2>&1
+            local proxy=off; [ "$1" = after ] || proxy=https://proxy.golang.org; local tmp; tmp=$(mktemp -d); cp -r "$3" "$tmp/gocache"
+            (cd "$RUNNER_TEMP/$1/internal/api" && TMPDIR=$tmp GOCACHE=$tmp/gocache GOPROXY=$proxy "$RUNNER_TEMP/$1.test" -test.v -test.count=1 -test.timeout=20m -test.run "$4") > "$tmp/out" 2>&1
             local code=$?; [ $code = 0 ] || failed=1
             echo "MEASURE $1 | $2 | exit=$code | $(grep -E '^--- (PASS|FAIL|SKIP)' "$tmp/out" | tr '\n' ' ') | package $SECONDS"
             grep -E "unavailable|DATA RACE|^panic" "$tmp/out" | sort | uniq -c || true
+            echo "LEFT $1 | $(ls -d "$tmp"/crewship-api-test-home-*/go 2>/dev/null | wc -l) module copies"
             rm -rf "$tmp"
           }
           failed=0; mkdir -p "$RUNNER_TEMP/empty-cache"; R="$RUNNER_TEMP/restored-cache"; E="$RUNNER_TEMP/empty-cache"
@@ -41,7 +42,5 @@ jobs:
             one $v "invitation, restored cache" "$R" "$INVITE"
             one $v "crew files, restored cache" "$R" "$CREW"
           done
-          one after "composio, empty cache" "$E" "$COMPOSIO"
-          one after "invitation, empty cache" "$E" "$INVITE"
           one after "template first, then all three" "$R" '^(TestCrewFileAccess_UpdateAuthorityAndCAS|TestComposioUpgrade_OwnKeyWithACopyNothingUses|TestInvitationReviewInviterSessionCeiling|TestCrewFileAccessUpgradePreservesExistingLinks)$'
           exit $failed
