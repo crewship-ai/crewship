@@ -39,7 +39,7 @@ func knownInputPolls() []pollCase {
 		{"CLAUDE_CODE", claudePoll, `{"type":"assistant","message":{"content":[{"type":"text","text":"complete"}]}}` + "\n" + pollSuccess},
 		{"FACTORY_DROID", `{"type":"tool_call","id":"p%[1]d","toolId":"t%[1]d","toolName":"shell","parameters":{"cmd":"poll"}}`, pollSuccess},
 		{"OPENCODE", `{"type":"tool_use","sessionID":"s","part":{"id":"p%d","tool":"bash","state":{"status":"running","input":{"cmd":"poll"}}}}`, `{"type":"step_finish","sessionID":"s","part":{"id":"end","reason":"stop","tokens":{"input":10,"output":5}}}`},
-		{"CODEX_CLI", `{"type":"item.started","item":{"type":"command_execution","id":"p%d","command":"poll"}}`, `{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`},
+		{"CODEX_CLI", `{"type":"item.started","item":{"type":"mcp_tool_call","id":"p%[1]d","server":"demo","tool":"poll","arguments":{"job":"sample"}}}` + "\n" + `{"type":"item.completed","item":{"type":"mcp_tool_call","id":"p%[1]d","server":"demo","tool":"poll","status":"completed","result":{"content":[{"type":"text","text":"pending"}]}}}`, `{"type":"item.completed","item":{"type":"agent_message","id":"answer","text":"complete"}}` + "\n" + `{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`},
 		{"GEMINI_CLI", `{"type":"tool_use","tool_name":"poll","tool_id":"p%d","parameters":{"job":"sample"}}`, `{"type":"result","status":"success","response":"complete","stats":{}}`},
 	}
 }

@@ -68,15 +68,23 @@ func TestLoopGuard_DifferingCallResetsStreak(t *testing.T) {
 // Identical tool name with structurally-equal input must share a signature
 // regardless of Go map ordering, and differing input must not.
 func TestToolCallSignature(t *testing.T) {
-	a := toolCallSignature("Read", map[string]any{"path": "/x", "n": 1})
-	b := toolCallSignature("Read", map[string]any{"n": 1, "path": "/x"})
+	sig := func(name string, input any) string {
+		t.Helper()
+		s, known := toolCallSignature(name, input)
+		if !known {
+			t.Fatalf("input of %s is known", name)
+		}
+		return s
+	}
+	a := sig("Read", map[string]any{"path": "/x", "n": 1})
+	b := sig("Read", map[string]any{"n": 1, "path": "/x"})
 	if a != b {
 		t.Fatalf("signatures differ for equal input:\n a=%q\n b=%q", a, b)
 	}
-	if toolCallSignature("Read", map[string]any{"path": "/x"}) == toolCallSignature("Read", map[string]any{"path": "/y"}) {
+	if sig("Read", map[string]any{"path": "/x"}) == sig("Read", map[string]any{"path": "/y"}) {
 		t.Fatal("signatures collide for different input")
 	}
-	if toolCallSignature("Read", nil) == toolCallSignature("Write", nil) {
+	if sig("Read", map[string]any{}) == sig("Write", map[string]any{}) {
 		t.Fatal("signatures collide across tool names")
 	}
 }
