@@ -175,13 +175,13 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
    AND w.state IN ('starting','running','needs_reconciliation') AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
  ORDER BY w.created_at DESC LIMIT 1`, string(work.SourceChat), work.DomainHostChatTurn, chatID, userID, userID).Scan(&runID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, ""
+		if !errors.Is(err, sql.ErrNoRows) {
+			if s.logger != nil {
+				s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)
+			}
+			return false, ws.CancelReasonUnconfirmed
 		}
-		if s.logger != nil {
-			s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)
-		}
-		return false, ws.CancelReasonUnconfirmed
+		return false, ""
 	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
 	if errors.Is(err, orchestrator.ErrRunNotRecovered) {
