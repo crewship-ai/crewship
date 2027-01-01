@@ -169,8 +169,7 @@ func TestRetainedChatWithoutEnvelopeSurvivesRestarts(t *testing.T) {
 	root := filepath.Dir(filepath.Dir(run.Output.Directory))
 	restart := func(c provider.ContainerProvider) {
 		old := s
-		s = New(old.cfg, old.logger, &Deps{DB: old.db, State: old.state, Container: c})
-		t.Cleanup(s.StopBackground)
+		s = newServerForTest(t, old.cfg, old.logger, &Deps{DB: old.db, State: old.state, Container: c})
 		s.container, s.journalWriter = c, old.journalWriter
 		s.orchestrator = orchestrator.New(c, s.state, s.logger)
 		s.orchestrator.SetHostOutputRoot(root)

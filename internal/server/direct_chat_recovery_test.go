@@ -138,8 +138,7 @@ func TestRestartDirectChatContainerEvidence(t *testing.T) {
 // records and container. Nothing held in memory by the earlier one survives.
 func reopenedServer(t *testing.T, old *Server) *Server {
 	t.Helper()
-	next := New(old.cfg, old.logger, &Deps{DB: old.db, State: old.state, Container: old.container})
-	t.Cleanup(next.StopBackground)
+	next := newServerForTest(t, old.cfg, old.logger, &Deps{DB: old.db, State: old.state, Container: old.container})
 	next.startedAt = time.Now()
 	next.container = old.container
 	next.orchestrator = orchestrator.New(old.container, next.state, next.logger)
