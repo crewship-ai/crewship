@@ -117,7 +117,7 @@ func TestRetainedChatReplyReachesTranscriptOnce(t *testing.T) {
 	require.NoError(t, c.s.projectRetainedOutput(t.Context(), c.run))
 	require.Len(t, c.replies(t), 1)
 	require.Len(t, *c.events, 1)
-	require.Equal(t, 1, c.messageCount(t))
+	require.Equal(t, 2, c.messageCount(t), "the question and the reply")
 	require.NoError(t, c.nextTurn(t))
 }
 
@@ -148,7 +148,7 @@ func TestRetainedChatReplySurvivesFailedSettlement(t *testing.T) {
 	require.NoError(t, c.s.flushRetainedOutput(t.Context()))
 	require.Len(t, c.replies(t), 1)
 	require.Len(t, *c.events, 1)
-	require.Equal(t, 1, c.messageCount(t))
+	require.Equal(t, 2, c.messageCount(t), "the question and the reply")
 }
 
 func TestRetainedChatReplyFailedWriteIsRetried(t *testing.T) {
