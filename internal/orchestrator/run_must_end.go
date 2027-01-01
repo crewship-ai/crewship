@@ -19,6 +19,23 @@ func mustEndOrigin(ctx context.Context) string {
 	return RoutineStopOrigin
 }
 
+// endedByHelperAtLimit reports whether the capture helper ended the agent at the
+// run's limit. Its limit runs from before the container is prepared, so the
+// server's own has not passed yet then, and the output just ends. Whoever
+// stopped the whole agent just before is not overruled.
+func (o *Orchestrator) endedByHelperAtLimit(ctx context.Context, run RunState, execID string) bool {
+	run.ExecID = execID
+	if run.Output == nil || o.agentStopRequested(run.ID) {
+		return false
+	}
+	snapshot, err := o.ReadRetainedRunResult(ctx, run)
+	if err != nil || !snapshot.Complete || !providerStoppedReason(snapshot.Result.Reason) {
+		return false
+	}
+	ended, err := time.Parse(time.RFC3339Nano, snapshot.Result.CompletedAt)
+	return err == nil && !ended.Before(run.Output.Deadline.Truncate(time.Millisecond))
+}
+
 // EndOverdueProtectedRun asks for the end of a protected run that an earlier
 // server left behind although it has to end: its stop was not confirmed, or its
 // time limit is over. It reports whether it had to ask. Nobody asks a run that

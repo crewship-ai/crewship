@@ -1237,7 +1237,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// A cancelled step and the run's own limit end the agent as surely as a
 	// person's stop does. A server that goes down leaves it at work for the next
 	// one, and so does a caller that only lost its connection.
-	hostLimit := req.HostOutputDir != "" && ctx.Err() == nil && !guard.Tripped() && errors.Is(context.Cause(execCtx), errAgentDeadline)
+	hostLimit := req.HostOutputDir != "" && ctx.Err() == nil && !guard.Tripped() && (errors.Is(context.Cause(execCtx), errAgentDeadline) ||
+		o.endedByHelperAtLimit(ctx, runState, result.ExecID))
 	hostStop := req.HostOutputDir != "" && o.explicitStopCaused(ctx, req.RunID)
 	if hostStop || hostLimit || req.HostOutputDir != "" && ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) {
 		if !hostStop && !hostLimit {
@@ -1251,7 +1252,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		protectedRun.ExecID = result.ExecID
 		snapshot, stopErr := o.confirmProtectedRunStop(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}, protectedRun, hostStop)
 		stopCancel()
-		if stopErr == nil && (snapshot.Result.ExitCode == 143 || snapshot.Result.ExitCode == 137) {
+		// At the limit the capture itself says that the agent was cut off. Its
+		// code then tells nothing more.
+		if stopErr == nil && (snapshot.Result.ExitCode == 143 || snapshot.Result.ExitCode == 137 || hostLimit && snapshot.Result.Reason != "exited") {
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(snapshot.Result.ExitCode)
 			}
