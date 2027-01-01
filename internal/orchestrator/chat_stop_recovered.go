@@ -135,9 +135,10 @@ func (o *Orchestrator) persistEndedRun(ctx context.Context, state RunState, orig
 
 // StopParkedChatRun stops what may still work for a direct chat turn whose
 // outcome was lost. The caller has checked that the ledger holds the turn. Its
-// record is not running, and nothing else would notice a process that outlives
-// the agent, so the turn ends only once none is left. Until then the stop is
-// reported as unconfirmed and the turn stays as it is.
+// record is not running. The end of the agent itself must be proven, else the
+// stop is reported as unconfirmed and the turn stays as it is. A command it left
+// does not hold the chat, as in StopRecoveredChatRun: it may run on purpose. It
+// is noted, and the person is told to check what the agent did.
 func (o *Orchestrator) StopParkedChatRun(ctx context.Context, state RunState) error {
 	if o.state == nil || !state.DirectChatError() || o.RunLocallyOwned(state.ID) {
 		return ErrRunNotRecovered
@@ -167,20 +168,21 @@ func (o *Orchestrator) StopParkedChatRun(ctx context.Context, state RunState) er
 		}
 	}
 	if !o.runLeftNothing(ctx, state) {
-		o.noteStopState(state.ID, StopStateUnconfirmed)
-		return fmt.Errorf("stop parked run %s: %w: a process it started may still work", state.ID, ErrStopNotConfirmed)
+		o.noteCommandsLeft(state.ID)
 	}
 	return o.persistParkedStop(ctx, state)
 }
 
 // persistParkedStop records the proven end of a parked turn: as a stop when a
-// signal had reached it, else as an end with an unknown result.
+// signal had reached it or a command is left, else as an end with an unknown
+// result.
 func (o *Orchestrator) persistParkedStop(ctx context.Context, state RunState) error {
 	atomic, ok := o.state.(provider.AtomicStateProvider)
 	if !ok {
 		return errors.New("state provider cannot atomically persist ended run")
 	}
-	delivered, changed := o.stopDelivered(state.ID), false
+	left, changed := o.StopLeftCommands(state.ID), false
+	stopped := left || o.stopDelivered(state.ID)
 	o.runRecoveryMu.Lock()
 	defer o.runRecoveryMu.Unlock()
 	err := atomic.Update(ctx, "agent_runs", state.ID, func(raw []byte) ([]byte, error) {
@@ -196,8 +198,8 @@ func (o *Orchestrator) persistParkedStop(ctx context.Context, state RunState) er
 			return raw, nil // the sweep was faster, or the record is another run's
 		}
 		current.LastActivity, current.StopJournalPending = time.Now(), true
-		current.StopOrigin, current.CommandMayFinish = DetachedConfirmedGoneOrigin, false
-		if delivered {
+		current.StopOrigin, current.CommandMayFinish = DetachedConfirmedGoneOrigin, left
+		if stopped {
 			current.Status, current.StopOrigin = "cancelled", ChatStopOrigin
 		}
 		changed = true
@@ -206,7 +208,7 @@ func (o *Orchestrator) persistParkedStop(ctx context.Context, state RunState) er
 	if err != nil {
 		return err
 	}
-	if !changed || !delivered {
+	if !changed || !stopped {
 		return ErrRunEndedUnstopped
 	}
 	return nil

@@ -237,8 +237,9 @@ func TestParkedChatErrorEndsWithItsContainer(t *testing.T) {
 	}
 }
 
-// Stop ends a parked turn, or says why it could not. It never frees the chat
-// while a process of the run may still work.
+// Stop ends a parked turn once the agent itself is proven gone, or says why it
+// could not. A command the agent left, perhaps on purpose, does not hold the
+// chat: the person is told to check it. Without a Stop it does hold the chat.
 func TestStopParkedChatError(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -249,7 +250,10 @@ func TestStopParkedChatError(t *testing.T) {
 	}{
 		{"working agent", func(c *recoveredProbeContainer) { c.lives = true }, true, "", true},
 		{"ended agent", func(*recoveredProbeContainer) {}, false, ws.CancelReasonEnded, true},
-		{"helper left", func(c *recoveredProbeContainer) { c.left = "SOMETHING" }, false, ws.CancelReasonUnconfirmed, false},
+		{"helper left", func(c *recoveredProbeContainer) { c.left = "SOMETHING" }, true, ws.CancelReasonCommandMayFinish, true},
+		{"helper unknown", func(c *recoveredProbeContainer) { c.left = "UNREADABLE" }, true, ws.CancelReasonCommandMayFinish, true},
+		{"working agent with helper", func(c *recoveredProbeContainer) { c.lives, c.left = true, "SOMETHING" }, true, ws.CancelReasonCommandMayFinish, true},
+		{"agent survives the stop", func(c *recoveredProbeContainer) { c.answer = "PRESENT" }, false, ws.CancelReasonUnconfirmed, false},
 		{"unreadable runtime", func(c *recoveredProbeContainer) { c.err = errors.New("unavailable") }, false, ws.CancelReasonUnconfirmed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -259,7 +263,12 @@ func TestStopParkedChatError(t *testing.T) {
 			stopped, reason := s.stopDetachedChat(ctx, "stranger", "chat")
 			require.False(t, stopped)
 			require.Empty(t, reason)
-			stopped, reason = s.stopDetachedChat(ctx, "user", "chat")
+			s.reconcileRecoveredRuntimes(ctx)
+			require.NoError(t, s.flushRecoveredStops(ctx))
+			require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+			stopCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			stopped, reason = s.stopDetachedChat(stopCtx, "user", "chat")
 			require.Equal(t, tc.stopped, stopped)
 			require.Equal(t, tc.reason, reason)
 			if !tc.free {
@@ -270,6 +279,19 @@ func TestStopParkedChatError(t *testing.T) {
 			s.reconcileRecoveredRuntimes(ctx)
 			require.NoError(t, s.flushRecoveredStops(ctx))
 			require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+			warnings := 0
+			msgs, err := s.convStore.Read(ctx, "chat", 0, 0)
+			require.NoError(t, err)
+			for _, m := range msgs {
+				if m.Content == leftCommandChatMessage {
+					warnings++
+				}
+			}
+			want := 0
+			if tc.reason == ws.CancelReasonCommandMayFinish {
+				want = 1
+			}
+			require.Equal(t, want, warnings)
 			require.NoError(t, nextChatTurn(store, t))
 		})
 	}
