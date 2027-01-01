@@ -55,9 +55,10 @@ def setup():
     sh('mkdir -p ~/.crewship')
     pw = os.urandom(12).hex() + 'Aa1!'
     sh('sudo install -m 0600 -o $(id -un) "$(sudo find /var/lib/crewship -maxdepth 2 -name bootstrap-token | head -1)" /tmp/setup-code')
-    rc, out = cli('init', '--setup-token-file', '/tmp/setup-code', '--email', 'admin@example.com', '--name', 'First Admin', '--password-stdin', inp=pw + '\n', js=False)
+    rc, out = cli('init', '--setup-token-file', '/tmp/setup-code', '--email', 'admin@example.com', '--name', 'First Admin', '--password-stdin', inp=pw + '\n')
     log('init rc', rc, re.sub(r'(crew|cs)[A-Za-z]*_[A-Za-z0-9_\-]{8,}', '***', out)[-300:].replace('\n', ' | ') if rc else 'ok')
     if rc: raise SystemExit('init failed')
+    os.environ['CREWSHIP_WORKSPACE'] = json.loads(out)['workspace_id']
     rc, out = cli('login', '--email', 'admin@example.com', '--password-stdin', inp=pw + '\n', js=False); log('login rc', rc)
     if rc: raise SystemExit('login failed')
     must('crew', 'create', '--name', 'First', '--slug', 'first', '--allow-private-endpoints')
@@ -92,6 +93,12 @@ def restart_in_work():
     replies = [m['content'][:200] for m in turns(c) if m['role'] != 'user']; n = sum('RESTART-1' in x for x in replies)
     result('restart during work: answer exactly once', n == 1 and len(replies) == 1, 'run=%s status=%s replies=%r client=%r' % (rid, last_run(c).get('status'), replies, box[0][1][-200:]))
     rc, out = send('one', c, 'SAY<<AFTER-RESTART>>'); result('chat free after restart', 'AFTER-RESTART' in out, repr(out[-200:]))
+def client_gone():
+    c = new_chat('one'); p = subprocess.Popen(['crewship', '--server', BASE, 'run', 'one', '--chat', c, '--no-stream', '-q', '-p', 'RUN<<sleep 29; echo STILL-HERE>>'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    st = wait(lambda: alive(29), 60); time.sleep(3); p.kill(); p.wait(); time.sleep(5); kept = alive(29)
+    wait(lambda: any('STILL-HERE' in m['content'] for m in turns(c) if m['role'] != 'user'), 60, 2); time.sleep(5)
+    replies = [m['content'][:200] for m in turns(c) if m['role'] != 'user']
+    result('client gone: agent keeps working, answer once', st is not None and kept and sum('STILL-HERE' in x for x in replies) == 1, 'started=%s alive after disconnect=%s status=%s replies=%r' % (st, kept, last_run(c).get('status'), replies))
 def stop_neighbour():
     a, b = new_chat('one'), new_chat('two'); box = {}
     ta = bg(lambda: box.update(a=send('one', a, 'RUN<<sleep 301; echo NEVER>>'))); tb = bg(lambda: box.update(b=send('two', b, 'RUN<<sleep 38; echo NEIGHBOUR>>')))
@@ -128,10 +135,11 @@ def tools():
 
 threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
+if not ready(3): print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
 if os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
 elif os.environ.get('ACCOUNT'):
-    for f in (first_reply, restart_in_work): safe(f)
+    for f in (first_reply, restart_in_work, client_gone): safe(f)
 else:
-    for f in (first_reply, tools, restart_in_work, stop_neighbour, short_limit, routine_cancel): safe(f)
+    for f in (first_reply, tools, restart_in_work, client_gone, stop_neighbour, short_limit, routine_cancel): safe(f)
 log('spool seen', json.dumps(seen)[:1500])
