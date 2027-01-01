@@ -95,8 +95,10 @@ func nextChatTurn(store *work.Store, t *testing.T) error {
 // found the agent busy. Once the runtime is confirmed gone, boot recovery now
 // closes the turn, tells the chat, and frees the session and the agent.
 func TestRestartClosesInterruptedChatTurn(t *testing.T) {
+	t.Parallel()
 	for _, parked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "lease-live-at-boot", true: "parked-for-reconciliation"}[parked], func(t *testing.T) {
+			t.Parallel()
 			s, store, events := restartedChatServer(t, "ABSENT", parked)
 			s.recoverOrphanedRuns(t.Context())
 
@@ -141,8 +143,10 @@ func TestRestartClosesInterruptedChatTurn(t *testing.T) {
 // Absence is the only licence: a runtime that may still run keeps the turn,
 // its session and its agent exactly as before (#4820).
 func TestRestartKeepsChatTurnWhoseRuntimeMayLive(t *testing.T) {
+	t.Parallel()
 	for _, probe := range []string{"PRESENT", "NOTMUX", ""} {
 		t.Run("probe-"+probe, func(t *testing.T) {
+			t.Parallel()
 			s, store, events := restartedChatServer(t, probe, true)
 			s.recoverOrphanedRuns(t.Context())
 			attempt, _, err := store.HostChatAttempt(t.Context(), interruptedRun)

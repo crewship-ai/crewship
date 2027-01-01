@@ -130,6 +130,7 @@ func (c retainedChat) requireFreed(t *testing.T, explanation string) {
 
 // The start the run belonged to has ended, and every process with it.
 func TestRestartedContainerFreesTheChat(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reason, explanation string
 		code                      int
@@ -140,6 +141,7 @@ func TestRestartedContainerFreesTheChat(t *testing.T) {
 		{"lost result", "", unknownResultChatMessage, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c, box := newLostChat(t, tc.code, tc.reason)
 			c.requireHeld(t)
 			box.restarted, box.inspectErr = true, errors.New("runtime unavailable")
@@ -170,10 +172,12 @@ func TestKilledWithItsContainerHasNoResult(t *testing.T) {
 }
 
 func TestStopOfLostCapture(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"", "execution_cancelled"} {
 		for _, podman := range []bool{false, true} {
 			for _, status := range []string{"running", "error", "completed", "cancelled"} {
 				t.Run(strings.Join([]string{"capture", reason, status, map[bool]string{false: "docker", true: "podman"}[podman]}, "_"), func(t *testing.T) {
+					t.Parallel()
 					c, box := newLostChat(t, 137, reason)
 					box.podman = podman
 					c.run.Status = status
@@ -198,9 +202,11 @@ func TestStopOfLostCapture(t *testing.T) {
 }
 
 func TestUnreadableCaptureIsNeverShown(t *testing.T) {
+	t.Parallel()
 	for _, damage := range []string{"missing identity", "foreign identity"} {
 		for _, end := range []string{"container stopped", "container restarted", "stop"} {
 			t.Run(damage+", "+end, func(t *testing.T) {
+				t.Parallel()
 				c, box := newLostChat(t, 0, "exited")
 				identity := filepath.Join(filepath.Dir(c.run.Output.Directory), "identity.json")
 				require.NoError(t, os.Remove(identity))
@@ -306,9 +312,11 @@ func TestStopOfWorkingCaptureDoesNotWaitForASweep(t *testing.T) {
 
 // The record of the run may have ended long before its turn.
 func TestRecoveryIgnoresTheStatusOfTheRecord(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"error", "completed", "cancelled"} {
 		for reason, explanation := range map[string]string{"": unknownResultChatMessage, "exited": unfinishedReplyChatMessage} {
 			t.Run(status+"_"+reason, func(t *testing.T) {
+				t.Parallel()
 				c, box := newLostChat(t, 0, reason)
 				c.run.Status = status
 				c.saveRun(t)
@@ -339,9 +347,11 @@ func TestLostCaptureWithoutARecordedStart(t *testing.T) {
 
 // A finished reply that cannot be read right now is not lost.
 func TestUnreadableReplyIsShownLater(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"identity.json", "output/checkpoint.json", "output/events.jsonl"} {
 		for _, stop := range []bool{false, true} {
 			t.Run(file+map[bool]string{false: " recovery", true: " stop"}[stop], func(t *testing.T) {
+				t.Parallel()
 				c, box := newLostChat(t, 0, "exited")
 				repair := c.makeUnreadable(t, file)
 				box.restarted = true
@@ -422,9 +432,11 @@ func TestUnverifiedCaptureWithoutAResultFreesTheCrew(t *testing.T) {
 // A file that stays unreadable must not hold the chat for as long as the crew's
 // container runs, once the agent itself has provably ended.
 func TestStopOfUnreadableReplyInARunningContainer(t *testing.T) {
+	t.Parallel()
 	for _, file := range []string{"identity.json", "output/checkpoint.json", "output/events.jsonl"} {
 		for _, repaired := range []bool{false, true} {
 			t.Run(file+map[bool]string{false: " stays", true: " repaired"}[repaired], func(t *testing.T) {
+				t.Parallel()
 				c, _ := newLostChatSaying(t, codexLateAnswer+codexTurnEnd, 0, "exited")
 				c.run.ExecID = "actual-exec"
 				c.saveRun(t)
@@ -457,6 +469,7 @@ func TestStopOfUnreadableReplyInARunningContainer(t *testing.T) {
 
 // The same holds for a result that is missing or damaged. It may only be late.
 func TestStopOfLostReplyInARunningContainer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, content string }{
 		{name: "no result yet"},
 		{name: "missing capture", file: "output"},
@@ -471,6 +484,7 @@ func TestStopOfLostReplyInARunningContainer(t *testing.T) {
 				continue
 			}
 			t.Run(tc.name+map[bool]string{false: " stays", true: " arrives late"}[late], func(t *testing.T) {
+				t.Parallel()
 				reason := "exited"
 				if tc.file == "" {
 					reason = ""
@@ -515,6 +529,7 @@ func TestStopOfLostReplyInARunningContainer(t *testing.T) {
 
 // Without proof that the agent ended, no wait is long enough.
 func TestUnreadableReplyOfAnUnprovenEndStaysHeld(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  func(*testing.T, retainedChat, *captureContainer)
@@ -537,6 +552,7 @@ func TestUnreadableReplyOfAnUnprovenEndStaysHeld(t *testing.T) {
 	} {
 		for _, lost := range []bool{false, true} {
 			t.Run(tc.name+map[bool]string{false: ", unreadable", true: ", lost"}[lost], func(t *testing.T) {
+				t.Parallel()
 				c, box := newLostChat(t, 0, "exited")
 				c.run.ExecID = "actual-exec"
 				c.saveRun(t)
@@ -594,6 +610,7 @@ func (c retainedChat) makeUnreadable(t *testing.T, file string) (repair func()) 
 // The runtime forgets an execution some minutes after its end, while the crew's
 // container runs on. A person may ask to stop the chat only then.
 func TestLateStopOfAForgottenExecution(t *testing.T) {
+	t.Parallel()
 	spoil := map[string]func(*testing.T, retainedChat){
 		"missing": func(t *testing.T, c retainedChat) {
 			require.NoError(t, os.Remove(filepath.Join(c.run.Output.Directory, "checkpoint.json")))
@@ -629,6 +646,7 @@ func TestLateStopOfAForgottenExecution(t *testing.T) {
 	} {
 		for kind, damage := range spoil {
 			t.Run(tc.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
 				c, box := newLostChatSaying(t, codexLateAnswer+codexTurnEnd, 0, "exited")
 				c.run.ExecID = "actual-exec"
 				c.saveRun(t)

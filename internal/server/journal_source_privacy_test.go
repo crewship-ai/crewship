@@ -261,6 +261,7 @@ func TestJournalBridgeKeepsChatTextOffWorkspaceChannel(t *testing.T) {
 // How a run was started has to be known before its text goes to everybody, also
 // through the runs it called and the runs that repeat it.
 func TestJournalBridgeNeedsAKnownStartOfARun(t *testing.T) {
+	t.Parallel()
 	db := testutil.MigratedDB(t)
 	exec := func(query string, args ...any) {
 		t.Helper()

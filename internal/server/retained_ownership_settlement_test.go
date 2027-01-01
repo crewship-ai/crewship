@@ -15,6 +15,7 @@ import (
 // forever (#4700). It settles without projecting anything: no output chunk is
 // written anywhere, and nothing is ever written under a conflicting owner.
 func TestRetainedRunWithUnverifiableOwnershipSettlesWithoutProjection(t *testing.T) {
+	t.Parallel()
 	const (
 		ws    = "retained-ws"
 		agent = "retained-agent"
@@ -99,6 +100,7 @@ func TestRetainedRunWithUnverifiableOwnershipSettlesWithoutProjection(t *testing
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES(?,?,?),(?,?,?)`, ws, "Recovery", ws, "other-ws", "Other", "other-ws")
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES(?,?,?,?,'RUNNING'),('other-agent',?,'Other','other','IDLE')`, agent, ws, "Agent", "retained", ws)

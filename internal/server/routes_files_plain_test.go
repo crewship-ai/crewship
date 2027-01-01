@@ -92,6 +92,7 @@ func (deniedStorage) ReadPlain(context.Context, string, []string) (io.ReadCloser
 }
 
 func TestHandleFileDownload_PlainThroughTheContainer(t *testing.T) {
+	t.Parallel()
 	base, _ := localfs.New(t.TempDir())
 	for _, c := range []struct{ exit, status int }{{0, 200}, {2, 501}, {3, 409}, {4, 404}, {5, 403}, {6, 422}} {
 		for _, key := range []string{"shared/a.txt", "crewX/alex/a.txt"} {

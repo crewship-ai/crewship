@@ -63,6 +63,7 @@ func targetsUntouched(t *testing.T, dir, op string) {
 // Files changes only the path the caller was allowed to change. The answer is
 // the same whether or not the name exists behind the link.
 func TestCrewFileOps_RefuseLinks(t *testing.T) {
+	t.Parallel()
 	const mkdir = "/crews/crewX/files/mkdir?path="
 	for name, call := range map[string]func(c opsClient) (int, string){
 		"save to a link": func(c opsClient) (int, string) {
@@ -135,6 +136,7 @@ func TestCrewFileOps_RefuseLinks(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c, dir := linkedCrew(t)
 			code, body := call(c)
 			if code != http.StatusConflict || !strings.Contains(body, "link") || strings.Contains(body, "attachments") {
@@ -158,6 +160,7 @@ func TestCrewFileOps_RefuseLinks(t *testing.T) {
 		"crewX/home": "alex", "crewX/other-crew": "../crewY/sam",
 	} {
 		t.Run("delete "+name, func(t *testing.T) {
+			t.Parallel()
 			c, dir := linkedCrew(t)
 			other := filepath.Join(dir, "crewY/sam/b.txt")
 			if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
@@ -282,6 +285,7 @@ func TestCrewFileOps_RunRecordsSurviveALinkInTheCrewRoot(t *testing.T) {
 
 // The same rule inside the crew container, where the scripts do the work.
 func TestCrewFileScriptsRefuseLinks(t *testing.T) {
+	t.Parallel()
 	requireShellTools(t)
 	run := func(t *testing.T, script string, env ...string) int {
 		cmd := exec.Command("sh", "-c", script) // #nosec G204 — the script under test
@@ -326,6 +330,7 @@ func TestCrewFileScriptsRefuseLinks(t *testing.T) {
 		{"copy out of a linked folder", crewFileOpScript + "\n# copy", "alex/folder/x.txt", "alex/m.txt", 7},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, dir := linkedCrew(t)
 			if err := os.Symlink("none", filepath.Join(dir, "crewX/alex/dangling")); err != nil {
 				t.Fatal(err)

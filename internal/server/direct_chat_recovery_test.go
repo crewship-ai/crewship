@@ -61,8 +61,10 @@ func TestRestartTracksUnconfirmedChatError(t *testing.T) {
 }
 
 func TestRestartDirectChatErrorRequiresSameAttempt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"wrong chat", "replaced exec", "different locator", "settled"} {
 		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			s, store, run := directChatErrorFixture(t)
 			switch tc {
@@ -107,6 +109,7 @@ func (p directChatProbe) ContainerStatus(_ context.Context, id string) (*provide
 }
 
 func TestRestartDirectChatContainerEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, state string
 		err         error
@@ -119,6 +122,7 @@ func TestRestartDirectChatContainerEvidence(t *testing.T) {
 		{"stopped", "stopped", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			s, store, _ := directChatErrorFixture(t)
 			s.container = directChatProbe{&mockContainer{}, tc.state, tc.err}
@@ -203,6 +207,7 @@ func TestRunningServerReleasesParkedChatError(t *testing.T) {
 // An out-of-memory or dead container is reported as error, and a stop that had
 // failed before the turn was parked does not keep the chat blocked either.
 func TestParkedChatErrorEndsWithItsContainer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, container, stop string }{
 		{"dead container", "error", ""},
 		{"refused stop", "stopped", orchestrator.StopStateRefused},
@@ -210,6 +215,7 @@ func TestParkedChatErrorEndsWithItsContainer(t *testing.T) {
 	} {
 		for _, restart := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/restart=%v", tc.name, restart), func(t *testing.T) {
+				t.Parallel()
 				ctx := t.Context()
 				s, store, run := directChatErrorFixture(t)
 				if tc.stop != "" {
@@ -238,6 +244,7 @@ func TestParkedChatErrorEndsWithItsContainer(t *testing.T) {
 // could not. A command the agent left, perhaps on purpose, does not hold the
 // chat: the person is told to check it. Without a Stop it does hold the chat.
 func TestStopParkedChatError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		set     func(*recoveredProbeContainer)
@@ -254,6 +261,7 @@ func TestStopParkedChatError(t *testing.T) {
 		{"unreadable runtime", func(c *recoveredProbeContainer) { c.err = errors.New("unavailable") }, false, ws.CancelReasonUnconfirmed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			s, store, _ := directChatErrorFixture(t)
 			tc.set(s.container.(*recoveredProbeContainer))

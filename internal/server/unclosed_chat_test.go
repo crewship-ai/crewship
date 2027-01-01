@@ -95,6 +95,7 @@ var wholeReply = conversation.Message{ID: "reply", RunID: interruptedRun, Role: 
 // chat. A record that proves the end of the agent frees it at once. Any other
 // waits for the container, or for a Stop that proves that end.
 func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
+	t.Parallel()
 	status := func(status, exec string) func(*orchestrator.RunState) {
 		return func(r *orchestrator.RunState) { r.Status, r.ExecID = status, exec }
 	}
@@ -173,6 +174,7 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 				require.NoError(t, nextChatTurn(store, t))
 			}
 			t.Run(name+"/recovery", func(t *testing.T) {
+				t.Parallel()
 				s, store, container := start(t)
 				recoveryPass(t, s)
 				if !tc.atOnce {
@@ -183,6 +185,7 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 				closed(t, s, store)
 			})
 			t.Run(name+"/restart", func(t *testing.T) {
+				t.Parallel()
 				s, store, container := start(t)
 				container.state = "stopped"
 				s.recoverOrphanedRuns(t.Context())
@@ -190,6 +193,7 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 				require.NoError(t, nextChatTurn(store, t))
 			})
 			t.Run(name+"/Stop", func(t *testing.T) {
+				t.Parallel()
 				s, store, container := start(t)
 				if tc.noName {
 					stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
@@ -207,6 +211,7 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 			})
 			if !tc.atOnce {
 				t.Run(name+"/Stop without proof", func(t *testing.T) {
+					t.Parallel()
 					s, store, container := start(t)
 					container.err = errors.New("unavailable")
 					stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
@@ -261,11 +266,13 @@ func TestRunningTurnIsNotClosedWithoutARestart(t *testing.T) {
 // The outcome the finished run reports and the one recovery records can come in
 // either order. The first one stays.
 func TestLateOutcomeChangesNothing(t *testing.T) {
+	t.Parallel()
 	exit := 0
 	late := work.HostChatResult{Status: "COMPLETED", ObservedExit: &exit}
 	for _, reply := range []bool{true, false} {
 		for _, recoveryFirst := range []bool{true, false} {
 			t.Run(map[bool]string{true: "reply", false: "no reply"}[reply]+"/"+map[bool]string{true: "recovery first", false: "outcome first"}[recoveryFirst], func(t *testing.T) {
+				t.Parallel()
 				s, store, _ := restartedChatServer(t, "ABSENT", false)
 				setRunRecord(t, s, func(r *orchestrator.RunState) { r.Status, r.ExecID = "completed", "exec" })
 				require.NoError(t, s.inheritOpenChats(t.Context()))
@@ -297,8 +304,10 @@ func TestLateOutcomeChangesNothing(t *testing.T) {
 // A protected run keeps its output in a capture. Only that settles its turn,
 // with its own time and result, also when the reply is saved already.
 func TestCapturedRunIsLeftToItsCapture(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"completed", "cancelled", "error", "running"} {
 		t.Run(status, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := unclosedChat(t, "confirmed", func(r *orchestrator.RunState) {
 				r.Status, r.ExecID = status, "exec"
 				r.Output = &orchestrator.RunOutputState{Version: 2, Directory: "/runs/output"}
@@ -452,6 +461,7 @@ func TestStopThatCannotLookIsUnconfirmed(t *testing.T) {
 // An agent can be renamed while it works. Its session keeps the earlier name, so
 // not finding one under the present name does not prove that it has ended.
 func TestRenamedAgentAtWorkKeepsItsChat(t *testing.T) {
+	t.Parallel()
 	for name, edit := range map[string]func(*orchestrator.RunState){
 		"no record":                nil,
 		"error without a name":     func(r *orchestrator.RunState) { r.Status, r.ExecID, r.AgentSlug = "error", "exec", "" },
@@ -459,6 +469,7 @@ func TestRenamedAgentAtWorkKeepsItsChat(t *testing.T) {
 		"no container and no name": func(r *orchestrator.RunState) { r.Status, r.ContainerID, r.AgentSlug = "error", "", "" },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s, store, container := unclosedChat(t, "confirmed", edit)
 			mustExec(t, s.db, `UPDATE agents SET slug='renamed' WHERE id='agent'`)
 			require.NoError(t, s.inheritOpenChats(t.Context()))
@@ -493,6 +504,7 @@ func (c *crewListContainer) ListCrewContainers(context.Context, string, string) 
 // A crew can be renamed as well. Its container keeps the earlier name, so not
 // finding one under the present name does not prove that it is gone.
 func TestRenamedCrewAtWorkKeepsItsChat(t *testing.T) {
+	t.Parallel()
 	start := func(t *testing.T) (*Server, *work.Store, *crewLookupContainer) {
 		s, store, container := unclosedChat(t, "confirmed", nil)
 		container.found, container.state = "", "stopped" // what a lookup by the present name finds
@@ -509,6 +521,7 @@ func TestRenamedCrewAtWorkKeepsItsChat(t *testing.T) {
 		require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
 	}
 	t.Run("found by id", func(t *testing.T) {
+		t.Parallel()
 		s, store, container := start(t)
 		container.state = "running"
 		s.container = &crewListContainer{container, []string{"runtime"}}
@@ -518,17 +531,20 @@ func TestRenamedCrewAtWorkKeepsItsChat(t *testing.T) {
 		require.NoError(t, nextChatTurn(store, t))
 	})
 	t.Run("two containers", func(t *testing.T) {
+		t.Parallel()
 		s, store, container := start(t)
 		s.container = &crewListContainer{container, []string{"earlier", "runtime"}}
 		held(t, s, store)
 	})
 	t.Run("none by id", func(t *testing.T) {
+		t.Parallel()
 		s, store, container := start(t)
 		s.container = &crewListContainer{container, nil}
 		recoveryPass(t, s)
 		require.NoError(t, nextChatTurn(store, t))
 	})
 	t.Run("no lookup by id", func(t *testing.T) {
+		t.Parallel()
 		s, store, container := start(t)
 		held(t, s, store)
 		container.found = "runtime" // the crew started again, and that one ends
@@ -611,6 +627,7 @@ func TestChatThatStaysUnreadableIsFreed(t *testing.T) {
 // A start the runtime has not confirmed may still happen. The record keeps
 // saying so, for the next server as well, until the container is gone.
 func TestUnconfirmedStartStaysHeldWithItsChat(t *testing.T) {
+	t.Parallel()
 	damaged := func(raw string) func(*testing.T, *Server) {
 		return func(t *testing.T, s *Server) {
 			require.NoError(t, s.state.Set(t.Context(), "agent_runs", interruptedRun, []byte(raw)))
@@ -626,6 +643,7 @@ func TestUnconfirmedStartStaysHeldWithItsChat(t *testing.T) {
 	} {
 		for _, inherited := range []bool{true, false} {
 			t.Run(name+map[bool]string{true: "/restart", false: "/same server"}[inherited], func(t *testing.T) {
+				t.Parallel()
 				s, store, container := unclosedChat(t, "requested", func(*orchestrator.RunState) {})
 				spoil(t, s)
 				if inherited {

@@ -108,8 +108,10 @@ func recoveryTerminalCount(t *testing.T, s *Server, id string) int {
 	return n
 }
 func TestRecoveryUsesExactRunIdentityWithLegacyFallback(t *testing.T) {
+	t.Parallel()
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "run-keyed", true: "legacy-agent-keyed"}[legacy], func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)

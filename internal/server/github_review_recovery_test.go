@@ -25,8 +25,10 @@ func (c reviewRecoveryContainer) Exec(context.Context, provider.ExecConfig) (*pr
 	return nil, errors.New("runtime probe unavailable")
 }
 func TestReviewRestartReconcilesAbsentContainer(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"stopped", "error", "missing", "running", "unreachable"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('review','Review','review')`)
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','review','Agent','a','RUNNING')`)

@@ -31,6 +31,7 @@ func appendTurn(t *testing.T, s *Server, m conversation.Message) {
 // refuses new messages all that time, so it may not read as finished, whatever
 // the transcript ends with.
 func TestChatStateNamesOpenTurnBeforeItIsParked(t *testing.T) {
+	t.Parallel()
 	reply := conversation.Message{ID: "reply", RunID: interruptedRun, Role: conversation.RoleAssistant, Content: "done"}
 	asked := conversation.Message{ID: "asked-in-the-gap", Role: conversation.RoleUser, Content: "And?", AuthorUserID: "user"}
 	note := conversation.Message{ID: "notrun-asked-in-the-gap", Role: conversation.RoleSystem, Content: "This message did not run."}
@@ -40,6 +41,7 @@ func TestChatStateNamesOpenTurnBeforeItIsParked(t *testing.T) {
 		"reply saved and message refused": {reply, asked, note},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "PRESENT", false)
 			s.recoverOrphanedRuns(t.Context())
 			for _, m := range tail {
@@ -122,6 +124,7 @@ func TestOpenPageLearnsThatTheTurnWasParked(t *testing.T) {
 // A Stop in the gap has to free the chat for every record the dead server can
 // have left.
 func TestStopBeforeTheTurnIsParked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, status, exec string
 		lives              bool
@@ -132,6 +135,7 @@ func TestStopBeforeTheTurnIsParked(t *testing.T) {
 		{"finished, turn not closed", "completed", "exec", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", false)
 			s.container.(*recoveredProbeContainer).lives = tc.lives
 			raw, err := s.state.Get(t.Context(), "agent_runs", interruptedRun)
@@ -155,8 +159,10 @@ func TestStopBeforeTheTurnIsParked(t *testing.T) {
 // The same turn once its lease has expired: a restart frees it, and so does a
 // Stop on a server that kept running.
 func TestFinishedTurnThatWasNeverClosedFreesTheChat(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "by recovery", true: "by Stop"}[stop], func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", true)
 			appendTurn(t, s, conversation.Message{ID: "reply", RunID: interruptedRun, Role: conversation.RoleAssistant, Content: "done"})
 			raw, err := s.state.Get(t.Context(), "agent_runs", interruptedRun)

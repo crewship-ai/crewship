@@ -35,10 +35,12 @@ func (c *agentStarts) Exec(ctx context.Context, cfg provider.ExecConfig) (*provi
 // A person closes the work of an agent whose start is unknown, and the server
 // restarts. The process may still appear, so no second one may be asked for.
 func TestRestartHoldsAnAgentWhoseStartIsUnknown(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"chat", "background"} {
 		for _, resolved := range []string{"never", "before the restart", "between two restarts"} {
 			for _, release := range []string{"ruled out", "container gone"} {
 				t.Run(kind+"/marked as failed "+resolved+"/"+release, func(t *testing.T) {
+					t.Parallel()
 					s, store, _ := restartedChatServer(t, "ABSENT", true)
 					ctr := &agentStarts{lateStartContainer: &lateStartContainer{recoveredProbeContainer: s.container.(*recoveredProbeContainer)}}
 					record, err := s.state.Get(t.Context(), "agent_runs", interruptedRun)

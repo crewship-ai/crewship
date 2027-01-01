@@ -28,6 +28,7 @@ func (c *lateStartContainer) SettleExec(_ context.Context, containerID, execID s
 // had the answer. An empty container proves nothing then: the agent may appear
 // after the next server has started, and the one after that.
 func TestRestartWithAnUnknownStart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                         string
 		background, stopped, appears bool
@@ -43,6 +44,7 @@ func TestRestartWithAnUnknownStart(t *testing.T) {
 		{name: "background, stopped, the agent appears", background: true, stopped: true, appears: true, want: work.StateCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", true)
 			ctr := &lateStartContainer{recoveredProbeContainer: s.container.(*recoveredProbeContainer)}
 			if tc.background {

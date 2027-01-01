@@ -34,6 +34,7 @@ func setStopRequest(t *testing.T, s *Server, request orchestrator.RunStopRequest
 // The server restarts between a person's stop and its confirmation. The chat
 // must not blame the restart, nor ask for a message whose work may be half done.
 func TestRestartDuringAStopKeepsTheStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		request      orchestrator.RunStopRequest
@@ -51,6 +52,7 @@ func TestRestartDuringAStopKeepsTheStop(t *testing.T) {
 		{"that stop had failed", orchestrator.RunStopRequest{Origin: orchestrator.ChatStopOrigin, State: orchestrator.StopStateRefused}, false, "NOTHING", unknownResultChatMessage, chatrunstate.Interrupted, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", true)
 			ctr := s.container.(*recoveredProbeContainer)
 			ctr.lives, ctr.left = tc.lives, tc.left
@@ -103,8 +105,10 @@ func isStoppedMark(m conversation.Message) bool {
 // The server died after it had recorded the run as cancelled and before it
 // closed the chat, the work and the history.
 func TestRestartFinishesACancelledRun(t *testing.T) {
+	t.Parallel()
 	for _, marked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "nothing saved", true: "mark saved"}[marked], func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", false)
 			setStopRequest(t, s, orchestrator.RunStopRequest{Origin: orchestrator.ChatStopOrigin, At: time.Now(), Ending: true})
 			setRunStatus(t, s, "cancelled")
@@ -146,6 +150,7 @@ func TestRestartFinishesACancelledRun(t *testing.T) {
 // A run of a schedule, a webhook or a task has no chat. Its work is cancelled
 // only with proof that nothing of the run is left; otherwise a person decides.
 func TestRestartSettlesStoppedBackgroundWork(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, status, left string
 		lives              bool
@@ -157,6 +162,7 @@ func TestRestartSettlesStoppedBackgroundWork(t *testing.T) {
 		{"nobody can look", "cancelled", "UNKNOWN", false, work.StateNeedsReconciliation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", true)
 			ctr := s.container.(*recoveredProbeContainer)
 			ctr.lives, ctr.left = tc.lives, tc.left
