@@ -65,7 +65,7 @@ def setup():
     host = os.environ.get('MODEL_HOST', 'host.docker.internal')
     must('credential', 'create', '--name', 'models', '--provider', 'OLLAMA', '--type', 'ENDPOINT_URL', '--value', 'http://%s:11500/v1' % host)
     real = os.environ.get('REAL_MODEL')
-    for slug, model, extra in [('one', 'scripted', []), ('two', 'scripted', []), ('brief', 'scripted', ['--timeout', '60'])] + ([('real', real, ['--timeout', '1500'])] if real else []):
+    for slug, model, extra in [('one', 'scripted', []), ('two', 'scripted', ['--role', 'LEAD']), ('brief', 'scripted', ['--timeout', '60'])] + ([('real', real, ['--timeout', '1500'])] if real else []):
         must('agent', 'create', '--crew', 'first', '--name', slug.title(), '--slug', slug, '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/' + model, '--tool-profile', 'FULL', '--memory', *extra)
 
 def first_reply():
@@ -89,7 +89,8 @@ def restart_in_work():
     if wait(lambda: alive(41), 60) is None: result('restart during work', False, 'work never started'); t.join(); return
     time.sleep(3); rid = last_run(c).get('id'); log('record before restart', *captured(c))
     s = time.time(); sh('sudo systemctl restart crewship', 120); log('restart took %.1f' % (time.time() - s), 'ready after', ready(), 'work still alive', alive(41))
-    wait(lambda: any(m['role'] == 'assistant' and 'DONE:' in m['content'] for m in turns(c)), 100, 2); time.sleep(12); t.join()
+    over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 120, 1); text = wait(lambda: any(m['role'] != 'user' and m['content'] for m in turns(c)), 60, 1)
+    result('restart: run over and message shown', over is not None and text is not None, 'run over after %ss from ready, message %ss later' % (over, text)); time.sleep(45); t.join()
     replies = [m['content'][:300] for m in turns(c) if m['role'] != 'user']; r = last_run(c)
     told = len(replies) == 1 and ('RESTART-1' in replies[0] or 'ended before' in replies[0] or 'restart' in replies[0].lower())
     result('restart during work: one true message, run over', told and r.get('status') != 'RUNNING', 'run=%s status=%s replies=%r' % (rid, r.get('status'), replies))
@@ -102,7 +103,8 @@ def exec_answers():
     log('exec inspect while working', sh("""C=$(sudo podman ps -q | head -1); for e in $(sudo podman inspect $C --format '{{range .ExecIDs}}{{.}} {{end}}'); do sudo curl -sS -m 8 -o /dev/null -w "$e %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/exec/$e/json 2>&1; done; sudo curl -sS -m 8 -o /dev/null -w "container %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/containers/$C/json 2>&1""", 90))
     t.join()
 PROBE = """C=$(sudo podman ps -q | head -1); for e in $(sudo podman inspect $C --format '{{range .ExecIDs}}{{.}} {{end}}'); do sudo curl -sS -m 4 -o /dev/null -w "$e %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/exec/$e/json 2>&1; done; ps -eo pid,ppid,stat,wchan:22,etime,args | grep -E 'sleep 30[0-9]|run-stop|podman .*(kill|exec)|conmon.*exec|runc' | grep -v grep | cut -c1-190"""
-INSIDE = r"""for p in /proc/[0-9]*; do [ "$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)" = "sleep $1 " ] && n=${p#/proc/}; done
+INSIDE = r"""for p in /proc/[0-9]*; do [ "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" = "sleep $1 " ] && n=${p#/proc/}; done
+[ -n "$n" ] || { echo "target not found"; exit 9; }
 set -- $(cat /proc/$n/stat); start=${22}
 echo "target $n label $(cat /proc/$n/attr/current) | self $(cat /proc/self/attr/current)"
 if [ "$MODE" = term ]; then kill -TERM $n; echo "kill rc=$?"; else /usr/local/bin/crewship-sidecar run-stop-process --pid $n --starttime $start; echo "helper rc=$?"; fi"""
@@ -116,7 +118,7 @@ def podman_stop():
         out = sh('sudo podman exec -u 1001:1001 -e MODE=%s %s sh /tmp/inside.sh %d 2>&1' % (mode, C, n)); time.sleep(1)
         result('signal from inside (%s)' % mode, not alive(n), repr(out[-500:]))
         if alive(n): sh("sudo pkill -TERM -f '^sleep %d$'" % n); time.sleep(1); result('signal from the host (%s target)' % mode, not alive(n))
-    log('kernel', sh("sudo dmesg | grep -i 'apparmor=.DENIED' | grep -E 'signal|ptrace' | tail -4 | cut -c1-330"))
+    log('kernel', sh("sudo dmesg | grep -i 'apparmor=.DENIED' | grep -E 'signal=(term|kill|stop|cont)' | tail -6 | cut -c1-330"))
     rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '40s', js=False)
     result('podman stop alone', rc == 0 and not alive(301), repr(out[-300:])); sh("sudo pkill -f '^sleep 301$'"); t.join()
 def client_gone():
@@ -138,7 +140,7 @@ def short_limit():
     c = new_chat('brief'); s = time.time(); box = []; t = bg(lambda: box.append(send('brief', c, 'RUN<<sleep 302; echo NEVER>>')))
     st = wait(lambda: alive(302), 90); b = time.time(); gone = wait(lambda: not alive(302), 150); t.join()
     result('limit 60s: process ended', st is not None and gone is not None, 'started after %ss, gone after %ss' % (st, gone)); sh("sudo pkill -f '^sleep 302$'")
-    result('limit 60s: explained', any('60' in m['content'] or 'limit' in m['content'].lower() for m in turns(c) if m['role'] != 'user'), 'status=%s %r client=%r' % (last_run(c).get('status'), [m['content'][:300] for m in turns(c) if m['role'] != 'user'], box[0][1][-200:]))
+    result('limit 60s: failed and explained', last_run(c).get('status') == 'FAILED' and any('60' in m['content'] or 'limit' in m['content'].lower() for m in turns(c) if m['role'] != 'user'), 'status=%s %r client=%r' % (last_run(c).get('status'), [m['content'][:300] for m in turns(c) if m['role'] != 'user'], box[0][1][-200:]))
     rc, out = send('brief', c, 'SAY<<AFTER-LIMIT>>'); result('chat free after limit', 'AFTER-LIMIT' in out, repr(out[-200:]))
 def routine_cancel():
     for name, step, mark in (('agent', {'id': 'w', 'type': 'agent_run', 'agent_slug': 'two', 'prompt': 'RUN<<sleep 303; echo NEVER>>'}, 303), ('script', {'id': 'w', 'type': 'script', 'script': {'path': 'long.sh', 'interpreter': 'bash'}}, 304)):
@@ -154,8 +156,8 @@ def tools():
     c = new_chat('two')
     rc, out = send('two', c, 'USE<<create_issue {"request_key":"k1","title":"Made by a tool"}>>'); rows = js('issue', 'list')
     result('tool: create issue', 'Made by a tool' in json.dumps(rows), repr(out[-240:]))
-    rc, out = send('two', c, 'USE<<memory_write {"tier":"agent","content":"The code word is MARIGOLD.","mode":"append","operation_id":"op-1"}>>'); log('memory write', repr(out[-300:]))
-    c2 = new_chat('two'); rc, out2 = send('two', c2, 'USE<<memory_read {"tier":"agent"}>>'); result('tool: memory across chats', 'MARIGOLD' in out2, 'write=%r read=%r' % (out[-160:], out2[-240:]))
+    rc, out = send('two', c, 'USE<<memory_write {"tier":"AGENT","content":"The code word is MARIGOLD.","mode":"append","operation_id":"op-1"}>>'); log('memory write', repr(out[-300:]))
+    c2 = new_chat('two'); rc, out2 = send('two', c2, 'USE<<memory_read {"tier":"AGENT"}>>'); result('tool: memory across chats', 'MARIGOLD' in out2, 'write=%r read=%r' % (out[-160:], out2[-240:]))
     rc, out = send('two', c, 'USE<<list_notification_channels {}>>'); log('channels', repr(out[-300:]))
     rc, out = send('two', c, 'USE<<ask_person {"question":"Blue or red?","options":[{"label":"Blue"},{"label":"Red"}]}>>'); log('ask_person', repr(out[-300:])); log('inbox', json.dumps(js('inbox', 'list'))[:500])
 

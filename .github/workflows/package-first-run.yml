@@ -8,18 +8,19 @@ permissions:
   actions: read
 jobs:
   first-run:
-    runs-on: ${{ matrix.host }}
+    runs-on: ${{ matrix.host || 'ubuntu-24.04' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { kind: podman-rootful, host: ubuntu-24.04 }
-          - { kind: podman-rootful, host: ubuntu-26.04 }
+          - { kind: docker }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: signals }
+          - { kind: podman-rootful, host: ubuntu-26.04, trials: signals }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
-      TRIALS: signals
+      TRIALS: ${{ matrix.trials }}
       ACCOUNT: ${{ matrix.account }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,7 +30,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53215503424 # packages built by the second measuring branch
+          run-id: 53216512543 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -65,7 +66,6 @@ jobs:
           (sudo docker ps -a || sudo podman ps -a || true) 2>/dev/null | head
           free -m; df -h / | tail -1
   first-run-rpm:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -76,7 +76,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53215503424 # packages built by the second measuring branch
+          run-id: 53216512543 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
