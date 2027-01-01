@@ -396,7 +396,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
       composer={hideComposer ? null : (
         <AttachmentAudienceContext.Provider value={agentMeta?.crew?.name ? { crewName: agentMeta.crew.name } : null}>
-        {isPrivate && canChat && <div className={`${V5_COLUMN} pb-2`}><PrivateChatNote userId={currentUserId} /></div>}
+        {/* With little room it would push the newest reply out of view. The header's Private mark says the same meanwhile. */}
+        {isPrivate && canChat && <div data-slot="private-chat-note-row" className={`${V5_COLUMN} pb-2 [@media(max-height:520px)]:hidden max-md:in-data-typing:hidden`}><PrivateChatNote userId={currentUserId} /></div>}
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}
