@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/database"
 )
@@ -31,28 +30,14 @@ type handedWorkItem struct {
 // ChatHandedWork lists the work that agents handed over from a chat and that
 // has not finished. Stopping a chat's own agent leaves it running, so the
 // person has to see who goes on. It names nobody to a reader who may not read
-// the chat or that work.
+// the chat: such a reader gets the same empty list as for a chat without any.
 func (h *AssignmentHandler) ChatHandedWork(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, chat, workspace, viewer := r.Context(), r.PathValue("chatId"), WorkspaceIDFromContext(r.Context()), runViewer(r)
-	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		replyInternalError(w, h.logger, "begin handed work read", err)
-		return
-	}
-	defer tx.Rollback()
-	if err := networkRequestChatAudience(ctx, tx, viewer, workspace, chat); err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, access.ErrDenied) {
-			replyError(w, http.StatusNotFound, "Chat not found")
-		} else {
-			replyInternalError(w, h.logger, "read chat audience", err)
-		}
-		return
-	}
 	// A restricted member sees only the agents shared with them, and their chats
 	// hand nothing over: no name is worth the risk.
 	args := append([]any{workspace, chat, chat, viewer, workspace}, chataudience.HandedWorkReadArgs(viewer)...)
-	rows, err := tx.QueryContext(ctx, `
+	rows, err := h.db.QueryContext(ctx, `
 		SELECT a.id, ag.id, ag.name, ag.slug, a.status, a.cancel_requested_at IS NOT NULL,
 		       COALESCE(m.identifier,''), COALESCE(m.crew_id,'')
 		FROM assignments a

@@ -34,6 +34,7 @@ func TestChatHandedWorkNamesUnfinishedWorkToReadersOnly(t *testing.T) {
 	h := &AssignmentHandler{db: m.h.db, logger: newTestLogger()}
 	now := time.Now().UTC().Format(time.RFC3339)
 	m.exec(`INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,trace_id,title,status,identifier,chat_origin_id,created_at) VALUES('hw-issue',?,'jr-crew','jr-agent','hw','Issue','IN_PROGRESS','JR-7','from-private',?)`, m.ws, now)
+	m.exec(`INSERT INTO chats(id,workspace_id,agent_id,mode) VALUES('hw-issue',?,'jr-agent','MISSION')`, m.ws)
 	for _, row := range []struct{ id, chat, origin, mission, status string }{
 		{"running", "private", "", "", "RUNNING"}, {"queued", "private", "", "", "QUEUED"}, {"done", "private", "", "", "COMPLETED"},
 		{"failed", "private", "", "", "FAILED"}, {"other-chat", "group", "", "", "RUNNING"}, {"issue", "hw-issue", "from-private", "hw-issue", "RUNNING"},
@@ -43,7 +44,7 @@ func TestChatHandedWorkNamesUnfinishedWorkToReadersOnly(t *testing.T) {
 	for user := range m.roles {
 		code, got := handedWorkOf(t, m, h, user, "private")
 		if !slices.Contains([]string{"author", "admin", "manager", "test-user-id"}, user) {
-			if code != http.StatusNotFound || len(got) != 0 {
+			if code != http.StatusOK || len(got) != 0 {
 				t.Errorf("%s may not read the chat: %d %v", user, code, got)
 			}
 			continue
