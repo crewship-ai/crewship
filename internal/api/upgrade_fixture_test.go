@@ -1,57 +1,39 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // The first migration after rc.5 is chat_start_queued_item. Cache the
 // empty database as an immutable string, so even the first test has to
 // open its own file. No shared path survives the build.
 var rc5Image = sync.OnceValues(func() (string, error) {
-	return upgradeImageBefore("", "chat_start_queued_item")
+	return upgradeImageBefore("chat_start_queued_item")
 })
 
 // The upgrade fixtures all advance an empty rc.5 database through the same
 // schema changes before any case inserts data. Stop before the earliest
 // migration under test. Each caller still advances to its own seed point.
 var upgradeImage = sync.OnceValues(func() (string, error) {
-	base, err := rc5Image()
-	if err != nil {
-		return "", err
-	}
-	return upgradeImageBefore(base, "composio_own_keys")
+	return upgradeImageBefore("composio_own_keys")
 })
 
-func upgradeImageBefore(base, name string) (string, error) {
+func upgradeImageBefore(name string) (string, error) {
 	dir, err := os.MkdirTemp("", "crewship-rc5-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "rc5.db")
-	if base != "" {
-		if err := writeUpgradeCopy(path, base); err != nil {
-			return "", err
-		}
-	}
-	db, err := database.Open("file:" + path)
-	if err != nil {
-		return "", err
-	}
-	err = database.MigrateBefore(context.Background(), db.DB, slog.New(slog.DiscardHandler), name)
-	if closeErr := db.Close(); closeErr != nil {
-		return "", closeErr
-	}
-	if err != nil {
+	if err := testutil.BuildBeforeMigration(path, name); err != nil {
 		return "", err
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
