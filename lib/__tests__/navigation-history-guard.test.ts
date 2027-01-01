@@ -4,6 +4,7 @@ import { HISTORY_NAVIGATION_GUARD_SCRIPT, registerHistoryNavigationGuard } from 
 it("asks registered guards before a later router listener can unmount the editor", () => {
   const isolated = Object.assign(new EventTarget(), {
     history: { state: null, replaceState: vi.fn(), pushState: vi.fn(), go: vi.fn() },
+    location: { href: "http://t.test/" },
   })
   // Execute the exact static head script without changing the shared DOM.
   new Function("window", HISTORY_NAVIGATION_GUARD_SCRIPT)(isolated)
@@ -38,6 +39,7 @@ it.each([-1, -2, 1])("restores a declined traversal (%s) without deleting Forwar
   const entries: { state: Record<string, unknown>; url: string }[] = [{ state: {}, url: "/before" }]
   let position = 0
   const fakeWindow = Object.assign(target, {
+    location: { get href() { return entries[position].url } },
     history: {
       get state() { return entries[position].state },
       replaceState(state: Record<string, unknown>, _title: string, url?: string) {
@@ -67,6 +69,7 @@ it.each([-1, -2, 1])("restores a declined traversal (%s) without deleting Forwar
   const originalEntries = structuredClone(entries)
   fakeWindow.history.go(delta)
   expect(guard).toHaveBeenCalledOnce()
+  expect(guard).toHaveBeenCalledWith(expect.anything(), { index: 2, href: "/editor" })
   expect(router).not.toHaveBeenCalled()
   expect(position).toBe(2)
   expect(entries).toEqual(originalEntries)

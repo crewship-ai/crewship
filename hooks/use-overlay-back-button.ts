@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react"
 
-import { registerHistoryNavigationGuard } from "@/lib/navigation-history-guard"
+import { HISTORY_INDEX_KEY, registerHistoryNavigationGuard } from "@/lib/navigation-history-guard"
 
 /**
  * Makes the hardware/gesture back button close an overlay instead of
@@ -88,29 +88,30 @@ let unwinding = false
  * it. Only the guard in the document head is asked before the router: browsers
  * call `popstate` listeners in the order they were added, capturing or not.
  *
- * A navigation that lands before the traversal does puts its entry on top of
- * ours. The traversal then only comes back to ours, and that is undone.
+ * A navigation can land between `back()` and its answer. Chromium and WebKit
+ * then still go to the entry below ours, as does Firefox for most of them: the
+ * address is the old one while the page shows the new, so the step is undone.
+ * Firefox may also drop the step. The next `popstate` is then the person's own
+ * Back and arrives on our entry, which an unwind never does.
  */
 function unwindOwnEntry() {
-  const entry = (window.history.state as OverlayState)?.__overlayEntry
+  const own = window.history.state as (OverlayState & Record<string, unknown>) | null
   const address = window.location.href
-  let returning = false
   const stop = () => {
     window.clearTimeout(timer)
     unregister()
     unwinding = false
   }
-  const unregister = registerHistoryNavigationGuard((event) => {
-    if (!returning && entry !== undefined && (event.state as OverlayState)?.__overlayEntry === entry) {
-      returning = true
-      window.history.forward()
-      return "quiet"
-    }
+  const unregister = registerHistoryNavigationGuard((event, left) => {
     stop()
+    const entry = (event.state as OverlayState)?.__overlayEntry
+    if (entry !== undefined && entry === own?.__overlayEntry) return true
+    if (left && (left.index !== own?.[HISTORY_INDEX_KEY] || left.href !== address)) return false
     // Another address is a change the page has to follow.
-    return returning || window.location.href === address ? "quiet" : true
+    return window.location.href === address ? "quiet" : true
   })
-  const timer = window.setTimeout(stop, UNWIND_ANSWER_MS)
+  // A page busy for longer than the wait runs the timer first and hears the answer right after it.
+  let timer = window.setTimeout(() => { timer = window.setTimeout(stop, 100) }, UNWIND_ANSWER_MS)
   unwinding = true
   window.history.back()
 }
