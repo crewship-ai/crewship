@@ -250,8 +250,12 @@ func (s *Server) heldByAnotherPerson(ctx context.Context, userID, chatID string)
 	if s.wsHub == nil || s.wsHub.SessionRunActive(chatID) || s.wsHub.ChatTurnActive(chatID) {
 		return false
 	}
-	_, runID, err := work.NewStore(s.db).OpenChatTurn(ctx, chatID)
-	if err != nil || runID == "" || s.orchestrator.RunInHand(runID) {
+	var runID string
+	if err := s.db.QueryRowContext(ctx, `SELECT a.run_id FROM work_items w
+ JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
+ WHERE w.source=? AND w.domain_kind=? AND w.session_id=?
+   AND w.state IN ('starting','running','needs_reconciliation') AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
+ ORDER BY w.created_at DESC LIMIT 1`, string(work.SourceChat), work.DomainHostChatTurn, chatID).Scan(&runID); err != nil || s.orchestrator.RunInHand(runID) {
 		return false
 	}
 	allowed, err := s.wsHub.CanSubscribeChannel(ctx, userID, "session:"+chatID)
