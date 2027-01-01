@@ -456,6 +456,7 @@ func TestHostChatRetainedOutputSettlesSameAttemptAfterUnknownReturn(t *testing.T
 // forced end waits for runtime absence or a stop receipt, while a process that
 // exited on its own settles the turn as failed and gives the slot back.
 func TestHostChatLeaseExpiredRetainedFailureSettlesOnlyConfirmedEnd(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reason string
 		code         int
@@ -473,6 +474,7 @@ func TestHostChatLeaseExpiredRetainedFailureSettlesOnlyConfirmedEnd(t *testing.T
 		{"output-error-stop-receipt", "output_error", 137, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('retained-ws','Recovery','retained-ws')`)
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('retained-agent','retained-ws','Agent','retained','RUNNING')`)

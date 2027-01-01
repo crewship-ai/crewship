@@ -167,8 +167,10 @@ func TestRecoveredStopAuditWithoutStartContract(t *testing.T) {
 }
 
 func TestRecoveredStopAuditBootRetainsStatusForUnconfirmedOwnership(t *testing.T) {
+	t.Parallel()
 	for _, workspace := range []string{"", "other"} {
 		t.Run("workspace="+workspace, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw'),('other','Other','other')`)
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING'),('unrelated','rw','Unrelated','unrelated','RUNNING')`)
@@ -220,6 +222,7 @@ func TestRecoveredStopAuditBootRetainsStatusForUnconfirmedOwnership(t *testing.T
 }
 
 func TestRecoveredStopAuditRequiresConfirmedOwnership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, agent, workspace string }{
 		{"missing-agent", "gone", "rw"}, {"missing-workspace", "a", ""},
 		{"other-workspace", "a", "other"}, {"missing-agent-id", "", "rw"},
@@ -227,6 +230,7 @@ func TestRecoveredStopAuditRequiresConfirmedOwnership(t *testing.T) {
 		{"conflicting-journal-agent", "a", "rw"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			var logs bytes.Buffer
 			s.logger = slog.New(slog.NewTextHandler(&logs, nil))

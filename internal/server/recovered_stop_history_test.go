@@ -43,8 +43,10 @@ func pendingStop(t *testing.T, s *Server, id string) bool {
 	return run.StopJournalPending
 }
 func TestRecoveredStopHistoryRetriesJournalAndAcknowledgementFailures(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"journal", "acknowledgement", "agent_projection"} {
 		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			statePath := filepath.Join(t.TempDir(), "runtime.db")
 			state, err := bbolt.New(statePath)
@@ -162,6 +164,7 @@ func TestRecoveredStopHistoryPreservesRecordedCompletion(t *testing.T) {
 // Pending manual IPC runs without a journal start must not repeatedly consume
 // the batch budget while actionable stops wait behind them.
 func TestRecoveredStopHistoryMakesBoundedProgressPastUnresolvedRuns(t *testing.T) {
+	t.Parallel()
 	s := newTestServerWithDeps(t)
 	mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
 	mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)
@@ -445,11 +448,13 @@ func TestRecoveredStopHistoryPreservesRunAdmittedAfterScan(t *testing.T) {
 }
 
 func TestRecoveredStopHistoryProjectsStopOrigin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ origin, status string }{
 		{orchestrator.ChatStopOrigin, "IDLE"},
 		{"agent_stop", "STOPPED"},
 	} {
 		t.Run(tc.origin, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)

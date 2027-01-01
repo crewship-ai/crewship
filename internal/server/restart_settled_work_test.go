@@ -12,6 +12,7 @@ import (
 // A person settles the work of an agent whose start is unknown. The run has no
 // other owner then, so the proof that its process is gone has to end it too.
 func TestSettledWorkEndsItsRunOnceTheProcessIsGone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                       string
 		background, open, busy     bool
@@ -27,6 +28,7 @@ func TestSettledWorkEndsItsRunOnceTheProcessIsGone(t *testing.T) {
 		{name: "background, nobody settled it", background: true, open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", true)
 			ctr := &lateStartContainer{recoveredProbeContainer: s.container.(*recoveredProbeContainer)}
 			if tc.background {

@@ -59,6 +59,7 @@ func boot(t *testing.T, s *Server) {
 // next one used to leave the work, its task and its agent waiting for a person,
 // although the agent was gone.
 func TestRestartFinishesCancelledWork(t *testing.T) {
+	t.Parallel()
 	kinds := []struct{ name, source, kind, by string }{
 		{"issue", "assignment", "assignment", "assignment"},
 		{"schedule", "schedule", "agent_run", "user"},
@@ -83,6 +84,7 @@ func TestRestartFinishesCancelledWork(t *testing.T) {
 	for _, k := range kinds {
 		for _, tc := range cases {
 			t.Run(k.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				s, store, _ := restartedChatServer(t, "ABSENT", tc.parked)
 				cancelledWork(t, s, k.source, k.kind, k.by)
 				ctr := s.container.(*recoveredProbeContainer)
@@ -118,6 +120,7 @@ func TestRestartFinishesCancelledWork(t *testing.T) {
 
 // Without a proof nothing may be settled, and nothing else may be taken over.
 func TestRestartLeavesOtherWorkAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(*testing.T, *Server)
@@ -141,6 +144,7 @@ func TestRestartLeavesOtherWorkAlone(t *testing.T) {
 		{name: "the runtime does not say", probe: "UNKNOWN", asked: true, prepare: func(*testing.T, *Server) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if tc.probe == "" {
 				tc.probe = "ABSENT"
 			}

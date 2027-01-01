@@ -25,6 +25,7 @@ func setRuntimeRecord(t *testing.T, s *Server, key string, raw []byte) {
 // (and forever if it never came). The periodic reaper ends exactly those no
 // runtime can still execute, and nothing else.
 func TestReapDeletedAgentOrphanRuns(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		setup    func(t *testing.T, s *Server)
@@ -85,6 +86,7 @@ func TestReapDeletedAgentOrphanRuns(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
 			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','IDLE')`)

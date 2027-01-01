@@ -18,6 +18,7 @@ import (
 // API (bootstrap served on that host) and the CSP (Studio may frame it), not
 // only in config.PageRuntimeOrigin (#3108).
 func TestPageRuntimeOriginReachesTheHandler(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		configured string
@@ -29,6 +30,7 @@ func TestPageRuntimeOriginReachesTheHandler(t *testing.T) {
 		{name: "remote Studio derives nothing", nextjs: "https://studio.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			db := testutil.MigratedDB(t)
 			cfg := config.Default()
 			cfg.Auth.JWTSecret = "test-secret-for-page-runtime-origin-32"

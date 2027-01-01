@@ -264,6 +264,7 @@ func TestChatRunState_EmptyChatSkipsUnboundedJournalSearch(t *testing.T) {
 // journal of other chats' runs the lookup must use the chat-id index, not
 // filter every run.started row with json_extract, and still find the run.
 func TestChatRunState_LatestRunUsesTheChatIndex(t *testing.T) {
+	t.Parallel()
 	s, db, _ := recoveryServer(t)
 	tx, err := db.Begin()
 	require.NoError(t, err)

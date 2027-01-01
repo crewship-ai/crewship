@@ -43,6 +43,7 @@ import (
 // server's reaction to an unwritable agent tree. What it does not prove is that
 // uid 1001 is what made it unwritable.
 func TestHandleFileSave_AttachmentIntoCrewOwnedOutputTree(t *testing.T) {
+	t.Parallel()
 	// SKIP-WAIVER(#1977): the setup is a chmod 0555 that root ignores, so as
 
 	// uid 0 this test would pass while proving nothing — the assertion needs a
@@ -110,6 +111,7 @@ func TestHandleFileSave_AttachmentIntoCrewOwnedOutputTree(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			base, err := localfs.New(root)
 			if err != nil {
@@ -816,6 +818,7 @@ func TestCrewFileDeleteScript_EscapeStillRefused(t *testing.T) {
 // the test runs the same as root: the real EACCES from a chmod 0555 tree is
 // pinned by TestHandleFileSave_AttachmentIntoCrewOwnedOutputTree.
 func TestStagedChatAttachment_FirstTurn(t *testing.T) {
+	t.Parallel()
 	const (
 		urlPath = "/crews/crewX/files/save?path=crewX%2Falex%2Fattachments%2Fchat-1%2Fa1%2Fshot.png"
 		content = "\x89PNG-bytes"
@@ -835,6 +838,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	}
 
 	t.Run("container down: staged, readable, delivered at run start", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("no container with name crewship-team-x found")})
 		rec := httptest.NewRecorder()
@@ -874,6 +878,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	})
 
 	t.Run("container write fails at delivery: stays staged", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
 		rec := httptest.NewRecorder()
@@ -888,6 +893,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	})
 
 	t.Run("deleted before delivery: the staged copy goes too", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
 		s.ipcMux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", urlPath, strings.NewReader(content)))
@@ -899,6 +905,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	})
 
 	t.Run("container up: written directly, nothing staged", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		ctr := &recordingContainer{mockContainer: &mockContainer{}}
 		s := newContainerFallbackServer(t, base, ctr)
@@ -916,6 +923,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	})
 
 	t.Run("any working file in the agent's home: staged too", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
 		rec := httptest.NewRecorder()
@@ -934,6 +942,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	})
 
 	t.Run("run records: refused whether or not the crew runs", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		s := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
 		rec := httptest.NewRecorder()
@@ -947,6 +956,7 @@ func TestStagedChatAttachment_FirstTurn(t *testing.T) {
 	})
 
 	t.Run("a direct write supersedes an older staged copy", func(t *testing.T) {
+		t.Parallel()
 		root, base := setup(t)
 		down := newContainerFallbackServer(t, base, &recordingContainer{mockContainer: &mockContainer{}, execErr: errors.New("down")})
 		down.ipcMux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("PUT", "/crews/crewX/files/save?path=crewX%2Falex%2Fnotes.md", strings.NewReader("old")))

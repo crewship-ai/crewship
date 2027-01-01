@@ -13,6 +13,7 @@ import (
 // process has ended, nothing but that end is needed to free both, neither a
 // record of the exec nor a person: in the server that held it, and in the next.
 func TestHeldChatTurnIsFreedByTheEndOfItsProcess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, origin, says string
 		restart            bool
@@ -24,6 +25,7 @@ func TestHeldChatTurnIsFreedByTheEndOfItsProcess(t *testing.T) {
 		{"the server had restarted", "", interruptedChatMessage, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, store, _ := restartedChatServer(t, "ABSENT", false)
 			if err := store.FinishHostChat(t.Context(), interruptedRun, work.HostChatResult{Status: "FAILED"}); err != nil {
 				t.Fatal(err)

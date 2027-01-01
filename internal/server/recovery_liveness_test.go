@@ -55,6 +55,7 @@ func (c *recoveredProbeContainer) Exec(_ context.Context, cfg provider.ExecConfi
 }
 
 func TestRecoveryChecksPersistedRuntimeLiveness(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, answer    string
 		err             error
@@ -73,6 +74,7 @@ func TestRecoveryChecksPersistedRuntimeLiveness(t *testing.T) {
 		{name: "retained-output-stopped-container", state: "stopped", output: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestServerWithDeps(t)
 			c := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: tc.answer, err: tc.err, state: tc.state, identity: tc.identity}
 			s.container = c

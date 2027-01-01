@@ -126,8 +126,10 @@ func assertGateRefused(t *testing.T, rec *httptest.ResponseRecorder, id string) 
 // Download must never stream bytes from outside the storage base, whatever
 // the crew id. Asserted on the response body, not just the status.
 func TestSecCrewFiles_DownloadUnsafeCrewIDCannotLeakOutsideStorage(t *testing.T) {
+	t.Parallel()
 	for _, id := range unsafeCrewIDs {
 		t.Run("id="+id, func(t *testing.T) {
+			t.Parallel()
 			s, _, _ := newEscapeFileServer(t)
 			req := httptest.NewRequest("GET", "/crews/x/files/download?path=shared/secret.txt", nil)
 			req.SetPathValue("id", id)
@@ -144,8 +146,10 @@ func TestSecCrewFiles_DownloadUnsafeCrewIDCannotLeakOutsideStorage(t *testing.T)
 
 // Save must never create a file outside the storage base.
 func TestSecCrewFiles_SaveUnsafeCrewIDCannotWriteOutsideStorage(t *testing.T) {
+	t.Parallel()
 	for _, id := range unsafeCrewIDs {
 		t.Run("id="+id, func(t *testing.T) {
+			t.Parallel()
 			s, _, outside := newEscapeFileServer(t)
 			req := httptest.NewRequest("PUT", "/crews/x/files/save?path=shared/planted.txt",
 				strings.NewReader("PWNED"))
@@ -165,8 +169,10 @@ func TestSecCrewFiles_SaveUnsafeCrewIDCannotWriteOutsideStorage(t *testing.T) {
 // counterpart of localfs Delete("")/Delete(".") running RemoveAll over the
 // storage root, refused here one layer earlier by resolveCrewFileKey.
 func TestSecCrewFiles_DeleteUnsafeCrewIDCannotRemoveOutsideStorage(t *testing.T) {
+	t.Parallel()
 	for _, id := range unsafeCrewIDs {
 		t.Run("id="+id, func(t *testing.T) {
+			t.Parallel()
 			s, _, outside := newEscapeFileServer(t)
 			req := httptest.NewRequest("DELETE", "/crews/x/files/delete?path=shared/secret.txt", nil)
 			req.SetPathValue("id", id)
@@ -185,8 +191,10 @@ func TestSecCrewFiles_DeleteUnsafeCrewIDCannotRemoveOutsideStorage(t *testing.T)
 // it reaches localfs.Delete — otherwise a RemoveAll would take out every
 // crew's output at once.
 func TestSecCrewFiles_DeleteCannotTargetStorageRoot(t *testing.T) {
+	t.Parallel()
 	for _, p := range []string{".", "./", "..", "/", ""} {
 		t.Run("path="+p, func(t *testing.T) {
+			t.Parallel()
 			s, storageBase, _ := newEscapeFileServer(t)
 			marker := filepath.Join(storageBase, "crewX", "keep.txt")
 			if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
@@ -216,6 +224,7 @@ func TestSecCrewFiles_DeleteCannotTargetStorageRoot(t *testing.T) {
 // parameters are joined at different points in the handler, so each gets its
 // own case.
 func TestSecCrewFiles_ListCannotEnumerateOutsideStorage(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, id, query string
 	}{
@@ -229,6 +238,7 @@ func TestSecCrewFiles_ListCannotEnumerateOutsideStorage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s, _, _ := newEscapeFileServer(t)
 			req := httptest.NewRequest("GET", "/crews/x/files"+tc.query, nil)
 			req.SetPathValue("id", tc.id)
