@@ -2,53 +2,12 @@ name: Package upgrade and rollback
 # One-off check on its own branch: upgrade the last release candidate, go back by the documented steps, upgrade again.
 on:
   push:
-    branches: [agent/dev2/upgrade-rollback-probe, agent/dev2/upgrade-rollback-probe-2, agent/dev2/upgrade-rollback-probe-3]
+    branches: ['agent/dev2/upgrade-rollback-run-*']
 permissions:
   contents: read
+  actions: read
 jobs:
-  package:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-go-embed
-        with:
-          go-version: "1.27.5"
-          check-embed: 'false'
-      - uses: ./.github/actions/setup-node-pnpm
-        with:
-          node-version: "22"
-          generate-prisma: 'false'
-      - run: make licenses
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        with:
-          version: "v2.6.1"
-          install-only: true
-      - name: Build the linux amd64 package only
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import yaml
-          c = yaml.safe_load(open('.goreleaser.yml'))
-          c['builds'] = [b for b in c['builds'] if 'linux' in b['goos']]
-          for b in c['builds']: b['goos'], b['goarch'] = ['linux'], ['amd64']
-          ids = {b['id'] for b in c['builds']}
-          c['archives'] = [a for a in c['archives'] if set(a['builds']) <= ids]
-          for k in ('brews', 'notarize', 'signs', 'sboms'): c.pop(k, None)
-          c['snapshot'] = {'version_template': '0.1.0-rc.6.1.probe'}  # sorts above the release it replaces
-          yaml.safe_dump(c, open('/tmp/goreleaser.yml', 'w'), sort_keys=False)
-          PY
-          goreleaser release -f /tmp/goreleaser.yml --snapshot --clean --skip=publish,sign,sbom,validate,homebrew
-          ls -l dist/*.deb
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: packages
-          path: dist/*.deb
-          retention-days: 3
   rollback:
-    needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -66,6 +25,8 @@ jobs:
         with:
           name: packages
           path: pkg
+          run-id: 53218016448
+          github-token: ${{ github.token }}
       - name: The published release, signature checked
         run: |
           set -euo pipefail

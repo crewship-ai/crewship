@@ -102,11 +102,13 @@ if cli('login', '--email', 'admin@example.com', '--password-stdin', inp=pw + '\n
 must('crew', 'create', '--name', 'First', '--slug', 'first', '--allow-private-endpoints')
 must('credential', 'create', '--name', 'models', '--provider', 'OLLAMA', '--type', 'ENDPOINT_URL', '--value', 'http://%s:11500/v1' % os.environ.get('MODEL_HOST', 'host.docker.internal'))
 must('agent', 'create', '--crew', 'first', '--name', 'One', '--slug', 'one', '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/scripted', '--tool-profile', 'FULL', '--memory')
+must('agent', 'create', '--crew', 'first', '--name', 'Lead', '--slug', 'boss', '--role', 'LEAD', '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/scripted', '--tool-profile', 'FULL', '--memory')
 d = js('chat', 'create', 'one'); chat = d.get('id') or d.get('chat_id')
 result('release: agent replies', *ask(chat, 'HELLO-BEFORE'))
 open('/tmp/note.txt', 'w').write('MARK-ATTACHMENT one\n'); open('/tmp/plan.txt', 'w').write('MARK-CREWFILE one\n')
 must('chat', 'attach', chat, '/tmp/note.txt'); must('crew', 'files', 'save', 'first', 'shared/plan.txt', '--file', '/tmp/plan.txt')
 d = js('issue', 'create', '--crew', 'first', '--delegate', 'one', '--title', 'Paint the boat', '--description', 'SAY<<PAINTED>>', '--status', 'TODO'); issue = d.get('identifier'); log('issue', issue, str(d)[:200])
+if not issue: raise SystemExit('no issue')
 must('issue', 'comment', issue, 'COMMENT-BEFORE'); log('start', cli('issue', 'start', issue))
 for _ in range(60):
     st = js('issue', 'get', issue).get('status')
