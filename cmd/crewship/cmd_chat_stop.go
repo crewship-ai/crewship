@@ -540,6 +540,7 @@ var stopReasonText = map[string]string{
 	"stop_unsupported":   stopUnsupportedText,
 	"unsupported":        stopUnsupportedText,
 	"stop_unconfirmed":   stopUnconfirmedText,
+	"stop_not_allowed":   "You can't stop this run. Only the person who sent the message, or a workspace owner or admin, can.",
 	"stop_not_taken":     "The server could not take this stop, for example because it is restarting. The agent may still be working. Stop it again.",
 	"unconfirmed":        stopUnconfirmedText,
 	"command_may_finish": "The agent has stopped. A command or routine step it had started could not be stopped and may still finish, with its effects.",

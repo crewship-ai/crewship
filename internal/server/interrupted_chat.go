@@ -181,6 +181,9 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 			}
 			return false, ws.CancelReasonUnconfirmed
 		}
+		if errors.Is(err, sql.ErrNoRows) && s.heldByAnotherPerson(ctx, userID, chatID) {
+			return false, ws.CancelReasonNotAllowed
+		}
 		return false, ""
 	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
@@ -237,4 +240,24 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 		return true, ws.CancelReasonCommandMayFinish
 	}
 	return true, ""
+}
+
+// heldByAnotherPerson reports whether a turn that userID may not stop holds the
+// chat although nobody works on it any more. Only somebody who may read the
+// chat learns that. A turn that is still going is not one: an owner or an
+// administrator cannot stop that either.
+func (s *Server) heldByAnotherPerson(ctx context.Context, userID, chatID string) bool {
+	if s.wsHub == nil || s.wsHub.SessionRunActive(chatID) || s.wsHub.ChatTurnActive(chatID) {
+		return false
+	}
+	var runID string
+	if err := s.db.QueryRowContext(ctx, `SELECT a.run_id FROM work_items w
+ JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
+ WHERE w.source=? AND w.domain_kind=? AND w.session_id=?
+   AND w.state IN ('starting','running','needs_reconciliation') AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
+ ORDER BY w.created_at DESC LIMIT 1`, string(work.SourceChat), work.DomainHostChatTurn, chatID).Scan(&runID); err != nil || s.orchestrator.RunInHand(runID) {
+		return false
+	}
+	allowed, err := s.wsHub.CanSubscribeChannel(ctx, userID, "session:"+chatID)
+	return err == nil && allowed
 }

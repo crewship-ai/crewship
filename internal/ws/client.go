@@ -646,6 +646,9 @@ const (
 	CancelReasonUnsupported = "stop_unsupported"
 	// CancelReasonUnconfirmed: nobody can say whether the agent still works.
 	CancelReasonUnconfirmed = "stop_unconfirmed"
+	// CancelReasonNotAllowed: another person's run holds the chat, and this one
+	// may not stop it. Nothing was asked of the agent.
+	CancelReasonNotAllowed = "stop_not_allowed"
 	// CancelReasonNotTaken: the server could not even store the stop, mostly
 	// because it is going down. Nothing was stopped; ask again.
 	CancelReasonNotTaken = "stop_not_taken"
