@@ -151,3 +151,30 @@ func TestRedactionCoversScrubberTokenShapes(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordRedactionInLogAttributes(t *testing.T) {
+	const sentinel = "synthetic-log-marker"
+	const detail = "connection failed: password='" + sentinel + "'"
+	for _, format := range []string{"json", "text"} {
+		t.Run(format, func(t *testing.T) {
+			var out bytes.Buffer
+			ring := NewRingBuffer(1)
+			logger := slog.New(NewRingHandler(New("info", format, &out).Handler(), ring))
+			logger.Error("request failed", "detail", detail, "error", errors.New(detail))
+
+			records := ring.Entries(1)
+			if len(records) != 1 {
+				t.Fatal("expected one captured log record")
+			}
+			for _, key := range []string{"detail", "error"} {
+				value := records[0].Attrs[key]
+				if strings.Contains(value, sentinel) || !strings.Contains(value, "connection failed") || !strings.Contains(value, "REDACTED") {
+					t.Errorf("expected a redacted %s in the ring buffer", key)
+				}
+			}
+			if strings.Contains(out.String(), sentinel) || strings.Count(out.String(), "REDACTED") != 2 || strings.Count(out.String(), "connection failed") != 2 {
+				t.Error("expected both log attributes to retain context and redact the password")
+			}
+		})
+	}
+}

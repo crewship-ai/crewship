@@ -74,12 +74,16 @@ func TestDiagnosticsInstanceGateAndPreview(t *testing.T) {
 	for _, body := range []string{"{}", `{"enabled":null}`, `{"enabled":"yes"}`, `{"enabled":true}{}`, `{"enabled":false,"enabled":true}`, `{"enabled":true,"dsn":"untrusted"}`} {
 		call(admin, "PUT", path, body, 400)
 	}
-	crashreport.RecordPanic("GET /api/v1/agents/private-path")
+	const sentinel = "synthetic-diagnostics-marker"
+	crashreport.RecordPanic("GET /api/v1/agents/private-path?password=" + sentinel)
 	var out struct {
 		Preview string `json:"preview"`
 	}
 	if err := json.Unmarshal([]byte(call(admin, "GET", path+"/preview", "", 200)), &out); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(out.Preview, sentinel) {
+		t.Fatal("diagnostics export included a password from the panic route")
 	}
 	var got supportBundle
 	dec := json.NewDecoder(strings.NewReader(out.Preview))
