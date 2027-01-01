@@ -10,8 +10,27 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
+// DirectChatError identifies a controller failure after a direct chat exec
+// started. Only the work ledger can say whether the turn still needs recovery.
+// A stop that had failed before does not exclude it; a recorded end does.
+func (r RunState) DirectChatError() bool {
+	return r.Status == "error" && r.Output == nil && r.ExecID != "" && r.ContainerID != "" && r.ChatID != "" &&
+		r.ID != "" && r.ID != r.AgentID && r.AgentID != "" && !r.StartedAt.IsZero() && !r.StopJournalPending && r.StopOrigin == ""
+}
+
+// SameRecoveryCandidate fences both the boot snapshot and the atomic write.
+// A direct error must still refer to the very same chat and execution.
+func SameRecoveryCandidate(current, expected RunState) bool {
+	if current.Status != expected.Status || !SameRecoveredIdentity(current, expected) {
+		return false
+	}
+	return current.Status == "running" || (current.DirectChatError() && expected.DirectChatError() && current.ExecID == expected.ExecID && current.ChatID == expected.ChatID)
+}
+
 // RecordRecoveredAbsence publishes a confirmed probe result only if the same
-// recovered identity is still running and no local invocation owns it. The
+// recovered identity is still running or is a parked direct chat error. No
+// local invocation may own it. For a direct error the caller must confirm
+// the entire container is gone and the turn still awaits an outcome. The
 // caller establishes runtime absence outside the admission lock.
 func (o *Orchestrator) RecordRecoveredAbsence(ctx context.Context, key string, expected RunState) (bool, error) {
 	nothingLeft := expected.StopUnderWay() && o.runLeftNothing(ctx, expected)
@@ -33,7 +52,7 @@ func (o *Orchestrator) RecordRecoveredAbsence(ctx context.Context, key string, e
 		if err := json.Unmarshal(raw, &current); err != nil {
 			return nil, err
 		}
-		if current.Status != "running" || current.Output != nil || !SameRecoveredIdentity(current, expected) {
+		if current.Output != nil || !SameRecoveryCandidate(current, expected) || (current.Status == "error" && key != current.ID) {
 			return raw, nil
 		}
 		current.LastActivity = time.Now()
