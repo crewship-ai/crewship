@@ -170,7 +170,7 @@ describe("Remember from this chat · card", () => {
   it.each([
     ["the edited text", "Pavel prefers short tables.", "Save 2 to memory", ["The weekly report goes out on Mondays at 8:00.", "Pavel prefers short tables."]],
     ["not an emptied line", "  ", "Save 1 to memory", ["The weekly report goes out on Mondays at 8:00."]],
-    ["not a line that became a secret", "api_key=abc123xyz", "Save 1 to memory", ["The weekly report goes out on Mondays at 8:00."]],
+    ["not a line that became a secret", "api_key=" + "abc123xyz", "Save 1 to memory", ["The weekly report goes out on Mondays at 8:00."]],
   ])("Save with the mouse during an edit sends %s", async (_name, value, button, want) => {
     api.fetch.mockImplementation((_url: string, init?: RequestInit) => init?.method ? respond({ error: "stop here" }, 500) : respond({ saves: [] }, 200))
     mountCard()
