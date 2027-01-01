@@ -90,9 +90,11 @@ def restart_in_work():
     time.sleep(3); rid = last_run(c).get('id'); log('record before restart', *captured(c))
     s = time.time(); sh('sudo systemctl restart crewship', 120); log('restart took %.1f' % (time.time() - s), 'ready after', ready(), 'work still alive', alive(41))
     wait(lambda: any(m['role'] == 'assistant' and 'DONE:' in m['content'] for m in turns(c)), 100, 2); time.sleep(12); t.join()
-    replies = [m['content'][:200] for m in turns(c) if m['role'] != 'user']; n = sum('RESTART-1' in x for x in replies)
-    result('restart during work: answer exactly once', n == 1 and len(replies) == 1, 'run=%s status=%s replies=%r client=%r' % (rid, last_run(c).get('status'), replies, box[0][1][-200:]))
+    replies = [m['content'][:300] for m in turns(c) if m['role'] != 'user']; r = last_run(c)
+    told = len(replies) == 1 and ('RESTART-1' in replies[0] or 'ended before' in replies[0] or 'restart' in replies[0].lower())
+    result('restart during work: one true message, run over', told and r.get('status') != 'RUNNING', 'run=%s status=%s replies=%r' % (rid, r.get('status'), replies))
     rc, out = send('one', c, 'SAY<<AFTER-RESTART>>'); result('chat free after restart', 'AFTER-RESTART' in out, repr(out[-200:]))
+    rc, out = send('one', c, 'RUN<<echo NEXT-$((40+2))>>'); result('next message works after restart', 'NEXT-42' in out, repr(out[-160:]))
 def exec_answers():
     if not os.environ.get('RUNTIME_KIND', '').startswith('podman'): return
     c = new_chat('two'); t = bg(lambda: send('two', c, 'RUN<<sleep 33; echo ANSWERS>>')); wait(lambda: alive(33), 60); time.sleep(2)

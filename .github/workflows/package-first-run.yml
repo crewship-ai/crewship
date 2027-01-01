@@ -15,12 +15,9 @@ jobs:
       matrix:
         include:
           - { kind: docker }
-          - { kind: podman-rootful }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
-      TRIALS: restart
-      UNIT_EXTRA: KillMode=process
       ACCOUNT: ${{ matrix.account }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,7 +27,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53210142742 # packages built by the second measuring branch
+          run-id: 53215503424 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -76,7 +73,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53210142742 # packages built by the second measuring branch
+          run-id: 53215503424 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
@@ -88,8 +85,8 @@ jobs:
       - name: Use it
         run: |
           H=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' fedora)
-          docker exec -e UNIT_EXTRA=KillMode=process -e RUNTIME_KIND=podman-rootful fedora bash .github/first-run/runtime.sh
-          docker exec -e TRIALS=restart -e RUNTIME_KIND=podman-rootful -e LABEL=rpm-podman-rootful -e MODEL_HOST="$H" fedora python3 -u .github/first-run/check.py
+          docker exec -e RUNTIME_KIND=podman-rootful fedora bash .github/first-run/runtime.sh
+          docker exec -e RUNTIME_KIND=podman-rootful -e LABEL=rpm-podman-rootful -e MODEL_HOST="$H" fedora python3 -u .github/first-run/check.py
       - name: Logs
         if: always()
         run: |

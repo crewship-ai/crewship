@@ -35,7 +35,7 @@ def plan(req):
         if ex:  # the agent CLI reaches other servers' tools through its code tool
             found = re.findall(r'[A-Za-z_$][\w$.\[\]"-]*' + re.escape(suffix), ex.get('description', ''))
             LOG.write(json.dumps({'execute': ex.get('description', '')[:6000], 'found': found[:5]}) + '\n')
-            path = found[0] if found else 'tools.' + suffix
+            path = found[0] if found else 'tools["%s"].%s' % ('crewship-memory' if suffix.startswith('memory') else 'crewship-issues', suffix)
             return None, ('execute', {'code': 'return await ' + path + '(' + (args or '{}') + ')'})
         return 'NO-SUCH-TOOL:' + suffix + ' in ' + ','.join(names), None
     return (say[-1] if say else 'OK'), None
