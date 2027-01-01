@@ -29,5 +29,9 @@ if [ "${ACCOUNT:-}" = uid1001 ]; then
   printf '[Service]\nUser=%s\nGroup=%s\nProtectHome=no\n' "$(id -un 1001)" "$(id -gn 1001)" | sudo tee $D/account.conf > /dev/null
   sudo systemctl daemon-reload
 fi
+if [ -n "${UNIT_EXTRA:-}" ]; then
+  sudo mkdir -p $D; printf '[Service]\n%s\n' "$UNIT_EXTRA" | sudo tee $D/extra.conf > /dev/null; sudo systemctl daemon-reload
+fi
 sudo systemctl enable --now crewship; sleep 5
+systemctl show crewship -p KillMode
 sudo systemctl status crewship --no-pager -n 15 || true

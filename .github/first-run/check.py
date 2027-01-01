@@ -93,6 +93,12 @@ def restart_in_work():
     replies = [m['content'][:200] for m in turns(c) if m['role'] != 'user']; n = sum('RESTART-1' in x for x in replies)
     result('restart during work: answer exactly once', n == 1 and len(replies) == 1, 'run=%s status=%s replies=%r client=%r' % (rid, last_run(c).get('status'), replies, box[0][1][-200:]))
     rc, out = send('one', c, 'SAY<<AFTER-RESTART>>'); result('chat free after restart', 'AFTER-RESTART' in out, repr(out[-200:]))
+def exec_answers():
+    if not os.environ.get('RUNTIME_KIND', '').startswith('podman'): return
+    c = new_chat('two'); t = bg(lambda: send('two', c, 'RUN<<sleep 33; echo ANSWERS>>')); wait(lambda: alive(33), 60); time.sleep(2)
+    log('service processes', sh("systemctl status crewship --no-pager -n 0 | tail -12", 20))
+    log('exec inspect while working', sh("""C=$(sudo podman ps -q | head -1); for e in $(sudo podman inspect $C --format '{{range .ExecIDs}}{{.}} {{end}}'); do sudo curl -sS -m 8 -o /dev/null -w "$e %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/exec/$e/json 2>&1; done; sudo curl -sS -m 8 -o /dev/null -w "container %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/containers/$C/json 2>&1""", 90))
+    t.join()
 def client_gone():
     c = new_chat('one'); p = subprocess.Popen(['crewship', '--server', BASE, 'run', 'one', '--chat', c, '--no-stream', '-q', '-p', 'RUN<<sleep 29; echo STILL-HERE>>'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     st = wait(lambda: alive(29), 60); time.sleep(3); p.kill(); p.wait(); time.sleep(5); kept = alive(29)
@@ -137,7 +143,7 @@ threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
 if ready(3) is None: print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
-if os.environ.get('TRIALS') == 'restart': safe(first_reply); safe(restart_in_work)
+if os.environ.get('TRIALS') == 'restart': safe(first_reply); safe(exec_answers); safe(restart_in_work)
 elif os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
 elif os.environ.get('ACCOUNT'):
     for f in (first_reply, restart_in_work, client_gone): safe(f)
