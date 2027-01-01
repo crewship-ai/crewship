@@ -2558,6 +2558,14 @@ agent status unchanged:
 
 The request does not disable the agent or prevent a separate new submission.
 
+Stopping an agent leaves the agents it handed work to at work.
+`GET /api/v1/chats/{chatId}/handed-work` lists that work while it is unfinished
+(`PENDING`, `QUEUED`, `RUNNING`), for anyone who may read the chat and the work.
+`POST /api/v1/assignments/{assignmentId}/stop` (`MANAGER` and above) stops one
+of them and nothing else its agent does: queued work never starts, and `200`
+with `"stopping": true` means the stop was recorded, not that the agent has
+ended. Work of an issue answers `409`; stop the issue instead.
+
 | Endpoint | Method | Description |
 |---|---|---|
 | `GET /api/v1/agents/{agentId}/debug` | GET | Debug information for a running agent |
