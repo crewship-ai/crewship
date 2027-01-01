@@ -1,0 +1,21 @@
+{
+  "id": "roles",
+  "tests": [
+    {
+      "package": "./internal/api",
+      "name": "TestPostUpdateRoles"
+    },
+    {
+      "package": "./internal/api",
+      "name": "TestRotateCapabilityGate"
+    },
+    {
+      "package": "./internal/api",
+      "name": "TestReveal_AdminWithoutCapabilityDenied"
+    },
+    {
+      "package": "./internal/api",
+      "name": "TestReveal_AdminWithCapabilityAllowed"
+    }
+  ]
+}
