@@ -85,6 +85,7 @@ func TestEveryCredentialValueReaderOutsideOrchestratorIsListed(t *testing.T) {
 }
 
 var outsideCredentialValueReaders = map[string]string{
+	"internal/api/credential_redaction.go#CredentialsForRedaction":               "in-process scrubber input for a reply recovered after a restart; only removes values from text, never delivered or returned to a client",
 	"internal/api/agent_credential_readiness.go#resolveAgentCredentialReadiness": "readiness verdict for the UI, never returned as a value",
 	"internal/api/provider_login_refresh.go#rerenderLoginCredential":             "re-renders a login the run's gate already allowed; written only through the orchestrator's login_file gate",
 	"internal/keeper/secrets/store.go#Reload":                                    "Keeper boot cache; /keeper/execute decides every use (ConsumerKeeper) before and after reading it",

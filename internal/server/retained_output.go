@@ -173,28 +173,37 @@ func (s *Server) recordRetainedOwnershipConflict(ctx context.Context, run orches
 	return err
 }
 
-func (s *Server) projectRetainedOutput(ctx context.Context, run orchestrator.RunState) error {
+// checkRetainedOwnership returns the verified workspace of run.
+func (s *Server) checkRetainedOwnership(ctx context.Context, run orchestrator.RunState) (string, error) {
 	if run.WorkspaceID == "" || run.AgentID == "" || run.StartedAt.IsZero() {
-		return refuseRetainedOwnership("lacks_original_ownership", "retained run lacks original ownership")
+		return "", refuseRetainedOwnership("lacks_original_ownership", "retained run lacks original ownership")
 	}
 	var workspace string
 	if err := s.db.QueryRowContext(ctx, `SELECT workspace_id FROM agents WHERE id=?`, run.AgentID).Scan(&workspace); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		// A failed lookup is not a verdict; only a missing or other agent is.
-		return err
+		return "", err
 	} else if err != nil || workspace != run.WorkspaceID {
-		return refuseRetainedOwnership("ownership_disagrees_with_agent", "retained run ownership disagrees with agent")
+		return "", refuseRetainedOwnership("ownership_disagrees_with_agent", "retained run ownership disagrees with agent")
 	}
 	var conflict bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM journal_entries WHERE trace_id=? AND (workspace_id<>? OR COALESCE(agent_id,'')<>?) AND entry_type IN ('run.started','run.completed','run.failed','run.cancelled','run.timeout'))`, run.ID, workspace, run.AgentID).Scan(&conflict); err != nil {
-		return err
+		return "", err
 	}
 	if conflict {
-		return refuseRetainedOwnership(retainedConflictReason, "retained run has conflicting journal ownership")
+		return "", refuseRetainedOwnership(retainedConflictReason, "retained run has conflicting journal ownership")
 	}
 	if projection, owned, err := work.NewStore(s.db).RunProjection(ctx, run.ID); err != nil {
-		return err
+		return "", err
 	} else if owned && (projection.WorkspaceID != workspace || projection.AgentID != run.AgentID || (projection.CrewID != "" && projection.CrewID != run.CrewID)) {
-		return refuseRetainedOwnership("work_scope_differs", "retained work scope differs")
+		return "", refuseRetainedOwnership("work_scope_differs", "retained work scope differs")
+	}
+	return workspace, nil
+}
+
+func (s *Server) projectRetainedOutput(ctx context.Context, run orchestrator.RunState) error {
+	workspace, err := s.checkRetainedOwnership(ctx, run)
+	if err != nil {
+		return err
 	}
 	snapshot, err := s.orchestrator.ReplayRetainedRun(ctx, run, func(line runoutput.Line) error {
 		id := fmt.Sprintf("retained:%s:%d:%d", run.ID, line.Sequence, line.Index)
@@ -238,11 +247,17 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 		return orchestrator.ErrHostCaptureUnconfirmed
 	}
 	code := snapshot.Result.ExitCode
-	analysis, err := s.orchestrator.AnalyzeRetainedRun(ctx, run)
+	chatID, err := s.retainedChatTurn(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	analysis, reply, err := s.readRetainedRun(ctx, run, chatID != "")
 	if err != nil {
 		return err
 	}
 	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed && !analysis.Unknown
+	// An end during a stop is that stop's. A stop that failed ended nothing.
+	stopped := chatID != "" && !success && run.StopUnderWay()
 	result := work.RunResult{CompletedAt: snapshot.Result.CompletedAt, ExitCode: &code, Metadata: analysis.Metadata}
 	status := "FAILED"
 	if success {
@@ -251,6 +266,9 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 		message := fmt.Sprintf("retained execution ended: %s (exit %d)", snapshot.Result.Reason, code)
 		if analysis.ErrorMessage != "" {
 			message = analysis.ErrorMessage
+		}
+		if stopped {
+			message = work.ReasonAgentStopped
 		}
 		result.ErrorMessage = &message
 	}
@@ -271,11 +289,17 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 			if err != nil {
 				return err
 			}
-			if !gone {
+			switch {
+			case stopped:
+				// A stop needs only the end of the agent, which its exit proves.
+				// What it left in a live container is said, not waited for.
+				run.CommandMayFinish = run.CommandMayFinish || !gone
+			case !gone:
 				return fmt.Errorf("%w: retained CLI output lacks a terminal envelope", orchestrator.ErrHostCaptureUnconfirmed)
+			default:
+				message := unfinishedReplyChatMessage
+				result.ErrorMessage = &message
 			}
-			message := "The agent ended without a final reply. Check any partial output before retrying."
-			result.ErrorMessage = &message
 		}
 		// The capture proves the main process ended, not that what it
 		// started has. A forced end (cancel, output limit) settles work only
@@ -285,7 +309,20 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 		if !s.orchestrator.RetainedEndConfirmed(ctx, run, snapshot) {
 			return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", orchestrator.ErrHostCaptureUnconfirmed)
 		}
-		if _, err := store.RecoverRetainedResult(ctx, run.ID, result, success); err != nil {
+		// The reply comes first: settling frees the chat, and a later pass
+		// would no longer know that the reply is missing.
+		if chatID != "" {
+			if err := s.saveRetainedChatReply(ctx, chatID, run, retainedReplyMessage(run, snapshot, analysis, reply, success, stopped), analysis.Withheld); err != nil {
+				return fmt.Errorf("save recovered chat reply: %w", err)
+			}
+		}
+		var err error
+		if stopped {
+			_, err = store.RecoverStoppedChat(ctx, run.ID, result)
+		} else {
+			_, err = store.RecoverRetainedResult(ctx, run.ID, result, success)
+		}
+		if err != nil {
 			return err
 		}
 		p, _, err = store.RunProjection(ctx, run.ID)
@@ -377,8 +414,12 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 			return err
 		}
 		entry := journal.RunTerminalReplay(run.ID, run.WorkspaceID, run.AgentID, eventTime, kind, owned, result.ExitCode, result.ErrorMessage, result.Metadata)
-		if _, _, err = s.journalWriter.EmitReplaySync(ctx, entry); err != nil {
+		_, inserted, err := s.journalWriter.EmitReplaySync(ctx, entry)
+		if err != nil {
 			return err
+		}
+		if inserted && owned {
+			s.announceRetainedChatReply(ctx, run.ID)
 		}
 	} else {
 		return err
