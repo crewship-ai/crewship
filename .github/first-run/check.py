@@ -85,7 +85,7 @@ def real_tools():
     result('real model tool: create issue', 'Written by a real model' in json.dumps(js('issue', 'list')), 'rc=%s %.0fs %r' % (rc, time.time() - s, out[-400:]))
 def restart_in_work():
     c = new_chat('one'); box = []
-    t = bg(lambda: box.append(send('one', c, 'RUN<<echo x >> /tmp/count-r; sleep 41; echo RESTART-$(wc -l < /tmp/count-r)>>')))
+    t = bg(lambda: box.append(send('one', c, 'RUN<<echo x | tee -a /tmp/count-r; sleep 41; echo RESTART-$(wc -l < /tmp/count-r)>>')))
     if wait(lambda: alive(41), 60) is None: result('restart during work', False, 'work never started'); t.join(); return
     time.sleep(3); rid = last_run(c).get('id'); log('record before restart', *captured(c))
     s = time.time(); sh('sudo systemctl restart crewship', 120); log('restart took %.1f' % (time.time() - s), 'ready after', ready(), 'work still alive', alive(41))
@@ -137,7 +137,8 @@ threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
 if ready(3) is None: print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
-if os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
+if os.environ.get('TRIALS') == 'restart': safe(first_reply); safe(restart_in_work)
+elif os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
 elif os.environ.get('ACCOUNT'):
     for f in (first_reply, restart_in_work, client_gone): safe(f)
 else:
