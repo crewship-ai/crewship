@@ -408,8 +408,11 @@ func TestHostRunAgentBackgroundLoopStopsAndKeepsOwnership(t *testing.T) {
 	if _, err := os.Stat(stopPath); err != nil {
 		t.Fatal("exact provider stop never occurred", err)
 	}
-	if status := covRunStatus(t, state, req.RunID); status != "running" {
-		t.Fatalf("unproven end stored as %s", status)
+	raw, _ := state.Get(t.Context(), "agent_runs", req.RunID)
+	var run RunState
+	_ = json.Unmarshal(raw, &run)
+	if run.Status != "running" {
+		t.Fatalf("unproven end stored as %s", run.Status)
 	}
 }
 
