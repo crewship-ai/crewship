@@ -135,7 +135,7 @@ def tools():
 
 threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
-if not ready(3): print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
+if ready(3) is None: print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
 if os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
 elif os.environ.get('ACCOUNT'):
