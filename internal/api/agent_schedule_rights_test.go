@@ -970,3 +970,29 @@ func TestStrictWaitingOccurrenceSurvivesSchedulePatch(t *testing.T) {
 		t.Fatalf("want waiting v1 and live v2, got head %d, lookup error %v", head, err)
 	}
 }
+
+// The same save through the agents' route, with a start that an automation rule
+// has already queued.
+func TestStrictWaitingAutomationKeepsItsVersion(t *testing.T) {
+	r := newAgentScheduleRig(t, "strict")
+	pending := pipeline.NewPendingRunStore(r.db)
+	if _, _, err := pending.Enqueue(t.Context(), pipeline.PendingRun{
+		ID: "waiting", WorkspaceID: r.ws, PipelineID: r.r, PipelineSlug: "plain",
+		TriggeredVia: pipeline.TriggeredViaAutomation, TriggeredByID: "rule", FireAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(plainRecipe, `\"x\"`, `\"y\"`, 1)
+	if rr := doInternalSave(t, r.h, internalSaveBody(t, r.ws, "plain", r.crew, changed)); rr.Code != http.StatusCreated {
+		t.Fatalf("agent save: HTTP %d", rr.Code)
+	}
+	var head int
+	mustScan(t, r.db, &head, `SELECT head_version FROM pipelines WHERE id=?`, r.r)
+	row, err := pending.Get(t.Context(), r.ws, "waiting")
+	if err != nil || row == nil || head != 2 {
+		t.Fatalf("live version %d, lookup error %v", head, err)
+	}
+	if row.PinnedVersion == nil || *row.PinnedVersion != 1 {
+		t.Fatal("the accepted start would run the agent's new version")
+	}
+}

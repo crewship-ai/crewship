@@ -2399,10 +2399,11 @@ WHERE workspace_id=? AND id=? AND deleted_at IS NULL`, now, status, skipReason, 
 }
 
 // Read the pin and the definition in one snapshot. A strict save can pin a
-// schedule after the tick listed it, or a waiting occurrence after its claim.
+// schedule after the tick listed it, or a waiting start after its claim.
 func (s *Store) loadRunSelection(ctx context.Context, in *RunInput) (*Pipeline, error) {
+	queuedAutomation := in.TriggeredVia == TriggeredViaAutomation && in.pendingID != ""
 	// Run now carries the host schedule marker without a cron due time.
-	if in.resume || in.PinnedVersion != nil || in.TriggeredVia != TriggeredViaSchedule || (in.DueAt == nil && in.ArtifactScheduleID == "" && in.cronOrigin.pendingID == "") {
+	if in.resume || in.PinnedVersion != nil || !queuedAutomation && (in.TriggeredVia != TriggeredViaSchedule || (in.DueAt == nil && in.ArtifactScheduleID == "" && in.pendingID == "")) {
 		return s.loadGenericSelected(ctx, in.PipelineID, in.WorkspaceID, in.PinnedVersion)
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -2410,10 +2411,10 @@ func (s *Store) loadRunSelection(ctx context.Context, in *RunInput) (*Pipeline, 
 		return nil, NewStartCheckFailed(err)
 	}
 	defer tx.Rollback()
-	if in.cronOrigin.pendingID != "" {
+	if in.pendingID != "" {
 		err = tx.QueryRowContext(ctx, `SELECT pinned_version FROM pending_runs
-			WHERE workspace_id=? AND id=? AND pipeline_id=? AND triggered_via='schedule' AND triggered_by_id=?`,
-			in.WorkspaceID, in.cronOrigin.pendingID, in.PipelineID, in.TriggeredByID).Scan(&in.PinnedVersion)
+			WHERE workspace_id=? AND id=? AND pipeline_id=? AND triggered_via=? AND COALESCE(triggered_by_id,'')=?`,
+			in.WorkspaceID, in.pendingID, in.PipelineID, in.TriggeredVia, in.TriggeredByID).Scan(&in.PinnedVersion)
 	} else {
 		in.PinnedVersion, err = in.cronOrigin.schedulePin(ctx, tx, in.WorkspaceID, in.TriggeredByID, in.PipelineID)
 	}

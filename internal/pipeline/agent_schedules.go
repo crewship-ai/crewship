@@ -235,12 +235,13 @@ func sameTrigger(ctx context.Context, x sqlExecQuerier, id string, p preparedSch
 	return same, nil
 }
 
-// ErrRoutinePlanned refuses an agent's change of a routine that a schedule in a
-// strict crew runs in a way that cannot be kept at its present version.
-var ErrRoutinePlanned = errors.New("a schedule in a strict crew runs this routine, so only a person can change it")
+// ErrRoutinePlanned refuses an agent's change of a routine that a schedule or a
+// waiting automation in a strict crew runs in a way that cannot be kept at its
+// present version.
+var ErrRoutinePlanned = errors.New("a schedule or a waiting automation in a strict crew runs this routine, so only a person can change it")
 
-// keepPlannedVersion keeps what the schedules of strict crews run, before an
-// agent saves the routine under slug. id is "" for a new one and deleted says
+// keepPlannedVersion keeps what the schedules of strict crews run, and what an
+// automation has already queued there, before an agent saves the routine under slug. id is "" for a new one and deleted says
 // that the save would bring a deleted one back.
 //
 // The crew of the scheduled routine decides, whoever saves. A schedule is
@@ -273,10 +274,10 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 	// The agent's own strict crew counts too, for a routine it builds for another.
 	const planned = `s.workspace_id = ?1 AND s.deleted_at IS NULL AND s.activation IS NULL AND
 		(EXISTS(SELECT 1 FROM crews c WHERE c.id = p.author_crew_id AND c.autonomy_level = 'strict') OR ?3 AND ?2 IN (s.target_pipeline_id, s.wake_pipeline_id))`
-	// An accepted occurrence belongs to its original routine even if the
-	// person who planned it has since pinned, retargeted or deleted the plan.
+	// An accepted start belongs to its original routine even if the person who
+	// made the schedule or the rule has since pinned, retargeted or deleted it.
 	// Use this same predicate when freezing the waiting occurrences below.
-	const waiting = `r.workspace_id = ?1 AND r.triggered_via = 'schedule'
+	const waiting = `r.workspace_id = ?1 AND r.triggered_via IN ('schedule', 'automation')
 		AND (r.status = 'pending' OR (r.status = 'fired' AND COALESCE(r.fired_run_id, '') = ''))
 		AND (?3 AND r.pipeline_id = ?2 OR EXISTS (
 			SELECT 1 FROM pipelines target JOIN crews c ON c.id = target.author_crew_id
@@ -347,7 +348,7 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 		if _, err := x.ExecContext(ctx, `UPDATE pending_runs AS r SET pinned_version = ?4
 			WHERE r.pipeline_id = ?2 AND r.pinned_version IS NULL AND `+waiting,
 			workspaceID, id, strict, version.Int64); err != nil {
-			return fmt.Errorf("keep the version of waiting schedules: %w", err)
+			return fmt.Errorf("keep the version of waiting starts: %w", err)
 		}
 	}
 	if follow == 0 {

@@ -1445,7 +1445,7 @@ func (h *PipelineHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, pipeline.ErrRoutinePlanned) {
-		replyCode(w, http.StatusConflict, "routine_needs_review", "A schedule in a strict crew depends on this routine, so it needs a person to change. It was not changed. Use get_routine_draft and save_routine_draft, then ask someone to publish the draft.")
+		replyCode(w, http.StatusConflict, "routine_needs_review", "A schedule or a waiting automation in a strict crew depends on this routine, so it needs a person to change. It was not changed. Use get_routine_draft and save_routine_draft, then ask someone to publish the draft.")
 		return
 	}
 	if errors.Is(err, pipeline.ErrTestRunGateFailed) {

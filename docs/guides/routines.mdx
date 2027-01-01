@@ -1867,11 +1867,11 @@ since nothing runs before the routine itself is approved — waits on both.
 Activate with `crewship routine schedules activate <schedule_id>` (see
 [Triggers](#triggers) below), which resolves that one inbox item.
 
-**Scheduled runs that already wait in a strict crew.** When an agent saves a new
+**Runs that already wait in a strict crew.** When an agent saves a new
 version of a routine and the routine's crew, or the agent's own crew, has
-`autonomy_level: strict`, a scheduled run that is already waiting to start keeps the
-version it would have run. This holds also when a person has since changed or deleted
-the schedule. When that version cannot be kept, the agent's save is refused and only a
+`autonomy_level: strict`, a run that a schedule or an automation has already queued
+keeps the version it would have run. This holds also when a person has since changed or
+deleted the schedule or the automation. When that version cannot be kept, the agent's save is refused and only a
 person can change the routine. A save by a person is not refused by this rule.
 
 ## Triggers
