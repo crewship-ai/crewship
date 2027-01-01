@@ -305,7 +305,7 @@ exit 7
 	db := openTestDB(t)
 	mustExec(t, db, `INSERT INTO workspaces(id,name,slug) VALUES('retained-ws','Recovery','retained-ws')`)
 	mustExec(t, db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('retained-agent','retained-ws','Agent','retained','RUNNING')`)
-	s := New(cfg, logging.New("error", "json", nil), &Deps{Container: &mockContainer{}, State: state, DB: db})
+	s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{Container: &mockContainer{}, State: state, DB: db})
 	defer s.StopBackground()
 	if err = s.flushRetainedOutput(ctx); err != nil {
 		t.Fatal(err)

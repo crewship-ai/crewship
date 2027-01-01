@@ -26,7 +26,7 @@ func newFileServer(t *testing.T) (*Server, string) {
 	cfg.Storage.BasePath = dir
 	logger := logging.New("error", "json", nil)
 	stor, _ := localfs.New(dir)
-	s := New(cfg, logger, &Deps{Storage: stor, DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{Storage: stor, DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	return s, dir

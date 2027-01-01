@@ -175,7 +175,7 @@ func newContainerFallbackServer(t *testing.T, stor provider.StorageProvider, ctr
 		"crewX", "ws1", "CrewX", "crewx-slug"); err != nil {
 		t.Fatalf("seed crew: %v", err)
 	}
-	s := New(cfg, logger, &Deps{Storage: stor, Container: ctr, DB: db})
+	s := newServerForTest(t, cfg, logger, &Deps{Storage: stor, Container: ctr, DB: db})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	return s

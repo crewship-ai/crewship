@@ -255,7 +255,7 @@ while :; do sleep 0.05; done
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-server-routes-test-32"
 	cfg.Storage.RunOutputPath = outputRoot
-	s := New(cfg, logging.New("error", "json", nil), &Deps{Container: &mockContainer{}, State: state, DB: db})
+	s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{Container: &mockContainer{}, State: state, DB: db})
 	defer s.StopBackground()
 	for range 2 { // the second sweep must be a no-op
 		if err = s.flushRetainedOutput(ctx); err != nil {

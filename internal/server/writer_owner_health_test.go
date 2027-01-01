@@ -9,7 +9,7 @@ import (
 )
 
 func TestHealthAndReadinessReportLostWriterOwnership(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	s.writerOwnerCheck = func() error { return errors.New("private database path must not leak") }
 	for _, path := range []string{"/healthz", "/readyz", "/api/health"} {
 		recorder := httptest.NewRecorder()

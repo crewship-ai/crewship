@@ -25,10 +25,6 @@ import (
 // the WS hub's sessions store. File-backed (not :memory:) so multiple
 // goroutines see the same schema without `cache=shared` gymnastics.
 //
-// When called with a non-nil *testing.T the cleanup is registered;
-// the bare-package newTestServer() helper passes nil, which is fine
-// for unit tests that exit immediately.
-//
 // The schema comes from testutil's process-wide migrated template
 // (one migration run per test binary, then a ~1ms file copy per call)
 // rather than from a per-call database.Migrate. This helper is invoked
@@ -40,16 +36,6 @@ import (
 // lifecycle boot tests from flaking on a transient writer lock when
 // recoverOrphanedRuns writes while a test polls a row.
 func openTestDB(t *testing.T) *sql.DB {
-	if t == nil {
-		// No t.Cleanup hook is available. Same contract as before: the
-		// per-call temp file leaks until the process exits, which for
-		// bare newTestServer() callers means "immediately after".
-		db, _, err := testutil.NewMigratedDB()
-		if err != nil {
-			panic(err)
-		}
-		return db.DB
-	}
 	return testutil.MigratedSQLDB(t)
 }
 
@@ -128,33 +114,19 @@ func TestOpenTestDB_EnforcesForeignKeys(t *testing.T) {
 	wg.Wait()
 }
 
-func newTestServer() *Server {
-	return newTestServerForT(nil)
-}
-
 // newTestServerForT builds a Server with a freshly-migrated in-memory
 // SQLite so the WS hub gets a real sessions store. server.New() now
 // panics without one (see CodeRabbit comment on PR #233 — the previous
 // code silently fell back to ws.NopSessionsForTests, which downgraded
 // production startup to "no revocation" if deps.DB was ever forgotten).
 //
-// Tests that don't pass a *testing.T (the package-level newTestServer
-// returning *Server with no t.Cleanup hook) still get a working DB —
-// it just leaks until the process exits, which for unit tests means
-// "until t.Cleanup wraps everything anyway".
+// The server is closed with the test, see newServerForTest.
 func newTestServerForT(t *testing.T) *Server {
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-server-test-32chars-1"
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	s.startedAt = time.Now()
-	if t != nil {
-		// Cancel the catalog/runtime refresh goroutines that New() spawned
-		// so they can't outrace t.TempDir() cleanup. See StopBackground
-		// doc for why. Bare-helper (t==nil) callers are short-lived
-		// process-level tests that exit before the refresh writes land.
-		t.Cleanup(s.StopBackground)
-	}
 	return s
 }
 
@@ -168,7 +140,7 @@ func parseJSON(t *testing.T, data []byte) map[string]interface{} {
 }
 
 func TestHealthz(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/healthz", nil)
 	w := httptest.NewRecorder()
 
@@ -188,7 +160,7 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestReadyz(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/readyz", nil)
 	w := httptest.NewRecorder()
 
@@ -205,7 +177,7 @@ func TestReadyz(t *testing.T) {
 }
 
 func TestMetrics(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/metrics", nil)
 	// /metrics is now gated to loopback or token-bearing callers (F-003).
 	// The Go-level scrape path is loopback, which the default test
@@ -240,7 +212,7 @@ func TestMetrics(t *testing.T) {
 }
 
 func TestMetricsExposesRecentHostReading(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	s.hostResourceLatest.Store(&hostResourceSample{
 		SampledAt:  time.Unix(1000, 0).UTC(),
 		CPUPercent: 25, MemoryPercent: 50, MemoryUsedMB: 512, MemoryTotalMB: 1024,
@@ -266,7 +238,7 @@ func TestMetricsExposesRecentHostReading(t *testing.T) {
 // endpoint exists).
 func TestMetrics_RemoteWithoutTokenIs404(t *testing.T) {
 	t.Setenv("CREWSHIP_METRICS_TOKEN", "")
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/metrics", nil)
 	req.RemoteAddr = "203.0.113.50:55555" // public peer
 	w := httptest.NewRecorder()
@@ -327,7 +299,7 @@ func TestWebSocketUnauthenticated(t *testing.T) {
 }
 
 func TestIPCEndpoints(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 
 	tests := []struct {
 		name       string

@@ -82,7 +82,7 @@ func TestHealthz_EpisodicVectorWithEmbedder(t *testing.T) {
 	t.Parallel()
 	cfg := silentCfg()
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t), EpisodicEmbedder: &bootFakeEmbedder{}})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t), EpisodicEmbedder: &bootFakeEmbedder{}})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 
@@ -102,7 +102,7 @@ func TestStartEpisodicIndexer_WarnsOnceWhenNoEmbedder(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	cfg := silentCfg()
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 
 	ctx, stop := context.WithCancel(context.Background())
@@ -127,7 +127,7 @@ func TestStartEpisodicIndexer_RemovesClosedVectorsWithoutAnEmbedder(t *testing.T
 	if _, err := db.Exec(`INSERT INTO journal_embeddings(entry_id,workspace_id,model,dim,vector) VALUES('je-closed','w-epi','old',1,X'00000000')`); err != nil {
 		t.Fatal(err)
 	}
-	s := New(silentCfg(), logging.New("error", "json", nil), &Deps{DB: db})
+	s := newServerForTest(t, silentCfg(), logging.New("error", "json", nil), &Deps{DB: db})
 	t.Cleanup(s.StopBackground)
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
@@ -176,7 +176,7 @@ func TestStart_EpisodicIndexerSweepsAtBoot(t *testing.T) {
 
 	logger := logging.New("error", "json", nil)
 	fake := &bootFakeEmbedder{}
-	s := New(cfg, logger, &Deps{DB: db, EpisodicEmbedder: fake})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db, EpisodicEmbedder: fake})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

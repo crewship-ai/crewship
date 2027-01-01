@@ -37,7 +37,7 @@ func TestBootReattach_InProgressMissionGetsDriver(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-mission-reattach-32ch"
-	s := New(cfg, logger, &Deps{DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB})
 	t.Cleanup(func() {
 		s.missionEngine.Shutdown()
 		s.StopBackground()

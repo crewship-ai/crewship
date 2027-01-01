@@ -58,7 +58,7 @@ func restartedChatServer(t *testing.T, probe string, parked bool) (*Server, *wor
 	cfg.Auth.JWTSecret = "test-secret-for-interrupted-chat-32c"
 	cfg.Storage.BasePath = t.TempDir()
 	container := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: probe}
-	s := New(cfg, logger, &Deps{DB: db.DB, State: newMockState(), Container: container})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB, State: newMockState(), Container: container})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.container = container
