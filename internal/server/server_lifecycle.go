@@ -316,6 +316,9 @@ func (s *Server) Start(ctx context.Context) error {
 					s.logger.Info("deleted agent runs", "stopped", res.Stopped, "pending", res.Pending, "error", errors.Join(res.Errors...))
 				}
 				s.reconcileRecoveredRuntimes(ctx)
+				if err := s.announceParkedChats(ctx); err != nil {
+					s.logger.Warn("tell open chats about a parked turn", "error", err)
+				}
 				if err := s.flushRetainedOutput(ctx); err != nil {
 					s.logger.Warn("retained output pending projection", "error", err)
 				}

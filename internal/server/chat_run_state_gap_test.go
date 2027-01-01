@@ -62,12 +62,61 @@ func TestChatStateAfterNormalEndNamesNoRunningRun(t *testing.T) {
 	exit := 0
 	require.NoError(t, store.FinishHostChat(t.Context(), interruptedRun, work.HostChatResult{Status: "COMPLETED", ObservedExit: &exit}))
 	require.Equal(t, chatrunstate.Completed, chatStateOf(t, s, false).Status)
-	// The stream of the next message opens before its run has an id.
-	require.NotEqual(t, interruptedRun, chatStateOf(t, s, true).RunID)
 	require.NoError(t, nextChatTurn(store, t))
 	st := chatStateOf(t, s, false)
 	require.Equal(t, chatrunstate.Running, st.Status)
 	require.Equal(t, "msg_next_turn", st.RunID)
+}
+
+// The ledger closes a turn before the journal has its end. A run that begins in
+// between may not get the id of the one that has just ended.
+func TestBeginningRunDoesNotGetTheIDOfTheClosedOne(t *testing.T) {
+	s, store, _ := restartedChatServer(t, "ABSENT", false)
+	appendTurn(t, s, conversation.Message{ID: "reply", RunID: interruptedRun, Role: conversation.RoleAssistant, Content: "done"})
+	exit := 0
+	require.NoError(t, store.FinishHostChat(t.Context(), interruptedRun, work.HostChatResult{Status: "COMPLETED", ObservedExit: &exit}))
+	require.Empty(t, chatStateOf(t, s, true).RunID)
+	require.NoError(t, nextChatTurn(store, t))
+	require.Equal(t, "msg_next_turn", chatStateOf(t, s, true).RunID)
+}
+
+// A page that was open when the lease expired hears that the turn is parked,
+// once, without asking.
+func TestOpenPageLearnsThatTheTurnWasParked(t *testing.T) {
+	s, store, _ := restartedChatServer(t, "PRESENT", false)
+	page := s.wsHub.AddObserver("session:chat", "user", 8)
+	defer s.wsHub.RemoveObserver("session:chat", page)
+	heard := func(wait time.Duration) []chatrunstate.State {
+		var states []chatrunstate.State
+		for end := time.After(wait); ; {
+			select {
+			case raw := <-page.Frames():
+				var frame struct {
+					Type    string             `json:"type"`
+					Payload chatrunstate.State `json:"payload"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &frame))
+				if frame.Type == "run_state" {
+					states = append(states, frame.Payload)
+				}
+			case <-end:
+				return states
+			}
+		}
+	}
+	require.NoError(t, s.announceParkedChats(t.Context()))
+	require.Empty(t, heard(200*time.Millisecond), "nothing is parked yet")
+	mustExec(t, s.db, `UPDATE work_attempts SET lease_expires_at='2000-01-01T00:00:00Z' WHERE run_id=?`, interruptedRun)
+	out, err := store.RecoverExpiredLeases(t.Context())
+	require.NoError(t, err)
+	require.Len(t, out.Reconciliation, 1)
+	require.NoError(t, s.announceParkedChats(t.Context()))
+	require.NoError(t, s.announceParkedChats(t.Context()))
+	states := heard(time.Second)
+	require.Len(t, states, 1)
+	require.Equal(t, chatrunstate.Running, states[0].Status)
+	require.Equal(t, chatrunstate.HeldNeedsReconciliation, states[0].HeldReason)
+	require.Equal(t, interruptedRun, states[0].RunID)
 }
 
 // A Stop in the gap has to free the chat for every record the dead server can

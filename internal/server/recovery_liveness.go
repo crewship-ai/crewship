@@ -135,6 +135,42 @@ func (s *Server) trackParkedChats(ctx context.Context) error {
 	return nil
 }
 
+// announceParkedChats tells everybody who has a chat open that its turn has
+// been parked since the last pass. The dispatcher parks it when its lease
+// expires, and no stream ends at that moment: an open page would keep what it
+// knew before. One caller at a time.
+func (s *Server) announceParkedChats(ctx context.Context) error {
+	if s.db == nil || s.wsHub == nil {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, session_id FROM work_items
+ WHERE state=? AND source=? AND domain_kind=? AND COALESCE(session_id,'')<>''`,
+		string(work.StateNeedsReconciliation), string(work.SourceChat), work.DomainHostChatTurn)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	parked, chats := map[string]bool{}, map[string]bool{}
+	for rows.Next() {
+		var id, chatID string
+		if err := rows.Scan(&id, &chatID); err != nil {
+			return err
+		}
+		parked[id] = true
+		if !s.announcedParked[id] {
+			chats[chatID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s.announcedParked = parked
+	for chatID := range chats {
+		s.wsHub.PublishRunState(chatID)
+	}
+	return nil
+}
+
 // parkedChatRun reads the record of a parked direct chat turn, or returns
 // ErrRunNotRecovered when runID is anything else.
 func (s *Server) parkedChatRun(ctx context.Context, runID string) (orchestrator.RunState, error) {

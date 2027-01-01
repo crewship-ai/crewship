@@ -67,7 +67,7 @@ type State struct {
 	// exist). Status is then running, because the turn still occupies the
 	// chat and its agent; it is never reported as finished.
 	HeldReason string `json:"held_reason,omitempty"`
-	// WorkID is the work item that holds the turn (HeldReason), so a reader
+	// WorkID is the work item that holds a turn no run streams for, so a reader
 	// can run `crewship work get <work_id>`.
 	WorkID string `json:"work_id,omitempty"`
 	// StopState is what became of a stop that did not simply end the run:
@@ -95,7 +95,7 @@ type Held struct {
 	WorkID string
 	// RunID is the run of its current attempt, when known.
 	RunID string
-	// Reason is the HeldReason to report.
+	// Reason is the HeldReason to report; empty for a turn not parked yet.
 	Reason string
 	// StopState is the outcome of the last stop of RunID, when known.
 	StopState string
@@ -189,8 +189,9 @@ type Inputs struct {
 	// user message and returns its id and outcome. Optional; used only when
 	// the transcript ends with a user message that has no reply.
 	LatestRun func() (string, Outcome)
-	// HeldTurn reports a turn of this chat the work ledger still holds
-	// (needs reconciliation). Optional. Asked only when no run streams here.
+	// HeldTurn reports a turn of this chat the work ledger still holds: one
+	// that needs reconciliation, or, without a Reason, one that is open and not
+	// parked yet. Optional. Asked only when no run streams here.
 	HeldTurn func() Held
 }
 

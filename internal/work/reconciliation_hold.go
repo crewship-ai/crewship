@@ -61,6 +61,29 @@ func (s *Store) SessionReconciliationHold(ctx context.Context, sessionID string)
  ORDER BY w.updated_at ASC, w.id ASC LIMIT 1`, sessionID)
 }
 
+// OpenChatTurn returns the work item and run of the host chat turn that is
+// open in chat session sessionID and not parked, or empty ids when none is. It
+// occupies the session whether or not a process still works on it: a server
+// that died leaves it open until its lease expires.
+func (s *Store) OpenChatTurn(ctx context.Context, sessionID string) (workID, runID string, err error) {
+	if sessionID == "" {
+		return "", "", nil
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT w.id, a.run_id FROM work_items w
+ JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
+ WHERE w.session_id=? AND w.source=? AND w.domain_kind=? AND w.state IN (?,?)
+   AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
+ ORDER BY w.created_at DESC, w.id DESC LIMIT 1`,
+		sessionID, string(SourceChat), DomainHostChatTurn, string(StateStarting), string(StateRunning)).Scan(&workID, &runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("work: read open chat turn: %w", err)
+	}
+	return workID, runID, nil
+}
+
 // restrictedWorkflowDomain is the domain kind whose items only workspace
 // admins can read (internal/api privateWorkVisibilitySQL).
 const restrictedWorkflowDomain = "restricted_workflow"

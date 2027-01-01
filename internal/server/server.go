@@ -81,6 +81,7 @@ type Server struct {
 	deletedOrphanCursor     string
 	recoveredRuntimesMu     sync.Mutex
 	recoveredRuntimes       map[string]orchestrator.RunState
+	announcedParked         map[string]bool // parked turns told to open pages; only the recovery loop uses it
 	recoveredRuntimesCursor string
 	retainedOutputMu        sync.Mutex
 	retainedOutputCursor    string
