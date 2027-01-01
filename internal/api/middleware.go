@@ -234,6 +234,8 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 			limit := max
 			if fileSaveUpload(r) {
 				limit = uploadLimit(r)
+			} else if issueAttachmentUpload(r) {
+				limit = maxAttachmentBytes + maxAttachmentEnvelope
 			}
 			if r.ContentLength > limit {
 				writeProblem(w, r, http.StatusRequestEntityTooLarge,
