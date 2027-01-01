@@ -20,7 +20,6 @@ import (
 type stubbornAgentContainer struct {
 	*covContainer
 	output io.ReadCloser
-	done   chan error
 	code   atomic.Int64 // -1 while the process lives
 }
 
