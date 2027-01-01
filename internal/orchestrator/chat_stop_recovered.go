@@ -42,7 +42,7 @@ func (o *Orchestrator) StopRecoveredChatRun(ctx context.Context, runID string) e
 	}
 	var state RunState
 	if err := json.Unmarshal(raw, &state); err != nil {
-		return fmt.Errorf("decode recovered run %s: %w", runID, err)
+		return fmt.Errorf("%w: decode recovered run %s: %w", ErrRunNotRecovered, runID, err)
 	}
 	if state.ID != runID || state.Status != "running" || state.ContainerID == "" || state.AgentSlug == "" {
 		return ErrRunNotRecovered
