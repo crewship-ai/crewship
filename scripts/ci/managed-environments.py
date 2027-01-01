@@ -118,6 +118,7 @@ HOST_TESTS = {
         'TestHostCaptureRejectsBindBackedVolumeExposingSpool',
         'TestHostCaptureRejectsExposedSpoolBeforeAuthority',
         'TestHostCaptureRestoreRejectsForeignExecIdentity',
+        'TestHostCaptureRestoreTellsAForgottenExec',
         'TestHostCaptureStartRefusesChangedContainerBeforeExecCreate',
         'TestHostCaptureStopRefusesRestartBeforeSignal',
     },
