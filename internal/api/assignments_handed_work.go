@@ -27,6 +27,18 @@ type handedWorkItem struct {
 	CanStop    bool   `json:"can_stop"`
 }
 
+type handedWorkList struct {
+	Items []handedWorkItem `json:"items"`
+}
+
+// assignmentStopReceipt says that the stop was taken, or that there was nothing
+// left to stop.
+type assignmentStopReceipt struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Stopping bool   `json:"stopping"`
+}
+
 // ChatHandedWork lists the work that agents handed over from a chat and that
 // has not finished. Stopping a chat's own agent leaves it running, so the
 // person has to see who goes on. It names nobody to a reader who may not read
@@ -67,7 +79,7 @@ func (h *AssignmentHandler) ChatHandedWork(w http.ResponseWriter, r *http.Reques
 		replyInternalError(w, h.logger, "read handed work", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, handedWorkList{Items: items})
 }
 
 // StopOne stops one handed-over task and nothing else its agent does. The
@@ -99,9 +111,9 @@ func (h *AssignmentHandler) StopOne(w http.ResponseWriter, r *http.Request) {
 	case identifier != "":
 		replyError(w, http.StatusConflict, "This work belongs to "+identifier+". Stop the issue instead.")
 	case status == "COMPLETED" || status == "FAILED" || status == "CANCELLED":
-		writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": status, "stopping": false})
+		writeJSON(w, http.StatusOK, assignmentStopReceipt{ID: id, Status: status})
 	default:
 		h.logger.Info("assignment stop requested", "assignment_id", id)
-		writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": status, "stopping": true})
+		writeJSON(w, http.StatusOK, assignmentStopReceipt{ID: id, Status: status, Stopping: true})
 	}
 }

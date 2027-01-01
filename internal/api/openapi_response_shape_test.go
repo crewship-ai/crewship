@@ -56,6 +56,9 @@ var responseShapeContracts = []struct {
 	value any
 }{
 	{name: "ChatAttachmentDocument", pointer: "/components/schemas/ChatAttachmentDocument", value: chatAttachmentDocumentResponse{}},
+	{name: "ChatHandedWork", pointer: "/components/schemas/ChatHandedWorkV1", value: handedWorkList{}},
+	{name: "ChatHandedWorkItem", pointer: "/components/schemas/ChatHandedWorkV1/properties/items/items", value: handedWorkItem{}},
+	{name: "AssignmentStop", pointer: "/components/schemas/AssignmentStopV1", value: assignmentStopReceipt{}},
 	{name: "ChatFiles", pointer: "/components/schemas/RemainingAgentChatFilesV1", value: chatFilesResponse{}},
 	{name: "ChatFileItem", pointer: "/components/schemas/RemainingAgentChatFilesV1/properties/files/items", value: chatFileItem{}},
 	{name: "ChatFileVersion", pointer: "/components/schemas/RemainingAgentChatFilesV1/properties/files/items/properties/versions/items", value: chatFileVersion{}},
