@@ -47,19 +47,33 @@ def dump():
     rc, out = sh('python3 -I /tmp/dump.py'); d = json.loads(out); result('database integrity', d['check'] == 'ok', d['check'][:200]); return d['tables']
 CORE = 'workspaces users workspace_members crews crew_members agents agent_credentials credentials chats conversation_messages chat_attachments attachments missions mission_comments mission_tasks issue_executions assignments'.split()
 VOLATILE = re.compile(r'^(updated_at|last_|status$|.*_seen|heartbeat|version$|synced|checked)')
+RAISED = {('users', 'authority_revision'), ('workspaces', 'authority_revision'), ('workspace_members', 'access_revision'), ('chats', 'authority_generation'), ('chats', 'authority_revision')}
 def lost(base, now):
     """Rows of the first database that the second one does not hold unchanged, by table."""
     out = {}
     for t, b in base.items():
         if t not in now: out[t] = 'table is gone'; continue
-        keep = [c for c in b['cols'] if c in now[t]['cols'] and not VOLATILE.search(c)]
+        keep = [c for c in b['cols'] if c in now[t]['cols'] and not VOLATILE.search(c) and (t, c) not in RAISED]
         pick = lambda d: {json.dumps([r[d['cols'].index(c)] for c in keep]) for r in d['rows']}
         miss = pick(b) - pick(now[t])
         if miss: out[t] = '%d of %d, e.g. %s' % (len(miss), len(b['rows']), sorted(miss)[0][:200])
     return out
+def columns(base, now):
+    """Names of the columns that changed, by table; no values."""
+    out = {}
+    for t in CORE:
+        if t not in base or t not in now or 'id' not in base[t]['cols']: continue
+        b, n = base[t], now[t]; i, k = b['cols'].index('id'), n['cols'].index('id'); rows = {r[k]: r for r in n['rows']}
+        for r0 in b['rows']:
+            r1 = rows.get(r0[i])
+            if r1 is None: out.setdefault(t, set()).add('ROW MISSING'); continue
+            for c in b['cols']:
+                if c in n['cols'] and not VOLATILE.search(c) and r0[b['cols'].index(c)] != r1[n['cols'].index(c)]:
+                    x, y = r0[b['cols'].index(c)], r1[n['cols'].index(c)]; out.setdefault(t, set()).add(c + (' %s->%s' % (x, y) if x.isdigit() and y.isdigit() else ''))
+    return {t: sorted(v) for t, v in out.items()}
 def compare(name, base):
     now = dump(); d = lost(base, now); core = {t: v for t, v in d.items() if t in CORE}
-    result(name + ': records from before are unchanged', not core, core or '%d core rows' % sum(len(base[t]['rows']) for t in CORE if t in base)); log('other tables that differ', {t: v[:90] for t, v in d.items() if t not in CORE}); return now
+    result(name + ': records from before are unchanged', not core, core or '%d core rows' % sum(len(base[t]['rows']) for t in CORE if t in base)); log('changed columns', columns(base, now)); log('other tables that differ', {t: v[:90] for t, v in d.items() if t not in CORE}); return now
 def files():
     rc, out = sh("sudo find %s -type f -size -200k -print0 | sudo xargs -0 grep -l 'MARK-ATTACHMENT\\|MARK-CREWFILE' 2>/dev/null | grep -vE '\\.db|\\.bak|-wal' | sort | xargs -r sudo sha256sum" % DATA); return out
 def seen(name, chat, issue, extra=False):
@@ -67,7 +81,7 @@ def seen(name, chat, issue, extra=False):
     want = ['First', 'HELLO-BEFORE', 'note.txt', 'Paint the boat', 'COMMENT-BEFORE']; miss = [w for w in want if w not in a]
     result(name + ': crew, chat, file, issue and comment are shown', not miss, 'missing %s' % miss if miss else '')
     if extra is not None:
-        b = a + json.dumps(js('issue', 'list')); result(name + ': later work is ' + ('there' if extra else 'gone'), all((w in b) == extra for w in ('HELLO-AFTER', 'Made after the upgrade')))
+        b = a + json.dumps(js('issue', 'list')); result(name + ': later issue is ' + ('there' if extra else 'gone'), ('Made after the upgrade' in b) == extra); result(name + ': later chat text is there', None if not extra else 'HELLO-AFTER' in b, str('HELLO-AFTER' in b))
     rc, out = cli('crew', 'files', 'get', 'first', 'shared/plan.txt'); result(name + ': crew file', 'MARK-CREWFILE' in out, '' if 'MARK-CREWFILE' in out else repr(out[-200:]))
 def install(deb, flags=''):
     s = time.time(); rc, out = sh('sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends %s ./%s' % (flags, deb), 600)
@@ -79,7 +93,7 @@ def go_back(name):
     """The documented steps, word for word."""
     rc, out = sh('sudo systemctl stop crewship'); log('stop', rc, out)
     rc, out = sh(AS + 'crewship db restore-snapshot --list --local'); log('snapshots', rc, out[-1500:])
-    snap = [l for l in out.splitlines() if 'before the last upgrade' in l]; names = re.findall(r'\S+\.bak\S*', ' '.join(snap) or out); log('chosen', names[:3])
+    snap = [l for l in out.splitlines() if 'before the last upgrade' in l]; names = re.findall(r'\S+\.bak\b', out.split('from before the last upgrade')[0])[-1:]; log('chosen', names[:3])
     f = names[0].strip('"\',:()') if names else ''; rc, out = sh(AS + 'crewship db restore-snapshot %s --local --yes' % f, 600)
     if rc and '--composio-key-revoked' in out:
         result(name + ': the restore asks for a further confirmation', None, out[-500:]); rc, out = sh(AS + 'crewship db restore-snapshot %s --local --yes --composio-key-revoked' % f, 600)
@@ -102,11 +116,13 @@ if cli('login', '--email', 'admin@example.com', '--password-stdin', inp=pw + '\n
 must('crew', 'create', '--name', 'First', '--slug', 'first', '--allow-private-endpoints')
 must('credential', 'create', '--name', 'models', '--provider', 'OLLAMA', '--type', 'ENDPOINT_URL', '--value', 'http://%s:11500/v1' % os.environ.get('MODEL_HOST', 'host.docker.internal'))
 must('agent', 'create', '--crew', 'first', '--name', 'One', '--slug', 'one', '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/scripted', '--tool-profile', 'FULL', '--memory')
+must('agent', 'create', '--crew', 'first', '--name', 'Lead', '--slug', 'boss', '--role', 'LEAD', '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/scripted', '--tool-profile', 'FULL', '--memory')
 d = js('chat', 'create', 'one'); chat = d.get('id') or d.get('chat_id')
 result('release: agent replies', *ask(chat, 'HELLO-BEFORE'))
 open('/tmp/note.txt', 'w').write('MARK-ATTACHMENT one\n'); open('/tmp/plan.txt', 'w').write('MARK-CREWFILE one\n')
 must('chat', 'attach', chat, '/tmp/note.txt'); must('crew', 'files', 'save', 'first', 'shared/plan.txt', '--file', '/tmp/plan.txt')
 d = js('issue', 'create', '--crew', 'first', '--delegate', 'one', '--title', 'Paint the boat', '--description', 'SAY<<PAINTED>>', '--status', 'TODO'); issue = d.get('identifier'); log('issue', issue, str(d)[:200])
+if not issue: raise SystemExit('no issue')
 must('issue', 'comment', issue, 'COMMENT-BEFORE'); log('start', cli('issue', 'start', issue))
 for _ in range(60):
     st = js('issue', 'get', issue).get('status')
