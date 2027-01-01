@@ -29,9 +29,11 @@ const unknownResultCommandChatMessage = "The agent has ended, but its result is 
 
 // settleInterruptedChat settles the host chat turn of runID once its runtime
 // is confirmed gone, and reports whether the turn is (now or already) closed
-// as interrupted. Any other work keeps its own outcome authority.
-func (s *Server) settleInterruptedChat(ctx context.Context, runID string) (bool, error) {
-	settled, err := work.NewStore(s.db).SettleInterruptedHostChat(ctx, runID)
+// as interrupted. Any other work keeps its own outcome authority. origin is that
+// of the recorded end: the turn must close as the history will say, or the two
+// disagree for good.
+func (s *Server) settleInterruptedChat(ctx context.Context, runID, origin string) (bool, error) {
+	settled, err := s.settleGoneChat(ctx, runID, origin)
 	if err != nil || settled {
 		return settled, err
 	}
@@ -39,9 +41,19 @@ func (s *Server) settleInterruptedChat(ctx context.Context, runID string) (bool,
 	// closed by this path and finishes its history.
 	var interrupted bool
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts a JOIN work_items w ON w.id=a.work_id
- WHERE a.run_id=? AND w.source=? AND w.domain_kind=? AND a.run_status='CANCELLED' AND a.end_reason=?)`,
-		runID, string(work.SourceChat), work.DomainHostChatTurn, work.HostChatInterruptedReason).Scan(&interrupted)
+ WHERE a.run_id=? AND w.source=? AND w.domain_kind=? AND (a.run_status='CANCELLED' AND a.end_reason=? OR a.run_status='FAILED' AND a.end_reason=?))`,
+		runID, string(work.SourceChat), work.DomainHostChatTurn, work.HostChatInterruptedReason, work.HostChatLostReason).Scan(&interrupted)
 	return interrupted, err
+}
+
+// settleGoneChat closes the turn as failed when its agent ended without a known
+// result, and as cancelled after a stop or a restart.
+func (s *Server) settleGoneChat(ctx context.Context, runID, origin string) (bool, error) {
+	store := work.NewStore(s.db)
+	if origin == orchestrator.DetachedConfirmedGoneOrigin || origin == orchestrator.LoopDetectedOrigin {
+		return store.SettleLostHostChat(ctx, runID)
+	}
+	return store.SettleInterruptedHostChat(ctx, runID)
 }
 
 // recoveredChatID names the chat a recovered run was replying into: the

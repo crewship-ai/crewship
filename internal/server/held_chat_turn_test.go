@@ -18,6 +18,7 @@ func TestHeldChatTurnIsFreedByTheEndOfItsProcess(t *testing.T) {
 		restart            bool
 	}{
 		{"it ended by itself", orchestrator.DetachedConfirmedGoneOrigin, "its result is not known", false},
+		{"the loop guard ended it", orchestrator.LoopDetectedOrigin, "its result is not known", false},
 		{"a later stop of the chat ended it", orchestrator.ChatStopOrigin, "", false},
 		{"a later stop of the agent ended it", "agent_stop", "", false},
 		{"the server had restarted", "", interruptedChatMessage, true},
@@ -39,7 +40,8 @@ func TestHeldChatTurnIsFreedByTheEndOfItsProcess(t *testing.T) {
 				s.recoverOrphanedRuns(t.Context())
 			} else {
 				status := "error"
-				if tc.origin != orchestrator.DetachedConfirmedGoneOrigin {
+				failed := tc.origin == orchestrator.DetachedConfirmedGoneOrigin || tc.origin == orchestrator.LoopDetectedOrigin
+				if !failed {
 					status = "cancelled"
 				}
 				raw, err := json.Marshal(orchestrator.RunState{ID: interruptedRun, WorkspaceID: "ws", AgentID: "agent", AgentSlug: "agent", ContainerID: "runtime",
@@ -53,6 +55,22 @@ func TestHeldChatTurnIsFreedByTheEndOfItsProcess(t *testing.T) {
 				if err := s.flushRecoveredStops(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+			}
+			// The outbox compares the two. Where they differ it can never finish.
+			var outcome, entry string
+			if err := s.journalWriter.Flush(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.db.QueryRow(`SELECT a.run_status, j.entry_type FROM work_attempts a JOIN journal_entries j ON j.trace_id=a.run_id
+ WHERE a.run_id=? AND j.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout')`, interruptedRun).Scan(&outcome, &entry); err != nil {
+				t.Fatal(err)
+			}
+			want := "CANCELLED"
+			if tc.says == "its result is not known" {
+				want = "FAILED"
+			}
+			if outcome != want || entry != "run."+strings.ToLower(want) {
+				t.Fatalf("the work says %s and the history %s, want %s in both", outcome, entry, want)
 			}
 			// A chat's stop ends the run, never the agent. The agent's own stop
 			// shows on its page, and it takes the next message all the same.

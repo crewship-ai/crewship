@@ -14,6 +14,18 @@ import (
 // turn lost its host and its runtime was confirmed gone.
 const HostChatInterruptedReason = "host chat turn interrupted: its server stopped observing it and the runtime is confirmed absent"
 
+// HostChatLostReason is the same for a turn whose agent ended without a known
+// result: nobody stopped it and no restart cut it off. Its history says failed.
+const HostChatLostReason = "host chat turn failed: its agent ended without a known result and the runtime is confirmed absent"
+
+// SettleLostHostChat is SettleInterruptedHostChat for a turn that failed.
+func (s *Store) SettleLostHostChat(ctx context.Context, runID string) (bool, error) {
+	message := "The agent ended, but its result is not known."
+	return s.settleRun(ctx, runID, true, HostChatLostReason,
+		RunResult{ErrorMessage: &message, Metadata: map[string]any{"runtime_status": "LOST"}},
+		runEnd{StateFailed, "FAILED", "runtime_absent"})
+}
+
 // SettleInterruptedHostChat cancels a host chat turn whose observer is gone.
 //
 // A chat turn streams its answer through the server process that started it.

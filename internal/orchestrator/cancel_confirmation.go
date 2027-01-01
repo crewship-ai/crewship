@@ -44,6 +44,27 @@ func (o *Orchestrator) confirmLegacyRunStop(ctx context.Context, location RunLoc
 	}
 }
 
+// stopDetachedRun repeats the stop of a run nobody watches any more until the
+// run is gone. One attempt sends one signal, and only a later attempt goes from
+// TERM to KILL. ctx bounds it, and so does the monitoring budget that ran out.
+func (o *Orchestrator) stopDetachedRun(ctx context.Context, location RunLocation) (bool, error) {
+	budget := time.NewTimer(o.detachedWaitBudget)
+	defer budget.Stop()
+	for {
+		stopped, err := o.StopRunAt(ctx, location)
+		if stopped || (err != nil && !errors.Is(err, errStopProbeUnknown)) {
+			return stopped, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, err
+		case <-budget.C:
+			return false, err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func (o *Orchestrator) legacyRunStoppedOnce(ctx context.Context, location RunLocation, execID string) (bool, int, error) {
 	if execID == "" {
 		return false, 0, errors.New("cancelled execution has no inspectable ID")

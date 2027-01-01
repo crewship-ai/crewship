@@ -120,7 +120,11 @@ func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunStat
 		return true, err
 	}
 	// The history has no start of this run, so its projection left the turn.
-	settled, err := work.NewStore(s.db).SettleInterruptedHostChat(ctx, run.ID)
+	origin := orchestrator.DetachedConfirmedGoneOrigin
+	if run.StopUnderWay() && run.StopRequest.Origin != "" {
+		origin = run.StopRequest.Origin // as SettleLostCapture recorded it
+	}
+	settled, err := s.settleGoneChat(ctx, run.ID, origin)
 	if err == nil && settled {
 		s.announceInterruptedChatReply(ctx, run.ChatID, run.AgentID, run.ID, orchestrator.DetachedConfirmedGoneOrigin, !gone)
 	}

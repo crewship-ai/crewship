@@ -39,6 +39,7 @@ type detachedHold struct {
 	execID              string
 	requireExecTerminal bool
 	loopDetected        bool // the loop guard ended it, see LoopDetectedOrigin
+	limitReached        bool // its own time limit ended it, which is no cancellation
 	startUnknown        bool // the runtime never confirmed the start, see endUnknownStart
 	settled             bool // it ruled out a late one; only the watcher uses this
 	req                 AgentRunRequest
@@ -268,6 +269,9 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 		return
 	}
 	h.once.Do(func() {
+		if h.limitReached && !o.stopAsked(h.runID) && !o.agentStopRequested(h.runID) {
+			cancelled = false
+		}
 		if cancelled {
 			o.lookForLateStop(h)
 		}

@@ -53,7 +53,7 @@ func TestRestartTracksUnconfirmedChatError(t *testing.T) {
 	projection, owned, err := store.RunProjection(ctx, interruptedRun)
 	require.NoError(t, err)
 	require.True(t, owned && projection.Ready)
-	require.Equal(t, "CANCELLED", projection.Status)
+	require.Equal(t, "FAILED", projection.Status)
 	require.Nil(t, projection.Result.ExitCode)
 	require.Equal(t, "saved", projection.Result.Metadata["partial"])
 	require.NoError(t, nextChatTurn(store, t))

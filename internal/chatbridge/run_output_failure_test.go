@@ -54,7 +54,7 @@ func TestChatRunReportsInterruptedOutput(t *testing.T) {
 		message        string
 	}{
 		{"deadline with exit zero", orchestrator.RunOutputDeadline, "TIMEOUT", orchestrator.RunDeadlineAgent,
-			"The agent exceeded its time limit (1 s). Increase the limit in the agent settings."},
+			"The agent exceeded its time limit (1 s). Files saved so far are kept. Increase the limit in the agent settings."},
 		{"earlier parent deadline", orchestrator.RunOutputDeadline, "TIMEOUT", orchestrator.RunDeadlineParent,
 			"The request reached its time limit."},
 		{"paired tools with exit zero and no envelope", orchestrator.RunOutputMissing, "FAILED", "",
@@ -176,7 +176,7 @@ func TestChatTimeoutMessageNamesTheConfiguredMinutes(t *testing.T) {
 		DeadlineSource: orchestrator.RunDeadlineAgent,
 		Limit:          3 * time.Minute,
 	})
-	if message != "The agent exceeded its time limit (3 min). Increase the limit in the agent settings." || fields["timeout_seconds"] != 180 {
+	if message != "The agent exceeded its time limit (3 min). Files saved so far are kept. Increase the limit in the agent settings." || fields["timeout_seconds"] != 180 {
 		t.Fatalf("unexpected timeout message and metadata: %q, %v", message, fields)
 	}
 }

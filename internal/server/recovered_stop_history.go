@@ -227,7 +227,7 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 		}
 	}
 	if workOwned {
-		if interruptedChat, err = s.settleInterruptedChat(ctx, run.ID); err != nil {
+		if interruptedChat, err = s.settleInterruptedChat(ctx, run.ID, run.StopOrigin); err != nil {
 			return err
 		}
 	}
