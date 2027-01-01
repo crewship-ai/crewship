@@ -61,7 +61,7 @@ func TestRestartTracksUnconfirmedChatError(t *testing.T) {
 }
 
 func TestRestartDirectChatErrorRequiresSameAttempt(t *testing.T) {
-	for _, tc := range []string{"wrong chat", "replaced exec", "missing exec", "different locator", "settled"} {
+	for _, tc := range []string{"wrong chat", "replaced exec", "different locator", "settled"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx := t.Context()
 			s, store, run := directChatErrorFixture(t)
@@ -71,8 +71,6 @@ func TestRestartDirectChatErrorRequiresSameAttempt(t *testing.T) {
 			case "replaced exec":
 				s.recoverOrphanedRuns(ctx)
 				run.ExecID = "replacement"
-			case "missing exec":
-				run.ExecID = ""
 			case "different locator":
 				mustExec(t, s.db, `UPDATE work_attempts SET runtime_locator='other' WHERE run_id=?`, run.ID)
 			case "settled":

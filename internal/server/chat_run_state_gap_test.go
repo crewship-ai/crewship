@@ -152,8 +152,8 @@ func TestStopBeforeTheTurnIsParked(t *testing.T) {
 	}
 }
 
-// The same turn once its lease has expired: a restart, the sweeps and a Stop
-// are all that can free it.
+// The same turn once its lease has expired: a restart frees it, and so does a
+// Stop on a server that kept running.
 func TestFinishedTurnThatWasNeverClosedFreesTheChat(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "by recovery", true: "by Stop"}[stop], func(t *testing.T) {
@@ -167,12 +167,11 @@ func TestFinishedTurnThatWasNeverClosedFreesTheChat(t *testing.T) {
 			raw, err = json.Marshal(run)
 			require.NoError(t, err)
 			require.NoError(t, s.state.Set(t.Context(), "agent_runs", interruptedRun, raw))
-			s.recoverOrphanedRuns(t.Context())
-			s.reconcileRecoveredRuntimes(t.Context())
-			require.NoError(t, s.flushRecoveredStops(t.Context()))
 			if stop {
 				stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
 				require.True(t, stopped || reason != "", "the server answers no_active_run")
+			} else {
+				s.recoverOrphanedRuns(t.Context())
 			}
 			require.NoError(t, nextChatTurn(store, t))
 		})

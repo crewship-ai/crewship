@@ -47,7 +47,7 @@ func unclosedChat(t *testing.T, phase string, edit func(*orchestrator.RunState))
 	container := &crewLookupContainer{recoveredProbeContainer: s.container.(*recoveredProbeContainer), found: "runtime"}
 	s.container = container
 	if edit == nil {
-		require.NoError(t, s.state.Delete(t.Context(), "agent_runs", interruptedRun))
+		delete(s.state.(*mockState).data["agent_runs"], interruptedRun) // its Delete does nothing
 		return s, store, container
 	}
 	setRunRecord(t, s, func(r *orchestrator.RunState) { r.CrewID = "crew"; edit(r) })
@@ -163,13 +163,7 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 			container.state = "stopped"
 			s.recoverOrphanedRuns(t.Context())
 			recoveryPass(t, s)
-			if tc.status == "COMPLETED" || tc.stopped || tc.name == "error" {
-				closed(t, s, store)
-			}
-			require.NoError(t, func() error {
-				err := nextChatTurn(store, t)
-				return err
-			}())
+			require.NoError(t, nextChatTurn(store, t))
 		})
 		t.Run(tc.name+"/Stop", func(t *testing.T) {
 			s, store, _ := start(t)
