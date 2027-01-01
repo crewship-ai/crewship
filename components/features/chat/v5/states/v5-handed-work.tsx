@@ -35,13 +35,13 @@ function stateOf(work: HandedWork): string {
  */
 export function V5HandedWork({ chatId, workspaceId }: { chatId: string; workspaceId?: string | null }) {
   const [asked, setAsked] = useState<Record<string, "sending" | "failed" | undefined>>({})
-  const query = useQuery({
+  const query = useQuery<HandedWork[]>({
     queryKey: ["chat-v5", "handed-work", workspaceId, chatId],
     enabled: !!workspaceId && !!chatId,
     retry: false,
     gcTime: 0,
     refetchInterval: ({ state }) => state.data && state.data.length === 0 ? false : RECHECK_MS,
-    queryFn: async ({ signal }): Promise<HandedWork[]> => {
+    queryFn: async ({ signal }) => {
       const res = await apiFetch(`/api/v1/chats/${encodeURIComponent(chatId)}/handed-work?workspace_id=${encodeURIComponent(workspaceId ?? "")}`, { signal })
       if (res.status === 404 || res.status === 403) return []
       if (!res.ok) throw new Error(`handed work: ${res.status}`)
