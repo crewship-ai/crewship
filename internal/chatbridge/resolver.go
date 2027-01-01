@@ -485,6 +485,9 @@ func (r *IPCResolver) CreateRun(ctx context.Context, runID, agentID, chatID, wor
 	return nil
 }
 
+// finishRetryDelays are the waits before the outcome of a chat turn is sent again.
+var finishRetryDelays = []time.Duration{200 * time.Millisecond, 800 * time.Millisecond}
+
 // UpdateRun updates a run's status, exit code, and metadata via the internal API.
 func (r *IPCResolver) UpdateRun(ctx context.Context, runID, status string, exitCode *int, errorMsg *string, metadata map[string]interface{}) error {
 	return r.UpdateRunWithCompletion(ctx, runID, status, exitCode, errorMsg, metadata, "")
@@ -514,8 +517,14 @@ func (r *IPCResolver) UpdateRunOutcome(ctx context.Context, runID, status string
 func (r *IPCResolver) updateRunOutcome(ctx context.Context, runID, status string, exitCode *int, errorMsg *string, metadata map[string]interface{}, completedAt string, confirm bool) (string, error) {
 	reqURL := fmt.Sprintf("%s/api/v1/internal/runs/%s", r.baseURL, url.PathEscape(runID))
 	payload := map[string]interface{}{"status": status}
+	tries := 1
 	if proof, ok := ctx.Value(hostChatProofKey{}).(*hostChatProof); ok && proof != nil {
 		payload["host_chat_proof"] = proof
+		if proof.Phase == "finish" {
+			// Until this arrives the chat refuses every message. Repeating it
+			// is safe: the first outcome of an attempt stays.
+			tries = len(finishRetryDelays) + 1
+		}
 	}
 	if completedAt != "" {
 		payload["completed_at"] = completedAt
@@ -533,15 +542,28 @@ func (r *IPCResolver) updateRunOutcome(ctx context.Context, runID, status string
 	if err != nil {
 		return "", fmt.Errorf("update run: marshal: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, reqURL, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("X-Internal-Token", r.internalToken)
-	resp, err := r.httpClient.Do(httpReq)
-	if err != nil {
-		return "", fmt.Errorf("update run: %w", err)
+	var resp *http.Response
+	for try := 1; ; try++ {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, reqURL, bytes.NewReader(body))
+		if err != nil {
+			return "", err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("X-Internal-Token", r.internalToken)
+		resp, err = r.httpClient.Do(httpReq)
+		if (err == nil && resp.StatusCode < 500) || try >= tries || ctx.Err() != nil {
+			if err != nil {
+				return "", fmt.Errorf("update run: %w", err)
+			}
+			break
+		}
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(finishRetryDelays[try-1]):
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {

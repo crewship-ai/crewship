@@ -293,6 +293,8 @@ restart while its runtime may still exist) and the turn's work item waits for
 reconciliation, `status` is `running`, `held_reason` is `needs_reconciliation`
 and `work_id` names the item: `crewship work get <work_id>` shows it, and a
 stop (`cancel_message`, `crewship chat stop`) asks for its end again.
+Until that turn is parked (up to about a minute) the state is the same without
+`held_reason`. Open pages get a `run_state` frame when it is parked.
 `stop_state` says what became of a stop: `refused` (the agent goes on working),
 `unsupported` (the same, because stopping this agent is not verified with the
 server's container runtime) or `unconfirmed` (it is not known) while the turn is held, and
@@ -301,6 +303,10 @@ it had started may still finish. A held turn without `stop_state` is one this
 server knows of no stop for, for example after a restart. Without a run-state
 provider (early boot) the payload carries only `session_id` and
 `running`/`idle`.
+
+A `run_state` frame also follows `run_begin` once the run is recorded. It has only
+`session_id`, `status: "running"` and `run_id`, and no `revision`, so there is
+nothing to reload.
 
 ### cancel_message
 

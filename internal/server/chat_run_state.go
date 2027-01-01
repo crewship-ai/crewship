@@ -57,8 +57,18 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 	if s.db != nil && !active {
 		in.HeldTurn = func() chatrunstate.Held {
 			hold, err := work.NewStore(s.db).SessionReconciliationHold(ctx, chatID)
-			if err != nil || hold == nil {
+			if err != nil {
 				return chatrunstate.Held{}
+			}
+			if hold == nil {
+				// A dead server leaves its turn open until the lease expires.
+				// It refuses the next message all that time, so the chat may
+				// not read as finished.
+				workID, runID, err := work.NewStore(s.db).OpenChatTurn(ctx, chatID)
+				if err != nil {
+					return chatrunstate.Held{}
+				}
+				return chatrunstate.Held{WorkID: workID, RunID: runID}
 			}
 			held := chatrunstate.Held{WorkID: hold.WorkID, RunID: hold.RunID, Reason: chatrunstate.HeldNeedsReconciliation}
 			if s.orchestrator != nil {
@@ -86,7 +96,12 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 		}
 		in.LatestRun = latest
 		if active {
-			if runID, out := latest(); out.Known && out.Kind == "" {
+			// The ledger opens and closes a turn at once, the journal a
+			// moment later: a run that has just ended must not lend its id
+			// to the one that begins.
+			if _, runID, err := work.NewStore(s.db).OpenChatTurn(ctx, chatID); err == nil && runID != "" {
+				in.ActiveRunID = runID
+			} else if runID, out := latest(); out.Known && out.Kind == "" && !s.attemptClosed(ctx, runID) {
 				in.ActiveRunID = runID
 			}
 		}
@@ -97,6 +112,13 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 		st.StopState = s.orchestrator.RunStopState(st.RunID)
 	}
 	return st
+}
+
+// attemptClosed reports whether the ledger knows the outcome of runID.
+func (s *Server) attemptClosed(ctx context.Context, runID string) bool {
+	var closed bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'')`, runID).Scan(&closed)
+	return err == nil && closed
 }
 
 // journalRunOutcome reads a run's terminal journal entry (indexed by trace).

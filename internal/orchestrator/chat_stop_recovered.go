@@ -42,7 +42,7 @@ func (o *Orchestrator) StopRecoveredChatRun(ctx context.Context, runID string) e
 	}
 	var state RunState
 	if err := json.Unmarshal(raw, &state); err != nil {
-		return fmt.Errorf("decode recovered run %s: %w", runID, err)
+		return fmt.Errorf("%w: decode recovered run %s: %w", ErrRunNotRecovered, runID, err)
 	}
 	if state.ID != runID || state.Status != "running" || state.ContainerID == "" || state.AgentSlug == "" {
 		return ErrRunNotRecovered
@@ -142,6 +142,16 @@ func (o *Orchestrator) persistEndedRun(ctx context.Context, state RunState, orig
 func (o *Orchestrator) StopParkedChatRun(ctx context.Context, state RunState) error {
 	if o.state == nil || !state.DirectChatError() || o.RunLocallyOwned(state.ID) {
 		return ErrRunNotRecovered
+	}
+	if state.AgentSlug == "" {
+		// Nothing tells how its session is called, so the agent can neither be
+		// signalled nor be found missing. Only the end of its container counts.
+		absent, err := o.containerRuntimeAbsent(ctx, state.ContainerID)
+		if err != nil || !absent {
+			o.noteStopState(state.ID, StopStateUnconfirmed)
+			return errors.Join(fmt.Errorf("stop parked run %s: %w", state.ID, ErrStopNotConfirmed), err)
+		}
+		return o.persistParkedStop(ctx, state)
 	}
 	e := o.stopEscalationFor(state.ID)
 	e.mu.Lock()

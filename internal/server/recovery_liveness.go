@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -75,23 +76,27 @@ func (s *Server) captureRecoveredRunResult(ctx context.Context, key string, run 
 	return updated
 }
 
-// A controller error can precede inspection. Match only the parked attempt
-// of this chat, never a background run or a newer generation. A turn that its
-// expired lease parked has no exit evidence at all.
+// A controller error can precede inspection. Match only the open attempt of this
+// chat that nobody finishes any more, never a background run or a newer
+// generation. A turn that its expired lease parked has no exit evidence at all,
+// and one of an earlier server may not even be parked yet.
 func (s *Server) parkedDirectChat(ctx context.Context, key string, run orchestrator.RunState) (bool, error) {
 	if !run.DirectChatError() || key != run.ID {
 		return false, nil
 	}
-	var parked bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts a
+	var ended bool
+	err := s.db.QueryRowContext(ctx, `SELECT a.ended_at IS NOT NULL FROM work_attempts a
  JOIN work_items w ON w.id=a.work_id AND w.generation=a.generation
- WHERE a.run_id=? AND a.runtime_locator='agent-run:'||a.run_id AND a.runtime_phase='confirmed'
- AND a.ended_at IS NOT NULL AND a.exit_evidence IN ('execution_outcome_unknown','')
+ WHERE a.run_id=? AND a.runtime_locator='agent-run:'||a.run_id AND a.runtime_phase<>'planned'
+ AND a.exit_evidence IN ('execution_outcome_unknown','')
  AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
- AND w.source='chat' AND w.domain_kind=? AND w.state='needs_reconciliation'
- AND w.workspace_id=? AND w.agent_id=? AND w.session_id=? AND COALESCE(w.crew_id,'')=?)`,
-		run.ID, work.DomainHostChatTurn, run.WorkspaceID, run.AgentID, run.ChatID, run.CrewID).Scan(&parked)
-	return parked, err
+ AND w.source='chat' AND w.domain_kind=? AND w.state IN ('starting','running','needs_reconciliation')
+ AND w.workspace_id=? AND w.agent_id=? AND w.session_id=? AND COALESCE(w.crew_id,'')=?`,
+		run.ID, work.DomainHostChatTurn, run.WorkspaceID, run.AgentID, run.ChatID, run.CrewID).Scan(&ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && s.nobodyFinishes(run.ID, run.ChatID, ended), err
 }
 
 // trackParkedChats adds the direct chat turns that this server parked itself.
@@ -131,6 +136,42 @@ func (s *Server) trackParkedChats(ctx context.Context) error {
 			s.recoveredRuntimes = make(map[string]orchestrator.RunState)
 		}
 		s.recoveredRuntimes[id] = run
+	}
+	return nil
+}
+
+// announceParkedChats tells everybody who has a chat open that its turn has
+// been parked since the last pass. The dispatcher parks it when its lease
+// expires, and no stream ends at that moment: an open page would keep what it
+// knew before. One caller at a time.
+func (s *Server) announceParkedChats(ctx context.Context) error {
+	if s.db == nil || s.wsHub == nil {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, session_id FROM work_items
+ WHERE state=? AND source=? AND domain_kind=? AND COALESCE(session_id,'')<>''`,
+		string(work.StateNeedsReconciliation), string(work.SourceChat), work.DomainHostChatTurn)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	parked, chats := map[string]bool{}, map[string]bool{}
+	for rows.Next() {
+		var id, chatID string
+		if err := rows.Scan(&id, &chatID); err != nil {
+			return err
+		}
+		parked[id] = true
+		if !s.announcedParked[id] {
+			chats[chatID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s.announcedParked = parked
+	for chatID := range chats {
+		s.wsHub.PublishRunState(chatID)
 	}
 	return nil
 }

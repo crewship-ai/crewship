@@ -73,6 +73,17 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 	case "recovered_absence":
 		message, reason = interruptedChatMessage, "server_restart"
 	case orchestrator.DetachedConfirmedGoneOrigin:
+		shown, _, err := s.savedReply(ctx, chatID, runID)
+		if err != nil && !s.staysUnreadable(runID, false) {
+			if s.logger != nil {
+				s.logger.Warn("look for the reply of an ended run", "chat_id", chatID, "run_id", runID, "error", err)
+			}
+			return
+		}
+		if shown {
+			s.publishTurnEnd(chatID) // the chat must not show a reply and deny it
+			return
+		}
 		message, reason = unknownResultChatMessage, "result_unknown"
 	default:
 		if !mayFinish {
@@ -164,12 +175,31 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
    AND w.state IN ('starting','running','needs_reconciliation') AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
  ORDER BY w.created_at DESC LIMIT 1`, string(work.SourceChat), work.DomainHostChatTurn, chatID, userID, userID).Scan(&runID)
 	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) && s.logger != nil {
-			s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			if s.logger != nil {
+				s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)
+			}
+			return false, ws.CancelReasonUnconfirmed
 		}
 		return false, ""
 	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
+	if errors.Is(err, orchestrator.ErrRunNotRecovered) {
+		if end := s.endUnclosedTurn(ctx, runID); end != turnStillOpen {
+			if err := s.flushRecoveredStops(ctx); err != nil && s.logger != nil {
+				s.logger.Warn("project an ended chat turn", "chat_id", chatID, "run_id", runID, "error", err)
+			}
+			switch end {
+			case turnStopped:
+				return true, ""
+			case turnStoppedCommandMayFinish:
+				return true, ws.CancelReasonCommandMayFinish
+			default:
+				return false, ws.CancelReasonEnded
+			}
+		}
+		err = s.orchestrator.StopRecoveredChatRun(ctx, runID) // its record may have been completed just now
+	}
 	if errors.Is(err, orchestrator.ErrRunNotRecovered) {
 		var run orchestrator.RunState
 		if run, err = s.parkedChatRun(ctx, runID); err == nil {
@@ -178,9 +208,6 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 	}
 	ended := errors.Is(err, orchestrator.ErrRunEndedUnstopped)
 	if err != nil && !ended {
-		if errors.Is(err, orchestrator.ErrRunNotRecovered) {
-			return false, ""
-		}
 		if s.logger != nil {
 			s.logger.Warn("stop detached chat turn", "chat_id", chatID, "run_id", runID, "error", err)
 		}
@@ -189,6 +216,10 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 		}
 		if errors.Is(err, orchestrator.ErrStopRefused) {
 			return false, ws.CancelReasonRefused
+		}
+		// Another stop, or recovery, may have closed the turn meanwhile.
+		if s.attemptClosed(ctx, runID) {
+			return false, ws.CancelReasonEnded
 		}
 		return false, ws.CancelReasonUnconfirmed
 	}
