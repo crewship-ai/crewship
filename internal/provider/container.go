@@ -926,3 +926,8 @@ type ImageReferenceAcquirer interface {
 type ImageReferenceAcquirerSetter interface {
 	SetImageReferenceAcquirer(ImageReferenceAcquirer)
 }
+
+// ErrExecNotFound reports that the runtime does not know an execution. Docker and
+// Podman forget one some minutes after it ended, and a restarted daemon may have
+// lost one that still runs: it says nothing about the process.
+var ErrExecNotFound = errors.New("the runtime does not know the execution")

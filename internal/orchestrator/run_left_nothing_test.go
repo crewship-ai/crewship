@@ -200,3 +200,44 @@ func TestStopAdmitsWhatItCannotRuleOut(t *testing.T) {
 		})
 	}
 }
+
+// Without the word of the runtime the run's own exec has to be ruled out too.
+func TestLookAtExecs(t *testing.T) {
+	const run = "run_left_1"
+	home := "HOME=/crew/runs/eva/" + run + "\x00"
+	other := NewRunID()
+	if err := os.WriteFile(directRunPIDFile(other), []byte("50 200\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(directRunPIDFile(other)) })
+	for _, tc := range []struct {
+		name  string
+		procs []lookProc
+		want  string
+	}{
+		{"nobody", nil, "NOTHING"},
+		{"the agent", []lookProc{{env: home}}, "LEFT"},
+		{"the agent closed to us", []lookProc{{closed: true}}, "UNKNOWN"},
+		{"the agent without its environment", []lookProc{{}}, "UNKNOWN"},
+		{"the agent from the first moment of the container", []lookProc{{closed: true, start: 11}}, "UNKNOWN"},
+		{"a child of its closed exec", []lookProc{{closed: true, state: "Z"}, {env: "A=1\x00", ppid: 100}}, "UNKNOWN"},
+		{"another protected agent", []lookProc{{env: "HOME=/crew/runs/eva/" + NewRunID() + "\x00"}}, "UNKNOWN"},
+		{"another run at work", []lookProc{{env: "HOME=/crew/runs/eva/" + other + "\x00"}}, "NOTHING"},
+		{"an ended exec", []lookProc{{closed: true, state: "Z"}}, "NOTHING"},
+		{"a service of another user", []lookProc{{env: "A=1\x00", uid: os.Getuid() + 1}}, "NOTHING"},
+		{"a helper of the container", []lookProc{{env: "A=1\x00", ppid: 1, start: 11}}, "NOTHING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeLookProc(t, root, 1, lookProc{env: "PATH=/bin\x00", start: 10})
+			writeLookProc(t, root, 50, lookProc{env: "HOME=/crew/runs/eva/" + other + "\x00", start: 200, state: "R"})
+			for i, p := range tc.procs {
+				writeLookProc(t, root, 100+i, p)
+			}
+			out, err := exec.Command("sh", "-c", lookAtExecs+LeftProcessProbe(run, root)).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("%q, %v; want %s", out, err, tc.want)
+			}
+		})
+	}
+}

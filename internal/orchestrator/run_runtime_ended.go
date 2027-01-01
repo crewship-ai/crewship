@@ -80,27 +80,50 @@ func (o *Orchestrator) RunEndedWithoutCapture(ctx context.Context, run RunState)
 		return false, err
 	}
 	if requested {
-		if confirmed, err := runoutput.HostStopConfirmed(directory, execID); err != nil || !confirmed {
-			return false, err
-		}
+		return runoutput.HostStopConfirmed(directory, execID)
 	}
+	running := false
 	observer, closer, err := capability.RestoreHostCapture(hostRestoreInput(directory, run), execID)
-	if err != nil {
-		return false, err
+	if err == nil {
+		running, _, err = observer.Inspect(ctx, execID)
+		_ = closer.Close()
 	}
-	defer closer.Close()
-	running, _, err := observer.Inspect(ctx, execID)
+	if errors.Is(err, provider.ErrExecNotFound) {
+		if gone, goneErr := o.forgottenRunEnded(ctx, run); !gone {
+			return false, errors.Join(err, goneErr)
+		}
+		err = nil
+	}
 	if err != nil || running {
 		return false, err
 	}
 	// A stop that began meanwhile may have killed only the leader.
-	if !requested {
-		requested, err = runoutput.HostStopRequested(directory)
-	}
+	requested, err = runoutput.HostStopRequested(directory)
 	if err != nil || !requested {
 		return err == nil, err
 	}
 	return runoutput.HostStopConfirmed(directory, execID)
+}
+
+// forgottenRunEnded reports whether a protected run has ended whose execution the
+// runtime no longer knows. That alone proves nothing, as a restarted daemon may
+// forget one that still runs. So the start the run was launched into has to run
+// still, and a look into it must find no process that could be of the run.
+func (o *Orchestrator) forgottenRunEnded(ctx context.Context, run RunState) (bool, error) {
+	starts, ok := o.container.(hostCaptureStarts)
+	if !ok || !ValidRunID(run.ID) {
+		return false, nil
+	}
+	status, err := o.container.ContainerStatus(ctx, run.ContainerID)
+	if err != nil || status == nil || status.ID != run.ContainerID || status.State != "running" {
+		return false, err
+	}
+	if over, err := starts.HostCaptureStartEnded(ctx, run.Output.Authority, run.ContainerID); err != nil || over {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, leftoverLookTimeout)
+	defer cancel()
+	return o.lookFindsNothing(ctx, run.ContainerID, lookAtExecs+LeftProcessProbe(run.ID, "/proc")), nil
 }
 
 // SettleLostCapture ends the record of a protected run whose result can never

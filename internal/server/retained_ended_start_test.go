@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ type captureContainer struct {
 	inspectErr error
 	podman     bool
 	exec       endedExec
+	restoreErr error
 }
 
 func (c *captureContainer) HostCaptureStartEnded(_ context.Context, authority json.RawMessage, id string) (bool, error) {
@@ -43,6 +45,9 @@ func (c *captureContainer) PrepareHostCapture(context.Context, provider.ExecConf
 func (c *captureContainer) RestoreHostCapture(runoutput.HostInput, string) (runoutput.HostExecutor, io.Closer, error) {
 	if c.podman && c.restarted {
 		return nil, nil, errors.New("no such exec session")
+	}
+	if c.restoreErr != nil {
+		return nil, nil, c.restoreErr
 	}
 	return c.exec, io.NopCloser(strings.NewReader("")), nil
 }
@@ -589,4 +594,74 @@ func (c retainedChat) makeUnreadable(t *testing.T, file string) string {
 		t.Skip("this user reads every file")
 	}
 	return path
+}
+
+// The runtime forgets an execution some minutes after its end, while the crew's
+// container runs on. A person may ask to stop the chat only then.
+func TestLateStopOfAForgottenExecution(t *testing.T) {
+	spoil := map[string]func(*testing.T, retainedChat){
+		"missing": func(t *testing.T, c retainedChat) {
+			require.NoError(t, os.Remove(filepath.Join(c.run.Output.Directory, "checkpoint.json")))
+		},
+		"damaged": func(t *testing.T, c retainedChat) {
+			require.NoError(t, os.WriteFile(filepath.Join(c.run.Output.Directory, "checkpoint.json"), []byte("{"), 0600))
+		},
+		"unreadable": func(t *testing.T, c retainedChat) { c.makeUnreadable(t, "output/events.jsonl") },
+	}
+	forgotten := fmt.Errorf("inspect: %w", provider.ErrExecNotFound)
+	for _, tc := range []struct {
+		name  string
+		free  bool
+		set   func(*testing.T, retainedChat, *captureContainer)
+		first error // what the runtime answers to the first stop
+	}{
+		{"both stops late", true, nil, forgotten},
+		{"second stop late", true, nil, nil},
+		{"stopped with its process tree", true, func(t *testing.T, c retainedChat, b *captureContainer) {
+			dir := filepath.Dir(c.run.Output.Directory)
+			require.NoError(t, runoutput.RequestHostStop(dir))
+			require.NoError(t, runoutput.RecordHostStopConfirmed(dir, "actual-exec"))
+			b.left = "UNKNOWN"
+		}, forgotten},
+		{"only the leader was killed", false, func(t *testing.T, c retainedChat, _ *captureContainer) {
+			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+		}, forgotten},
+		{"agent lives", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.left = "LEFT" }, forgotten},
+		{"nobody can tell", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.left = "UNKNOWN" }, forgotten},
+		{"container cannot be inspected", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.inspectErr = errors.New("unavailable") }, forgotten},
+		{"container is paused", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.state = "paused" }, forgotten},
+		{"other error", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.restoreErr = errors.New("unavailable") }, errors.New("unavailable")},
+	} {
+		for kind, damage := range spoil {
+			t.Run(tc.name+", "+kind, func(t *testing.T) {
+				c, box := newLostChatSaying(t, codexLateAnswer+codexTurnEnd, 0, "exited")
+				c.run.ExecID = "actual-exec"
+				c.saveRun(t)
+				c.s.lostCaptures = map[string]time.Time{}
+				damage(t, c)
+				box.restoreErr = forgotten
+				if tc.set != nil {
+					tc.set(t, c, box)
+				}
+				later := box.restoreErr
+				box.restoreErr = tc.first
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+				_, seen := c.s.lostCaptures[c.run.ID]
+				require.Equal(t, tc.free, seen)
+				c.s.lostCaptures[c.run.ID] = time.Now().Add(-time.Hour)
+				box.restoreErr = later
+				_, why = c.stop(t)
+				if tc.free {
+					require.Equal(t, ws.CancelReasonEnded, why)
+					c.requireFreed(t, unknownResultCommandChatMessage)
+					return
+				}
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+				require.Empty(t, c.replies(t))
+			})
+		}
+	}
 }
