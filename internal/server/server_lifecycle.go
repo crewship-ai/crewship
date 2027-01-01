@@ -309,6 +309,7 @@ func (s *Server) Start(ctx context.Context) error {
 		go func() {
 			defer s.bgWg.Done()
 			lookup := deletedAgentLookup(s.db)
+			var stopWarnings stopRetryWarnings
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
 			for tick := 0; ; tick++ {
@@ -319,9 +320,7 @@ func (s *Server) Start(ctx context.Context) error {
 				if err := s.flushRetainedOutput(ctx); err != nil {
 					s.logger.Warn("retained output pending projection", "error", err)
 				}
-				if err := s.flushRecoveredStops(ctx); err != nil {
-					s.logger.Warn("confirmed stop history pending retry", "error", err)
-				}
+				s.retryRecoveredStops(ctx, &stopWarnings, tick)
 				// History-only and scan-heavy: every tenth tick (5 min).
 				if tick%10 == 0 {
 					if n, err := s.reapDeletedAgentOrphanRuns(ctx); n > 0 || err != nil {
