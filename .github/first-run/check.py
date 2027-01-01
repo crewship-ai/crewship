@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""First run from the installed package, as the default service account."""
+import json, os, re, subprocess, sys, threading, time
+KIND = os.environ['RUNTIME_KIND']; BASE = 'http://127.0.0.1:8080'
+T0 = time.time(); LOCK = threading.Lock()
+def log(*a):
+    with LOCK: print('%6.1f' % (time.time() - T0), *a, flush=True)
+def result(name, ok, detail=''): log('RESULT', KIND, name, {True: 'PASS', False: 'FAIL', None: 'INFO'}[ok], detail)
+def sh(c, t=120):
+    try: r = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t); return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired: return 'TIMEOUT'
+def cli(*a, t=600, inp=None, js=True):
+    try: r = subprocess.run(['crewship', '--server', BASE, '--no-color'] + (['-f', 'json'] if js else []) + list(a), capture_output=True, text=True, timeout=t, input=inp)
+    except subprocess.TimeoutExpired as e: return 'TIMEOUT', str(e.stdout or '')
+    return r.returncode, (r.stdout if js and r.returncode == 0 else r.stdout + r.stderr)
+def must(*a, **k):
+    rc, out = cli(*a, js=False, **k); log('cli', ' '.join(a)[:110], '->', rc, out.strip()[-160:].replace('\n', ' | '))
+    if rc: raise SystemExit('setup failed')
+    return out
+def js(*a):
+    rc, out = cli(*a)
+    try: return json.loads(out)
+    except Exception: return {'rc': rc, 'out': out[-300:]}
+def new_chat(agent): d = js('chat', 'create', agent); return d.get('id') or d.get('chat_id')
+def send(agent, chat, text, t=600): return cli('run', agent, '--chat', chat, '--no-stream', '-q', '-p', text, t=t, js=False)
+def turns(chat): d = js('chat', chat); return d if isinstance(d, list) else []
+def alive(mark): return sh("pgrep -fc '^sleep %s$'" % mark) not in ('0', '')
+def wait(f, t, step=.5):
+    end = time.time() + t; s = time.time()
+    while time.time() < end:
+        if f(): return round(time.time() - s, 1)
+        time.sleep(step)
+    return None
+def ready(t=90): return wait(lambda: sh('curl -s -o /dev/null -w "%{http_code}" -m 2 ' + BASE + '/healthz') == '200', t)
+def last_run(chat):
+    d = js('run', 'list'); d = d if isinstance(d, list) else []
+    return next((x for x in d if x.get('chat_id') == chat), {})
+def bg(f, *a): t = threading.Thread(target=f, args=a); t.start(); return t
+seen = {}
+def sampler():
+    while True:
+        for line in sh("sudo find /var/lib/crewship/run-output -mindepth 1 -maxdepth 1 -printf '%f %u\\n'", 10).splitlines():
+            if line not in seen: seen[line] = round(time.time() - T0, 1)
+        time.sleep(.5)
+def captured(chat):
+    """Proof of protected capture: the run's own directory in the service account's spool."""
+    rid = str(last_run(chat).get('id')); hit = [k for k in seen if k.startswith(rid)]
+    rec = sh("sudo strings -n 8 /var/lib/crewship/state.db | grep -F '%s' | grep -oE '\"output\":\\{\"[^}]{0,200}' | tail -1" % rid)
+    return bool(hit), 'run=%s spool=%s record=%s' % (rid, hit, rec[:220])
+def safe(f):
+    try: f()
+    except BaseException as e: result(f.__name__, False, 'test error: %r' % e)
+
+def setup():
+    sh('mkdir -p ~/.crewship')
+    pw = os.urandom(12).hex() + 'Aa1!'
+    rc, out = cli('init', '--email', 'admin@example.com', '--name', 'First Admin', '--password-stdin', inp=pw + '\n', js=False)
+    log('init rc', rc, re.sub(r'(crew|cs)[A-Za-z]*_[A-Za-z0-9_\-]{8,}', '***', out)[-300:].replace('\n', ' | ') if rc else 'ok')
+    if rc: raise SystemExit('init failed')
+    must('crew', 'create', '--name', 'First', '--slug', 'first', '--allow-private-endpoints')
+    host = os.environ.get('MODEL_HOST', 'host.docker.internal')
+    must('credential', 'create', '--name', 'models', '--provider', 'OLLAMA', '--type', 'ENDPOINT_URL', '--value', 'http://%s:11500/v1' % host)
+    real = os.environ.get('REAL_MODEL')
+    for slug, model, extra in [('one', 'scripted', []), ('two', 'scripted', []), ('brief', 'scripted', ['--timeout', '60'])] + ([('real', real, ['--timeout', '1500'])] if real else []):
+        must('agent', 'create', '--crew', 'first', '--name', slug.title(), '--slug', slug, '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/' + model, '--tool-profile', 'FULL', '--memory', *extra)
+
+def first_reply():
+    c = new_chat('one'); s = time.time(); rc, out = send('one', c, 'SAY<<HELLO-1>>'); ok = rc == 0 and 'HELLO-1' in out
+    result('scripted first reply', ok, 'rc=%s %.0fs %r' % (rc, time.time() - s, out[-400:]))
+    good, d = captured(c); result('protected capture used', good, d)
+    rc, out = send('one', c, 'RUN<<id -u; echo tool-$((6*7))>>'); result('scripted shell tool', 'tool-42' in out, repr(out[-200:]))
+    return ok
+def real_reply():
+    c = new_chat('real'); s = time.time(); rc, out = send('real', c, 'Reply with exactly one word: READY', t=900)
+    result('real model reply', rc == 0 and 'READY' in out.upper(), 'rc=%s %.0fs %r' % (rc, time.time() - s, out[-300:])); log(*captured(c))
+    s = time.time(); rc, out = send('real', c, 'Use the shell tool to run this command and tell me its output: expr 1234 \\* 77', t=900)
+    result('real model shell tool', '95018' in out, 'rc=%s %.0fs %r' % (rc, time.time() - s, out[-400:]))
+    parts = cli('chat', c, '--parts', js=False)[1]; log('real parts', parts[-900:].replace('\n', ' | '))
+def real_tools():
+    c = new_chat('real'); s = time.time(); rc, out = send('real', c, 'Call the create_issue tool with request_key "real-1" and title "Written by a real model". Then reply DONE.', t=1500)
+    result('real model tool: create issue', 'Written by a real model' in json.dumps(js('issue', 'list')), 'rc=%s %.0fs %r' % (rc, time.time() - s, out[-400:]))
+def restart_in_work():
+    c = new_chat('one'); box = []
+    t = bg(lambda: box.append(send('one', c, 'RUN<<echo x >> /tmp/count-r; sleep 41; echo RESTART-$(wc -l < /tmp/count-r)>>')))
+    if wait(lambda: alive(41), 60) is None: result('restart during work', False, 'work never started'); t.join(); return
+    time.sleep(3); rid = last_run(c).get('id'); log('record before restart', *captured(c))
+    s = time.time(); sh('sudo systemctl restart crewship', 120); log('restart took %.1f' % (time.time() - s), 'ready after', ready(), 'work still alive', alive(41))
+    wait(lambda: any(m['role'] == 'assistant' and 'DONE:' in m['content'] for m in turns(c)), 100, 2); time.sleep(12); t.join()
+    replies = [m['content'][:200] for m in turns(c) if m['role'] != 'user']; n = sum('RESTART-1' in x for x in replies)
+    result('restart during work: answer exactly once', n == 1 and len(replies) == 1, 'run=%s status=%s replies=%r client=%r' % (rid, last_run(c).get('status'), replies, box[0][1][-200:]))
+    rc, out = send('one', c, 'SAY<<AFTER-RESTART>>'); result('chat free after restart', 'AFTER-RESTART' in out, repr(out[-200:]))
+def stop_neighbour():
+    a, b = new_chat('one'), new_chat('two'); box = {}
+    ta = bg(lambda: box.update(a=send('one', a, 'RUN<<sleep 301; echo NEVER>>'))); tb = bg(lambda: box.update(b=send('two', b, 'RUN<<sleep 38; echo NEIGHBOUR>>')))
+    w = wait(lambda: alive(301) and alive(38), 90)
+    if w is None: result('stop: both running', False, '301=%s 38=%s' % (alive(301), alive(38)))
+    rc, out = cli('chat', 'stop', a, '--wait', '--timeout', '60s', js=False); gone = wait(lambda: not alive(301), 45)
+    result('stop confirmed', rc == 0, repr(out[-160:])); result('stopped process ended', gone is not None, 'after %ss' % gone)
+    ta.join(); tb.join(); result('neighbour unaffected', 'NEIGHBOUR' in box['b'][1], repr(box['b'][1][-200:])); log('stop status', last_run(a).get('status'), [m['content'][:200] for m in turns(a) if m['role'] != 'user'])
+    rc, out = send('one', a, 'SAY<<AFTER-STOP>>'); result('chat free after stop', 'AFTER-STOP' in out, repr(out[-200:])); sh("sudo pkill -f '^sleep 301$'")
+def short_limit():
+    c = new_chat('brief'); s = time.time(); box = []; t = bg(lambda: box.append(send('brief', c, 'RUN<<sleep 302; echo NEVER>>')))
+    st = wait(lambda: alive(302), 90); b = time.time(); gone = wait(lambda: not alive(302), 150); t.join()
+    result('limit 60s: process ended', st is not None and gone is not None, 'started after %ss, gone after %ss' % (st, gone)); sh("sudo pkill -f '^sleep 302$'")
+    result('limit 60s: explained', any('60' in m['content'] or 'limit' in m['content'].lower() for m in turns(c) if m['role'] != 'user'), 'status=%s %r client=%r' % (last_run(c).get('status'), [m['content'][:300] for m in turns(c) if m['role'] != 'user'], box[0][1][-200:]))
+    rc, out = send('brief', c, 'SAY<<AFTER-LIMIT>>'); result('chat free after limit', 'AFTER-LIMIT' in out, repr(out[-200:]))
+def routine_cancel():
+    for name, step, mark in (('agent', {'id': 'w', 'type': 'agent_run', 'agent_slug': 'two', 'prompt': 'RUN<<sleep 303; echo NEVER>>'}, 303), ('script', {'id': 'w', 'type': 'script', 'script': {'path': 'long.sh', 'interpreter': 'bash'}}, 304)):
+        if name == 'script':
+            open('/tmp/long.sh', 'w').write('sleep 304\necho NEVER\n'); log(cli('crew', 'files', 'save', 'first', 'shared/long.sh', '--file', '/tmp/long.sh', js=False))
+        p = '/tmp/r-%s.json' % name; json.dump({'dsl_version': '1.0', 'name': 'r-' + name, 'description': 'cancel check', 'steps': [step]}, open(p, 'w'))
+        log(cli('routine', 'save', '--name', 'r-' + name, '--definition', p, '--author-crew', 'first', '--author-agent', 'two', '--description', 'cancel check', '--trigger-manual', js=False))
+        rc, out = cli('routine', 'run', 'r-' + name, '--async', js=False); m = re.search(r'(run_[A-Za-z0-9_]+|prun_[A-Za-z0-9_]+|[a-z]*run[_-][A-Za-z0-9]+)', out); log('routine run', rc, out[-300:])
+        st = wait(lambda: alive(mark), 90); rid = m and m.group(1)
+        rc, out = cli('routine', 'cancel', str(rid), js=False); gone = wait(lambda: not alive(mark), 60)
+        result('routine %s step cancel: process ended' % name, st is not None and gone is not None, 'started after %ss, cancel rc=%s %r, gone after %ss' % (st, rc, out[-160:], gone)); sh("sudo pkill -f '^sleep %d$'" % mark); time.sleep(3)
+def tools():
+    c = new_chat('two')
+    rc, out = send('two', c, 'USE<<create_issue {"request_key":"k1","title":"Made by a tool"}>>'); rows = js('issue', 'list')
+    result('tool: create issue', 'Made by a tool' in json.dumps(rows), repr(out[-240:]))
+    rc, out = send('two', c, 'USE<<memory_write {"tier":"agent","content":"The code word is MARIGOLD.","mode":"append","operation_id":"op-1"}>>'); log('memory write', repr(out[-300:]))
+    c2 = new_chat('two'); rc, out2 = send('two', c2, 'USE<<memory_read {"tier":"agent"}>>'); result('tool: memory across chats', 'MARIGOLD' in out2, 'write=%r read=%r' % (out[-160:], out2[-240:]))
+    rc, out = send('two', c, 'USE<<list_notification_channels {}>>'); log('channels', repr(out[-300:]))
+    rc, out = send('two', c, 'USE<<ask_person {"question":"Blue or red?","options":[{"label":"Blue"},{"label":"Red"}]}>>'); log('ask_person', repr(out[-300:])); log('inbox', json.dumps(js('inbox', 'list'))[:500])
+
+threading.Thread(target=sampler, daemon=True).start()
+log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
+setup()
+if os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
+else:
+    for f in (first_reply, tools, restart_in_work, stop_neighbour, short_limit, routine_cancel): safe(f)
+log('spool seen', json.dumps(seen)[:1500])
