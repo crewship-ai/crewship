@@ -72,7 +72,7 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 	switch origin {
 	case "recovered_absence":
 		message, reason = interruptedChatMessage, "server_restart"
-	case orchestrator.DetachedConfirmedGoneOrigin:
+	case orchestrator.DetachedConfirmedGoneOrigin, orchestrator.LoopDetectedOrigin:
 		message, reason = unknownResultChatMessage, "result_unknown"
 	default:
 		if !mayFinish {

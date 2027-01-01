@@ -196,6 +196,7 @@ func TestHostRunAgentCompletesThroughDetachedHelperAndPreservesLiteralLaunch(t *
 	req := covRunReq()
 	req.UserMessage = "literal $(never); ' quoted"
 	req.RunID = "host-runagent-fixture"
+	req.InteractiveChat = true
 	starts := 0
 	req.OnExecStarted = func(id string) {
 		starts++
@@ -379,6 +380,42 @@ func TestHostRunAgentPollingStop(t *testing.T) {
 	testHostRunAgentExplicitStop(t, false, true)
 }
 
+// A background run that repeats one call is stopped through its exact exec. What it ended as is left to recovery, and
+// until then the agent stays taken.
+func TestHostRunAgentBackgroundLoopStopsAndKeepsOwnership(t *testing.T) {
+	requireProtectedHostTestUID(t)
+	state, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	stopPath := filepath.Join(t.TempDir(), "stop-exact-exec")
+	completion := filepath.Join(t.TempDir(), "complete")
+	defer func() {
+		_ = os.WriteFile(stopPath, []byte("cleanup"), 0600)
+		awaitRunAgentHostFixtureCompletion(t, completion, time.Now().Add(3*time.Second))
+	}()
+	p := &runAgentHostProvider{covContainer: covNewRunContainer(covRunOpts{}), stopPath: stopPath, completionPath: completion, polling: true}
+	o := New(p, state, covQuietLogger())
+	o.ipcToken = "fixture-key"
+	o.SetHostOutputRoot(runAgentHostOutputRoot(t))
+	req := covRunReq()
+	req.RunID = "host-background-loop"
+	err = o.RunAgent(t.Context(), req, nil)
+	if !errors.Is(err, ErrHostCaptureUnconfirmed) {
+		t.Fatalf("loop was not left to recovery: %v", err)
+	}
+	if _, err := os.Stat(stopPath); err != nil {
+		t.Fatal("exact provider stop never occurred", err)
+	}
+	raw, _ := state.Get(t.Context(), "agent_runs", req.RunID)
+	var run RunState
+	_ = json.Unmarshal(raw, &run)
+	if run.Status != "running" {
+		t.Fatalf("unproven end stored as %s", run.Status)
+	}
+}
+
 func testHostRunAgentExplicitStop(t *testing.T, providerStopReceipt, polling bool) {
 	t.Helper()
 	requireProtectedHostTestUID(t)
@@ -399,6 +436,7 @@ func testHostRunAgentExplicitStop(t *testing.T, providerStopReceipt, polling boo
 	o.SetHostOutputRoot(runAgentHostOutputRoot(t))
 	req := covRunReq()
 	req.RunID = "host-explicit-stop"
+	req.InteractiveChat = polling
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	if !polling {
