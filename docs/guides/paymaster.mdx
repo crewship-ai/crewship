@@ -232,7 +232,13 @@ In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you 
 
 In interactive chat, an agent may poll the same job many times before it finishes. Neither the number of calls nor identical arguments stop the run. You can still use **Stop**. Permissions, configured budgets and timeouts still apply.
 
-Nobody watches a background run (a routine, a webhook or delegated work), so there a **loop guard** stays on for every CLI. It stops the run after five identical tool calls in a row, with the same tool name and the same input. Any different call starts the count again. A call whose input is missing or `null` never counts, because such calls cannot be told apart. The guard stops the agent's process and records an `exec.command` journal entry with `reason: loop_detected`. If the end of the process cannot be confirmed, the agent stays busy until it is.
+Nobody watches a background run (a routine, a webhook or delegated work), so there a **loop guard** stays on for every CLI. It stops the run after five identical tool calls in a row, with the same tool name and the same input. Any different call starts the count again. A call whose input is missing or `null` never counts, because such calls cannot be told apart. In every case the agent stays busy until its process is confirmed to have ended, so no second run starts beside it.
+
+What else happens depends on the run:
+
+- **Ordinary runs:** Crewship stops the agent's process. The run fails, and its `exec.command` journal entry has `reason: loop_detected`. If you stop the run yourself while Crewship waits for the process to end, the run is recorded as cancelled.
+- **Private runs:** Crewship stops reading the output but does not stop the process. It waits for the process to end and does not record the loop as the reason.
+- **Runs with protected output capture on the host:** Crewship tries to stop the process once, then waits for it to end. It does not record the loop as the reason.
 
 ## Rate-card snapshotting
 

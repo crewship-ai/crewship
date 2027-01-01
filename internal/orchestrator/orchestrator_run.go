@@ -1329,7 +1329,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 			o.updateRunStatusForRun(context.Background(), req, runState.ID, "running")
 			heldReq := req
-			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, release: releaseRunSlot, startedAt: execStart, finalize: func() {
+			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, loopDetected: guard.Tripped() && ctx.Err() == nil, release: releaseRunSlot, startedAt: execStart, finalize: func() {
 				releaseRunHome(req.ContainerID, req.AgentSlug, req.RunID)
 				o.cleanupRunHomeWithLogger(req.ContainerID, req.AgentSlug, req.RunID, runEndToken, o.loggerForRun(req))
 				if fileCreds && o.releaseAgentSecrets(req.ContainerID, req.AgentSlug, req.RunID) {
