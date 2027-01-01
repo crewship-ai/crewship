@@ -84,6 +84,7 @@ type Server struct {
 	recoveredRuntimesCursor string
 	retainedOutputMu        sync.Mutex
 	retainedOutputCursor    string
+	lostCaptures            map[string]time.Time // first seen ended without a result; guarded by retainedOutputMu
 
 	httpServer    *http.Server
 	managedServer *http.Server

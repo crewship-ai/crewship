@@ -173,7 +173,7 @@ crewship_look || return
 	}
 	return "if [ -f '" + pidFile + "' ]; then\n" +
 		`crewship_known='` + strings.Join(ids, " ") + `'; crewship_since='` + since + `'; crewship_living=''; crewship_frozen=''; crewship_more=''; crewship_unsure=''; crewship_judged=''
-` + readProcessTable("/proc") + `crewship_learn() { case " $crewship_known " in *" $1 "*) ;; *) crewship_known="$crewship_known $1";; esac; }
+` + readProcessTable("/proc", false) + `crewship_learn() { case " $crewship_known " in *" $1 "*) ;; *) crewship_known="$crewship_known $1";; esac; }
 crewship_thaw() { for crewship_p in $crewship_frozen; do kill -CONT "${crewship_p%%:*}" 2>/dev/null; done; crewship_frozen=''; }
 crewship_guard() {
  trap '' HUP INT TERM PIPE

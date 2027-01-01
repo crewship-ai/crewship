@@ -23,6 +23,10 @@ const leftCommandChatMessage = "The agent has stopped. A command or routine step
 // stream was lost or its stop had failed. Nobody may call that a stop.
 const unknownResultChatMessage = "The agent has ended, but its result is not known. Check what it did before you send your message again."
 
+// unknownResultCommandChatMessage is the same while the container still runs, so
+// that nobody can rule out that something the agent had started goes on.
+const unknownResultCommandChatMessage = "The agent has ended, but its result is not known. A command or routine step it had started may still finish, with its effects. Check what it did before you send your message again."
+
 // settleInterruptedChat settles the host chat turn of runID once its runtime
 // is confirmed gone, and reports whether the turn is (now or already) closed
 // as interrupted. Any other work keeps its own outcome authority.
@@ -74,11 +78,19 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 		message, reason = interruptedChatMessage, "server_restart"
 	case orchestrator.DetachedConfirmedGoneOrigin:
 		message, reason = unknownResultChatMessage, "result_unknown"
+		if mayFinish {
+			message = unknownResultCommandChatMessage
+		}
 	default:
 		if !mayFinish {
 			s.markStoppedReply(ctx, chatID, agentID, runID)
 			return
 		}
+	}
+	if s.recoveredReplySaved(ctx, chatID, runID) {
+		// Recovery got as far as the reply, which says more than this notice.
+		s.publishRecoveredReply(ctx, chatID, runID)
+		return
 	}
 	if err := s.convStore.Append(ctx, chatID, conversation.Message{
 		ID:        fmt.Sprintf("msg_recovery_%s", runID),
@@ -113,6 +125,10 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 // counts as no message.
 func (s *Server) markStoppedReply(ctx context.Context, chatID, agentID, runID string) {
 	saved := map[string]any{"run_id": runID, chatbridge.InterruptedMetadataKey: true}
+	if s.recoveredReplySaved(ctx, chatID, runID) {
+		s.publishRecoveredReply(ctx, chatID, runID)
+		return
+	}
 	tail, err := s.convStore.ReadTail(ctx, chatID, 20)
 	marked := false // the earlier server may have got as far as that
 	for _, m := range tail {
@@ -169,9 +185,21 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 		}
 		return false, ""
 	}
+	if s.settleFinishedCapture(ctx, runID) {
+		return false, ws.CancelReasonEnded
+	}
+	if settled, waiting := s.stopLostCapture(ctx, runID, false); settled {
+		return false, ws.CancelReasonEnded
+	} else if waiting {
+		return false, ws.CancelReasonUnconfirmed // nothing is left to signal
+	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
 	ended := errors.Is(err, orchestrator.ErrRunEndedUnstopped)
 	if err != nil && !ended {
+		// The stop may have proven the end, which starts the wait for the reply.
+		if settled, _ := s.stopLostCapture(ctx, runID, errors.Is(err, orchestrator.ErrEndedCaptureUnreadable)); settled {
+			return false, ws.CancelReasonEnded
+		}
 		if errors.Is(err, orchestrator.ErrRunNotRecovered) {
 			return false, ""
 		}

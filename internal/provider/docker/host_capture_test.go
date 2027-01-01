@@ -2,6 +2,7 @@ package docker
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -123,6 +124,35 @@ func TestHostCaptureRestoreRejectsForeignExecIdentity(t *testing.T) {
 	}
 	if err == nil || executor != nil {
 		t.Fatal("foreign provider execution restored under owned identity")
+	}
+
+	// Only an execution the runtime no longer knows is told apart.
+	for _, tc := range []struct {
+		name, container string
+		status          int
+		forgotten       bool
+	}{
+		{"forgotten", "", http.StatusNotFound, true},
+		{"daemon error", "", http.StatusInternalServerError, false},
+		{"container not running", "", http.StatusConflict, false},
+		{"exec of another container", "other", http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCovProviderTCP(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/_ping") {
+					w.Header().Set("API-Version", "1.43")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "no such exec", "ID": "eid", "ContainerID": tc.container})
+			})
+			data, _ := json.Marshal(hostCaptureAuthority{Version: 1, ContainerID: "cid", ImageID: "image", StartedAt: "start", Directory: "/private/run", StopArgs: []string{"stop"}})
+			_, _, err := p.RestoreHostCapture(runoutput.HostInput{Authority: data, Directory: "/private/run", Endpoint: p.client.DaemonHost(), Command: runoutput.HostCommand{ContainerID: "cid"}}, "eid")
+			if err == nil || errors.Is(err, provider.ErrExecNotFound) != tc.forgotten {
+				t.Fatalf("restore: %v, want forgotten=%v", err, tc.forgotten)
+			}
+		})
 	}
 }
 

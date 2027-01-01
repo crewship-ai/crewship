@@ -44,7 +44,9 @@ func (o *Orchestrator) StopRecoveredChatRun(ctx context.Context, runID string) e
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return fmt.Errorf("decode recovered run %s: %w", runID, err)
 	}
-	if state.ID != runID || state.Status != "running" || state.ContainerID == "" || state.AgentSlug == "" {
+	// The record of a protected run can have ended while its turn still waits.
+	protected := state.Output != nil && state.Output.Version == 2
+	if state.ID != runID || state.Status != "running" && !protected || state.ContainerID == "" || state.AgentSlug == "" {
 		return ErrRunNotRecovered
 	}
 	return o.stopRecoveredRun(ctx, state, ChatStopOrigin)
@@ -72,6 +74,13 @@ func (o *Orchestrator) stopRecoveredRun(ctx context.Context, state RunState, ori
 			}
 			o.noteStopState(runID, stopStateOf(err))
 			return err
+		}
+		if stopped && origin == ChatStopOrigin && state.Output != nil && state.Output.Version == 2 {
+			// Ending the record now would lose a finished reply for good.
+			if _, readErr := o.ReadRetainedRunResult(ctx, state); CaptureUnreadable(readErr) {
+				o.noteStopState(runID, StopStateUnconfirmed)
+				return fmt.Errorf("stop recovered run %s: %w: %w: %w", runID, ErrStopNotConfirmed, ErrEndedCaptureUnreadable, readErr)
+			}
 		}
 		if stopped {
 			err := o.persistEndedRun(ctx, state, origin)

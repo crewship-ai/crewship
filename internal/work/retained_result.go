@@ -22,6 +22,16 @@ import (
 // the work, and a host chat turn settles a real exit either way, whichever
 // accepted reason parked it.
 func (s *Store) RecoverRetainedResult(ctx context.Context, runID string, result RunResult, successful bool) (bool, error) {
+	return s.recoverRetainedResult(ctx, runID, result, successful, false)
+}
+
+// RecoverStoppedChat is RecoverRetainedResult for a host chat turn whose capture
+// ended after a person had asked to stop it: the turn is cancelled, not failed.
+func (s *Store) RecoverStoppedChat(ctx context.Context, runID string, result RunResult) (bool, error) {
+	return s.recoverRetainedResult(ctx, runID, result, false, true)
+}
+
+func (s *Store) recoverRetainedResult(ctx context.Context, runID string, result RunResult, successful, stopped bool) (bool, error) {
 	if runID == "" || result.ExitCode == nil || successful && *result.ExitCode != 0 {
 		return false, fmt.Errorf("%w: retained result requires an actual exit", ErrNotBound)
 	}
@@ -87,12 +97,21 @@ func (s *Store) RecoverRetainedResult(ctx context.Context, runID string, result 
 	}
 	now := s.now().UTC()
 	status = "FAILED"
-	if successful {
+	hostChat := it.Source == SourceChat && it.DomainKind == DomainHostChatTurn
+	if stopped && !hostChat {
+		return true, fmt.Errorf("%w: only a chat turn is settled as stopped", ErrNotBound)
+	}
+	if stopped {
+		status = "CANCELLED"
+		if err := s.setStateTx(ctx, tx, it, StateCancelled, runID, generation, ReasonAgentStopped, now); err != nil {
+			return true, err
+		}
+	} else if successful {
 		status = "COMPLETED"
 		if err := s.setStateTx(ctx, tx, it, StateSucceeded, runID, generation, "protected retained capture confirmed successful execution", now); err != nil {
 			return true, err
 		}
-	} else if it.Source == SourceChat && it.DomainKind == DomainHostChatTurn {
+	} else if hostChat {
 		// A host chat turn settles an observed nonzero exit as failed when it
 		// sees it live (FinishHostChat). The protected capture is the same
 		// host-observed proof arriving later, so it settles the turn the same

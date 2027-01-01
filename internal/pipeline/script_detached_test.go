@@ -43,3 +43,9 @@ func TestScriptStopTakesOnlyItsOwnDetachedProcesses(t *testing.T) {
 		require.Equal(t, want, string(out), "since %q: %v", since, err)
 	}
 }
+
+func TestScriptLookIgnoresTheEnvironmentOfTheContainer(t *testing.T) {
+	if !strings.Contains(scriptStopWrapper, "script_left() {\ncrewship_execs=''\n") {
+		t.Fatal("the look takes crewship_execs from the container")
+	}
+}

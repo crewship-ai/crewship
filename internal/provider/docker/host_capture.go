@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -248,7 +249,14 @@ func (p *Provider) RestoreHostCapture(input runoutput.HostInput, execID string) 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	inspected, err := e.provider.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
-	if err != nil || inspected.ContainerID != e.authority.ContainerID {
+	if err != nil {
+		_ = closer.Close()
+		if cerrdefs.IsNotFound(err) {
+			err = provider.ErrExecNotFound
+		}
+		return nil, nil, fmt.Errorf("restore host execution: %w", err)
+	}
+	if inspected.ContainerID != e.authority.ContainerID {
 		_ = closer.Close()
 		return nil, nil, errors.New("restored host execution does not belong to admitted container")
 	}
@@ -331,6 +339,9 @@ func (e *hostCaptureExecutor) Inspect(ctx context.Context, id string) (bool, int
 		return false, -1, errors.New("host exec identity mismatch")
 	}
 	inspected, err := e.provider.client.ExecInspect(ctx, id, client.ExecInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		err = provider.ErrExecNotFound
+	}
 	if err != nil {
 		return false, -1, err
 	}

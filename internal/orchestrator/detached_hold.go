@@ -189,8 +189,9 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					}
 				}
 				if !terminal {
-					absent, err := o.containerRuntimeAbsent(ctx, h.containerID)
-					terminal = err == nil && absent
+					run.ContainerID = h.containerID
+					ended, err := RunRuntimeEnded(ctx, o.container, run)
+					terminal = err == nil && ended
 				}
 				cancel()
 				if terminal {

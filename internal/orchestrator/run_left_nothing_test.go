@@ -200,3 +200,116 @@ func TestStopAdmitsWhatItCannotRuleOut(t *testing.T) {
 		})
 	}
 }
+
+// Without the word of the runtime the run's own exec has to be ruled out too.
+func TestLookAtExecs(t *testing.T) {
+	const run = "run_left_1"
+	home := "HOME=/crew/runs/eva/" + run + "\x00"
+	other := NewRunID()
+	if err := os.WriteFile(directRunPIDFile(other), []byte("50 200\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(directRunPIDFile(other)) })
+	for _, tc := range []struct {
+		name  string
+		procs []lookProc
+		want  string
+	}{
+		{"nobody", nil, "NOTHING"},
+		{"the agent", []lookProc{{env: home}}, "LEFT"},
+		{"the agent closed to us", []lookProc{{closed: true}}, "UNKNOWN"},
+		{"the agent without its environment", []lookProc{{}}, "UNKNOWN"},
+		{"the agent from the first moment of the container", []lookProc{{closed: true, start: 11}}, "UNKNOWN"},
+		{"a child of its closed exec", []lookProc{{closed: true, state: "Z"}, {env: "A=1\x00", ppid: 100}}, "UNKNOWN"},
+		{"another protected agent", []lookProc{{env: "HOME=/crew/runs/eva/" + NewRunID() + "\x00"}}, "UNKNOWN"},
+		{"another run at work", []lookProc{{env: "HOME=/crew/runs/eva/" + other + "\x00"}}, "NOTHING"},
+		{"an ended exec", []lookProc{{closed: true, state: "Z"}}, "NOTHING"},
+		{"a service of another user", []lookProc{{env: "A=1\x00", uid: os.Getuid() + 1}}, "NOTHING"},
+		{"a helper of the container", []lookProc{{env: "A=1\x00", ppid: 1, start: 11}}, "NOTHING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeLookProc(t, root, 1, lookProc{env: "PATH=/bin\x00", start: 10})
+			writeLookProc(t, root, 50, lookProc{env: "HOME=/crew/runs/eva/" + other + "\x00", start: 200, state: "R"})
+			for i, p := range tc.procs {
+				writeLookProc(t, root, 100+i, p)
+			}
+			out, err := exec.Command("sh", "-c", lookAtExecs+LeftProcessProbe(run, root)).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("%q, %v; want %s", out, err, tc.want)
+			}
+		})
+	}
+}
+
+// The environment of the container must not choose where the look begins or what
+// it leaves out.
+func TestLookIgnoresTheEnvironmentOfTheContainer(t *testing.T) {
+	root := t.TempDir()
+	writeLookProc(t, root, 1, lookProc{env: "PATH=/bin\x00", start: 10})
+	writeLookProc(t, root, 100, lookProc{closed: true, ppid: 1})
+	c := exec.Command("sh", "-c", lookAtExecs+LeftProcessProbe("run_left_1", root))
+	c.Env = append(os.Environ(), "crewship_since=99999", "crewship_execs=")
+	if out, err := c.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "UNKNOWN" {
+		t.Errorf("strict look: %q, %v", out, err)
+	}
+	var script string
+	o := New(&mockContainer{execFn: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		script = cfg.Cmd[len(cfg.Cmd)-1]
+		return covResult("look", "NOTHING"), nil
+	}}, newMemState(), covQuietLogger())
+	if !o.runLeftNothing(t.Context(), RunState{ID: "run-1", AgentSlug: "eva", ContainerID: "c"}) {
+		t.Fatal("the look found something")
+	}
+	if !strings.HasPrefix(script, "crewship_since=''; crewship_execs=''\n") {
+		t.Errorf("look after a stop starts with %.60q", script)
+	}
+}
+
+// A process that is there but cannot be read may be the one in question.
+func TestLookDoesNotSkipWhatItCannotRead(t *testing.T) {
+	stranger := os.Getuid() + 1
+	for _, tc := range []struct {
+		name string
+		proc lookProc
+		gone []string // files of the process that cannot be read
+		want string
+	}{
+		{"no stat", lookProc{}, []string{"stat"}, "UNKNOWN"},
+		{"no status", lookProc{}, []string{"status"}, "UNKNOWN"},
+		{"no stat of another user's", lookProc{uid: stranger}, []string{"stat"}, "UNKNOWN"},
+		{"readable and another user's", lookProc{uid: stranger}, nil, "NOTHING"},
+		{"ended meanwhile", lookProc{}, []string{"stat", "status", "environ", ""}, "NOTHING"},
+	} {
+		for _, loadavg := range []string{"", "0.00 0.00 0.00 1/2 100\n"} { // whether new numbers can be followed
+			for prefix, kind := range map[string]string{lookAtExecs: "exec", "crewship_since=400\n": "after a stop"} {
+				t.Run(tc.name+", "+kind+map[bool]string{true: ", no last number"}[loadavg == ""], func(t *testing.T) {
+					root := t.TempDir()
+					writeLookProc(t, root, 1, lookProc{env: "PATH=/bin\x00", start: 10})
+					tc.proc.ppid = 1
+					writeLookProc(t, root, 100, tc.proc)
+					for _, file := range tc.gone {
+						path := filepath.Join(root, "100", file)
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+						if tc.want == "UNKNOWN" { // there, but reading it fails for root too
+							if err := os.Mkdir(path, 0o755); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					if loadavg != "" {
+						if err := os.WriteFile(filepath.Join(root, "loadavg"), []byte(loadavg), 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+					out, err := exec.Command("sh", "-c", prefix+LeftProcessProbe("run_left_1", root)).CombinedOutput()
+					if err != nil || strings.TrimSpace(string(out)) != tc.want {
+						t.Fatalf("%q, %v; want %s", out, err, tc.want)
+					}
+				})
+			}
+		}
+	}
+}
