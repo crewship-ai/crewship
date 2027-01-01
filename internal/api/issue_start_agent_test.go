@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 type startRecorder struct {
@@ -216,6 +219,127 @@ func TestSecAgentStartIssue_StopByAPersonHolds(t *testing.T) {
 			t.Errorf("start = %d %s", code, body)
 		}
 	})
+}
+
+// agentStatus changes the status the way update_issue does.
+func (f startFixture) agentStatus(t *testing.T, key string, statuses ...string) {
+	t.Helper()
+	for i, status := range statuses {
+		chatIssueJSON(t, chatIssueCall(t, f.h.UpdateStatus, "PATCH", "ENG-1", map[string]any{"workspace_id": f.workspace, "agent_id": f.agent, "author_run_id": f.run, "operation_key": fmt.Sprint(key, i), "status": status}), 200)
+	}
+}
+
+func (f startFixture) asPerson(t *testing.T, handle func(*IssueHandler) http.HandlerFunc, body any) {
+	t.Helper()
+	req := withWorkspaceUser(httptest.NewRequest("POST", "/x", jsonBody(body)), f.user, f.workspace, "OWNER")
+	req.SetPathValue("crewId", f.crew)
+	req.SetPathValue("identifier", "ENG-1")
+	rr := httptest.NewRecorder()
+	handle(NewIssueHandler(f.h.db, nil, nil, newTestLogger()))(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("person: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func personStop(h *IssueHandler) http.HandlerFunc  { return h.Stop }
+func personStart(h *IssueHandler) http.HandlerFunc { return h.Start }
+func personBulk(h *IssueHandler) http.HandlerFunc  { return h.BulkUpdate }
+
+// An agent cannot wash a person's stop away by cancelling the issue itself.
+func TestSecAgentStartIssue_StopOutlivesAgentStatusChanges(t *testing.T) {
+	bulk := func(f startFixture, status string) map[string]any {
+		return map[string]any{"ids": []string{f.issue}, "updates": map[string]any{"status": status}}
+	}
+	for name, path := range map[string][]string{
+		"todo":                {"TODO", "CANCELLED", "TODO"},
+		"backlog":             {"BACKLOG", "CANCELLED", "BACKLOG"},
+		"twice, mixed":        {"TODO", "CANCELLED", "BACKLOG", "CANCELLED", "TODO"},
+		"only reopened by it": {"BACKLOG", "TODO"},
+	} {
+		for how, stop := range map[string]func(t *testing.T, f startFixture){
+			"stop": func(t *testing.T, f startFixture) { f.asPerson(t, personStop, nil) },
+			"bulk": func(t *testing.T, f startFixture) { f.asPerson(t, personBulk, bulk(f, "CANCELLED")) },
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				f := newStartFixture(t)
+				if code, body := f.start(t, "ENG-1", "first"); code != http.StatusOK {
+					t.Fatalf("start = %d %s", code, body)
+				}
+				stop(t, f)
+				execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='cancelled'`)
+				f.agentStatus(t, "wash", path...)
+				f.refused(t, "ENG-1", "second", "A person stopped ENG-1")
+				// A message written after the stop still lifts it.
+				execOrFatal(t, f.h.db, `UPDATE mission_activity SET created_at='2026-01-01T00:00:00Z'`)
+				execOrFatal(t, f.h.db, `UPDATE issue_executions SET created_at='2025-12-31T00:00:00Z'`)
+				if code, body := f.start(t, "ENG-1", "third"); code != http.StatusOK {
+					t.Errorf("start after a new message = %d %s", code, body)
+				}
+			})
+		}
+	}
+}
+
+// Once the person moved on, an old stop refuses nothing.
+func TestAgentStartIssue_APersonLiftsTheirOwnStop(t *testing.T) {
+	for name, lift := range map[string]func(t *testing.T, f startFixture){
+		"reopened it": func(t *testing.T, f startFixture) {
+			f.asPerson(t, personBulk, map[string]any{"ids": []string{f.issue}, "updates": map[string]any{"status": "TODO"}})
+		},
+		"started it": func(t *testing.T, f startFixture) {
+			f.agentStatus(t, "reopen", "TODO")
+			execOrFatal(t, f.h.db, `UPDATE mission_activity SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-5 seconds')`)
+			f.asPerson(t, personStart, nil)
+			execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='accepted'`)
+			execOrFatal(t, f.h.db, `UPDATE missions SET status='TODO' WHERE id=?`, f.issue)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStartFixture(t)
+			f.asPerson(t, personStart, nil)
+			execOrFatal(t, f.h.db, `UPDATE issue_executions SET created_at='2026-01-01T00:00:00Z'`)
+			f.asPerson(t, personStop, nil)
+			execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='cancelled'`)
+			lift(t, f)
+			if code, body := f.start(t, "ENG-1", "k"); code != http.StatusOK {
+				t.Errorf("start = %d %s", code, body)
+			}
+		})
+	}
+}
+
+// What a guest wrote is never the correction an agent hands over.
+func TestSecAgentStartIssue_AGuestsCommentIsNotTheCorrection(t *testing.T) {
+	f := newStartFixture(t)
+	execOrFatal(t, f.h.db, `INSERT INTO users(id,email,full_name) VALUES('guest','guest@example.test','Guest')`)
+	execOrFatal(t, f.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('wm-guest',?,'guest','MEMBER')`, f.workspace)
+	execOrFatal(t, f.h.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('done',?,'Done','COMPLETED',1,'[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.issue)
+	say := func(user, text, at string) {
+		tx, err := f.h.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback() //nolint:errcheck
+		origin, err := runauthority.CaptureWebOrigin(t.Context(), tx, "web_issue", f.issue, user, f.workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'user',?,?,?,?,?)`, user+at, f.issue, user, text, at, at, origin.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(f.user, "OWNERTEXT", "2026-01-02T00:00:00Z")
+	say("guest", "GUESTTEXT", "2026-01-03T00:00:00Z")
+	execOrFatal(t, f.h.db, `UPDATE workspace_members SET access_mode='restricted' WHERE id='wm-guest'`)
+	if code, body := f.start(t, "ENG-1", "k"); code != http.StatusOK {
+		t.Fatalf("start = %d %s", code, body)
+	}
+	if got := f.text(t, `SELECT COALESCE(description,'') FROM mission_tasks WHERE mission_id=? AND id<>'done'`, f.issue); !strings.Contains(got, "OWNERTEXT") || strings.Contains(got, "GUESTTEXT") {
+		t.Errorf("corrective task = %q", got)
+	}
 }
 
 // A status change alone must not show work that nobody does.
