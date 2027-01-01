@@ -86,3 +86,28 @@ func TestChatOverItsTimeLimitKeepsTheReplyAndSaysWhy(t *testing.T) {
 		})
 	}
 }
+
+type endTimeResolver struct {
+	ChatResolver
+	calls []string
+}
+
+func (r *endTimeResolver) UpdateRunWithCompletion(_ context.Context, _, _ string, _ *int, _ *string, _ map[string]interface{}, at string) error {
+	r.calls = append(r.calls, at)
+	return nil
+}
+
+func TestUpdateEndedRunPrefersTheCapturedEnd(t *testing.T) {
+	r := &endTimeResolver{}
+	for _, tc := range [][2]string{{"captured", "observed"}, {"", "observed"}} {
+		if err := UpdateEndedRun(t.Context(), r, "run", "COMPLETED", nil, nil, nil, tc[0], tc[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.calls) != 2 || r.calls[0] != "captured" || r.calls[1] != "observed" {
+		t.Fatalf("recorded ends: %v", r.calls)
+	}
+	if err := UpdateEndedRun(t.Context(), struct{ ChatResolver }{}, "run", "COMPLETED", nil, nil, nil, "captured", ""); err == nil {
+		t.Fatal("a captured end was dropped")
+	}
+}

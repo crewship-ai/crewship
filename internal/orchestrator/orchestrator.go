@@ -55,6 +55,10 @@ type AgentRunRequest struct {
 	// CapturedExit is called only with a validated protected capture timestamp.
 	// It is not populated from model output and never grants terminal authority.
 	CapturedExit func(completedAt string)
+	// ObservedEnd is called once with the time RunAgent saw the process gone,
+	// for a run without a protected capture. Without it the run's history ends
+	// at its start.
+	ObservedEnd func(endedAt string)
 
 	// ObservedTerminalAfterStop reports that a cancelled observer raced a
 	// non-signal terminal exit. Callers may settle the actual outcome under a

@@ -22,13 +22,13 @@ func TestRoutineOperationKeyDistinguishesForeachItemsAndSurvivesRetry(t *testing
 func TestRoutineChildUnconfirmedDetachedRunIsNotRecordedTerminal(t *testing.T) {
 	resolver := &orchCovResolver{}
 	runner := &OrchestratorRunner{resolver: resolver}
-	if err := runner.recordChildTerminal(t.Context(), "child", fmt.Errorf("wrapped: %w", orchestrator.ErrDetachedStillRunning)); err != nil {
+	if err := runner.recordChildTerminal(t.Context(), "child", fmt.Errorf("wrapped: %w", orchestrator.ErrDetachedStillRunning), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(resolver.terminalStatuses) != 0 {
 		t.Fatal("unconfirmed detached run ended")
 	}
-	if err := runner.recordChildTerminal(t.Context(), "child", nil); err != nil {
+	if err := runner.recordChildTerminal(t.Context(), "child", nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(resolver.terminalStatuses) != 1 || resolver.terminalStatuses[0] != "COMPLETED" {

@@ -32,6 +32,12 @@ import { formatDurationBetween, formatDurationMillis, formatRelativeShort } from
 import { cn } from "@/lib/utils"
 import { fullLink } from "@/lib/public-address"
 
+/** A run recovered without a known end is recorded as ending at its start. */
+function took(run: { started_at: string | null; finished_at: string | null }): string {
+  if (!run.started_at || run.finished_at === run.started_at) return "—"
+  return formatDurationBetween(run.started_at, run.finished_at)
+}
+
 export interface FleetRun {
   id: string
   agent_id: string
@@ -469,7 +475,7 @@ export function FleetRuns({
                       {r.mission_identifier ? ` · ${r.mission_identifier}` : ""}
                     </>
                   }
-                  aside={<span className="font-mono text-label tabular-nums text-muted-foreground">{r.started_at ? formatDurationBetween(r.started_at, r.finished_at) : "—"}</span>}
+                  aside={<span className="font-mono text-label tabular-nums text-muted-foreground">{took(r)}</span>}
                   who={r.crew_name}
                   time={formatRelativeShort(r.started_at ?? r.created_at)}
                   open={openId === r.id}
@@ -517,7 +523,7 @@ function FleetRunDetail({ run, onTechnicalLog }: { run: FleetRun; onTechnicalLog
     ...(run.crew_name ? ([["Crew", run.crew_name]] as [string, React.ReactNode][]) : []),
     ...(run.model ? ([["Model", <span key="m" className="font-mono">{run.model}</span>]] as [string, React.ReactNode][]) : []),
     ["Started", run.started_at ? new Date(run.started_at).toLocaleString("en-GB") : "Not started"],
-    ["Took", run.started_at ? formatDurationBetween(run.started_at, run.finished_at) : "—"],
+    ["Took", took(run)],
     ...(run.mission_identifier
       ? ([["Issue", <Link key="i" href={entityHref({ kind: "issue", identifier: run.mission_identifier })} className="text-primary-hover hover:underline">{run.mission_identifier}</Link>]] as [string, React.ReactNode][])
       : []),

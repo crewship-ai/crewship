@@ -179,6 +179,9 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		base(event)
 	}
 	runCtx = journal.WithRunID(runCtx, a.RunID)
+	var completedAt string
+	req.CapturedExit = func(at string) { completedAt = at }
+	req.ObservedEnd = req.CapturedExit
 	startedAt := time.Now()
 	runErr := h.orch.RunAgent(runCtx, req, handler)
 	launch.noteOutcome(runErr)
@@ -200,7 +203,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	}
 	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(runCtx), 30*time.Second)
 	defer settleCancel()
-	if err := launch.RecordResult(settleCtx, work.RunResult{ExitCode: exitCode, ErrorMessage: errMsg, Metadata: meta}); err != nil {
+	if err := launch.RecordResult(settleCtx, work.RunResult{ExitCode: exitCode, ErrorMessage: errMsg, Metadata: meta, CompletedAt: completedAt}); err != nil {
 		return fmt.Errorf("scheduled run result not preserved: %w: %w", work.ErrRunResultUnstored, err)
 	}
 	if usage, ok := chatbridge.ResultUsageForLedger(info.WorkspaceID, info.CrewID, in.AgentID, resolvedModel, acc.MeteredResultMeta()); ok {

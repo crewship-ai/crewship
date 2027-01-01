@@ -1427,6 +1427,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
 			}
+			if req.ObservedEnd != nil {
+				req.ObservedEnd(stoppedAt.Format(time.RFC3339Nano))
+			}
 			if streamErr != nil && streamErr.Reason == RunOutputDeadline && (endedByLimit || !limitReached) {
 				streamErr.FinishedAt = stoppedAt
 				streamErr.ExitCode = &stoppedExit
@@ -1545,6 +1548,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("exec inspect failed, run outcome unknown: %w", inspErr)
 	}
 	finishedAt := time.Now().UTC()
+	if !running && req.HostOutputDir == "" && req.ObservedEnd != nil {
+		req.ObservedEnd(finishedAt.Format(time.RFC3339Nano))
+	}
 	o.loggerForRun(req).Info("exec finished", "run_id", req.RunID, "agent_id", req.AgentID, "running", running, "exit_code", exitCode)
 
 	// Crow's Nest: closing exec.command entry with exit code + duration
