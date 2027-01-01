@@ -139,7 +139,13 @@ func TestEnsureCrewRuntime_StoppingContainerIsRemoved(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if id == "old-cid" || len(f.creates) != 1 {
-		t.Errorf("id = %q, creates = %d; want one new container", id, len(f.creates))
+	crews := 0
+	for _, name := range f.createNames { // volume preparation creates unnamed helpers
+		if name == "crewship-team-alpha-crew1" {
+			crews++
+		}
+	}
+	if id == "old-cid" || crews != 1 {
+		t.Errorf("id = %q, created = %q; want one new crew container", id, f.createNames)
 	}
 }
