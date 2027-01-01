@@ -30,6 +30,10 @@ func runtimeStartCause(err error) string {
 	lower := strings.ToLower(err.Error())
 	late := strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout")
 	switch {
+	case strings.Contains(lower, "is still stopping"):
+		// Before the generic timeout: the runtime answered, the container is
+		// on its way down.
+		return "the crew's container is still stopping, try again in a moment"
 	case strings.Contains(lower, "no such host"):
 		return "the server could not reach the container runtime (its host name does not resolve)"
 	case strings.Contains(lower, "cannot connect to the docker daemon"),

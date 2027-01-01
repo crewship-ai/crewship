@@ -303,7 +303,7 @@ func (h *CrewHandler) containerRunning(ctx context.Context, containerID string) 
 			case "creating":
 				// Still coming up; keep waiting.
 			default:
-				// "stopped" / "error" — a later poll can still see it come
+				// "stopping" / "stopped" / "error" — a later poll can still see it come
 				// up if a start is racing us, so do not bail on the first
 				// look.
 			}

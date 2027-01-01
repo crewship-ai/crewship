@@ -175,7 +175,7 @@ func containerStatusColor(state string) string {
 		return cli.Green
 	case "creating":
 		return cli.Blue
-	case "stopped", "not_configured":
+	case "stopping", "stopped", "not_configured":
 		return cli.Yellow
 	case "error", "unknown":
 		return cli.Red

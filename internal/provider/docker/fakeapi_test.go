@@ -169,6 +169,46 @@ func TestContainerStatus_FakeAPI_StateMapping(t *testing.T) {
 			wantState: "error",
 		},
 		{
+			name:      "paused",
+			state:     map[string]any{"Status": "paused", "Running": true, "Paused": true, "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "running",
+		},
+		{
+			name:      "paused without Running",
+			state:     map[string]any{"Status": "paused", "Paused": true, "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "running",
+		},
+		{
+			name:      "stopping, Podman 5.4.2",
+			state:     map[string]any{"Status": "stopping", "Running": false, "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "stopping",
+		},
+		{
+			name:      "stopping, Podman 5.7.0",
+			state:     map[string]any{"Status": "running", "Running": false, "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "stopping",
+		},
+		{
+			name:      "oomkilled with a live process",
+			state:     map[string]any{"OOMKilled": true, "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "stopping",
+		},
+		{
+			name:      "dead with a live process",
+			state:     map[string]any{"Dead": true, "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "stopping",
+		},
+		{
+			name:      "initialized but not started",
+			state:     map[string]any{"Status": "created", "Pid": 42, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "creating",
+		},
+		{
+			name:      "exited",
+			state:     map[string]any{"Status": "exited", "Running": false, "Pid": 0, "StartedAt": "2026-01-01T00:00:00Z"},
+			wantState: "stopped",
+		},
+		{
 			name:      "no flags => stopped",
 			state:     map[string]any{"StartedAt": "2026-01-01T00:00:00Z"},
 			wantState: "stopped",

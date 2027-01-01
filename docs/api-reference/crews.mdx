@@ -974,7 +974,7 @@ recreated with the new policy on the next agent run).
 | Field | Type | Description |
 |---|---|---|
 | `crew_id` | string | The crew's ID (always the caller's ID, echoed back) |
-| `status` | string | `running`, `creating`, `stopped`, `error`, `not_configured`, or `unknown` |
+| `status` | string | `running`, `creating`, `stopping`, `stopped`, `error`, `not_configured`, or `unknown` |
 | `uptime` | string? | RFC 3339 container start time (present when running) |
 | `runtime_contract` | string? | `current` or `stale` — whether this container was created with the container configuration the running server applies today. **Absent** when the provider does not track it; absent is not `current` |
 | `configured_memory_mb` | int | The crew's configured memory limit (the `crews` row) |
@@ -1025,6 +1025,7 @@ states rather than errors:
 |---|---|
 | `running` | Container is up |
 | `creating` | Container is (re)starting |
+| `stopping` | Container was told to stop and still has running processes. Reported on Podman; Docker reports `running` until the container has ended. A crew start waits for the end, and after 40 seconds sends one more stop |
 | `stopped` | Container is not running |
 | `not_configured` | No container runtime / IPC socket is configured on the server |
 | `unknown` | `crewshipd` was unreachable or returned an unparseable response |
@@ -1726,7 +1727,7 @@ header) selects the workspace.
 ```
 
 `kind` is `crew` (the agent runtime) or `sidecar` (a declared service).
-`status` is the live state — `running`, `stopped`, `creating` or `error` — the
+`status` is the live state — `running`, `stopping`, `stopped`, `creating` or `error` — the
 same vocabulary [Container Status](#container-status) reports.
 
 **`null` means unmeasured, never zero.** A stopped container has no CPU or

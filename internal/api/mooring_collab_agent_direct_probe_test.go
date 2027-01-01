@@ -42,6 +42,7 @@ func TestCollaborationAgentRuntimeDirectProbeKeepsOriginalExecAuthority(t *testi
 		{"container-absent", collaborationDirectProbeContainer{inspectErr: errors.New("private diagnostic"), statusErr: provider.ErrContainerNotFound}, "original-exec", false, false},
 		{"container-stopped", collaborationDirectProbeContainer{inspectErr: errors.New("private diagnostic"), status: &provider.ContainerStatus{State: "stopped"}}, "original-exec", false, false},
 		{"container-error", collaborationDirectProbeContainer{inspectErr: errors.New("private diagnostic"), status: &provider.ContainerStatus{State: "error"}}, "original-exec", false, false},
+		{"container-stopping", collaborationDirectProbeContainer{inspectErr: errors.New("private diagnostic"), status: &provider.ContainerStatus{State: "stopping"}}, "original-exec", false, true},
 		{"unknown-container", collaborationDirectProbeContainer{inspectErr: errors.New("private diagnostic"), status: &provider.ContainerStatus{}}, "original-exec", false, true},
 		{"nil-container-state", collaborationDirectProbeContainer{inspectErr: errors.New("private diagnostic")}, "original-exec", false, true},
 		{"missing-requested-id", collaborationDirectProbeContainer{running: true}, "", false, true},

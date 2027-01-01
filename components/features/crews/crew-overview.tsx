@@ -107,7 +107,7 @@ export function CrewOverview({
       ? <><StatusPill className="font-sans" tone="success" label="Running" />{" "}<span className="text-label text-muted-foreground">
           {[runtime.cpu_percent != null ? `${Math.round(runtime.cpu_percent)} % CPU` : null, runtime.memory_mb != null ? `${(runtime.memory_mb / 1024).toFixed(1)} of ${(crew.container_memory_mb / 1024).toFixed(0)} GB` : null].filter(Boolean).join(" · ")}
         </span></>
-      : <span className="text-muted-foreground">Stopped · starts on the next run</span>
+      : <span className="text-muted-foreground">{runtime.status === "stopping" ? "Stopping…" : "Stopped · starts on the next run"}</span>
 
   const imageValue = provisioning === "running"
     ? <StatusPill className="font-sans" tone="blue" label="Building" live />
