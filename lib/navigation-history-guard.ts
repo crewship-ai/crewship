@@ -24,7 +24,13 @@ export const HISTORY_NAVIGATION_GUARD_SCRIPT = `(() => {
     }
     const target = event.state?.[key];
     for (const guard of Array.from(guards).reverse()) {
-      if (guard(event) === false) {
+      const answer = guard(event);
+      if (answer === "quiet") {
+        event.stopImmediatePropagation();
+        if (Number.isInteger(target)) current = target;
+        return;
+      }
+      if (answer === false) {
         event.stopImmediatePropagation();
         if (Number.isInteger(target) && target !== current) {
           restoring = true;
@@ -37,7 +43,8 @@ export const HISTORY_NAVIGATION_GUARD_SCRIPT = `(() => {
   }, true);
 })();`
 
-type HistoryGuard = (event: PopStateEvent) => boolean
+/** true lets the traversal go, false undoes it, "quiet" keeps it and tells nobody, the router included. */
+type HistoryGuard = (event: PopStateEvent) => boolean | "quiet"
 
 declare global {
   interface Window {
@@ -56,7 +63,7 @@ export function registerHistoryNavigationGuard(guard: HistoryGuard): () => void 
   // added by an editor after the router mounted can be removed by that
   // router's unmount before it ever gets to handle the same popstate.
   const onPop = (event: PopStateEvent) => {
-    if (!guard(event)) event.stopImmediatePropagation()
+    if (guard(event) !== true) event.stopImmediatePropagation()
   }
   window.addEventListener("popstate", onPop, true)
   return () => window.removeEventListener("popstate", onPop, true)
