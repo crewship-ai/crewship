@@ -123,6 +123,13 @@ func probePeerSignal() error {
 		return err
 	}
 	defer unix.Close(fd)
+	// A stop first identifies its target by these, which a profile can refuse too.
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d/ns/pid", peer.Process.Pid)); err != nil {
+		return fmt.Errorf("identify another process: %w", err)
+	}
+	if _, err := processStartTicks(peer.Process.Pid); err != nil {
+		return err
+	}
 	if err := sendProbeSignal(fd); err != nil {
 		return fmt.Errorf("signal another process: %w", err)
 	}
