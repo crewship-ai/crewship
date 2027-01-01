@@ -26,6 +26,7 @@ type captureContainer struct {
 	restarted  bool
 	inspectErr error
 	podman     bool
+	exec       endedExec
 }
 
 func (c *captureContainer) HostCaptureStartEnded(_ context.Context, authority json.RawMessage, id string) (bool, error) {
@@ -43,21 +44,29 @@ func (c *captureContainer) RestoreHostCapture(runoutput.HostInput, string) (runo
 	if c.podman && c.restarted {
 		return nil, nil, errors.New("no such exec session")
 	}
-	return endedExec{}, io.NopCloser(strings.NewReader("")), nil
+	return c.exec, io.NopCloser(strings.NewReader("")), nil
 }
 
-type endedExec struct{}
+type endedExec struct {
+	running bool
+	err     error
+}
 
 func (endedExec) Start(context.Context, runoutput.HostCommand) (*runoutput.HostExecution, error) {
 	return nil, errors.New("recovery must not start anything")
 }
-func (endedExec) Inspect(context.Context, string) (bool, int, error) { return false, 137, nil }
-func (endedExec) Stop(context.Context, string) error                 { return nil }
+func (e endedExec) Inspect(context.Context, string) (bool, int, error) { return e.running, 137, e.err }
+func (endedExec) Stop(context.Context, string) error                   { return nil }
 
 // newLostChat is a parked chat turn in a container that still runs.
 func newLostChat(t *testing.T, code int, reason string) (retainedChat, *captureContainer) {
 	t.Helper()
-	c := newRetainedChat(t, "CODEX_CLI", codexLateAnswer, code, reason)
+	return newLostChatSaying(t, codexLateAnswer, code, reason)
+}
+
+func newLostChatSaying(t *testing.T, output string, code int, reason string) (retainedChat, *captureContainer) {
+	t.Helper()
+	c := newRetainedChat(t, "CODEX_CLI", output, code, reason)
 	box := &captureContainer{recoveredProbeContainer: &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running"}}
 	c.s.container = box
 	c.s.orchestrator = orchestratorFor(t, c)
@@ -280,7 +289,8 @@ func TestStopOfWorkingCaptureDoesNotWaitForASweep(t *testing.T) {
 	c.s.retainedOutputMu.Lock()
 	defer c.s.retainedOutputMu.Unlock()
 	start := time.Now()
-	require.False(t, c.s.stopLostCapture(t.Context(), c.run.ID))
+	settled, _ := c.s.stopLostCapture(t.Context(), c.run.ID, false)
+	require.False(t, settled)
 	require.Less(t, time.Since(start), 2*time.Second)
 }
 
@@ -407,4 +417,103 @@ func TestUnverifiedCaptureWithoutAResultFreesTheCrew(t *testing.T) {
 			require.Equal(t, before, after)
 		})
 	}
+}
+
+// A file that stays unreadable must not hold the chat for as long as the crew's
+// container runs, once the agent itself has provably ended.
+func TestStopOfUnreadableReplyInARunningContainer(t *testing.T) {
+	for _, file := range []string{"identity.json", "output/checkpoint.json", "output/events.jsonl"} {
+		for _, repaired := range []bool{false, true} {
+			t.Run(file+map[bool]string{false: " stays", true: " repaired"}[repaired], func(t *testing.T) {
+				c, _ := newLostChatSaying(t, codexLateAnswer+codexTurnEnd, 0, "exited")
+				c.run.ExecID = "actual-exec"
+				c.saveRun(t)
+				path := c.makeUnreadable(t, file)
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				since, seen := c.s.lostCaptures[c.run.ID]
+				require.True(t, seen, "the first stop starts the wait")
+				c.s.lostCaptures[c.run.ID] = since.Add(-50 * time.Second)
+				_, why = c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+				require.Empty(t, c.replies(t))
+				if repaired {
+					require.NoError(t, os.Chmod(path, 0600))
+					c.passes(t)
+					require.Len(t, c.replies(t), 1)
+					require.Equal(t, "late answer", c.replies(t)[0].Content)
+					require.NoError(t, c.nextTurn(t))
+					return
+				}
+				c.s.lostCaptures[c.run.ID] = since.Add(-time.Minute)
+				_, why = c.stop(t)
+				require.Equal(t, ws.CancelReasonEnded, why)
+				c.requireFreed(t, unknownResultCommandChatMessage)
+			})
+		}
+	}
+}
+
+// Without proof that the agent ended, no wait is long enough.
+func TestUnreadableReplyOfAnUnprovenEndStaysHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*testing.T, retainedChat, *captureContainer)
+	}{
+		{"agent runs", func(_ *testing.T, _ retainedChat, b *captureContainer) { b.exec.running = true }},
+		{"runtime gives no answer", func(_ *testing.T, _ retainedChat, b *captureContainer) { b.exec.err = errors.New("unavailable") }},
+		{"only the leader was killed", func(t *testing.T, c retainedChat, _ *captureContainer) {
+			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+		}},
+		{"execution unknown", func(t *testing.T, c retainedChat, _ *captureContainer) {
+			c.run.ExecID = ""
+			c.saveRun(t)
+			c.makeUnreadable(t, "identity.json")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, box := newLostChat(t, 0, "exited")
+			c.run.ExecID = "actual-exec"
+			c.saveRun(t)
+			c.makeUnreadable(t, "output/events.jsonl")
+			tc.set(t, c, box)
+			c.s.lostCaptures = map[string]time.Time{}
+			for range 2 {
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				c.s.lostCaptures[c.run.ID] = time.Now().Add(-time.Hour)
+			}
+			require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+			require.Empty(t, c.replies(t))
+		})
+	}
+}
+
+// A stop that killed the whole process tree of the agent proves its end too.
+func TestStoppedAgentWithAnUnreadableReplyFreesTheChat(t *testing.T) {
+	c, _ := newLostChat(t, 0, "exited")
+	c.run.ExecID = "actual-exec"
+	c.saveRun(t)
+	dir := filepath.Dir(c.run.Output.Directory)
+	require.NoError(t, runoutput.RequestHostStop(dir))
+	require.NoError(t, runoutput.RecordHostStopConfirmed(dir, "actual-exec"))
+	c.makeUnreadable(t, "output/events.jsonl")
+	_, _ = c.stop(t)
+	require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+	c.s.lostCaptures[c.run.ID] = time.Now().Add(-time.Minute)
+	_, _ = c.stop(t)
+	require.NoError(t, c.nextTurn(t))
+	require.Len(t, c.replies(t), 1)
+}
+
+func (c retainedChat) makeUnreadable(t *testing.T, file string) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(c.run.Output.Directory), file)
+	require.NoError(t, os.Chmod(path, 0))
+	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this user reads every file")
+	}
+	return path
 }

@@ -98,7 +98,7 @@ func TestSettleLostCaptureKeepsAStopUnderWay(t *testing.T) {
 			raw, err := json.Marshal(run)
 			require.NoError(t, err)
 			require.NoError(t, o.state.Set(t.Context(), "agent_runs", run.ID, raw))
-			require.NoError(t, o.SettleLostCapture(t.Context(), run))
+			require.NoError(t, o.SettleLostCapture(t.Context(), run, false))
 			raw, err = o.state.Get(t.Context(), "agent_runs", run.ID)
 			require.NoError(t, err)
 			var got RunState

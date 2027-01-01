@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/runoutput"
 )
 
 // hostCaptureStarts is implemented by a provider that can tell one start of a
@@ -47,17 +48,75 @@ func CaptureUnreadable(err error) bool {
 	return errors.As(err, &path) && !errors.Is(err, fs.ErrNotExist)
 }
 
+// ErrEndedCaptureUnreadable reports a stop that found the run ended, but could
+// not read whether it left a finished reply.
+var ErrEndedCaptureUnreadable = errors.New("the run has ended, but its result cannot be read now")
+
+// UnreadableRunEnded reports whether the agent of a protected run has ended
+// although its capture cannot be read. The runtime has to say that its exact
+// execution is over. One that was stopped by force needs the confirmed end of
+// its process tree as well, as the capture itself would. What the agent had left
+// running is not ruled out.
+func (o *Orchestrator) UnreadableRunEnded(ctx context.Context, run RunState) (bool, error) {
+	directory, err := o.hostRunDirectoryInRoot(run)
+	if err != nil {
+		return false, err
+	}
+	execID := run.ExecID
+	identity, err := runoutput.ReadHostIdentity(directory)
+	switch {
+	case err == nil:
+		if !hostIdentityMatches(identity, run) {
+			return false, errors.New("retained host provider identity mismatched")
+		}
+		execID = identity.ExecID
+	case !CaptureUnreadable(err):
+		return false, err
+	}
+	capability, ok := o.container.(hostCaptureProvider)
+	if execID == "" || !ok {
+		return false, nil
+	}
+	requested, err := runoutput.HostStopRequested(directory)
+	if err != nil {
+		return false, err
+	}
+	if requested {
+		if confirmed, err := runoutput.HostStopConfirmed(directory, execID); err != nil || !confirmed {
+			return false, err
+		}
+	}
+	observer, closer, err := capability.RestoreHostCapture(hostRestoreInput(directory, run), execID)
+	if err != nil {
+		return false, err
+	}
+	defer closer.Close()
+	running, _, err := observer.Inspect(ctx, execID)
+	if err != nil || running {
+		return false, err
+	}
+	// A stop that began meanwhile may have killed only the leader.
+	if !requested {
+		requested, err = runoutput.HostStopRequested(directory)
+	}
+	if err != nil || !requested {
+		return err == nil, err
+	}
+	return runoutput.HostStopConfirmed(directory, execID)
+}
+
 // SettleLostCapture ends the record of a protected run whose result can never
 // be read, and leaves its history to the drain of confirmed stops. The caller
-// has proven with RunRuntimeEnded that nothing of the run is left. A stop that
+// has proven the end of the agent; mayFinish says that something it had started
+// may still run. A stop that
 // was under way is what ended it; otherwise its result is unknown.
-func (o *Orchestrator) SettleLostCapture(ctx context.Context, run RunState) error {
+func (o *Orchestrator) SettleLostCapture(ctx context.Context, run RunState, mayFinish bool) error {
 	return o.endCaptureRecord(ctx, run, func(current *RunState) {
 		current.Status, current.StopOrigin = "error", DetachedConfirmedGoneOrigin
 		if current.StopUnderWay() && current.StopRequest.Origin != "" {
 			current.Status, current.StopOrigin = "cancelled", current.StopRequest.Origin
 		}
-		current.StopJournalPending, current.CommandMayFinish = true, false
+		current.StopJournalPending, current.CommandMayFinish = true, mayFinish
 		current.Output.Unprojected = LostCaptureReason
 	})
 }

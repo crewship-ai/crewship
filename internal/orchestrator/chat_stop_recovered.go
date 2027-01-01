@@ -79,7 +79,7 @@ func (o *Orchestrator) stopRecoveredRun(ctx context.Context, state RunState, ori
 			// Ending the record now would lose a finished reply for good.
 			if _, readErr := o.ReadRetainedRunResult(ctx, state); CaptureUnreadable(readErr) {
 				o.noteStopState(runID, StopStateUnconfirmed)
-				return fmt.Errorf("stop recovered run %s: %w: %w", runID, ErrStopNotConfirmed, readErr)
+				return fmt.Errorf("stop recovered run %s: %w: %w: %w", runID, ErrStopNotConfirmed, ErrEndedCaptureUnreadable, readErr)
 			}
 		}
 		if stopped {

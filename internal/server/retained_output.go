@@ -80,7 +80,7 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 			}
 		}
 		if parked[key] {
-			if _, err := s.settleLostCapture(ctx, run, false); err != nil {
+			if _, err := s.settleLostCapture(ctx, run, false, false); err != nil {
 				failures = append(failures, fmt.Errorf("retained run %s: %w", key, err))
 				continue
 			}

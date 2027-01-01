@@ -169,6 +169,14 @@ func hostRunDirectory(run RunState) (string, error) {
 	return filepath.Dir(run.Output.Directory), nil
 }
 
+func hostRestoreInput(directory string, run RunState) runoutput.HostInput {
+	return runoutput.HostInput{Directory: directory, Endpoint: run.Output.Endpoint, Authority: run.Output.Authority, Command: runoutput.HostCommand{ContainerID: run.ContainerID, User: "1001:1001"}}
+}
+
+func hostIdentityMatches(identity runoutput.HostIdentity, run RunState) bool {
+	return identity.ContainerID == run.ContainerID && identity.Deadline.Equal(run.Output.Deadline) && (run.ExecID == "" || identity.ExecID == run.ExecID)
+}
+
 func (o *Orchestrator) hostRunObserver(run RunState) (runoutput.HostExecutor, io.Closer, error) {
 	directory, err := o.validatedHostRunDirectory(run)
 	if err != nil {
@@ -178,14 +186,14 @@ func (o *Orchestrator) hostRunObserver(run RunState) (runoutput.HostExecutor, io
 	if err != nil {
 		return nil, nil, err
 	}
-	if identity.ContainerID != run.ContainerID || !identity.Deadline.Equal(run.Output.Deadline) || (run.ExecID != "" && identity.ExecID != run.ExecID) {
+	if !hostIdentityMatches(identity, run) {
 		return nil, nil, errors.New("protected host provider identity changed")
 	}
 	capability, ok := o.container.(hostCaptureProvider)
 	if !ok {
 		return nil, nil, errors.New("provider cannot inspect protected host execution")
 	}
-	return capability.RestoreHostCapture(runoutput.HostInput{Directory: directory, Endpoint: run.Output.Endpoint, Authority: run.Output.Authority, Command: runoutput.HostCommand{ContainerID: run.ContainerID, User: "1001:1001"}}, identity.ExecID)
+	return capability.RestoreHostCapture(hostRestoreInput(directory, run), identity.ExecID)
 }
 
 // hostRunAt resolves the durable launch mode before legacy tmux probing. A
@@ -325,7 +333,7 @@ func (o *Orchestrator) qualifyHostOutput(ctx context.Context, req *AgentRunReque
 	return nil
 }
 
-func (o *Orchestrator) validatedHostRunDirectory(run RunState) (string, error) {
+func (o *Orchestrator) hostRunDirectoryInRoot(run RunState) (string, error) {
 	directory, err := hostRunDirectory(run)
 	if err != nil {
 		return "", err
@@ -336,11 +344,19 @@ func (o *Orchestrator) validatedHostRunDirectory(run RunState) (string, error) {
 	if root == "" || directory != filepath.Join(root, run.ID) {
 		return "", errors.New("retained host output is outside configured root")
 	}
+	return directory, nil
+}
+
+func (o *Orchestrator) validatedHostRunDirectory(run RunState) (string, error) {
+	directory, err := o.hostRunDirectoryInRoot(run)
+	if err != nil {
+		return "", err
+	}
 	identity, err := runoutput.ReadHostIdentity(directory)
 	if err != nil {
 		return "", err
 	}
-	if identity.ContainerID != run.ContainerID || !identity.Deadline.Equal(run.Output.Deadline) || (run.ExecID != "" && identity.ExecID != run.ExecID) {
+	if !hostIdentityMatches(identity, run) {
 		return "", errors.New("retained host provider identity mismatched")
 	}
 	return directory, nil
