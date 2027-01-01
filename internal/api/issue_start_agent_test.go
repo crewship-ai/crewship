@@ -266,7 +266,7 @@ func TestSecAgentStartIssue_StopOutlivesAgentStatusChanges(t *testing.T) {
 					t.Fatalf("start = %d %s", code, body)
 				}
 				stop(t, f)
-				execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='cancelled'`)
+				execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='superseded'`)
 				f.agentStatus(t, "wash", path...)
 				f.refused(t, "ENG-1", "second", "A person stopped ENG-1")
 				// A message written after the stop still lifts it.
@@ -299,7 +299,7 @@ func TestAgentStartIssue_APersonLiftsTheirOwnStop(t *testing.T) {
 			f.asPerson(t, personStart, nil)
 			execOrFatal(t, f.h.db, `UPDATE issue_executions SET created_at='2026-01-01T00:00:00Z'`)
 			f.asPerson(t, personStop, nil)
-			execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='cancelled'`)
+			execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='superseded'`)
 			lift(t, f)
 			if code, body := f.start(t, "ENG-1", "k"); code != http.StatusOK {
 				t.Errorf("start = %d %s", code, body)
