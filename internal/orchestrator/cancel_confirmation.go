@@ -87,8 +87,10 @@ func (o *Orchestrator) legacyRunStoppedOnce(ctx context.Context, location RunLoc
 
 // Protected capture owns the underlying process tree and its final result.
 // Stopping an observer or seeing the wrapper exit cannot substitute for that
-// exact retained terminal record.
-func (o *Orchestrator) confirmProtectedRunStop(ctx context.Context, location RunLocation, run RunState) (runoutput.Snapshot, error) {
+// exact retained terminal record. Whoever else ends the run also accepts the
+// reasons of a capture that had already tried to end it: at the run's limit it
+// closes the output first, and so records an output error.
+func (o *Orchestrator) confirmProtectedRunStop(ctx context.Context, location RunLocation, run RunState, byPerson bool) (runoutput.Snapshot, error) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var lastErr error
@@ -98,7 +100,7 @@ func (o *Orchestrator) confirmProtectedRunStop(ctx context.Context, location Run
 		if stopped {
 			snapshot, readErr := o.ReadRetainedRunResult(ctx, run)
 			if readErr == nil && snapshot.Complete && (snapshot.Result.Reason == "exited" ||
-				(snapshot.Result.Reason == "execution_cancelled" && o.forcedHostEndConfirmed(ctx, run, snapshot))) {
+				((snapshot.Result.Reason == "execution_cancelled" || !byPerson && providerStoppedReason(snapshot.Result.Reason)) && o.forcedHostEndConfirmed(ctx, run, snapshot))) {
 				// CaptureHost labels requested nonzero stops execution_cancelled.
 				// Accept that result only with its exact whole-tree stop proof,
 				// as recovery already requires; a killed leader alone is insufficient.
