@@ -107,8 +107,13 @@ func (o *Orchestrator) runLeftNothing(ctx context.Context, run RunState) bool {
  [ -n "$crewship_since" ] || ! [ -r "$crewship_file" ] || read -r crewship_p crewship_since < "$crewship_file" || :
 done
 `
+	return o.lookFindsNothing(ctx, run.ContainerID, since+LeftProcessProbe(run.ID, "/proc"))
+}
+
+// lookFindsNothing repeats the look until it finds nothing or ctx ends.
+func (o *Orchestrator) lookFindsNothing(ctx context.Context, containerID, look string) bool {
 	for {
-		out, err := o.probeExec(ctx, run.ContainerID, since+LeftProcessProbe(run.ID, "/proc"))
+		out, err := o.probeExec(ctx, containerID, look)
 		if err == nil && strings.TrimSpace(out) == "NOTHING" {
 			return true
 		}
@@ -119,6 +124,12 @@ done
 		}
 	}
 }
+
+// lookAtExecs before LeftProcessProbe is for a run whose own exec may still be
+// there. The look then takes no exec for that of somebody else, however early it
+// started, unless it carries the mark of a run or script at work: the agent can
+// have closed its environment to us.
+const lookAtExecs = "crewship_execs=1\n"
 
 // ScriptControlEnv is in the environment of everything a routine's script starts.
 const ScriptControlEnv = "CREWSHIP_SCRIPT_CONTROL"
@@ -137,9 +148,10 @@ const leftTableAwk = `$0 == "CUT" { print; next }
  state[pid] = f[1]; parent[pid] = f[2]; sess[pid] = f[4]; start[pid] = f[20] }
 END { if (broken || (real && (!(self in start) || !(1 in start)))) { print "UNREADABLE"; exit }
  if (since == "") since = (1 in start) ? start[1] + 200 : 0
- for (p in start) { if (p == 1 || p == self || state[p] ~ /^[ZX]/ || start[p] + 0 < since + 0 || ((self in start) && sess[p] == sess[self])) continue
+ for (p in start) { if (p == 1 || p == self || state[p] ~ /^[ZX]/ || ((self in start) && sess[p] == sess[self])) continue
   for (q = p; q != 1 && (parent[q] in start) && ++deep[p] < 1000; ) q = parent[q]
   kind = (q != 1 && parent[q] == 0) ? "exec" : "free"
+  if (start[p] + 0 < since + 0 && !(execs && kind == "exec")) continue
   if (name[parent[p]] == "tmux: server") kind = "pane"
   if (name[p] == "tmux: server") kind = "server"
   print p ":" start[p] ":" kind } }`
@@ -260,7 +272,7 @@ crewship_seen=''; crewship_busy=''; crewship_gone=''
 for crewship_round in 1 2 3 4 5 6; do
  [ "$crewship_round" -le 3 ] || [ -n "$crewship_gone" ] || break
  crewship_gone=''
- crewship_young=$(crewship_table 2>/dev/null | awk -v self="$$" -v real=` + real + ` -v since="$crewship_since" '` + leftTableAwk + `') || crewship_left=UNKNOWN
+ crewship_young=$(crewship_table 2>/dev/null | awk -v self="$$" -v real=` + real + ` -v since="$crewship_since" -v execs="$crewship_execs" '` + leftTableAwk + `') || crewship_left=UNKNOWN
  crewship_new=''
  for crewship_p in $crewship_young; do case "$crewship_p" in
   UNREADABLE) crewship_left=UNKNOWN;;
@@ -280,7 +292,7 @@ for crewship_round in 1 2 3 4 5 6; do
   */*) case " $crewship_busy " in *" $crewship_mark "*) continue;; esac
    if crewship_works; then crewship_busy="$crewship_busy $crewship_mark"; continue; fi;;
   esac
-  [ "$crewship_left" = NOTHING ] && [ "${crewship_p##*:}" != exec ] || continue
+  [ "$crewship_left" = NOTHING ] && { [ -n "$crewship_execs" ] || [ "${crewship_p##*:}" != exec ]; } || continue
   crewship_dir="` + procRoot + `/${crewship_p%%:*}"
   # Gone before anybody could judge it: a child it left is in the next table.
   [ -r "$crewship_dir/status" ] || { crewship_gone=1; continue; }

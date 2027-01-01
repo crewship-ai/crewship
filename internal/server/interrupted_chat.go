@@ -23,6 +23,10 @@ const leftCommandChatMessage = "The agent has stopped. A command or routine step
 // stream was lost or its stop had failed. Nobody may call that a stop.
 const unknownResultChatMessage = "The agent has ended, but its result is not known. Check what it did before you send your message again."
 
+// unknownResultCommandChatMessage is the same while the container still runs, so
+// that nobody can rule out that something the agent had started goes on.
+const unknownResultCommandChatMessage = "The agent has ended, but its result is not known. A command or routine step it had started may still finish, with its effects. Check what it did before you send your message again."
+
 // settleInterruptedChat settles the host chat turn of runID once its runtime
 // is confirmed gone, and reports whether the turn is (now or already) closed
 // as interrupted. Any other work keeps its own outcome authority.
@@ -85,6 +89,9 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 			return
 		}
 		message, reason = unknownResultChatMessage, "result_unknown"
+		if mayFinish {
+			message = unknownResultCommandChatMessage
+		}
 	default:
 		if !mayFinish {
 			s.markStoppedReply(ctx, chatID, agentID, runID)
@@ -198,6 +205,11 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 	if s.settleFinishedCapture(ctx, runID) {
 		return false, ws.CancelReasonEnded
 	}
+	if settled, waiting := s.stopLostCapture(ctx, runID, false); settled {
+		return false, ws.CancelReasonEnded
+	} else if waiting {
+		return false, ws.CancelReasonUnconfirmed // nothing is left to signal
+	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
 	if errors.Is(err, orchestrator.ErrRunNotRecovered) {
 		if end := s.endUnclosedTurn(ctx, runID); end != turnStillOpen {
@@ -223,6 +235,10 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 	}
 	ended := errors.Is(err, orchestrator.ErrRunEndedUnstopped)
 	if err != nil && !ended {
+		// The stop may have proven the end, which starts the wait for the reply.
+		if settled, _ := s.stopLostCapture(ctx, runID, errors.Is(err, orchestrator.ErrEndedCaptureUnreadable)); settled {
+			return false, ws.CancelReasonEnded
+		}
 		if s.logger != nil {
 			s.logger.Warn("stop detached chat turn", "chat_id", chatID, "run_id", runID, "error", err)
 		}
