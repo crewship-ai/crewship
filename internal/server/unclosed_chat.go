@@ -118,6 +118,9 @@ func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn) (turnEnd
 	if err != nil {
 		return turnStillOpen, err
 	}
+	if run.Output != nil {
+		return turnStillOpen, nil // its capture settles it, with its own time and result
+	}
 	end := turnEnded
 	switch run.Status {
 	case "completed":
@@ -141,8 +144,8 @@ func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn) (turnEnd
 	default:
 		return turnStillOpen, nil
 	}
-	if run.Output != nil || run.StopJournalPending {
-		return turnStillOpen, nil // its capture or its recorded stop settles it
+	if run.StopJournalPending {
+		return turnStillOpen, nil // its recorded stop settles it
 	}
 	recorded, changed, err := s.orchestrator.RecordUnclosedEnd(ctx, run)
 	if err != nil || !changed {
