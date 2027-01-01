@@ -156,6 +156,39 @@ func TestMissionBriefSaysWhatIsNewAfterAReopen(t *testing.T) {
 	}
 }
 
+// A request is done only when a run that had it finished. After a run that
+// failed, was stopped or lost its worker it is still open, and the label says so.
+func TestMissionBriefTellsAnOpenRequestFromADoneOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, stage, worker, outcome string
+		done                         bool
+	}{
+		{"accepted", "accepted", "COMPLETED", "SUCCEEDED", true},
+		{"changes requested", "changes_requested", "COMPLETED", "SUCCEEDED", true},
+		{"needs a person, worker succeeded", "needs_human", "COMPLETED", "SUCCEEDED", true},
+		{"needs a person, worker failed", "needs_human", "FAILED", "FAILED", false},
+		{"changes requested, worker failed", "changes_requested", "FAILED", "FAILED", false},
+		{"failed", "failed", "FAILED", "FAILED", false},
+		{"stopped", "superseded", "CANCELLED", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDiscussionRig(t)
+			r.say("user", "owner", "ASKEDTEXT")
+			mustExec(t, r.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at) VALUES
+				('x1','m1',1,1,?,'lead','2027-01-01T10:30:00Z','2027-01-01T10:30:00Z'),('x2','m1',2,1,'working','lead','2027-01-01T11:00:00Z','2027-01-01T11:00:00Z')`, tc.stage)
+			mustExec(t, r.db, `INSERT INTO chats(id,workspace_id,agent_id) VALUES('chat1','ws','worker')`)
+			mustExec(t, r.db, `INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task,status,outcome,issue_execution_id,created_at)
+				VALUES('a1','ws','chat1','lead','worker','work',?,NULLIF(?,''),'x1','2027-01-01T10:30:00Z')`, tc.worker, tc.outcome)
+			got := labelOf(t, r.brief(TaskInfo{ID: "t", Title: "Paint"}, nil), "ASKEDTEXT")
+			if !strings.HasPrefix(got, "REQUEST") || strings.Contains(got, "already given") != tc.done || strings.Contains(got, "did not finish") == tc.done {
+				t.Errorf("label = %q", got)
+			}
+		})
+	}
+}
+
 func TestMissionBriefKeepsTheAssignmentWhole(t *testing.T) {
 	t.Parallel()
 	r := newDiscussionRig(t)

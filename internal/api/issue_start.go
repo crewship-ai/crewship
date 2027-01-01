@@ -142,8 +142,8 @@ func admitIssueWork(ctx context.Context, tx *sql.Tx, logger *slog.Logger, in iss
 	}
 	if taskCount > 0 && pendingTasks == 0 {
 		// Only a person who may direct the agent can say what to correct, and
-		// only since the last start: what was asked before it is done. Every other
-		// comment still reaches the agent in the discussion of its brief.
+		// only since the last start that finished: what was asked before it is
+		// done. Every other comment still reaches the agent in the discussion.
 		comment, err := latestDirectingComment(ctx, tx, in.MissionID, executionID, in.DelegateAgentID, in.WorkspaceID)
 		if err != nil {
 			return fmt.Errorf("start: last comment: %w", err)
