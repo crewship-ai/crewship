@@ -382,15 +382,14 @@ the sandbox image** — it ships `curl`, `jq`, `git` and little else, so
 on localhost instead, and the sidecar attaches the identity:
 
 ```bash
-curl -s -X PUT http://localhost:9119/pages/sit/rozbor \
-  -H "Content-Type: application/json" \
-  -d '{"blocks":[{"kind":"paragraph","text":"Latence se vrátila pod 50 ms."}]}' \
-  -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/pages/sit/rozbor -X PUT \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+{"blocks":[{"kind":"paragraph","text":"Latence se vrátila pod 50 ms."}]}
+CREWSHIP_BODY
 ```
 
-The `fd-3` form is how every sidecar call carries its token: a bearer token
+This is how every sidecar call carries its token: a bearer token
 passed as `-H` is visible in the container's process table to anything else
 running in it.
 

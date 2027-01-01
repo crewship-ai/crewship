@@ -219,13 +219,30 @@ when a route registered there is not classified by whose identity guards it.
 #### Calling the sidecar
 
 A call that acts for a crew needs the token of the agent that makes it. Every run gets its own in
-`CREWSHIP_AGENT_TOKEN`. Hand it to curl on a file descriptor, so it never shows in a process list:
+`CREWSHIP_AGENT_TOKEN`. Pipe it to curl as a config, so it never shows in a process list:
 
 ```bash
-curl -s http://localhost:9119/results/<assignment_id> -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/results/<assignment_id>
 ```
+
+To send JSON, add the body as a heredoc on descriptor 3 with a quoted delimiter. Any text arrives as
+written, also with apostrophes, quotes and `$`:
+
+```bash
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/assign \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+{"target":"<slug>","task":"Don't change the public API","operation_key":"api-review-1"}
+CREWSHIP_BODY
+```
+
+The other options keep the call on the sidecar and end it when nobody answers. A call without its
+body fails at once. Calls that wait for a person, such as `/escalate`, need a longer `--max-time`.
+
+Agents hand work over with the `assign_task` and `get_assignment_result` tools of the
+`crewship-issues` MCP server, which use the same handlers, permissions and limits as `/assign` and
+`/results/{id}`. `/assign` is for tools and scripts without MCP.
 
 Without it the sidecar answers `403` and `unrecognized agent token`. Built-in instructions already
 send it. Add it to your own prompts and scripts that call these addresses.
