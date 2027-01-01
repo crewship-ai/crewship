@@ -1,0 +1,50 @@
+name: Package build
+# One-off measurement on its own branch: install the package on a clean host and use it.
+on:
+  push:
+    branches: [agent/dev3/package-first-run-probe-2]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: "1.27.5"
+          check-embed: 'false'
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: "22"
+          generate-prisma: 'false'
+      - run: make licenses
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          version: "v2.6.1"
+          install-only: true
+      - name: Build linux amd64 packages only
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import yaml
+          c = yaml.safe_load(open('.goreleaser.yml'))
+          c['builds'] = [b for b in c['builds'] if 'linux' in b['goos']]
+          for b in c['builds']: b['goos'], b['goarch'] = ['linux'], ['amd64']
+          ids = {b['id'] for b in c['builds']}
+          c['archives'] = [a for a in c['archives'] if set(a['builds']) <= ids]
+          for k in ('brews', 'notarize', 'signs', 'sboms'): c.pop(k, None)
+          yaml.safe_dump(c, open('/tmp/goreleaser.yml', 'w'), sort_keys=False)
+          PY
+          goreleaser release -f /tmp/goreleaser.yml --snapshot --clean --skip=publish,sign,sbom,validate,homebrew
+          ls -l dist/*.deb dist/*.rpm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          retention-days: 3
