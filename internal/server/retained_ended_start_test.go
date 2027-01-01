@@ -293,3 +293,20 @@ func TestRecoveryIgnoresTheStatusOfTheRecord(t *testing.T) {
 		}
 	}
 }
+
+// The history can have lost the start of an old run. Its end still counts.
+func TestLostCaptureWithoutARecordedStart(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "recovery", true: "stop"}[stop], func(t *testing.T) {
+			c, box := newLostChat(t, 0, "")
+			mustExec(t, c.s.db, `DELETE FROM journal_entries WHERE entry_type='run.started'`)
+			c.requireHeld(t)
+			box.restarted = true
+			if stop {
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonEnded, why)
+			}
+			c.requireFreed(t, unknownResultChatMessage)
+		})
+	}
+}

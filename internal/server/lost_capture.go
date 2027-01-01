@@ -78,7 +78,15 @@ func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunStat
 	if err := s.orchestrator.SettleLostCapture(ctx, run); err != nil {
 		return false, err
 	}
-	return true, s.flushRecoveredStops(ctx)
+	if err := s.flushRecoveredStops(ctx); err != nil || s.runSettled(ctx, run.ID) {
+		return true, err
+	}
+	// The history has no start of this run, so its projection left the turn.
+	settled, err := work.NewStore(s.db).SettleInterruptedHostChat(ctx, run.ID)
+	if err == nil && settled {
+		s.announceInterruptedChatReply(ctx, run.ChatID, run.AgentID, run.ID, orchestrator.DetachedConfirmedGoneOrigin, false)
+	}
+	return settled, err
 }
 
 // lostCaptureEnded reports whether run provably ended. agentOnly accepts the end
