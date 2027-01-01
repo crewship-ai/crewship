@@ -39,21 +39,31 @@ func TestCredentialsForRedactionMatchWhatARunGets(t *testing.T) {
 		exec(`INSERT INTO credentials(id,workspace_id,name,encrypted_value,type,provider,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,datetime('now'),datetime('now'))`, c.id, ws, c.id, seal(c.value), c.kind, c.provider, user)
 		exec(`INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name) VALUES(?,?,?,?)`, "grant-"+c.id, agent, c.id, "VAR_"+c.id)
 	}
+	// An MCP server asks for the client of this login by variable name.
+	exec(`INSERT INTO credentials(id,workspace_id,name,encrypted_value,type,provider,oauth_client_id,oauth_client_secret_enc,created_by,created_at,updated_at) VALUES('login',?,'acme-login',?,'OAUTH2','NONE','acme-client-id',?,?,datetime('now'),datetime('now'))`, ws, seal("acme-access-token"), seal("acme-client-secret"), user)
+	exec(`INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name) VALUES('grant-login',?,'login','ACME_TOKEN')`, agent)
 	exec(`INSERT INTO credential_rotations(id,credential_id,old_value,rotated_by,rotated_at,expires_at,status) VALUES('rotation','key',?,?,datetime('now'),'2999-01-01T00:00:00Z','ACTIVE')`, seal("sk-openai-previous"), user)
 
 	delivered, _, err := loadDeliveredCredentials(t.Context(), db, agent)
 	require.NoError(t, err)
+	granted := map[string]bool{}
+	for _, d := range delivered {
+		granted[d.ID] = true
+	}
+	entries := resolvedDeliveredCredentialEntries(t.Context(), newTestLogger(), agent, delivered, nil)
+	entries = autoResolveMCPCredentials(t.Context(), db, newTestLogger(), mcpRefScope{workspaceID: ws, granted: granted}, entries,
+		`{"mcpServers":{"acme":{"command":"acme","env":{"ID":"${ACME_CLIENT_ID}","SECRET":"${ACME_CLIENT_SECRET}"}}}}`)
 	var run []orchestrator.Credential
-	for _, e := range resolvedDeliveredCredentialEntries(t.Context(), newTestLogger(), agent, delivered, nil) {
+	for _, e := range entries {
 		run = append(run, orchestrator.Credential{ID: e.ID, Type: e.Type, PlainValue: e.Value, GraceToken: e.GraceToken, Headers: e.Headers})
 	}
-	require.Len(t, run, 4)
+	require.Len(t, run, 7, "five credentials and the two client values")
 	marks := func(c []orchestrator.Credential) []string {
 		proof := orchestrator.ProveRunSecrets(orchestrator.AgentRunRequest{RunID: "run", Credentials: c})
 		require.NotNil(t, proof)
 		return proof.Marks
 	}
-	require.Len(t, marks(run), 6, "four values, one header and one previous value")
+	require.Len(t, marks(run), 9, "seven values, one header and one previous value")
 	again, err := CredentialsForRedaction(t.Context(), db, ws, agent)
 	require.NoError(t, err)
 	require.Subset(t, marks(again), marks(run))

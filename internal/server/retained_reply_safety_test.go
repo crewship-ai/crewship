@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -260,5 +263,72 @@ func TestStopAfterSavedReplyAddsNoSecondNotice(t *testing.T) {
 	replies := c.replies(t)
 	require.Len(t, replies, 1)
 	require.Equal(t, "late answer", replies[0].Content)
+	require.Len(t, *c.events, 1)
+}
+
+// A sweep may hold the lock for its whole time limit, which is longer than a
+// stop may take to settle one reply.
+func TestStopWaitsForARunningSweep(t *testing.T) {
+	c := newRetainedChat(t, "CODEX_CLI", codexLateAnswer+codexTurnEnd, 0, "exited")
+	c.recoveredBy(t, &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running", answer: "ABSENT"})
+	c.s.retainedOutputMu.Lock()
+	time.AfterFunc(4500*time.Millisecond, c.s.retainedOutputMu.Unlock)
+	_, reason := c.s.stopDetachedChat(t.Context(), "user", "chat")
+	require.Equal(t, ws.CancelReasonEnded, reason)
+	replies := c.replies(t)
+	require.Len(t, replies, 1)
+	require.Equal(t, "late answer", replies[0].Content)
+}
+
+// The order of a map must not decide whether a split secret is seen.
+func TestStringLeavesFollowTheKeys(t *testing.T) {
+	input := map[string]any{"input": map[string]any{"b": "2", "a": "1", "d": map[string]any{"z": "5", "y": "4"}, "c": []any{"3"}}}
+	for range 50 {
+		require.Equal(t, []string{"1", "2", "3", "4", "5"}, stringLeaves(input))
+	}
+}
+
+// The status goes on to people who look into an agent's problems.
+func TestAgentStatusOmitsSecretProof(t *testing.T) {
+	c := newRetainedChat(t, "CODEX_CLI", codexLateAnswer, 0, "exited")
+	c.run.Output.Secrets = &orchestrator.RunSecretProof{KeyVersion: "v1", Marks: []string{"a-mark"}}
+	c.saveRun(t)
+	out := httptest.NewRecorder()
+	c.s.ipcMux.ServeHTTP(out, httptest.NewRequest("GET", "/agents/retained-agent/status", nil))
+	require.Equal(t, 200, out.Code)
+	require.Contains(t, out.Body.String(), c.run.ID)
+	require.NotContains(t, out.Body.String(), "a-mark")
+	require.NotContains(t, out.Body.String(), "key_version")
+	raw, err := c.s.state.Get(t.Context(), "agent_runs", c.run.ID)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "a-mark", "the record keeps it")
+}
+
+func TestStopOfAWorkingAgentDoesNotWaitForASweep(t *testing.T) {
+	c := newRetainedChat(t, "CODEX_CLI", codexLateAnswer+codexTurnEnd, 0, "exited")
+	c.recoveredBy(t, &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running", answer: "ABSENT"})
+	require.NoError(t, os.RemoveAll(c.run.Output.Directory)) // nothing complete is there
+	c.s.retainedOutputMu.Lock()
+	defer c.s.retainedOutputMu.Unlock()
+	began := time.Now()
+	require.False(t, c.s.settleFinishedCapture(t.Context(), c.run.ID))
+	require.Less(t, time.Since(began), 2*time.Second)
+}
+
+// The sweep that the stop waited for has saved the reply itself.
+func TestStopAfterASweepSettledTheReply(t *testing.T) {
+	c := newRetainedChat(t, "CODEX_CLI", codexLateAnswer+codexTurnEnd, 0, "exited")
+	c.recoveredBy(t, &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running", answer: "ABSENT"})
+	run, snapshot, ok := c.s.finishedCapture(t.Context(), c.run.ID)
+	require.True(t, ok)
+	c.s.retainedOutputMu.Lock()
+	settled := make(chan error, 1)
+	time.AfterFunc(200*time.Millisecond, func() {
+		settled <- c.s.completeRetainedOutput(context.Background(), run, snapshot)
+		c.s.retainedOutputMu.Unlock()
+	})
+	require.True(t, c.s.settleFinishedCapture(t.Context(), c.run.ID))
+	require.NoError(t, <-settled)
+	require.Len(t, c.replies(t), 1)
 	require.Len(t, *c.events, 1)
 }
