@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatrunstate"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -43,7 +44,7 @@ func unclosedChat(t *testing.T, phase string, edit func(*orchestrator.RunState))
 	t.Helper()
 	s, store, _ := restartedChatServer(t, "ABSENT", true)
 	now := time.Now().UTC().Format(time.RFC3339)
-	mustExec(t, s.db, `INSERT INTO crews (id,workspace_id,name,slug,created_at,updated_at) VALUES ('crew','ws','Crew','crew',?,?)`, now, now)
+	mustExec(t, s.db, `INSERT INTO crews (id,workspace_id,name,slug,created_at,updated_at) VALUES ('crew','ws','Crew','crew',?,'2026-01-01T00:00:00Z')`, now)
 	mustExec(t, s.db, `UPDATE agents SET crew_id='crew' WHERE id='agent'`)
 	mustExec(t, s.db, `UPDATE work_items SET crew_id='crew'`)
 	mustExec(t, s.db, `UPDATE work_attempts SET runtime_phase=? WHERE run_id=?`, phase, interruptedRun)
@@ -104,6 +105,7 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 		atOnce      bool
 		status      string
 		stopped     bool
+		noName      bool // nobody knows the name the agent had, so only the end of its container counts
 	}{
 		{name: "completed with reply", phase: "confirmed", edit: status("completed", "exec"), reply: true, atOnce: true, status: "COMPLETED"},
 		{name: "completed without reply", phase: "confirmed", edit: status("completed", "exec"), atOnce: true, status: "CANCELLED"},
@@ -117,9 +119,9 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 		{name: "error, start not confirmed", phase: "requested", edit: status("error", "exec"), status: "CANCELLED"},
 		{name: "running, lost by this server", phase: "confirmed", edit: status("running", "exec"), status: "CANCELLED"},
 		{name: "running without container", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.ContainerID = "" }, status: "CANCELLED"},
-		{name: "running without agent slug", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.AgentSlug = "" }, status: "CANCELLED"},
-		{name: "no record", phase: "confirmed", status: "CANCELLED"},
-		{name: "unreadable record", phase: "confirmed", corrupt: `{"id":7,"agent_id":"agent"`, status: "CANCELLED"},
+		{name: "running without agent slug", phase: "confirmed", edit: func(r *orchestrator.RunState) { r.AgentSlug = "" }, status: "CANCELLED", noName: true},
+		{name: "no record", phase: "confirmed", status: "CANCELLED", noName: true},
+		{name: "unreadable record", phase: "confirmed", corrupt: `{"id":7,"agent_id":"agent"`, status: "CANCELLED", noName: true},
 	} {
 		// The ledger opens a turn before the journal records its start, so a
 		// server can die, or fail to write it, in between.
@@ -179,7 +181,14 @@ func TestEveryUnclosedChatTurnIsFreed(t *testing.T) {
 				require.NoError(t, nextChatTurn(store, t))
 			})
 			t.Run(name+"/Stop", func(t *testing.T) {
-				s, store, _ := start(t)
+				s, store, container := start(t)
+				if tc.noName {
+					stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+					require.False(t, stopped)
+					require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+					require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+					container.state = "stopped"
+				}
 				stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
 				require.Equal(t, tc.stopped, stopped)
 				if !tc.stopped {
@@ -429,4 +438,92 @@ func TestStopThatCannotLookIsUnconfirmed(t *testing.T) {
 	stopped, reason := s.stopDetachedChat(ctx, "user", "chat")
 	require.False(t, stopped)
 	require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+}
+
+// An agent can be renamed while it works. Its session keeps the earlier name, so
+// not finding one under the present name does not prove that it has ended.
+func TestRenamedAgentAtWorkKeepsItsChat(t *testing.T) {
+	for name, edit := range map[string]func(*orchestrator.RunState){
+		"no record":                nil,
+		"error without a name":     func(r *orchestrator.RunState) { r.Status, r.ExecID, r.AgentSlug = "error", "exec", "" },
+		"running without a name":   func(r *orchestrator.RunState) { r.AgentSlug = "" },
+		"no container and no name": func(r *orchestrator.RunState) { r.Status, r.ContainerID, r.AgentSlug = "error", "", "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, store, container := unclosedChat(t, "confirmed", edit)
+			mustExec(t, s.db, `UPDATE agents SET slug='renamed' WHERE id='agent'`)
+			require.NoError(t, s.inheritOpenChats(t.Context()))
+			for range 2 {
+				recoveryPass(t, s)
+				stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+				require.False(t, stopped)
+				require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+				require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+			}
+			container.state = "stopped"
+			recoveryPass(t, s)
+			require.NoError(t, nextChatTurn(store, t))
+		})
+	}
+}
+
+// crewListContainer also lists the containers of a crew by its id.
+type crewListContainer struct {
+	*crewLookupContainer
+	crew []string
+}
+
+func (c *crewListContainer) ListCrewContainers(context.Context, string, string) (list []provider.CrewContainerInfo, _ error) {
+	list = append(list, provider.CrewContainerInfo{ID: "sidecar", Kind: provider.CrewContainerKindSidecar})
+	for _, id := range c.crew {
+		list = append(list, provider.CrewContainerInfo{ID: id, Kind: provider.CrewContainerKindCrew})
+	}
+	return list, nil
+}
+
+// A crew can be renamed as well. Its container keeps the earlier name, so not
+// finding one under the present name does not prove that it is gone.
+func TestRenamedCrewAtWorkKeepsItsChat(t *testing.T) {
+	start := func(t *testing.T) (*Server, *work.Store, *crewLookupContainer) {
+		s, store, container := unclosedChat(t, "confirmed", nil)
+		container.found, container.state = "", "stopped" // what a lookup by the present name finds
+		mustExec(t, s.db, `UPDATE crews SET slug='renamed', updated_at='2099-01-01T00:00:00Z' WHERE id='crew'`)
+		return s, store, container
+	}
+	held := func(t *testing.T, s *Server, store *work.Store) {
+		_ = s.closeUnclosedTurns(t.Context())
+		s.reconcileRecoveredRuntimes(t.Context())
+		require.NoError(t, s.flushRecoveredStops(t.Context()))
+		stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+		require.False(t, stopped)
+		require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+		require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+	}
+	t.Run("found by id", func(t *testing.T) {
+		s, store, container := start(t)
+		container.state = "running"
+		s.container = &crewListContainer{container, []string{"runtime"}}
+		held(t, s, store)
+		container.state = "stopped"
+		recoveryPass(t, s)
+		require.NoError(t, nextChatTurn(store, t))
+	})
+	t.Run("two containers", func(t *testing.T) {
+		s, store, container := start(t)
+		s.container = &crewListContainer{container, []string{"earlier", "runtime"}}
+		held(t, s, store)
+	})
+	t.Run("none by id", func(t *testing.T) {
+		s, store, container := start(t)
+		s.container = &crewListContainer{container, nil}
+		recoveryPass(t, s)
+		require.NoError(t, nextChatTurn(store, t))
+	})
+	t.Run("no lookup by id", func(t *testing.T) {
+		s, store, container := start(t)
+		held(t, s, store)
+		container.found = "runtime" // the crew started again, and that one ends
+		recoveryPass(t, s)
+		require.NoError(t, nextChatTurn(store, t))
+	})
 }
