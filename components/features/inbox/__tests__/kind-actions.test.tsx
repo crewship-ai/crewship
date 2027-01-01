@@ -517,6 +517,19 @@ describe("keeper credential escalations", () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalled())
   })
 
+  it.each([[/Approve/, "ALLOW", "Command approved"], [/Deny/, "DENY", "Command denied"]])(
+    "decides a request to run a command (%s)",
+    async (name, decision, said) => {
+      mount(item({ kind: "escalation", payload: { request_type: "execute", request_id: "kr_2" } }))
+      fireEvent.click(screen.getByRole("button", { name }))
+
+      await waitFor(() => expect(onRefresh).toHaveBeenCalled())
+      expect(apiFetch.mock.calls[0][0]).toContain("/api/v1/admin/keeper/requests/kr_2/resolve")
+      expect(JSON.parse(apiFetch.mock.calls[0][1].body).decision).toBe(decision)
+      expect(toastSuccess).toHaveBeenCalledWith(said)
+    },
+  )
+
   it("sends DENY, not a bare rejection, when the operator refuses", async () => {
     mount(keeperItem())
     fireEvent.click(screen.getByRole("button", { name: /Deny/ }))

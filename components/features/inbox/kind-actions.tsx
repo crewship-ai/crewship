@@ -571,7 +571,8 @@ export function KindActions({
       // the model alone, and the human had nowhere to say yes.
       const keeperRequestID =
         typeof item.payload?.request_id === "string" ? (item.payload.request_id as string) : ""
-      if (item.payload?.request_type === "access" && keeperRequestID) {
+      const keeperCommand = item.payload?.request_type === "execute"
+      if ((item.payload?.request_type === "access" || keeperCommand) && keeperRequestID) {
         const resolveKeeper = (action: "approve" | "reject") =>
           wrap(action, async () => {
             // apiFetch REJECTS on a transport failure rather than resolving with
@@ -619,7 +620,7 @@ export function KindActions({
               toast.error(detail)
               return
             }
-            toast.success(action === "approve" ? "Credential approved" : "Credential denied")
+            toast.success(`${keeperCommand ? "Command" : "Credential"} ${action === "approve" ? "approved" : "denied"}`)
             await onRefresh(action === "approve" ? "approved" : "denied")
           })
 

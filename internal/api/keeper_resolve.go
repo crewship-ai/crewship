@@ -273,6 +273,12 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	callingRun, requestType, err := keeperStoredRun(r.Context(), tx, reqID)
+	if err != nil {
+		replyInternalError(w, h.logger, "keeper resolve: read original attribution", err)
+		return
+	}
+
 	// The third write, and the one that says WHO. keeper_requests is UPDATEd in
 	// place, so without a ledger entry the audit trail records a person's verdict
 	// as though the model had made it — `keeper history` showed PENDING → ESCALATE
@@ -286,7 +292,7 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		RequestID:    reqID,
 		WorkspaceID:  wsID,
 		State:        decision,
-		RequestType:  string(keeper.RequestTypeAccess),
+		RequestType:  requestType,
 		AgentID:      agentID,
 		CrewID:       crewID,
 		CredentialID: credentialID,
@@ -295,12 +301,6 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		ActorID:      ledgerActorID(actorID, adjudicator),
 	}); err != nil {
 		replyInternalError(w, h.logger, "keeper resolve: append ledger transition", err)
-		return
-	}
-
-	callingRun, requestType, err := keeperStoredRun(r.Context(), tx, reqID)
-	if err != nil {
-		replyInternalError(w, h.logger, "keeper resolve: read original attribution", err)
 		return
 	}
 
