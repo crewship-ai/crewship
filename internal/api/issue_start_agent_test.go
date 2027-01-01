@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -303,6 +304,92 @@ func TestAgentStartIssue_APersonLiftsTheirOwnStop(t *testing.T) {
 			lift(t, f)
 			if code, body := f.start(t, "ENG-1", "k"); code != http.StatusOK {
 				t.Errorf("start = %d %s", code, body)
+			}
+		})
+	}
+}
+
+// A guest cannot lift a stop, and a stop stays when its author becomes a guest.
+func TestSecAgentStartIssue_AGuestDoesNotLiftAStop(t *testing.T) {
+	f := newStartFixture(t)
+	execOrFatal(t, f.h.db, `INSERT INTO users(id,email,full_name) VALUES('guest','guest@example.test','Guest')`)
+	execOrFatal(t, f.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('wm-guest',?,'guest','MEMBER')`, f.workspace)
+	moved := func(actorType, actor, from, to string) {
+		t.Helper()
+		tx, err := f.h.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback() //nolint:errcheck
+		if _, err := persistIssueActivityTx(t.Context(), tx, issueEvent{MissionID: f.issue, ActorType: actorType, ActorID: actor, Action: actionStatusChanged, Details: from + " → " + to, From: from, To: to}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved("user", "guest", "BACKLOG", "CANCELLED")
+	execOrFatal(t, f.h.db, `UPDATE workspace_members SET access_mode='restricted' WHERE id='wm-guest'`)
+	moved("agent", f.agent, "CANCELLED", "TODO")
+	f.refused(t, "ENG-1", "stopped by one who is a guest now", "A person stopped ENG-1")
+	moved("user", "guest", "TODO", "BACKLOG")
+	f.refused(t, "ENG-1", "moved by a guest", "A person stopped ENG-1")
+	moved("user", f.user, "BACKLOG", "TODO")
+	if code, body := f.start(t, "ENG-1", "moved by a member"); code != http.StatusOK {
+		t.Errorf("start = %d %s", code, body)
+	}
+}
+
+// A backup keeps who handed a round over. Without it an agent's round looks
+// like a person's own start after a restore and lifts the stop.
+func TestSecAgentStartIssue_StopAndDepthSurviveARestore(t *testing.T) {
+	f := newStartFixture(t)
+	if code, body := f.start(t, "ENG-1", "first"); code != http.StatusOK {
+		t.Fatalf("start = %d %s", code, body)
+	}
+	f.asPerson(t, personStop, nil)
+	f.agentStatus(t, "reopen", "TODO")
+	// The agent's round of a later message, two levels down.
+	execOrFatal(t, f.h.db, `INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task,status) VALUES('handing',?,?,?,?,'t','COMPLETED')`, f.workspace, f.chat, f.agent, f.agent)
+	execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='accepted',created_at='2999-01-01T00:00:00Z',delegation_depth=2,delegated_parent_id='handing'`)
+	for name, fork := range map[string]bool{"in place": false, "as a new workspace": true} {
+		t.Run(name, func(t *testing.T) {
+			dump, err := backup.DumpWorkspace(t.Context(), f.h.db, f.workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := setupTestDB(t)
+			if fork {
+				if err := backup.RemapIDs(t.Context(), target, dump); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := backup.RestoreDump(t.Context(), target, dump); err != nil {
+				t.Fatal(err)
+			}
+			in := &issueWorkStart{}
+			var depth int
+			var agent, chat, parent bool
+			if err := target.QueryRow(`SELECT m.id,m.workspace_id,x.delegation_depth,
+				EXISTS(SELECT 1 FROM agents WHERE id=x.delegated_by_agent_id AND workspace_id=m.workspace_id),
+				EXISTS(SELECT 1 FROM chats WHERE id=x.delegated_chat_id AND workspace_id=m.workspace_id),
+				EXISTS(SELECT 1 FROM assignments WHERE id=x.delegated_parent_id AND workspace_id=m.workspace_id)
+				FROM issue_executions x JOIN missions m ON m.id=x.mission_id WHERE m.identifier='ENG-1'`).Scan(&in.MissionID, &in.WorkspaceID, &depth, &agent, &chat, &parent); err != nil {
+				t.Fatal(err)
+			}
+			if fork == (in.MissionID == f.issue) {
+				t.Fatalf("issue id %s, source %s", in.MissionID, f.issue)
+			}
+			if depth != 2 || !agent || !chat || !parent {
+				t.Errorf("round: depth %d, agent %v, chat %v, parent %v; want 2 and links to the restored rows", depth, agent, chat, parent)
+			}
+			tx, err := target.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback() //nolint:errcheck
+			if stopped, err := stoppedByPerson(t.Context(), tx, in, "a later run", false); err != nil || !stopped {
+				t.Errorf("stopped = %v, %v; the stop is gone after the restore", stopped, err)
 			}
 		})
 	}

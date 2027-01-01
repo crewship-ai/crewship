@@ -214,6 +214,12 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 	"triage_rules":     {{column: "assignee_id", refTable: "agents", refColumn: "id"}},
 	"mission_comments": {{column: "author_id", refTable: "agents", refColumn: "id"}},
 	"mission_activity": {{column: "actor_id", refTable: "agents", refColumn: "id"}},
+	// Who handed a round over, from where. Empty for a round a person started.
+	"issue_executions": {
+		{column: "delegated_by_agent_id", refTable: "agents", refColumn: "id"},
+		{column: "delegated_chat_id", refTable: "chats", refColumn: "id"},
+		{column: "delegated_parent_id", refTable: "assignments", refColumn: "id"},
+	},
 	"mission_tasks":    {{column: "completion_assignment_id", refTable: "assignments", refColumn: "id"}},
 	"assignments":      {{column: "author_agent_id", refTable: "agents", refColumn: "id"}},
 	"projects":         {{column: "lead_id", refTable: "agents", refColumn: "id"}},

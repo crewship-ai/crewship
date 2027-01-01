@@ -293,9 +293,13 @@ func stoppedByPerson(ctx context.Context, tx *sql.Tx, in *issueWorkStart, runID 
 	var cancelled bool
 	var stoppedAt string
 	// A bulk change is written with "->". A review moves the issue as well.
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(seq,0),action='status_changed' AND (details LIKE '%→ CANCELLED%' OR details LIKE '%-> CANCELLED%'),created_at
-		FROM mission_activity WHERE mission_id=? AND actor_type='user' AND action IN ('status_changed','review_approved','review_changes_requested')
-		ORDER BY seq DESC LIMIT 1`, in.MissionID).Scan(&seq, &cancelled, &stoppedAt)
+	// Anybody's stop counts, also of one who has become a guest since; only a
+	// trusted member of now may lift it.
+	err := tx.QueryRowContext(ctx, `SELECT seq,cancelled,created_at FROM (
+			SELECT COALESCE(seq,0) AS seq,actor_id,created_at,action='status_changed' AND (details LIKE '%→ CANCELLED%' OR details LIKE '%-> CANCELLED%') AS cancelled
+			FROM mission_activity WHERE mission_id=? AND actor_type='user' AND action IN ('status_changed','review_approved','review_changes_requested')) a
+		WHERE cancelled OR EXISTS(SELECT 1 FROM workspace_members m WHERE m.workspace_id=? AND m.user_id=a.actor_id AND COALESCE(m.access_mode,'')<>'restricted')
+		ORDER BY seq DESC LIMIT 1`, in.MissionID, in.WorkspaceID).Scan(&seq, &cancelled, &stoppedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
