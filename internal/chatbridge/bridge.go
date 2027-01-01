@@ -2487,6 +2487,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return fmt.Errorf("create durable run: %w", err)
 	}
 	b.ledgerTurnStarted(info.AgentID, chatID)
+	if host, ok := b.queueHost.(interface{ AnnounceRun(chatID, runID string) }); ok {
+		host.AnnounceRun(chatID, runID)
+	}
 	// Put the run on the context so every journal entry emitted beneath it
 	// inherits trace_id = runID. The orchestrator's JournalEntry has no
 	// TraceID field of its own — it reads the id from here — so without this
