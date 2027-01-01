@@ -2625,7 +2625,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				// Whatever becomes of the process, the limit ended this reply.
 				// The later end of the run finds it explained and adds nothing.
 				_, message, fields := chatOutputFailure(outputErr)
-				b.persistInBandFailureTurn(cleanCtx, chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), message, alreadySaved)
+				b.persistInBandFailureTurn(journal.WithRunID(cleanCtx, runID), chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), message, alreadySaved)
 				fields["run_id"] = runID
 				streamFn(ws.ChatEvent{Type: "error", Content: message, Metadata: fields})
 			} else if acc.Text() != "" || len(partAcc.Parts()) > 0 {

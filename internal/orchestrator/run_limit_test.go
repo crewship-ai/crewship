@@ -35,7 +35,9 @@ func (c *limitedAgentContainer) ExecInspect(ctx context.Context, id string) (boo
 
 // A person who stops the chat while the limit is ending it has stopped it.
 func TestStopDuringTheEndByTimeLimitStaysAStop(t *testing.T) {
-	ctx, stop := context.WithCancelCause(t.Context())
+	bounded, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	ctx, stop := context.WithCancelCause(bounded)
 	defer stop(nil)
 	c := &limitedAgentContainer{covContainer: covNewRunContainer(covRunOpts{tmuxStopOut: "ABSENT"}), exit: 143}
 	c.onStop = func() { stop(ws.ErrExplicitStopRequested); c.ended.Store(true) }
