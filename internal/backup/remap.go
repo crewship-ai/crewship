@@ -220,9 +220,9 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 		{column: "delegated_chat_id", refTable: "chats", refColumn: "id"},
 		{column: "delegated_parent_id", refTable: "assignments", refColumn: "id"},
 	},
-	"mission_tasks":    {{column: "completion_assignment_id", refTable: "assignments", refColumn: "id"}},
-	"assignments":      {{column: "author_agent_id", refTable: "agents", refColumn: "id"}},
-	"projects":         {{column: "lead_id", refTable: "agents", refColumn: "id"}},
+	"mission_tasks": {{column: "completion_assignment_id", refTable: "assignments", refColumn: "id"}},
+	"assignments":   {{column: "author_agent_id", refTable: "agents", refColumn: "id"}},
+	"projects":      {{column: "lead_id", refTable: "agents", refColumn: "id"}},
 	// budget_limits.scope_id names a workspace, crew, mission or agent by
 	// scope_kind. A fork's crew or agent budget that still named the source
 	// row capped nothing in the fork.
