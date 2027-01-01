@@ -1254,7 +1254,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), o.protectedStopWait)
 		protectedRun := runState
 		protectedRun.ExecID = result.ExecID
-		snapshot, stopErr := o.confirmProtectedRunStop(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}, protectedRun, hostStop)
+		snapshot, stopErr := o.confirmProtectedRunStop(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}, protectedRun, hostStop && hostEnd == nil)
 		stopCancel()
 		// The capture itself may say that the helper cut the agent off. Its
 		// code then tells nothing more.
@@ -1290,7 +1290,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			if o.StopLeftCommands(req.RunID) {
 				left = ErrStoppedCommandMayFinish
 			}
-			if hostEnd != nil {
+			if hostEnd != nil && !hostStop {
 				hostEnd.FinishedAt = time.Now().UTC()
 				hostEnd.ExitCode = &snapshot.Result.ExitCode
 				return errors.Join(hostEnd, left)
