@@ -331,7 +331,7 @@ func TestRunMissionLoop_DispatchesLeadPlanningWhenNoTasks(t *testing.T) {
 		if !strings.Contains(req.Task, "[MISSION PLANNING REQUEST]") {
 			t.Errorf("planning prompt missing header: %.120s", req.Task)
 		}
-		if !strings.Contains(req.Task, "Description: Build the thing") {
+		if _, desc, ok := strings.Cut(req.Task, "\nDescription: <untrusted "); !ok || !strings.Contains(desc, "Build the thing") {
 			t.Errorf("planning prompt missing mission description: %.400s", req.Task)
 		}
 	case <-time.After(15 * time.Second):

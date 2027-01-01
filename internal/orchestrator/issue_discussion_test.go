@@ -146,7 +146,7 @@ func TestMissionBriefSaysWhatIsNewAfterAReopen(t *testing.T) {
 	r.say("user", "owner", "OLDTEXT")
 	r.say("user", "owner", "DURINGTEXT")
 	mustExec(t, r.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at) VALUES
-		('x1','m1',1,1,'done','lead','2027-01-01T10:01:30Z','2027-01-01T10:01:30Z'),('x2','m1',2,1,'working','lead','2027-01-01T11:00:00Z','2027-01-01T11:00:00Z')`)
+		('x1','m1',1,1,'accepted','lead','2027-01-01T10:01:30Z','2027-01-01T10:01:30Z'),('x2','m1',2,1,'working','lead','2027-01-01T11:00:00Z','2027-01-01T11:00:00Z')`)
 	brief := r.brief(TaskInfo{ID: "t", Title: "Paint"}, nil)
 	if got := labelOf(t, brief, "OLDTEXT"); strings.Contains(got, "new since") {
 		t.Errorf("old comment: %q", got)
