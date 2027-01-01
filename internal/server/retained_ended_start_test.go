@@ -277,3 +277,19 @@ func TestStopOfWorkingCaptureDoesNotWaitForASweep(t *testing.T) {
 	require.False(t, c.s.stopLostCapture(t.Context(), c.run.ID))
 	require.Less(t, time.Since(start), 2*time.Second)
 }
+
+// The record of the run may have ended long before its turn.
+func TestRecoveryIgnoresTheStatusOfTheRecord(t *testing.T) {
+	for _, status := range []string{"error", "completed", "cancelled"} {
+		for reason, explanation := range map[string]string{"": unknownResultChatMessage, "exited": unfinishedReplyChatMessage} {
+			t.Run(status+"_"+reason, func(t *testing.T) {
+				c, box := newLostChat(t, 0, reason)
+				c.run.Status = status
+				c.saveRun(t)
+				c.requireHeld(t)
+				box.restarted = true
+				c.requireFreed(t, explanation)
+			})
+		}
+	}
+}
