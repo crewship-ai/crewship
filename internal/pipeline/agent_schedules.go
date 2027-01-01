@@ -236,12 +236,12 @@ func sameTrigger(ctx context.Context, x sqlExecQuerier, id string, p preparedSch
 }
 
 // ErrRoutinePlanned refuses an agent's change of a routine that a schedule or a
-// waiting automation in a strict crew runs in a way that cannot be kept at its
-// present version.
-var ErrRoutinePlanned = errors.New("a schedule or a waiting automation in a strict crew runs this routine, so only a person can change it")
+// queued run in a strict crew uses in a way that cannot be kept at its present
+// version.
+var ErrRoutinePlanned = errors.New("a schedule or a queued run in a strict crew uses this routine, so only a person can change it")
 
-// keepPlannedVersion keeps what the schedules of strict crews run, and what an
-// automation has already queued there, before an agent saves the routine under slug. id is "" for a new one and deleted says
+// keepPlannedVersion keeps what the schedules of strict crews run, and what
+// waits in the queue there, whatever started it, before an agent saves the routine under slug. id is "" for a new one and deleted says
 // that the save would bring a deleted one back.
 //
 // The crew of the scheduled routine decides, whoever saves. A schedule is
@@ -275,9 +275,9 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 	const planned = `s.workspace_id = ?1 AND s.deleted_at IS NULL AND s.activation IS NULL AND
 		(EXISTS(SELECT 1 FROM crews c WHERE c.id = p.author_crew_id AND c.autonomy_level = 'strict') OR ?3 AND ?2 IN (s.target_pipeline_id, s.wake_pipeline_id))`
 	// An accepted start belongs to its original routine even if the person who
-	// made the schedule or the rule has since pinned, retargeted or deleted it.
+	// made its trigger has since pinned, retargeted or deleted it.
 	// Use this same predicate when freezing the waiting occurrences below.
-	const waiting = `r.workspace_id = ?1 AND r.triggered_via IN ('schedule', 'automation')
+	const waiting = `r.workspace_id = ?1
 		AND (r.status = 'pending' OR (r.status = 'fired' AND COALESCE(r.fired_run_id, '') = ''))
 		AND (?3 AND r.pipeline_id = ?2 OR EXISTS (
 			SELECT 1 FROM pipelines target JOIN crews c ON c.id = target.author_crew_id

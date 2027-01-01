@@ -1290,8 +1290,8 @@ type RunInput struct {
 	ArtifactScheduleID string
 	// Carries the accepted authors or pending row without granting creator rights.
 	cronOrigin cronOrigin
-	// pendingID is the queued row of a schedule or an automation, whose pin can
-	// still change after the claim.
+	// pendingID is the queued row this run starts from. Its pin can still arrive
+	// after the claim.
 	pendingID string
 	// inScheduleFire marks a run nested in the host's own schedule fire.
 	inScheduleFire bool

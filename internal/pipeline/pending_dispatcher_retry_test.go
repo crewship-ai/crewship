@@ -31,7 +31,8 @@ func TestPendingDispatcher_CapacityRetainsThreeAcceptedStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	pending := NewPendingRunStore(newPendingDB(t))
+	addPendingTable(t, db)
+	pending := NewPendingRunStore(db)
 	recording := &recordPendingExecutor{executor: executor}
 	d := NewPendingRunDispatcher(pending, recording, nil)
 	expires := time.Now().Add(time.Hour)

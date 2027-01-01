@@ -1,1 +1,0 @@
-- **An agent in a strict crew no longer changes a run that an automation has already queued.** The waiting run keeps the version of the routine it was queued with, as scheduled runs already did. If that version cannot be kept, for example in a routine that the waiting one calls, the agent's save is refused and a person has to publish the change.
