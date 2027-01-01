@@ -35,7 +35,7 @@ it("hides Word and App activity while disconnected even if the run keeps streami
   ] })
   const props: V5ChatPanelSurfaceProps = {
     ...base, agentSlug: "ledger", agentMeta: null, sessionId: "c1", sessionKind: "direct", currentUserId: "u",
-    canChat: true, isPrivate: true, turns: [turn], turnKeys: ["t1"], isStreaming: true, stopping: false,
+    canChat: true, isPrivate: true, turns: [turn], turnKeys: ["t1"], isStreaming: true, runStarted: false, stopping: false,
     historyLoading: false, historyDenied: false, virtual: false, pinNonce: 0, lastUserTurnId: null,
     connectionStatus: "connected", runView: { kind: "working", label: "" }, onFileClick: vi.fn(),
     renderEntityCards: () => null, resolveAuthorName: () => null, suggestions: [], onPickSuggestion: vi.fn(),
@@ -64,7 +64,7 @@ it.each([["one’s own private chat, also begun before", true, true, true], ["a 
   localStorage.clear()
   const props: V5ChatPanelSurfaceProps = {
     ...base, agentSlug: "ledger", agentMeta: null, sessionId: "c1", sessionKind: "direct", currentUserId: "u-explained",
-    canChat, isPrivate, turns: [t({})], turnKeys: ["t1"], isStreaming: false, stopping: false,
+    canChat, isPrivate, turns: [t({})], turnKeys: ["t1"], isStreaming: false, runStarted: false, stopping: false,
     historyLoading: false, historyDenied: false, virtual: false, pinNonce: 0, lastUserTurnId: null,
     connectionStatus: "connected", runView: { kind: "working", label: "" }, onFileClick: vi.fn(),
     renderEntityCards: () => null, resolveAuthorName: () => null, suggestions: [], onPickSuggestion: vi.fn(),
