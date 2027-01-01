@@ -261,3 +261,26 @@ func TestLateOutcomeChangesNothing(t *testing.T) {
 		}
 	}
 }
+
+// A protected run keeps its output in a capture. Only that settles its turn,
+// with its own time and result, also when the reply is saved already.
+func TestCapturedRunIsLeftToItsCapture(t *testing.T) {
+	for _, status := range []string{"completed", "cancelled", "error", "running"} {
+		t.Run(status, func(t *testing.T) {
+			s, store, _ := unclosedChat(t, "confirmed", func(r *orchestrator.RunState) {
+				r.Status, r.ExecID = status, "exec"
+				r.Output = &orchestrator.RunOutputState{Version: 2, Directory: "/runs/output"}
+			})
+			appendTurn(t, s, wholeReply)
+			before, err := s.state.Get(t.Context(), "agent_runs", interruptedRun)
+			require.NoError(t, err)
+			require.NoError(t, s.closeUnclosedTurns(t.Context()))
+			require.Equal(t, turnStillOpen, s.endUnclosedTurn(t.Context(), interruptedRun))
+			after, err := s.state.Get(t.Context(), "agent_runs", interruptedRun)
+			require.NoError(t, err)
+			require.JSONEq(t, string(before), string(after))
+			require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+			require.Equal(t, []string{"done"}, chatTexts(t, s))
+		})
+	}
+}
