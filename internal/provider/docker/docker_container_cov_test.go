@@ -53,6 +53,7 @@ type covRT struct {
 	networkName        string                                          // network reported by list
 	createFn           func(req container.CreateRequest) (string, int) // nil => ("cov-cid-...", 201)
 	startFn            func(id string) int                             // nil => 204
+	stopFn             func(id string) int                             // nil => 204
 	waitBody           string
 	volumeCreateFail   bool
 	volumeCreateFailOn int                                         // fail only the Nth volumes/create call (1-based)
@@ -195,6 +196,12 @@ func (f *covRT) handler() http.HandlerFunc {
 			id := strings.TrimSuffix(path, "/stop")
 			id = id[strings.LastIndex(id, "/")+1:]
 			f.stops = append(f.stops, id)
+			if f.stopFn != nil {
+				if st := f.stopFn(id); st >= 400 {
+					http.Error(w, `{"message":"stop failed"}`, st)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 
 		case strings.HasSuffix(path, "/wait"):

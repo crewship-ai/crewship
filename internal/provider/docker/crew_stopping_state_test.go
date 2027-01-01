@@ -149,3 +149,81 @@ func TestEnsureCrewRuntime_StoppingContainerIsRemoved(t *testing.T) {
 		t.Errorf("id = %q, created = %q; want one new crew container", id, f.createNames)
 	}
 }
+
+// Podman can keep a container in "stopping" for good when both the stopper and
+// conmon died. Another stop settles it, even though that stop reports an error.
+// The start sends one after its wait, and only for the stop it waited for.
+func TestEnsureCrewRuntime_FinishesAStopNobodyEnds(t *testing.T) {
+	t.Parallel()
+	const first, later = "2027-01-01T10:00:00Z", "2027-01-01T11:00:00Z"
+	stopping := map[string]any{"Status": "stopping", "Running": false, "Pid": 42, "StartedAt": first}
+	exited := map[string]any{"Status": "exited", "Running": false, "Pid": 0, "StartedAt": first}
+	restarted := map[string]any{"Status": "running", "Running": true, "Pid": 43, "StartedAt": later}
+	for _, tc := range []struct {
+		name      string
+		during    map[string]any // from the second look on
+		afterStop map[string]any
+		stopCode  int
+		stops     int
+		starts    int
+		fails     bool
+	}{
+		{name: "stale, the stop reports an error", during: stopping, afterStop: exited, stopCode: http.StatusInternalServerError, stops: 1, starts: 1},
+		{name: "unfinished, the stop ends it", during: stopping, afterStop: exited, stopCode: http.StatusNoContent, stops: 1, starts: 1},
+		{name: "the stop changes nothing", during: stopping, afterStop: stopping, stopCode: http.StatusInternalServerError, stops: 1, fails: true},
+		{name: "started by someone else meanwhile", during: restarted},
+		{name: "started and being stopped again", during: map[string]any{"Status": "stopping", "Running": false, "Pid": 43, "StartedAt": later}, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := covRTConfig(t)
+			covCrewBindDirs(t, cfg)
+			f := &covRT{listBody: covExistingList("stopping")}
+			stopped, started := false, false
+			f.inspectFn = func(call int) (string, int) {
+				state := tc.during
+				switch {
+				case started:
+					state = restarted
+				case stopped:
+					state = tc.afterStop
+				case call == 1:
+					state = stopping
+				}
+				return covStateInspect(t, state), http.StatusOK
+			}
+			f.stopFn = func(string) int { stopped = true; return tc.stopCode }
+			f.startFn = func(string) int { started = true; return http.StatusNoContent }
+			p := f.provider(t, cfg)
+			p.stopSettle = 500 * time.Millisecond
+			id, err := p.EnsureCrewRuntime(t.Context(), covTeam())
+			if (err != nil) != tc.fails || !tc.fails && id != "old-cid" {
+				t.Errorf("id = %q, err = %v, want failure %v", id, err, tc.fails)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.stops) != tc.stops || len(f.starts) != tc.starts || len(f.creates) != 0 || len(f.deletes) != 0 {
+				t.Errorf("stops = %v, starts = %v, creates = %d, deletes = %v; want %d stops and %d starts only", f.stops, f.starts, len(f.creates), f.deletes, tc.stops, tc.starts)
+			}
+		})
+	}
+}
+
+// A caller that gave up does not end anyone's stop.
+func TestEnsureCrewRuntime_CallerDeadlineSendsNoStop(t *testing.T) {
+	t.Parallel()
+	cfg := covRTConfig(t)
+	covCrewBindDirs(t, cfg)
+	stopping := covStateInspect(t, map[string]any{"Status": "stopping", "Running": false, "Pid": 42})
+	f := &covRT{listBody: covExistingList("stopping"), inspectFn: func(int) (string, int) { return stopping, http.StatusOK }}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := f.provider(t, cfg).EnsureCrewRuntime(ctx, covTeam()); err == nil {
+		t.Error("a stopping container was handed out")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.stops) != 0 {
+		t.Errorf("stops = %v, want none", f.stops)
+	}
+}
