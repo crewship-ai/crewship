@@ -176,8 +176,11 @@ func TestStopOfLostCapture(t *testing.T) {
 					require.False(t, stopped)
 					require.Equal(t, ws.CancelReasonUnconfirmed, why)
 					c.requireHeld(t)
-
-					box.restarted = true
+					if reason == "" { // the agent ended and left no result
+						require.Contains(t, c.s.lostCaptures, c.run.ID)
+					} else { // only its leader was killed
+						box.restarted = true
+					}
 					_, why = c.stop(t)
 					require.NotEqual(t, ws.CancelReasonUnconfirmed, why)
 					require.Len(t, c.replies(t), 1)
@@ -285,7 +288,8 @@ func TestUnverifiedCaptureLeavesForeignWorkAlone(t *testing.T) {
 }
 
 func TestStopOfWorkingCaptureDoesNotWaitForASweep(t *testing.T) {
-	c, _ := newLostChat(t, 0, "")
+	c, box := newLostChat(t, 0, "")
+	box.exec.running = true
 	c.s.retainedOutputMu.Lock()
 	defer c.s.retainedOutputMu.Unlock()
 	start := time.Now()
@@ -455,6 +459,64 @@ func TestStopOfUnreadableReplyInARunningContainer(t *testing.T) {
 	}
 }
 
+// The same holds for a result that is missing or damaged. It may only be late.
+func TestStopOfLostReplyInARunningContainer(t *testing.T) {
+	for _, tc := range []struct{ name, file, content string }{
+		{name: "no result yet"},
+		{name: "missing capture", file: "output"},
+		{name: "missing checkpoint", file: "output/checkpoint.json"},
+		{name: "damaged checkpoint", file: "output/checkpoint.json", content: "{"},
+		{name: "damaged events", file: "output/events.jsonl", content: "{"},
+		{name: "missing identity", file: "identity.json"},
+		{name: "damaged identity", file: "identity.json", content: "{"},
+	} {
+		for _, late := range []bool{false, true} {
+			if late && tc.file == "" {
+				continue
+			}
+			t.Run(tc.name+map[bool]string{false: " stays", true: " arrives late"}[late], func(t *testing.T) {
+				reason := "exited"
+				if tc.file == "" {
+					reason = ""
+				}
+				c, _ := newLostChatSaying(t, codexLateAnswer+codexTurnEnd, 0, reason)
+				c.run.ExecID = "actual-exec"
+				c.saveRun(t)
+				path := filepath.Join(filepath.Dir(c.run.Output.Directory), tc.file)
+				if tc.file != "" {
+					require.NoError(t, os.Rename(path, path+".away"))
+				}
+				if tc.content != "" {
+					require.NoError(t, os.WriteFile(path, []byte(tc.content), 0600))
+				}
+				c.requireHeld(t) // nothing frees it by itself
+				require.NotContains(t, c.s.lostCaptures, c.run.ID)
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				since, seen := c.s.lostCaptures[c.run.ID]
+				require.True(t, seen, "the first stop starts the wait")
+				c.s.lostCaptures[c.run.ID] = since.Add(-20 * time.Second)
+				_, why = c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+				require.Empty(t, c.replies(t))
+				if late {
+					require.NoError(t, os.Rename(path+".away", path))
+					c.passes(t)
+					require.Len(t, c.replies(t), 1)
+					require.Equal(t, "late answer", c.replies(t)[0].Content)
+					require.NoError(t, c.nextTurn(t))
+					return
+				}
+				c.s.lostCaptures[c.run.ID] = since.Add(-30 * time.Second)
+				_, why = c.stop(t)
+				require.Equal(t, ws.CancelReasonEnded, why)
+				c.requireFreed(t, unknownResultCommandChatMessage)
+			})
+		}
+	}
+}
+
 // Without proof that the agent ended, no wait is long enough.
 func TestUnreadableReplyOfAnUnprovenEndStaysHeld(t *testing.T) {
 	for _, tc := range []struct {
@@ -469,24 +531,35 @@ func TestUnreadableReplyOfAnUnprovenEndStaysHeld(t *testing.T) {
 		{"execution unknown", func(t *testing.T, c retainedChat, _ *captureContainer) {
 			c.run.ExecID = ""
 			c.saveRun(t)
-			c.makeUnreadable(t, "identity.json")
+			require.NoError(t, os.Remove(filepath.Join(filepath.Dir(c.run.Output.Directory), "identity.json")))
+		}},
+		{"foreign execution", func(t *testing.T, c retainedChat, _ *captureContainer) {
+			raw, err := json.Marshal(runoutput.HostIdentity{Version: 1, ContainerID: "other", ExecID: "other", Deadline: c.run.Output.Deadline})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(c.run.Output.Directory), "identity.json"), raw, 0600))
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, box := newLostChat(t, 0, "exited")
-			c.run.ExecID = "actual-exec"
-			c.saveRun(t)
-			c.makeUnreadable(t, "output/events.jsonl")
-			tc.set(t, c, box)
-			c.s.lostCaptures = map[string]time.Time{}
-			for range 2 {
-				_, why := c.stop(t)
-				require.Equal(t, ws.CancelReasonUnconfirmed, why)
-				c.s.lostCaptures[c.run.ID] = time.Now().Add(-time.Hour)
-			}
-			require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
-			require.Empty(t, c.replies(t))
-		})
+		for _, lost := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: ", unreadable", true: ", lost"}[lost], func(t *testing.T) {
+				c, box := newLostChat(t, 0, "exited")
+				c.run.ExecID = "actual-exec"
+				c.saveRun(t)
+				if lost {
+					require.NoError(t, os.Remove(filepath.Join(c.run.Output.Directory, "checkpoint.json")))
+				} else {
+					c.makeUnreadable(t, "output/events.jsonl")
+				}
+				tc.set(t, c, box)
+				c.s.lostCaptures = map[string]time.Time{}
+				for range 2 {
+					_, why := c.stop(t)
+					require.Equal(t, ws.CancelReasonUnconfirmed, why)
+					c.s.lostCaptures[c.run.ID] = time.Now().Add(-time.Hour)
+				}
+				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+				require.Empty(t, c.replies(t))
+			})
+		}
 	}
 }
 

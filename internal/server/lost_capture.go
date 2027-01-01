@@ -17,6 +17,10 @@ import (
 // its container. Without a result by then, none is coming.
 const lostCaptureGrace = 30 * time.Second
 
+// errLostCaptureWaits reports that a stop has to leave the turn for now, as the
+// reply of the ended agent may still come.
+var errLostCaptureWaits = errors.New("the run has ended, but its reply may still come")
+
 // A capture that exists but cannot be read may hold a finished reply. The chat
 // waits for it, but not for good; a person who asks to stop it waits less.
 const (
@@ -48,10 +52,10 @@ func (s *Server) parkedChatRuns(ctx context.Context) (map[string]bool, error) {
 // never give a reply that may be shown: nobody can verify whose it is, or the
 // result is missing or unreadable. Nothing of the output is used. The end must
 // be proven; asked is a stop, which needs only that of the agent itself and
-// does not wait for a late result, only shortly for an unreadable one. The
-// caller of a stop may have proven that already (agentEnded). It holds
-// retainedOutputMu and knows that the turn is parked. It reports whether it
-// settled the turn.
+// waits only shortly for an unreadable result, and for a late one only while the
+// container runs on. The caller of a stop may have proven that already
+// (agentEnded). It holds retainedOutputMu and knows that the turn is parked. It
+// reports whether it settled the turn.
 func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunState, asked, agentEnded bool) (bool, error) {
 	if s.orchestrator.RunLocallyOwned(run.ID) {
 		return false, nil
@@ -89,7 +93,7 @@ func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunStat
 		grace = unreadableStopGrace
 	case unreadable:
 		grace = unreadableCaptureGrace
-	case asked:
+	case asked && gone:
 		grace = 0
 	}
 	if s.lostCaptures == nil {
@@ -101,6 +105,9 @@ func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunStat
 		s.lostCaptures[run.ID] = since
 	}
 	if grace > 0 && (!seen || time.Since(since) < grace) {
+		if asked {
+			return false, errors.Join(errLostCaptureWaits, readErr)
+		}
 		if unreadable {
 			return false, fmt.Errorf("read the result of an ended run: %w", readErr)
 		}
@@ -122,7 +129,7 @@ func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunStat
 
 // lostCaptureEnded reports whether run provably ended, and whether nothing of it
 // can be left. A stop (asked) accepts the end of the agent itself, as its
-// complete capture tells it or, while that cannot be read, the runtime.
+// complete capture tells it or, without one, the runtime.
 func (s *Server) lostCaptureEnded(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot, readErr error, asked, agentEnded bool) (ended, gone bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -133,11 +140,11 @@ func (s *Server) lostCaptureEnded(ctx context.Context, run orchestrator.RunState
 	switch {
 	case readErr == nil && snapshot.Complete:
 		ended = s.orchestrator.RetainedEndConfirmed(ctx, run, snapshot)
-	case orchestrator.CaptureUnreadable(readErr):
+	default:
 		ended = agentEnded
 		if !ended {
 			var endErr error
-			ended, endErr = s.orchestrator.UnreadableRunEnded(ctx, run)
+			ended, endErr = s.orchestrator.RunEndedWithoutCapture(ctx, run)
 			err = errors.Join(err, endErr)
 		}
 	}
@@ -180,7 +187,7 @@ func (s *Server) settleUnverifiedCapture(ctx context.Context, run orchestrator.R
 
 // stopLostCapture settles the turn of runID for a stop, whatever status the
 // record of the run has, and reports whether the turn is over. waiting says that
-// the agent has ended, but the turn still waits for a result nobody can read now.
+// the agent has ended, but the turn still waits for its reply.
 // agentEnded tells that a stop has just proven that end.
 func (s *Server) stopLostCapture(ctx context.Context, runID string, agentEnded bool) (settled, waiting bool) {
 	if s.state == nil || s.journalWriter == nil {
@@ -208,5 +215,5 @@ func (s *Server) stopLostCapture(ctx context.Context, runID string, agentEnded b
 	if err != nil && s.logger != nil {
 		s.logger.Warn("settle a lost capture for its stop", "run_id", runID, "error", err)
 	}
-	return s.runSettled(ctx, runID), orchestrator.CaptureUnreadable(err)
+	return s.runSettled(ctx, runID), errors.Is(err, errLostCaptureWaits)
 }

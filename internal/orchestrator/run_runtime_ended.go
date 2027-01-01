@@ -52,26 +52,24 @@ func CaptureUnreadable(err error) bool {
 // not read whether it left a finished reply.
 var ErrEndedCaptureUnreadable = errors.New("the run has ended, but its result cannot be read now")
 
-// UnreadableRunEnded reports whether the agent of a protected run has ended
-// although its capture cannot be read. The runtime has to say that its exact
+// RunEndedWithoutCapture reports whether the agent of a protected run has ended
+// although its capture is unreadable, damaged or missing. The runtime has to say that its exact
 // execution is over. One that was stopped by force needs the confirmed end of
 // its process tree as well, as the capture itself would. What the agent had left
-// running is not ruled out.
-func (o *Orchestrator) UnreadableRunEnded(ctx context.Context, run RunState) (bool, error) {
+// running is not ruled out. Without a usable identity file the execution is the
+// one the run record names; a file that names another one proves nothing.
+func (o *Orchestrator) RunEndedWithoutCapture(ctx context.Context, run RunState) (bool, error) {
 	directory, err := o.hostRunDirectoryInRoot(run)
 	if err != nil {
 		return false, err
 	}
 	execID := run.ExecID
 	identity, err := runoutput.ReadHostIdentity(directory)
-	switch {
-	case err == nil:
+	if err == nil {
 		if !hostIdentityMatches(identity, run) {
 			return false, errors.New("retained host provider identity mismatched")
 		}
 		execID = identity.ExecID
-	case !CaptureUnreadable(err):
-		return false, err
 	}
 	capability, ok := o.container.(hostCaptureProvider)
 	if execID == "" || !ok {
