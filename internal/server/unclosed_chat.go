@@ -47,7 +47,7 @@ func (s *Server) unclosedTurns(ctx context.Context, runID string) ([]unclosedTur
 		if err := rows.Scan(&t.runID, &t.chatID, &t.workspaceID, &t.agentID, &t.crewID, &t.crewSlug, &started, &t.ended); err != nil {
 			return nil, err
 		}
-		t.startedAt, _ = time.Parse(time.RFC3339Nano, started)
+		t.startedAt, _ = time.Parse(time.RFC3339Nano, started) // tsformat:allow: parsing a persisted timestamp
 		turns = append(turns, t)
 	}
 	return turns, rows.Err()
