@@ -101,7 +101,7 @@ func TestNew_WideOptionsWiring(t *testing.T) {
 		WebFS:            webFS,
 		EpisodicEmbedder: covEmbedder{},
 	}
-	s := New(cfg, logger, deps)
+	s := newServerForTest(t, cfg, logger, deps)
 	t.Cleanup(func() { _ = s.Shutdown() })
 
 	if s.spaHandler == nil {

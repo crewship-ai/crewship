@@ -51,7 +51,7 @@ func TestHandleContainerGitDiff_FullPath(t *testing.T) {
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-server-tests-32-chars"
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{Container: &gitDiffMock{&mockContainer{}}, DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{Container: &gitDiffMock{&mockContainer{}}, DB: db.DB})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()

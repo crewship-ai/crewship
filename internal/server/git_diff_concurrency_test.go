@@ -56,7 +56,7 @@ func TestHandleContainerGitDiff_ConcurrencyBounded(t *testing.T) {
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-server-tests-32-chars"
 	mock := &blockingDiffMock{mockContainer: &mockContainer{}}
-	s := New(cfg, logging.New("error", "json", nil), &Deps{Container: mock, DB: db.DB})
+	s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{Container: mock, DB: db.DB})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()

@@ -22,7 +22,7 @@ func TestSlidesHumanServerRegistration(t *testing.T) {
 			cfg.Storage.LogPath = t.TempDir()
 			cfg.Storage.MemoryRoot = t.TempDir()
 			cfg.Slides.Enabled = enabled
-			s := New(cfg, logging.New("error", "json", nil), &Deps{DB: openTestDB(t)})
+			s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{DB: openTestDB(t)})
 			t.Cleanup(s.StopBackground)
 			for _, route := range []struct{ method, path string }{
 				{"GET", "/api/v1/pages/hidden/slides"},

@@ -22,7 +22,7 @@ func TestNativeOnlyEditorServesQualifiedBundleWithoutEnablingC1(t *testing.T) {
 		t.Fatal("native off enabled assets")
 	}
 	cfg.CraftNative.Enabled = true
-	server := New(cfg, slog.Default(), &Deps{DB: openTestDB(t)})
+	server := newServerForTest(t, cfg, slog.Default(), &Deps{DB: openTestDB(t)})
 	t.Cleanup(server.StopBackground)
 	request := func(path string, header map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "https://studio.example.test"+path, nil)
@@ -115,7 +115,7 @@ func TestNativeDedicatedEditorModuleAndWASMShareLegacyMountAndRejectCredentials(
 	if _, err := nativeCraftHTTPConfig(cfg, nil, editor); err != nil {
 		t.Fatal(err)
 	}
-	server := New(cfg, slog.Default(), &Deps{DB: openTestDB(t)})
+	server := newServerForTest(t, cfg, slog.Default(), &Deps{DB: openTestDB(t)})
 	t.Cleanup(server.StopBackground)
 	request := func(host, path, dest, secret string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "https://"+host+path, nil)

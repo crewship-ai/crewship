@@ -43,7 +43,7 @@ func TestTaggedBarrierRefusesStageAndAdvertisesOnDev(t *testing.T) {
 	if err := startGridCraftTestBarrier(nil, 8082); err != nil {
 		t.Fatal(err)
 	}
-	s := newTestServer()
+	s := newTestServerForT(t)
 	recorder := httptest.NewRecorder()
 	s.mux.ServeHTTP(recorder, httptest.NewRequest("GET", "/healthz", nil))
 	if !strings.Contains(recorder.Body.String(), `"test_barrier":true`) {

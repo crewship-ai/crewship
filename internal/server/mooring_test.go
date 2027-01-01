@@ -27,7 +27,7 @@ func TestMooringServerRuntimeAssetsGate(t *testing.T) {
 			cfg.Storage.MemoryRoot = t.TempDir()
 			cfg.Storage.PageStudioOrigin = "https://studio.example.test"
 			cfg.Mooring.Enabled = enabled
-			s := New(cfg, logging.New("error", "json", nil), &Deps{DB: openTestDB(t)})
+			s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{DB: openTestDB(t)})
 			t.Cleanup(func() {
 				var owned string
 				if s.mooringAssets != nil {

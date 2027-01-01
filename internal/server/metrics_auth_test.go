@@ -128,7 +128,7 @@ func TestMetricsAuthorized_UntrustedHopXFFIgnored(t *testing.T) {
 // tries, byte for byte.
 func TestMetrics_MethodMismatchIs404_NotEnumerable(t *testing.T) {
 	t.Setenv("CREWSHIP_METRICS_TOKEN", "")
-	s := newTestServer()
+	s := newTestServerForT(t)
 
 	// The reference: an unauthorized GET, i.e. the response the deliberate
 	// 404 already produced.
@@ -163,7 +163,7 @@ func TestMetrics_MethodMismatchIs404_NotEnumerable(t *testing.T) {
 // caller has proven it may see /metrics at all, a wrong method is a wrong
 // method.
 func TestMetrics_AuthorizedCallerStillGets405OnWrongMethod(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest(http.MethodPost, "/metrics", nil)
 	req.RemoteAddr = "127.0.0.1:55555" // authorized (loopback)
 	w := httptest.NewRecorder()
@@ -175,7 +175,7 @@ func TestMetrics_AuthorizedCallerStillGets405OnWrongMethod(t *testing.T) {
 // TestMetrics_AuthorizedGETStillServes guards the obvious regression: the
 // method gate must not swallow the real scrape.
 func TestMetrics_AuthorizedGETStillServes(t *testing.T) {
-	s := newTestServer()
+	s := newTestServerForT(t)
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		req := httptest.NewRequest(method, "/metrics", nil)
 		req.RemoteAddr = "127.0.0.1:55555"

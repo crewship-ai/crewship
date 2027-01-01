@@ -35,7 +35,7 @@ func TestPageRuntimeOriginReachesTheHandler(t *testing.T) {
 			cfg.Auth.NextjsURL = tc.nextjs
 			cfg.Server.Port = 8080
 			cfg.Storage.PageRuntimeOrigin = tc.configured
-			s := New(cfg, logging.New("error", "json", nil), &Deps{DB: db.DB})
+			s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{DB: db.DB})
 			t.Cleanup(func() {
 				if s.missionEngine != nil {
 					s.missionEngine.Shutdown()

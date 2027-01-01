@@ -106,7 +106,7 @@ func replyCrashServer(t *testing.T, root string, retained bool) *Server {
 		cfg.Storage.RunOutputPath = filepath.Join(root, "run-output")
 		ctr = replyCrashRetainedContainer(container)
 	}
-	s := New(cfg, logging.New("error", "json", os.Stderr), &Deps{DB: db.DB, State: state, Container: ctr})
+	s := newServerForTest(t, cfg, logging.New("error", "json", os.Stderr), &Deps{DB: db.DB, State: state, Container: ctr})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	return s

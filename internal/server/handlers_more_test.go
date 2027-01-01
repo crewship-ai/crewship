@@ -52,7 +52,7 @@ func TestHandleContainerFileList_ParsesFindOutput(t *testing.T) {
 		mockContainer: &mockContainer{},
 		output:        "d 4096 1234567890 /home\nf 128 1234567891 /home/notes.txt\nf 256 1234567892 /home/x.go\n",
 	}
-	s := New(cfg, logger, &Deps{Container: mock, DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{Container: mock, DB: db.DB})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()
@@ -85,7 +85,7 @@ func TestHandleContainerFileList_InvalidSubdir(t *testing.T) {
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-server-tests-32-chars"
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{Container: &mockContainer{}, DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{Container: &mockContainer{}, DB: db.DB})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()
@@ -116,7 +116,7 @@ func TestHandleContainerGitLog_ParsesCommits(t *testing.T) {
 		mockContainer: &mockContainer{},
 		output:        "abc1234|first commit|alice|2026-04-01T12:00:00Z\nfeed5678|second commit|bob|2026-04-02T13:00:00Z\n",
 	}
-	s := New(cfg, logger, &Deps{Container: mock, DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{Container: mock, DB: db.DB})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()
@@ -148,7 +148,7 @@ func TestHandleContainerGitLog_ParsesCommits(t *testing.T) {
 
 func TestHandleChatMessages_ReadStore(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	// A chat ID with no transcript file yet: the store returns no messages and
 	// no error, which is a legitimate empty conversation (200, not an error).
 	req := httptest.NewRequest("GET", "/chats/missing/messages", nil)
@@ -163,7 +163,7 @@ func TestHandleChatMessages_ReadStore(t *testing.T) {
 // token-fetch endpoint hands back the full credential record.
 func TestHandleCredentialToken_FoundReturnsToken(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	s.tokenPool.Update([]llmproxy.ProviderConnection{
 		{
 			ID: "c1", WorkspaceID: "w1", Provider: llmproxy.ProviderAnthropic,

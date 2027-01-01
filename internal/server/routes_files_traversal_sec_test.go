@@ -77,7 +77,7 @@ func newEscapeFileServer(t *testing.T) (s *Server, storageBase, outside string) 
 	if err != nil {
 		t.Fatalf("localfs: %v", err)
 	}
-	s = New(cfg, logging.New("error", "json", nil), &Deps{Storage: stor, DB: openTestDB(t)})
+	s = newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{Storage: stor, DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	return s, storageBase, outside
