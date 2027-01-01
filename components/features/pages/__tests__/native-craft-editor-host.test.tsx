@@ -1904,15 +1904,17 @@ describe('full native history',()=>{
  })
  it.each([['busy',false],['server_timeout',true]] as const)('after %s another service that answers again brings the next try forward: %s',async(reason,sooner)=>{
   mount();await ready();await acquire()
+  const digest=vi.spyOn(crypto.subtle,'digest')
   vi.useFakeTimers({shouldAdvanceTime:true})
   try{
    if(reason==='busy')client.save.mockRejectedValue(new NativeSaveError('busy'))
    else{client.save.mockImplementation(()=>new Promise(()=>{}));client.reconcile.mockRejectedValue(new NativeSaveError('absent'))}
    act(()=>portOptions.at(-1)!.onChanged('edit-while-down','doc'))
    const said=/Crewship keeps trying/
-   // Until the wait is long: 30 s after the third try that ended.
+   // Until the wait is long: 30 s after the third try that ended. The hash of the document takes real time, and 400
+   // seconds of this clock pass in a few milliseconds, so the clock stands still until it is there.
    const tries=reason==='busy'?3:4
-   for(let i=0;i<400&&client.save.mock.calls.length<tries;i++)await act(async()=>vi.advanceTimersByTimeAsync(1000))
+   for(let i=0;i<400&&client.save.mock.calls.length<tries;i++)await act(async()=>{await Promise.allSettled(digest.mock.results.map(made=>made.value));await vi.advanceTimersByTimeAsync(1000)})
    if(reason==='server_timeout')await act(async()=>vi.advanceTimersByTimeAsync(61000))
    expect(client.save).toHaveBeenCalledTimes(tries)
    expect(screen.getByText(said)).toBeVisible()
@@ -1920,7 +1922,7 @@ describe('full native history',()=>{
    await act(async()=>{await observeServer(async()=>new Response(null,{status:503}));await observeServer(async()=>new Response('{}'))})
    await act(async()=>vi.advanceTimersByTimeAsync(9000))
    expect(client.save).toHaveBeenCalledTimes(sooner?tries+1:tries)
-  }finally{vi.useRealTimers()}
+  }finally{digest.mockRestore();vi.useRealTimers()}
  })
  it('names what a Sheet would lose, and which editor keeps it',()=>{
   const lost=(...parts:NativeRefusedPart[])=>refusedRetryText({reason:'fidelity_loss',parts},false)
