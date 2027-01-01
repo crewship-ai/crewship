@@ -1,6 +1,9 @@
 package orchestrator
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // A run that never repeats a call the required number of times must not trip,
 // even when the same tool is used repeatedly with *different* inputs.
@@ -65,15 +68,46 @@ func TestLoopGuard_DifferingCallResetsStreak(t *testing.T) {
 // Identical tool name with structurally-equal input must share a signature
 // regardless of Go map ordering, and differing input must not.
 func TestToolCallSignature(t *testing.T) {
-	a := toolCallSignature("Read", map[string]any{"path": "/x", "n": 1})
-	b := toolCallSignature("Read", map[string]any{"n": 1, "path": "/x"})
+	sig := func(name string, input any) string {
+		t.Helper()
+		s, known := toolCallSignature(name, input)
+		if !known {
+			t.Fatalf("input of %s is known", name)
+		}
+		return s
+	}
+	a := sig("Read", map[string]any{"path": "/x", "n": 1})
+	b := sig("Read", map[string]any{"n": 1, "path": "/x"})
 	if a != b {
 		t.Fatalf("signatures differ for equal input:\n a=%q\n b=%q", a, b)
 	}
-	if toolCallSignature("Read", map[string]any{"path": "/x"}) == toolCallSignature("Read", map[string]any{"path": "/y"}) {
+	if sig("Read", map[string]any{"path": "/x"}) == sig("Read", map[string]any{"path": "/y"}) {
 		t.Fatal("signatures collide for different input")
 	}
-	if toolCallSignature("Read", nil) == toolCallSignature("Write", nil) {
+	if sig("Read", map[string]any{}) == sig("Write", map[string]any{}) {
 		t.Fatal("signatures collide across tool names")
+	}
+}
+
+// Calls without a known input cannot be told apart: they never count, and end a streak.
+func TestLoopGuard_UnknownInputNeverCounts(t *testing.T) {
+	var typedNil map[string]any
+	for name, input := range map[string]any{"missing": nil, "typed nil": typedNil, "raw null": json.RawMessage("null"), "unencodable": make(chan int)} {
+		t.Run(name, func(t *testing.T) {
+			g := &loopGuard{}
+			for range loopGuardThreshold * 3 {
+				if g.observe("poll", input) {
+					t.Fatal("tripped on calls without a known input")
+				}
+			}
+			same := map[string]any{"cmd": "poll"}
+			for range loopGuardThreshold - 1 {
+				g.observe("poll", same)
+			}
+			g.observe("poll", input)
+			if g.observe("poll", same) || g.Tripped() {
+				t.Fatal("an unknown call did not end the streak")
+			}
+		})
 	}
 }

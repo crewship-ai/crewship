@@ -10,21 +10,31 @@ import (
 	"testing"
 )
 
-func loopGuardClaudeStream(toolName string) string {
-	var stream strings.Builder
-	for i := range loopGuardThreshold {
-		fmt.Fprintf(&stream, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"loop-%d","name":%q,"input":{"private":"value"}}]}}`+"\n", i, toolName)
+func TestStrictPrivacyBackgroundLoopKeepsToolOutOfHostLog(t *testing.T) {
+	const marker = "synthetic-private-tool-name"
+	var log bytes.Buffer
+	stream := pollingStream(strings.Replace(claudePoll, "poll", marker, 1))
+	o := New(covNewRunContainer(covRunOpts{stream: stream}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
+	err := o.RunAgent(t.Context(), covRunReq().WithStrictContentPrivacy(), nil)
+	if !errors.Is(err, ErrPrivateRunUnqualified) || !strings.Contains(log.String(), "loop guard tripped") {
+		t.Fatalf("private loop was not stopped: %v", err)
 	}
-	return stream.String()
+	if strings.Contains(log.String(), marker) {
+		t.Fatal("child-controlled private tool metadata reached host log")
+	}
 }
 
 func TestReviewStrictPrivacyLoopToolMetadataNeverReachesHostLog(t *testing.T) {
 	const marker = "synthetic-private-tool-name"
 	var log bytes.Buffer
-	o := New(covNewRunContainer(covRunOpts{stream: loopGuardClaudeStream(marker)}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
-	_ = o.RunAgent(context.Background(), covRunReq().WithStrictContentPrivacy(), nil)
-	if !strings.Contains(log.String(), "loop guard tripped") {
-		t.Fatal("fixture did not trigger actual loop guard")
+	o := New(covNewRunContainer(covRunOpts{stream: pollingStream(strings.Replace(claudePoll, "poll", marker, 1)) + pollSuccess + "\n"}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
+	req := covRunReq().WithStrictContentPrivacy()
+	req.InteractiveChat = true
+	started := false
+	req.OnExecStarted = func(string) { started = true }
+	err := o.RunAgent(t.Context(), req, func(AgentEvent) { t.Error("private event reached generic handler") })
+	if err != nil || !started {
+		t.Fatalf("started=%v err=%v", started, err)
 	}
 	if strings.Contains(log.String(), marker) {
 		t.Fatal("child-controlled private tool metadata reached host log")

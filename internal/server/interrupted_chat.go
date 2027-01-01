@@ -76,7 +76,7 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 	switch origin {
 	case "recovered_absence":
 		message, reason = interruptedChatMessage, "server_restart"
-	case orchestrator.DetachedConfirmedGoneOrigin:
+	case orchestrator.DetachedConfirmedGoneOrigin, orchestrator.LoopDetectedOrigin:
 		shown, _, err := s.savedReply(ctx, chatID, runID)
 		if err != nil && !s.staysUnreadable(runID, false) {
 			if s.logger != nil {

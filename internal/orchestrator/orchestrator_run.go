@@ -1059,9 +1059,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// separate from loggedModel: a run can see an init without a model, and a
 	// model without an init.
 	var emittedSessionInit bool
-	// guard aborts the run the moment the agent gets stuck repeating the
-	// identical tool call (see loop_guard.go). It observes the same tool_call
-	// events the behavior monitor does, so it's adapter-agnostic.
+	// guard stops a background run that keeps repeating one call (loop_guard.go).
 	guard := &loopGuard{}
 	// inBand records a run-level failure the agent CLI reports inside its own
 	// event stream while still exiting 0 — a refusal, an internal CLI error, an
@@ -1164,24 +1162,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		//       rate (default every 5th).
 		if event.Type == "tool_call" {
 			o.dispatchToolCallObservers(req, event)
-			// Loop guard: extract (tool_name, input) from the event metadata
-			// and abort the exec if the same call repeats past the threshold.
-			//
-			// What cancel() actually does: it ends OUR side. The stream reader
-			// closes, streamOutput returns, and the post-stream check below
-			// turns that into a distinct loop_detected failure instead of a
-			// generic non-zero exit. It does NOT kill the CLI process — this
-			// comment used to claim it did. The agent runs inside a DETACHED
-			// tmux session (setupTmuxExec: `tmux new-session -d`), so the
-			// process it started has no parent left to signal it; the very next
-			// block's `agentExecStillRunning = true` path (see the `if running`
-			// branch after ExecInspect) exists precisely because the exec
-			// routinely outlives this call. Ending the run's process tree for
-			// real needs the session name — provider.TmuxKillSessionCmd against
-			// TmuxSessionName(slug, runID) — which is what Tier 2 hard stop
-			// does (internal/api/issue_handler_hard_stop.go); the loop guard
-			// deliberately does not, it only stops paying for the output.
-			if m, ok := event.Metadata.(map[string]interface{}); ok {
+			// cancel only ends the observer. The process is stopped, and its end
+			// proven, after the stream returns.
+			if m, ok := event.Metadata.(map[string]interface{}); ok && !req.InteractiveChat {
 				name, _ := m["tool_name"].(string)
 				if guard.observe(name, m["input"]) {
 					loggedTool := name
@@ -1247,11 +1230,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		})
 	}
 
-	// Loop guard tripped: we cancelled execCtx ourselves (not the parent ctx,
-	// so the user-cancel branch below won't fire). Surface it as a distinct
-	// failure so the journal/UI shows "stuck in a loop" rather than a generic
-	// non-zero exit, and so cost triage can tell runaway loops apart from real
-	// crashes. Uses a fresh context because execCtx is now cancelled.
 	if req.HostOutputDir != "" && o.explicitStopCaused(ctx, req.RunID) {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		protectedRun := runState
@@ -1283,10 +1261,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		transferHostHold(result.ExecID)
 		return fmt.Errorf("%w: explicit stop outcome requires recovery", ErrHostCaptureUnconfirmed)
 	}
-	if req.HostOutputDir != "" && (guard.Tripped() || ctx.Err() != nil || execCtx.Err() != nil) {
+	if req.HostOutputDir != "" && (ctx.Err() != nil || execCtx.Err() != nil) {
 		if guard.Tripped() {
 			stopCtx, stopCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
-			_, _ = o.StopRunAt(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID})
+			_, _ = o.StopRunAt(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
 			stopCancel()
 		}
 		transferHostHold(result.ExecID)
@@ -1295,40 +1273,30 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 		return fmt.Errorf("%w: controller observer ended", ErrHostCaptureUnconfirmed)
 	}
-	if req.strictContentPrivacy && (guard.Tripped() || ctx.Err() != nil || execCtx.Err() != nil) {
+	if req.strictContentPrivacy && (ctx.Err() != nil || execCtx.Err() != nil) {
 		return ErrPrivateRunUnqualified
 	}
-	if guard.Tripped() {
-		cleanCtx := context.Background()
-		o.failRun(cleanCtx, req, runState.ID, "error")
-		o.loggerForRun(req).Warn("run aborted by loop guard", "agent_id", req.AgentID, "exec_id", result.ExecID)
-		o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn",
-			fmt.Sprintf("%s: ABORTED — stuck loop (same tool call ×%d)", req.AgentSlug, loopGuardThreshold),
-			execStart, map[string]any{"reason": "loop_detected"})
-		o.markAgentOnline(cleanCtx, req, map[string]any{"reason": "loop_detected"})
-		return fmt.Errorf("run aborted: agent repeated the same tool call %d times (stuck loop)", loopGuardThreshold)
-	}
-
 	var running bool
 	var exitCode int
 	var inspErr error
 	if req.strictContentPrivacy {
 		// Only inspection of this exact direct exec can release private
-		// custody. A cancellation racing the guard above can interrupt the
+		// custody. A cancellation racing the context check above can interrupt the
 		// inspection, but cannot let uninitialized results stand for proof.
 		exitCode, inspErr = o.privateExecTerminalCode(ctx, result.ExecID, o.loggerForRun(req))
 		if inspErr != nil {
 			return inspErr
 		}
 		privateExecMayLive = false
-	} else if req.HostOutputDir == "" && ctx.Err() == nil {
+	} else if req.HostOutputDir == "" && ctx.Err() == nil && !guard.Tripped() {
 		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, result.ExecID, o.loggerForRun(req))
 	}
 
 	// A Stop can arrive while the legacy exec is being inspected after EOF.
 	// Check cancellation after that wait so it still takes the exact-stop path.
 	// A cancelled observer alone does not prove its execution stopped.
-	if req.HostOutputDir == "" && ctx.Err() != nil && !req.strictContentPrivacy {
+	// The loop guard ended only the observer, so its run takes the same path.
+	if req.HostOutputDir == "" && (ctx.Err() != nil || guard.Tripped()) && !req.strictContentPrivacy {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cleanCancel()
 		location := RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}
@@ -1361,7 +1329,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 			o.updateRunStatusForRun(context.Background(), req, runState.ID, "running")
 			heldReq := req
-			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, release: releaseRunSlot, startedAt: execStart, finalize: func() {
+			hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: result.ExecID, req: heldReq, requireExecTerminal: true, loopDetected: guard.Tripped() && ctx.Err() == nil, release: releaseRunSlot, startedAt: execStart, finalize: func() {
 				releaseRunHome(req.ContainerID, req.AgentSlug, req.RunID)
 				o.cleanupRunHomeWithLogger(req.ContainerID, req.AgentSlug, req.RunID, runEndToken, o.loggerForRun(req))
 				if fileCreds && o.releaseAgentSecrets(req.ContainerID, req.AgentSlug, req.RunID) {
@@ -1373,6 +1341,24 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 			slotTransferredToHold = true
 			return fmt.Errorf("%w: cancellation did not confirm exact execution stop: %w", ErrDetachedStillRunning, stopErr)
+		}
+		if guard.Tripped() && ctx.Err() == nil {
+			if req.OnExecTerminal != nil {
+				req.OnExecTerminal(stoppedExit)
+			}
+			o.failRun(cleanCtx, req, runState.ID, "error")
+			o.loggerForRun(req).Warn("run aborted by loop guard", "agent_id", req.AgentID, "exec_id", result.ExecID)
+			o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn",
+				fmt.Sprintf("%s: ABORTED — stuck loop (same tool call ×%d)", req.AgentSlug, loopGuardThreshold),
+				execStart, map[string]any{"reason": "loop_detected", "exit_code": stoppedExit})
+			o.markAgentOnline(cleanCtx, req, map[string]any{"reason": "loop_detected"})
+			o.noteRunGone(req.RunID)
+			o.awaitStoppedRoutines(req.RunID)
+			loopErr := fmt.Errorf("run aborted: agent repeated the same tool call %d times (stuck loop)", loopGuardThreshold)
+			if o.StopLeftCommands(req.RunID) {
+				return errors.Join(loopErr, ErrStoppedCommandMayFinish)
+			}
+			return loopErr
 		}
 		// The end of the process is proven here. After a person's stop the code
 		// may still say nothing: a CLI may close its turn and exit cleanly, Codex

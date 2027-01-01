@@ -1465,7 +1465,7 @@ func init() {
 	runCmd.Flags().Int("timeout", 0, "Timeout in seconds (0 = no timeout)")
 	runCmd.Flags().Bool("queue-if-busy", false, "If the agent is busy, queue the message and wait for its answer instead of failing with agent_busy")
 	runCmd.Flags().String("client-message-id", "", "Your own id for this message (with --chat). Sending again with the same id never runs it twice: the server answers the original")
-	runCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = adapter default, 50 interactive)")
+	runCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = no explicit chat limit)")
 	runCmd.Flags().Bool("with-git-diff", false, "Append `git diff` as context")
 	runCmd.Flags().Bool("with-git-staged", false, "Append `git diff --staged` as context")
 	runCmd.Flags().Bool("with-git-log", false, "Append last 20 commits as context")

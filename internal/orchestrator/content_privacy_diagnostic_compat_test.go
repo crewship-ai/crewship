@@ -11,15 +11,14 @@ import (
 	"github.com/crewship-ai/crewship/internal/telemetry"
 )
 
-func TestOrdinaryRunRetainsLoopAndInspectDiagnostics(t *testing.T) {
+func TestOrdinaryRunRetainsInspectDiagnostics(t *testing.T) {
 	const marker = "synthetic-ordinary-diagnostic"
-	for _, opts := range []covRunOpts{{stream: loopGuardClaudeStream(marker)}, {agentInspectErr: errors.New(marker)}} {
-		var log bytes.Buffer
-		o := New(covNewRunContainer(opts), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
-		_ = o.RunAgent(context.Background(), covRunReq(), nil)
-		if !strings.Contains(log.String(), marker) {
-			t.Fatal("ordinary diagnostic unexpectedly suppressed")
-		}
+	opts := covRunOpts{agentInspectErr: errors.New(marker)}
+	var log bytes.Buffer
+	o := New(covNewRunContainer(opts), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
+	_ = o.RunAgent(context.Background(), covRunReq(), nil)
+	if !strings.Contains(log.String(), marker) {
+		t.Fatal("ordinary diagnostic unexpectedly suppressed")
 	}
 }
 

@@ -38,6 +38,7 @@ type detachedHold struct {
 	agentSlug           string
 	execID              string
 	requireExecTerminal bool
+	loopDetected        bool // the loop guard ended it, see LoopDetectedOrigin
 	startUnknown        bool // the runtime never confirmed the start, see endUnknownStart
 	settled             bool // it ruled out a late one; only the watcher uses this
 	req                 AgentRunRequest
@@ -276,10 +277,14 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cancel()
+		end := map[string]any{"detached": true, "confirmed_gone": true}
+		if h.loopDetected {
+			end["reason"] = LoopDetectedOrigin
+		}
 		o.emitExecEnd(ctx, h.req, h.execID, journalCmdView{argv: []string{"<detached exec>"}}, "info",
 			fmt.Sprintf("%s: detached exec confirmed gone (%s)", h.agentSlug, time.Since(h.startedAt).Round(time.Second)),
-			h.startedAt, map[string]any{"detached": true, "confirmed_gone": true})
-		o.recordDetachedConfirmedGone(h.req, h.runID, cancelled)
+			h.startedAt, end)
+		o.recordDetachedConfirmedGone(h.req, h.runID, cancelled, h.loopDetected)
 		o.detachedMu.Lock()
 		other := false
 		for _, hold := range o.detached {
@@ -347,6 +352,10 @@ func (o *Orchestrator) closeProtectedHostHold(h *detachedHold) {
 // run.failed, because no trustworthy exit result survived detachment (#5511).
 const DetachedConfirmedGoneOrigin = "detached_confirmed_gone"
 
+// LoopDetectedOrigin is the StopOrigin of a background run its loop guard ended
+// and whose process was proven gone only later. Nobody asked for that stop.
+const LoopDetectedOrigin = "loop_detected"
+
 // detachedPersistAttempts bounds the retries of the terminal write. The
 // hold is already releasing; a lost write would leave the run RUNNING with
 // no owner until the next restart, which is the bug this replaced.
@@ -358,15 +367,20 @@ const detachedPersistAttempts = 3
 // through the durable stop outbox. Nobody else writes it: callers that saw
 // ErrDetachedStillRunning deliberately left the run open for this owner.
 // A stopped run projects as run.cancelled with the recorded stop origin,
-// falling back to agent_stop. Other runs fail with DetachedConfirmedGoneOrigin.
+// falling back to agent_stop. A run ended by its loop guard fails with
+// LoopDetectedOrigin, unless somebody asked to stop it while it was held.
+// Other runs fail with DetachedConfirmedGoneOrigin.
 //
 // Only a still-running record changes. A concurrent terminal writer (a
 // confirmed agent stop, a caller that recorded its own outcome) keeps its
 // outcome, and no second audit row is written for it.
-func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID string, cancelled bool) {
+func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID string, cancelled, loopDetected bool) {
 	status, origin := "error", DetachedConfirmedGoneOrigin
 	if cancelled {
 		status, origin = "cancelled", "agent_stop"
+	}
+	if loopDetected {
+		origin = LoopDetectedOrigin
 	}
 	atomic, ok := o.state.(provider.AtomicStateProvider)
 	if !ok {
@@ -374,6 +388,9 @@ func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID st
 		// previous record update and still audit the transition.
 		ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cancel()
+		if loopDetected && !o.stopAsked(runID) {
+			status = "error"
+		}
 		o.failRun(ctx, req, runID, status)
 		return
 	}
@@ -432,6 +449,15 @@ func (o *Orchestrator) persistDetachedTerminal(atomic provider.AtomicStateProvid
 		// A stop stored after the last look was not looked for. That is not the
 		// same as nothing left, and only this write knows of every stop.
 		settledOrigin := origin
+		if origin == LoopDetectedOrigin && status == "cancelled" {
+			// The guard's own stop is no cancellation. A person's is, and the
+			// stop of a whole agent may be known in memory only.
+			if current.StopRequest == nil && !o.stopAsked(runID) {
+				settled = "error"
+			} else {
+				settledOrigin = "agent_stop"
+			}
+		}
 		if startUnknown && current.StopRequest != nil {
 			settled, settledOrigin = "cancelled", "agent_stop"
 		}

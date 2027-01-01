@@ -202,6 +202,9 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 		// result; the hold only confirmed the runtime gone (#5510, #5511).
 		origin, reason, summary, idleStatus = orchestrator.DetachedConfirmedGoneOrigin, "detached_exec_confirmed_gone", "run failed: its detached exec ended without a verified result", "IDLE"
 		kind = journal.EntryRunFailed
+	case orchestrator.LoopDetectedOrigin:
+		origin, reason, summary, idleStatus = orchestrator.LoopDetectedOrigin, "loop_detected", "run failed: the agent kept repeating the same tool call", "IDLE"
+		kind = journal.EntryRunFailed
 	}
 	if run.StopRequest != nil && !run.CommandMayFinish {
 		// A routine of this agent may have been cut off in the middle of a script.
@@ -282,6 +285,9 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 			summary = "Stopped during recovery. The start was not recorded."
 			if run.StopOrigin == orchestrator.DetachedConfirmedGoneOrigin {
 				summary = "Detached run ended without a verified result; its start was not recorded."
+			}
+			if run.StopOrigin == orchestrator.LoopDetectedOrigin {
+				summary = "Run ended because the agent kept repeating the same tool call; its start was not recorded."
 			}
 			payload["start_recorded"] = false
 		}
@@ -385,11 +391,12 @@ func (s *Server) recoveredStopWorkspace(ctx context.Context, run orchestrator.Ru
 }
 
 // pendingStopProjection reports a durable outbox entry this drain owns: a
-// confirmed stop (cancelled) or a detached exec its hold confirmed gone
-// (error). Both have confirmed runtime absence; only the history is pending.
+// confirmed stop (cancelled), or a detached exec its hold confirmed gone, also
+// after the loop guard ended it (error). Both have confirmed runtime absence; only the history is pending.
 func pendingStopProjection(run orchestrator.RunState) bool {
 	if !run.StopJournalPending {
 		return false
 	}
-	return run.Status == "cancelled" || (run.Status == "error" && run.StopOrigin == orchestrator.DetachedConfirmedGoneOrigin)
+	return run.Status == "cancelled" || (run.Status == "error" &&
+		(run.StopOrigin == orchestrator.DetachedConfirmedGoneOrigin || run.StopOrigin == orchestrator.LoopDetectedOrigin))
 }

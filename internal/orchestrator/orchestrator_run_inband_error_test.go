@@ -214,11 +214,7 @@ func TestRunAgent_InBandResultError_MarksRunFailed(t *testing.T) {
 	}
 }
 
-// Claude Code's turn cap is stamped on every run (--max-turns is always passed;
-// unattended routine runs get the tighter RoutineMaxTurns), so `error_max_turns`
-// is the in-band failure operators will meet most often — and it is the one the
-// generic "check the journal for that event" copy serves worst, because the fix
-// is a specific knob the user can turn. The message must name the cap and the
+// When Claude reports a turn limit, the message must name the cap and the
 // two ways out, and must NOT quote the `result` field: on this subtype that
 // field holds partial work, not a cause.
 func TestRunAgent_InBandMaxTurns_NamesTheCapNotTheJournal(t *testing.T) {
