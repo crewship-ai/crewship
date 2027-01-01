@@ -304,6 +304,13 @@ xattr -d com.apple.quarantine ./crewship
 ```
 </Note>
 
+### Ubuntu or Debian with rootful Podman
+
+Use Docker with the DEB package if you can. With rootful Podman on a system that
+runs AppArmor, Stop and an agent's time limit may not end the agent. Upgrading
+Podman does not help. See
+[Stop on rootful Podman with AppArmor](/configuration/providers#stop-on-rootful-podman-with-apparmor).
+
 ### Fedora RPM with rootless Podman
 
 Verify the RPM signature above before installing with `dnf`. The packaged
