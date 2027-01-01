@@ -10,8 +10,6 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/crewship-ai/crewship/internal/provider"
-	"github.com/fsnotify/fsnotify"
 )
 
 // --- resolve ---
@@ -253,102 +251,6 @@ func TestExists_StatErrorPropagates(t *testing.T) {
 	}
 }
 
-// --- Watch / toFileEvent / addRecursive ---
-
-// toFileEvent classification, including ops not exercised by the
-// integration watch tests (rename mapping, unknown op → nil).
-func TestToFileEvent_OpMapping(t *testing.T) {
-	t.Parallel()
-	p := tempProvider(t)
-	base := p.basePath
-
-	cases := []struct {
-		name   string
-		op     fsnotify.Op
-		wantOp string
-		isNil  bool
-	}{
-		{"create", fsnotify.Create, "create", false},
-		{"write", fsnotify.Write, "write", false},
-		{"remove", fsnotify.Remove, "remove", false},
-		{"rename", fsnotify.Rename, "rename", false},
-		{"chmod is ignored", fsnotify.Chmod, "", true},
-	}
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			ev := fsnotify.Event{Name: filepath.Join(base, "agent-a", "out.txt"), Op: tc.op}
-			fe := p.toFileEvent(ev, base)
-			if tc.isNil {
-				if fe != nil {
-					t.Fatalf("expected nil event, got %+v", fe)
-				}
-				return
-			}
-			if fe == nil {
-				t.Fatal("expected event, got nil")
-			}
-			if fe.Op != tc.wantOp {
-				t.Errorf("op = %q, want %q", fe.Op, tc.wantOp)
-			}
-			if fe.Agent != "agent-a" {
-				t.Errorf("agent = %q, want agent-a", fe.Agent)
-			}
-			if fe.Path != filepath.Join("agent-a", "out.txt") {
-				t.Errorf("path = %q", fe.Path)
-			}
-		})
-	}
-}
-
-// Size is populated from a stat of the (existing) target file.
-func TestToFileEvent_SizeFromStat(t *testing.T) {
-	t.Parallel()
-	p := tempProvider(t)
-	full := filepath.Join(p.basePath, "sized.txt")
-	if err := os.WriteFile(full, []byte("12345"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fe := p.toFileEvent(fsnotify.Event{Name: full, Op: fsnotify.Write}, p.basePath)
-	if fe == nil {
-		t.Fatal("expected event")
-	}
-	if fe.Size != 5 {
-		t.Errorf("size = %d, want 5", fe.Size)
-	}
-}
-
-// addRecursive registers every directory in the tree and skips files.
-func TestAddRecursive_RegistersDirsOnly(t *testing.T) {
-	t.Parallel()
-	p := tempProvider(t)
-	ctx := context.Background()
-	if err := p.EnsureDir(ctx, "a/b"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Write(ctx, "a/file.txt", bytes.NewReader([]byte("x"))); err != nil {
-		t.Fatal(err)
-	}
-
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	if err := addRecursive(w, p.basePath); err != nil {
-		t.Fatalf("addRecursive: %v", err)
-	}
-	got := w.WatchList()
-	if len(got) != 3 { // base, a, a/b
-		t.Errorf("watch list = %v, want 3 directories", got)
-	}
-	for _, watched := range got {
-		if strings.HasSuffix(watched, "file.txt") {
-			t.Errorf("file %q must not be watched directly", watched)
-		}
-	}
-}
-
 // Write must fail when a path component of the parent dir is a regular file.
 func TestWrite_ParentDirCreationFails(t *testing.T) {
 	t.Parallel()
@@ -363,59 +265,5 @@ func TestWrite_ParentDirCreationFails(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "create parent dir") {
 		t.Errorf("error %q should be a parent-dir error", err)
-	}
-}
-
-// Watch surfaces addRecursive failures (unreadable subdir) instead of
-// silently watching a partial tree.
-func TestWatch_AddRecursiveErrorPropagates(t *testing.T) {
-	t.Parallel()
-	if os.Getuid() == 0 {
-		t.Skip("permission bits are advisory for root")
-	}
-	p := tempProvider(t)
-	ctx := context.Background()
-	if err := p.EnsureDir(ctx, "w/locked"); err != nil {
-		t.Fatal(err)
-	}
-	locked := filepath.Join(p.basePath, "w", "locked")
-	if err := os.Chmod(locked, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-
-	events := make(chan provider.FileEvent, 1)
-	err := p.Watch(ctx, "w", events)
-	if err == nil {
-		t.Fatal("expected watch error for unreadable subdir")
-	}
-	if !strings.Contains(err.Error(), "watch w") {
-		t.Errorf("error %q should wrap the watch dir", err)
-	}
-}
-
-// A non-relativizable event name yields no event.
-func TestToFileEvent_RelErrorReturnsNil(t *testing.T) {
-	t.Parallel()
-	p := tempProvider(t)
-	fe := p.toFileEvent(fsnotify.Event{Name: "not-absolute.txt", Op: fsnotify.Create}, p.basePath)
-	if fe != nil {
-		t.Fatalf("expected nil event for non-relativizable name, got %+v", fe)
-	}
-}
-
-// addRecursive on a missing root is a no-op (walk error swallowed by design).
-func TestAddRecursive_MissingRootIsNoOp(t *testing.T) {
-	t.Parallel()
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	if err := addRecursive(w, filepath.Join(t.TempDir(), "ghost")); err != nil {
-		t.Fatalf("expected nil error, got %v", err)
-	}
-	if got := w.WatchList(); len(got) != 0 {
-		t.Errorf("watch list should be empty, got %v", got)
 	}
 }

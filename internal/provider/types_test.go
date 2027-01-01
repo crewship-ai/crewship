@@ -313,10 +313,6 @@ func (m *mockStorageProvider) EnsureDir(_ context.Context, path string) error {
 	return nil
 }
 
-func (m *mockStorageProvider) Watch(_ context.Context, _ string, _ chan<- provider.FileEvent) error {
-	return nil
-}
-
 var _ provider.StorageProvider = (*mockStorageProvider)(nil)
 
 func TestMockStorageProvider_BasicOps(t *testing.T) {
@@ -476,25 +472,6 @@ func TestFileInfo_JSONTags(t *testing.T) {
 	}
 	if back.Path != fi.Path || back.Size != fi.Size || back.IsDir != fi.IsDir {
 		t.Errorf("FileInfo roundtrip mismatch: %+v vs %+v", fi, back)
-	}
-}
-
-func TestFileEvent_OpVocabulary(t *testing.T) {
-	t.Parallel()
-	// Pin the documented op strings — frontend filters on these.
-	for _, op := range []string{"create", "write", "remove", "rename"} {
-		ev := provider.FileEvent{Op: op, Path: "x", Agent: "eva", Size: 1, Timestamp: time.Now()}
-		b, err := json.Marshal(ev)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var back provider.FileEvent
-		if err := json.Unmarshal(b, &back); err != nil {
-			t.Fatal(err)
-		}
-		if back.Op != op {
-			t.Errorf("op roundtrip: got %q want %q", back.Op, op)
-		}
 	}
 }
 
