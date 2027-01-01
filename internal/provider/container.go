@@ -266,8 +266,11 @@ type ExecResult struct {
 
 // ContainerStatus reports the current state and uptime of a crew's container.
 type ContainerStatus struct {
-	ID     string
-	State  string // "creating", "running", "idle", "stopped", "error"
+	ID string
+	// State is "creating", "running", "idle", "stopping", "stopped" or "error".
+	// Only "stopped" and "error" prove that no process is left in the
+	// container; one that is "stopping" still has them.
+	State  string
 	Uptime string
 	// ImageID is the immutable source image observed on this container, never
 	// its configured tag. Empty when the provider cannot report that evidence.
@@ -679,7 +682,7 @@ type CrewServiceStatus struct {
 	Name   string   // service name (manifest name, prefix stripped)
 	Image  string   // image reference the container is currently running
 	Status string   // docker's human status string, e.g. "Up 2 hours"
-	State  string   // "running" | "stopped" | "creating" | "error" — same vocabulary as ContainerStatus
+	State  string   // "running" | "stopping" | "stopped" | "creating" | "error" — same vocabulary as ContainerStatus
 	Ports  []string // "5432/tcp" etc, container-internal only (sidecars never publish to the host)
 }
 
@@ -725,7 +728,7 @@ type CrewContainerInfo struct {
 	Name  string // container name as the runtime knows it, no leading "/"
 	Image string // image reference the container is currently running
 	Kind  string // CrewContainerKindCrew | CrewContainerKindSidecar
-	State string // "running" | "stopped" | "creating" | "error" — same vocabulary as ContainerStatus
+	State string // "running" | "stopping" | "stopped" | "creating" | "error" — same vocabulary as ContainerStatus
 }
 
 // CrewContainerLister is an optional interface for container providers that

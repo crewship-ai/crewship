@@ -608,7 +608,7 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 				p.evictWarm(team.ID)
 				return "", fmt.Errorf("crew runtime %s is paused; unpause it explicitly before retrying", cid)
 			}
-			if state.Status != container.StateRunning {
+			if state.Status != container.StateRunning || containerLifecycle(state) == "stopping" {
 				p.evictWarm(team.ID)
 			} else {
 				// Revalidate the fence too: a restart inside the warm TTL
@@ -920,6 +920,16 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// inspect must not reuse a stopped runtime or tear down a live one.
 				if inspect.State == nil || inspect.State.Status == "" {
 					return "", false, fmt.Errorf("%w: inspect existing container %s: missing state", provider.ErrRuntimeImageUpdatePending, containerName)
+				}
+				if containerLifecycle(inspect.State) == "stopping" {
+					ended, err := p.awaitContainerStop(ctx, c.ID)
+					if err != nil {
+						return "", false, err
+					}
+					if ended == nil {
+						break // removed once it stopped: create a new one
+					}
+					inspect = *ended
 				}
 				c.State = inspect.State.Status
 				if err := p.verifyManagedRuntimeMounts(inspect.Mounts, team.ID, team.Slug); err != nil {
@@ -1374,6 +1384,71 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 		}
 	}
 	return "", false, nil
+}
+
+// containerLifecycle maps an inspected state to ContainerStatus's vocabulary.
+//
+// "stopped" and "error" are read as proof that nothing runs in the container
+// any more, so neither is reported while it has a process. Podman clears
+// Running as soon as a stop begins, up to the whole grace period before the
+// process ends: 5.4.2 answers Status "stopping", 5.7.0 "running". The pid is
+// the one field that tells both from an ended container. Docker keeps Running
+// set until the end.
+func containerLifecycle(s *container.State) string {
+	switch {
+	case s.Running || s.Paused:
+		// Paused is a frozen cgroup: every process is there and goes on later.
+		return "running"
+	case s.Restarting, s.Pid > 0 && s.Status == container.StateCreated:
+		return "creating"
+	case s.Pid > 0:
+		return "stopping"
+	case s.Dead || s.OOMKilled:
+		return "error"
+	default:
+		return "stopped"
+	}
+}
+
+// stopSettleLimit bounds how long a crew start waits for its container to
+// finish stopping: the longest grace period Crewship gives, plus the kill and
+// the runtime's own cleanup after it.
+const stopSettleLimit = (crewStopTimeoutSeconds + 10) * time.Second
+
+// awaitContainerStop waits until a container that is being stopped has ended
+// and returns its final inspect, or nil when it was removed. Podman refuses to
+// start a container in that moment, and a second one under the same name is no
+// answer either. It fails when the stop outlasts stopSettleLimit or ctx.
+func (p *Provider) awaitContainerStop(ctx context.Context, id string) (*container.InspectResponse, error) {
+	limit := p.stopSettle
+	if limit <= 0 {
+		limit = stopSettleLimit
+	}
+	p.logger.Info("crew container is still stopping, waiting for its end", "container_id", provider.ShortID(id))
+	waitCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return nil, fmt.Errorf("crew runtime %s is still stopping, try again once it has stopped: %w", provider.ShortID(id), waitCtx.Err())
+		case <-tick.C:
+		}
+		res, err := p.client.ContainerInspect(waitCtx, id, client.ContainerInspectOptions{})
+		switch {
+		case cerrdefs.IsNotFound(err):
+			return nil, nil
+		case waitCtx.Err() != nil:
+			continue // reported above
+		case err != nil:
+			return nil, fmt.Errorf("inspect stopping runtime: %w", err)
+		case res.Container.State == nil || res.Container.State.Status == "":
+			return nil, fmt.Errorf("%w: inspect stopping runtime %s: missing state", provider.ErrRuntimeImageUpdatePending, provider.ShortID(id))
+		case containerLifecycle(res.Container.State) != "stopping":
+			return &res.Container, nil
+		}
+	}
 }
 
 // crewContainerHoldsNoProcesses reports whether a container in this state can
@@ -2324,7 +2399,8 @@ func (p *Provider) RemoveCrewRuntime(ctx context.Context, containerID string) er
 	return nil
 }
 
-// ContainerStatus inspects a container and returns its current state (running/stopped/error).
+// ContainerStatus inspects a container and returns its current state
+// (running/creating/stopping/stopped/error). See containerLifecycle.
 func (p *Provider) ContainerStatus(ctx context.Context, containerID string) (*provider.ContainerStatus, error) {
 	inspectResult, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if err != nil {
@@ -2334,16 +2410,10 @@ func (p *Provider) ContainerStatus(ctx context.Context, containerID string) (*pr
 		return nil, fmt.Errorf("container inspect: %w", err)
 	}
 	inspect := inspectResult.Container
-
-	state := "stopped"
-	switch {
-	case inspect.State.Running:
-		state = "running"
-	case inspect.State.Restarting:
-		state = "creating"
-	case inspect.State.Dead || inspect.State.OOMKilled:
-		state = "error"
+	if inspect.State == nil {
+		return nil, fmt.Errorf("container inspect: %s reported no state", containerID)
 	}
+	state := containerLifecycle(inspect.State)
 
 	// The limits this container actually runs under, from the same inspect —
 	// the EFFECTIVE half of the configured-vs-effective gap (#1681). Reported,

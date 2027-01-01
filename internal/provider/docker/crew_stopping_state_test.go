@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -97,5 +98,48 @@ func TestEnsureCrewRuntime_StopThatNeverEnds(t *testing.T) {
 				t.Errorf("starts = %v, creates = %d, deletes = %v; want none", f.starts, len(f.creates), f.deletes)
 			}
 		})
+	}
+}
+
+// Without a deadline of the caller's own, the wait has one.
+func TestEnsureCrewRuntime_StopWaitIsBounded(t *testing.T) {
+	t.Parallel()
+	cfg := covRTConfig(t)
+	covCrewBindDirs(t, cfg)
+	stopping := covStateInspect(t, map[string]any{"Status": "stopping", "Running": false, "Pid": 42})
+	f := &covRT{listBody: covExistingList("stopping"), inspectFn: func(int) (string, int) { return stopping, http.StatusOK }}
+	p := f.provider(t, cfg)
+	p.stopSettle = 300 * time.Millisecond
+	if _, err := p.EnsureCrewRuntime(t.Context(), covTeam()); err == nil || !strings.Contains(err.Error(), "still stopping") {
+		t.Fatalf("err = %v, want the unfinished stop named", err)
+	}
+}
+
+// A container removed at the end of its stop leaves its name free, so exactly
+// one new container is created.
+func TestEnsureCrewRuntime_StoppingContainerIsRemoved(t *testing.T) {
+	t.Parallel()
+	cfg := covRTConfig(t)
+	covCrewBindDirs(t, cfg)
+	stopping := covStateInspect(t, map[string]any{"Status": "stopping", "Running": false, "Pid": 42})
+	running := covStateInspect(t, map[string]any{"Status": "running", "Running": true, "Pid": 43})
+	f := &covRT{listBody: covExistingList("stopping")}
+	f.inspectFn = func(call int) (string, int) {
+		switch {
+		case len(f.creates) > 0:
+			return running, http.StatusOK
+		case call > 1:
+			return `{"message":"no such container"}`, http.StatusNotFound
+		}
+		return stopping, http.StatusOK
+	}
+	id, err := f.provider(t, cfg).EnsureCrewRuntime(t.Context(), covTeam())
+	if err != nil {
+		t.Fatalf("EnsureCrewRuntime: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if id == "old-cid" || len(f.creates) != 1 {
+		t.Errorf("id = %q, creates = %d; want one new container", id, len(f.creates))
 	}
 }

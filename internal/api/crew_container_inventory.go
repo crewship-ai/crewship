@@ -53,8 +53,8 @@ type crewContainerEntry struct {
 	// so a client can tell the crew's own container from its dependencies
 	// without parsing the name.
 	Kind string `json:"kind"`
-	// Status is the live state vocabulary — "running" | "stopped" |
-	// "creating" | "error" — the same one container-status and the service
+	// Status is the live state vocabulary — "running" | "stopping" |
+	// "stopped" | "creating" | "error" — the same one container-status and the service
 	// inventory report, never docker's human "Up 2 hours" string.
 	Status     string   `json:"status"`
 	CPUPercent *float64 `json:"cpu_percent"`

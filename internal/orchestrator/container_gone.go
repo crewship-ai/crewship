@@ -18,10 +18,14 @@ var (
 )
 
 // containerGoneAfterExit reports whether the crew container was positively
-// seen not running after the agent's exec exited with exitCode. Only a
-// stopped or dead container, or one the provider no longer knows, counts. A
-// running container, an inspect error or a missing provider is "not gone":
-// a stop is never claimed without evidence.
+// seen not running after the agent's exec exited with exitCode. A stopped or
+// dead container, one that is stopping, or one the provider no longer knows
+// counts. A running container, an inspect error or a missing provider is "not
+// gone": a stop is never claimed without evidence.
+//
+// The answer only explains a run that has already failed. It is no proof that
+// the container's processes ended (containerRuntimeAbsent is), which is why a
+// stop still in progress is enough and its grace period is not waited out.
 //
 // A signal death (exit > 128: SIGKILL 137, SIGTERM 143) is the one case where
 // the container may still be on its way down, so that case looks a few times.
@@ -49,7 +53,7 @@ func (o *Orchestrator) containerGoneAfterExit(ctx context.Context, containerID s
 		if err != nil || status == nil {
 			return false
 		}
-		if status.State == "stopped" || status.State == "error" {
+		if status.State == "stopping" || status.State == "stopped" || status.State == "error" {
 			return true
 		}
 	}

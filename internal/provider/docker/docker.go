@@ -171,6 +171,9 @@ type Provider struct {
 	// Tests only.
 	networkDisconnectHook func(netName string) error
 
+	// stopSettle replaces stopSettleLimit. Tests only.
+	stopSettle time.Duration
+
 	// agentCLILimit replaces agentCLICheckLimit. Tests only.
 	agentCLILimit time.Duration
 
