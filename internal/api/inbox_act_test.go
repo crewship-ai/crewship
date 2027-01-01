@@ -367,6 +367,57 @@ func TestStartIssue_CorrectiveTaskTakesAnAuthorisedComment(t *testing.T) {
 	}
 }
 
+// reopened finishes the fixture's work once and hands back a function that
+// starts it again and returns what the corrective task says.
+func reopened(t *testing.T, f *mentionFixture, previousStart string) func() string {
+	t.Helper()
+	execOrFatal(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('done',?,'Done','COMPLETED',1,'[]',?,?)`, f.missionID, previousStart, previousStart)
+	execOrFatal(t, f.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at) VALUES('previous',?,1,1,'accepted',?,?,?)`, f.missionID, f.target, previousStart, previousStart)
+	execOrFatal(t, f.db, `UPDATE missions SET delegate_agent_id=? WHERE id=?`, f.author, f.missionID)
+	return func() string {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.SetPathValue("crewId", f.crewID)
+		req.SetPathValue("identifier", f.ident)
+		rr := httptest.NewRecorder()
+		f.issues.Start(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
+		var task string
+		if err := f.db.QueryRow(`SELECT COALESCE(description,'') FROM mission_tasks WHERE id<>'done'`).Scan(&task); err != nil {
+			t.Fatalf("%v; %d %s", err, rr.Code, rr.Body)
+		}
+		return task
+	}
+}
+
+// What the reviewer asked for is the correction, not a comment written before.
+func TestStartIssue_CorrectsWhatTheReviewAskedFor(t *testing.T) {
+	f := setupMentionFixture(t)
+	f.comment(t, "OLDREQUEST paint it blue")
+	start := reopened(t, f, "2026-01-01T00:00:00Z")
+	execOrFatal(t, f.db, `UPDATE missions SET status='REVIEW' WHERE id=?`, f.missionID)
+	req := httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]string{"action": "request_changes", "comment": "REVIEWTEXT make the header red"}))
+	req.SetPathValue("crewId", f.crewID)
+	req.SetPathValue("identifier", f.ident)
+	rr := httptest.NewRecorder()
+	f.issues.Review(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("review: %d %s", rr.Code, rr.Body)
+	}
+	if task := start(); !strings.Contains(task, "Changes requested: REVIEWTEXT") || strings.Contains(task, "OLDREQUEST") {
+		t.Errorf("corrective task = %q", task)
+	}
+}
+
+// A request an earlier run already had is not carried out a second time.
+func TestStartIssue_DoesNotRepeatAnEarlierRequest(t *testing.T) {
+	f := setupMentionFixture(t)
+	f.comment(t, "DELETE THE OLD ROWS")
+	execOrFatal(t, f.db, `UPDATE mission_comments SET created_at='2026-01-01T00:00:00Z' WHERE mission_id=?`, f.missionID)
+	start := reopened(t, f, "2026-01-02T00:00:00Z")
+	if task := start(); strings.Contains(task, "DELETE THE OLD ROWS") {
+		t.Errorf("corrective task = %q", task)
+	}
+}
+
 // A start whose tasks could not be reset used to report success and do nothing.
 func TestStartIssue_AFailedResetIsNotASuccess(t *testing.T) {
 	f := setupMentionFixture(t)

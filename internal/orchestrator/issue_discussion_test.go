@@ -148,10 +148,10 @@ func TestMissionBriefSaysWhatIsNewAfterAReopen(t *testing.T) {
 	mustExec(t, r.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at) VALUES
 		('x1','m1',1,1,'accepted','lead','2027-01-01T10:01:30Z','2027-01-01T10:01:30Z'),('x2','m1',2,1,'working','lead','2027-01-01T11:00:00Z','2027-01-01T11:00:00Z')`)
 	brief := r.brief(TaskInfo{ID: "t", Title: "Paint"}, nil)
-	if got := labelOf(t, brief, "OLDTEXT"); strings.Contains(got, "new since") {
+	if got := labelOf(t, brief, "OLDTEXT"); strings.Contains(got, "new since") || !strings.Contains(got, "already given to an earlier run") {
 		t.Errorf("old comment: %q", got)
 	}
-	if got := labelOf(t, brief, "DURINGTEXT"); !strings.Contains(got, "new since the previous start") {
+	if got := labelOf(t, brief, "DURINGTEXT"); !strings.Contains(got, "new since the previous start") || strings.Contains(got, "earlier run") {
 		t.Errorf("comment written during the previous run: %q", got)
 	}
 }
