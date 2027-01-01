@@ -125,20 +125,8 @@ func TestHostCaptureRestoreRejectsForeignExecIdentity(t *testing.T) {
 	if err == nil || executor != nil {
 		t.Fatal("foreign provider execution restored under owned identity")
 	}
-}
 
-func TestHostCaptureControllerUIDSupport(t *testing.T) {
-	for _, tc := range []struct {
-		uid       int
-		supported bool
-	}{{0, true}, {1000, true}, {1001, false}, {1002, false}, {65534, true}} {
-		if got := hostCaptureControllerUIDSupported(tc.uid); got != tc.supported {
-			t.Errorf("UID%d supported=%v want=%v", tc.uid, got, tc.supported)
-		}
-	}
-}
-
-func TestHostCaptureRestoreTellsAForgottenExec(t *testing.T) {
+	// Only an execution the runtime no longer knows is told apart.
 	for _, tc := range []struct {
 		name, container string
 		status          int
@@ -165,5 +153,16 @@ func TestHostCaptureRestoreTellsAForgottenExec(t *testing.T) {
 				t.Fatalf("restore: %v, want forgotten=%v", err, tc.forgotten)
 			}
 		})
+	}
+}
+
+func TestHostCaptureControllerUIDSupport(t *testing.T) {
+	for _, tc := range []struct {
+		uid       int
+		supported bool
+	}{{0, true}, {1000, true}, {1001, false}, {1002, false}, {65534, true}} {
+		if got := hostCaptureControllerUIDSupported(tc.uid); got != tc.supported {
+			t.Errorf("UID%d supported=%v want=%v", tc.uid, got, tc.supported)
+		}
 	}
 }
