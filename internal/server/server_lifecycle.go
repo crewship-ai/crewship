@@ -167,6 +167,17 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.db != nil {
 		s.resumeRequestedStops(ctx)
 		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			for ctx.Err() == nil {
+				s.endOverdueRuns(ctx)
+				select {
+				case <-ctx.Done():
+				case <-time.After(overdueRunInterval):
+				}
+			}
+		}()
+		s.bgWg.Add(1)
 		go func() { defer s.bgWg.Done(); s.reconcileNetworkPolicies(ctx) }()
 	}
 

@@ -37,3 +37,22 @@ func TestRoutineChildUnconfirmedDetachedRunIsNotRecordedTerminal(t *testing.T) {
 		t.Fatal("confirmed completion missing")
 	}
 }
+
+// The agent of a cancelled routine was cancelled too. One that failed on its
+// own, while nobody cancelled anything, has failed.
+func TestRoutineChildOfACancelledRunIsCancelled(t *testing.T) {
+	resolver := &orchCovResolver{}
+	runner := &OrchestratorRunner{resolver: resolver}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := fmt.Errorf("run cancelled: %w", context.Canceled)
+	if err := runner.recordChildTerminal(ctx, "child", ended); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := runner.recordChildTerminal(ctx, "child", ended); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(resolver.terminalStatuses); got != "[FAILED CANCELLED]" {
+		t.Fatalf("recorded %s", got)
+	}
+}

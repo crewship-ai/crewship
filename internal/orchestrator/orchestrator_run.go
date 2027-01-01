@@ -823,10 +823,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 
 	o.noteRunCommand(req.RunID, execCfg.Cmd)
 
-	timeout := time.Duration(req.TimeoutSecs) * time.Second
-	if timeout == 0 {
-		timeout = 30 * time.Minute
-	}
+	timeout := RunLimit(req.TimeoutSecs)
 	execCtx, cancel := context.WithTimeoutCause(ctx, timeout, errAgentDeadline)
 	defer cancel()
 	o.recordRunEnd(execCtx, req)
@@ -982,7 +979,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 		if req.HostOutputDir != "" && errors.Is(err, ErrHostCaptureUnconfirmed) {
 			// A cancellation may have cut off the start, not prevented it.
-			transferHostHold("", ctx.Err() != nil && !o.leaving.Load() && !o.explicitStopCaused(ctx, req.RunID))
+			mustEnd := ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) && !o.explicitStopCaused(ctx, req.RunID)
+			if mustEnd {
+				o.noteStopRecorded(req.RunID, mustEndOrigin(ctx))
+			}
+			transferHostHold("", mustEnd)
 			return err
 		}
 		o.loggerForRun(req).Error("exec agent failed", "error", err, "agent_id", req.AgentID)
@@ -1233,12 +1234,18 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		})
 	}
 
-	// A cancelled step, a caller that gave up and the run's own limit end the
-	// agent as surely as a person's stop does. Only a server that goes down
-	// leaves it at work, for the next one.
+	// A cancelled step and the run's own limit end the agent as surely as a
+	// person's stop does. A server that goes down leaves it at work for the next
+	// one, and so does a caller that only lost its connection.
 	hostLimit := req.HostOutputDir != "" && ctx.Err() == nil && !guard.Tripped() && errors.Is(context.Cause(execCtx), errAgentDeadline)
 	hostStop := req.HostOutputDir != "" && o.explicitStopCaused(ctx, req.RunID)
-	if hostStop || hostLimit || req.HostOutputDir != "" && ctx.Err() != nil && !o.leaving.Load() {
+	if hostStop || hostLimit || req.HostOutputDir != "" && ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) {
+		if !hostStop && !hostLimit {
+			// The limit is in the run's record already. A server that goes down
+			// before the end is confirmed leaves the rest to the next one.
+			o.noteStopRecorded(req.RunID, mustEndOrigin(ctx))
+		}
+		overdue := !hostStop && !hostLimit && errors.Is(ctx.Err(), context.DeadlineExceeded)
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), o.protectedStopWait)
 		protectedRun := runState
 		protectedRun.ExecID = result.ExecID
@@ -1257,7 +1264,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			end := map[string]any{"cancelled": true, "exit_code": snapshot.Result.ExitCode}
 			switch {
 			case hostStop:
-			case hostLimit:
+			case hostLimit, overdue:
 				status, summary, reason = "error", "execution deadline exceeded", RunOutputDeadline
 				end = map[string]any{"reason": RunOutputDeadline, "exit_code": snapshot.Result.ExitCode}
 			default:
@@ -1278,6 +1285,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 				limitErr.FinishedAt = time.Now().UTC()
 				limitErr.ExitCode = &snapshot.Result.ExitCode
 				return errors.Join(limitErr, left)
+			}
+			if overdue {
+				limitErr := &RunOutputError{Reason: RunOutputDeadline, DeadlineSource: RunDeadlineParent, FinishedAt: time.Now().UTC(), ExitCode: &snapshot.Result.ExitCode}
+				if until, ok := ctx.Deadline(); ok {
+					limitErr.Limit = until.Sub(runState.StartedAt).Round(time.Second)
+				}
+				return errors.Join(fmt.Errorf("%w: %w", limitErr, ctx.Err()), left)
 			}
 			if !hostStop {
 				return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), left))

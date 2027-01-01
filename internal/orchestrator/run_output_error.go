@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -33,9 +34,32 @@ func agentLimitError(limit time.Duration) *RunOutputError {
 	return &RunOutputError{Reason: RunOutputDeadline, DeadlineSource: RunDeadlineAgent, Limit: limit}
 }
 
+// DefaultRunLimit is the limit of an agent whose settings give none.
+const DefaultRunLimit = 30 * time.Minute
+
+// RunLimit is the time limit of an agent with that setting.
+func RunLimit(timeoutSecs int) time.Duration {
+	if timeoutSecs <= 0 {
+		return DefaultRunLimit
+	}
+	return time.Duration(timeoutSecs) * time.Second
+}
+
+// LimitText names a time limit for a person.
+func LimitText(limit time.Duration) string {
+	seconds := int(limit / time.Second)
+	if seconds >= 60 && seconds%60 == 0 {
+		return fmt.Sprintf("%d min", seconds/60)
+	}
+	return fmt.Sprintf("%d s", seconds)
+}
+
 func (e *RunOutputError) Error() string {
 	switch e.Reason {
 	case RunOutputDeadline:
+		if e.Limit > 0 {
+			return "agent execution deadline exceeded (limit " + LimitText(e.Limit) + ")"
+		}
 		return "agent execution deadline exceeded"
 	case RunOutputCanceled:
 		return "agent output canceled"

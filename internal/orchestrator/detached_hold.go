@@ -93,7 +93,7 @@ func (o *Orchestrator) detachedHoldRunID(agentID string) (string, bool) {
 //
 // Probe errors keep the hold and retry: "cannot answer" is not "gone", and
 // dropping the hold on an unreachable container is the inference this whole
-// mechanism exists to refuse. Every tenth tick re-attempts a bounded stop,
+// mechanism exists to refuse. Every tenth tick, or minute, re-attempts a bounded stop,
 // because a wedged exec that ignored one signal may honour the next.
 func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 	if h.req.strictContentPrivacy {
@@ -118,6 +118,20 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 	capTimer := time.NewTimer(alertAfter)
 	defer capTimer.Stop()
 	ticks := 0
+	// The stop is asked for again every tenth look, and at least once a minute
+	// when the looks have slowed down.
+	restopEvery := 10 * poll
+	if restopEvery > time.Minute {
+		restopEvery = time.Minute
+	}
+	restopped := time.Now()
+	restopDue := func() bool {
+		if time.Since(restopped) < restopEvery-restopEvery/10 {
+			return false
+		}
+		restopped = time.Now()
+		return true
+	}
 	for {
 		select {
 		case <-h.done:
@@ -201,7 +215,7 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					o.closeProtectedHostHold(h)
 					return
 				}
-				if ticks++; h.restop && ticks%10 == 0 && !o.leaving.Load() {
+				if h.restop && !o.leaving.Load() && restopDue() {
 					o.restopProtectedHold(h)
 				}
 				continue
@@ -217,10 +231,8 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 				o.closeDetachedHold(h, true)
 				return
 			case err == nil && alive:
-				if ticks%10 == 0 {
-					if o.restopDetachedHold(h) {
-						return
-					}
+				if restopDue() && o.restopDetachedHold(h) {
+					return
 				}
 			default:
 				// Unanswerable, not gone. Throttled: an unreachable
