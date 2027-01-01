@@ -1,0 +1,1 @@
+- **Development WebSocket library updated for four security advisories.** `ws`, used only by the test tooling and not part of the shipped application, moves from 8.23.1 to 8.23.4. The update fixes ways a crafted connection could exhaust memory, block or crash a Node.js process (GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr).
