@@ -96,6 +96,7 @@ HOST_TESTS = {
         'TestHostRunAgentExplicitStopConfirmsProviderCancelledReceipt',
         'TestHostRunAgentObserverCancellationRetainsHomeThenRecoversResult',
         'TestHostRunAgentPollingStop',
+        'TestHostRunAgentBackgroundLoopStopsAndKeepsOwnership',
         'TestHostStopReceiptSettlesProviderStoppedForcedEnds',
         'TestRetainedAcknowledgementRefusesActiveOwnerAndForeignRoot',
         'TestRetainedAcknowledgementRespectsAuthoritativeNonSuccess',

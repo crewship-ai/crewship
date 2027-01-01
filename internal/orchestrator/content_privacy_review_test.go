@@ -10,11 +10,26 @@ import (
 	"testing"
 )
 
+func TestStrictPrivacyBackgroundLoopKeepsToolOutOfHostLog(t *testing.T) {
+	const marker = "synthetic-private-tool-name"
+	var log bytes.Buffer
+	stream := pollingStream(strings.Replace(claudePoll, "poll", marker, 1))
+	o := New(covNewRunContainer(covRunOpts{stream: stream}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
+	err := o.RunAgent(t.Context(), covRunReq().WithStrictContentPrivacy(), nil)
+	if !errors.Is(err, ErrPrivateRunUnqualified) || !strings.Contains(log.String(), "loop guard tripped") {
+		t.Fatalf("private loop was not stopped: %v", err)
+	}
+	if strings.Contains(log.String(), marker) {
+		t.Fatal("child-controlled private tool metadata reached host log")
+	}
+}
+
 func TestReviewStrictPrivacyLoopToolMetadataNeverReachesHostLog(t *testing.T) {
 	const marker = "synthetic-private-tool-name"
 	var log bytes.Buffer
 	o := New(covNewRunContainer(covRunOpts{stream: pollingStream(strings.Replace(claudePoll, "poll", marker, 1)) + pollSuccess + "\n"}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
 	req := covRunReq().WithStrictContentPrivacy()
+	req.InteractiveChat = true
 	started := false
 	req.OnExecStarted = func(string) { started = true }
 	err := o.RunAgent(t.Context(), req, func(AgentEvent) { t.Error("private event reached generic handler") })
