@@ -89,27 +89,41 @@ func TestRefusedChatUploadIsLogged(t *testing.T) {
 		name, user, agent, tail, share, file string
 		status                               int
 		reason                               string
+		stranger                             bool
 	}{
-		{"not signed in", "", agent, chat + "/attachments", "", name, 401, "not_signed_in"},
-		{"not a member of the workspace", "u-none", agent, chat + "/attachments", "", name, 403, uploadRefusedNotMember},
-		{"role", "u-member", agent, chat + "/attachments", "crew", name, 403, uploadRefusedRole},
-		{"role, first message", "u-member", agent, "start", "", name, 403, uploadRefusedRole},
-		{"guest", "u-guest", agent, chat + "/attachments", "", name, 404, uploadRefusedRestricted},
-		{"outside the crew", "u-manager", agent, "chat-manager/attachments", "crew", name, 403, uploadRefusedCrewMembers},
-		{"someone else's or no chat", owner, agent, "chat-missing/attachments", "", name, 404, uploadRefusedChat},
-		{"agent without a crew", owner, "agent-solo", "chat-solo/attachments", "", name, 404, uploadRefusedAgentNoCrew},
-		{"share value", owner, agent, chat + "/attachments", "private-share", name, 400, uploadRefusedShareValue},
-		{"no file", owner, agent, chat + "/attachments", "", "", 400, uploadRefusedFileCount},
+		{"not signed in", "", agent, chat + "/attachments", "", name, 401, "not_signed_in", true},
+		{"not a member of the workspace", "u-none", agent, chat + "/attachments", "", name, 403, uploadRefusedNotMember, true},
+		{"role", "u-member", agent, chat + "/attachments", "crew", name, 403, uploadRefusedRole, false},
+		{"role, first message", "u-member", agent, "start", "", name, 403, uploadRefusedRole, false},
+		{"guest", "u-guest", agent, chat + "/attachments", "", name, 404, uploadRefusedRestricted, true},
+		{"outside the crew", "u-manager", agent, "chat-manager/attachments", "crew", name, 403, uploadRefusedCrewMembers, false},
+		{"someone else's or no chat", owner, agent, "chat-missing/attachments", "", name, 404, uploadRefusedChat, false},
+		{"agent without a crew", owner, "agent-solo", "chat-solo/attachments", "", name, 404, uploadRefusedAgentNoCrew, false},
+		{"share value", owner, agent, chat + "/attachments", "private-share", name, 400, uploadRefusedShareValue, false},
+		{"no file", owner, agent, chat + "/attachments", "", "", 400, uploadRefusedFileCount, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, lines := post(t, tc.user, tc.agent, tc.tail, tc.share, tc.file)
 			if status != tc.status || len(lines) != 1 {
 				t.Fatalf("status %d, %d lines, want %d and one line", status, len(lines), tc.status)
 			}
-			if lines[0]["level"] != "WARN" || lines[0]["status"] != float64(tc.status) || lines[0]["reason"] != tc.reason || lines[0]["agent_id"] != tc.agent {
+			if lines[0]["level"] != "WARN" || lines[0]["status"] != float64(tc.status) || lines[0]["reason"] != tc.reason {
 				t.Errorf("line %v, want reason %s", lines[0], tc.reason)
 			}
+			// The path is the client's own text until its sender is known as a member.
+			wantAgent := any(tc.agent)
+			if tc.stranger {
+				wantAgent = nil
+			}
+			if lines[0]["agent_id"] != wantAgent || (lines[0]["chat_id"] == nil) != tc.stranger {
+				t.Errorf("line %v, want agent_id %v", lines[0], wantAgent)
+			}
 		})
+	}
+	for _, id := range []string{"x.y", "a~b", strings.Repeat("a", 65)} {
+		if _, lines := post(t, owner, id, chat+"/attachments", "", name); len(lines) != 1 || lines[0]["agent_id"] != nil || lines[0]["chat_id"] != nil {
+			t.Errorf("an id of another shape %q: %v, want one line without ids", id, lines)
+		}
 	}
 	if status, lines := post(t, owner, agent, chat+"/attachments", "", name); status != http.StatusCreated || len(lines) != 0 {
 		t.Errorf("accepted upload: status %d, lines %v", status, lines)

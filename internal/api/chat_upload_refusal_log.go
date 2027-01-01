@@ -37,11 +37,40 @@ var uploadRefusalByStatus = map[int]string{
 
 type uploadRefusalKey struct{}
 
+// uploadRefusal is what the handlers tell the log about one upload.
+type uploadRefusal struct {
+	reason string
+	// member is set once the caller is a member of the workspace. Until then
+	// the ids in the path are whatever anyone typed, and are not logged.
+	member bool
+}
+
+// noteUploadByMember records that the sender of the upload r belongs to the
+// workspace. It does nothing for any other request.
+func noteUploadByMember(r *http.Request) {
+	if note, ok := r.Context().Value(uploadRefusalKey{}).(*uploadRefusal); ok {
+		note.member = true
+	}
+}
+
+// loggableUploadID reports whether id has the shape of our own ids.
+func loggableUploadID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 // noteUploadRefusal records why the upload r is about to be refused. It does
 // nothing for any other request.
 func noteUploadRefusal(r *http.Request, reason string) {
-	if why, ok := r.Context().Value(uploadRefusalKey{}).(*string); ok {
-		*why = reason
+	if note, ok := r.Context().Value(uploadRefusalKey{}).(*uploadRefusal); ok {
+		note.reason = reason
 	}
 }
 
@@ -54,14 +83,14 @@ func logRefusedUploads(logger *slog.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		why := new(string)
+		note := new(uploadRefusal)
 		rec := &statusRecorder{ResponseWriter: w}
-		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), uploadRefusalKey{}, why)))
+		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), uploadRefusalKey{}, note)))
 		status := rec.statusOrDefault()
 		if status < 400 {
 			return
 		}
-		reason := *why
+		reason := note.reason
 		if reason == "" {
 			reason = uploadRefusalByStatus[status]
 		}
@@ -72,7 +101,7 @@ func logRefusedUploads(logger *slog.Logger, next http.Handler) http.Handler {
 		// The path has the shape chatMultipartUpload checked.
 		agent, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/agents/"), "/chats/")
 		chat := strings.TrimSuffix(tail, "/attachments")
-		if len(agent) <= 64 && len(chat) <= 64 {
+		if note.member && loggableUploadID(agent) && loggableUploadID(chat) {
 			attrs = append(attrs, "agent_id", agent, "chat_id", chat)
 		}
 		logger.Warn("chat upload refused", attrs...)
