@@ -988,7 +988,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }
   }, [agentId])
   /** A live server signal (run_begin, done, cancel_result) moved the run on. */
-  const patchRunStatus = useCallback((status: ChatRunStatus, stopState?: ChatStopState) => {
+  const patchRunStatus = useCallback((status: ChatRunStatus, stopState?: ChatStopState, begins = false) => {
     if (status !== "running") {
       setModelRetry(null)
       currentRunRef.current = { begun: false }
@@ -996,6 +996,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     const known = runStateRef.current
     if (known?.status === status && known.stopState === stopState) return
     const next: ChatRunState = { ...(known ?? {}), status, partialSaved: false, held: undefined, stopState }
+    // A run that begins after another has ended is not that one: the server names it later.
+    if (begins) next.runId = undefined
     runStateRef.current = next
     setRunStateValue(next)
   }, [])
@@ -2320,7 +2322,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         adoptNextSeqRef.current = false
         if (envSeq > lastSeqRef.current) {
           // Not for a repeated frame: a run that was stopped stays stopped.
-          patchRunStatus("running")
+          patchRunStatus("running", undefined, true)
           currentRunRef.current = { begun: true }
           // Once the run being stopped is done, any later run_begin is another run's.
           const stop = stopRequestRef.current
@@ -2816,7 +2818,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
             // The previous reply is still being written: restricted runs continue after the viewer leaves (O4).
             if (busy) throw new Error(RESTRICTED_STILL_ANSWERING)
             if (!response.ok || !response.body) throw new Error("Restricted text run denied or unavailable")
-            patchRunStatus("running")
+            patchRunStatus("running", undefined, true)
             const reader = response.body.getReader()
             const decoder = new TextDecoder()
             let pending = ""

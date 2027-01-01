@@ -74,6 +74,8 @@ export interface V5ChatPanelSurfaceProps {
   onContinue?: () => void
   /** useRunState over the server's run state (F0): Stopped, interrupted, Continue, "Everything above is saved." */
   runView: RunStateView
+  /** A run has started and may still be going (hooks/use-run-state.ts runHasStarted): it can be stopped whatever holds the next one. */
+  runStarted: boolean
   onOpenAttachment?: (path: string) => void
   /** ChatPanel's openFilePreview, for files the agent produced. */
   onFileClick: (path: string) => void
@@ -161,7 +163,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming: runActive, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onTakeBack, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onTakeBack, onContinue, runView, runStarted, onOpenAttachment, onFileClick, onOpenDocument,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     recovery, hideComposer = false, unavailable, sharedRestrictedChat, runCheck, threadFooter, aboveComposer, composer, overlays,
@@ -170,7 +172,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const readsPreflight = !!canChat && !!verifiedChatReadScope
   const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: readsPreflight })
   const runBlock = v5RunBlock(preflight.data)
-  const cannotRun = runBlock === "missing_credential" || runBlock === "login_expired" || runBlock === "budget_reached"
+  // The block holds the next run. One that already started is going or stuck, and the person has to be able to stop it.
+  const cannotRun = !runStarted && (runBlock === "missing_credential" || runBlock === "login_expired" || runBlock === "budget_reached")
   // One cause, one message (PRD ch. 7): a run held by a missing credential or
   // a spent budget is waiting, not working. The thread, header and announcer
   // say nothing about working; the block above the composer says why. The

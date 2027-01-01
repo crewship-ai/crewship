@@ -399,3 +399,13 @@ describe("which run a confirmed Stop belongs to", () => {
     expect(assistants(f).at(-1)?.parts.map(part => part.content)).toEqual(["Next answer"])
   })
 })
+
+it("does not give a run that just began the id of the run before it", () => {
+  const f = setup()
+  act(() => f.result.current.loadHistory([question, answer], { revision: 1, runState: { status: "completed", runId: "before", revision: 1, partialSaved: false } }))
+  act(() => socket.message({ type: "run_begin", channel: "session:s", seq: 1, payload: { from_seq: 0, seq: 1 } }))
+  expect(f.result.current.runState?.status).toBe("running")
+  expect(f.result.current.runState?.runId).toBeUndefined()
+  runState({ status: "running", run_id: "next", revision: 1 })
+  expect(f.result.current.runState?.runId).toBe("next")
+})
