@@ -1872,7 +1872,8 @@ version of a routine and the routine's crew, or the agent's own crew, has
 `autonomy_level: strict`, a run that is already queued keeps the version it would
 have run, whatever started it. This holds also when a person has since changed or deleted
 what started it. When that version cannot be kept, the agent's save is refused and only a
-person can change the routine. A save by a person is not refused by this rule.
+person can change the routine. A save by a person is not refused by this rule. A run that has
+already started calls other routines in the version that is current at the time of the call.
 
 ## Triggers
 

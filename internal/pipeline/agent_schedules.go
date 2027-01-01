@@ -276,9 +276,10 @@ func (a *ScheduleAgent) keepPlannedVersion(ctx context.Context, x sqlExecQuerier
 		(EXISTS(SELECT 1 FROM crews c WHERE c.id = p.author_crew_id AND c.autonomy_level = 'strict') OR ?3 AND ?2 IN (s.target_pipeline_id, s.wake_pipeline_id))`
 	// An accepted start belongs to its original routine even if the person who
 	// made its trigger has since pinned, retargeted or deleted it.
+	// A start that recovery gave up on never runs, so it does not wait.
 	// Use this same predicate when freezing the waiting occurrences below.
 	const waiting = `r.workspace_id = ?1
-		AND (r.status = 'pending' OR (r.status = 'fired' AND COALESCE(r.fired_run_id, '') = ''))
+		AND (r.status = 'pending' OR (r.status = 'fired' AND COALESCE(r.fired_run_id, '') = '' AND COALESCE(r.reason_code, '') <> 'recovery_unknown'))
 		AND (?3 AND r.pipeline_id = ?2 OR EXISTS (
 			SELECT 1 FROM pipelines target JOIN crews c ON c.id = target.author_crew_id
 			WHERE target.id = r.pipeline_id AND target.workspace_id = ?1 AND c.autonomy_level = 'strict'))`
