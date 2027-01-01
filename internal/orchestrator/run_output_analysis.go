@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/runoutput"
+	"github.com/crewship-ai/crewship/internal/scrubber"
 )
 
 // RetainedAnalysis reconstructs semantic CLI facts without replaying live
@@ -22,6 +23,25 @@ type RetainedAnalysis struct {
 }
 
 func (o *Orchestrator) AnalyzeRetainedRun(ctx context.Context, run RunState) (RetainedAnalysis, error) {
+	return o.analyzeRetainedRun(ctx, run, nil)
+}
+
+// ReadRetainedReply replays the events a live observer of run would have
+// received, through the scrubber of the live path. The capture redacts the raw
+// stream, where a secret streamed in pieces is never whole, so the joined reply
+// needs the agent's credential values again.
+func (o *Orchestrator) ReadRetainedReply(ctx context.Context, run RunState, credentials []Credential, handler EventHandler) (RetainedAnalysis, error) {
+	secrets := collectSecretValues(AgentRunRequest{RunID: run.ID, Credentials: credentials})
+	scrubbed, flush := o.wrapScrubHandler(handler, secrets)
+	analysis, err := o.analyzeRetainedRun(ctx, run, scrubbed)
+	flush()
+	scrub := scrubber.New()
+	scrub.AddSecretValues(secrets...)
+	analysis.ErrorMessage = scrub.Scrub(analysis.ErrorMessage)
+	return analysis, err
+}
+
+func (o *Orchestrator) analyzeRetainedRun(ctx context.Context, run RunState, observe EventHandler) (RetainedAnalysis, error) {
 	analysis := RetainedAnalysis{Metadata: map[string]any{}}
 	directory, err := o.validatedHostRunDirectory(run)
 	if err != nil {
@@ -57,6 +77,9 @@ func (o *Orchestrator) AnalyzeRetainedRun(ctx context.Context, run RunState) (Re
 				}
 			}
 		}
+		if observe != nil {
+			observe(event)
+		}
 	}
 	decoder, err := runoutput.NewLineDecoder(16*1024*1024, func(line runoutput.Line) error {
 		if err := ctx.Err(); err != nil {
@@ -64,6 +87,8 @@ func (o *Orchestrator) AnalyzeRetainedRun(ctx context.Context, run RunState) (Re
 		}
 		if line.Stream == "stdout" && adapter.UseStreamJSON() {
 			parse(line.Data, handler)
+		} else if line.Stream == "stdout" && observe != nil {
+			observe(AgentEvent{Type: "text", Content: string(line.Data) + "\n"})
 		} else if marker := codexStderrMarker(run.Output.Adapter, line.Data); marker != nil {
 			parse(marker, handler)
 		}

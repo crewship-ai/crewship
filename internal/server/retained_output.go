@@ -258,6 +258,11 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 		if !s.orchestrator.RetainedEndConfirmed(ctx, run, snapshot) {
 			return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", orchestrator.ErrHostCaptureUnconfirmed)
 		}
+		// The reply comes first: settling frees the chat, and a later pass
+		// would no longer know that the reply is missing.
+		if err := s.saveRetainedChatReply(ctx, run, snapshot, success); err != nil {
+			return fmt.Errorf("save recovered chat reply: %w", err)
+		}
 		if _, err := store.RecoverRetainedResult(ctx, run.ID, result, success); err != nil {
 			return err
 		}
@@ -350,8 +355,12 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 			return err
 		}
 		entry := journal.RunTerminalReplay(run.ID, run.WorkspaceID, run.AgentID, eventTime, kind, owned, result.ExitCode, result.ErrorMessage, result.Metadata)
-		if _, _, err = s.journalWriter.EmitReplaySync(ctx, entry); err != nil {
+		_, inserted, err := s.journalWriter.EmitReplaySync(ctx, entry)
+		if err != nil {
 			return err
+		}
+		if inserted && owned {
+			s.announceRetainedChatReply(ctx, run.ID)
 		}
 	} else {
 		return err
