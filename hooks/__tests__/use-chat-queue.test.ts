@@ -104,8 +104,8 @@ describe("useChatQueue", () => {
     const edit = vi.fn()
     const second = vi.fn()
     act(() => {
-      expect(hook.result.current.surface.removeForEdit("cq_1", edit)).toBe("sent")
-      expect(hook.result.current.surface.removeForEdit("cq_2", second)).toBe("pending")
+      expect(hook.result.current.surface.removeForEdit("cq_1", "text", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", "text", second)).toBe("pending")
     })
     expect(sent).toHaveLength(1)
     const ack = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: true }
@@ -129,18 +129,18 @@ describe("useChatQueue", () => {
   it("drops rejected and disconnected edits even when an old successful reply arrives later", () => {
     const { hook, sent } = setup()
     const edit = vi.fn()
-    act(() => { hook.result.current.surface.removeForEdit("cq_1", edit) })
+    act(() => { hook.result.current.surface.removeForEdit("cq_1", "text", edit) })
     const rejected = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: false, error: "not_found" }
     act(() => {
       hook.result.current.handleFrame({ type: "queue_action_result", payload: rejected }, "c1")
       hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...rejected, ok: true } }, "c1")
-      expect(hook.result.current.surface.removeForEdit("cq_2", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", "text", edit)).toBe("sent")
     })
     const disconnected = { ...JSON.parse(sent[2].payload as string), action: "queue_remove", ok: true }
     act(() => {
       hook.result.current.cancelPendingEdit()
       hook.result.current.handleFrame({ type: "queue_action_result", payload: disconnected }, "c1")
-      expect(hook.result.current.surface.removeForEdit("cq_2", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", "text", edit)).toBe("sent")
       hook.result.current.handleFrame({ type: "queue_action_result", payload: disconnected }, "c1")
     })
     expect(edit).not.toHaveBeenCalled()

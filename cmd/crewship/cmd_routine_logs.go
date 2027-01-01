@@ -179,7 +179,7 @@ Output formats:
 			}
 			_ = w.Flush()
 			if v, ok := run["error_message"].(string); ok && v != "" {
-				fmt.Printf("\nError: %s\n", v)
+				fmt.Printf("\n%s\n", runErrorLine(fmt.Sprint(run["status"]), v))
 				if step, ok := run["failed_at_step"].(string); ok && step != "" {
 					fmt.Printf("Failed at step: %s\n", step)
 				}

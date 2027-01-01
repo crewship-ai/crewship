@@ -330,9 +330,9 @@ func (h *InternalHandler) CreateCrew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, err := h.db.ExecContext(r.Context(), `
-		INSERT INTO crews (id, workspace_id, name, slug, description, icon, color, network_mode, autonomy_level, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		crewID, wsID, body.Name, body.Slug, body.Description, icon, color, database.DefaultCrewNetworkMode, newLevel, now, now)
+		INSERT INTO crews (id, workspace_id, name, slug, description, icon, color, network_mode, autonomy_level, issue_prefix, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		crewID, wsID, body.Name, body.Slug, body.Description, icon, color, database.DefaultCrewNetworkMode, newLevel, newCrewIssuePrefix(body.Slug), now, now)
 	if err != nil {
 		if isUniqueViolationOn(err, "crews.workspace_id", "crews.slug") {
 			replyError(w, http.StatusConflict, fmt.Sprintf("crew with slug '%s' already exists", body.Slug))
