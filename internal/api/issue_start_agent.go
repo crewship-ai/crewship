@@ -285,23 +285,35 @@ func refuseBlockedStart(ctx context.Context, tx *sql.Tx, missionID, identifier s
 	return nil
 }
 
-// stoppedByPerson: a person cancelled the issue, an agent reopened it, and the
-// run that asks is not the answer to a message written after the stop.
+// stoppedByPerson: the last thing a person did with the issue's status was to
+// cancel it, and the run that asks is not the answer to a message written after
+// that. What agents did with the status meanwhile does not lift the stop.
 func stoppedByPerson(ctx context.Context, tx *sql.Tx, in *issueWorkStart, runID string, human bool) (bool, error) {
-	last := func(pattern string) (actor, at string, err error) {
-		err = tx.QueryRowContext(ctx, `SELECT actor_type,created_at FROM mission_activity WHERE mission_id=? AND action='status_changed' AND details LIKE ? ORDER BY seq DESC LIMIT 1`, in.MissionID, pattern).Scan(&actor, &at)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
+	var seq int
+	var cancelled bool
+	var stoppedAt string
+	// A bulk change is written with "->". A review moves the issue as well.
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(seq,0),action='status_changed' AND (details LIKE '%→ CANCELLED%' OR details LIKE '%-> CANCELLED%'),created_at
+		FROM mission_activity WHERE mission_id=? AND actor_type='user' AND action IN ('status_changed','review_approved','review_changes_requested')
+		ORDER BY seq DESC LIMIT 1`, in.MissionID).Scan(&seq, &cancelled, &stoppedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if cancelled {
+		// A person's own start is no status change in the history; its round is.
+		// Later rounds of one start are the lead's corrections, not a person.
+		var restarted bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_executions WHERE mission_id=? AND delegated_by_agent_id='' AND attempt=0 AND created_at>?)`, in.MissionID, stoppedAt).Scan(&restarted); err != nil || restarted {
+			return false, err
 		}
-		return
-	}
-	reopenedBy, _, err := last("CANCELLED → %")
-	if err != nil || reopenedBy != "agent" {
-		return false, err
-	}
-	stoppedBy, stoppedAt, err := last("% → CANCELLED")
-	if err != nil || (stoppedBy != "" && stoppedBy != "user") {
-		return false, err
+	} else {
+		// Stops of older versions left no entry: only the reopening shows them.
+		stoppedAt = ""
+		var unrecorded bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT actor_type='agent' AND seq>?2 FROM mission_activity WHERE mission_id=?1 AND action='status_changed' AND details LIKE 'CANCELLED → %' ORDER BY seq DESC LIMIT 1),0)
+			AND NOT EXISTS(SELECT 1 FROM mission_activity WHERE mission_id=?1 AND action='status_changed' AND details LIKE '%→ CANCELLED%' AND seq>?2)`, in.MissionID, seq).Scan(&unrecorded); err != nil || !unrecorded {
+			return false, err
+		}
 	}
 	if !human || in.Scope.ParentID != "" {
 		return true, nil
