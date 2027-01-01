@@ -7,18 +7,30 @@ export const HISTORY_NAVIGATION_GUARD_SCRIPT = `(() => {
   let current = Number.isInteger(history.state?.[key]) ? history.state[key] : 0;
   let href = window.location.href;
   let restoring = null;
+  let stepsLeft = 0;
   // One entry at a time: after a pushState that raced with a traversal, Chromium
   // counts one entry too few until the next step and drops a longer one.
   const restoreFrom = index => history.go(restoring > index ? 1 : -1);
+  // A write on the way back would land on an entry the page is only passing, or
+  // remove the one it returns to. It waits for the arrival, a few milliseconds.
+  const held = [];
+  const restored = () => {
+    window.clearTimeout(overdue);
+    restoring = null;
+    for (const write of held.splice(0)) write();
+  };
+  let overdue;
   const push = history.pushState.bind(history);
   const replace = history.replaceState.bind(history);
   replace({ ...history.state, [key]: current }, "");
   history.pushState = (state, title, url) => {
+    if (restoring !== null) return void held.push(() => history.pushState(state, title, url));
     push({ ...state, [key]: current + 1 }, title, url);
     current += 1;
     href = window.location.href;
   };
   history.replaceState = (state, title, url) => {
+    if (restoring !== null) return void held.push(() => history.replaceState(state, title, url));
     replace({ ...state, [key]: current }, title, url);
     href = window.location.href;
   };
@@ -26,8 +38,12 @@ export const HISTORY_NAVIGATION_GUARD_SCRIPT = `(() => {
     const target = event.state?.[key];
     if (restoring !== null) {
       event.stopImmediatePropagation();
-      if (Number.isInteger(target) && target !== restoring) restoreFrom(target);
-      else restoring = null;
+      if (Number.isInteger(target) && target !== restoring && stepsLeft-- > 0) restoreFrom(target);
+      else {
+        if (Number.isInteger(target)) current = target;
+        href = window.location.href;
+        restored();
+      }
       return;
     }
     const left = { index: current, href };
@@ -46,6 +62,9 @@ export const HISTORY_NAVIGATION_GUARD_SCRIPT = `(() => {
         event.stopImmediatePropagation();
         if (Number.isInteger(target) && target !== current) {
           restoring = current;
+          // Room for a few more Back presses on the way, and an end if the entry is gone.
+          stepsLeft = Math.abs(current - target) + 8;
+          overdue = window.setTimeout(restored, 1000);
           restoreFrom(target);
         }
         return;
