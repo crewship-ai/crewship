@@ -2,6 +2,8 @@
 
 import { useEffect, useRef } from "react"
 
+import { HISTORY_INDEX_KEY, registerHistoryNavigationGuard } from "@/lib/navigation-history-guard"
+
 /**
  * Makes the hardware/gesture back button close an overlay instead of
  * navigating the page out from underneath it.
@@ -46,15 +48,6 @@ import { useEffect, useRef } from "react"
 const stack: symbol[] = []
 
 /**
- * Set while an overlay unwinds its own entry with `history.back()`. That call
- * fires a `popstate` like any other, and with a sheet inside a sheet the outer
- * one answered it: closing the inner drawer by its × closed the outer one too.
- * The next `popstate` after an unwind is ours, not the person's, and is
- * swallowed once — by whichever overlay is left on the stack to be fooled.
- */
-let unwinding = false
-
-/**
  * An unwind that has been decided but not yet done. It waits one microtask
  * because React's StrictMode (every dev build) mounts, unmounts and mounts
  * each effect again in one go: unwinding at once spent the entry the second
@@ -66,13 +59,62 @@ let pendingUnwind: { cancelled: boolean } | null = null
 
 const isTop = (token: symbol) => stack.length > 0 && stack[stack.length - 1] === token
 
-const holdsOwnEntry = () =>
-  (window.history.state as { __overlay?: boolean } | null)?.__overlay === true
+type OverlayState = { __overlay?: boolean; __overlayEntry?: string } | null
+
+const holdsOwnEntry = () => (window.history.state as OverlayState)?.__overlay === true
 
 const pushOwnEntry = () =>
   // Spread the router's own state so Next's internal keys survive; a bare
   // object here makes the App Router lose its place.
-  window.history.pushState({ ...window.history.state, __overlay: true }, "")
+  window.history.pushState(
+    { ...window.history.state, __overlay: true, __overlayEntry: Math.random().toString(36).slice(2) },
+    "",
+  )
+
+/** A traversal within the page answers in milliseconds; after this the next `popstate` is a person's. */
+const UNWIND_ANSWER_MS = 1000
+
+/** Set until an unwind is answered. Where no dispatcher runs ahead of the overlays, they have to ignore it themselves. */
+let unwinding = false
+
+/**
+ * Takes the current overlay entry off the history without anybody noticing.
+ *
+ * `history.back()` answers later with a `popstate` like any other. The router
+ * took it for a person going back and dropped the navigation under way, so a
+ * link tapped in a sheet on a slow connection, or a row tapped as the sheet
+ * disappeared, never opened. An outer sheet took it for a back press and
+ * closed too. Both entries show the same address, so nobody needs to hear of
+ * it. Only the guard in the document head is asked before the router: browsers
+ * call `popstate` listeners in the order they were added, capturing or not.
+ *
+ * A navigation can land between `back()` and its answer. Chromium and WebKit
+ * then still go to the entry below ours, as does Firefox for most of them: the
+ * address is the old one while the page shows the new, so the step is undone.
+ * Firefox may also drop the step. The next `popstate` is then the person's own
+ * Back and arrives on our entry, which an unwind never does.
+ */
+function unwindOwnEntry() {
+  const own = window.history.state as (OverlayState & Record<string, unknown>) | null
+  const address = window.location.href
+  const stop = () => {
+    window.clearTimeout(timer)
+    unregister()
+    unwinding = false
+  }
+  const unregister = registerHistoryNavigationGuard((event, left) => {
+    stop()
+    const entry = (event.state as OverlayState)?.__overlayEntry
+    if (entry !== undefined && entry === own?.__overlayEntry) return true
+    if (left && (left.index !== own?.[HISTORY_INDEX_KEY] || left.href !== address)) return false
+    // Another address is a change the page has to follow.
+    return window.location.href === address ? "quiet" : true
+  })
+  // A page busy for longer than the wait runs the timer first and hears the answer right after it.
+  let timer = window.setTimeout(() => { timer = window.setTimeout(stop, 100) }, UNWIND_ANSWER_MS)
+  unwinding = true
+  window.history.back()
+}
 
 /**
  * @param stillOpen Answers "did the overlay refuse to close?" after Escape
@@ -102,11 +144,7 @@ export function useOverlayBackButton(enabled = true, stillOpen?: () => boolean) 
     let settle: number | undefined
 
     const onPop = () => {
-      if (unwinding) {
-        unwinding = false
-        return
-      }
-      if (!isTop(token)) return
+      if (unwinding || !isTop(token)) return
       document.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       )
@@ -159,15 +197,8 @@ export function useOverlayBackButton(enabled = true, stillOpen?: () => boolean) 
         queueMicrotask(() => {
           if (job.cancelled) return
           if (pendingUnwind === job) pendingUnwind = null
-          if (!holdsOwnEntry()) return
-          // Only an overlay still on the stack can mistake the unwind for a
-          // back press; with nobody left to fool, a flag set here would sit
-          // until the next sheet opened and swallow its first real back.
-          unwinding = stack.length > 0
-          window.history.back()
+          if (holdsOwnEntry()) unwindOwnEntry()
         })
-      } else if (stack.length === 0) {
-        unwinding = false
       }
     }
   }, [enabled])

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { StrictMode } from "react"
 import { render, cleanup, act } from "@testing-library/react"
 
+import { HISTORY_NAVIGATION_GUARD_SCRIPT } from "@/lib/navigation-history-guard"
 import { useOverlayBackButton } from "../use-overlay-back-button"
 
 function Probe({ enabled = true, stillOpen }: { enabled?: boolean; stillOpen?: () => boolean }) {
@@ -210,5 +211,89 @@ describe("back closes an overlay instead of leaving the page", () => {
     keys.stop()
     expect(keys.escapes()).toBe(1)
     outer.unmount()
+  })
+})
+
+describe("closing an overlay leaves a navigation under way alone", () => {
+  // The order of a real page: the head's dispatcher, then the router, then the overlays.
+  const router = vi.fn()
+  let dispatcher: EventListener
+  beforeEach(() => {
+    router.mockClear()
+    backSpy.mockRestore()
+    const listen = vi.spyOn(window, "addEventListener")
+    window.eval(HISTORY_NAVIGATION_GUARD_SCRIPT)
+    dispatcher = listen.mock.calls[0][1] as EventListener
+    listen.mockRestore()
+    window.addEventListener("popstate", router)
+  })
+  afterEach(() => {
+    window.removeEventListener("popstate", router)
+    // A page has one dispatcher for its whole life. `restoreAllMocks` takes this one's wrappers off
+    // the history with the spies under them, so the next test needs a new one and no trace of this.
+    window.removeEventListener("popstate", dispatcher, true)
+    delete window.__crewshipHistoryGuards
+  })
+  const traversed = () => act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+
+  it("does not tell the router about its own unwind", async () => {
+    // The router answers every popstate by dropping the navigation it is
+    // loading, so a link tapped in a sheet on a slow connection never opened.
+    const { unmount } = render(<Probe />)
+    expect(window.history.state.__overlay).toBe(true)
+    unmount()
+    await traversed()
+    expect(window.history.state.__overlay, "the overlay's entry was left behind").toBeUndefined()
+    expect(router).not.toHaveBeenCalled()
+  })
+
+  // Browsers pick the entry to go to when `back()` is called, so a navigation that lands
+  // before the answer does not change where the step ends. jsdom picks it on arrival.
+  const landing = (navigate: () => void, stepsToOldPage: number) =>
+    vi.spyOn(window.history, "back").mockImplementationOnce(() => {
+      navigate()
+      window.history.go(-stepsToOldPage)
+    })
+
+  it("returns to a page opened between the unwind and its answer", async () => {
+    const { unmount } = render(<Probe />)
+    landing(() => window.history.pushState({ __NA: true }, "", "/issues/one"), 2)
+    unmount()
+    await traversed()
+    expect(window.location.pathname).toBe("/issues/one")
+    expect(router).not.toHaveBeenCalled()
+  })
+
+  it("returns to an address replaced between the unwind and its answer", async () => {
+    const { unmount } = render(<Probe />)
+    landing(() => window.history.replaceState({ __NA: true }, "", "/issues/two"), 1)
+    unmount()
+    await traversed()
+    expect(window.location.pathname).toBe("/issues/two")
+    expect(router).not.toHaveBeenCalled()
+  })
+
+  it("lets the person's Back through where the navigation cancelled the unwind", async () => {
+    // Firefox drops a pending back() when a navigation lands right after it.
+    const { unmount } = render(<Probe />)
+    vi.spyOn(window.history, "back").mockImplementationOnce(() => {
+      window.history.pushState({ __NA: true }, "", "/issues/three")
+    })
+    unmount()
+    await traversed()
+    window.history.back()
+    await traversed()
+    expect(window.location.pathname).not.toBe("/issues/three")
+    expect(router).toHaveBeenCalledTimes(1)
+  })
+
+  it("still lets the router hear the person's next Back", async () => {
+    window.history.pushState({ __NA: true }, "", "/issues")
+    const { unmount } = render(<Probe />)
+    unmount()
+    await traversed()
+    window.history.back()
+    await traversed()
+    expect(router).toHaveBeenCalledTimes(1)
   })
 })

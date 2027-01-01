@@ -152,7 +152,7 @@ describe("unsaved editor navigation", () => {
       // the person answers; the refused traversal was to index 1.
       window.history.replaceState({ __crewshipHistoryIndex: 1 }, "", "/other")
       const guard = [...window.__crewshipHistoryGuards!][0]
-      let allowed = true
+      let allowed: ReturnType<typeof guard> = true
       act(() => { allowed = guard(new PopStateEvent("popstate", { state: { __crewshipHistoryIndex: 1 } })) })
       expect(allowed).toBe(false)
       window.history.replaceState({ __crewshipHistoryIndex: 3 }, "", "/editor?draft=1#start")
