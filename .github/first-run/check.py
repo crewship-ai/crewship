@@ -102,12 +102,23 @@ def exec_answers():
     log('exec inspect while working', sh("""C=$(sudo podman ps -q | head -1); for e in $(sudo podman inspect $C --format '{{range .ExecIDs}}{{.}} {{end}}'); do sudo curl -sS -m 8 -o /dev/null -w "$e %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/exec/$e/json 2>&1; done; sudo curl -sS -m 8 -o /dev/null -w "container %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/containers/$C/json 2>&1""", 90))
     t.join()
 PROBE = """C=$(sudo podman ps -q | head -1); for e in $(sudo podman inspect $C --format '{{range .ExecIDs}}{{.}} {{end}}'); do sudo curl -sS -m 4 -o /dev/null -w "$e %{http_code} %{time_total}s\\n" --unix-socket /run/podman/podman.sock http://d/v1.41/exec/$e/json 2>&1; done; ps -eo pid,ppid,stat,wchan:22,etime,args | grep -E 'sleep 30[0-9]|run-stop|podman .*(kill|exec)|conmon.*exec|runc' | grep -v grep | cut -c1-190"""
+INSIDE = r"""for p in /proc/[0-9]*; do [ "$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)" = "sleep $1 " ] && n=${p#/proc/}; done
+set -- $(cat /proc/$n/stat); start=${22}
+echo "target $n label $(cat /proc/$n/attr/current) | self $(cat /proc/self/attr/current)"
+if [ "$MODE" = term ]; then kill -TERM $n; echo "kill rc=$?"; else /usr/local/bin/crewship-sidecar run-stop-process --pid $n --starttime $start; echo "helper rc=$?"; fi"""
 def podman_stop():
     if not os.environ.get('RUNTIME_KIND', '').startswith('podman'): return
+    log('versions', sh('. /etc/os-release; echo $PRETTY_NAME; podman --version; crun --version | head -1'))
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep 301; echo NEVER>>')); wait(lambda: alive(301), 60); time.sleep(2)
-    log('before stop', sh(PROBE, 60)); box = []; u = bg(lambda: box.append(cli('chat', 'stop', c, '--wait', '--timeout', '40s', js=False)))
-    for i in range(6): time.sleep(4); log('during stop %d' % i, 'alive', alive(301), sh(PROBE, 60))
-    u.join(); result('podman stop alone', box[0][0] == 0 and not alive(301), repr(box[0][1][-160:])); log('podman log', sh("sudo journalctl -u podman --no-pager -o cat | tail -25", 20)[-2500:]); sh("sudo pkill -f '^sleep 301$'"); t.join()
+    C = sh('sudo podman ps -q | head -1').strip(); open('/tmp/inside.sh', 'w').write(INSIDE); sh('sudo podman cp /tmp/inside.sh %s:/tmp/inside.sh' % C)
+    for mode, n in (('term', 777), ('helper', 778)):
+        sh('sudo podman exec -d -u 1001:1001 %s sleep %d' % (C, n)); wait(lambda: alive(n), 10)
+        out = sh('sudo podman exec -u 1001:1001 -e MODE=%s %s sh /tmp/inside.sh %d 2>&1' % (mode, C, n)); time.sleep(1)
+        result('signal from inside (%s)' % mode, not alive(n), repr(out[-500:]))
+        if alive(n): sh("sudo pkill -TERM -f '^sleep %d$'" % n); time.sleep(1); result('signal from the host (%s target)' % mode, not alive(n))
+    log('kernel', sh("sudo dmesg | grep -i 'apparmor=.DENIED' | grep -E 'signal|ptrace' | tail -4 | cut -c1-330"))
+    rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '40s', js=False)
+    result('podman stop alone', rc == 0 and not alive(301), repr(out[-300:])); sh("sudo pkill -f '^sleep 301$'"); t.join()
 def client_gone():
     c = new_chat('one'); p = subprocess.Popen(['crewship', '--server', BASE, 'run', 'one', '--chat', c, '--no-stream', '-q', '-p', 'RUN<<sleep 29; echo STILL-HERE>>'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     st = wait(lambda: alive(29), 60); time.sleep(3); p.kill(); p.wait(); time.sleep(5); kept = alive(29)
@@ -152,7 +163,7 @@ threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
 if ready(3) is None: print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
-if os.environ.get('TRIALS') == 'restart': safe(first_reply); safe(tools); safe(podman_stop); safe(short_limit)
+if os.environ.get('TRIALS') == 'signals': safe(first_reply); safe(podman_stop)
 elif os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
 elif os.environ.get('ACCOUNT'):
     for f in (first_reply, restart_in_work, client_gone): safe(f)

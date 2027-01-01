@@ -8,16 +8,18 @@ permissions:
   actions: read
 jobs:
   first-run:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.host }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker }
+          - { kind: podman-rootful, host: ubuntu-24.04 }
+          - { kind: podman-rootful, host: ubuntu-26.04 }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
+      TRIALS: signals
       ACCOUNT: ${{ matrix.account }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,6 +65,7 @@ jobs:
           (sudo docker ps -a || sudo podman ps -a || true) 2>/dev/null | head
           free -m; df -h / | tail -1
   first-run-rpm:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
