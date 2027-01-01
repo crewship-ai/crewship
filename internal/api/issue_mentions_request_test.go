@@ -70,11 +70,11 @@ func TestMention_AnAgentsCommentStaysQuoted(t *testing.T) {
 
 func TestMention_RequestNeedsTheAuthorsStandingNow(t *testing.T) {
 	for name, change := range map[string]string{
-		"made a viewer":      `UPDATE workspace_members SET role='VIEWER'`,
-		"made a guest":       `UPDATE workspace_members SET access_mode='restricted'`,
-		"removed":            `DELETE FROM workspace_members`,
-		"no stored origin":   `UPDATE mission_comments SET chat_origin_id=NULL`,
-		"another issue":      `INSERT INTO execution_origins SELECT 'elsewhere',workspace_id,'elsewhere',chat_id,trigger_message_id,json_set(human_authority,'$.resource_id','another-issue'),created_at FROM execution_origins LIMIT 1;
+		"made a viewer":    `UPDATE workspace_members SET role='VIEWER'`,
+		"made a guest":     `UPDATE workspace_members SET access_mode='restricted'`,
+		"removed":          `DELETE FROM workspace_members`,
+		"no stored origin": `UPDATE mission_comments SET chat_origin_id=NULL`,
+		"another issue": `INSERT INTO execution_origins SELECT 'elsewhere',workspace_id,'elsewhere',chat_id,trigger_message_id,json_set(human_authority,'$.resource_id','another-issue'),created_at FROM execution_origins LIMIT 1;
 			UPDATE mission_comments SET chat_origin_id='elsewhere'`,
 		"written as another": `UPDATE mission_comments SET author_id='somebody-else'`,
 		"written by agent":   `UPDATE mission_comments SET author_type='agent', author_id='agent-worker'`,
