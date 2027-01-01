@@ -91,8 +91,8 @@ func (o *Orchestrator) legacyRunStoppedOnce(ctx context.Context, location RunLoc
 // reasons of a capture that had already tried to end it: at the run's limit it
 // closes the output first, and so records an output error.
 func (o *Orchestrator) confirmProtectedRunStop(ctx context.Context, location RunLocation, run RunState, byPerson bool) (runoutput.Snapshot, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
+	// Each attempt runs several commands in the container, so they get rarer.
+	pause := 100 * time.Millisecond
 	var lastErr error
 	for {
 		stopped, err := o.StopRunAt(ctx, location)
@@ -110,7 +110,10 @@ func (o *Orchestrator) confirmProtectedRunStop(ctx context.Context, location Run
 		select {
 		case <-ctx.Done():
 			return runoutput.Snapshot{}, errors.Join(ctx.Err(), lastErr)
-		case <-ticker.C:
+		case <-time.After(pause):
+			if pause *= 2; pause > 2*time.Second {
+				pause = 2 * time.Second
+			}
 		}
 	}
 }
