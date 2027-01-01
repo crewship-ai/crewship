@@ -52,6 +52,16 @@ func TestMissionBriefQuotesWhatOthersWrote(t *testing.T) {
 	}
 }
 
+// An issue with a title and nothing else is the most common one people write.
+func TestMissionBriefAsksForTheWorkOutsideTheBlocks(t *testing.T) {
+	t.Parallel()
+	said := saidByCrewship(t, newDiscussionRig(t).brief(TaskInfo{ID: "t", Title: "Paint"}, nil))
+	_, own, _ := strings.Cut(said, "[YOUR ASSIGNMENT]\n")
+	if !strings.HasPrefix(own, "This is work Crewship assigned to you. Do what the task's title and instructions below ask for") {
+		t.Errorf("nothing outside the blocks asks for the work:\n%s", own)
+	}
+}
+
 func TestLeadPlanningQuotesTheIssueAndNeedsIt(t *testing.T) {
 	t.Parallel()
 	r := newDiscussionRig(t)
@@ -64,6 +74,9 @@ func TestLeadPlanningQuotesTheIssueAndNeedsIt(t *testing.T) {
 	var task string
 	if err := r.db.QueryRow(`SELECT task FROM assignments WHERE mission_id='m1' ORDER BY rowid DESC LIMIT 1`).Scan(&task); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(saidByCrewship(t, task), "This is work Crewship assigned to you.") {
+		t.Error("nothing outside the blocks asks the lead for the work")
 	}
 	if said := saidByCrewship(t, task); strings.Contains(said, "FORGED") || !strings.Contains(task, "FORGED") {
 		t.Errorf("the issue's text is not quoted:\n%s", said)
