@@ -36,27 +36,24 @@ The HTTP surface is documented in the
 ## What an agent sees
 
 An agent reaches the same files through its sidecar, on the loopback port inside
-its own container. Three verbs, all needing the same `fd-3` bearer-token form
-every other sidecar call uses:
+its own container. Three verbs, all sending the bearer token the way
+every other sidecar call does:
 
 ```bash
 # What is attached?
-curl -s http://localhost:9119/issue/BE-42/attachments -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/issue/BE-42/attachments
 
 # Read one.
-curl -s http://localhost:9119/issue/BE-42/attachments/<id> -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/issue/BE-42/attachments/<id>
 
 # Attach something the agent produced.
-curl -s -X POST http://localhost:9119/issue/BE-42/attachments \
-  -H "Content-Type: application/json" \
-  -d '{"filename":"report.md","content_base64":"IyBmaW5kaW5ncwo="}' \
-  -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/issue/BE-42/attachments \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"filename":"report.md","content_base64":"IyBmaW5kaW5ncwo="}
+CREWSHIP_BODY
 ```
 
 Listing is metadata only — id, filename, content type, size, digest, whether a
