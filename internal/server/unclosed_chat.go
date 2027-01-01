@@ -108,7 +108,7 @@ func (s *Server) closeUnclosedTurns(ctx context.Context) error {
 		}
 		t := turns[(start+i)%len(turns)]
 		s.unclosedTurnCursor = t.runID
-		if _, err := s.closeUnclosedTurn(ctx, t); err != nil {
+		if _, err := s.closeUnclosedTurn(ctx, t, false); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -117,8 +117,8 @@ func (s *Server) closeUnclosedTurns(ctx context.Context) error {
 
 // closeUnclosedTurn closes the turn of a run whose record proves that its agent
 // has ended. Any other record is only made fit for recovery and for a Stop,
-// which both have to prove that end first.
-func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn) (turnEnd, error) {
+// which both have to prove that end first. asked is set for a Stop.
+func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn, asked bool) (turnEnd, error) {
 	if !s.nobodyFinishes(t.runID, t.chatID, t.ended) {
 		return turnStillOpen, nil
 	}
@@ -133,7 +133,7 @@ func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn) (turnEnd
 	switch run.Status {
 	case "completed":
 		_, finished, err := s.savedReply(ctx, t.chatID, t.runID)
-		if err != nil {
+		if err != nil && !s.staysUnreadable(t.runID, asked) {
 			return turnStillOpen, err // not proof that there is no reply
 		}
 		if finished {
@@ -147,12 +147,22 @@ func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn) (turnEnd
 	case "cancelled":
 		end = turnStopped
 	case "running":
-		if _, inherited := s.inheritedChats.Load(t.runID); !inherited {
-			// This process lost the run. Nothing looks for it as long as its
-			// record says that somebody works on it.
-			return turnStillOpen, s.orchestrator.RecordLostRun(ctx, run)
+		if _, inherited := s.inheritedChats.Load(t.runID); inherited && run.AgentSlug != "" {
+			return turnStillOpen, nil // recovery looks for the agent
 		}
-		return turnStillOpen, nil
+		if run.StartingExecID != "" && !run.StartRuledOut {
+			// The agent may still start. Only a running record keeps it
+			// reserved, also after the next restart.
+			if s.container == nil {
+				return turnStillOpen, nil
+			}
+			if absent, err := orchestrator.ContainerRuntimeAbsent(ctx, s.container, run.ContainerID); err != nil || !absent {
+				return turnStillOpen, err
+			}
+		}
+		// This process lost the run, or cannot look for its agent. Nothing
+		// does as long as the record says that somebody works on it.
+		return turnStillOpen, s.orchestrator.RecordLostRun(ctx, run)
 	default:
 		return turnStillOpen, nil
 	}
@@ -181,6 +191,29 @@ func (s *Server) publishTurnEnd(chatID string) {
 	}
 }
 
+// How long a turn of a finished run waits for a chat that cannot be read. The
+// turn holds the other chats of the agent as well, so it may not wait for good.
+const (
+	unreadableReplyGrace     = 10 * time.Minute
+	unreadableReplyStopGrace = time.Minute
+)
+
+// staysUnreadable reports whether the chat of runID, which could not be read just
+// now, has been unreadable for so long that the result counts as not known. That
+// decision stays: the history and the chat are told the same.
+func (s *Server) staysUnreadable(runID string, asked bool) bool {
+	since, _ := s.unreadableReplies.LoadOrStore(runID, time.Now())
+	grace := unreadableReplyGrace
+	if asked {
+		grace = unreadableReplyStopGrace
+	}
+	if time.Since(since.(time.Time)) < grace {
+		return false
+	}
+	s.unreadableReplies.Store(runID, time.Time{})
+	return true
+}
+
 // savedReply looks for what the chat already shows of runID: any word about it,
 // and whether that is the whole reply. A word that recovery itself saved does not
 // count as shown: whoever saved it also tells the open pages about it.
@@ -192,6 +225,7 @@ func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, f
 	if err != nil {
 		return false, false, err
 	}
+	s.unreadableReplies.Delete(runID)
 	for _, m := range tail {
 		if m.RunID != runID || m.Role == conversation.RoleUser || m.Metadata != nil && isInterrupted(m.Metadata) {
 			continue
@@ -208,17 +242,19 @@ func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, f
 // crew's container: without a place nobody could ever prove the agent gone.
 // The name the agent had is not completed. Its session is called by it, and the
 // agent may have been renamed since, so a search by the present name could miss
-// an agent at work. Without the name only the end of its container counts, which
-// is how recovery treats a run that is not recorded as running.
+// an agent at work. Without the name only the end of its container counts. What a
+// damaged record still says about a start that is not confirmed is kept.
 func (s *Server) unclosedRecord(ctx context.Context, t unclosedTurn) (orchestrator.RunState, error) {
 	raw, err := s.state.Get(ctx, "agent_runs", t.runID)
 	if err != nil {
 		return orchestrator.RunState{}, err
 	}
 	var run orchestrator.RunState
-	if len(raw) == 0 || json.Unmarshal(raw, &run) != nil || run.ID != t.runID {
+	if len(raw) == 0 {
 		run = orchestrator.RunState{ID: t.runID, Status: "error"}
-	} else if run.ContainerID != "" && (run.AgentSlug != "" || run.Status == "error") && run.ChatID != "" && run.AgentID != "" && !run.StartedAt.IsZero() ||
+	} else if json.Unmarshal(raw, &run) != nil || run.ID != t.runID {
+		run = orchestrator.DamagedRun(t.runID, raw)
+	} else if run.ContainerID != "" && run.ChatID != "" && run.AgentID != "" && !run.StartedAt.IsZero() ||
 		run.Status != "running" && run.Status != "error" || run.StopJournalPending || run.StopOrigin != "" {
 		return run, nil
 	}
@@ -233,9 +269,6 @@ func (s *Server) unclosedRecord(ctx context.Context, t unclosedTurn) (orchestrat
 	fill(&run.ChatID, t.chatID)
 	if run.StartedAt.IsZero() {
 		run.StartedAt = t.startedAt
-	}
-	if run.AgentSlug == "" && run.Output == nil {
-		run.Status = "error"
 	}
 	if run.ContainerID == "" {
 		if run.ContainerID, err = s.crewContainer(ctx, t); err != nil {
@@ -323,7 +356,7 @@ func (s *Server) endUnclosedTurn(ctx context.Context, runID string) turnEnd {
 	turns, err := s.unclosedTurns(ctx, runID)
 	end := turnStillOpen
 	if err == nil && len(turns) == 1 {
-		end, err = s.closeUnclosedTurn(ctx, turns[0])
+		end, err = s.closeUnclosedTurn(ctx, turns[0], true)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) && s.logger != nil {
 		s.logger.Warn("close an open chat turn", "run_id", runID, "error", err)

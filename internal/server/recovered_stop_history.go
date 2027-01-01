@@ -188,7 +188,7 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 	if interruptedChat && !terminal && run.StopOrigin == orchestrator.DetachedConfirmedGoneOrigin && s.convStore != nil {
 		// What the chat is told depends on what it shows, and it is told once.
 		if chatID := s.recoveredChatID(ctx, run, workspace); chatID != "" {
-			if _, _, err := s.savedReply(ctx, chatID, run.ID); err != nil {
+			if _, _, err := s.savedReply(ctx, chatID, run.ID); err != nil && !s.staysUnreadable(run.ID, false) {
 				return err
 			}
 		}

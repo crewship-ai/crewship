@@ -93,6 +93,21 @@ func damagedStart(key string, raw []byte) (RunState, bool) {
 	return run, true
 }
 
+// DamagedRun is what a damaged record leaves of a run nobody works on any more.
+// It counts as over, unless its agent may still start: then it stays running,
+// which keeps the agent reserved. A record that does not say so is taken for such.
+func DamagedRun(key string, raw []byte) RunState {
+	run, readable := damagedStart(key, raw)
+	if !readable {
+		run.StartingExecID = unreadableExec
+	}
+	run.Status = "running"
+	if !startUnanswered(run) {
+		run.Status = "error"
+	}
+	return run
+}
+
 // unreadableExec stands for a process the runtime cannot be asked about.
 const unreadableExec = "?"
 
