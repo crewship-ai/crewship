@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider/bbolt"
@@ -21,7 +22,8 @@ import (
 
 // The parent owns the synthetic capture across two server processes.
 // The first is killed after admission. The replacement must block the next
-// turn until the late completion is projected exactly once.
+// turn until the late completion is projected exactly once, and the chat must
+// then show the whole reply once.
 func TestChatMidRunRestart(t *testing.T) {
 	ctx := t.Context()
 	const id = "msg_restart"
@@ -105,14 +107,19 @@ func TestChatMidRunRestart(t *testing.T) {
 	if os.Getenv("TEST_CHAT_PHASE") == "first" {
 		mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('retained-ws','Recovery','retained-ws')`)
 		mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('retained-agent','retained-ws','Agent','retained','RUNNING')`)
+		mustExec(t, s.db, `INSERT INTO chats(id,workspace_id,agent_id,mode,message_count) VALUES('chat','retained-ws','retained-agent','CHAT',1)`)
 		_, _, err = store.BeginHostChat(ctx, req)
 		require.NoError(t, err)
+		require.NoError(t, s.convStore.Append(ctx, "chat", conversation.Message{ID: "question", Role: conversation.RoleUser, Content: "question"}))
+		// What the observer had saved before the server died.
+		require.NoError(t, s.convStore.Append(ctx, "chat", conversation.Message{ID: "fragment", RunID: id, Role: conversation.RoleAssistant, Content: "late"}))
 		for _, phase := range []string{"request", "started"} {
 			require.NoError(t, store.HostChatPhase(ctx, id, phase))
 		}
 		identity, err := runoutput.ReadHostIdentity(filepath.Join(root, id))
 		require.NoError(t, err)
-		run := orchestrator.RunState{ID: id, ChatID: "chat", AgentID: req.AgentID, AgentSlug: "retained", WorkspaceID: req.WorkspaceID, ContainerID: "runtime", ExecID: "actual-exec", Status: "running", StartedAt: now, Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(root, id, "output"), Deadline: identity.Deadline, Adapter: "CODEX_CLI"}}
+		run := orchestrator.RunState{ID: id, ChatID: "chat", AgentID: req.AgentID, AgentSlug: "retained", WorkspaceID: req.WorkspaceID, ContainerID: "runtime", ExecID: "actual-exec", Status: "running", StartedAt: now, Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(root, id, "output"), Deadline: identity.Deadline, Adapter: "CODEX_CLI",
+			Secrets: orchestrator.ProveRunSecrets(orchestrator.AgentRunRequest{RunID: id})}}
 		raw, err := json.Marshal(run)
 		require.NoError(t, err)
 		require.NoError(t, state.Set(ctx, "agent_runs", id, raw))
@@ -143,6 +150,17 @@ func TestChatMidRunRestart(t *testing.T) {
 	require.Equal(t, "COMPLETED", p.Status)
 	require.Equal(t, "late answer", p.Result.Metadata["assignment_result"])
 	require.Equal(t, 1, recoveryTerminalCount(t, s, id))
+	messages, err := s.convStore.Read(ctx, "chat", 0, 0)
+	require.NoError(t, err)
+	require.Len(t, messages, 2, "the question and one reply, without the fragment")
+	require.Equal(t, "question", messages[0].ID)
+	require.Equal(t, conversation.RoleAssistant, messages[1].Role)
+	require.Equal(t, id, messages[1].RunID)
+	require.Equal(t, "late answer", messages[1].Content)
+	require.Empty(t, failureText(messages[1]))
+	var count int
+	require.NoError(t, s.db.QueryRow(`SELECT message_count FROM chats WHERE id='chat'`).Scan(&count))
+	require.Equal(t, 2, count)
 	_, _, err = store.BeginHostChat(ctx, next)
 	require.NoError(t, err)
 }
