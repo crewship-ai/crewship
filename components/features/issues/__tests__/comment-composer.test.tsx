@@ -25,6 +25,15 @@ function type(box: HTMLTextAreaElement, value: string) {
 }
 
 describe("CommentComposer", () => {
+  it("says when a working agent will read a plain comment, and not once one is mentioned", () => {
+    const { rerender } = render(<CommentComposer agents={AGENTS} onSubmit={vi.fn(async () => true)} />)
+    const note = () => screen.queryByText(/only the next time it starts/)
+    expect(note()).toBeNull()
+    rerender(<CommentComposer agents={AGENTS} onSubmit={vi.fn(async () => true)} agentWorking />)
+    expect(note()).not.toBeNull()
+    type(screen.getByRole("combobox") as HTMLTextAreaElement, "[@robin](crewship:agent/a_robin) look")
+    expect(note()).toBeNull()
+  })
   it("requires explicit sharing and resets it after a successful post", async () => {
     const onSubmit = vi.fn(async () => true)
     render(<CommentComposer agents={[]} onSubmit={onSubmit} allowGuestSharing guestProject={{id:"p1",name:"Client one"}} />)
