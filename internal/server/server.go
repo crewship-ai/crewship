@@ -83,6 +83,7 @@ type Server struct {
 	recoveredRuntimes       map[string]orchestrator.RunState
 	inheritedChats          sync.Map        // run ids of the turns an earlier process left open
 	announcedParked         map[string]bool // parked turns told to open pages; only the recovery loop uses it
+	unclosedTurnCursor      string          // the turn closeUnclosedTurns looked at last; only boot and then that loop use it
 	recoveredRuntimesCursor string
 	retainedOutputMu        sync.Mutex
 	retainedOutputCursor    string
