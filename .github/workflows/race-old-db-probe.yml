@@ -24,7 +24,7 @@ jobs:
           set -uo pipefail
           cp -r "$(go env GOCACHE)" "$RUNNER_TEMP/restored-cache" 2>/dev/null || mkdir -p "$RUNNER_TEMP/restored-cache"
           git worktree add -q "$RUNNER_TEMP/before" c3ca6c35795f220879f30111a3ad5cac1ef72bbd
-          git worktree add -q "$RUNNER_TEMP/after" b936aba6507cb310edf7c6d08a62fcc9cfa5e10f
+          git worktree add -q "$RUNNER_TEMP/after" cbc1a95e0b6d8b5625f06018b7091ef029b856ee
           for v in before after; do (cd "$RUNNER_TEMP/$v" && go test -race -c -o "$RUNNER_TEMP/$v.test" ./internal/api) || exit 1; done
           one() { # version, label, cache, tests
             local tmp; tmp=$(mktemp -d); cp -r "$3" "$tmp/gocache"
