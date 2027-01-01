@@ -48,6 +48,7 @@ type covRT struct {
 	listStatus         int                                             // 0 => 200
 	inspectBody        string                                          // GET /containers/{id}/json ("" => 404)
 	inspectStatus      int                                             // 0 => 200 (when inspectBody set)
+	inspectFn          func(call int) (string, int)                    // overrides inspectBody; called with f.mu held
 	networksStatus     int                                             // 0 => 200 list containing cfg network
 	networkName        string                                          // network reported by list
 	createFn           func(req container.CreateRequest) (string, int) // nil => ("cov-cid-...", 201)
@@ -77,6 +78,7 @@ type covRT struct {
 	execCreateCount int
 	volumeCreates   int
 	listCount       int // number of host-wide ContainerList calls
+	inspectCount    int // number of container inspects answered by inspectFn
 }
 
 func (f *covRT) handler() http.HandlerFunc {
@@ -279,6 +281,17 @@ func (f *covRT) handler() http.HandlerFunc {
 
 		// container inspect — must come after the more specific /json cases
 		case strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/json"):
+			if f.inspectFn != nil {
+				f.inspectCount++
+				body, status := f.inspectFn(f.inspectCount)
+				if status >= 400 {
+					http.Error(w, body, status)
+					return
+				}
+				jsonHdr()
+				_, _ = w.Write([]byte(body))
+				return
+			}
 			if f.inspectStatus >= 400 || f.inspectBody == "" {
 				st := f.inspectStatus
 				if st == 0 {

@@ -349,7 +349,13 @@ func TestContainerStart_StartFailureSurfaces(t *testing.T) {
 // `crew start` exists to fix in `crew provision`, so it must not be the
 // defect `crew start` ships with.
 func TestContainerStart_RefusesToClaimRunningWhenItIsNot(t *testing.T) {
-	cp := &startFakeProvider{statusState: "stopped"}
+	for _, state := range []string{"stopped", "stopping"} {
+		t.Run(state, func(t *testing.T) { refusesToClaimRunning(t, state) })
+	}
+}
+
+func refusesToClaimRunning(t *testing.T, state string) {
+	cp := &startFakeProvider{statusState: state}
 	h, wsID, crewID := startTestHandler(t, cp)
 	act := &startFakeActivity{}
 	h.SetActivityNoter(act)
