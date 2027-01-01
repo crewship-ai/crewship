@@ -144,5 +144,8 @@ func (v Variant) buildInMemory(ctx context.Context, path string, logger *slog.Lo
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	return database.SnapshotTo(ctx, db, path)
+	if err := database.SnapshotTo(ctx, db, path); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0600)
 }
