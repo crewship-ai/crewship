@@ -2,9 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,5 +150,88 @@ func TestRunAgentBackgroundLoopKeepsOwnershipWhileProcessMayLive(t *testing.T) {
 	t.Cleanup(func() { o.closeDetachedHold(h, true) })
 	if err := o.RunAgent(t.Context(), req, nil); !errors.Is(err, ErrAgentDetachedBusy) {
 		t.Fatalf("a second execution was let in: %v", err)
+	}
+}
+
+// Once the process is proven gone the run failed because of its loop. Only a person's own stop makes it cancelled.
+func TestRunAgentBackgroundLoopHeldOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stop       func(*testing.T, *Orchestrator, string)
+		exit       int
+		wantStatus string
+		wantOrigin string
+		wantAudit  string
+	}{
+		{name: "nobody else stopped it", exit: 143, wantStatus: "error", wantOrigin: "loop_detected", wantAudit: "agent.run.failed"},
+		{name: "it ended by itself meanwhile", exit: 0, wantStatus: "error", wantOrigin: "loop_detected", wantAudit: "agent.run.failed"},
+		{name: "a stored stop comes first", exit: 143, wantStatus: "cancelled", wantOrigin: RoutineStopOrigin, wantAudit: "agent.run.cancelled",
+			stop: func(t *testing.T, o *Orchestrator, runID string) {
+				if stored, err := o.storeStopRequest(runID, RoutineStopOrigin); err != nil || !stored {
+					t.Fatalf("stored=%v err=%v", stored, err)
+				}
+			}},
+		// A stop of the whole agent is known in memory before it reaches the record.
+		{name: "an announced stop comes first", exit: 143, wantStatus: "cancelled", wantOrigin: "agent_stop", wantAudit: "agent.run.cancelled",
+			stop: func(_ *testing.T, o *Orchestrator, runID string) { o.stopRequests.request(runID) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newMemState()
+			c := covNewRunContainer(covRunOpts{stream: pollingStream(claudePoll), agentRunning: true})
+			var gone atomic.Bool
+			inspect := c.inspect
+			c.inspect = func(id string) (bool, int, error) {
+				if id == "agent-exec" && gone.Load() {
+					return false, tc.exit, nil
+				}
+				return inspect(id)
+			}
+			o := New(c, state, covQuietLogger())
+			audit := &recordingAudit{}
+			o.SetAuditLog(audit)
+			o.SetDetachedExecMonitoring(time.Millisecond, 20*time.Millisecond)
+			req := covRunReq()
+			req.RunID = "loop-held-outcome"
+			if err := o.RunAgent(t.Context(), req, nil); !errors.Is(err, ErrDetachedStillRunning) {
+				t.Fatalf("err=%v", err)
+			}
+			if tc.stop != nil {
+				tc.stop(t, o, req.RunID)
+			}
+			c.tmuxMu.Lock()
+			c.tmuxStopOut = "SENT\nABSENT"
+			c.tmuxMu.Unlock()
+			gone.Store(true)
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, held := o.detachedHoldRunID(req.AgentID); !held {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the hold never ended")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			raw, err := state.Get(t.Context(), "agent_runs", req.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var run RunState
+			if err := json.Unmarshal(raw, &run); err != nil {
+				t.Fatal(err)
+			}
+			if run.Status != tc.wantStatus || run.StopOrigin != tc.wantOrigin || !run.StopJournalPending {
+				t.Errorf("status=%s origin=%s pending=%v, want %s/%s/true", run.Status, run.StopOrigin, run.StopJournalPending, tc.wantStatus, tc.wantOrigin)
+			}
+			var actions []string
+			for _, a := range audit.snapshot() {
+				if a.entityID == req.RunID && a.action != "agent.run.started" {
+					actions = append(actions, a.action)
+				}
+			}
+			if len(actions) != 1 || actions[0] != tc.wantAudit {
+				t.Errorf("audit=%v, want %s", actions, tc.wantAudit)
+			}
+		})
 	}
 }
