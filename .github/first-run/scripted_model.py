@@ -17,6 +17,10 @@ def plan(req):
     done = [text(m.get('content')) for m in msgs[last + 1:] if m['role'] == 'tool']
     say, run, use = (re.findall(k + r'<<(.*?)>>', user, re.S) for k in ('SAY', 'RUN', 'USE'))
     names = [t['name'] for t in tools]
+    # Earlier turns can be quoted in the prompt: only the newest instruction counts.
+    newest = max(((user.rfind(k + '<<'), k) for k in ('SAY', 'RUN', 'USE')), default=(-1, ''))[1]
+    if newest != 'RUN': run = []
+    if newest != 'USE': use = []
     LOG.write(json.dumps({'t': time.time(), 'user': user[-160:], 'results': len(done), 'tools': names}) + '\n')
     if done: return 'DONE:' + done[-1].strip()[-300:], None
     if tools and run:
@@ -27,6 +31,12 @@ def plan(req):
         suffix, _, args = use[-1].partition(' ')
         name = next((n for n in names if n.endswith(suffix)), None)
         if name: return None, (name, json.loads(args or '{}'))
+        ex = next((t for t in tools if t['name'] == 'execute'), None)
+        if ex:  # the agent CLI reaches other servers' tools through its code tool
+            found = re.findall(r'[A-Za-z_$][\w$.\[\]"-]*' + re.escape(suffix), ex.get('description', ''))
+            LOG.write(json.dumps({'execute': ex.get('description', '')[:6000], 'found': found[:5]}) + '\n')
+            path = found[0] if found else 'tools.' + suffix
+            return None, ('execute', {'code': 'return await ' + path + '(' + (args or '{}') + ')'})
         return 'NO-SUCH-TOOL:' + suffix + ' in ' + ','.join(names), None
     return (say[-1] if say else 'OK'), None
 class H(BaseHTTPRequestHandler):
