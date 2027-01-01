@@ -15,6 +15,12 @@ import (
 
 func artifactProjectFixture(t *testing.T) (*PageHandler, string, string, func(string, string, string, string) *httptest.ResponseRecorder) {
 	t.Helper()
+	h, ws, owner, _, call := artifactProjectFixtureWithToken(t)
+	return h, ws, owner, call
+}
+
+func artifactProjectFixtureWithToken(t *testing.T) (*PageHandler, string, string, string, func(string, string, string, string) *httptest.ResponseRecorder) {
+	t.Helper()
 	h, _, _, ws, owner := newPagesFixture(t)
 	h.db = artifactProjectFullDurability(t, h.db)
 	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
@@ -56,7 +62,7 @@ func artifactProjectFixture(t *testing.T) (*PageHandler, string, string, func(st
 		}
 		return w
 	}
-	return h, ws, owner, call
+	return h, ws, owner, token, call
 }
 func artifactProjectBody(base int, label string) string {
 	return fmt.Sprintf(`{"base_version":%d,"entrypoint":"index.html","files":[{"path":"index.html","media_type":"text/html","content":%q},{"path":"details.html","media_type":"text/html","content":"<h1 id=details>Details</h1><a href=settings.html>Settings</a>"},{"path":"settings.html","media_type":"text/html","content":"<h1 id=settings>Settings</h1><a href=index.html>Home</a>"}]}`, base, `<h1 id="hero">`+label+`</h1><a href="details.html">Details</a>`)
