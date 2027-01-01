@@ -2,7 +2,8 @@
 """Scripted stand-in for a chat-completions model. Deterministic on purpose.
 In the last user message:  RUN<<command>>  asks the agent's shell tool to run it,
 USE<<tool-suffix {json}>>  calls a tool by name suffix, SAY<<text>> answers.
-After the tool result it answers  DONE:<tool result>."""
+After the tool result it answers  DONE:<tool result>.
+BIG<<n>> writes n parts of 6 MB, one per step.  KNOW<<ab,cd>> says whether the prompt holds "abcd"."""
 import json, re, sys, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODELS = ['scripted'] + sys.argv[3:]
@@ -15,14 +16,17 @@ def plan(req):
     user = text(msgs[last]['content']) if last >= 0 else ''
     user = user.rsplit('[USER]', 1)[-1]
     done = [text(m.get('content')) for m in msgs[last + 1:] if m['role'] == 'tool']
-    say, run, use = (re.findall(k + r'<<(.*?)>>', user, re.S) for k in ('SAY', 'RUN', 'USE'))
+    say, run, use, big, know = (re.findall(k + r'<<(.*?)>>', user, re.S) for k in ('SAY', 'RUN', 'USE', 'BIG', 'KNOW'))
     names = [t['name'] for t in tools]
     # Earlier turns can be quoted in the prompt: only the newest instruction counts.
-    newest = max(((user.rfind(k + '<<'), k) for k in ('SAY', 'RUN', 'USE')), default=(-1, ''))[1]
+    newest = max(((user.rfind(k + '<<'), k) for k in ('SAY', 'RUN', 'USE', 'BIG', 'KNOW')), default=(-1, ''))[1]
     if newest != 'RUN': run = []
     if newest != 'USE': use = []
     LOG.write(json.dumps({'t': time.time(), 'user': user[-160:], 'results': len(done), 'tools': names}) + '\n')
-    if done: return 'DONE:' + done[-1].strip()[-300:], None
+    if newest == 'KNOW': return 'KNOWN' if know[-1].replace(',', '') in json.dumps(msgs) else 'UNKNOWN', None
+    shell = next((n for n in names if n in ('bash', 'shell')), None)
+    if newest == 'BIG' and shell and len(done) < int(big[-1]): return ('y' * 99 + '\n') * 62915, (shell, {'command': 'echo part-%d' % len(done), 'description': 'count'})
+    if done: return 'DONE:' + done[-1].strip()[-4000:], None
     if tools and run:
         name = next((n for n in names if n in ('bash', 'shell')), None)
         if name: return None, (name, {'command': run[-1], 'description': 'run the requested command', 'timeout': 900000})

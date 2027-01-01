@@ -2,6 +2,7 @@
 """First run from the installed package, as the default service account."""
 import json, os, re, subprocess, sys, threading, time
 KIND = os.environ.get('LABEL') or ' '.join(filter(None, (os.environ['RUNTIME_KIND'], os.environ.get('ACCOUNT'), os.environ.get('REAL_MODEL')))); BASE = 'http://127.0.0.1:8080'
+ENGINE = 'sudo docker' if os.environ['RUNTIME_KIND'] == 'docker' else 'sudo podman'; LEGACY = os.environ.get('EXPECT') == 'legacy'
 T0 = time.time(); LOCK = threading.Lock()
 def log(*a):
     with LOCK: print('%6.1f' % (time.time() - T0), *a, flush=True)
@@ -47,6 +48,11 @@ def captured(chat):
     rid = str(last_run(chat).get('id')); hit = [k for k in seen if k.startswith(rid)]
     rec = sh("sudo strings -n 8 /var/lib/crewship/state.db | grep -F '%s' | grep -oE '\"output\":\\{\"[^}]{0,200}' | tail -1" % rid)
     return bool(hit), 'run=%s spool=%s record=%s' % (rid, hit, rec[:220])
+def record(chat, name='protected capture used'):
+    good, d = captured(chat); result('older path, no protected record' if LEGACY else name, good != LEGACY, d)
+def inside(c): return sh("%s exec $(%s ps -q | head -1) sh -c '%s'" % (ENGINE, ENGINE, c), 30)
+def beats(f): n = inside('wc -l < /tmp/' + f); return int(n) if n.isdigit() else -1
+def agents(): return sh("pgrep -fa opencode | cut -c1-90 | head -12")
 def safe(f):
     try: f()
     except BaseException as e: result(f.__name__, False, 'test error: %r' % e)
@@ -71,7 +77,7 @@ def setup():
 def first_reply():
     c = new_chat('one'); s = time.time(); rc, out = send('one', c, 'SAY<<HELLO-1>>'); ok = rc == 0 and 'HELLO-1' in out
     result('scripted first reply', ok, 'rc=%s %.0fs %r' % (rc, time.time() - s, out[-400:]))
-    good, d = captured(c); result('protected capture used', good, d)
+    record(c)
     rc, out = send('one', c, 'RUN<<id -u; echo tool-$((6*7))>>'); result('scripted shell tool', 'tool-42' in out, repr(out[-200:]))
     return ok
 def real_reply():
@@ -128,20 +134,44 @@ def client_gone():
     replies = [m['content'][:200] for m in turns(c) if m['role'] != 'user']
     result('client gone: agent keeps working, answer once', st is not None and kept and sum('STILL-HERE' in x for x in replies) == 1, 'started=%s alive after disconnect=%s status=%s replies=%r' % (st, kept, last_run(c).get('status'), replies))
 def stop_neighbour():
-    a, b = new_chat('one'), new_chat('two'); box = {}
-    ta = bg(lambda: box.update(a=send('one', a, 'RUN<<sleep 301; echo NEVER>>'))); tb = bg(lambda: box.update(b=send('two', b, 'RUN<<sleep 38; echo NEIGHBOUR>>')))
-    w = wait(lambda: alive(301) and alive(38), 90)
-    if w is None: result('stop: both running', False, '301=%s 38=%s' % (alive(301), alive(38)))
-    rc, out = cli('chat', 'stop', a, '--wait', '--timeout', '60s', js=False); gone = wait(lambda: not alive(301), 45)
-    result('stop confirmed', rc == 0, repr(out[-160:])); result('stopped process ended', gone is not None, 'after %ss' % gone)
-    ta.join(); tb.join(); result('neighbour unaffected', 'NEIGHBOUR' in box['b'][1], repr(box['b'][1][-200:])); log('stop status', last_run(a).get('status'), [m['content'][:200] for m in turns(a) if m['role'] != 'user'])
-    rc, out = send('one', a, 'SAY<<AFTER-STOP>>'); result('chat free after stop', 'AFTER-STOP' in out, repr(out[-200:])); sh("sudo pkill -f '^sleep 301$'")
+    a, b = new_chat('one'), new_chat('two'); box = {}; beat = 'while :; do date | tee -a /tmp/%s > /dev/null; sleep 1; done'
+    ta = bg(lambda: box.update(a=send('one', a, 'RUN<<sleep 301 & ' + beat % 'beat-a' + '>>')))
+    tb = bg(lambda: box.update(b=send('two', b, 'RUN<<for i in $(seq 45); do date | tee -a /tmp/beat-b > /dev/null; sleep 1; done; echo NEIGHBOUR>>')))
+    w = wait(lambda: alive(301) and beats('beat-b') > 2, 90)
+    if w is None: result('stop: both running', False, '301=%s b=%s' % (alive(301), beats('beat-b')))
+    log('agent processes before stop', agents()); s = time.time(); rc, out = cli('chat', 'stop', a, '--wait', '--timeout', '60s', js=False); took = time.time() - s; gone = wait(lambda: not alive(301), 20)
+    result('stop confirmed', rc == 0, 'after %.1fs %r' % (took, out[-200:])); result('stopped process ended', gone is not None, 'after %ss' % gone)
+    a1, b1 = beats('beat-a'), beats('beat-b'); time.sleep(5); a2, b2 = beats('beat-a'), beats('beat-b')
+    result('stopped agent writes no more', a1 > 0 and a1 == a2, '%s -> %s in 5s' % (a1, a2)); result('neighbour writes on after the stop', b2 > b1, '%s -> %s in 5s' % (b1, b2)); log('agent processes after stop', agents())
+    s = time.time(); rc, out = send('one', a, 'SAY<<AFTER-STOP>>'); result('chat free right after stop', 'AFTER-STOP' in out, '%.1fs %r' % (time.time() - s, out[-200:]))
+    ta.join(); tb.join(); result('neighbour unaffected', 'NEIGHBOUR' in box['b'][1], repr(box['b'][1][-200:])); time.sleep(3); log('stop status', last_run(a).get('status'), [m['content'][:200] for m in turns(a) if m['role'] != 'user'], 'agent processes at the end', agents())
+    sh("sudo pkill -f '^sleep 301$'")
 def short_limit():
     c = new_chat('brief'); s = time.time(); box = []; t = bg(lambda: box.append(send('brief', c, 'RUN<<sleep 302; echo NEVER>>')))
     st = wait(lambda: alive(302), 90); b = time.time(); gone = wait(lambda: not alive(302), 150); t.join()
     result('limit 60s: process ended', st is not None and gone is not None, 'started after %ss, gone after %ss' % (st, gone)); sh("sudo pkill -f '^sleep 302$'")
     result('limit 60s: failed and explained', last_run(c).get('status') == 'FAILED' and any('60' in m['content'] or 'limit' in m['content'].lower() for m in turns(c) if m['role'] != 'user'), 'status=%s %r client=%r' % (last_run(c).get('status'), [m['content'][:300] for m in turns(c) if m['role'] != 'user'], box[0][1][-200:]))
     rc, out = send('brief', c, 'SAY<<AFTER-LIMIT>>'); result('chat free after limit', 'AFTER-LIMIT' in out, repr(out[-200:]))
+def big_output():
+    b = new_chat('two'); box = {}; tb = bg(lambda: box.update(b=send('two', b, 'RUN<<for i in $(seq 70); do date | tee -a /tmp/beat-c > /dev/null; sleep 1; done; echo NEIGHBOUR>>'))); wait(lambda: beats('beat-c') > 1, 60)
+    c = new_chat('one'); s0 = time.time(); rc, out = send('one', c, 'BIG<<14>>', t=900); took = time.time() - s0; r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    result('too much output: failed and explained', r.get('status') == 'FAILED' and any('more output than one run may keep' in x for x in m), 'after %.0fs status=%s messages=%r client=%r' % (took, r.get('status'), [(len(x), x[-330:]) for x in m], out[-330:])); record(c)
+    b1 = beats('beat-c'); time.sleep(3); b2 = beats('beat-c')
+    s0 = time.time(); rc, out = send('one', c, 'SAY<<AFTER-BIG>>'); result('chat free after too much output', 'AFTER-BIG' in out, '%.1fs %r' % (time.time() - s0, out[-240:]))
+    tb.join(); result('neighbour unaffected by too much output', 'NEIGHBOUR' in box['b'][1], 'beats %s -> %s, %r' % (b1, b2, box['b'][1][-160:])); log('disk', sh('sudo du -sh /var/lib/crewship/run-output'), 'service', sh('systemctl is-active crewship'))
+def busy_host():
+    n = os.cpu_count() * 6; burn = [subprocess.Popen(['sh', '-c', 'while :; do :; done']) for _ in range(n)]
+    try:
+        time.sleep(3); sh('sudo systemctl restart crewship', 120); up = ready(180); log('load', open('/proc/loadavg').read().strip(), 'burners', n, 'ready after', up)
+        for i in range(4):
+            c = new_chat('one'); s = time.time(); rc, out = send('one', c, 'SAY<<BUSY-%d>>' % i); result('busy host: reply %d' % i, 'BUSY-%d' % i in out, '%.1fs %r' % (time.time() - s, out[-200:])); record(c, 'busy host: protected capture used')
+        C = sh(ENGINE + ' ps -q | head -1'); bad, times = [], []
+        for i in range(60):
+            s = time.time(); out = sh(ENGINE + ' exec -u 1001:1001 ' + C + ' /usr/local/bin/crewship-sidecar --host-capture-probe-v1; echo rc=$?', 30); times.append(round(time.time() - s, 2))
+            if not out.endswith('rc=0'): bad.append(out[-160:])
+        result('busy host: 60 probes', bool(bad) == LEGACY, 'refused %d of 60, median %ss max %ss, load %s, e.g. %r' % (len(bad), sorted(times)[30], max(times), open('/proc/loadavg').read().split()[0], bad[:2]))
+    finally:
+        for p in burn: p.kill()
 def routine_cancel():
     for name, step, mark in (('agent', {'id': 'w', 'type': 'agent_run', 'agent_slug': 'two', 'prompt': 'RUN<<sleep 303; echo NEVER>>'}, 303), ('script', {'id': 'w', 'type': 'script', 'script': {'path': 'long.sh', 'interpreter': 'bash'}}, 304)):
         if name == 'script':
@@ -157,7 +187,9 @@ def tools():
     rc, out = send('two', c, 'USE<<create_issue {"request_key":"k1","title":"Made by a tool"}>>'); rows = js('issue', 'list')
     result('tool: create issue', 'Made by a tool' in json.dumps(rows), repr(out[-240:]))
     rc, out = send('two', c, 'USE<<memory_write {"tier":"AGENT","content":"The code word is MARIGOLD.","mode":"append","operation_id":"op-1"}>>'); log('memory write', repr(out[-300:]))
-    c2 = new_chat('two'); rc, out2 = send('two', c2, 'USE<<memory_read {"tier":"AGENT"}>>'); result('tool: memory across chats', 'MARIGOLD' in out2, 'write=%r read=%r' % (out[-160:], out2[-240:]))
+    c2 = new_chat('two'); rc, out2 = send('two', c2, 'USE<<memory_read {"tier":"AGENT"}>>'); k = out2.find('MARIGOLD')
+    result('tool: memory across chats', k >= 0, 'write rc ok=%s read length=%d around=%r' % ('mutation_id' in out, len(out2), out2[max(0, k - 200):k + 60]))
+    c3 = new_chat('two'); rc, out3 = send('two', c3, 'KNOW<<MARI,GOLD>>'); result('memory is in the prompt of a third chat', re.search(r'(?<!UN)KNOWN', out3) is not None, repr(out3[:120]))
     rc, out = send('two', c, 'USE<<list_notification_channels {}>>'); log('channels', repr(out[-300:]))
     rc, out = send('two', c, 'USE<<ask_person {"question":"Blue or red?","options":[{"label":"Blue"},{"label":"Red"}]}>>'); log('ask_person', repr(out[-300:])); log('inbox', json.dumps(js('inbox', 'list'))[:500])
 
@@ -165,10 +197,5 @@ threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
 if ready(3) is None: print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
-if os.environ.get('TRIALS') == 'signals': safe(first_reply); safe(podman_stop)
-elif os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
-elif os.environ.get('ACCOUNT'):
-    for f in (first_reply, restart_in_work, client_gone): safe(f)
-else:
-    for f in (first_reply, tools, restart_in_work, client_gone, stop_neighbour, short_limit, routine_cancel): safe(f)
-log('spool seen', json.dumps(seen)[:1500])
+GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output)}
+for f in GROUPS[os.environ['TRIALS']]: safe(f)

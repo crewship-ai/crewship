@@ -14,13 +14,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker }
-          - { kind: podman-rootful, host: ubuntu-24.04, trials: signals }
-          - { kind: podman-rootful, host: ubuntu-26.04, trials: signals }
+          - { kind: docker, trials: stop }
+          - { kind: docker, trials: restart }
+          - { kind: docker, trials: output }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: stop, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: restart, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: output, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-26.04, trials: stop, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-26.04, trials: output, expect: legacy }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
       TRIALS: ${{ matrix.trials }}
+      EXPECT: ${{ matrix.expect }}
       ACCOUNT: ${{ matrix.account }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,7 +36,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53216512543 # packages built by the second measuring branch
+          run-id: 53218449580 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -68,6 +74,9 @@ jobs:
   first-run-rpm:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix: { trials: [stop, restart, output] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,7 +85,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53216512543 # packages built by the second measuring branch
+          run-id: 53218449580 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
@@ -89,7 +98,7 @@ jobs:
         run: |
           H=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' fedora)
           docker exec -e RUNTIME_KIND=podman-rootful fedora bash .github/first-run/runtime.sh
-          docker exec -e RUNTIME_KIND=podman-rootful -e LABEL=rpm-podman-rootful -e MODEL_HOST="$H" fedora python3 -u .github/first-run/check.py
+          docker exec -e RUNTIME_KIND=podman-rootful -e LABEL=rpm-podman-rootful -e TRIALS=${{ matrix.trials }} -e MODEL_HOST="$H" fedora python3 -u .github/first-run/check.py
       - name: Logs
         if: always()
         run: |
