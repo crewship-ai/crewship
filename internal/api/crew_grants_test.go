@@ -179,7 +179,10 @@ func TestCrewGrantMemberPolicyAPIAtomicRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &WorkspaceHandler{db: db, logger: newTestLogger()}
-	for _, rights := range [][]access.Right{{{Kind: "crew", ID: "shared", Operation: "use"}}, {}} {
+	seedAgentRow(t, db, "scout", workspace, "shared", "Scout", "scout", "AGENT")
+	use := access.Right{Kind: "crew", ID: "shared", Operation: "use"}
+	chat := access.Right{Kind: "agent", ID: "scout", Operation: "chat"}
+	for _, rights := range [][]access.Right{{use}, {use, chat}, {chat}, {}} {
 		p.Rights = rights
 		p.GrantDetails = nil
 		data, err := json.Marshal(p)
@@ -200,6 +203,35 @@ func TestCrewGrantMemberPolicyAPIAtomicRoundTrip(t *testing.T) {
 		}
 		if len(got.Rights) != len(rights) || got.Revision <= p.Revision {
 			t.Fatal("lost crew policy or revision")
+		}
+		// Access overview must follow the saved revision, including the final removal.
+		read := crewGrantRequest(owner, workspace, "GET", "/", nil)
+		read.SetPathValue("workspaceId", workspace)
+		read.SetPathValue("memberId", "crew-guest")
+		overview := httptest.NewRecorder()
+		h.GetMemberEffectiveAccess(overview, read)
+		var result memberEffectiveAccess
+		if overview.Code != http.StatusOK {
+			t.Fatalf("effective access: %d %s", overview.Code, overview.Body.String())
+		}
+		if err := json.Unmarshal(overview.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.ID != got.ID || result.Revision != got.Revision || len(result.Decisions) != len(rights) {
+			t.Fatalf("overview after saving %v at revision %d: %+v", rights, got.Revision, result)
+		}
+		decisions := make(map[access.Right]memberAccessDecision)
+		for _, d := range result.Decisions {
+			decisions[d.Right] = d
+		}
+		for _, right := range rights {
+			d := decisions[right]
+			if right == use && (d.Name != "Shared" || d.State != "allowed" || !strings.Contains(d.Reason, "Crew Use")) {
+				t.Errorf("crew share: %+v", d)
+			}
+			if right == chat && (d.Name != "Scout" || d.State != "conditional" || !strings.Contains(d.Reason, "Chat")) {
+				t.Errorf("direct Chat: %+v", d)
+			}
 		}
 		p = got
 	}
