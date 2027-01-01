@@ -603,6 +603,8 @@ type RunOutputState struct {
 	// output: its ownership could never be verified. It is not a projection
 	// acknowledgement, and the output is never replayed after it is set.
 	Unprojected string `json:"unprojected,omitempty"`
+	// Secrets lets recovery prove that it can mask every secret of the run.
+	Secrets *RunSecretProof `json:"secrets,omitempty"`
 }
 
 // AgentEvent is a streaming event emitted during an agent run, such as text

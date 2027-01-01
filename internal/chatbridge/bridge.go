@@ -39,6 +39,9 @@ import (
 // generic-error copy style used elsewhere in the chat stream.
 const noOutputChatMessage = "The agent returned no output — try again"
 
+// NoOutputChatMessage is the same copy for a turn that restart recovery closes.
+const NoOutputChatMessage = noOutputChatMessage
+
 // ledgerWriteTimeout bounds the terminal bookkeeping writes that must outlive
 // the turn's own context — the paymaster ledger write, and the CANCELLED
 // branch's run-status/transcript writes. Both run after the agent has stopped,

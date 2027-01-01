@@ -80,6 +80,11 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 			return
 		}
 	}
+	if s.recoveredReplySaved(ctx, chatID, runID) {
+		// Recovery got as far as the reply, which says more than this notice.
+		s.publishRecoveredReply(ctx, chatID, runID)
+		return
+	}
 	if err := s.convStore.Append(ctx, chatID, conversation.Message{
 		ID:        fmt.Sprintf("msg_recovery_%s", runID),
 		AgentID:   agentID,
@@ -113,6 +118,10 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 // counts as no message.
 func (s *Server) markStoppedReply(ctx context.Context, chatID, agentID, runID string) {
 	saved := map[string]any{"run_id": runID, chatbridge.InterruptedMetadataKey: true}
+	if s.recoveredReplySaved(ctx, chatID, runID) {
+		s.publishRecoveredReply(ctx, chatID, runID)
+		return
+	}
 	tail, err := s.convStore.ReadTail(ctx, chatID, 20)
 	marked := false // the earlier server may have got as far as that
 	for _, m := range tail {
@@ -168,6 +177,9 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 			s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)
 		}
 		return false, ""
+	}
+	if s.settleFinishedCapture(ctx, runID) {
+		return false, ws.CancelReasonEnded
 	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)
 	ended := errors.Is(err, orchestrator.ErrRunEndedUnstopped)

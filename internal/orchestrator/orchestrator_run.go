@@ -619,7 +619,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			deadlineSecs = 1800
 		}
 		req.durableDeadline = time.Now().Add(time.Duration(deadlineSecs) * time.Second)
-		runState.Output = &RunOutputState{Version: 2, Directory: filepath.Join(req.HostOutputDir, req.RunID, "output"), Deadline: req.durableDeadline, Adapter: req.CLIAdapter}
+		runState.Output = &RunOutputState{Version: 2, Directory: filepath.Join(req.HostOutputDir, req.RunID, "output"), Deadline: req.durableDeadline, Adapter: req.CLIAdapter, Secrets: ProveRunSecrets(req)}
 	}
 
 	cred := o.selectCredential(req.Credentials)
