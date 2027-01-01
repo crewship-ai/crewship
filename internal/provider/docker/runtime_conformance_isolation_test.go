@@ -47,6 +47,7 @@ func TestRuntimeConformanceSidecarIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build crew container config: %v", err)
 	}
+	hostCfg.SecurityOpt = diagSecurityOpt(hostCfg.SecurityOpt)
 	created, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hostCfg, Name: name})
 	if err != nil {
 		t.Fatalf("%s rejected the crew container: %v", p.detected.Runtime, err)

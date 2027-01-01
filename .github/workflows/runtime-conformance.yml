@@ -208,29 +208,40 @@ jobs:
           DIAG_PROBES=/tmp/probes go test -tags conformance -run '^TestDiagWriteProbes$' -v -count=1 ./internal/orchestrator/
           DIAG_PROBES=/tmp/probes go test -tags conformance -run '^TestDiagProcfs$' -v -count=1 ./internal/provider/docker/
 
-      - name: Diagnosis, AppArmor rules compared (rootful)
+      - name: Diagnosis, stacked AppArmor label (rootful)
         if: always() && matrix.mode == 'rootful'
         run: |
-          echo "== ptrace rules in the runtime's own template"
-          grep -a -oE '(ptrace|signal) \([a-z, ]+\) peer=[^,]{1,80},' "$(command -v podman)" | sort -u || true
-          sudo grep -E 'containers|podman|crun' /sys/kernel/security/apparmor/profiles || true
-          for kind in "narrow:ptrace (trace,read)" "full:ptrace (trace,read,tracedby,readby)"; do
-            name="crewship-diag-${kind%%:*}"
+          for kind in plain stacked; do
+            name="crewship-diag-$kind"
             {
               echo '#include <tunables/global>'
               echo "profile $name flags=(attach_disconnected,mediate_deleted) {"
               echo '  #include <abstractions/base>'
-              printf '  %s,\n' network capability file umount signal
-              echo "  ${kind#*:} peer=$name,"
+              printf '  %s,\n' network capability file umount
+              echo '  signal (receive) peer=unconfined,'
+              echo '  signal (receive) peer=crun,'
+              echo '  signal (receive) peer=podman,'
+              echo "  signal (send,receive) peer=$name,"
+              echo "  ptrace (trace,read) peer=$name,"
+              if [ "$kind" = stacked ]; then
+                echo "  signal (send,receive) peer=\"$name//&crun\","
+                echo "  ptrace (trace,read) peer=\"$name//&crun\","
+              fi
               echo '}'
             } | sudo tee "/tmp/$name"
             sudo apparmor_parser -Kr "/tmp/$name"
           done
-          for profile in unconfined crewship-diag-narrow crewship-diag-full; do
-            DIAG_APPARMOR=$profile DIAG_PROBES=/tmp/probes go test -tags conformance -run '^TestDiagProcfs$' -v -count=1 ./internal/provider/docker/ || true
-          done
+          run() { go test -tags conformance -run "$1" -v -count=1 ./internal/provider/docker/ || true; }
+          export DIAG_PROBES=/tmp/probes
+          DIAG_VARIANT=default-profile-without-nnp DIAG_PRIVILEGES=1 run '^TestDiagProcfs$'
+          DIAG_VARIANT=plain-profile DIAG_APPARMOR=crewship-diag-plain run '^TestDiagProcfs$'
+          DIAG_VARIANT=stacked-profile DIAG_APPARMOR=crewship-diag-stacked run '^TestDiagProcfs$'
+          echo "== isolation test, stacked-profile"
+          DIAG_APPARMOR=crewship-diag-stacked run '^TestRuntimeConformanceSidecarIsolation$'
+          echo "== isolation test, unconfined"
+          DIAG_APPARMOR=unconfined run '^TestRuntimeConformanceSidecarIsolation$'
           echo "== kernel refusals"
-          { sudo journalctl -k --no-pager 2>/dev/null; sudo cat /var/log/audit/audit.log 2>/dev/null; } | grep 'apparmor="DENIED"' | grep -oE 'operation="[a-z_]+"|profile="[^"]+"|requested_mask="[^"]+"|denied_mask="[^"]+"|peer="[^"]+"|signal=[a-z]+' | paste -sd' ' | sed 's/ operation=/\noperation=/g' | sort | uniq -c | sort -rn | head -40
+          { sudo journalctl -k --no-pager 2>/dev/null; sudo cat /var/log/audit/audit.log 2>/dev/null; } | grep 'apparmor="DENIED"' | grep -oE 'operation="[a-z_]+"|profile="[^"]+"|requested_mask="[^"]+"|peer="[^"]+"|signal=[a-z]+' | paste -sd' ' | sed 's/ operation=/\noperation=/g' | sort | uniq -c | sort -rn | head -40
 
   # ── A nightly nobody notices is worth nothing ──
   #

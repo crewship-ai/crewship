@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,17 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
+
+// diagSecurityOpt applies the one difference a diagnosis run asks for.
+func diagSecurityOpt(opts []string) []string {
+	if os.Getenv("DIAG_PRIVILEGES") != "" {
+		opts = slices.DeleteFunc(slices.Clone(opts), func(o string) bool { return strings.HasPrefix(o, "no-new-privileges") })
+	}
+	if profile := os.Getenv("DIAG_APPARMOR"); profile != "" {
+		opts = append(opts, "apparmor="+profile)
+	}
+	return opts
+}
 
 // TestDiagProcfs reports what one uid may read of its own processes in a real
 // crew container, and whether the product's Stop finds a command that left the
@@ -43,10 +55,8 @@ func TestDiagProcfs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile := os.Getenv("DIAG_APPARMOR")
-	if profile != "" {
-		hostCfg.SecurityOpt = append(hostCfg.SecurityOpt, "apparmor="+profile)
-	}
+	profile := os.Getenv("DIAG_VARIANT")
+	hostCfg.SecurityOpt = diagSecurityOpt(hostCfg.SecurityOpt)
 	created, err := p.client.ContainerCreate(ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hostCfg, Name: name})
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +81,7 @@ func TestDiagProcfs(t *testing.T) {
 		}
 		defer res.Reader.Close()
 		out, err := io.ReadAll(res.Reader)
-		t.Logf("DIAG profile=%q %s: %s (err %v)", profile, what, strings.Join(strings.Fields(string(out)), " "), err)
+		t.Logf("DIAG variant=%q %s: %s (err %v)", profile, what, strings.Join(strings.Fields(string(out)), " "), err)
 	}
 	probe := func(file string) string {
 		t.Helper()
