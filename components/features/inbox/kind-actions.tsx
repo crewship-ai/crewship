@@ -627,6 +627,12 @@ export function KindActions({
         return (
           <div className={DOCK_ROW}>
             {refusalNote}
+            {keeperCommand && (
+              <p id="keeper-command-hidden" className="basis-full text-body text-muted-foreground">
+                The command is not shown here, because it may quote a private chat. Ask the person who works with this agent what it
+                runs before you approve.
+              </p>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -638,7 +644,7 @@ export function KindActions({
             <Button
               size="sm"
               disabled={disabled || busy !== null || approveBlocked}
-              aria-describedby={approveReasonId}
+              aria-describedby={[approveReasonId, keeperCommand && "keeper-command-hidden"].filter(Boolean).join(" ") || undefined}
               onClick={() => void resolveKeeper("approve")}
             >
               {busy === "approve" ? "Approving…" : "Approve"}

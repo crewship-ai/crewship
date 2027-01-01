@@ -60,7 +60,7 @@ func TestEscalatedCommandAsksAPersonInTheInbox(t *testing.T) {
 				}
 			}
 
-			if rec := resolveDecision(t, h, ws, asked.RequestID, decision, "user-approver"); rec.Code != http.StatusOK {
+			if rec := resolveDecision(t, h, ws, asked.RequestID, decision, "user-approver"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), keeperCommandHidden) || strings.Contains(rec.Body.String(), "MARK") {
 				t.Fatalf("decide: %d %s", rec.Code, rec.Body)
 			}
 			if got := inboxOf("OWNER", "user-approver"); strings.Contains(got, asked.RequestID) {

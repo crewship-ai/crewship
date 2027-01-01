@@ -13,6 +13,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/keeper"
 )
 
+// keeperCommandHidden is what a person who decides about a command is told, here
+// and beside the buttons of the Inbox card.
+const keeperCommandHidden = "The command is not shown here, because it may quote a private chat. " +
+	"Ask the person who works with this agent what it runs before you approve."
+
 // HandleResolve is POST /api/v1/admin/keeper/requests/{requestId}/resolve —
 // a person ruling on an escalation.
 //
@@ -323,10 +328,15 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		Summary: fmt.Sprintf("credential escalation resolved as %s for agent %s", decision, agentID),
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"request_id": reqID,
-		"decision":   decision,
-		"reason":     reason,
-		"decided_at": now,
-	})
+	answer := map[string]any{
+		"request_id":   reqID,
+		"request_type": requestType,
+		"decision":     decision,
+		"reason":       reason,
+		"decided_at":   now,
+	}
+	if requestType == string(keeper.RequestTypeExecute) {
+		answer["notice"] = keeperCommandHidden
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
