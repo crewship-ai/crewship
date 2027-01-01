@@ -113,16 +113,6 @@ func storageUnit(rel string) string {
 	return parts[0]
 }
 
-// resolveAbs is resolve for the one consumer that cannot take a relative path
-// and a root: fsnotify watches a directory by name, not by descriptor.
-func (p *Provider) resolveAbs(path string) (string, error) {
-	rel, err := p.resolve(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(p.basePath, rel), nil
-}
-
 // openRoot resolves path and opens a traversal-resistant handle on the base
 // directory. The caller operates on the returned base-relative path via the
 // Root's methods and must Close the Root.
