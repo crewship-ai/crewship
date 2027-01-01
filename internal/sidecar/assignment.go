@@ -33,6 +33,9 @@ type assignRequest struct {
 	// crew id, on every request; the sidecar just stops pretending the
 	// caller's own crew is the only possible destination.
 	Crew string `json:"crew,omitempty"`
+	// OperationKey names this hand-over within the caller's run. A repeated
+	// call with the same key returns the assignment the first one created.
+	OperationKey string `json:"operation_key,omitempty"`
 }
 
 // handleAssign handles POST /assign from an agent delegating work.
@@ -79,7 +82,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sourceRunID, _, sourceOK := s.issueOperationOrigin(w, r, "")
+	sourceRunID, operationKey, sourceOK := s.issueOperationOrigin(w, r, req.OperationKey)
 	if !sourceOK {
 		return
 	}
@@ -121,6 +124,9 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request) {
 		"actor_agent_id": actorAgentID,
 		"source_run_id":  sourceRunID,
 	}
+	if operationKey != "" {
+		body["operation_key"] = operationKey
+	}
 	bodyJSON, err := json.Marshal(body)
 	if err != nil {
 		writeJSONResponse(w, http.StatusInternalServerError, map[string]string{"error": "failed to serialize request"})
@@ -128,6 +134,21 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.proxyIPCJSON(w, r, http.MethodPost, "/api/v1/internal/assignments", "assignment", bodyJSON)
+}
+
+// fenceAssignmentResult marks what the other agent wrote as data for the agent
+// that reads it. Ids, the status and the times stay as they are.
+func fenceAssignmentResult(raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw
+	}
+	fenceObjectFieldsAs("assignment_result", obj, []string{"result_summary", "error_message"})
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // handleResults handles GET /results/{assignment_id} from lead agents.
@@ -157,5 +178,5 @@ func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 	// it, closing the cross-workspace IDOR on the assignment row.
 	q := url.Values{}
 	q.Set("workspace_id", s.ipc.WorkspaceID)
-	s.proxyIPCJSON(w, r, http.MethodGet, "/api/v1/internal/assignments/"+url.PathEscape(assignmentID)+"?"+q.Encode(), "results", nil)
+	s.proxyToAPIFiltered(w, r, http.MethodGet, "/api/v1/internal/assignments/"+url.PathEscape(assignmentID)+"?"+q.Encode(), fenceAssignmentResult)
 }

@@ -82,11 +82,11 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
     When available, the `memory.search` MCP tool lets the agent look beyond the initial prompt budget. The tool resolves the acting agent from its token. To try it manually, send a JSON-RPC `tools/call` request to the sidecar's memory MCP endpoint.
 
     ```bash
-    curl -sX POST localhost:9119/mcp/memory \
-      -H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN" \
-      -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
-           "params":{"name":"memory.search",
-                     "arguments":{"q":"PostgreSQL migration strategy","limit":5}}}'
+    printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+      curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/mcp/memory \
+      -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+    {"jsonrpc":"2.0","id":1,"method":"tools/call", "params":{"name":"memory.search", "arguments":{"q":"PostgreSQL migration strategy","limit":5}}}
+    CREWSHIP_BODY
     ```
 
     This works for **every** crew member: the transport resolves the acting agent from the token and searches that agent's own tier (plus the crew tier). Omit `tier` to search everything accessible.
@@ -95,9 +95,11 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
       The legacy `POST /memory/search` route works the same way for every crew member — it resolves the acting agent from its own token and searches that agent's tier, not always the sidecar's boot agent (see the note at the end of [Searching Memory](#3-searching-memory)).
 
       ```bash
-      curl -sX POST localhost:9119/memory/search \
-        -H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN" \
-        -d '{"query": "PostgreSQL migration strategy", "scope": "both", "limit": 5}'
+      printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+        curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
+        -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+      {"query": "PostgreSQL migration strategy", "scope": "both", "limit": 5}
+      CREWSHIP_BODY
       ```
 
       `scope` is one of `agent`, `crew`, `both`. With `both`, results from the two engines are merged and sorted by BM25 score, each carrying its origin. (RRF fusion of sparse + dense scores applies on the `hybrid=true` path, when an embedding model is configured — not to the default `both` merge.)
@@ -620,19 +622,25 @@ see the note at the end of this section.
 
 ```bash
 # Search personal memory only
-curl localhost:9119/memory/search \
-  -H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN" \
-  -d '{"query": "PostgreSQL", "scope": "agent"}'
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"query": "PostgreSQL", "scope": "agent"}
+CREWSHIP_BODY
 
 # Search crew shared memory
-curl localhost:9119/memory/search \
-  -H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN" \
-  -d '{"query": "deployment", "scope": "crew"}'
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"query": "deployment", "scope": "crew"}
+CREWSHIP_BODY
 
 # Search both (merged by relevance)
-curl localhost:9119/memory/search \
-  -H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN" \
-  -d '{"query": "database", "scope": "both"}'
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"query": "database", "scope": "both"}
+CREWSHIP_BODY
 ```
 
 <Warning>

@@ -471,13 +471,20 @@ Crews are isolated by default. A **crew link** (Settings → Crew links, or `cre
 what lets one hand work to another; it is created by a workspace admin and enforced server-side on
 every dispatch, message and shared-file access.
 
-A lead assigns across a link by naming the crew:
+An agent hands a task over with the `assign_task` tool of the `crewship-issues` MCP server and reads
+the outcome with `get_assignment_result`. To assign across a link, name the crew in `crew`. The
+`request_key` names the task within the run: when a call gets no answer, repeating it with the same key
+returns the same assignment and starts nothing twice. What the other agent wrote arrives marked as
+untrusted text.
+
+Without MCP, the same call goes to the sidecar:
 
 ```bash
-curl -s -X POST http://localhost:9119/assign \
-  -H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"crew":"ops","target":"morgan","task":"page the on-call"}'
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/assign \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"crew":"ops","target":"morgan","task":"page the on-call","operation_key":"page-1"}
+CREWSHIP_BODY
 ```
 
 Omit `crew` for your own crew. Results come back from `/results/{assignment_id}` either way, and
@@ -667,8 +674,8 @@ The host resolves current crew membership for assignments and peer queries. An a
 ## Sidecar API for the issue board
 
 Agents are participants on the issue board, not just reporters. Every verb below
-runs on the same sidecar proxy and is authenticated the same way (bearer token on
-file descriptor 3 — never on a command line), the `GET`s included.
+runs on the same sidecar proxy and is authenticated the same way (bearer token
+piped to curl — never on a command line), the `GET`s included.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -712,13 +719,11 @@ blank the assignee. Status changes must follow the board's workflow; an illegal
 jump comes back `400` naming the transition it refused.
 
 ```bash
-curl -s -X PATCH http://localhost:9119/issue/ENG-42 \
-  -H "Content-Type: application/json" \
-  -K /dev/fd/3 --data @- 3<<AUTH <<'JSON'
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/issue/ENG-42 -X PATCH \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"status":"IN_PROGRESS","estimate":3,"due_date":"2026-09-01"}
-JSON
+CREWSHIP_BODY
 ```
 
 ### Splitting an issue into sub-issues

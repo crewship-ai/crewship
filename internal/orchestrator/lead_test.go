@@ -53,7 +53,7 @@ func TestBuildLeadContext(t *testing.T) {
 			},
 			wantContains: []string{
 				"localhost:9119/query",
-				"localhost:9119/standup",
+				"localhost:9119'/standup",
 				"quick question",
 				"standup summary",
 			},

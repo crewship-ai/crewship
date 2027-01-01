@@ -10,7 +10,7 @@ import (
 // Every agent learns where linked crews' deliveries land and how to deliver
 // one; a lead with links also sees the command next to its links.
 func TestPromptsDescribeCrewFileDelivery(t *testing.T) {
-	for _, want := range []string{"/crew/shared/incoming/<their crew slug>/", "curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<their crew slug>/files"} {
+	for _, want := range []string{"/crew/shared/incoming/<their crew slug>/", "/connections/<their crew slug>/files", "-F path=<name> -F file=@<file>"} {
 		if !strings.Contains(crewshipSystemPreamble, want) {
 			t.Errorf("system preamble lacks %q", want)
 		}
