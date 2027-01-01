@@ -1,0 +1,194 @@
+//go:build linux
+
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/provider/bbolt"
+)
+
+// protectedCancelRun is one run of the real detached capture whose agent works
+// until somebody stops its exact exec.
+type protectedCancelRun struct {
+	o          *Orchestrator
+	p          *runAgentHostProvider
+	req        AgentRunRequest
+	stopPath   string
+	completion string
+}
+
+func newProtectedCancelRun(t *testing.T, id string) *protectedCancelRun {
+	t.Helper()
+	requireProtectedHostTestUID(t)
+	state, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { state.Close() })
+	outputRoot := runAgentHostOutputRoot(t)
+	r := &protectedCancelRun{stopPath: filepath.Join(t.TempDir(), "stop-exact-exec"), completion: filepath.Join(t.TempDir(), "complete")}
+	r.p = &runAgentHostProvider{covContainer: covNewRunContainer(covRunOpts{}), stopPath: r.stopPath, completionPath: r.completion, providerStopReceipt: true}
+	r.o = New(r.p, state, covQuietLogger())
+	r.o.ipcToken = "fixture-key"
+	r.o.SetHostOutputRoot(outputRoot)
+	r.o.detachedPollInterval = 5 * time.Millisecond
+	r.req = covRunReq()
+	r.req.RunID = id
+	t.Cleanup(func() {
+		_ = os.WriteFile(r.stopPath, []byte("cleanup"), 0600)
+		awaitRunAgentHostFixtureCompletion(t, r.completion, time.Now().Add(10*time.Second))
+	})
+	return r
+}
+
+func (r *protectedCancelRun) stopped() bool {
+	_, err := os.Stat(r.stopPath)
+	return err == nil
+}
+
+func (r *protectedCancelRun) held() bool {
+	_, held := r.o.detachedHoldRunID(r.req.AgentID)
+	return held
+}
+
+func (r *protectedCancelRun) status(t *testing.T) string {
+	t.Helper()
+	raw, err := r.o.state.Get(t.Context(), "agent_runs", r.req.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run RunState
+	if err := json.Unmarshal(raw, &run); err != nil {
+		t.Fatal(err)
+	}
+	return run.Status
+}
+
+// A cancelled routine step, or a caller that gave up, ends the run's context and
+// says nothing else. The agent must not work on behind a run that reads as cancelled.
+func TestHostRunAgentCancelStopsTheAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fails int64
+	}{{"at once", 0}, {"after refused attempts", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newProtectedCancelRun(t, "host-cancelled")
+			r.p.stopsToFail.Store(tc.fails)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r.req.OnExecStarted = func(string) { cancel() }
+			var exits []int
+			r.req.OnExecTerminal = func(code int) { exits = append(exits, code) }
+			err := r.o.RunAgent(ctx, r.req, nil)
+			if !r.stopped() {
+				t.Fatalf("the agent works on after the cancellation: %v", err)
+			}
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrHostCaptureUnconfirmed) || errors.Is(err, ErrExecutionStopConfirmed) {
+				t.Fatalf("cancelled run returned %v", err)
+			}
+			if r.held() || r.status(t) != "cancelled" || len(exits) != 1 || exits[0] != 143 {
+				t.Fatalf("held=%v status=%s exits=%v", r.held(), r.status(t), exits)
+			}
+		})
+	}
+}
+
+// The capture helper ends a run at its limit with one attempt. When that one
+// fails, the server has to end the agent.
+func TestHostRunAgentLimitStopsTheAgent(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-limit")
+	r.p.helperStopFails = true
+	r.p.stopsToFail.Store(2)
+	r.req.TimeoutSecs = 2
+	err := r.o.RunAgent(t.Context(), r.req, nil)
+	if !r.stopped() {
+		t.Fatalf("the agent works on after its limit: %v", err)
+	}
+	var limit *RunOutputError
+	if !errors.As(err, &limit) || limit.DeadlineSource != RunDeadlineAgent || errors.Is(err, ErrHostCaptureUnconfirmed) {
+		t.Fatalf("run at its limit returned %v", err)
+	}
+	if r.held() || r.status(t) != "error" {
+		t.Fatalf("held=%v status=%s", r.held(), r.status(t))
+	}
+}
+
+// A server that goes down leaves the agent at work for the next one.
+func TestHostRunAgentServerLeavesTheAgentAtWork(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-server-leaves")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.req.OnExecStarted = func(string) { r.o.LeaveRuns(); cancel() }
+	if err := r.o.RunAgent(ctx, r.req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) {
+		t.Fatalf("run of a leaving server returned %v", err)
+	}
+	time.Sleep(200 * time.Millisecond) // many polls of its hold
+	if r.stopped() || !r.held() || r.status(t) != "running" {
+		t.Fatalf("stopped=%v held=%v status=%s", r.stopped(), r.held(), r.status(t))
+	}
+}
+
+// A stop nobody could confirm keeps the agent taken, and is tried again.
+func TestHostRunAgentUnconfirmedCancelIsRepeated(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-cancel-unconfirmed")
+	r.p.stopsToFail.Store(1 << 30)
+	r.o.protectedStopWait = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.req.OnExecStarted = func(string) { cancel() }
+	err := r.o.RunAgent(ctx, r.req, nil)
+	if !errors.Is(err, ErrHostCaptureUnconfirmed) || !errors.Is(err, ErrStopNotConfirmed) {
+		t.Fatalf("unconfirmed stop returned %v", err)
+	}
+	if r.stopped() || !r.held() || r.status(t) != "running" {
+		t.Fatalf("stopped=%v held=%v status=%s", r.stopped(), r.held(), r.status(t))
+	}
+	r.p.stopsToFail.Store(0)
+	deadline := time.Now().Add(5 * time.Second)
+	for r.held() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent was never stopped: stopped=%v", r.stopped())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !r.stopped() {
+		t.Fatal("the agent was released while it works")
+	}
+}
+
+// An agent that had finished before the stop reached it keeps its result.
+func TestHostRunAgentCancelKeepsAFinishedResult(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-cancel-finished")
+	r.p.stopPath, r.p.delay = "", true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.req.OnExecStarted = func(string) { cancel() }
+	if err := r.o.RunAgent(ctx, r.req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) || errors.Is(err, ErrStopNotConfirmed) {
+		t.Fatalf("finished run returned %v", err)
+	}
+	raw, err := r.o.state.Get(t.Context(), "agent_runs", r.req.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run RunState
+	if err := json.Unmarshal(raw, &run); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := r.o.ReadRetainedRunResult(t.Context(), run)
+	if err != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" || snapshot.Result.ExitCode != 0 {
+		t.Fatalf("result=%+v %v", snapshot, err)
+	}
+	if err := r.o.AcknowledgeRetainedRunResult(t.Context(), run, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.status(t); got != "completed" {
+		t.Fatalf("finished run stored as %s", got)
+	}
+}

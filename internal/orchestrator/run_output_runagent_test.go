@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func init() {
 		CompletionPath      string `json:"completion_path"`
 		StopPath            string `json:"stop_path"`
 		ProviderStopReceipt bool   `json:"provider_stop_receipt"`
+		HelperStopFails     bool   `json:"helper_stop_fails"`
 	}
 	parseErr := json.Unmarshal(input.Authority, &fixture)
 	if err != nil || parseErr != nil || !fixture.TestFixture {
@@ -43,8 +45,8 @@ func init() {
 	if fixture.ProviderStopReceipt {
 		stopDirectory = input.Directory
 	}
-	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory})
-	if err != nil {
+	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory, stopFails: fixture.HelperStopFails})
+	if err != nil && !fixture.HelperStopFails {
 		os.Exit(125)
 	}
 	// Terminal output precedes capacity settlement; signal only after all capture writes finish.
@@ -61,6 +63,7 @@ type runAgentHostExecutor struct {
 	delay         bool
 	stopPath      string
 	stopDirectory string
+	stopFails     bool
 }
 
 func runAgentHostOutputRoot(t *testing.T) string {
@@ -124,6 +127,9 @@ func (e runAgentHostExecutor) Stop(_ context.Context, id string) error {
 	if id != "host-heavy-exec" {
 		return errors.New("wrong execution identity")
 	}
+	if e.stopFails {
+		return errors.New("the runtime did not take the stop")
+	}
 	if e.stopPath != "" {
 		if e.stopDirectory != "" {
 			if err := runoutput.RequestHostStop(e.stopDirectory); err != nil {
@@ -149,6 +155,8 @@ type runAgentHostProvider struct {
 	completionPath      string
 	stopPath            string
 	providerStopReceipt bool
+	helperStopFails     bool
+	stopsToFail         atomic.Int64 // of the server's own stops
 }
 
 func (*runAgentHostProvider) SupportsHostCapture() bool { return true }
@@ -160,6 +168,7 @@ func (p *runAgentHostProvider) PrepareHostCapture(_ context.Context, cfg provide
 	p.prepared = append(p.prepared, cfg)
 	fixture := map[string]any{"test_fixture": true, "delay": p.delay}
 	fixture["polling"] = p.polling
+	fixture["helper_stop_fails"] = p.helperStopFails
 	fixture["provider_stop_receipt"] = p.providerStopReceipt
 	if p.stopPath != "" {
 		fixture["stop_path"] = p.stopPath
@@ -176,7 +185,7 @@ func (p *runAgentHostProvider) RestoreHostCapture(input runoutput.HostInput, _ s
 		if p.providerStopReceipt {
 			stopDirectory = input.Directory
 		}
-		return runAgentHostExecutor{stopPath: p.stopPath, stopDirectory: stopDirectory}, io.NopCloser(strings.NewReader("")), nil
+		return runAgentHostExecutor{stopPath: p.stopPath, stopDirectory: stopDirectory, stopFails: p.stopsToFail.Add(-1) >= 0}, io.NopCloser(strings.NewReader("")), nil
 	}
 	return nil, nil, errors.New("completed fixture must not restore")
 }
