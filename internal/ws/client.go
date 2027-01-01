@@ -477,6 +477,12 @@ const agentBusySavedNotice = "Your message is saved. The agent is busy with anot
 // the server or its crew has no run place left (ErrServerCapacity).
 const serverCapacityNotice = "The server has no free place to run agents right now (its run limit is reached). Please try again in a moment."
 
+// crewCapacityNotice and crewCapacitySavedNotice say the same of a full crew.
+const (
+	crewCapacityNotice      = "This crew already runs as many agents as it can at once. Wait until one of them finishes, or ask an admin to raise the crew's memory or agent limit."
+	crewCapacitySavedNotice = "Your message is saved but did not run yet: this crew already runs as many agents as it can at once. Send it again when one of them finishes, or ask an admin to raise the crew's memory or agent limit."
+)
+
 // serverCapacitySavedNotice answers such a send that was saved and marked not run.
 const serverCapacitySavedNotice = "Your message is saved. The server has no free place to run agents right now, so it did not run yet. Send it again in a moment."
 
@@ -1123,7 +1129,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				if privateError == "" {
 					privateError = "The form could not be sent. Your answers have not been saved."
 				}
-				if errors.Is(err, ErrServerCapacity) {
+				if errors.Is(err, ErrCrewCapacity) {
+					privateError = crewCapacityNotice
+				} else if errors.Is(err, ErrServerCapacity) {
 					privateError = serverCapacityNotice
 				} else if errors.Is(err, ErrAgentBusy) {
 					privateError = agentBusyNotice
@@ -1180,6 +1188,10 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					// tells the person the server, not the agent, is full.
 					meta["code"] = ServerCapacityCode
 					notice, savedNotice = serverCapacityNotice, serverCapacitySavedNotice
+					if errors.Is(err, ErrCrewCapacity) {
+						meta[CapacityScopeKey] = CapacityScopeCrew
+						notice, savedNotice = crewCapacityNotice, crewCapacitySavedNotice
+					}
 				}
 				var saved *MessageNotRun
 				if errors.As(err, &saved) {

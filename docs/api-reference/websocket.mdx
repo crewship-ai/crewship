@@ -711,7 +711,9 @@ credential waits change, and as the answer to `queue_list`:
 - `held_reason` is present when `queued` messages do not start although
   nothing runs in the chat. They still start on their own once it clears.
   `model_credential_missing`: a message of this chat waits for a model
-  credential (see `credential_waits`) and the queue runs after it. Treat an
+  credential (see `credential_waits`) and the queue runs after it.
+  `crew_capacity` and `server_capacity`: the agent is free, but its crew or the
+  server has no free place to run it. Treat an
   unknown value as a generic wait for the agent.
 - The queue survives a server restart. A chat whose messages waited only for
   their agent (it worked elsewhere, or the chat's last run had ended

@@ -121,6 +121,18 @@ var ErrAgentBusy = errors.New("agent already has a live run")
 // working; readers that name the cause to a person check this first.
 var ErrServerCapacity = errors.New("no free run place on the server")
 
+// ErrCrewCapacity refines ErrServerCapacity: the server has a place, but the
+// agent's crew already runs as many agents as it can at once.
+var ErrCrewCapacity = errors.New("no free run place in the crew")
+
+// CapacityScopeKey is set beside ServerCapacityCode to CapacityScopeCrew when
+// the crew, not the server, is full. The code stays the same, so an older client
+// settles the send as before.
+const (
+	CapacityScopeKey  = "capacity_scope"
+	CapacityScopeCrew = "crew"
+)
+
 // HeldForReconciliationCode names, on the wire, a busy refusal whose agent or
 // chat is held by a work item parked for reconciliation (HeldForReconciliation).
 const HeldForReconciliationCode = "held_for_reconciliation"

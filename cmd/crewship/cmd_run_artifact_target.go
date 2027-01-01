@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -93,10 +94,37 @@ func isServerCapacity(meta any) bool {
 	return metaStr(eventMeta(meta), "code") == wsproto.ServerCapacityCode
 }
 
+// isCrewCapacity reports a capacity refusal where only the crew is full.
+func isCrewCapacity(meta any) bool {
+	return isServerCapacity(meta) && metaStr(eventMeta(meta), wsproto.CapacityScopeKey) == wsproto.CapacityScopeCrew
+}
+
+// sendRefused reads the frame that answers a refused send: type "error" on the
+// chat's or the agent's channel. The connection stays open, and when the chat is
+// working, the next frames are somebody else's answer. A frame without a channel
+// announces that the connection closes (cli.CloseReason).
+func sendRefused(msg *cli.WSMessage) (error, bool) {
+	if msg == nil || msg.Type != "error" || msg.Channel == "" {
+		return nil, false
+	}
+	reason, _ := cli.CloseReason(msg)
+	reason = sanitizeTerminal(reason)
+	if strings.Contains(reason, "already being processed") {
+		return agentBusyError("the agent is still answering in this chat, so your message was not sent. Send it again when it has finished, or add --queue-if-busy to run it next"), true
+	}
+	return fmt.Errorf("the server refused the message: %s", reason), true
+}
+
 // busyRefusal is the stderr label, the notice and the error for an
 // agent_busy frame. Both refusals exit with ExitBusy (retry later); the
-// wording says whether the agent or the server was full.
-func busyRefusal(notice string, serverFull bool) (label, text string, err error) {
+// wording says whether the agent, its crew or the server was full.
+func busyRefusal(notice string, serverFull, crewFull bool) (label, text string, err error) {
+	if crewFull {
+		if notice == "" {
+			notice = "the crew already runs as many agents as it can at once"
+		}
+		return "[crew full]", notice, cli.WithExitCode(fmt.Errorf("crew at capacity: %s", notice), cli.ExitBusy)
+	}
 	if serverFull {
 		if notice == "" {
 			notice = "the server has no free place to run agents right now"

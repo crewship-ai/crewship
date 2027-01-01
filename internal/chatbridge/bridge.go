@@ -1711,10 +1711,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// did not pick yields to an older waiting chat like it would to a busy
 	// agent, and waits in the mailbox for its turn.
 	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
-	admitted, serverFull := !mailboxOwed, false
+	admitted, full := !mailboxOwed, ledgerOpen
 	if admitted && usesHostChatAdmission(ctx, info) {
 		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
-		switch b.ledgerAdmission(ctx, info.AgentID, chatID, canWait) {
+		switch verdict := b.ledgerAdmission(ctx, info.AgentID, chatID, canWait); verdict {
 		case ledgerOpen:
 		case ledgerSessionBusy:
 			// The chat's own previous turn still holds its session
@@ -1723,8 +1723,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// mailbox; a direct send goes on, and BeginHostChat refuses it
 			// with the explicit session message below (create durable run).
 			admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
-		case ledgerServerFull:
-			admitted, serverFull = false, true
+		case ledgerServerFull, ledgerCrewFull:
+			admitted, full = false, verdict
 		default:
 			admitted = false
 		}
@@ -1778,8 +1778,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// The agent is free but the server or its crew has no run place
 		// (F11): say so, since waiting for the agent would not help. The
 		// refusal still matches ErrAgentBusy for callers that only retry.
-		if serverFull {
-			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, ws.ErrServerCapacity, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+		if full != ledgerOpen {
+			cause, reason := capacityRefusal(full)
+			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, cause, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 			return refusal
 		}
 		// A work item parked for reconciliation does not free the agent on
@@ -2458,15 +2459,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				streamFn(ws.ChatEvent{Type: "error", Content: sessionNotice, Metadata: withNotRun(eventMeta, kept)})
 				return refusal
 			}
-			serverFull := verdict == ledgerServerFull
 			b.waitInMailbox(info.AgentID, chatID)
 			turn.mailboxAgent = info.AgentID
-			if serverFull {
-				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, ws.ErrServerCapacity, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+			if verdict == ledgerServerFull || verdict == ledgerCrewFull {
+				cause, reason := capacityRefusal(verdict)
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, cause, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 				if errors.Is(refusal, ErrArtifactConsentStale) {
 					return refusal
 				}
-				streamFn(ws.ChatEvent{Type: "error", Content: "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", Metadata: withNotRun(map[string]any{"code": ws.ServerCapacityCode}, kept)})
+				notice, eventMeta := "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", map[string]any{"code": ws.ServerCapacityCode}
+				if verdict == ledgerCrewFull {
+					notice, eventMeta[ws.CapacityScopeKey] = reason, ws.CapacityScopeCrew
+				}
+				streamFn(ws.ChatEvent{Type: "error", Content: notice, Metadata: withNotRun(eventMeta, kept)})
 				return refusal
 			}
 			busyReason := busyMessageReason(notRunAgentBusyReason, hasArtifactRefs)

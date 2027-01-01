@@ -553,7 +553,8 @@ when the agent is free.
 Under the table the command explains what holds the queue:
 
 - `held_reason` `model_credential_missing`: queued messages run after the
-  chat's message that waits for a model credential.
+  chat's message that waits for a model credential. `crew_capacity` or
+  `server_capacity`: they wait for a free place in the crew or on the server.
 - A paused item's `not_run_reason`: `authority_revoked` (its author lost
   access), `authority_required` (its author must confirm access again) or
   `author_busy` (its author's previous message was still running).
