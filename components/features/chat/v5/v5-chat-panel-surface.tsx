@@ -395,7 +395,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to its participants and to workspace owners, admins and managers. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
       composer={hideComposer ? null : (
-        <AttachmentAudienceContext.Provider value={agentMeta?.current_user_can_share_files && agentMeta.crew?.name ? { crewName: agentMeta.crew.name } : null}>
+        <AttachmentAudienceContext.Provider value={agentMeta?.current_user_can_share_files && agentMeta.crew_id && agentMeta.crew?.name ? { crewId: agentMeta.crew_id, crewName: agentMeta.crew.name } : null}>
         <AgentWithoutCrewContext.Provider value={agentMeta?.crew_id === null}>
         {isPrivate && canChat && <div className={`${V5_COLUMN} pb-2`}><PrivateChatNote userId={currentUserId} /></div>}
         <V5Composer

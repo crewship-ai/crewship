@@ -315,7 +315,7 @@ test.describe("short chat viewport", () => {
       await whole("Files shared with crew")
       await (await reach("Keep in this chat")).tap()
       await expect(line).toHaveAttribute("data-audience", "chat")
-      await whole("Not shared, but crew agents can still open these files")
+      await whole("Files stay in this chat; agent copies may not")
       await reach("Share with crew")
     })
   })

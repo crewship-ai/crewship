@@ -59,3 +59,19 @@ it("says before sending that an agent without a crew can't read the file", () =>
   fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "q3.csv")] } })
   expect(screen.getByText(/isn't in a crew, so it can't run or read files/)).toBeInTheDocument()
 })
+
+it("keeps the text and the file, and sends nothing, when a sign-in page answers the upload", async () => {
+  const messages: unknown[] = []
+  vi.mocked(apiFetch).mockImplementation(async (_url, init) => {
+    const body = (init as RequestInit | undefined)?.body
+    if (body instanceof FormData) return new Response("<html>Sign in</html>", { status: 200 })
+    if (body) messages.push(body)
+    return new Response(JSON.stringify({ chat_id: "c1", message_id: "m1", state: "sent", attachments: [] }), { status: 201 })
+  })
+  render(page())
+  fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "q3.csv")] } })
+  expect(await fail()).toHaveTextContent("q3.csv is not attached (the answer didn't come from Crewship; sign in again or check your proxy)")
+  expect(messages).toEqual([])
+  expect(box()).toHaveValue("Plan the offsite")
+  expect(screen.getByRole("button", { name: "Remove q3.csv" })).toBeInTheDocument()
+})

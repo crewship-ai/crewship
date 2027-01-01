@@ -103,6 +103,29 @@ describe("FirstSend (N5, N5a, N5b)", () => {
     expect(importWorkbook).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ["a sign-in page", () => new Response("<html>Sign in</html>", { status: 200 }), /a\.csv is not attached \(the answer didn't come from Crewship; sign in again or check your proxy\)/],
+    ["an answer without the file", () => new Response(JSON.stringify({ chat_id: "c1", state: "prepared", attachments: [] }), { status: 201 }), /a\.csv is not attached/],
+  ])("sends no message when the file's upload got %s, and the next Send attaches it", async (_name, answer, message) => {
+    const sent: string[] = []
+    let uploads = 0
+    vi.mocked(apiFetch).mockImplementation(async (_url, init) => {
+      const body = (init as RequestInit).body
+      if (body instanceof FormData) return ++uploads === 1 ? answer() : new Response(JSON.stringify({ chat_id: "c1", state: "prepared", attachments: [{ id: "1", filename: "a.csv", path: "attachments/c1/1/a.csv" }] }), { status: 201 })
+      sent.push(JSON.parse(String(body)).content)
+      return new Response(JSON.stringify({ chat_id: "c1", message_id: "m1", state: "sent", attachments: [] }), { status: 201 })
+    })
+    const fs = new FirstSend(undefined, noSleep)
+    const input = { workspaceId: "w", agentId: "a", text: "Read it", files: [new File(["x"], "a.csv")] }
+    const failure = await fs.send(input).catch((e) => e)
+    expect(failure).toBeInstanceOf(ChatStartError)
+    expect(failure.message).toMatch(message)
+    expect(sent).toEqual([])
+    await expect(fs.send(input)).resolves.toMatchObject({ messageId: "m1" })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain("attachments/c1/1/a.csv")
+  })
+
   it("asks again while the server is still sending", async () => {
     const start = vi.fn<(req: ChatStartRequest) => Promise<ChatStartResult>>()
       .mockResolvedValueOnce(ok({ state: "sending" }))

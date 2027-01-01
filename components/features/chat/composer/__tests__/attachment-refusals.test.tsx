@@ -14,18 +14,20 @@ import { useComposerStore } from "@/stores/composer-store"
 const { AttachmentAudienceContext, useAttachmentAudience } = audience
 const K = "user-test::ws-test::sess-1"
 const list = () => useComposerStore.getState().attachments[K] ?? []
-const crew = { crewName: "Finance" }
+const crew = { crewId: "c1", crewName: "Finance" }
 
 const html = (status: number) => new Response("<html>Sign in</html>", { status, headers: { "Content-Type": "text/html" } })
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
 const stored = () => json(201, { path: "attachments/sess-1/a.csv", agent_path: "" })
 
 let shares: unknown[] = []
+let crews: unknown[] = []
 function answer(...answers: Array<() => Response | Promise<Response>>) {
   let n = 0
   global.fetch = vi.fn((url: unknown, init?: RequestInit) => {
     if (String(url).includes("/token/refresh")) return Promise.resolve(json(200, {}))
     shares.push((init?.body as FormData).get("share"))
+    crews.push((init?.body as FormData).get("share_crew_id"))
     return Promise.resolve(answers[Math.min(n++, answers.length - 1)]())
   }) as unknown as typeof fetch
 }
@@ -44,6 +46,7 @@ function pick(...names: string[]) {
 
 beforeEach(() => {
   shares = []
+  crews = []
   useComposerStore.setState({ attachments: {}, drafts: {} })
   useAttachmentAudience.setState({ keepInChat: {}, shareRefused: {} } as never)
 })
@@ -81,7 +84,7 @@ describe("sharing refused while the person was writing", () => {
     expect(screen.queryByTestId("attachment-audience")).toBeNull()
     // One file may still have been queued as "crew" when the first was refused; it then goes to the chat alone.
     expect(shares[0]).toBe("crew")
-    expect(screen.getByTestId("attachment-share-refused")).toHaveTextContent("You can't share files with crew Finance")
+    expect(screen.getByTestId("attachment-share-refused")).toHaveTextContent("you can't share files with that crew from this chat")
     shares = []
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Upload to this chat only" })) })
     await waitFor(() => expect(list().every((a) => a.status === "ready")).toBe(true))
@@ -89,6 +92,20 @@ describe("sharing refused while the person was writing", () => {
     // Nothing offers the crew again.
     expect(screen.queryByTestId("attachment-share-refused")).toBeNull()
     expect(screen.queryByTestId("attachment-audience")).toBeNull()
+  })
+
+  it("names the crew the person saw, and keeps the file in the chat once the agent is in another", async () => {
+    let release!: () => void
+    const held = new Promise<Response>((resolve) => { release = () => resolve(stored()) })
+    answer(() => held, stored)
+    const { rerender } = render(tree(crew))
+    pick("a.csv", "b.csv")
+    await waitFor(() => expect(crews).toEqual(["c1"]))
+    rerender(tree({ crewId: "c2", crewName: "Legal" }))
+    await act(async () => release())
+    await waitFor(() => expect(list().every((a) => a.status === "ready")).toBe(true))
+    expect(shares).toEqual(["crew", "chat"])
+    expect(crews).toEqual(["c1", null])
   })
 
   it("never shares wider than the person saw when they attached the file", async () => {

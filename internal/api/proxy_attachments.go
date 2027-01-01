@@ -134,6 +134,13 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 			replyError(w, http.StatusBadRequest, "this chat's agent has no crew to share the file with")
 			return
 		}
+		// The crew the person was shown. The agent may have moved to another
+		// one since; the file never goes to a crew they did not see. A client
+		// that does not name it is treated as before.
+		if seen := r.FormValue("share_crew_id"); seen != "" && seen != scope.crewID {
+			replyCode(w, http.StatusForbidden, "crew_members_only", "This agent is no longer in the crew the file was to be shared with.")
+			return
+		}
 		// Only someone who can use the crew's files shares into them.
 		if !requireCrewReach(w, r, h.db, scope.crewID) {
 			return

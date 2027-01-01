@@ -38,6 +38,8 @@ const LOW_LINE = "[@media(max-height:520px)]:flex-nowrap max-md:in-data-typing:f
 const LOW_BUTTON = "[@media(max-height:520px)]:min-h-6! max-md:in-data-typing:min-h-6! relative z-10 coarse:after:absolute coarse:after:inset-x-0 coarse:after:top-1/2 coarse:after:h-[44px] coarse:after:-translate-y-1/2 coarse:after:content-['']"
 
 export interface AgentCrew {
+  /** Sent with a shared file, so it only ever goes to the crew the person was shown. */
+  crewId: string
   crewName: string
 }
 
@@ -66,7 +68,8 @@ export function attachmentShare(agentId: string, crew: AgentCrew | null): "crew"
 /**
  * One line above the attachments: who will see a file attached now, and the switch. A file is shared as soon as it is
  * picked, so with little room (a phone held sideways, or while typing) the line gets shorter and lower, never hidden, and
- * what it says stays whole: who the file is shared with, or that the crew's agents can open it all the same.
+ * what it says stays whole: who the file is shared with, or that it stays in the chat (chatqueue.RunFileAudience: a run
+ * reads only its own chat's files) while a copy the agent saves in its workspace can be read by the crew's agents.
  */
 export function AttachmentAudienceNotice({ agentId, crew, refusedFiles = 0, onKeepRefused }: {
   agentId: string
@@ -88,7 +91,7 @@ export function AttachmentAudienceNotice({ agentId, crew, refusedFiles = 0, onKe
   if (refused && refusedFiles > 0) return (
     <p role="status" data-testid="attachment-share-refused" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground">
       <Lock className="size-3 shrink-0" aria-hidden />
-      <span>{crew ? `You can't share files with crew ${crew.crewName}` : "You can't share files with this crew"}, so {refusedFiles === 1 ? "the file wasn't" : `${refusedFiles} files weren't`} uploaded.</span>
+      <span>{refusedFiles === 1 ? "The file wasn't" : `${refusedFiles} files weren't`} uploaded: you can't share files with that crew from this chat.</span>
       <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onKeepRefused}
         className="shrink-0 rounded font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
         Upload to this chat only
@@ -101,8 +104,8 @@ export function AttachmentAudienceNotice({ agentId, crew, refusedFiles = 0, onKe
       className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground ${LOW_LINE}`}>
       {keep
         ? <><Lock className="size-3 shrink-0" aria-hidden />
-          <span className={FULL}>Files you attach here aren't shared with {crew.crewName}. The agent keeps them in its workspace, which the crew's agents can open.</span>
-          <span className={SHORT}>Not shared, but crew agents can still open these files</span></>
+          <span className={FULL}>Files you attach here stay in this chat and aren't shared with {crew.crewName}. If the agent saves a copy, its crew may be able to open that copy.</span>
+          <span className={SHORT}>Files stay in this chat; agent copies may not</span></>
         : <><Users className="size-3 shrink-0" aria-hidden />
           <span className={FULL}>Files you attach here are shared with crew {crew.crewName}. The message text stays private.</span>
           <span className={SHORT}><span className="shrink-0 whitespace-pre">Files shared with crew </span><span className="truncate">{crew.crewName}</span></span></>}

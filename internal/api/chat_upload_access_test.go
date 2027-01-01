@@ -74,11 +74,14 @@ func TestAgentSaysWhoMayShareChatFilesWithItsCrew(t *testing.T) {
 	}
 }
 
-func sharedUploadRequest(t *testing.T, agent, chat string) *http.Request {
+func sharedUploadRequest(t *testing.T, agent, chat string, seenCrew ...string) *http.Request {
 	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	_ = mw.WriteField("share", "crew")
+	for _, id := range seenCrew {
+		_ = mw.WriteField("share_crew_id", id)
+	}
 	part, err := mw.CreateFormFile("file", "a.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -134,5 +137,49 @@ func TestUploadToAgentWithoutCrewSaysWhy(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM attachments`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("a refused upload left %d rows (%v)", n, err)
+	}
+}
+
+// A shared file goes only to the crew its uploader was shown. An older client
+// that names no crew shares as before.
+func TestSharedUploadGoesOnlyToTheCrewThePersonSaw(t *testing.T) {
+	proxy := newProxyHandlerForTest(t, "")
+	db := proxy.db
+	owner := seedTestUser(t, db)
+	ws := seedTestWorkspace(t, db, owner)
+	agent, chat := seedChatForAttachment(t, proxy, ws, owner)
+	for _, q := range []string{
+		`INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew-new', '` + ws + `', 'New', 'new')`,
+		`UPDATE agents SET crew_id='crew-new' WHERE id='` + agent + `'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := func(seen ...string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		proxy.AgentChatAttachment(rr, withWorkspaceUser(sharedUploadRequest(t, agent, chat, seen...), owner, ws, "OWNER"))
+		return rr
+	}
+	count := func() (n int) {
+		if err := db.QueryRow(`SELECT COUNT(*) FROM attachments`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	rr := upload("crew-ipc")
+	var body map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &body)
+	if rr.Code != http.StatusForbidden || body["code"] != "crew_members_only" || count() != 0 {
+		t.Errorf("the crew the agent left: %d %s, %d rows; want 403 crew_members_only and none", rr.Code, rr.Body, count())
+	}
+	for _, seen := range [][]string{{"crew-new"}, nil} {
+		if rr := upload(seen...); rr.Code != http.StatusCreated {
+			t.Errorf("seen %v: %d %s, want 201", seen, rr.Code, rr.Body)
+		}
+	}
+	var shared string
+	if err := db.QueryRow(`SELECT COALESCE(shared_crew_id,'') FROM attachments`).Scan(&shared); err != nil || shared != "crew-new" {
+		t.Errorf("shared with %q (%v), want crew-new", shared, err)
 	}
 }

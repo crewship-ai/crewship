@@ -175,12 +175,14 @@ async function uploadOne(
   workspaceId: string,
   file: File,
   signal?: AbortSignal,
-  share: "crew" | "chat" = "chat",
+  shareCrewId: string | null = null,
 ): Promise<{ path: string; agent_path: string }> {
   const form = new FormData()
   form.append("file", file)
   // Who besides the chat may use the file; the server stores it with the file.
-  form.append("share", share)
+  form.append("share", shareCrewId ? "crew" : "chat")
+  // The crew the person saw. The server refuses if the agent has moved on.
+  if (shareCrewId) form.append("share_crew_id", shareCrewId)
   // workspace_id is required by the wsCtx middleware — without it the
   // request 400s before reaching the handler. Same pattern as every
   // other agent-scoped endpoint on the canvas. encodeURIComponent on
@@ -243,12 +245,18 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
   const crewRef = useRef(crew)
   useEffect(() => { crewRef.current = crew }, [crew])
 
+  /** The crew a file attached now would be shared with, as the line above the attachments says. */
+  const seenCrew = useCallback(
+    () => attachmentShare(agentId, crewRef.current) === "crew" ? crewRef.current?.crewId ?? null : null,
+    [agentId],
+  )
+
   /** One file, start to finish. The chip already exists in the store and is
    *  patched IN PLACE — never removed and re-added, which would move it to the
    *  end of the list and reorder both the chips and the paths the message
    *  names. */
   const runUpload = useCallback(
-    async (att: ComposerAttachment, file: File, wsId: string, epoch: number, seen: "crew" | "chat", source?: AttachmentSource) => {
+    async (att: ComposerAttachment, file: File, wsId: string, epoch: number, seen: string | null, source?: AttachmentSource) => {
       // Cancelled while it waited in the queue: stay cancelled.
       // The scope this job was queued under is gone (other human, other
       // workspace, signed out - even if the same person is back since).
@@ -283,8 +291,9 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         }
         if (stale() || ac.signal.aborted || !(useComposerStore.getState().attachments[storeKey] ?? []).some((a) => a.id === att.id)) return
         // Never wider than what the person saw when they attached it, and
-        // narrower if sharing was switched off or refused since.
-        const share = seen === "chat" ? "chat" : attachmentShare(agentId, crewRef.current)
+        // narrower if sharing was switched off or refused since, or if the
+        // agent is in another crew by now.
+        const share = seen !== null && seenCrew() === seen ? seen : null
         const { path, agent_path } = await uploadOne(agentId, sessionId, wsId, file, ac.signal, share)
         // `path` (relative to the agent's working directory) is what the
         // outgoing message names — without it the file lands in the
@@ -340,7 +349,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         clearAbort(storeKey, att.id)
       }
     },
-    [agentId, sessionId, storeKey, updateAttachment, ensureChatSession],
+    [agentId, sessionId, storeKey, updateAttachment, ensureChatSession, seenCrew],
   )
 
   const upload = useCallback(
@@ -358,7 +367,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
       }) : added
       if (files.length === 0) return
       const epoch = currentScopeEpoch()
-      const seen = attachmentShare(agentId, crewRef.current)
+      const seen = seenCrew()
       // Optimistically add chips with status: uploading; flip to ready
       // (with the server-side path) on success or to error on fail.
       // Pair each chip with its source File so a skipped (oversized)
@@ -401,7 +410,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         queued.map(({ att, file }) => queueFor(storeKey).enqueue(att.id, () => runUpload(att, file, workspaceId, epoch, seen, source))),
       )
     },
-    [agentId, sessionId, storeKey, workspaceId, ready, addAttachments, runUpload, sheetIntake, onRefused],
+    [sessionId, storeKey, workspaceId, ready, seenCrew, addAttachments, runUpload, sheetIntake, onRefused],
   )
 
   /** Re-send a chip whose upload was refused, keeping its id and its place in
@@ -435,11 +444,11 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         else toast.error(refusalMessage(att.name, "too_many", PROVISIONAL_ATTACHMENT_LIMITS))
         return
       }
-      const seen = attachmentShare(agentId, crewRef.current)
+      const seen = seenCrew()
       updateAttachment(storeKey, id, { status: "validating", error: undefined, failureLabel: undefined, shareRefused: undefined })
       await queueFor(storeKey).enqueue(id, () => runUpload(att, att.file as File, workspaceId, epoch, seen))
     },
-    [agentId, storeKey, workspaceId, ready, updateAttachment, runUpload, onRefused],
+    [storeKey, workspaceId, ready, seenCrew, updateAttachment, runUpload, onRefused],
   )
 
   /** Stop a queued or running upload but keep the chip (as cancelled) so the

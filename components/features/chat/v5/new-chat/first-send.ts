@@ -17,7 +17,7 @@
  */
 
 import { composeMessageWithAttachments } from "@/lib/attachment-message"
-import { ChatStartError, newChatStartKey, startAgentChat, type ChatStartAttachment, type ChatStartResult } from "@/lib/chat-v5-api"
+import { ChatStartError, fileNotAttached, newChatStartKey, startAgentChat, type ChatStartAttachment, type ChatStartResult } from "@/lib/chat-v5-api"
 import { isWorkbookName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
 
 export interface FirstSendResult {
@@ -137,7 +137,9 @@ export class FirstSend {
         const res = await this.start({ workspaceId: input.workspaceId, agentId: input.agentId, clientRequestId: key, send: false, files: [file], signal: input.signal })
         remember(res)
         const att = res.attachments[0]
-        if (att) this.stored.set(id, att)
+        // No confirmed file, no message: it would go out without it and look sent.
+        if (!att?.path) throw fileNotAttached(file.name, "unknown", 502, this.chatId)
+        this.stored.set(id, att)
       }
       // The first workbook opens as a Sheet; any other stays an attachment the agent can read.
       const workbook = input.files.find((f) => isWorkbookName(f.name))
