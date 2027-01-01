@@ -315,6 +315,9 @@ func (s *Server) Start(ctx context.Context) error {
 				if res := s.orchestrator.StopDeletedAgentRuns(ctx, "", lookup); res.Stopped > 0 || res.Pending > 0 {
 					s.logger.Info("deleted agent runs", "stopped", res.Stopped, "pending", res.Pending, "error", errors.Join(res.Errors...))
 				}
+				if err := s.closeUnclosedTurns(ctx); err != nil {
+					s.logger.Warn("close chat turns that were left open", "error", err)
+				}
 				s.reconcileRecoveredRuntimes(ctx)
 				if err := s.announceParkedChats(ctx); err != nil {
 					s.logger.Warn("tell open chats about a parked turn", "error", err)
@@ -1241,6 +1244,14 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 	// Bound all boot probes together, not two seconds per persisted run.
 	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer probeCancel()
+	if s.db != nil {
+		if err := s.inheritOpenChats(ctx); err != nil {
+			s.logger.Error("find chat turns left open", "error", err)
+		}
+		if err := s.closeUnclosedTurns(probeCtx); err != nil {
+			s.logger.Warn("close chat turns that were left open", "error", err)
+		}
+	}
 	if s.state != nil {
 		states, err := s.state.List(ctx, "agent_runs")
 		if err != nil {

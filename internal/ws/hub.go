@@ -635,6 +635,17 @@ func (h *Hub) IsUserSubscribed(channel, userID string) bool {
 	return false
 }
 
+// ChatTurnActive reports whether the chat handler still works on a turn of
+// chatID, which it may do after the turn's stream has ended. A handler that
+// cannot tell counts as working.
+func (h *Hub) ChatTurnActive(chatID string) bool {
+	if h.chatHandler == nil {
+		return false
+	}
+	handler, ok := h.chatHandler.(interface{ ChatTurnActive(string) bool })
+	return !ok || handler.ChatTurnActive(chatID)
+}
+
 // SetChatHandler replaces the current chat message handler.
 func (h *Hub) SetChatHandler(handler ChatHandler) {
 	h.chatHandler = handler

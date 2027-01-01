@@ -142,6 +142,7 @@ func TestStopBeforeTheTurnIsParked(t *testing.T) {
 			raw, err = json.Marshal(run)
 			require.NoError(t, err)
 			require.NoError(t, s.state.Set(t.Context(), "agent_runs", interruptedRun, raw))
+			require.NoError(t, s.inheritOpenChats(t.Context()))
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 			stopped, reason := s.stopDetachedChat(ctx, "user", "chat")
