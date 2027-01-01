@@ -19,7 +19,7 @@ elif [ "$RUNTIME_KIND" = podman-rootless ]; then
     sudo systemd-run --unit=crewship-podman --uid=crewship --gid=crewship -p Delegate=yes -E XDG_RUNTIME_DIR=/run/user/$U -E HOME=/var/lib/crewship bash -c "mkdir -p /run/user/$U/podman; exec podman system service --time=0 unix:///run/user/$U/podman/podman.sock"
   }
   sleep 3; sudo ls -la /run/user/$U/podman
-  sudo -u crewship env XDG_RUNTIME_DIR=/run/user/$U HOME=/var/lib/crewship bash -c 'cd / && podman info --format "{{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{.Host.CgroupManager}}"'
+  sudo -u crewship env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/$U HOME=/var/lib/crewship bash -c 'cd / && podman info --format "{{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{.Host.CgroupManager}}"'
   sudo mkdir -p $D
   printf '[Service]\nProtectHome=no\nEnvironment=XDG_RUNTIME_DIR=/run/user/%s\n' "$U" | sudo tee $D/rootless.conf > /dev/null
   sudo systemctl daemon-reload

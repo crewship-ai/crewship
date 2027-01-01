@@ -58,6 +58,8 @@ def setup():
     rc, out = cli('init', '--setup-token-file', '/tmp/setup-code', '--email', 'admin@example.com', '--name', 'First Admin', '--password-stdin', inp=pw + '\n', js=False)
     log('init rc', rc, re.sub(r'(crew|cs)[A-Za-z]*_[A-Za-z0-9_\-]{8,}', '***', out)[-300:].replace('\n', ' | ') if rc else 'ok')
     if rc: raise SystemExit('init failed')
+    rc, out = cli('login', '--email', 'admin@example.com', '--password-stdin', inp=pw + '\n', js=False); log('login rc', rc)
+    if rc: raise SystemExit('login failed')
     must('crew', 'create', '--name', 'First', '--slug', 'first', '--allow-private-endpoints')
     host = os.environ.get('MODEL_HOST', 'host.docker.internal')
     must('credential', 'create', '--name', 'models', '--provider', 'OLLAMA', '--type', 'ENDPOINT_URL', '--value', 'http://%s:11500/v1' % host)
