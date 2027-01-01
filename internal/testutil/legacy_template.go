@@ -1,7 +1,6 @@
 package testutil
 
 import (
-	"context"
 	"database/sql"
 	"io"
 	"log/slog"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil/migratedtemplate"
 )
 
 // legacyTemplate keeps historical schemas separate from the current schema
@@ -82,34 +82,24 @@ func BeforePrivateArtifactContext(t *testing.T) *sql.DB {
 	t.Helper()
 	const migration = "private_artifact_conversation_context"
 	// Later migrations read what this one adds, so the image stops at it.
-	return legacyMemory(t, "before-"+migration, migration, database.MigrateBefore)
+	return legacyMemory(t, "before-"+migration, migratedtemplate.Variant{Before: migration, Memory: true})
 }
 
 func memoryWithoutMigration(t *testing.T, skip string) *sql.DB {
 	t.Helper()
-	return legacyMemory(t, "without-"+skip, skip, database.MigrateSkipping)
+	return legacyMemory(t, "without-"+skip, migratedtemplate.Variant{Without: skip, Memory: true})
 }
 
-func legacyMemory(t *testing.T, variant, migration string, run func(context.Context, *sql.DB, *slog.Logger, string) error) *sql.DB {
+func legacyMemory(t *testing.T, name string, variant migratedtemplate.Variant) *sql.DB {
 	t.Helper()
-	migrate := func(db *sql.DB) error {
-		return run(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), migration)
-	}
 	if os.Getenv("CREWSHIP_TEST_SHARED_TEMPLATE") == "0" {
 		db := NewMemDB(t)
-		if err := migrate(db); err != nil {
+		if err := variant.Migrate(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 			t.Fatal(err)
 		}
 		return db
 	}
-	path := legacyTemplate(t, variant, func(path string) error {
-		db := NewMemDB(t)
-		defer db.Close()
-		if err := migrate(db); err != nil {
-			return err
-		}
-		return database.SnapshotTo(t.Context(), db, path)
-	})
+	path := legacyTemplate(t, name, func(path string) error { return buildTemplateAt(path, variant) })
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}
 	src, err := sql.Open("sqlite", uri.String())
 	if err != nil {
