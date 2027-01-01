@@ -250,6 +250,7 @@ script_end_detached() {
   done
 }
 script_left() {
+crewship_execs=''
 ` + orchestrator.LeftProcessProbe(scriptMark("'\"$control\"'"), "/proc") + `
 }
 n=0
