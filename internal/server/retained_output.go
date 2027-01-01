@@ -223,6 +223,22 @@ func (s *Server) projectRetainedOutput(ctx context.Context, run orchestrator.Run
 	return err
 }
 
+// A zero exit without the CLI's final event proves neither a successful
+// reply nor the end of any helpers. Only a parked host chat may close as
+// failed here, and only after the entire recorded container is gone.
+func (s *Server) missingReplyRuntimeGone(ctx context.Context, run orchestrator.RunState, store *work.Store) (bool, error) {
+	if s.container == nil || run.ContainerID == "" || run.ExecID == "" {
+		return false, nil
+	}
+	attempt, host, err := store.HostChatAttempt(ctx, run.ID)
+	if err != nil || !host || !attempt.Ended || attempt.State != work.StateNeedsReconciliation {
+		return false, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return orchestrator.ContainerRuntimeAbsent(probe, s.container, run.ContainerID)
+}
+
 func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot) error {
 	if err := snapshot.Validate(); err != nil || !snapshot.Complete {
 		return errors.New("retained completion lacks terminal evidence")
@@ -239,7 +255,7 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	if err != nil {
 		return err
 	}
-	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed
+	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed && !analysis.Unknown
 	// An end during a stop is that stop's. A stop that failed ended nothing.
 	stopped := chatID != "" && !success && run.StopUnderWay()
 	result := work.RunResult{CompletedAt: snapshot.Result.CompletedAt, ExitCode: &code, Metadata: analysis.Metadata}
@@ -264,10 +280,27 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	if owned && (p.WorkspaceID != run.WorkspaceID || p.AgentID != run.AgentID || (p.CrewID != "" && p.CrewID != run.CrewID)) {
 		return errors.New("retained work scope differs")
 	}
-	if analysis.Unknown && (!owned || !p.Ready || p.Status == "COMPLETED") {
+	if analysis.Unknown && (!owned || p.Ready && p.Status == "COMPLETED") {
 		return errors.New("retained CLI output lacks a terminal envelope")
 	}
 	if owned && !p.Ready {
+		if analysis.Unknown {
+			gone, err := s.missingReplyRuntimeGone(ctx, run, store)
+			if err != nil {
+				return err
+			}
+			switch {
+			case stopped:
+				// A stop needs only the end of the agent, which its exit proves.
+				// What it left in a live container is said, not waited for.
+				run.CommandMayFinish = run.CommandMayFinish || !gone
+			case !gone:
+				return fmt.Errorf("%w: retained CLI output lacks a terminal envelope", orchestrator.ErrHostCaptureUnconfirmed)
+			default:
+				message := unfinishedReplyChatMessage
+				result.ErrorMessage = &message
+			}
+		}
 		// The capture proves the main process ended, not that what it
 		// started has. A forced end (cancel, output limit) settles work only
 		// once the runtime is gone or a whole-tree stop receipt exists;
