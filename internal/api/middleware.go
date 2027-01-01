@@ -234,8 +234,6 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 			limit := max
 			if fileSaveUpload(r) {
 				limit = uploadLimit(r)
-			} else if issueAttachmentUpload(r) {
-				limit = maxAttachmentBytes + maxAttachmentEnvelope
 			}
 			if r.ContentLength > limit {
 				writeProblem(w, r, http.StatusRequestEntityTooLarge,
@@ -252,9 +250,26 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 
 // bodyCapExempt names the streaming routes that enforce their own, larger
 // limit while reading the body. Chat uploads spill to disk, files for an artifact go there directly. The encrypted backup
-// upload accepts archives up to 64 GiB, a Word or Sheet package 512 MiB.
+// upload accepts archives up to 64 GiB, a Word or Sheet package 512 MiB. An
+// attachment of an issue takes 25 MiB, a memory import 32 MiB and a version of
+// an artifact project 36 MiB.
 func bodyCapExempt(r *http.Request) bool {
-	return r.Method == http.MethodPost && (r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path) || chatMultipartUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r))
+	if artifactProjectSave(r) {
+		return true
+	}
+	return r.Method == http.MethodPost && (issueAttachmentUpload(r) || r.URL.Path == memoryImportPath || r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path) || chatMultipartUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r))
+}
+
+const memoryImportPath = "/api/v1/memory/import"
+
+// artifactProjectSave names the two requests that carry a whole project.
+func artifactProjectSave(r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return r.URL.Path == "/api/v1/pages/artifacts"
+	}
+	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api/v1/pages/")
+	slug, ok2 := strings.CutSuffix(rest, "/project")
+	return r.Method == http.MethodPut && ok && ok2 && slug != "" && !strings.Contains(slug, "/")
 }
 
 // The import, initialize and save handlers enforce their own limits after

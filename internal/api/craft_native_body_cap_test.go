@@ -14,9 +14,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftsession"
 )
 
-// The 16 MiB cap of the API stays for everything except the three native document routes
-// that enforce their own format-specific limits.
-func TestBodyCapExemptsOnlyTheNativeDocumentRoutes(t *testing.T) {
+// The 16 MiB cap of the API stays for everything except the routes that enforce
+// their own, larger limits.
+func TestBodyCapExemptsOnlyTheRoutesWithTheirOwnLimit(t *testing.T) {
 	for _, c := range []struct {
 		method, path string
 		exempt       bool
@@ -37,6 +37,18 @@ func TestBodyCapExemptsOnlyTheNativeDocumentRoutes(t *testing.T) {
 		{"POST", "/api/v1/pages/@book/craft/document/save/extra", false},
 		{"POST", "/api/v1/other/@book/craft/import", false},
 		{"POST", "/api/v1/pages/@book", false},
+		// They promise more than 16 MiB and check it themselves.
+		{"POST", "/api/v1/crews/c1/issues/ENG-1/attachments", true},
+		{"DELETE", "/api/v1/crews/c1/issues/ENG-1/attachments", false},
+		{"POST", "/api/v1/crews/c1/issues/ENG-1/attachments/a1", false},
+		{"POST", "/api/v1/crews/c1/issues/ENG-1/comments", false},
+		{"POST", "/api/v1/memory/import", true},
+		{"POST", "/api/v1/memory/importx", false},
+		{"POST", "/api/v1/pages/artifacts", true},
+		{"PUT", "/api/v1/pages/@book/project", true},
+		{"POST", "/api/v1/pages/@book/project", false},
+		{"PUT", "/api/v1/pages/a/b/project", false},
+		{"PUT", "/api/v1/pages/@book/project/share", false},
 	} {
 		if got := bodyCapExempt(httptest.NewRequest(c.method, c.path, nil)); got != c.exempt {
 			t.Errorf("%s %s: exempt=%v want %v", c.method, c.path, got, c.exempt)

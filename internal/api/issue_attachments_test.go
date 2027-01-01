@@ -325,7 +325,7 @@ func TestAttachment_Upload_TakesAFileOfExactlyTheLimit(t *testing.T) {
 	f := newAttachmentFixture(t)
 	// Through the limits that every request passes before it reaches a handler.
 	server := withUploadLimit(nil, BodyCap(maxAPIBodyBytes)(http.HandlerFunc(f.h.Upload)))
-	for size, want := range map[int]int{maxAttachmentBytes: http.StatusCreated, maxAttachmentBytes + 1: http.StatusRequestEntityTooLarge} {
+	for size, want := range map[int]int{maxAttachmentBytes: http.StatusCreated, maxAttachmentBytes + 1: http.StatusRequestEntityTooLarge, 26 << 20: http.StatusRequestEntityTooLarge} {
 		rr, req := httptest.NewRecorder(), uploadReq(t, f, "ENG-1", "big.log", bytes.Repeat([]byte("a"), size))
 		req.URL.Path = "/api/v1/crews/" + f.crewID + "/issues/ENG-1/attachments"
 		server.ServeHTTP(rr, req)
