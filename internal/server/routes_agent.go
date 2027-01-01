@@ -64,6 +64,10 @@ func (s *Server) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"agent_id": id, "status": "idle"})
 		return
 	}
+	if selected.Output != nil {
+		// Only recovery needs the fingerprints of the run's secrets.
+		selected.Output.Secrets = nil
+	}
 	writeJSON(w, http.StatusOK, selected)
 }
 
