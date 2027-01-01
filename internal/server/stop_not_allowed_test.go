@@ -43,6 +43,6 @@ func TestStopOfAnotherPersonsTurnSaysWhoCanStopIt(t *testing.T) {
 	slot.busy = false
 	require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork, "the refusal changes nothing")
 	stop("user", ws.CancelReasonEnded)
-	require.NoError(t, nextChatTurn(store, t))
 	stop("member", "")
+	require.NoError(t, nextChatTurn(store, t))
 }
