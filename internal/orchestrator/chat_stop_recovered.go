@@ -143,6 +143,16 @@ func (o *Orchestrator) StopParkedChatRun(ctx context.Context, state RunState) er
 	if o.state == nil || !state.DirectChatError() || o.RunLocallyOwned(state.ID) {
 		return ErrRunNotRecovered
 	}
+	if state.AgentSlug == "" {
+		// Nothing tells how its session is called, so the agent can neither be
+		// signalled nor be found missing. Only the end of its container counts.
+		absent, err := o.containerRuntimeAbsent(ctx, state.ContainerID)
+		if err != nil || !absent {
+			o.noteStopState(state.ID, StopStateUnconfirmed)
+			return errors.Join(fmt.Errorf("stop parked run %s: %w", state.ID, ErrStopNotConfirmed), err)
+		}
+		return o.persistParkedStop(ctx, state)
+	}
 	e := o.stopEscalationFor(state.ID)
 	e.mu.Lock()
 	e.asked = true

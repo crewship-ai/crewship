@@ -166,13 +166,32 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 	// A host chat turn has no other settlement owner once its server is gone:
 	// the confirmed absence this marker carries is exactly what settles it.
 	interruptedChat := false
-	if workOwned && startRecorded {
+	if workOwned && !startRecorded {
+		// Without a recorded start the chat turn may be one that its server is
+		// only just opening or closing. That one finishes it.
+		turns, err := s.unclosedTurns(ctx, run.ID)
+		if err != nil {
+			return err
+		}
+		if len(turns) == 1 && !s.nobodyFinishes(run.ID, turns[0].chatID, turns[0].ended) {
+			return nil // the marker stays for the next pass
+		}
+	}
+	if workOwned {
 		if interruptedChat, err = s.settleInterruptedChat(ctx, run.ID); err != nil {
 			return err
 		}
 	}
 	if interruptedChat && run.StopOrigin == "recovered_absence" {
 		reason, summary = "server_restart", "chat reply interrupted by a server restart"
+	}
+	if interruptedChat && !terminal && run.StopOrigin == orchestrator.DetachedConfirmedGoneOrigin && s.convStore != nil {
+		// What the chat is told depends on what it shows, and it is told once.
+		if chatID := s.recoveredChatID(ctx, run, workspace); chatID != "" {
+			if _, _, err := s.savedReply(ctx, chatID, run.ID); err != nil {
+				return err
+			}
+		}
 	}
 	closed := false
 	if !terminal && workOwned && startRecorded && !interruptedChat {

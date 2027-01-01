@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/conversation"
@@ -21,14 +22,14 @@ import (
 
 // unclosedTurn is a host chat turn the ledger still holds open.
 type unclosedTurn struct {
-	runID, chatID, workspaceID, agentID, agentSlug, crewID, crewSlug string
-	startedAt                                                        time.Time
-	ended                                                            bool // the attempt is over, only its outcome is missing
+	runID, chatID, workspaceID, agentID, crewID, crewSlug string
+	startedAt                                             time.Time
+	ended                                                 bool // the attempt is over, only its outcome is missing
 }
 
-const unclosedTurnSQL = `SELECT a.run_id, COALESCE(w.session_id,''), w.workspace_id, w.agent_id, COALESCE(ag.slug,''), COALESCE(w.crew_id,''), COALESCE(c.slug,''), a.started_at, a.ended_at IS NOT NULL
+const unclosedTurnSQL = `SELECT a.run_id, COALESCE(w.session_id,''), w.workspace_id, w.agent_id, COALESCE(w.crew_id,''), COALESCE(c.slug,''), a.started_at, a.ended_at IS NOT NULL
  FROM work_attempts a JOIN work_items w ON w.id=a.work_id AND w.generation=a.generation
- LEFT JOIN agents ag ON ag.id=w.agent_id LEFT JOIN crews c ON c.id=w.crew_id
+ LEFT JOIN crews c ON c.id=w.crew_id
  WHERE w.source='chat' AND w.domain_kind='` + work.DomainHostChatTurn + `' AND w.state IN ('starting','running','needs_reconciliation')
  AND a.runtime_phase<>'planned' AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL`
 
@@ -43,7 +44,7 @@ func (s *Server) unclosedTurns(ctx context.Context, runID string) ([]unclosedTur
 	for rows.Next() {
 		var t unclosedTurn
 		var started string
-		if err := rows.Scan(&t.runID, &t.chatID, &t.workspaceID, &t.agentID, &t.agentSlug, &t.crewID, &t.crewSlug, &started, &t.ended); err != nil {
+		if err := rows.Scan(&t.runID, &t.chatID, &t.workspaceID, &t.agentID, &t.crewID, &t.crewSlug, &started, &t.ended); err != nil {
 			return nil, err
 		}
 		t.startedAt, _ = time.Parse(time.RFC3339Nano, started)
@@ -89,17 +90,24 @@ const (
 )
 
 // closeUnclosedTurns closes what nobody else is going to close. The caller
-// projects the recorded ends (flushRecoveredStops).
+// projects the recorded ends (flushRecoveredStops). The pass is bounded like its
+// neighbours, and the next one goes on behind the last turn it looked at: a
+// container engine that does not answer may hold neither them nor other turns.
 func (s *Server) closeUnclosedTurns(ctx context.Context) error {
 	if s.db == nil || s.state == nil || s.orchestrator == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	turns, err := s.unclosedTurns(ctx, "")
 	failures := []error{err}
-	for _, t := range turns {
+	start := slices.IndexFunc(turns, func(t unclosedTurn) bool { return t.runID == s.unclosedTurnCursor }) + 1
+	for i := range turns {
 		if ctx.Err() != nil {
 			break
 		}
+		t := turns[(start+i)%len(turns)]
+		s.unclosedTurnCursor = t.runID
 		if _, err := s.closeUnclosedTurn(ctx, t); err != nil {
 			failures = append(failures, err)
 		}
@@ -124,7 +132,11 @@ func (s *Server) closeUnclosedTurn(ctx context.Context, t unclosedTurn) (turnEnd
 	end := turnEnded
 	switch run.Status {
 	case "completed":
-		if _, finished := s.savedReply(ctx, t.chatID, t.runID); finished {
+		_, finished, err := s.savedReply(ctx, t.chatID, t.runID)
+		if err != nil {
+			return turnStillOpen, err // not proof that there is no reply
+		}
+		if finished {
 			settled, err := work.NewStore(s.db).SettleFinishedHostChat(ctx, t.runID)
 			if err != nil || !settled {
 				return turnStillOpen, err
@@ -172,13 +184,13 @@ func (s *Server) publishTurnEnd(chatID string) {
 // savedReply looks for what the chat already shows of runID: any word about it,
 // and whether that is the whole reply. A word that recovery itself saved does not
 // count as shown: whoever saved it also tells the open pages about it.
-func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, finished bool) {
+func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, finished bool, err error) {
 	if s.convStore == nil {
-		return false, false
+		return false, false, errors.New("the chat history is not available")
 	}
 	tail, err := s.convStore.ReadTail(ctx, chatID, 200)
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	for _, m := range tail {
 		if m.RunID != runID || m.Role == conversation.RoleUser || m.Metadata != nil && isInterrupted(m.Metadata) {
@@ -188,12 +200,16 @@ func (s *Server) savedReply(ctx context.Context, chatID, runID string) (shown, f
 		shown = shown || m.ID != "msg_recovery_"+runID
 		finished = finished || m.Role == conversation.RoleAssistant && !failed
 	}
-	return shown, finished
+	return shown, finished, nil
 }
 
 // unclosedRecord reads the runtime record of t. One that is missing, cannot be
 // read or does not say where the agent ran is completed from the ledger and the
 // crew's container: without a place nobody could ever prove the agent gone.
+// The name the agent had is not completed. Its session is called by it, and the
+// agent may have been renamed since, so a search by the present name could miss
+// an agent at work. Without the name only the end of its container counts, which
+// is how recovery treats a run that is not recorded as running.
 func (s *Server) unclosedRecord(ctx context.Context, t unclosedTurn) (orchestrator.RunState, error) {
 	raw, err := s.state.Get(ctx, "agent_runs", t.runID)
 	if err != nil {
@@ -202,7 +218,7 @@ func (s *Server) unclosedRecord(ctx context.Context, t unclosedTurn) (orchestrat
 	var run orchestrator.RunState
 	if len(raw) == 0 || json.Unmarshal(raw, &run) != nil || run.ID != t.runID {
 		run = orchestrator.RunState{ID: t.runID, Status: "error"}
-	} else if run.ContainerID != "" && run.AgentSlug != "" && run.ChatID != "" && run.AgentID != "" && !run.StartedAt.IsZero() ||
+	} else if run.ContainerID != "" && (run.AgentSlug != "" || run.Status == "error") && run.ChatID != "" && run.AgentID != "" && !run.StartedAt.IsZero() ||
 		run.Status != "running" && run.Status != "error" || run.StopJournalPending || run.StopOrigin != "" {
 		return run, nil
 	}
@@ -213,11 +229,13 @@ func (s *Server) unclosedRecord(ctx context.Context, t unclosedTurn) (orchestrat
 	}
 	fill(&run.WorkspaceID, t.workspaceID)
 	fill(&run.AgentID, t.agentID)
-	fill(&run.AgentSlug, t.agentSlug)
 	fill(&run.CrewID, t.crewID)
 	fill(&run.ChatID, t.chatID)
 	if run.StartedAt.IsZero() {
 		run.StartedAt = t.startedAt
+	}
+	if run.AgentSlug == "" && run.Output == nil {
+		run.Status = "error"
 	}
 	if run.ContainerID == "" {
 		if run.ContainerID, err = s.crewContainer(ctx, t); err != nil {
@@ -249,17 +267,52 @@ func (s *Server) unclosedRecord(ctx context.Context, t unclosedTurn) (orchestrat
 }
 
 // crewContainer names the container the turn ran in. A crew has one at a time,
-// so an agent that is not in it is gone with the earlier one.
+// so an agent that is not in it is gone with the earlier one. The crew may have
+// been renamed since, and its container keeps the earlier name: one that is not
+// found counts as gone only when the search went by the crew's id, or when the
+// crew was not changed after the turn had started.
 func (s *Server) crewContainer(ctx context.Context, t unclosedTurn) (string, error) {
-	lookup, ok := s.container.(provider.CrewContainerLookup)
-	if !ok || t.crewID == "" || t.crewSlug == "" {
-		return "", errors.New("the container of an open chat turn is not known")
+	unknown := errors.New("the container of an open chat turn is not known")
+	if s.container == nil || t.crewID == "" || t.crewSlug == "" {
+		return "", unknown
 	}
-	id, _, err := lookup.FindCrewContainer(ctx, t.crewID, t.crewSlug)
-	if err == nil && id == "" {
+	id := ""
+	if lister, ok := s.container.(provider.CrewContainerLister); ok {
+		list, err := lister.ListCrewContainers(ctx, t.crewID, t.crewSlug)
+		if err != nil {
+			return "", err
+		}
+		for _, c := range list {
+			if c.Kind != provider.CrewContainerKindCrew {
+				continue
+			}
+			if id != "" {
+				return "", unknown // one of them is from before a rename
+			}
+			id = c.ID
+		}
+	} else if lookup, ok := s.container.(provider.CrewContainerLookup); ok {
+		var err error
+		if id, _, err = lookup.FindCrewContainer(ctx, t.crewID, t.crewSlug); err != nil {
+			return "", err
+		}
+		if id == "" {
+			var unchanged bool
+			if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(datetime(updated_at) < datetime(?), 0) FROM crews WHERE id=?`,
+				t.startedAt.UTC().Format(time.RFC3339), t.crewID).Scan(&unchanged); err != nil {
+				return "", err
+			}
+			if !unchanged {
+				return "", unknown
+			}
+		}
+	} else {
+		return "", unknown
+	}
+	if id == "" {
 		id = s.container.CrewContainerName(t.crewID, t.crewSlug) // gone; an inspection by name confirms it
 	}
-	return id, err
+	return id, nil
 }
 
 // endUnclosedTurn is closeUnclosedTurn for a Stop of runID.
