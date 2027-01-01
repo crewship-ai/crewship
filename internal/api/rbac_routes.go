@@ -307,6 +307,7 @@ func (r *Router) requireRoleScopeMW(role, scope string, h http.HandlerFunc) http
 			}
 		default:
 			if !canRole(RoleFromContext(req.Context()), role) {
+				noteUploadRefusal(req, uploadRefusedRole)
 				writeProblem(w, req, http.StatusForbidden, "Forbidden")
 				return
 			}

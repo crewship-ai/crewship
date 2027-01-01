@@ -66,6 +66,11 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 		if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
 			replyError(w, http.StatusRequestEntityTooLarge, tooBig)
 		} else {
+			reason := uploadRefusedForm
+			if r.Context().Err() != nil {
+				reason = uploadRefusedDisconnected
+			}
+			noteUploadRefusal(r, reason)
 			replyError(w, http.StatusBadRequest, "invalid multipart form")
 		}
 		return false
@@ -90,6 +95,7 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 				}
 				if !valid {
 					_ = r.MultipartForm.RemoveAll()
+					noteUploadRefusal(r, uploadRefusedLargeFile)
 					replyCode(w, 413, "too_large", "Only valid Excel workbooks can exceed 80 MiB.")
 					return false
 				}

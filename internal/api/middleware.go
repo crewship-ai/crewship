@@ -599,6 +599,7 @@ func (m *AuthMiddleware) RequireWorkspace(next http.Handler) http.Handler {
 			user.ID, workspaceID, workspaceID, workspaceID,
 		).Scan(&resolvedID, &role)
 		if errors.Is(err, sql.ErrNoRows) {
+			noteUploadRefusal(r, uploadRefusedNotMember)
 			replyErrorCode(w, http.StatusForbidden, "Not a member of this workspace", errCodeNotWorkspaceMember, "")
 			return
 		}
