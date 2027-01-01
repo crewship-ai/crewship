@@ -366,3 +366,23 @@ func TestStartIssue_CorrectiveTaskTakesAnAuthorisedComment(t *testing.T) {
 		t.Errorf("corrective task = %q", task)
 	}
 }
+
+// A start whose tasks could not be reset used to report success and do nothing.
+func TestStartIssue_AFailedResetIsNotASuccess(t *testing.T) {
+	f := setupMentionFixture(t)
+	execOrFatal(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('broken',?,'Broken','FAILED',1,'[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.missionID)
+	execOrFatal(t, f.db, `UPDATE missions SET delegate_agent_id=?, status='TODO' WHERE id=?`, f.author, f.missionID)
+	execOrFatal(t, f.db, `CREATE TRIGGER no_reset BEFORE UPDATE OF status ON mission_tasks BEGIN SELECT RAISE(ABORT,'no reset'); END`)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.SetPathValue("crewId", f.crewID)
+	req.SetPathValue("identifier", f.ident)
+	rr := httptest.NewRecorder()
+	f.issues.Start(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
+	var status string
+	if err := f.db.QueryRow(`SELECT status FROM missions WHERE id=?`, f.missionID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusInternalServerError || status != "TODO" {
+		t.Errorf("%d, issue is %s: %s", rr.Code, status, rr.Body)
+	}
+}

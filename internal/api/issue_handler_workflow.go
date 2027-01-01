@@ -398,15 +398,22 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Reset existing tasks to PENDING or create new one
 	var taskCount int
-	_ = tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = ?`, missionID).Scan(&taskCount)
+	if err = tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = ?`, missionID).Scan(&taskCount); err != nil {
+		internalError(w, r, h.logger, "start: count tasks", err)
+		return
+	}
 	if taskCount > 0 {
 		// Reset existing tasks for re-run
 		resetNow := time.Now().UTC().Format(time.RFC3339)
-		_, _ = tx.ExecContext(r.Context(), `
+		// A start whose tasks were not reset would report success and do nothing.
+		if _, err = tx.ExecContext(r.Context(), `
 			UPDATE mission_tasks SET status = 'PENDING', started_at = NULL, completed_at = NULL,
 			duration_ms = NULL, result_summary = NULL, error_message = NULL, assignment_id = NULL,
 			iteration = COALESCE(iteration, 0) + 1, updated_at = ?
-			WHERE mission_id = ? AND status NOT IN ('COMPLETED','SKIPPED')`, resetNow, missionID)
+			WHERE mission_id = ? AND status NOT IN ('COMPLETED','SKIPPED')`, resetNow, missionID); err != nil {
+			internalError(w, r, h.logger, "start: reset tasks", err)
+			return
+		}
 	} else {
 		// If the delegate is a LEAD agent, skip creating a default task so
 		// the mission engine triggers lead planning (with sidecar and crew

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/untrusted"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -172,8 +173,11 @@ func (e *MissionEngine) ApproveTask(ctx context.Context, taskID, userID string, 
 func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionState) error {
 	// Load mission details for the planning prompt
 	var title, desc sql.NullString
-	e.db.QueryRowContext(ctx,
-		`SELECT title, description FROM missions WHERE id = ?`, ms.ID).Scan(&title, &desc)
+	if err := e.db.QueryRowContext(ctx,
+		`SELECT title, description FROM missions WHERE id = ?`, ms.ID).Scan(&title, &desc); err != nil {
+		// Without it the lead would plan an empty objective. The next tick asks again.
+		return fmt.Errorf("lead planning: read mission: %w", err)
+	}
 
 	// Resolve lead agent details and check lead_mode. agents.status rides
 	// along on the query that already runs, because this function is where
@@ -210,16 +214,16 @@ func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionSta
 
 	// Build the planning prompt. Pre-size and use fmt.Fprintf so the three
 	// dynamic lines don't each pay a Sprintf intermediate-string allocation
-	// on top of the Builder's own growth. Output bytes are byte-identical
-	// to the previous WriteString(Sprintf(...)) shape.
+	// on top of the Builder's own growth. The title and description are
+	// somebody else's text, so they are quoted like in a worker's brief.
 	var b strings.Builder
 	b.Grow(3072)
 	b.WriteString("[MISSION PLANNING REQUEST]\n")
 	b.WriteString("You are the Lead agent for this crew. A new mission has been assigned to you WITHOUT pre-defined tasks.\n")
 	b.WriteString("Your job is to analyze the objective, break it down into concrete tasks, and assign them to your crew members.\n\n")
-	fmt.Fprintf(&b, "Mission: %s\n", title.String)
+	fmt.Fprintf(&b, "Mission: %s\n", untrusted.Wrap("mission_task", oneLine(title.String)))
 	if desc.Valid && desc.String != "" {
-		fmt.Fprintf(&b, "Description: %s\n", desc.String)
+		fmt.Fprintf(&b, "Description: %s\n", untrusted.Wrap("mission_task", desc.String))
 	}
 	fmt.Fprintf(&b, "Mission ID: %s\n\n", ms.ID)
 	b.WriteString(e.issueDiscussion(ctx, ms.ID, ms.WorkspaceID, ms.LeadAgentID, discussionMaxBytes))

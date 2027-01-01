@@ -1,5 +1,6 @@
 "use client"
 
+import { useAbilities } from "@/hooks/use-abilities"
 import { useState } from "react"
 import { CheckCircle2, Hand, MessageSquare, Send, XCircle } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
@@ -123,6 +124,7 @@ export function RunNeedsHumanActions({
   onRefresh: (action?: string) => void | Promise<void>
   disabled: boolean
 }) {
+  const { role } = useAbilities()
   const [busy, setBusy] = useState<InboxAction | null>(null)
   const [answering, setAnswering] = useState(false)
   const [input, setInput] = useState("")
@@ -139,8 +141,10 @@ export function RunNeedsHumanActions({
   // existed. The pane's footer states the outcome; nothing to add here.
   if (item.state === "resolved") return null
 
+  // An answer starts the agent with this person's rights; the server refuses a viewer.
   const actions = (item.actions ?? [])
     .filter((a): a is InboxActionSpec & { id: InboxAction } => isInboxAction(a.id))
+    .filter((a) => a.id !== "answer" || role !== "VIEWER")
     .sort((a, b) => DOCK_ORDER[a.id] - DOCK_ORDER[b.id])
   if (actions.length === 0) {
     return (
