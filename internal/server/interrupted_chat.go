@@ -74,7 +74,7 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 		message, reason = interruptedChatMessage, "server_restart"
 	case orchestrator.DetachedConfirmedGoneOrigin:
 		shown, _, err := s.savedReply(ctx, chatID, runID)
-		if err != nil {
+		if err != nil && !s.staysUnreadable(runID, false) {
 			if s.logger != nil {
 				s.logger.Warn("look for the reply of an ended run", "chat_id", chatID, "run_id", runID, "error", err)
 			}
