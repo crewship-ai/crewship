@@ -414,9 +414,10 @@ func (o *Orchestrator) signalRunAt(ctx context.Context, location RunLocation) (b
 			// cannot be inspected: the provider's ExecInspect then fails and
 			// surfaces as an identity error. As on the tmux path below, an
 			// authoritative container inspect settles it; any other inspect
-			// failure stays an error.
-			absent, inspectErr := o.containerRuntimeAbsent(ctx, containerID)
-			if inspectErr == nil && absent {
+			// failure stays an error. A container that was started again
+			// does not hold it either.
+			ended, inspectErr := RunRuntimeEnded(ctx, o.container, run)
+			if inspectErr == nil && ended {
 				return true, nil
 			}
 			return false, errors.Join(err, inspectErr)

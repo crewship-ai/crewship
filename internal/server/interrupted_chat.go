@@ -178,7 +178,7 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) (b
 		}
 		return false, ""
 	}
-	if s.settleFinishedCapture(ctx, runID) {
+	if s.settleFinishedCapture(ctx, runID) || s.stopLostCapture(ctx, runID) {
 		return false, ws.CancelReasonEnded
 	}
 	err = s.orchestrator.StopRecoveredChatRun(ctx, runID)

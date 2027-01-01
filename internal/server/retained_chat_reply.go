@@ -356,14 +356,8 @@ func (s *Server) settleFinishedCapture(ctx context.Context, runID string) bool {
 	if !ok {
 		return false
 	}
-	waitCtx, cancelWait := context.WithTimeout(ctx, retainedSweepWait)
-	defer cancelWait()
-	for !s.retainedOutputMu.TryLock() { // a sweep may be at this very run
-		select {
-		case <-waitCtx.Done():
-			return false
-		case <-time.After(20 * time.Millisecond):
-		}
+	if !s.lockRetainedOutput(ctx) { // a sweep may be at this very run
+		return false
 	}
 	defer s.retainedOutputMu.Unlock()
 	if !s.runSettled(ctx, runID) && !s.settleFinishedCaptureLocked(ctx, runID) {
@@ -374,6 +368,21 @@ func (s *Server) settleFinishedCapture(ctx context.Context, runID string) bool {
 	defer stopCancel()
 	if _, err := s.orchestrator.StopRunAt(stopCtx, orchestrator.RunLocation{ContainerID: run.ContainerID, AgentSlug: run.AgentSlug, RunID: run.ID, Managed: run.ManagedLaunch != nil}); err != nil && s.logger != nil {
 		s.logger.Warn("stop what a finished reply left running", "run_id", runID, "error", err)
+	}
+	return true
+}
+
+// lockRetainedOutput waits for a running sweep, and gives up if it takes longer
+// than a sweep may.
+func (s *Server) lockRetainedOutput(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, retainedSweepWait)
+	defer cancel()
+	for !s.retainedOutputMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	return true
 }
@@ -399,7 +408,7 @@ func (s *Server) settleFinishedCaptureLocked(ctx context.Context, runID string) 
 // waits to be projected.
 func (s *Server) finishedCapture(ctx context.Context, runID string) (run orchestrator.RunState, snapshot runoutput.Snapshot, ok bool) {
 	raw, err := s.state.Get(ctx, "agent_runs", runID)
-	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &run) != nil || run.ID != runID || run.Status != "running" ||
+	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &run) != nil || run.ID != runID ||
 		run.Output == nil || run.Output.Version != 2 || run.Output.Collected || run.Output.Unprojected != "" {
 		return run, snapshot, false
 	}

@@ -509,7 +509,7 @@ func (o *Orchestrator) RetainedEndConfirmed(ctx context.Context, run RunState, s
 
 // forcedHostEndConfirmed reports whether a retained run that did not exit on
 // its own provably left nothing it still parents running. Whole-runtime
-// absence always counts.
+// absence always counts, and so does the end of the start it ran in.
 // A run CaptureHost ended through the provider's stop (cancellation, deadline,
 // output cap or capture error) also counts when that stop recorded that the
 // leader's whole process tree (its session and every descendant) was killed
@@ -519,7 +519,7 @@ func (o *Orchestrator) RetainedEndConfirmed(ctx context.Context, run RunState, s
 // can settle (#4774, #4824). The reason only says why the stop happened; the
 // receipt is what proves its effect.
 func (o *Orchestrator) forcedHostEndConfirmed(ctx context.Context, run RunState, snapshot runoutput.Snapshot) bool {
-	if absent, err := o.containerRuntimeAbsent(ctx, run.ContainerID); err == nil && absent {
+	if ended, err := RunRuntimeEnded(ctx, o.container, run); err == nil && ended {
 		return true
 	}
 	if snapshot.Result == nil || !providerStoppedReason(snapshot.Result.Reason) {

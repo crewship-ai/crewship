@@ -32,11 +32,18 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	parked, err := s.parkedChatRuns(ctx)
+	if err != nil {
+		return err
+	}
+	if s.lostCaptures == nil {
+		s.lostCaptures = map[string]time.Time{}
+	}
 	keys := make([]string, 0, len(states))
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
 	for key, raw := range states {
 		var run orchestrator.RunState
-		if json.Unmarshal(raw, &run) != nil || run.ID != key || run.Output == nil || run.Output.Version != 2 || run.Output.Collected || run.Output.Unprojected != "" {
+		if json.Unmarshal(raw, &run) != nil || run.ID != key || run.Output == nil || run.Output.Version != 2 || run.Output.Collected || (run.Output.Unprojected != "" && !parked[key]) {
 			continue
 		}
 		if run.Output.Acknowledged && (run.Status == "running" || !run.LastActivity.Before(cutoff)) {
@@ -46,6 +53,11 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 	}
 	sort.Strings(keys)
 	start := sort.Search(len(keys), func(i int) bool { return keys[i] > s.retainedOutputCursor })
+	for id := range s.lostCaptures {
+		if !parked[id] {
+			delete(s.lostCaptures, id)
+		}
+	}
 	var failures []error
 	for offset := 0; offset < len(keys) && offset < 100 && ctx.Err() == nil; offset++ {
 		key := keys[(start+offset)%len(keys)]
@@ -66,6 +78,18 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 			if collected {
 				continue
 			}
+		}
+		if parked[key] {
+			if _, err := s.settleLostCapture(ctx, run, false); err != nil {
+				failures = append(failures, fmt.Errorf("retained run %s: %w", key, err))
+				continue
+			}
+			if raw, err := s.state.Get(ctx, "agent_runs", key); err != nil || json.Unmarshal(raw, &run) != nil || run.Output == nil {
+				continue
+			}
+		}
+		if run.Output.Unprojected != "" {
+			continue
 		}
 		err := s.projectRetainedOutput(ctx, run)
 		var refusal *retainedOwnershipRefusal
@@ -225,7 +249,8 @@ func (s *Server) projectRetainedOutput(ctx context.Context, run orchestrator.Run
 
 // A zero exit without the CLI's final event proves neither a successful
 // reply nor the end of any helpers. Only a parked host chat may close as
-// failed here, and only after the entire recorded container is gone.
+// failed here, and only after the entire recorded container, or the start
+// of it that the run belonged to, is gone.
 func (s *Server) missingReplyRuntimeGone(ctx context.Context, run orchestrator.RunState, store *work.Store) (bool, error) {
 	if s.container == nil || run.ContainerID == "" || run.ExecID == "" {
 		return false, nil
@@ -236,7 +261,7 @@ func (s *Server) missingReplyRuntimeGone(ctx context.Context, run orchestrator.R
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return orchestrator.ContainerRuntimeAbsent(probe, s.container, run.ContainerID)
+	return orchestrator.RunRuntimeEnded(probe, s.container, run)
 }
 
 func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot) error {
@@ -254,6 +279,18 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	analysis, reply, err := s.readRetainedRun(ctx, run, chatID != "")
 	if err != nil {
 		return err
+	}
+	if chatID != "" && snapshot.Result.Reason == "exited" && code == 137 && !analysis.TerminalObserved && analysis.ErrorMessage == "" {
+		// Killed together with its container. That is no result of the agent.
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ended, err := orchestrator.RunRuntimeEnded(probe, s.container, run)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%w: %w", orchestrator.ErrHostCaptureUnconfirmed, err)
+		}
+		if ended {
+			analysis.ErrorMessage = unknownResultChatMessage
+		}
 	}
 	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed && !analysis.Unknown
 	// An end during a stop is that stop's. A stop that failed ended nothing.

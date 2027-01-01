@@ -1,0 +1,279 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/runoutput"
+	"github.com/crewship-ai/crewship/internal/work"
+	"github.com/crewship-ai/crewship/internal/ws"
+)
+
+// captureContainer is a crew container that can be started again. Docker keeps
+// the exec of an earlier start with exit 137, Podman answers 404 for it.
+type captureContainer struct {
+	*recoveredProbeContainer
+	restarted  bool
+	inspectErr error
+	podman     bool
+}
+
+func (c *captureContainer) HostCaptureStartEnded(_ context.Context, authority json.RawMessage, id string) (bool, error) {
+	if string(authority) != `{"start":"first"}` || id != "runtime" {
+		return false, errors.New("foreign authority")
+	}
+	return c.restarted && c.inspectErr == nil, c.inspectErr
+}
+
+func (c *captureContainer) PrepareHostCapture(context.Context, provider.ExecConfig, string, []string) (string, json.RawMessage, error) {
+	return "", nil, errors.New("recovery must not start anything")
+}
+
+func (c *captureContainer) RestoreHostCapture(runoutput.HostInput, string) (runoutput.HostExecutor, io.Closer, error) {
+	if c.podman && c.restarted {
+		return nil, nil, errors.New("no such exec session")
+	}
+	return endedExec{}, io.NopCloser(strings.NewReader("")), nil
+}
+
+type endedExec struct{}
+
+func (endedExec) Start(context.Context, runoutput.HostCommand) (*runoutput.HostExecution, error) {
+	return nil, errors.New("recovery must not start anything")
+}
+func (endedExec) Inspect(context.Context, string) (bool, int, error) { return false, 137, nil }
+func (endedExec) Stop(context.Context, string) error                 { return nil }
+
+// newLostChat is a parked chat turn in a container that still runs.
+func newLostChat(t *testing.T, code int, reason string) (retainedChat, *captureContainer) {
+	t.Helper()
+	c := newRetainedChat(t, "CODEX_CLI", codexLateAnswer, code, reason)
+	box := &captureContainer{recoveredProbeContainer: &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running"}}
+	c.s.container = box
+	c.s.orchestrator = orchestratorFor(t, c)
+	c.run.Output.Authority = json.RawMessage(`{"start":"first"}`)
+	c.saveRun(t)
+	mustExec(t, c.s.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,ts,entry_type,severity,actor_type,summary,payload,trace_id) VALUES('started','retained-ws','retained-agent','2026-12-31T00:00:00.000Z','run.started','info','system','started','{"chat_id":"chat"}',?)`, c.run.ID)
+	return c, box
+}
+
+// passes is what the server does every 30 seconds, late enough for a helper that
+// was still writing its result.
+func (c retainedChat) passes(t *testing.T) {
+	t.Helper()
+	for range 2 {
+		for id := range c.s.lostCaptures {
+			c.s.lostCaptures[id] = time.Now().Add(-time.Minute)
+		}
+		_ = c.s.flushRetainedOutput(t.Context())
+		require.NoError(t, c.s.flushRecoveredStops(t.Context()))
+	}
+}
+
+func (c retainedChat) stop(t *testing.T) (bool, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	return c.s.stopDetachedChat(ctx, "user", "chat")
+}
+
+func (c retainedChat) requireHeld(t *testing.T) {
+	t.Helper()
+	c.passes(t)
+	require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+	require.Empty(t, c.replies(t))
+	require.Zero(t, recoveryTerminalCount(t, c.s, c.run.ID))
+}
+
+// requireFreed checks the end of the turn: one reply, one end, one attempt.
+func (c retainedChat) requireFreed(t *testing.T, explanation string) {
+	t.Helper()
+	for range 2 {
+		c.passes(t)
+		replies := c.replies(t)
+		require.Len(t, replies, 1)
+		require.Equal(t, explanation, failureText(replies[0]))
+		require.Equal(t, 1, recoveryTerminalCount(t, c.s, c.run.ID))
+	}
+	_, _, err := c.store.BeginHostChat(t.Context(), c.req)
+	require.ErrorIs(t, err, work.ErrStaleGeneration, "the same message never runs again")
+	var attempts int
+	require.NoError(t, c.s.db.QueryRow(`SELECT count(*) FROM work_attempts`).Scan(&attempts))
+	require.Equal(t, 1, attempts)
+	require.NoError(t, c.nextTurn(t))
+}
+
+// The start the run belonged to has ended, and every process with it.
+func TestRestartedContainerFreesTheChat(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, explanation string
+		code                      int
+	}{
+		{"no final event", "exited", unfinishedReplyChatMessage, 0},
+		{"forced end", "execution_cancelled", unfinishedReplyChatMessage, 137},
+		{"output limit", "output_limit", unfinishedReplyChatMessage, 137},
+		{"lost result", "", unknownResultChatMessage, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, box := newLostChat(t, tc.code, tc.reason)
+			c.requireHeld(t)
+			box.restarted, box.inspectErr = true, errors.New("runtime unavailable")
+			c.requireHeld(t)
+			box.inspectErr = nil
+			c.requireFreed(t, tc.explanation)
+		})
+	}
+}
+
+func TestLostCaptureWaitsForItsHelper(t *testing.T) {
+	c, box := newLostChat(t, 0, "")
+	box.state = "stopped"
+	_ = c.s.flushRetainedOutput(t.Context())
+	require.NoError(t, c.s.flushRecoveredStops(t.Context()))
+	require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork, "the helper may still write the result")
+	c.requireFreed(t, unknownResultChatMessage)
+}
+
+// Exit 137 after a restart is the end of the container, not an agent's result.
+func TestKilledWithItsContainerHasNoResult(t *testing.T) {
+	c, box := newLostChat(t, 137, "exited")
+	box.restarted = true
+	c.requireFreed(t, unknownResultChatMessage)
+	_, p := c.outcome(t)
+	require.Equal(t, unknownResultChatMessage, *p.Result.ErrorMessage)
+	require.NotContains(t, c.stored(t), "exit 137")
+}
+
+func TestStopOfLostCapture(t *testing.T) {
+	for _, reason := range []string{"", "execution_cancelled"} {
+		for _, podman := range []bool{false, true} {
+			for _, status := range []string{"running", "error", "completed", "cancelled"} {
+				t.Run(strings.Join([]string{"capture", reason, status, map[bool]string{false: "docker", true: "podman"}[podman]}, "_"), func(t *testing.T) {
+					c, box := newLostChat(t, 137, reason)
+					box.podman = podman
+					c.run.Status = status
+					c.saveRun(t)
+					stopped, why := c.stop(t)
+					require.False(t, stopped)
+					require.Equal(t, ws.CancelReasonUnconfirmed, why)
+					c.requireHeld(t)
+
+					box.restarted = true
+					_, why = c.stop(t)
+					require.NotEqual(t, ws.CancelReasonUnconfirmed, why)
+					require.Len(t, c.replies(t), 1)
+					require.NoError(t, c.nextTurn(t))
+				})
+			}
+		}
+	}
+}
+
+func TestUnreadableCaptureIsNeverShown(t *testing.T) {
+	for _, damage := range []string{"missing identity", "foreign identity"} {
+		for _, end := range []string{"container stopped", "container restarted", "stop"} {
+			t.Run(damage+", "+end, func(t *testing.T) {
+				c, box := newLostChat(t, 0, "exited")
+				identity := filepath.Join(filepath.Dir(c.run.Output.Directory), "identity.json")
+				require.NoError(t, os.Remove(identity))
+				if damage == "foreign identity" {
+					raw, err := json.Marshal(runoutput.HostIdentity{Version: 1, ContainerID: "other", ExecID: "other", Deadline: c.run.Output.Deadline})
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(identity, raw, 0600))
+				}
+				c.requireHeld(t)
+				_, why := c.stop(t)
+				require.Equal(t, ws.CancelReasonUnconfirmed, why)
+				c.requireHeld(t)
+				if end == "container stopped" {
+					box.state = "stopped"
+				} else {
+					box.restarted = true
+				}
+				if end == "stop" {
+					_, why = c.stop(t)
+					require.NotEqual(t, ws.CancelReasonUnconfirmed, why)
+					require.NoError(t, c.nextTurn(t))
+				} else {
+					c.passes(t)
+					require.NoError(t, c.nextTurn(t))
+				}
+				require.Len(t, c.replies(t), 1)
+				require.NotContains(t, c.stored(t), "late answer")
+			})
+		}
+	}
+}
+
+// Nobody can say whose output it is. The turn ends, the output stays hidden and
+// no row of the other owner changes.
+func TestUnverifiedCaptureEndsOnlyItsOwnTurn(t *testing.T) {
+	foreign := `SELECT COALESCE(group_concat(id||entry_type||payload),'') FROM journal_entries WHERE workspace_id='foreign'`
+	for _, end := range []string{"container stopped", "container restarted", "stop"} {
+		t.Run(end, func(t *testing.T) {
+			c, box := newLostChat(t, 0, "exited")
+			mustExec(t, c.s.db, `INSERT INTO workspaces(id,name,slug) VALUES('foreign','Foreign','foreign')`)
+			mustExec(t, c.s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('foreign-agent','foreign','Secret owner','foreign','RUNNING')`)
+			mustExec(t, c.s.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,ts,entry_type,severity,actor_type,summary,payload,trace_id) VALUES('foreign-start','foreign','foreign-agent','2026-12-31T00:00:00.000Z','run.started','info','system','started','{}',?)`, c.run.ID)
+			var before, after string
+			require.NoError(t, c.s.db.QueryRow(foreign).Scan(&before))
+			c.passes(t)
+			require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
+			require.Empty(t, c.replies(t))
+			switch end {
+			case "container stopped":
+				box.state = "stopped"
+			case "container restarted":
+				box.restarted = true
+			case "stop": // the agent itself has ended, its container runs on
+				_, why := c.stop(t)
+				require.NotEqual(t, ws.CancelReasonUnconfirmed, why)
+			}
+			c.passes(t)
+			c.passes(t)
+			state, p := c.outcome(t)
+			require.Equal(t, work.StateFailed, state)
+			require.Equal(t, "FAILED", p.Status)
+			require.Equal(t, work.ReasonUnverifiedCapture, *p.Result.ErrorMessage)
+			require.Len(t, c.replies(t), 1)
+			for _, secret := range []string{"late answer", "foreign", "Secret owner"} {
+				require.NotContains(t, strings.ReplaceAll(c.stored(t), before, ""), secret)
+			}
+			require.NoError(t, c.s.db.QueryRow(foreign).Scan(&after))
+			require.Equal(t, before, after)
+			require.NoError(t, c.nextTurn(t))
+		})
+	}
+}
+
+// A record that names another agent than the work cannot end that work.
+func TestUnverifiedCaptureLeavesForeignWorkAlone(t *testing.T) {
+	c, box := newLostChat(t, 0, "exited")
+	mustExec(t, c.s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('other-agent','retained-ws','Other','other','RUNNING')`)
+	c.run.AgentID = "other-agent"
+	c.saveRun(t)
+	box.state = "stopped"
+	c.requireHeld(t)
+	_, why := c.stop(t)
+	require.Equal(t, ws.CancelReasonUnconfirmed, why)
+	c.requireHeld(t)
+}
+
+func TestStopOfWorkingCaptureDoesNotWaitForASweep(t *testing.T) {
+	c, _ := newLostChat(t, 0, "")
+	c.s.retainedOutputMu.Lock()
+	defer c.s.retainedOutputMu.Unlock()
+	start := time.Now()
+	require.False(t, c.s.stopLostCapture(t.Context(), c.run.ID))
+	require.Less(t, time.Since(start), 2*time.Second)
+}
