@@ -18,6 +18,7 @@ export function V5StoppedLabel() {
 /** One sentence for a stop whose outcome a person has to know (hooks/use-run-state.ts "held" and "stopped"). */
 export function stopStateText(stopState?: ChatStopState): { title: string; body: string } {
   switch (stopState) {
+    case "not_allowed": return { title: "You can’t stop this run.", body: "Only the person who sent the message, or a workspace owner or admin, can stop it. Until then the chat cannot take new messages." }
     case "refused": return { title: "The stop did not reach the agent.", body: "The agent and a command it started may still be running. Press Stop to try again. Routines the reply was waiting for are cancelled separately; their own pages show the result." }
     case "unsupported": return { title: "Stopping this agent is not verified on this server.", body: "The agent and a command it started may still be running. Routines the reply was waiting for are cancelled separately; their own pages show the result." }
     case "command_may_finish": return { title: "The agent has stopped.", body: "A command or routine step it had started could not be stopped and may still finish, with its effects." }

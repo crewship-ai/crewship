@@ -37,9 +37,10 @@ export interface ChatRunState {
  * - `refused`: the stop did not reach the agent, which goes on working.
  * - `unsupported`: the same, because stopping this agent is not verified with the server's container runtime.
  * - `unconfirmed`: nobody can say whether the agent still works.
+ * - `not_allowed`: another person's run holds the chat, and this one may not stop it. Only a `cancel_result` says so.
  * - `command_may_finish`: the agent has stopped, a command it had started may still finish.
  */
-export type ChatStopState = "refused" | "unsupported" | "unconfirmed" | "command_may_finish"
+export type ChatStopState = "refused" | "unsupported" | "unconfirmed" | "not_allowed" | "command_may_finish"
 
 const STOP_STATES: ReadonlySet<unknown> = new Set<ChatStopState>(["refused", "unsupported", "unconfirmed", "command_may_finish"])
 
@@ -49,6 +50,7 @@ export function stopStateOfReason(reason: unknown): ChatStopState | undefined {
     case "stop_refused": return "refused"
     case "stop_unsupported": return "unsupported"
     case "stop_unconfirmed": return "unconfirmed"
+    case "stop_not_allowed": return "not_allowed"
     case "command_may_finish": return "command_may_finish"
     default: return undefined
   }

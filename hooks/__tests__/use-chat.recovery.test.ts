@@ -192,6 +192,7 @@ describe("Stop after a reload into a running turn", () => {
     [false, "stop_refused", "running", "refused"],
     [false, "stop_unsupported", "running", "unsupported"],
     [false, "stop_unconfirmed", "running", "unconfirmed"],
+    [false, "stop_not_allowed", "running", "not_allowed"],
     [false, "stop_not_taken", "running", undefined],
     [true, "command_may_finish", "stopped", "command_may_finish"],
     [true, undefined, "stopped", undefined],

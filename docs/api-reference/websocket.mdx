@@ -347,8 +347,9 @@ started could not be stopped and may still finish, with its effects.
 | `stop_refused` | The stop did not reach the agent. The agent, and commands it started, may still be working. The run stays open and can be stopped again. |
 | `stop_unsupported` | Stopping this agent is not verified with the server's container runtime, so it goes on working. The run stays open. |
 | `stop_unconfirmed` | It is not known whether the agent still works. The run stays open and can be stopped again. |
+| `stop_not_allowed` | Another person's run was left behind, for example by a server restart, and holds the chat. Only that person, or a workspace owner or admin, can stop it. Sent without a `cancel_accepted`, and only to somebody who may read the chat. |
 | `stop_not_taken` | The server could not store this stop, for example because it is shutting down. Nothing was stopped. Sent without a `cancel_accepted`; ask again. |
-| `no_active_run` | No run of the caller's is active on this chat (none at all, or another user's). Sent without a `cancel_accepted`. |
+| `no_active_run` | No run of the caller's is active on this chat (none at all, or another user's that is still going). Sent without a `cancel_accepted`. |
 | `run_ended_without_cancellation` | The run ended, but not because of this stop (natural completion, unrelated failure, other cause). |
 | `confirmation_deadline_exceeded` | The run did not finish within the server's confirmation deadline (90 s). |
 | `too_many_pending_requests` | This socket already has 32 confirmations outstanding. |
