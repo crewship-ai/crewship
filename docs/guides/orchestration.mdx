@@ -674,8 +674,8 @@ The host resolves current crew membership for assignments and peer queries. An a
 ## Sidecar API for the issue board
 
 Agents are participants on the issue board, not just reporters. Every verb below
-runs on the same sidecar proxy and is authenticated the same way (bearer token on
-file descriptor 3 — never on a command line), the `GET`s included.
+runs on the same sidecar proxy and is authenticated the same way (bearer token
+piped to curl — never on a command line), the `GET`s included.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|

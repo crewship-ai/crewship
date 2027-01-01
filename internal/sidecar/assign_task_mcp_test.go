@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -79,5 +80,15 @@ func TestAssignTaskToolNeedsAKeyAndItsArguments(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"isError":true`) {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A shell command that lost its body gets an answer that says so.
+func TestAssignWithoutABodySaysWhatIsMissing(t *testing.T) {
+	server, _ := newRunIdentityServer(t)
+	rec := httptest.NewRecorder()
+	server.handleAssign(rec, httptest.NewRequest(http.MethodPost, "/assign", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "no body") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -9,8 +9,9 @@ package orchestrator
 //     apostrophes, $ and backslashes arrive as written. A JSON string holds no
 //     raw line break, so no text can end the heredoc early.
 //   - The body is on descriptor 9 and stdin always carries the curl config. When
-//     the heredoc is left out, curl has nothing to wait for and the call fails.
-//     A low number would not do: curl's own files can already hold it.
+//     the heredoc is left out, curl has nothing to wait for: it fails, or an
+//     older curl sends no body and the sidecar refuses the request. A low
+//     number would not do: curl's own files can already hold it.
 //   - printf is a builtin of the shell, so the token is in no process's
 //     arguments.
 //   - --connect-to and --noproxy send every connection of the command to the
