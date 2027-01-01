@@ -30,6 +30,8 @@ func TestRetainedEndNamesItsCause(t *testing.T) {
 		{"cancelled", "execution_cancelled", 143, stop(orchestrator.RoutineStopOrigin), false, "run.cancelled", "The run was cancelled."},
 		{"limit", "output_error", 137, nil, true, "run.failed", "time limit (10 min)"},
 		{"limit after a failed stop", "execution_cancelled", 143, stop(orchestrator.TimeLimitOrigin), true, "run.failed", "time limit (10 min)"},
+		{"too much output", "output_limit", 137, nil, false, "run.failed", "more output than one run may keep (64 MB)"},
+		{"output not recorded", "output_error", 137, nil, false, "run.failed", "could not be recorded"},
 		{"killed early", "execution_cancelled", 137, nil, false, "run.failed", "execution_cancelled"},
 		{"failed before the cancel", "exited", 1, stop(orchestrator.RoutineStopOrigin), false, "run.failed", "exit 1"},
 		{"finished before the cancel", "exited", 0, stop(orchestrator.RoutineStopOrigin), false, "run.completed", ""},

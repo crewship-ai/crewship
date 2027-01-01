@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/runoutput"
 )
 
 const (
@@ -12,6 +14,8 @@ const (
 	RunOutputCanceled = "canceled"
 	RunOutputReader   = "reader_error"
 	RunOutputMissing  = "missing_envelope"
+	RunOutputLimit    = "output_limit" // more output than one run may keep
+	RunOutputCapture  = "output_error" // the output could not be recorded
 
 	RunDeadlineAgent  = "agent"
 	RunDeadlineParent = "parent"
@@ -65,6 +69,10 @@ func (e *RunOutputError) Error() string {
 		return "agent output canceled"
 	case RunOutputReader:
 		return "agent output could not be read"
+	case RunOutputLimit:
+		return fmt.Sprintf("agent output exceeded the limit of one run (%d MB)", runoutput.DefaultLimit>>20)
+	case RunOutputCapture:
+		return "agent output could not be recorded"
 	default:
 		return "agent output is missing its final result"
 	}

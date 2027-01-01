@@ -306,8 +306,11 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	// Likewise one of a run that was cancelled. Work tells its own outcome.
 	forced := !success && (code == 143 || code == 137 || snapshot.Result.Reason == "execution_cancelled")
 	cancelled := forced && run.Cancelled()
-	if forced && !stopped && !cancelled && endedAtLimit(run, snapshot) {
-		reply.limit = chatbridge.AgentLimitMessage(run.Output.Deadline.Sub(run.StartedAt).Round(time.Second))
+	if !success && !stopped && !cancelled {
+		reply.limit = chatbridge.OutputEndMessage(snapshot.Result.Reason)
+		if forced && snapshot.Result.Reason != orchestrator.RunOutputLimit && endedAtLimit(run, snapshot) {
+			reply.limit = chatbridge.AgentLimitMessage(run.Output.Deadline.Sub(run.StartedAt).Round(time.Second))
+		}
 	}
 	result := work.RunResult{CompletedAt: snapshot.Result.CompletedAt, ExitCode: &code, Metadata: analysis.Metadata}
 	status := "FAILED"
