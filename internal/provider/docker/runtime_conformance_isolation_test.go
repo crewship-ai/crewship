@@ -117,6 +117,13 @@ kill -0 `+pid+` 2>/dev/null; answer signal $?
 
 	const sidecar, agent = "1002:1002", "1001:1001"
 	pid := hold(sidecar, "/tmp/isolation-1002")
+	t.Logf("confinement: %v", run(sidecar, `echo "label=$(cat /proc/self/attr/current 2>&1)"
+echo "holder=$(cat /proc/`+pid+`/attr/current 2>&1)"
+echo "self_environ=$(head -c 0 /proc/self/environ 2>&1 && echo ok)"
+echo "other_environ=$(cat /proc/`+pid+`/environ 2>&1 >/dev/null && echo ok)"
+echo "ptrace_scope=$(cat /proc/sys/kernel/yama/ptrace_scope 2>&1)"
+echo "uidmap=$(tr -s ' ' < /proc/self/uid_map | head -1)"
+`))
 	own := ask(sidecar, pid, "/tmp/isolation-1002")
 	for _, what := range []string{"environ", "open_file", "own_file", "signal"} {
 		if own[what] != "yes" {
