@@ -155,6 +155,17 @@ func (h *InternalIssueHandler) List(w http.ResponseWriter, r *http.Request) {
 		query += " AND m.status IN (" + sqlPlaceholders(len(vals)) + ")"
 	}
 	if assignee := r.URL.Query().Get("assignee_id"); assignee != "" {
+		// An agent filters by the slug it knows. A name that resolves to
+		// nobody matches no issue, as an unknown id does.
+		id, err := resolveIssueAssigneeRef(r.Context(), h.db, wsID, effectiveCrewFilter(r), assignee)
+		var refErr *issueRefError
+		if err != nil && !errors.As(err, &refErr) {
+			internalError(w, r, h.logger, "resolve assignee filter", err)
+			return
+		}
+		if err == nil {
+			assignee = id
+		}
 		query += " AND m.assignee_id = ?"
 		args = append(args, assignee)
 	}
@@ -447,12 +458,24 @@ func (h *InternalIssueHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if h.checkChatIssueReplay(w, r, req.WorkspaceID, req.AuthorAgentID, req.AuthorRunID, req.OperationKey, "created", "", req) {
 		return
 	}
-	if req.ProjectID != nil && *req.ProjectID != "" {
-		var present int
-		if err := h.db.QueryRowContext(r.Context(), `SELECT 1 FROM projects WHERE id=? AND workspace_id=?`, *req.ProjectID, req.WorkspaceID).Scan(&present); err != nil {
-			writeProblem(w, r, http.StatusBadRequest, "project not found in workspace")
+	// Names become ids only for the insert: req stays what the agent sent,
+	// because its hash is what a retry under the same key is compared with.
+	projectID, assigneeID := req.ProjectID, req.AssigneeID
+	if projectID != nil && *projectID != "" {
+		id, err := resolveIssueProjectRef(r.Context(), h.db, req.WorkspaceID, *projectID)
+		if err != nil {
+			h.writeIssueRefError(w, r, err)
 			return
 		}
+		projectID = &id
+	}
+	if assigneeID != nil && *assigneeID != "" && (req.AssigneeType == nil || *req.AssigneeType != "user") {
+		id, err := resolveIssueAssigneeRef(r.Context(), h.db, req.WorkspaceID, req.CrewID, *assigneeID)
+		if err != nil {
+			h.writeIssueRefError(w, r, err)
+			return
+		}
+		assigneeID = &id
 	}
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
@@ -523,13 +546,13 @@ func (h *InternalIssueHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Description:   req.Description,
 		Priority:      req.Priority,
 		AssigneeType:  req.AssigneeType,
-		AssigneeID:    req.AssigneeID,
+		AssigneeID:    assigneeID,
 		Labels:        req.Labels,
 		AuthoredVia:   "agent_tool_call",
 		AuthorAgentID: req.AuthorAgentID,
 		AuthorChatID:  authorChatID,
 		AuthorRunID:   req.AuthorRunID,
-		ProjectID:     req.ProjectID,
+		ProjectID:     projectID,
 	})
 	switch {
 	case errors.Is(err, errIssueCrewNotFound):
@@ -615,6 +638,16 @@ func (h *InternalIssueHandler) Create(w http.ResponseWriter, r *http.Request) {
 	broadcastWorkspaceEvent(h.hub, req.WorkspaceID, "issue.created", map[string]string{"id": id, "identifier": identifier, "title": req.Title, "crew_id": req.CrewID})
 
 	writeJSON(w, http.StatusCreated, result)
+}
+
+// writeIssueRefError answers a name that could not be resolved.
+func (h *InternalIssueHandler) writeIssueRefError(w http.ResponseWriter, r *http.Request, err error) {
+	var refErr *issueRefError
+	if errors.As(err, &refErr) {
+		writeProblem(w, r, http.StatusBadRequest, refErr.msg)
+		return
+	}
+	internalError(w, r, h.logger, "resolve issue reference", err)
 }
 
 // UpdateStatus handles PATCH /api/v1/internal/issues/{identifier}
@@ -751,7 +784,15 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 			clearOwnerAndDelegate(ub)
 			assigneeChanged = true
 		} else {
-			assigneeType := ""
+			assigneeType, assigneeID := "", *req.AssigneeID
+			if req.AssigneeType == nil || *req.AssigneeType == "agent" {
+				id, err := resolveIssueAssigneeRef(r.Context(), h.db, req.WorkspaceID, crewID, assigneeID)
+				if err != nil {
+					h.writeIssueRefError(w, r, err)
+					return
+				}
+				assigneeID = id
+			}
 			if req.AssigneeType != nil {
 				assigneeType = *req.AssigneeType
 				if assigneeType != "user" && assigneeType != "agent" {
@@ -759,7 +800,7 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 						"assignee_type must be 'user' or 'agent' when assignee_id is set")
 					return
 				}
-				ok, vErr := validateAssigneeWorkspace(r.Context(), h.db, assigneeType, *req.AssigneeID, req.WorkspaceID)
+				ok, vErr := validateAssigneeWorkspace(r.Context(), h.db, assigneeType, assigneeID, req.WorkspaceID)
 				if vErr != nil {
 					internalError(w, r, h.logger, "validate assignee_id", vErr)
 					return
@@ -775,7 +816,7 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 				// bug; do not reintroduce it here).
 				var ok bool
 				var rErr error
-				assigneeType, ok, rErr = resolveAssigneeType(r.Context(), h.db, *req.AssigneeID, req.WorkspaceID)
+				assigneeType, ok, rErr = resolveAssigneeType(r.Context(), h.db, assigneeID, req.WorkspaceID)
 				if rErr != nil {
 					internalError(w, r, h.logger, "resolve assignee_type", rErr)
 					return
@@ -786,10 +827,10 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 				}
 			}
 			ub.Set("assignee_type", assigneeType)
-			ub.Set("assignee_id", *req.AssigneeID)
+			ub.Set("assignee_id", assigneeID)
 			// A10 (I5): route the write to the typed owner or delegate
 			// column alongside the legacy pair above.
-			setOwnerOrDelegate(ub, assigneeType, *req.AssigneeID)
+			setOwnerOrDelegate(ub, assigneeType, assigneeID)
 			assigneeChanged = true
 		}
 	}
