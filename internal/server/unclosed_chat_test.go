@@ -527,3 +527,119 @@ func TestRenamedCrewAtWorkKeepsItsChat(t *testing.T) {
 		require.NoError(t, nextChatTurn(store, t))
 	})
 }
+
+// A chat whose history stays unreadable does not hold its turn, and with it the
+// other chats of the agent, for good. A stop waits for one minute, recovery for
+// ten, and then the result counts as not known.
+func TestChatThatStaysUnreadableIsFreed(t *testing.T) {
+	start := func(t *testing.T) (*Server, *work.Store, func()) {
+		s, store, _ := unclosedChat(t, "confirmed", func(r *orchestrator.RunState) { r.Status, r.ExecID = "completed", "exec" })
+		appendTurn(t, s, wholeReply)
+		return s, store, breakTranscript(t, s)
+	}
+	pass := func(t *testing.T, s *Server) {
+		_ = s.closeUnclosedTurns(t.Context())
+		s.reconcileRecoveredRuntimes(t.Context())
+		_ = s.flushRecoveredStops(t.Context())
+	}
+	since := func(t *testing.T, s *Server, d time.Duration) {
+		t.Helper()
+		_, seen := s.unreadableReplies.Load(interruptedRun)
+		require.True(t, seen)
+		s.unreadableReplies.Store(interruptedRun, time.Now().Add(-d))
+	}
+	freed := func(t *testing.T, s *Server, store *work.Store) {
+		p, _, err := store.RunProjection(t.Context(), interruptedRun)
+		require.NoError(t, err)
+		require.True(t, p.Ready)
+		require.Equal(t, "CANCELLED", p.Status)
+		require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+		require.NoError(t, nextChatTurn(store, t))
+	}
+	t.Run("recovery", func(t *testing.T) {
+		s, store, repair := start(t)
+		defer repair()
+		pass(t, s)
+		since(t, s, 9*time.Minute)
+		pass(t, s)
+		require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+		since(t, s, 11*time.Minute)
+		pass(t, s)
+		freed(t, s, store)
+	})
+	t.Run("Stop", func(t *testing.T) {
+		s, store, repair := start(t)
+		defer repair()
+		for _, waited := range []time.Duration{0, 50 * time.Second} {
+			if waited > 0 {
+				since(t, s, waited)
+			}
+			stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+			require.False(t, stopped)
+			require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+			require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+		}
+		since(t, s, 61*time.Second)
+		stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+		require.False(t, stopped)
+		require.Equal(t, ws.CancelReasonEnded, reason)
+		freed(t, s, store)
+	})
+	t.Run("readable again", func(t *testing.T) {
+		s, store, repair := start(t)
+		pass(t, s)
+		since(t, s, 9*time.Minute)
+		repair()
+		recoveryPass(t, s)
+		p, _, err := store.RunProjection(t.Context(), interruptedRun)
+		require.NoError(t, err)
+		require.Equal(t, "COMPLETED", p.Status)
+		_, seen := s.unreadableReplies.Load(interruptedRun)
+		require.False(t, seen, "the next failure starts to count again")
+	})
+}
+
+// A start the runtime has not confirmed may still happen. The record keeps
+// saying so, for the next server as well, until the container is gone.
+func TestUnconfirmedStartStaysHeldWithItsChat(t *testing.T) {
+	damaged := func(raw string) func(*testing.T, *Server) {
+		return func(t *testing.T, s *Server) {
+			require.NoError(t, s.state.Set(t.Context(), "agent_runs", interruptedRun, []byte(raw)))
+		}
+	}
+	for name, spoil := range map[string]func(*testing.T, *Server){
+		"no agent name": func(t *testing.T, s *Server) {
+			setRunRecord(t, s, func(r *orchestrator.RunState) { r.AgentSlug, r.StartingExecID = "", "starting" })
+		},
+		"damaged, start readable":   damaged(`{"id":7,"agent_id":"agent","status":"running","container_id":"runtime","starting_exec_id":"starting"}`),
+		"damaged, start unreadable": damaged(`{"id":7,"agent_id":"agent","status":"running","container_id":"runtime","starting_exec_id":7}`),
+		"cut off":                   damaged(`{"id":"` + interruptedRun + `","agent_id":"agent","starting_ex`),
+	} {
+		for _, inherited := range []bool{true, false} {
+			t.Run(name+map[bool]string{true: "/restart", false: "/same server"}[inherited], func(t *testing.T) {
+				s, store, container := unclosedChat(t, "requested", func(*orchestrator.RunState) {})
+				spoil(t, s)
+				if inherited {
+					require.NoError(t, s.inheritOpenChats(t.Context()))
+				}
+				heldAfterRestart := func() bool {
+					held, err := orchestrator.New(s.container, s.state, s.logger).AgentStartHeld(t.Context(), "agent")
+					require.NoError(t, err)
+					return held
+				}
+				for range 2 {
+					recoveryPass(t, s)
+					stopped, reason := s.stopDetachedChat(t.Context(), "user", "chat")
+					require.False(t, stopped)
+					require.Equal(t, ws.CancelReasonUnconfirmed, reason)
+					require.ErrorIs(t, nextChatTurn(store, t), work.ErrNoWork)
+					require.True(t, heldAfterRestart())
+				}
+				container.state = "stopped"
+				recoveryPass(t, s)
+				require.False(t, heldAfterRestart())
+				require.NoError(t, nextChatTurn(store, t))
+			})
+		}
+	}
+}
