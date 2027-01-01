@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
-
-	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // issueWorkStart is one hand-over of an issue to its delegate. The caller has
@@ -101,15 +99,20 @@ func admitIssueWork(ctx context.Context, tx *sql.Tx, logger *slog.Logger, in iss
 
 	// 4. Reset existing tasks to PENDING or create new one
 	var taskCount int
-	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = ?`, in.MissionID).Scan(&taskCount)
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = ?`, in.MissionID).Scan(&taskCount); err != nil {
+		return fmt.Errorf("start: count tasks: %w", err)
+	}
 	if taskCount > 0 {
 		// Reset existing tasks for re-run
 		resetNow := time.Now().UTC().Format(time.RFC3339)
-		_, _ = tx.ExecContext(ctx, `
+		// A start whose tasks were not reset would report success and do nothing.
+		if _, err = tx.ExecContext(ctx, `
 			UPDATE mission_tasks SET status = 'PENDING', started_at = NULL, completed_at = NULL,
 			duration_ms = NULL, result_summary = NULL, error_message = NULL, assignment_id = NULL,
 			iteration = COALESCE(iteration, 0) + 1, updated_at = ?
-			WHERE mission_id = ? AND status NOT IN ('COMPLETED','SKIPPED')`, resetNow, in.MissionID)
+			WHERE mission_id = ? AND status NOT IN ('COMPLETED','SKIPPED')`, resetNow, in.MissionID); err != nil {
+			return fmt.Errorf("start: reset tasks: %w", err)
+		}
 	} else {
 		// If the delegate is a LEAD agent, skip creating a default task so
 		// the mission engine triggers lead planning (with sidecar and crew
@@ -138,12 +141,15 @@ func admitIssueWork(ctx context.Context, tx *sql.Tx, logger *slog.Logger, in iss
 		return fmt.Errorf("start: pending tasks: %w", err)
 	}
 	if taskCount > 0 && pendingTasks == 0 {
-		var author, comment string
-		if err = tx.QueryRowContext(ctx, `SELECT author_type,body FROM mission_comments WHERE mission_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, in.MissionID).Scan(&author, &comment); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Only a person who may direct the agent can say what to correct, and
+		// only since the last start that finished: what was asked before it is
+		// done. Every other comment still reaches the agent in the discussion.
+		comment, err := latestDirectingComment(ctx, tx, in.MissionID, executionID, in.DelegateAgentID, in.WorkspaceID)
+		if err != nil {
 			return fmt.Errorf("start: last comment: %w", err)
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO mission_tasks(id,mission_id,assigned_agent_id,title,description,status,task_order,depends_on,created_at,updated_at)
- SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), setupfail.AgentWorkText(author, comment), executionNow, executionNow, in.MissionID)
+ SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), comment, executionNow, executionNow, in.MissionID)
 		if err != nil {
 			return fmt.Errorf("start: corrective task: %w", err)
 		}

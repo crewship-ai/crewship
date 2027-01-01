@@ -39,9 +39,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // The closed vocabulary of actions a run_needs_human card accepts. Also the
@@ -128,6 +128,20 @@ func (h *InboxHandler) Act(w http.ResponseWriter, r *http.Request) {
 	if body.Action == inboxActAnswer && body.Input == "" {
 		replyError(w, http.StatusBadRequest, "answer needs a non-empty input")
 		return
+	}
+
+	// An answer starts the agent again with this person's rights, so it takes a
+	// role that may direct an agent and a credential that may start work. Both
+	// are refused before anything is written.
+	if body.Action == inboxActAnswer {
+		if !runauthority.MayAnswerAgent(role) {
+			replyError(w, http.StatusForbidden, "Your role cannot answer an agent. Ask a member of the workspace to answer.")
+			return
+		}
+		if limitedChatToken(r.Context()) {
+			replyError(w, http.StatusForbidden, "scoped_token_chat_unavailable")
+			return
+		}
 	}
 
 	// The card, within the caller's visibility (same clause as Get/Patch).
@@ -217,23 +231,10 @@ func (h *InboxHandler) Act(w http.ResponseWriter, r *http.Request) {
 		// The answer is a comment on the issue, authored by the person —
 		// visible in the thread, and the unread delta the resumed run's
 		// context pack carries (B5).
-		commentID := generateCUID()
-		// The resumed run acts for the person who answered, as after any other
-		// comment of theirs; without the origin it could not even reply.
-		err := database.WithTx(r.Context(), h.db, func(tx *sql.Tx) error {
-			origin, err := captureHumanIssueOrigin(r.Context(), tx, r, missionID)
-			if err != nil {
-				return err
-			}
-			_, err = tx.ExecContext(r.Context(), `
-			INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at, chat_origin_id)
-			VALUES (?, ?, 'user', ?, ?, ?, ?, NULLIF(?,''))`,
-				commentID, missionID, user.ID, body.Input, now, now, origin)
-			return err
-		})
+		commentID, err := h.recordAnswer(r, missionID, body.Input, now)
 		if err != nil {
-			h.logger.Error("inbox act: insert answer comment", "error", err)
-			replyError(w, http.StatusInternalServerError, "could not record the answer")
+			h.logger.Error("inbox act: record answer", "error", err)
+			writeChatIssueError(w, err)
 			return
 		}
 		receipt.CommentID = commentID
@@ -324,6 +325,29 @@ func (h *InboxHandler) Act(w http.ResponseWriter, r *http.Request) {
 		answer["queue_paused"] = true
 	}
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// recordAnswer writes the answer as a comment together with the authority of the
+// person who gave it. Without that the resumed run has nobody's rights, and the
+// agent cannot even write its result on the issue.
+func (h *InboxHandler) recordAnswer(r *http.Request, missionID, text, now string) (string, error) {
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	originID, err := captureHumanIssueOrigin(r.Context(), tx, r, missionID)
+	if err != nil {
+		return "", err
+	}
+	id := generateCUID()
+	if _, err = tx.ExecContext(r.Context(), `
+		INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at, chat_origin_id)
+		VALUES (?, ?, 'user', ?, ?, ?, ?, NULLIF(?,''))`,
+		id, missionID, UserFromContext(r.Context()).ID, text, now, now, originID); err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
 }
 
 // resolveCardWithReceipt flips the card to resolved and merges the receipt
