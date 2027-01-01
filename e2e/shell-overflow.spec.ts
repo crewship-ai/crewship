@@ -226,6 +226,9 @@ test.describe("short chat viewport", () => {
     await expect(page.locator('[data-slot="chat-transcript"]').getByTestId("virtuoso-scroller")).toHaveCount(thread === "list" ? 1 : 0)
     // The chat opened at its end; what follows is about staying there.
     await expect(page.getByText("Newest reply in the plain thread", { exact: true })).toBeInViewport({ ratio: 0.95 })
+    // With room, the person is told who can see the chat before writing anything.
+    const note = page.getByTestId("private-chat-note")
+    await expect(note).toBeVisible()
     // While somebody writes, the tab bar is gone and the thread has its smallest height.
     const editor = page.locator("textarea[data-slot=input-group-control]")
     await editor.focus()
@@ -237,6 +240,15 @@ test.describe("short chat viewport", () => {
     await expect(page.locator('[data-slot="mobile-tab-bar"]')).toBeHidden()
     await expect(page.getByText("Newest reply in the plain thread", { exact: true })).toBeInViewport({ ratio: 0.95 })
     await expect(editor).toBeInViewport({ ratio: 0.5 })
+    // The note steps aside only meanwhile; the header still says the chat is private. Not read yet, the note comes back.
+    await expect(note).toBeHidden()
+    await expect(page.getByTestId("v5-private-chip")).toBeInViewport({ ratio: 0.99 })
+    await page.evaluate(() => {
+      document.documentElement.dataset.testKeyboard = "0"
+      window.visualViewport!.dispatchEvent(new Event("resize"))
+    })
+    await editor.blur()
+    await expect(note).toBeVisible()
   })
 
   // With little room two notices share one line: a low window opens with it closed, a phone closes it once somebody writes.
@@ -272,6 +284,16 @@ test.describe("short chat viewport", () => {
     await expect(page.getByText("Newest reply on a phone held sideways", { exact: true })).toBeInViewport({ ratio: 0.95 })
     // The box with the messages is in view as a whole: 48 of its 82 px were, before the lines around it took less.
     await expect(page.locator('[data-slot="chat-transcript"]')).toBeInViewport({ ratio: 0.99 })
+    // No room for the note here: the Private mark says all of it, to its last line.
+    await expect(page.getByTestId("private-chat-note")).toBeHidden()
+    await page.getByTestId("v5-private-chip").click()
+    const explanation = page.getByRole("dialog", { name: "Who can see this chat" })
+    await expect(explanation).toBeInViewport({ ratio: 0.99 })
+    for (const text of [/^Other workspace members can’t open this private chat/, /Don’t share anything the crew must keep separate\.$/]) {
+      const said = explanation.getByText(text)
+      await said.scrollIntoViewIfNeeded()
+      await expect(said).toBeInViewport({ ratio: 0.99 })
+    }
   })
   test.describe("by touch", () => {
     test.use({ hasTouch: true, isMobile: true })
