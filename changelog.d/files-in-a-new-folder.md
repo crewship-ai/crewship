@@ -1,0 +1,1 @@
+- **Files in a new folder show up at once.** When an agent created a folder and wrote files into it straight away, the open file list could miss them until it was refreshed, and the journal had no entry for them. Both now include these files, also in nested folders.

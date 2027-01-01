@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ type Watcher struct {
 	basePath string
 	logger   *slog.Logger
 	handler  EventHandler
+	maxDirs  int // folders watched per crew
 
 	// mu guards closed and every watches.Add. A sync.WaitGroup panics with
 	// "reused before previous Wait has returned" if an Add lands while a Wait
@@ -58,6 +60,7 @@ func NewWatcher(basePath string, logger *slog.Logger, handler EventHandler) *Wat
 		basePath: basePath,
 		logger:   logger,
 		handler:  handler,
+		maxDirs:  maxWatchedDirs,
 	}
 }
 
@@ -112,15 +115,26 @@ func (w *Watcher) Watch(ctx context.Context, crewID string) error {
 		return fmt.Errorf("new fsnotify watcher: %w", err)
 	}
 
-	if err := addAllDirs(watcher, outputDir); err != nil {
+	root, err := os.OpenRoot(outputDir)
+	if err != nil {
+		watcher.Close()
+		return fmt.Errorf("open output dir: %w", err)
+	}
+	watched, err := addAllDirs(watcher, outputDir, w.maxDirs)
+	if err != nil {
+		root.Close()
 		watcher.Close()
 		return fmt.Errorf("watch output dir: %w", err)
+	}
+	if watched >= w.maxDirs {
+		w.logger.Warn("too many folders to watch, some are not reported live", "crew_id", crewID, "limit", w.maxDirs)
 	}
 
 	// Register under the lock so the Add cannot race Close's Wait.
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
+		root.Close()
 		watcher.Close()
 		return ErrWatcherClosed
 	}
@@ -132,32 +146,12 @@ func (w *Watcher) Watch(ctx context.Context, crewID string) error {
 		// gone, so watcher.Close has to run first.
 		defer w.watches.Done()
 		defer watcher.Close()
-		for {
-			select {
-			case event, ok := <-watcher.Events:
-				if !ok {
-					return
-				}
-				fe := w.toFileEvent(event, outputDir)
-				if fe != nil && w.handler != nil {
-					w.handler(crewID, *fe)
-				}
-				if event.Has(fsnotify.Create) {
-					// Lstat: a link to a folder is an entry of this crew,
-					// the folder it leads to may not be.
-					if info, err := os.Lstat(event.Name); err == nil && info.IsDir() {
-						_ = watcher.Add(event.Name)
-					}
-				}
-			case err, ok := <-watcher.Errors:
-				if !ok {
-					return
-				}
-				w.logger.Warn("fsnotify error", "error", err)
-			case <-ctx.Done():
-				return
-			}
+		defer root.Close()
+		c := &crewWatch{
+			w: w, fs: watcher, crewID: crewID, dir: outputDir, root: root, watched: watched,
+			evented: map[string]struct{}{}, found: map[string]fs.FileInfo{},
 		}
+		c.loop(ctx)
 	}()
 
 	w.logger.Info("watching output directory", "crew_id", crewID, "path", outputDir)
@@ -206,14 +200,22 @@ func extractAgentSlug(relPath string) string {
 	return ""
 }
 
-func addAllDirs(w *fsnotify.Watcher, dir string) error {
-	return filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+// addAllDirs watches dir and the folders in it, limit at most, and returns how
+// many.
+func addAllDirs(w *fsnotify.Watcher, dir string, limit int) (int, error) {
+	n := 0
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
 			return nil
 		}
-		if d.IsDir() {
-			return w.Add(path)
+		if n >= limit {
+			return filepath.SkipAll
 		}
+		if err := w.Add(path); err != nil {
+			return err
+		}
+		n++
 		return nil
 	})
+	return n, err
 }
