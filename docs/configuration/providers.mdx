@@ -56,7 +56,19 @@ Each socket gets a **1.5-second ping timeout** (`socketPingTimeout`) to prevent 
 Some Linux distributions ship an AppArmor profile for rootful Podman that
 refuses signals between processes of one container when the container also runs
 with `no-new-privileges`, as every crew does. It was seen on Debian 13 with
-Podman 5.4.2. Docker and rootless Podman are not known to be affected. There:
+Podman 5.4.2 and on Ubuntu 26.04 with Podman 5.7.0. Docker and rootless Podman
+are not known to be affected.
+
+The kernel then stacks the container's profile on the profile of `crun`, so the
+processes carry a label such as `containers-default-0.62.2//&crun`. The rules of
+the profile name only `containers-default-0.62.2` and do not match. To see the
+label in a running crew container:
+
+```bash
+sudo podman exec <container> cat /proc/self/attr/current
+```
+
+If it contains `//&crun` and the profile lacks a rule for it:
 
 - **Stop** ends a Claude Code, OpenCode or Codex agent through Podman, from outside the
   container. A command the agent had already started may still finish, with its
@@ -72,6 +84,14 @@ Podman 5.4.2. Docker and rootless Podman are not known to be affected. There:
   still finish.
 - The time limits of an agent's own commands and of a routine's script steps may
   not end the command either.
+- Stop can say that a command may still finish although it has already ended.
+
+Agents still cannot read the credentials Crewship holds in the same container.
+Those belong to another user, which separates them with or without the profile.
+
+The fix belongs to Podman: [containers/container-libs#919](https://github.com/containers/container-libs/pull/919)
+adds the missing rule. It was merged in November 2026 and is not in Podman
+6.2.1 or older.
 
 Crewship never weakens the profile to work around this.
 
