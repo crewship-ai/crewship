@@ -722,7 +722,7 @@ func TestMentionTaskBrief_FencesEveryAttackerChosenString(t *testing.T) {
 		CommentBody: "Body. " + inject,
 		AuthorName:  "Bob. " + inject,
 	}
-	brief := mentionTaskBrief(req, "Lead. "+inject)
+	brief := mentionTaskBrief(req, "Lead. "+inject, false)
 
 	open := strings.Index(brief, "<untrusted ")
 	closeAt := strings.LastIndex(brief, "</untrusted ")
@@ -1162,7 +1162,7 @@ func TestMentionTaskBrief_ClipsOnRuneBoundaries(t *testing.T) {
 		}, "Lead"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			brief := mentionTaskBrief(tc.req, tc.target)
+			brief := mentionTaskBrief(tc.req, tc.target, false)
 			if !utf8.ValidString(brief) {
 				t.Fatalf("brief is not valid UTF-8 — a rune was split by the clip")
 			}

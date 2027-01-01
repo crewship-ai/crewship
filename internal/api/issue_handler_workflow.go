@@ -138,7 +138,14 @@ func (h *IssueHandler) Review(w http.ResponseWriter, r *http.Request) {
 		_, err = tx.ExecContext(ctx, `UPDATE issue_executions SET stage='changes_requested',review_note=?,updated_at=? WHERE mission_id=? AND stage IN ('accepted','needs_human')`, commentBody, now, missionID)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES(?,?,'user',?,?,?,?)`, generateCUID(), missionID, user.ID, commentBody, now, now)
+		// Without its author's authority the review would be background for the
+		// agent, and an older comment would be taken for what to correct.
+		originID, originErr := captureHumanIssueOrigin(ctx, tx, r, missionID)
+		if originErr != nil {
+			writeChatIssueError(w, originErr)
+			return
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'user',?,?,?,?,NULLIF(?,''))`, generateCUID(), missionID, user.ID, commentBody, now, now, originID)
 	}
 	if err == nil {
 		_, err = missionactivity.EmitTx(ctx, tx, missionactivity.Entry{ID: generateCUID(), MissionID: missionID, ActorType: "user", ActorID: user.ID, Action: activity, Details: commentBody})
@@ -363,6 +370,43 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	h.logger.Info("issue started", "identifier", ident, "agent", delegateAgentID.String)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "IN_PROGRESS", "identifier": ident})
+}
+
+// latestDirectingComment is the newest comment written since the start before
+// executionID whose author may give this agent work, or nothing. See
+// runauthority.CommentMayDirect for who that is.
+func latestDirectingComment(ctx context.Context, tx *sql.Tx, missionID, executionID, agentID, workspaceID string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,body FROM mission_comments WHERE mission_id=? AND author_type='user'
+ AND created_at>=COALESCE((SELECT MAX(created_at) FROM issue_executions WHERE mission_id=? AND id<>?),'')
+ ORDER BY created_at DESC,rowid DESC LIMIT 50`, missionID, missionID, executionID)
+	if err != nil {
+		return "", err
+	}
+	var found [][2]string
+	for rows.Next() {
+		var c [2]string
+		if err := rows.Scan(&c[0], &c[1]); err != nil {
+			rows.Close()
+			return "", err
+		}
+		found = append(found, c)
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	for _, c := range found {
+		directs, err := runauthority.CommentMayDirect(ctx, tx, c[0], missionID, agentID, workspaceID)
+		if err != nil {
+			return "", err
+		}
+		if directs {
+			return c[1], nil
+		}
+	}
+	return "", nil
 }
 
 // errIssueStopConflict rolls back Stop's transaction when the issue left
