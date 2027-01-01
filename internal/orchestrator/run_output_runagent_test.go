@@ -289,7 +289,7 @@ func TestHostRunAgentObserverCancellationRetainsHomeThenRecoversResult(t *testin
 	req.OnExecTerminal = func(int) { terminalObserved = true }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req.OnExecStarted = func(string) { cancel() }
+	req.OnExecStarted = func(string) { o.LeaveRuns(); cancel() } // the server goes down
 	if err := o.RunAgent(ctx, req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) {
 		t.Fatalf("observer cancellation=%v", err)
 	}

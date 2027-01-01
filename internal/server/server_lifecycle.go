@@ -144,7 +144,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.recoverOrphanedRuns(ctx)
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := s.runContext(ctx)
 	s.runCtx, s.runCancel = ctx, cancel
 	defer cancel()
 
@@ -688,10 +688,23 @@ func scrubURLs(s string) string {
 	return embedderHostPortPattern.ReplaceAllString(s, "<redacted-addr>")
 }
 
+// runContext is the context of everything at work. It ends with parent, but the
+// agents and routines learn first that the server leaves: the end of their
+// context would read as a cancellation otherwise.
+func (s *Server) runContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, end := context.WithCancel(context.WithoutCancel(parent))
+	cancel := func() { s.LeaveRoutines(); end() }
+	release := context.AfterFunc(parent, cancel)
+	return ctx, func() { release(); cancel() }
+}
+
 // LeaveRoutines ends the routines at work without cancelling them: the next
 // server goes on with them. It must run before the context they live in ends,
 // which reads as a cancel otherwise.
 func (s *Server) LeaveRoutines() {
+	if s.orchestrator != nil {
+		s.orchestrator.LeaveRuns() // also the agents that no routine started
+	}
 	if s.apiRouter == nil || s.apiRouter.PipelinesHandler == nil {
 		return
 	}

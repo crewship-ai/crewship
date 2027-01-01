@@ -181,6 +181,7 @@ func TestHostRunAgentCancelKeepsAFinishedResult(t *testing.T) {
 	if err := json.Unmarshal(raw, &run); err != nil {
 		t.Fatal(err)
 	}
+	awaitRunAgentHostFixtureCompletion(t, r.completion, time.Now().Add(5*time.Second))
 	snapshot, err := r.o.ReadRetainedRunResult(t.Context(), run)
 	if err != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" || snapshot.Result.ExitCode != 0 {
 		t.Fatalf("result=%+v %v", snapshot, err)

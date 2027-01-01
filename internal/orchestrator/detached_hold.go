@@ -40,6 +40,7 @@ type detachedHold struct {
 	requireExecTerminal bool
 	loopDetected        bool // the loop guard ended it, see LoopDetectedOrigin
 	limitReached        bool // its own time limit ended it, which is no cancellation
+	restop              bool // a protected run that has to end, and did not yet
 	startUnknown        bool // the runtime never confirmed the start, see endUnknownStart
 	settled             bool // it ruled out a late one; only the watcher uses this
 	req                 AgentRunRequest
@@ -200,6 +201,9 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					o.closeProtectedHostHold(h)
 					return
 				}
+				if ticks++; h.restop && ticks%10 == 0 && !o.leaving.Load() {
+					o.restopProtectedHold(h)
+				}
 				continue
 			}
 			ticks++
@@ -228,6 +232,18 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 				}
 			}
 		}
+	}
+}
+
+// restopProtectedHold asks again for the end of a protected run. Its output
+// says when that end is proven, see watchDetachedHold.
+func (o *Orchestrator) restopProtectedHold(h *detachedHold) {
+	ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+	defer cancel()
+	if _, err := o.StopRunAt(ctx, RunLocation{
+		ContainerID: h.containerID, AgentSlug: h.agentSlug, RunID: h.runID, Managed: h.req.managedLaunch != nil,
+	}); err != nil {
+		o.loggerForRun(h.req).Debug("protected hold: the agent did not end yet", "agent_id", h.req.AgentID, "run_id", h.runID, "error", err)
 	}
 }
 
@@ -324,7 +340,7 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 
 // Protected captures retain terminal/outcome authority in server replay. This
 // watcher only releases resources after a natural complete stream or an
-// authoritatively absent container, and never restops on observer loss.
+// authoritatively absent container. Losing only the observer never restops it.
 func (o *Orchestrator) closeProtectedHostHold(h *detachedHold) {
 	h.once.Do(func() {
 		if h.finalize != nil {
