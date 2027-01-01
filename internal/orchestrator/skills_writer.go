@@ -80,7 +80,7 @@ func writeAgentSkills(
 	folderRoots := []string{
 		".claude/skills",
 		".agents/skills",
-		".opencode/skills",
+		openCodeSkillsDir,
 		".factory/skills",
 	}
 

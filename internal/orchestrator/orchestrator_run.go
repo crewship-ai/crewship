@@ -2543,9 +2543,10 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.reportUndeliveredMCPBindings(ctx, req)
 		o.reportMCPConfigNotices(ctx, req)
 		var err error
+		req.runEnv = env
 		if req.CLIAdapter == "OPENCODE" && bedrockRun(req) {
 			var withMCP []string
-			if withMCP, err = addOpenCodeMCPToEnv(ctx, batch, req.ContainerID, req, env, o.loggerForRun(req)); err == nil {
+			if withMCP, err = addOpenCodeProjectConfigToEnv(ctx, batch, req.ContainerID, req, workDir); err == nil {
 				env = withMCP
 			}
 		} else {
