@@ -114,7 +114,8 @@ func coreResourceSchemas() map[string]any {
 		"webhook_stopped_reason":    map[string]any{"type": "string"},
 		"webhook_require_timestamp": boolSchema(), "webhook_secret_set": nullableBool(), "mcp_config_json": nullableString(),
 		"created_at": stringSchema(), "updated_at": stringSchema(), "crew": ref("AgentCrew"), "_count": ref("AgentCounts"),
-		"created_by_user_id": stringSchema(), "ephemeral": boolSchema(), "expires_at": nullableString(), "expired_at": nullableString(),
+		"current_user_can_share_files": boolSchema(),
+		"created_by_user_id":           stringSchema(), "ephemeral": boolSchema(), "expires_at": nullableString(), "expired_at": nullableString(),
 		"parent_lead_id": nullableString(), "hire_reason": nullableString(),
 		// ask_forms / suggested_prompts are *string WITHOUT omitempty on
 		// agentResponse, so every row carries them (null when unset) —

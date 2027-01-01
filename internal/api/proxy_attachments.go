@@ -105,7 +105,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	scope, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID)
+	scope, ok := h.resolveChatUploadScope(w, r, agentID, chatID, workspaceID)
 	if !ok {
 		return
 	}
@@ -162,7 +162,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
+	if _, ok := h.resolveChatUploadScope(w, r, agentID, chatID, workspaceID); !ok {
 		return
 	}
 	// The stored rule, not the requested one: a re-upload keeps an earlier share.
@@ -397,6 +397,18 @@ type chatAttachmentScope struct {
 // 404, indistinguishable from "never existed", so a caller cannot use this
 // route to probe another tenant's ids.
 func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, agentID, chatID, workspaceID string) (chatAttachmentScope, bool) {
+	return h.resolveChatScopeFor(w, r, agentID, chatID, workspaceID, false)
+}
+
+// resolveChatUploadScope is resolveChatScope for the routes that add a file.
+// Someone who may use the conversation is told when its agent has no crew:
+// such an agent cannot start and would never read the file. Anyone else gets
+// the same 404 as before.
+func (h *ProxyHandler) resolveChatUploadScope(w http.ResponseWriter, r *http.Request, agentID, chatID, workspaceID string) (chatAttachmentScope, bool) {
+	return h.resolveChatScopeFor(w, r, agentID, chatID, workspaceID, true)
+}
+
+func (h *ProxyHandler) resolveChatScopeFor(w http.ResponseWriter, r *http.Request, agentID, chatID, workspaceID string, upload bool) (chatAttachmentScope, bool) {
 	user := UserFromContext(r.Context())
 	if user == nil || user.ID == "" {
 		replyError(w, http.StatusUnauthorized, "auth required")
@@ -419,7 +431,8 @@ func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, 
 		replyInternalError(w, h.logger, "check chat attachment audience", err)
 		return chatAttachmentScope{}, false
 	}
-	if !crewID.Valid {
+	hasCrew := crewID.String != ""
+	if !hasCrew && !upload {
 		replyError(w, http.StatusNotFound, "Chat not found")
 		return chatAttachmentScope{}, false
 	}
@@ -430,6 +443,10 @@ func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, 
 	}
 	if !allowed {
 		replyError(w, http.StatusNotFound, "Chat not found")
+		return chatAttachmentScope{}, false
+	}
+	if !hasCrew {
+		replyCode(w, http.StatusConflict, errCodeAgentWithoutCrew, agentWithoutCrewMessage)
 		return chatAttachmentScope{}, false
 	}
 	return chatAttachmentScope{crewID: crewID.String, slug: slug.String}, true

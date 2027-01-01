@@ -23,6 +23,10 @@ import { cn } from "@/lib/utils"
  */
 export interface AgentStripAgent {
   current_user_can_chat?: boolean
+  /** The server's answer: may this person share a chat file with the agent's crew. */
+  current_user_can_share_files?: boolean
+  /** null: the agent has no crew. Absent: the server did not say. */
+  crew_id?: string | null
   id: string
   name: string
   slug: string

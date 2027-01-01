@@ -18,11 +18,16 @@ interface AttachmentAudienceState {
   /** agentId → false when the person chose to keep files in the chat. */
   keepInChat: Record<string, boolean>
   setKeepInChat: (agentId: string, keep: boolean) => void
+  /** agentId → true once the server refused to share with its crew: files stay in the chat from then on. */
+  shareRefused: Record<string, boolean>
+  refuseShare: (agentId: string) => void
 }
 
 export const useAttachmentAudience = create<AttachmentAudienceState>()((set) => ({
   keepInChat: {},
   setKeepInChat: (agentId, keep) => set((s) => ({ keepInChat: { ...s.keepInChat, [agentId]: keep } })),
+  shareRefused: {},
+  refuseShare: (agentId) => set((s) => ({ shareRefused: { ...s.shareRefused, [agentId]: true } })),
 }))
 
 // With little room the line says the same in fewer words. Only the crew's name may be cut short.
@@ -38,18 +43,24 @@ export interface AgentCrew {
 
 /**
  * The crew of the chat's agent, given by the chat surface that already knows
- * it (no extra request). Without a provider there is no crew to share with,
- * so nothing is shown and uploads stay in the chat.
+ * it (no extra request), and only when the server says this person may share
+ * files with it. Otherwise nothing is said about sharing and uploads stay in
+ * the chat.
  */
 export const AttachmentAudienceContext = createContext<AgentCrew | null>(null)
+
+/** True for an agent known to have no crew: it cannot run, so it would never read a file. */
+export const AGENT_WITHOUT_CREW = "This agent isn't in a crew, so it can't run or read files. Add it to a crew first."
+export const AgentWithoutCrewContext = createContext(false)
 
 export function useAgentCrew(): AgentCrew | null {
   return useContext(AttachmentAudienceContext)
 }
 
-/** The value an upload sends: the crew only when the agent has one and the person did not opt out. */
+/** The value an upload sends: the crew only when this person may share with it, did not opt out and was not refused. */
 export function attachmentShare(agentId: string, crew: AgentCrew | null): "crew" | "chat" {
-  return crew && !useAttachmentAudience.getState().keepInChat[agentId] ? "crew" : "chat"
+  const { keepInChat, shareRefused } = useAttachmentAudience.getState()
+  return crew && !keepInChat[agentId] && !shareRefused[agentId] ? "crew" : "chat"
 }
 
 /**
@@ -57,10 +68,34 @@ export function attachmentShare(agentId: string, crew: AgentCrew | null): "crew"
  * picked, so with little room (a phone held sideways, or while typing) the line gets shorter and lower, never hidden, and
  * what it says stays whole: who the file is shared with, or that the crew's agents can open it all the same.
  */
-export function AttachmentAudienceNotice({ agentId, crew }: { agentId: string; crew: AgentCrew | null }) {
+export function AttachmentAudienceNotice({ agentId, crew, refusedFiles = 0, onKeepRefused }: {
+  agentId: string
+  crew: AgentCrew | null
+  /** Files not uploaded because the server refused to share them with the crew. */
+  refusedFiles?: number
+  /** Upload those files to this chat only. */
+  onKeepRefused?: () => void
+}) {
+  const withoutCrew = useContext(AgentWithoutCrewContext)
+  const refused = useAttachmentAudience((s) => !!s.shareRefused[agentId])
   const keep = useAttachmentAudience((s) => !!s.keepInChat[agentId])
   const setKeep = useAttachmentAudience((s) => s.setKeepInChat)
-  if (!crew) return null
+  if (withoutCrew) return (
+    <p data-testid="attachment-no-crew" className="px-3 text-micro text-muted-foreground">
+      {AGENT_WITHOUT_CREW}
+    </p>
+  )
+  if (refused && refusedFiles > 0) return (
+    <p role="status" data-testid="attachment-share-refused" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground">
+      <Lock className="size-3 shrink-0" aria-hidden />
+      <span>{crew ? `You can't share files with crew ${crew.crewName}` : "You can't share files with this crew"}, so {refusedFiles === 1 ? "the file wasn't" : `${refusedFiles} files weren't`} uploaded.</span>
+      <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onKeepRefused}
+        className="shrink-0 rounded font-medium text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
+        Upload to this chat only
+      </button>
+    </p>
+  )
+  if (!crew || refused) return null
   return (
     <p data-testid="attachment-audience" data-audience={keep ? "chat" : "crew"}
       className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 text-micro text-muted-foreground ${LOW_LINE}`}>

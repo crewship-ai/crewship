@@ -1192,7 +1192,8 @@ func responseComponents() map[string]any {
 		"webhook_stopped_reason":    map[string]any{"type": "string"},
 		"webhook_require_timestamp": scalar("boolean"), "webhook_secret_set": nullable("boolean"), "mcp_config_json": nullable("string"),
 		"created_at": scalar("string"), "updated_at": scalar("string"), "crew": ref("AgentCrew"), "_count": ref("AgentCounts"),
-		"created_by_user_id": scalar("string"), "ephemeral": scalar("boolean"), "expires_at": nullable("string"), "expired_at": nullable("string"),
+		"current_user_can_share_files": scalar("boolean"),
+		"created_by_user_id":           scalar("string"), "ephemeral": scalar("boolean"), "expires_at": nullable("string"), "expired_at": nullable("string"),
 		"parent_lead_id": nullable("string"), "hire_reason": nullable("string"),
 	})
 	project := object(map[string]any{

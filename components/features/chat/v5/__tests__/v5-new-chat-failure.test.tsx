@@ -51,3 +51,11 @@ it("keeps the note about files to attach again while the text changes", () => {
   type("See the numbers, please")
   expect(screen.getByRole("alert")).toHaveTextContent("Attach again: q3.csv.")
 })
+
+it("says before sending that an agent without a crew can't read the file", () => {
+  render(<V5NewChatPage workspaceId="ws1" agents={[{ ...atlas, crew_id: null }]} people={[]} userName="Fixture" currentUserId="u1" onStarted={vi.fn()} onOpenRoom={vi.fn()} />)
+  type("See the numbers")
+  expect(screen.queryByText(/isn't in a crew/)).toBeNull()
+  fireEvent.change(screen.getByTestId("file-input"), { target: { files: [new File(["a"], "q3.csv")] } })
+  expect(screen.getByText(/isn't in a crew, so it can't run or read files/)).toBeInTheDocument()
+})
