@@ -294,3 +294,67 @@ func TestStaticFileHandler_DynamicRouteDataForTheRouter(t *testing.T) {
 		}
 	}
 }
+
+// A page below a dynamic segment is exported as <parent>/_/<page>.html.
+func TestStaticFileHandler_DynamicSegmentInsideThePath(t *testing.T) {
+	h := StaticFileHandler(fstest.MapFS{
+		"index.html":                           {Data: []byte("ROOT_INDEX")},
+		"missions/_/timeline.html":             {Data: []byte("TIMELINE_PAGE")},
+		"missions/_/timeline.txt":              {Data: []byte("TIMELINE_DATA")},
+		"missions/_/timeline/__next._tree.txt": {Data: []byte("TIMELINE_TREE")},
+		"missions/_/.hidden.html":              {Data: []byte("HIDDEN")},
+		"missions/_/old.bak":                   {Data: []byte("BACKUP")},
+		"chat/_.html":                          {Data: []byte("CHAT_PAGE")},
+		"chat/_.txt":                           {Data: []byte("CHAT_DATA")},
+		"orchestration/missions/_.html":        {Data: []byte("OLD_MISSION_PAGE")},
+		"_/b.html":                             {Data: []byte("NO_PARENT")},
+	})
+	const noCache, html, text = "no-cache, must-revalidate", "text/html", "text/plain"
+	for _, tc := range []struct {
+		name, path, rsc string
+		code            int
+		body, mime      string
+	}{
+		{"page", "/missions/m1/timeline", "", 200, "TIMELINE_PAGE", html},
+		{"page with a slash", "/missions/m1/timeline/", "", 200, "TIMELINE_PAGE", html},
+		{"router data", "/missions/m1/timeline.txt", "1", 200, "TIMELINE_DATA", text},
+		{"data opened as a document", "/missions/m1/timeline.txt", "", 200, "ROOT_INDEX", html},
+		{"old address", "/orchestration/missions/m1", "", 200, "OLD_MISSION_PAGE", html},
+		{"deeper chat", "/chat/a/b", "", 200, "ROOT_INDEX", html},
+		{"deeper chat data", "/chat/a/b.txt", "1", 200, "ROOT_INDEX", html},
+		{"deeper mission", "/missions/m1/timeline/x", "", 200, "ROOT_INDEX", html},
+		{"two segments", "/missions/m1/m2/timeline", "", 200, "ROOT_INDEX", html},
+		{"other page", "/missions/m1/other", "", 200, "ROOT_INDEX", html},
+		{"empty segment", "/missions//timeline", "", 200, "ROOT_INDEX", html},
+		{"first segment", "/a/b", "", 200, "ROOT_INDEX", html},
+		{"hidden segment", "/missions/.git/timeline", "", 404, "", ""},
+		{"parent directory", "/missions/../timeline", "", 404, "", ""},
+		{"hidden page", "/missions/m1/.hidden", "", 404, "", ""},
+		{"backup", "/missions/m1/old.bak", "", 404, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "http://host/", nil)
+			r.URL.Path = tc.path
+			if tc.rsc != "" {
+				r.Header.Set("RSC", tc.rsc)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.code {
+				t.Fatalf("status = %d, want %d", w.Code, tc.code)
+			}
+			if tc.code != 200 {
+				return
+			}
+			if got := w.Body.String(); got != tc.body {
+				t.Errorf("body = %q, want %q", got, tc.body)
+			}
+			if got := w.Header().Get("Content-Type"); !strings.HasPrefix(got, tc.mime) {
+				t.Errorf("content type = %q, want %q", got, tc.mime)
+			}
+			if got := w.Header().Get("Cache-Control"); got != noCache {
+				t.Errorf("cache control = %q, want %q", got, noCache)
+			}
+		})
+	}
+}

@@ -145,7 +145,7 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		case strings.HasPrefix(name, "_next/static/"), strings.HasPrefix(name, clientPageAssets):
 			// Hashed bundle assets — safe to cache for a year.
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		case strings.HasSuffix(name, ".html"), strings.HasSuffix(name, "/_.txt"):
+		case strings.HasSuffix(name, ".html"), strings.HasSuffix(name, "/_.txt"), strings.Contains(name, "/_/"):
 			// HTML and dynamic-route placeholders — always revalidate so
 			// users pick up new chunk references the moment we redeploy.
 			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
@@ -272,6 +272,17 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 			}
 		}
 
+		// A dynamic segment inside the path: /missions/<id>/timeline is
+		// exported as missions/_/timeline.html, its router data as .txt.
+		if name := innerPlaceholderFile(webFS, path, isRouterDataRequest(r)); name != "" {
+			slog.Debug("dynamic placeholder", "path", r.URL.Path, "served", name)
+			if strings.HasSuffix(name, ".txt") {
+				w.Header().Add("Vary", "RSC")
+			}
+			serveFile(w, r, name)
+			return
+		}
+
 		// Block sensitive paths (dotfiles, VCS dirs, editor backups) from
 		// falling through to SPA. ffuf/Nikto/etc. otherwise see HTTP 200
 		// for every probe, drowning real findings and leaking the illusion
@@ -286,6 +297,34 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		slog.Debug("SPA fallback", "path", r.URL.Path)
 		serveFile(w, r, "index.html")
 	})
+}
+
+// innerPlaceholderFile returns the exported file of a page below a dynamic
+// segment, or "". Exactly one segment between the first and the last is read as
+// the placeholder and every other one has to match the export, so that a path
+// never gets the page of a shorter or another one.
+func innerPlaceholderFile(webFS fs.FS, path string, routerData bool) string {
+	if isSensitiveSPAFallbackPath(path) {
+		return ""
+	}
+	name := strings.Trim(path, "/")
+	if !routerData || !strings.HasSuffix(name, ".txt") {
+		name += ".html"
+	}
+	parts := strings.Split(name, "/")
+	for i := 1; i < len(parts)-1; i++ {
+		if parts[i] == "" {
+			continue
+		}
+		segment := parts[i]
+		parts[i] = "_"
+		candidate := strings.Join(parts, "/")
+		parts[i] = segment
+		if info, err := fs.Stat(webFS, candidate); err == nil && info.Mode().IsRegular() {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // isRouterDataRequest reports whether Next.js's router in an open page asks for
