@@ -388,7 +388,7 @@ All admin commands require caller role >= ADMIN, audited.
 ## 8. Decision log
 
 - **Capability JSON on workspace_members, not a separate table.**
-  Single join; <50 capabilities expected; JSON1/JSONB is well-handled
+  Single join; &lt;50 capabilities expected; JSON1/JSONB is well-handled
   in both SQLite + Postgres. Separate table earns its keep only at
   per-crew-override scope, which is non-goal.
 - **Capabilities layered on roles, not replacing them.** Roles still
