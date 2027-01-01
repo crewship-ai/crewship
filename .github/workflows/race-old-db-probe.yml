@@ -21,7 +21,7 @@ jobs:
       - name: Measure
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           cp -r "$(go env GOCACHE)" "$RUNNER_TEMP/restored-cache" 2>/dev/null || mkdir -p "$RUNNER_TEMP/restored-cache"
           git worktree add -q "$RUNNER_TEMP/before" c3ca6c35795f220879f30111a3ad5cac1ef72bbd
           git worktree add -q "$RUNNER_TEMP/after" cbc1a95e0b6d8b5625f06018b7091ef029b856ee
@@ -29,11 +29,12 @@ jobs:
           one() { # version, label, cache, tests
             local tmp; tmp=$(mktemp -d); cp -r "$3" "$tmp/gocache"
             (cd "$RUNNER_TEMP/$1/internal/api" && TMPDIR=$tmp GOCACHE=$tmp/gocache "$RUNNER_TEMP/$1.test" -test.v -test.count=1 -test.timeout=20m -test.run "$4") > "$tmp/out" 2>&1
-            echo "MEASURE $1 | $2 | exit=$? | $(grep -E '^--- (PASS|FAIL|SKIP)' "$tmp/out" | tr '\n' ' ') | package $SECONDS"
-            grep -E "unavailable|DATA RACE|^panic" "$tmp/out" | sort | uniq -c
+            local code=$?; [ $code = 0 ] || failed=1
+            echo "MEASURE $1 | $2 | exit=$code | $(grep -E '^--- (PASS|FAIL|SKIP)' "$tmp/out" | tr '\n' ' ') | package $SECONDS"
+            grep -E "unavailable|DATA RACE|^panic" "$tmp/out" | sort | uniq -c || true
             rm -rf "$tmp"
           }
-          mkdir -p "$RUNNER_TEMP/empty-cache"; R="$RUNNER_TEMP/restored-cache"; E="$RUNNER_TEMP/empty-cache"
+          failed=0; mkdir -p "$RUNNER_TEMP/empty-cache"; R="$RUNNER_TEMP/restored-cache"; E="$RUNNER_TEMP/empty-cache"
           COMPOSIO='^TestComposioUpgrade_OwnKeyWithACopyNothingUses$'; INVITE='^TestInvitationReviewInviterSessionCeiling$'; CREW='^TestCrewFileAccessUpgradePreservesExistingLinks$'
           for v in before after; do
             one $v "composio, restored cache" "$R" "$COMPOSIO"
@@ -43,3 +44,4 @@ jobs:
           one after "composio, empty cache" "$E" "$COMPOSIO"
           one after "invitation, empty cache" "$E" "$INVITE"
           one after "template first, then all three" "$R" '^(TestCrewFileAccess_UpdateAuthorityAndCAS|TestComposioUpgrade_OwnKeyWithACopyNothingUses|TestInvitationReviewInviterSessionCeiling|TestCrewFileAccessUpgradePreservesExistingLinks)$'
+          exit $failed
