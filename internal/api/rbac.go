@@ -431,6 +431,7 @@ func requireCrewReach(w http.ResponseWriter, r *http.Request, db rowQuerier, cre
 		return false
 	}
 	if !ok {
+		noteUploadRefusal(r, uploadRefusedCrewMembers)
 		replyCode(w, http.StatusForbidden, "crew_members_only", crewMembersOnlyMessage)
 		return false
 	}
