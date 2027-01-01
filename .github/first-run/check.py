@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """First run from the installed package, as the default service account."""
 import json, os, re, subprocess, sys, threading, time
-KIND = os.environ['RUNTIME_KIND']; BASE = 'http://127.0.0.1:8080'
+KIND = os.environ.get('LABEL') or ' '.join(filter(None, (os.environ['RUNTIME_KIND'], os.environ.get('ACCOUNT'), os.environ.get('REAL_MODEL')))); BASE = 'http://127.0.0.1:8080'
 T0 = time.time(); LOCK = threading.Lock()
 def log(*a):
     with LOCK: print('%6.1f' % (time.time() - T0), *a, flush=True)
@@ -54,7 +54,8 @@ def safe(f):
 def setup():
     sh('mkdir -p ~/.crewship')
     pw = os.urandom(12).hex() + 'Aa1!'
-    rc, out = cli('init', '--email', 'admin@example.com', '--name', 'First Admin', '--password-stdin', inp=pw + '\n', js=False)
+    sh('sudo install -m 0600 -o $(id -un) "$(sudo find /var/lib/crewship -maxdepth 2 -name bootstrap-token | head -1)" /tmp/setup-code')
+    rc, out = cli('init', '--setup-token-file', '/tmp/setup-code', '--email', 'admin@example.com', '--name', 'First Admin', '--password-stdin', inp=pw + '\n', js=False)
     log('init rc', rc, re.sub(r'(crew|cs)[A-Za-z]*_[A-Za-z0-9_\-]{8,}', '***', out)[-300:].replace('\n', ' | ') if rc else 'ok')
     if rc: raise SystemExit('init failed')
     must('crew', 'create', '--name', 'First', '--slug', 'first', '--allow-private-endpoints')
@@ -127,6 +128,8 @@ threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
 setup()
 if os.environ.get('REAL_MODEL'): safe(first_reply); safe(real_reply); safe(real_tools)
+elif os.environ.get('ACCOUNT'):
+    for f in (first_reply, restart_in_work): safe(f)
 else:
     for f in (first_reply, tools, restart_in_work, stop_neighbour, short_limit, routine_cancel): safe(f)
 log('spool seen', json.dumps(seen)[:1500])
