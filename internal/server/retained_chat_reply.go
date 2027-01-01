@@ -55,7 +55,7 @@ type retainedReply struct {
 	parts *conversation.PartAccumulator
 	text  *orchestrator.Accumulator
 	tools []string
-	limit string // the message of a run that its time limit ended
+	limit string // the message of a run that its time limit or its output ended
 }
 
 // readRetainedRun reads the outcome of run, and its reply when a chat waits for

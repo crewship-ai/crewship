@@ -142,6 +142,35 @@ func TestHostRunAgentLimitOfTheHelperIsTheRunsLimit(t *testing.T) {
 	}
 }
 
+// The helper also ends an agent whose output it cannot keep any more. The run
+// stayed open then, and its chat blocked, although the end was confirmed.
+func TestHostRunAgentEndedForItsOutputIsSettled(t *testing.T) {
+	for _, tc := range []struct{ output, reason, text string }{
+		{"floods", RunOutputLimit, "64 MB"},
+		{"breaks", RunOutputCapture, "could not be recorded"},
+	} {
+		t.Run(tc.output, func(t *testing.T) {
+			r := newProtectedCancelRun(t, "host-output-"+tc.output)
+			r.p.output = tc.output
+			var exits []int
+			r.req.OnExecTerminal = func(code int) { exits = append(exits, code) }
+			var text strings.Builder
+			err := r.o.RunAgent(t.Context(), r.req, func(e AgentEvent) {
+				if e.Type == "text" {
+					text.WriteString(e.Content)
+				}
+			})
+			var output *RunOutputError
+			if !errors.As(err, &output) || output.Reason != tc.reason || output.FinishedAt.IsZero() || errors.Is(err, ErrHostCaptureUnconfirmed) || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("run ended by its helper returned %v", err)
+			}
+			if !r.stopped() || r.held() || r.status(t) != "error" || len(exits) != 1 || text.String() != "working" {
+				t.Fatalf("stopped=%v held=%v status=%s exits=%v text=%d %.80q", r.stopped(), r.held(), r.status(t), exits, text.Len(), text.String())
+			}
+		})
+	}
+}
+
 // A server that goes down leaves the agent at work for the next one. A caller
 // that lost its connection did not ask for a stop either.
 func TestHostRunAgentLeavesTheAgentAtWork(t *testing.T) {

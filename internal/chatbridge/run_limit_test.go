@@ -86,3 +86,12 @@ func TestChatOverItsTimeLimitKeepsTheReplyAndSaysWhy(t *testing.T) {
 		})
 	}
 }
+
+func TestChatSaysWhyTheOutputEndedTheAgent(t *testing.T) {
+	for reason, want := range map[string]string{orchestrator.RunOutputLimit: "(64 MB)", orchestrator.RunOutputCapture: "could not be recorded"} {
+		status, message, fields := chatOutputFailure(&orchestrator.RunOutputError{Reason: reason})
+		if status != "FAILED" || !strings.Contains(message, want) || fields["reason"] != reason {
+			t.Errorf("%s: %s %q %v", reason, status, message, fields)
+		}
+	}
+}

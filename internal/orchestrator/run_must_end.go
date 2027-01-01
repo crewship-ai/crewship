@@ -19,21 +19,31 @@ func mustEndOrigin(ctx context.Context) string {
 	return RoutineStopOrigin
 }
 
-// endedByHelperAtLimit reports whether the capture helper ended the agent at the
-// run's limit. Its limit runs from before the container is prepared, so the
-// server's own has not passed yet then, and the output just ends. Whoever
-// stopped the whole agent just before is not overruled.
-func (o *Orchestrator) endedByHelperAtLimit(ctx context.Context, run RunState, execID string) bool {
+// endedByHelper says why the capture helper itself ended the agent, or nil. At
+// the run's limit it comes first: its time runs from before the container is
+// prepared. It also ends an agent whose output it cannot keep any more. The
+// server sees only the end of the output. Whoever stopped the whole agent just
+// before is not overruled.
+func (o *Orchestrator) endedByHelper(ctx context.Context, run RunState, execID string, limit time.Duration) *RunOutputError {
 	run.ExecID = execID
 	if run.Output == nil || o.agentStopRequested(run.ID) {
-		return false
+		return nil
 	}
 	snapshot, err := o.ReadRetainedRunResult(ctx, run)
 	if err != nil || !snapshot.Complete || !providerStoppedReason(snapshot.Result.Reason) {
-		return false
+		return nil
+	}
+	if snapshot.Result.Reason == RunOutputLimit {
+		return &RunOutputError{Reason: RunOutputLimit}
 	}
 	ended, err := time.Parse(time.RFC3339Nano, snapshot.Result.CompletedAt)
-	return err == nil && !ended.Before(run.Output.Deadline.Truncate(time.Millisecond))
+	switch {
+	case err == nil && !ended.Before(run.Output.Deadline.Truncate(time.Millisecond)):
+		return agentLimitError(limit)
+	case snapshot.Result.Reason == RunOutputCapture:
+		return &RunOutputError{Reason: RunOutputCapture}
+	}
+	return nil
 }
 
 // EndOverdueProtectedRun asks for the end of a protected run that an earlier

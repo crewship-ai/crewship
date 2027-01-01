@@ -36,6 +36,7 @@ func init() {
 		StopPath            string `json:"stop_path"`
 		ProviderStopReceipt bool   `json:"provider_stop_receipt"`
 		HelperStopFails     bool   `json:"helper_stop_fails"`
+		Output              string `json:"output"`
 	}
 	parseErr := json.Unmarshal(input.Authority, &fixture)
 	if err != nil || parseErr != nil || !fixture.TestFixture {
@@ -45,9 +46,9 @@ func init() {
 	if fixture.ProviderStopReceipt {
 		stopDirectory = input.Directory
 	}
-	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory, stopFails: fixture.HelperStopFails})
+	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory, stopFails: fixture.HelperStopFails, output: fixture.Output})
 	// At its limit the helper cuts the output off, and says so.
-	if err != nil && !fixture.HelperStopFails && time.Now().Before(input.Deadline) {
+	if err != nil && !fixture.HelperStopFails && fixture.Output != "breaks" && time.Now().Before(input.Deadline) {
 		os.Exit(125)
 	}
 	// Terminal output precedes capacity settlement; signal only after all capture writes finish.
@@ -65,6 +66,7 @@ type runAgentHostExecutor struct {
 	stopPath      string
 	stopDirectory string
 	stopFails     bool
+	output        string // "floods" or "breaks" once the agent is at work
 }
 
 func runAgentHostOutputRoot(t *testing.T) string {
@@ -91,7 +93,18 @@ func (e runAgentHostExecutor) Start(context.Context, runoutput.HostCommand) (*ru
 	if e.stopPath != "" {
 		reader, writer := io.Pipe()
 		go func() {
-			_, _ = io.WriteString(writer, prefix+`{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}`+"\n")
+			_, _ = io.WriteString(writer, prefix+`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}}`+"\n")
+			line := `{"type":"system","subtype":"status","note":"` + strings.Repeat("x", 32<<10) + `"}` + "\n"
+			if e.output == "breaks" {
+				_, _ = io.WriteString(writer, line)
+				_ = writer.CloseWithError(errors.New("connection to the runtime lost"))
+				return
+			}
+			for e.output == "floods" {
+				if _, err := io.WriteString(writer, line); err != nil {
+					return
+				}
+			}
 			for {
 				if _, err := os.Stat(e.stopPath); err == nil {
 					break
@@ -157,6 +170,7 @@ type runAgentHostProvider struct {
 	stopPath            string
 	providerStopReceipt bool
 	helperStopFails     bool
+	output              string
 	stopsToFail         atomic.Int64  // of the server's own stops
 	prepareDelay        time.Duration // of each exec that prepares the container
 }
@@ -176,6 +190,7 @@ func (p *runAgentHostProvider) PrepareHostCapture(_ context.Context, cfg provide
 	fixture := map[string]any{"test_fixture": true, "delay": p.delay}
 	fixture["polling"] = p.polling
 	fixture["helper_stop_fails"] = p.helperStopFails
+	fixture["output"] = p.output
 	fixture["provider_stop_receipt"] = p.providerStopReceipt
 	if p.stopPath != "" {
 		fixture["stop_path"] = p.stopPath
