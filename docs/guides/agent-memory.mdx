@@ -84,7 +84,7 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
     ```bash
     printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
       curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/mcp/memory \
-      -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+      -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
     {"jsonrpc":"2.0","id":1,"method":"tools/call", "params":{"name":"memory.search", "arguments":{"q":"PostgreSQL migration strategy","limit":5}}}
     CREWSHIP_BODY
     ```
@@ -97,7 +97,7 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
       ```bash
       printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
         curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
-        -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+        -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
       {"query": "PostgreSQL migration strategy", "scope": "both", "limit": 5}
       CREWSHIP_BODY
       ```
@@ -624,21 +624,21 @@ see the note at the end of this section.
 # Search personal memory only
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"query": "PostgreSQL", "scope": "agent"}
 CREWSHIP_BODY
 
 # Search crew shared memory
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"query": "deployment", "scope": "crew"}
 CREWSHIP_BODY
 
 # Search both (merged by relevance)
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/memory/search \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"query": "database", "scope": "both"}
 CREWSHIP_BODY
 ```

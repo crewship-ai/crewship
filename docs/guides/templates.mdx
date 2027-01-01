@@ -193,7 +193,7 @@ curl -s http://localhost:9119/mission/templates
 # Create a mission shaped like the dev-test-loop template
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/mission/create \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {
   "title": "Implement auth module",
   "tasks": [

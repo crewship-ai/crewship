@@ -51,7 +51,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
 # Attach something the agent produced.
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/issue/BE-42/attachments \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"filename":"report.md","content_base64":"IyBmaW5kaW5ncwo="}
 CREWSHIP_BODY
 ```

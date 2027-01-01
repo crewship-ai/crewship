@@ -226,13 +226,13 @@ printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/results/<assignment_id>
 ```
 
-To send JSON, add the body as a heredoc on descriptor 3 with a quoted delimiter. Any text arrives as
+To send JSON, add the body as a heredoc on descriptor 9 with a quoted delimiter. Any text arrives as
 written, also with apostrophes, quotes and `$`:
 
 ```bash
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/assign \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"target":"<slug>","task":"Don't change the public API","operation_key":"api-review-1"}
 CREWSHIP_BODY
 ```

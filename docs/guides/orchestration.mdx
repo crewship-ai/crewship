@@ -482,7 +482,7 @@ Without MCP, the same call goes to the sidecar:
 ```bash
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/assign \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"crew":"ops","target":"morgan","task":"page the on-call","operation_key":"page-1"}
 CREWSHIP_BODY
 ```
@@ -702,7 +702,7 @@ jump comes back `400` naming the transition it refused.
 ```bash
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/issue/ENG-42 -X PATCH \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {"status":"IN_PROGRESS","estimate":3,"due_date":"2026-09-01"}
 CREWSHIP_BODY
 ```

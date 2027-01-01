@@ -195,7 +195,7 @@ A `LEAD`-mode agent in active orchestration can hire a sub-agent on demand by PO
 # inside the agent container, via sidecar IPC
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
   curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/spawn \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 {
   "crew_id": "<this-crew-id>",
   "template": "incident-responder",

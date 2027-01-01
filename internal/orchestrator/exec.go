@@ -98,7 +98,7 @@ SIDECAR AUTH — how to authenticate every call to localhost:9119:
   The shell's own printf writes the token into the pipe, so it never appears in any
   process's arguments. Keep the other options: they keep the call on the sidecar and end
   it when nobody answers.
-- To send JSON, add the body as a heredoc on descriptor 3, and keep the quotes around
+- To send JSON, add the body as a heredoc on descriptor 9, and keep the quotes around
   CREWSHIP_BODY. Write the text between the two CREWSHIP_BODY lines as JSON and never put
   it on the command line: an apostrophe there ends the shell's quoting.
 ` + sidecarCall + `/<path>` + sidecarBody + `{"<field>":"<value>"}` + sidecarBodyEnd + `  For another method add -X PATCH or -X PUT after the address.

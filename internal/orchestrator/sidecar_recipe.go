@@ -8,8 +8,9 @@ package orchestrator
 //   - The body is the only heredoc, and its delimiter is quoted: quotes,
 //     apostrophes, $ and backslashes arrive as written. A JSON string holds no
 //     raw line break, so no text can end the heredoc early.
-//   - The body is on descriptor 3 and stdin always carries the curl config. When
+//   - The body is on descriptor 9 and stdin always carries the curl config. When
 //     the heredoc is left out, curl has nothing to wait for and the call fails.
+//     A low number would not do: curl's own files can already hold it.
 //   - printf is a builtin of the shell, so the token is in no process's
 //     arguments.
 //   - --connect-to and --noproxy send every connection of the command to the
@@ -25,7 +26,7 @@ const (
 
 	// sidecarBody follows the path, and the JSON and sidecarBodyEnd follow it.
 	sidecarBody = ` \
-  -H "Content-Type: application/json" --data-binary @/dev/fd/3 3<<'CREWSHIP_BODY'
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
 `
 	sidecarBodyEnd = `
 CREWSHIP_BODY

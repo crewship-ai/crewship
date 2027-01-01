@@ -143,7 +143,7 @@ func TestSidecarRecipeWithoutItsBodyFails(t *testing.T) {
 	s := newRecipeSidecar(t)
 	whole := assignRecipe(`{"target":"bo","task":"x"}`)
 	for name, recipe := range map[string]string{
-		"no heredoc":   whole[:strings.Index(whole, " 3<<'CREWSHIP_BODY'")],
+		"no heredoc":   whole[:strings.Index(whole, " 9<<'CREWSHIP_BODY'")],
 		"no delimiter": strings.TrimSuffix(whole, "\nCREWSHIP_BODY\n"),
 	} {
 		calls, err := s.run(t, recipe)

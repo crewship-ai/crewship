@@ -119,7 +119,7 @@ func TestPromptRecipes_EveryRecipeHasTheSafeForm(t *testing.T) {
 		if got := strings.Count(prompt, "$CREWSHIP_AGENT_TOKEN"); got != wantAuthenticatedRecipes[source] {
 			t.Errorf("%s sends the token %d times outside the shared form", source, got)
 		}
-		if bodies, ends := strings.Count(prompt, "3<<'CREWSHIP_BODY'\n"), strings.Count(prompt, "\nCREWSHIP_BODY\n"); bodies != ends {
+		if bodies, ends := strings.Count(prompt, "9<<'CREWSHIP_BODY'\n"), strings.Count(prompt, "\nCREWSHIP_BODY\n"); bodies != ends {
 			t.Errorf("%s opens %d bodies and ends %d", source, bodies, ends)
 		}
 		for _, line := range strings.Split(prompt, "\n") {
