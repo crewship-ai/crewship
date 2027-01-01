@@ -657,10 +657,10 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 	crewID := generateCUID()
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO crews (id, workspace_id, name, slug, icon, color, network_mode, mise_config, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
+		INSERT INTO crews (id, workspace_id, name, slug, icon, color, network_mode, mise_config, issue_prefix, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?)`,
 		crewID, wsID, payload.CrewName, payload.CrewSlug, payload.CrewIcon, payload.CrewColor,
-		database.DefaultCrewNetworkMode, payload.MiseConfig, now, now); err != nil {
+		database.DefaultCrewNetworkMode, payload.MiseConfig, newCrewIssuePrefix(payload.CrewSlug), now, now); err != nil {
 		return nil, payload, "", fmt.Errorf("create proposal crew: %w", err)
 	}
 	if err := addCrewCreatorTx(ctx, tx, wsID, crewID, creatorID, now); err != nil {

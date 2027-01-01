@@ -140,6 +140,22 @@ export function liveStatusLabel(turn: Pick<ChatTurn, "parts" | "isStreaming"> | 
   return "Working on it…"
 }
 
+/** The line under a finished answer while a command the agent left running still is. */
+export const ANSWER_READY_LABEL = "The answer is ready. A command is still running in the background."
+
+/**
+ * The agent has reported its result and the answer is the last thing it wrote,
+ * but the run has not ended. Normally the end follows within a moment, so the
+ * working line says so only after a pause (v5-turn.tsx).
+ */
+export function answerReady(turn: Pick<ChatTurn, "parts" | "isStreaming">): boolean {
+  if (!turn.isStreaming) return false
+  const results = turn.parts.filter((part) => part.type === "result")
+  if (!results.length || results.some((part) => part.metadata?.is_error === true)) return false
+  const last = turn.parts.findLast((part) => part.type !== "result" && part.type !== "system_init" && part.type !== "status")
+  return last?.type === "text" && !!last.content.trim()
+}
+
 /** Tokens the run has reported so far, when it reported any. */
 function usageTokens(usage: unknown): number | undefined {
   if (!usage || typeof usage !== "object") return undefined
