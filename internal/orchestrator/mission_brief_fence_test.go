@@ -58,6 +58,9 @@ func TestMissionBriefAsksForTheWorkOutsideTheBlocks(t *testing.T) {
 	t.Parallel()
 	said := saidByCrewship(t, newDiscussionRig(t).brief(TaskInfo{ID: "t", Title: "Paint"}, nil))
 	_, own, _ := strings.Cut(said, "[YOUR ASSIGNMENT]\n")
+	if !strings.Contains(said, "[MISSION]\nIssue: ENG-1. This is the issue you work on") {
+		t.Errorf("the agent is not told which issue is its own:\n%s", said)
+	}
 	if !strings.HasPrefix(own, "This is work Crewship assigned to you. Do what the task's title and instructions below ask for") {
 		t.Errorf("nothing outside the blocks asks for the work:\n%s", own)
 	}
@@ -76,7 +79,7 @@ func TestLeadPlanningQuotesTheIssueAndNeedsIt(t *testing.T) {
 	if err := r.db.QueryRow(`SELECT task FROM assignments WHERE mission_id='m1' ORDER BY rowid DESC LIMIT 1`).Scan(&task); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(saidByCrewship(t, task), "This is work Crewship assigned to you.") {
+	if said := saidByCrewship(t, task); !strings.Contains(said, "This is work Crewship assigned to you.") || !strings.Contains(said, "\nIssue: ENG-1. ") {
 		t.Error("nothing outside the blocks asks the lead for the work")
 	}
 	if said := saidByCrewship(t, task); strings.Contains(said, "FORGED") || !strings.Contains(task, "FORGED") {

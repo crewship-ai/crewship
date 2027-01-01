@@ -589,16 +589,24 @@ func (h *ChainsListHandler) query(r *http.Request, workspaceID string, limit, of
 // assignmentTaskTitle turns an assignment's task into the row's title. Tasks
 // are often structured prompts — "[MISSION]\nName: …\nGoal: <untrusted …>" —
 // and the rail and the CLI table need one readable line. It takes the Name
-// line when there is one, else the first line that is neither a bracket tag
-// nor inside an untrusted block. Untrusted content is never the title: it is
+// line when there is one, in a block of its own or not, else the first line that is neither a bracket tag
+// nor inside an untrusted block. Other untrusted content is never the title: it is
 // external input, fenced precisely so it is not mistaken for ours.
 func assignmentTaskTitle(task string) string {
 	const max = 160
-	inUntrusted := false
+	inUntrusted, nameNext := false, false
 	first := ""
 	for _, line := range strings.Split(task, "\n") {
 		l := strings.TrimSpace(line)
 		switch {
+		case nameNext && l != "":
+			// The name has a block of its own, holding this one line.
+			return capTitle(l, max)
+		case nameNext:
+			continue
+		case !inUntrusted && strings.HasPrefix(l, "Name: <untrusted "):
+			nameNext = true
+			continue
 		case strings.HasPrefix(l, "<untrusted"):
 			inUntrusted = !strings.Contains(l, "</untrusted")
 			continue

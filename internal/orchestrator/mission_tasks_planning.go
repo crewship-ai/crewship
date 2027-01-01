@@ -222,6 +222,7 @@ func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionSta
 	b.WriteString("You are the Lead agent for this crew. A new mission has been assigned to you WITHOUT pre-defined tasks.\n")
 	b.WriteString("Your job is to analyze the objective, break it down into concrete tasks, and assign them to your crew members.\n\n")
 	fmt.Fprintf(&b, assignedWork, "mission's title and description")
+	b.WriteString(e.ownIssueLine(ctx, ms.ID))
 	fmt.Fprintf(&b, "Mission: %s\n", untrusted.Wrap("mission_task", oneLine(title.String)))
 	if desc.Valid && desc.String != "" {
 		fmt.Fprintf(&b, "Description: %s\n", untrusted.Wrap("mission_task", desc.String))

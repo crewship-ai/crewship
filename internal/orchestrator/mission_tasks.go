@@ -284,6 +284,17 @@ func clipBytes(text string, limit int, note string) (string, bool) {
 	return text[:limit] + note, true
 }
 
+// ownIssueLine tells the agent which issue it works on. Two issues may share a
+// title, and an agent that has to look its own up cannot tell which one is its.
+func (e *MissionEngine) ownIssueLine(ctx context.Context, missionID string) string {
+	var ident sql.NullString
+	err := e.db.QueryRowContext(ctx, `SELECT identifier FROM missions WHERE id=? AND mission_type='issue'`, missionID).Scan(&ident)
+	if err != nil || !plainIdentifier.MatchString(ident.String) {
+		return ""
+	}
+	return fmt.Sprintf("Issue: %s. This is the issue you work on, and where its comments belong.\n", ident.String)
+}
+
 // missionOverviewSection names the mission and its tasks, so the agent knows the
 // bigger picture.
 func (e *MissionEngine) missionOverviewSection(ctx context.Context, ms *missionState, allTasks []TaskInfo, hasDeps bool) string {
@@ -304,6 +315,7 @@ func (e *MissionEngine) missionOverviewSection(ctx context.Context, ms *missionS
 	}
 
 	b.WriteString("[MISSION]\n")
+	b.WriteString(e.ownIssueLine(ctx, ms.ID))
 	if missionTitle.Valid {
 		title, _ := clipBytes(oneLine(missionTitle.String), briefTitleMaxBytes, "…")
 		fmt.Fprintf(&b, "Name: %s\n", untrusted.Wrap("mission_task", title))
