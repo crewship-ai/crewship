@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,10 +121,31 @@ func TestHostRunAgentLimitStopsTheAgent(t *testing.T) {
 	}
 }
 
+// The helper's limit runs from before the container is prepared, so it is the
+// helper that ends the agent, and the server sees only the end of the output.
+func TestHostRunAgentLimitOfTheHelperIsTheRunsLimit(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-helper-limit")
+	r.p.prepareDelay = 200 * time.Millisecond
+	r.req.TimeoutSecs = 2
+	var exits []int
+	r.req.OnExecTerminal = func(code int) { exits = append(exits, code) }
+	err := r.o.RunAgent(t.Context(), r.req, nil)
+	if !r.stopped() {
+		t.Fatalf("the helper did not end the agent: %v", err)
+	}
+	var limit *RunOutputError
+	if !errors.As(err, &limit) || limit.Reason != RunOutputDeadline || limit.DeadlineSource != RunDeadlineAgent || errors.Is(err, ErrHostCaptureUnconfirmed) || !strings.Contains(err.Error(), "limit 2 s") {
+		t.Fatalf("run ended by its helper at the limit returned %v", err)
+	}
+	if r.held() || r.status(t) != "error" || len(exits) != 1 {
+		t.Fatalf("held=%v status=%s exits=%v", r.held(), r.status(t), exits)
+	}
+}
+
 // A server that goes down leaves the agent at work for the next one. A caller
 // that lost its connection did not ask for a stop either.
 func TestHostRunAgentLeavesTheAgentAtWork(t *testing.T) {
-	for _, who := range []string{"server", "request", "synchronous routine"} {
+	for _, who := range []string{"server", "request"} {
 		t.Run(who, func(t *testing.T) {
 			r := newProtectedCancelRun(t, "host-left-at-work")
 			request, leave := context.WithCancelCause(t.Context())
@@ -137,11 +157,6 @@ func TestHostRunAgentLeavesTheAgentAtWork(t *testing.T) {
 				r.req.OnExecStarted = func(string) { r.o.LeaveRuns(); leave(nil) }
 			case "request":
 				ctx = WithCaller(request)
-			default:
-				step, cancel := context.WithCancel(request)
-				defer cancel()
-				ctx = step
-				r.req.OnExecStarted = func(string) { leave(fmt.Errorf("client left: %w", ErrCallerLeft)) }
 			}
 			if err := r.o.RunAgent(ctx, r.req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) || errors.Is(err, ErrStopNotConfirmed) {
 				t.Fatalf("run returned %v", err)

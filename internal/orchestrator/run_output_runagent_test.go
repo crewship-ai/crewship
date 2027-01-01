@@ -46,7 +46,8 @@ func init() {
 		stopDirectory = input.Directory
 	}
 	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory, stopFails: fixture.HelperStopFails})
-	if err != nil && !fixture.HelperStopFails {
+	// At its limit the helper cuts the output off, and says so.
+	if err != nil && !fixture.HelperStopFails && time.Now().Before(input.Deadline) {
 		os.Exit(125)
 	}
 	// Terminal output precedes capacity settlement; signal only after all capture writes finish.
@@ -156,7 +157,13 @@ type runAgentHostProvider struct {
 	stopPath            string
 	providerStopReceipt bool
 	helperStopFails     bool
-	stopsToFail         atomic.Int64 // of the server's own stops
+	stopsToFail         atomic.Int64  // of the server's own stops
+	prepareDelay        time.Duration // of each exec that prepares the container
+}
+
+func (p *runAgentHostProvider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	time.Sleep(p.prepareDelay)
+	return p.covContainer.Exec(ctx, cfg)
 }
 
 func (*runAgentHostProvider) SupportsHostCapture() bool { return true }
