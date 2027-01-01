@@ -31,6 +31,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -240,6 +241,7 @@ func (h *AssignmentHandler) dispatchQueuedFollowUpsForSession(ctx context.Contex
 			// Every digest contains only one origin/author group and binds its
 			// first persisted comment as authority; the remaining groups stay pending.
 			CommentID:     pending[0].CommentID,
+			CommentIDs:    followUpCommentIDs(pending, includedIDs),
 			CommentBody:   body,
 			AuthorType:    pending[0].AuthorType,
 			AuthorID:      pending[0].AuthorID,
@@ -444,6 +446,17 @@ func followUpDigestBody(pending []pendingFollowUp) (body string, includedIDs []s
 		b.WriteString(e)
 	}
 	return b.String(), includedIDs
+}
+
+// followUpCommentIDs names every comment whose text is in the digest.
+func followUpCommentIDs(pending []pendingFollowUp, included []string) []string {
+	var ids []string
+	for _, p := range pending {
+		if slices.Contains(included, p.DeliveryID) {
+			ids = append(ids, p.CommentID)
+		}
+	}
+	return ids
 }
 
 // Distinct origins/authors cannot share a run: doing so would grant one
