@@ -11,7 +11,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
-	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runoutput"
 	"github.com/crewship-ai/crewship/internal/work"
 )
@@ -228,14 +227,7 @@ func (s *Server) missingReplyRuntimeGone(ctx context.Context, run orchestrator.R
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	status, err := s.container.ContainerStatus(probe, run.ContainerID)
-	if errors.Is(err, provider.ErrContainerNotFound) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return status != nil && status.ID == run.ContainerID && status.State == "stopped", nil
+	return orchestrator.ContainerRuntimeAbsent(probe, s.container, run.ContainerID)
 }
 
 func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot) error {

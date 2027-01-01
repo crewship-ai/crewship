@@ -1,18 +1,29 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/crewship-ai/crewship/internal/chatqueue"
-
+	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/work"
 )
 
 func TestRetainedChatExitWithoutFinalEnvelope(t *testing.T) {
+	// An out-of-memory or dead container is reported as error.
+	for _, gone := range []string{"stopped", "error"} {
+		t.Run(gone, func(t *testing.T) { retainedChatExitWithoutFinalEnvelope(t, gone) })
+	}
+}
+
+func retainedChatExitWithoutFinalEnvelope(t *testing.T, gone string) {
 	ctx := t.Context()
 	s := newTestServerWithDeps(t)
 	mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('retained-ws','Recovery','retained-ws')`)
@@ -47,14 +58,14 @@ func TestRetainedChatExitWithoutFinalEnvelope(t *testing.T) {
 	s.recoverOrphanedRuns(ctx)
 	// The capture ends at the leader. A live container could still have
 	// helpers, and a different stopped container proves nothing about this run.
-	for _, probe := range []struct{ state, id string }{{"running", "runtime"}, {"stopped", "other"}, {"unknown", "runtime"}} {
+	for _, probe := range []struct{ state, id string }{{"running", "runtime"}, {"stopped", "other"}, {"error", "other"}, {"unknown", "runtime"}} {
 		runtime.state, runtime.identity = probe.state, probe.id
 		require.Error(t, s.flushRetainedOutput(ctx))
 		require.Zero(t, recoveryTerminalCount(t, s, run.ID))
 		_, _, err = store.BeginHostChat(ctx, next)
 		require.ErrorIs(t, err, work.ErrNoWork)
 	}
-	runtime.state, runtime.identity = "stopped", "runtime"
+	runtime.state, runtime.identity = gone, "runtime"
 	for range 2 {
 		require.NoError(t, s.flushRetainedOutput(ctx))
 	}
@@ -132,4 +143,73 @@ func TestRetainedChatLateSuccessAfterCancel(t *testing.T) {
 	require.Equal(t, "COMPLETED", p.Status)
 	require.Equal(t, "late answer", p.Result.Metadata["assignment_result"])
 	require.Equal(t, 1, recoveryTerminalCount(t, s, run.ID))
+}
+
+// An unreadable runtime is not an absent one, and a restart must not turn it
+// into one. The confirmed end settles the turn once and never reruns it.
+func TestRetainedChatWithoutEnvelopeSurvivesRestarts(t *testing.T) {
+	ctx := t.Context()
+	s := newTestServerWithDeps(t)
+	mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('retained-ws','Recovery','retained-ws')`)
+	mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('retained-agent','retained-ws','Agent','retained','RUNNING')`)
+	store := work.NewStore(s.db)
+	req := work.HostChatRequest{RunID: "msg_restarts", WorkspaceID: "retained-ws", AgentID: "retained-agent", ChatID: "chat", UserID: "user", TriggerMessageID: "question"}
+	_, _, err := store.BeginHostChat(ctx, req)
+	require.NoError(t, err)
+	for _, phase := range []string{"request", "started"} {
+		require.NoError(t, store.HostChatPhase(ctx, req.RunID, phase))
+	}
+	require.NoError(t, store.FinishHostChat(ctx, req.RunID, work.HostChatResult{Status: "FAILED"}))
+	run := seedHostOutput(t, s, req.RunID, `{"type":"item.completed","item":{"type":"agent_message","text":"partial reply"}}`+"\n")
+	run.Output.Adapter = "CODEX_CLI"
+	run.ChatID = "chat"
+	raw, err := json.Marshal(run)
+	require.NoError(t, err)
+	require.NoError(t, s.state.Set(ctx, "agent_runs", run.ID, raw))
+	root := filepath.Dir(filepath.Dir(run.Output.Directory))
+	restart := func(c provider.ContainerProvider) {
+		old := s
+		s = New(old.cfg, old.logger, &Deps{DB: old.db, State: old.state, Container: c})
+		t.Cleanup(s.StopBackground)
+		s.container, s.journalWriter = c, old.journalWriter
+		s.orchestrator = orchestrator.New(c, s.state, s.logger)
+		s.orchestrator.SetHostOutputRoot(root)
+		s.recoverOrphanedRuns(ctx)
+	}
+	next := req
+	next.RunID, next.TriggerMessageID = "msg_next", "next"
+	for _, c := range []provider.ContainerProvider{
+		&recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running"},
+		retainedChatProbe{&mockContainer{}, context.DeadlineExceeded},
+	} {
+		restart(c)
+		require.Error(t, s.flushRetainedOutput(ctx))
+		require.Zero(t, recoveryTerminalCount(t, s, run.ID))
+		_, _, err = store.BeginHostChat(ctx, next)
+		require.ErrorIs(t, err, work.ErrNoWork)
+	}
+	for range 2 {
+		restart(retainedChatProbe{&mockContainer{}, fmt.Errorf("inspect: %w", provider.ErrContainerNotFound)})
+		require.NoError(t, s.flushRetainedOutput(ctx))
+		require.Equal(t, 1, recoveryTerminalCount(t, s, run.ID))
+	}
+	p, _, err := store.RunProjection(ctx, run.ID)
+	require.NoError(t, err)
+	require.Equal(t, "FAILED", p.Status)
+	_, _, err = store.BeginHostChat(ctx, req)
+	require.ErrorIs(t, err, work.ErrStaleGeneration)
+	var attempts int
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM work_attempts`).Scan(&attempts))
+	require.Equal(t, 1, attempts)
+	_, _, err = store.BeginHostChat(ctx, next)
+	require.NoError(t, err)
+}
+
+type retainedChatProbe struct {
+	*mockContainer
+	err error
+}
+
+func (p retainedChatProbe) ContainerStatus(context.Context, string) (*provider.ContainerStatus, error) {
+	return nil, p.err
 }
