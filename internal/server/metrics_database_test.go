@@ -40,6 +40,10 @@ lines:
 
 func TestHandleMetrics_DatabaseSeries(t *testing.T) {
 	s := newTestServerWithDeps(t)
+	// The router looks for pending provider sign-ins once, off the request path.
+	// On a slow machine that query took a connection while this test counted
+	// them. Shutdown waits for it, and nothing else uses the pool after that.
+	s.apiRouter.Shutdown()
 	// The test server's pool is not the daemon's, so it reports as "other".
 	const handle = `handle="other"`
 	var before strings.Builder
