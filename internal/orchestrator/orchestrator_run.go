@@ -982,7 +982,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 		if req.HostOutputDir != "" && errors.Is(err, ErrHostCaptureUnconfirmed) {
 			// A cancellation may have cut off the start, not prevented it.
-			transferHostHold("", ctx.Err() != nil && !o.leaving.Load() && !o.explicitStopCaused(ctx, req.RunID))
+			transferHostHold("", ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) && !o.explicitStopCaused(ctx, req.RunID))
 			return err
 		}
 		o.loggerForRun(req).Error("exec agent failed", "error", err, "agent_id", req.AgentID)
@@ -1233,12 +1233,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		})
 	}
 
-	// A cancelled step, a caller that gave up and the run's own limit end the
-	// agent as surely as a person's stop does. Only a server that goes down
-	// leaves it at work, for the next one.
+	// A cancelled step and the run's own limit end the agent as surely as a
+	// person's stop does. A server that goes down leaves it at work for the next
+	// one, and so does a caller that only lost its connection.
 	hostLimit := req.HostOutputDir != "" && ctx.Err() == nil && !guard.Tripped() && errors.Is(context.Cause(execCtx), errAgentDeadline)
 	hostStop := req.HostOutputDir != "" && o.explicitStopCaused(ctx, req.RunID)
-	if hostStop || hostLimit || req.HostOutputDir != "" && ctx.Err() != nil && !o.leaving.Load() {
+	if hostStop || hostLimit || req.HostOutputDir != "" && ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), o.protectedStopWait)
 		protectedRun := runState
 		protectedRun.ExecID = result.ExecID

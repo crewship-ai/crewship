@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/scrubber"
 	"github.com/crewship-ai/crewship/internal/telemetry"
@@ -1514,7 +1515,7 @@ func (e *Executor) leftForNextServer(ctx context.Context, status string) bool {
 
 // ErrSyncClientDisconnected identifies a synchronous request that ended
 // before the first human wait. Keep lifecycle and operator cancels distinct.
-var ErrSyncClientDisconnected = errors.New("synchronous client disconnected")
+var ErrSyncClientDisconnected = fmt.Errorf("synchronous client disconnected: %w", orchestrator.ErrCallerLeft)
 
 func cancellationReason(ctx context.Context, current, step string) string {
 	if errors.Is(context.Cause(ctx), ErrSyncClientDisconnected) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,7 +72,7 @@ func (r *protectedCancelRun) status(t *testing.T) string {
 	return run.Status
 }
 
-// A cancelled routine step, or a caller that gave up, ends the run's context and
+// A cancelled routine step ends the run's context and
 // says nothing else. The agent must not work on behind a run that reads as cancelled.
 func TestHostRunAgentCancelStopsTheAgent(t *testing.T) {
 	for _, tc := range []struct {
@@ -120,18 +121,46 @@ func TestHostRunAgentLimitStopsTheAgent(t *testing.T) {
 	}
 }
 
-// A server that goes down leaves the agent at work for the next one.
-func TestHostRunAgentServerLeavesTheAgentAtWork(t *testing.T) {
-	r := newProtectedCancelRun(t, "host-server-leaves")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	r.req.OnExecStarted = func(string) { r.o.LeaveRuns(); cancel() }
-	if err := r.o.RunAgent(ctx, r.req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) {
-		t.Fatalf("run of a leaving server returned %v", err)
+// A server that goes down leaves the agent at work for the next one. A caller
+// that lost its connection did not ask for a stop either.
+func TestHostRunAgentLeavesTheAgentAtWork(t *testing.T) {
+	for _, who := range []string{"server", "request", "synchronous routine"} {
+		t.Run(who, func(t *testing.T) {
+			r := newProtectedCancelRun(t, "host-left-at-work")
+			request, leave := context.WithCancelCause(t.Context())
+			defer leave(nil)
+			ctx := request
+			r.req.OnExecStarted = func(string) { leave(nil) }
+			switch who {
+			case "server":
+				r.req.OnExecStarted = func(string) { r.o.LeaveRuns(); leave(nil) }
+			case "request":
+				ctx = WithCaller(request)
+			default:
+				step, cancel := context.WithCancel(request)
+				defer cancel()
+				ctx = step
+				r.req.OnExecStarted = func(string) { leave(fmt.Errorf("client left: %w", ErrCallerLeft)) }
+			}
+			if err := r.o.RunAgent(ctx, r.req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) || errors.Is(err, ErrStopNotConfirmed) {
+				t.Fatalf("run returned %v", err)
+			}
+			time.Sleep(200 * time.Millisecond) // many polls of its hold
+			if r.stopped() || !r.held() || r.status(t) != "running" {
+				t.Fatalf("stopped=%v held=%v status=%s", r.stopped(), r.held(), r.status(t))
+			}
+		})
 	}
-	time.Sleep(200 * time.Millisecond) // many polls of its hold
-	if r.stopped() || !r.held() || r.status(t) != "running" {
-		t.Fatalf("stopped=%v held=%v status=%s", r.stopped(), r.held(), r.status(t))
+}
+
+// Somebody who cancels the run while its caller still waits does ask for one.
+func TestHostRunAgentCancelBesideItsCallerStopsTheAgent(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-cancel-beside-caller")
+	ctx, cancel := context.WithCancel(WithCaller(t.Context()))
+	defer cancel()
+	r.req.OnExecStarted = func(string) { cancel() }
+	if err := r.o.RunAgent(ctx, r.req, nil); !r.stopped() || !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped=%v %v", r.stopped(), err)
 	}
 }
 
