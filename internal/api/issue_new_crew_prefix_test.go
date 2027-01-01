@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/services"
 )
 
 // A new crew whose slug has a separator among its first three characters gets a
@@ -48,5 +50,26 @@ func TestCreateCrew_FirstIssueOfAHyphenatedCrewReadsCleanly(t *testing.T) {
 		if got != want {
 			t.Errorf("first issue of %s = %s, want %s", crewID, got, want)
 		}
+	}
+}
+
+func TestSetup_FirstCrewGetsACleanIssuePrefix(t *testing.T) {
+	withTokenProbeSkipped(t)
+	setTestEncryptionKeyParallelSafe(t)
+	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	seedTestWorkspace(t, db, userID)
+	h := NewOnboardingHandler(db, services.NewOnboardingService(db, testLogger(), generateCUID), testLogger())
+	w := httptest.NewRecorder()
+	h.Setup(w, cov2OnbSetupReq(userID, `{"crew_name":"My Team","agent_name":"Eva"}`))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", w.Code, w.Body.String())
+	}
+	var prefix string
+	if err := db.QueryRow(`SELECT COALESCE(issue_prefix, '') FROM crews WHERE slug = 'my-team'`).Scan(&prefix); err != nil {
+		t.Fatal(err)
+	}
+	if prefix != "MYT" {
+		t.Errorf("issue prefix = %q, want MYT", prefix)
 	}
 }
