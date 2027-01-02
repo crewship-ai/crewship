@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -228,6 +232,46 @@ func TestBuildFailureAdvice(t *testing.T) {
 				t.Errorf("buildFailureAdvice = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// Every kind of failure has an advice, and only the kinds listed here blame the
+// configuration. A kind added later belongs in the list or gets its own advice.
+func TestBuildFailureAdviceForEveryKind(t *testing.T) {
+	config := map[string]bool{
+		"Config": true, "Privileged": true, "LoaderEnv": true, "Feature": true, "UnsafePath": true,
+		"NotFound": true, "Version": true, "NoCLI": true, "CLICheck": true, "CLIPin": true,
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "../setupfail/setupfail.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]setupfail.Kind{"a kind nobody knows": "brand_new"}
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || len(spec.Values) != 1 {
+			return true
+		}
+		if typ, ok := spec.Type.(*ast.Ident); !ok || typ.Name != "Kind" {
+			return true
+		}
+		if lit, ok := spec.Values[0].(*ast.BasicLit); ok {
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds[spec.Names[0].Name] = setupfail.Kind(value)
+		}
+		return true
+	})
+	if len(kinds) < 25 {
+		t.Fatalf("found only %d kinds", len(kinds))
+	}
+	for name, kind := range kinds {
+		got := buildFailureAdvice(&setupfail.Error{Kind: kind})
+		if got == "" || strings.HasPrefix(got, "Fix the devcontainer configuration") != config[name] {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 

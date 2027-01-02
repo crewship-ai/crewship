@@ -75,7 +75,8 @@ Crewship installed. It is not started automatically.
 
   Docs: https://docs.crewship.ai/guides/upgrades
 EOF
-        if ! getent group docker >/dev/null 2>&1; then
+        # Podman needs neither Docker nor its group.
+        if ! getent group docker >/dev/null 2>&1 && ! command -v podman >/dev/null 2>&1; then
             cat <<'EOF'
 
   Docker is not installed yet. After you install it, let the service use it:

@@ -3,6 +3,8 @@ package preflight
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -337,5 +339,56 @@ func TestServiceDockerAccessIsTheSameEverywhere(t *testing.T) {
 		if !strings.Contains(string(text), ServiceDockerAccess) {
 			t.Errorf("%s does not give %q", path, ServiceDockerAccess)
 		}
+	}
+}
+
+// The package script speaks of a later Docker only on a host with no runtime.
+// It runs with stubs as its whole PATH, so it changes nothing here.
+func TestPostinstallMentionsDockerOnlyWithoutARuntime(t *testing.T) {
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		docker, podman bool
+		want           bool
+	}{
+		{"no runtime", false, false, true},
+		{"Docker", true, false, false},
+		{"Podman without Docker", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			stub := func(name, body string) {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range []string{"groupadd", "useradd", "usermod", "chown", "chmod"} {
+				stub(name, "exit 0")
+			}
+			stub("systemctl", `[ "$1" != is-active ]`)
+			if tc.docker {
+				stub("getent", "exit 0")
+			} else {
+				stub("getent", `[ "$2" != docker ]`)
+			}
+			if tc.podman {
+				stub("podman", "exit 0")
+			}
+			if err := os.Symlink(cat, filepath.Join(bin, "cat")); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("/bin/sh", "../../packaging/nfpm/postinstall.sh")
+			cmd.Env = []string{"PATH=" + bin}
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "Crewship installed") {
+				t.Fatalf("script: %v\n%s", err, out)
+			}
+			if got := strings.Contains(string(out), ServiceDockerAccess); got != tc.want {
+				t.Errorf("names the docker group: %v, want %v\n%s", got, tc.want, out)
+			}
+		})
 	}
 }
