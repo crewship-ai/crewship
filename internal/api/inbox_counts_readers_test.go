@@ -145,21 +145,32 @@ func TestInboxCountsAreTheRowsOfTheListForEveryReader(t *testing.T) {
 	want := map[string][2]int{rig.user: {9, 2}, "ra-participant": {10, 3}, "ra-owner": {11, 4}, "ra-admin": {10, 3}, "ra-manager": {10, 3}, "ra-member": {10, 2}, "ra-viewer": {9, 1}, "ra-guest": {9, 0}}
 	expect := func(when string) {
 		t.Helper()
-		for user, role := range roles {
-			var all, found inboxCountsResponse
-			readInboxAs(t, h.Counts, user, rig.workspace, role, base, &all)
-			readInboxAs(t, h.Counts, user, rig.workspace, role, base+"&q=mark", &found)
-			if got := [2]int{all.Total, found.Total}; got != want[user] {
-				t.Errorf("%s, %s: %v items and items with the word, want %v", when, user, got, want[user])
+		t.Run(when, func(t *testing.T) {
+			for user, role := range roles {
+				t.Run(user, func(t *testing.T) {
+					t.Parallel()
+					var all, found inboxCountsResponse
+					readInboxAs(t, h.Counts, user, rig.workspace, role, base, &all)
+					readInboxAs(t, h.Counts, user, rig.workspace, role, base+"&q=mark", &found)
+					if got := [2]int{all.Total, found.Total}; got != want[user] {
+						t.Errorf("%s, %s: %v items and items with the word, want %v", when, user, got, want[user])
+					}
+				})
 			}
-		}
+		})
 	}
 	expect("before")
 	execOrFatal(t, rig.h.db, `DELETE FROM chat_participants WHERE chat_id=? AND user_id='ra-participant'`, rig.chat)
 	want["ra-participant"] = [2]int{9, 1}
 	expect("after the participant left the chat")
-	check(t, "ra-participant", "MEMBER", "")
-	check(t, "ra-participant", "MEMBER", "&q=mark")
+	t.Run("list after the participant left the chat", func(t *testing.T) {
+		for _, filter := range []string{"", "&q=mark"} {
+			t.Run("filter "+filter, func(t *testing.T) {
+				t.Parallel()
+				check(t, "ra-participant", "MEMBER", filter)
+			})
+		}
+	})
 }
 
 type inboxStatementRecorder struct {

@@ -107,7 +107,7 @@ func TestAgentStopSettlesTheWorkItInterrupted(t *testing.T) {
 		}{{"proven", false, false, work.StateCancelled}, {"not proven", true, false, work.StateNeedsReconciliation},
 			{"a command may finish", false, true, work.StateNeedsReconciliation}} {
 			t.Run(source+"/"+end.name, func(t *testing.T) {
-				rig := newVerticalRig(t)
+				rig := newParallelVerticalRig(t)
 				p := &stoppableContainer{childStays: end.childStays, commandLeft: end.commandLeft, started: make(chan struct{})}
 				p.db, p.ws, p.agent = rig.db, rig.wsID, rig.agentID
 				store, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))
@@ -234,7 +234,7 @@ func TestAgentStopSettlesTheWorkItInterrupted(t *testing.T) {
 func TestAgentFailureIsNotAStop(t *testing.T) {
 	for _, source := range []string{"schedule", "webhook", "assignment"} {
 		t.Run(source, func(t *testing.T) {
-			rig := newVerticalRig(t)
+			rig := newParallelVerticalRig(t)
 			p := &stoppableContainer{commandLeft: true, started: make(chan struct{})}
 			p.db, p.ws, p.agent = rig.db, rig.wsID, rig.agentID
 			store, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))
