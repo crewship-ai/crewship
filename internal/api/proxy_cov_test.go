@@ -99,7 +99,7 @@ func TestAgentDebug_ReachableSidecar_FullPayload(t *testing.T) {
 	routesReady["/debug/info"] = map[string]any{"version": "test"}
 	routesReady["/agents/"+agentID+"/status"] = map[string]any{"status": "running"}
 	routesReady["/debug/logs"] = map[string]any{"logs": []string{"line1"}}
-	routesReady["/agents/"+agentID+"/logs"] = map[string]any{"logs": []string{"agent-line"}}
+	routesReady["/agents/px-agent/logs"] = map[string]any{"logs": []string{"agent-line"}}
 	_ = crewID
 
 	req := httptest.NewRequest("GET", "/x", nil)
