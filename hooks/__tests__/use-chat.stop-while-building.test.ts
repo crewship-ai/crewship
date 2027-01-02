@@ -159,7 +159,7 @@ describe("Stop for a message that waits for the crew's environment", () => {
 describe("a chat opened while its message already waits for the environment", () => {
   const words = "The environment is being built. Your message will run automatically."
   const told = () => frame({ type: "run_state", payload: { session_id: "s", status: "idle", revision: 1, environment_wait: { crew_id: "c", crew_slug: "crew", status: "running", content: words } } })
-  const saved = [{ id: "m1", role: "user", content: "Hello", author_user_id: "me", timestamp: "2027-01-02T11:00:00Z" }] as never
+  const saved = [{ id: "m1", role: "user", content: "Hello", authorUserId: "me", timestamp: "2027-01-02T11:00:00Z" }] as never
   const open = () => renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "token", sessionId: "s", currentUserId: "me" }))
   const shown = (f: ReturnType<typeof open>) => f.result.current.turns.map(turn => [turn.role, turn.turnState, turn.parts[0]?.content])
 
@@ -187,6 +187,31 @@ describe("a chat opened while its message already waits for the environment", ()
     expect(f.result.current.waitingForBuild).toBe(false)
     event(3, "done", "", { message_id: "a1" })
     expect(f.result.current.turns.map(turn => turn.role)).toEqual(["user", "assistant"])
+  })
+
+  // The connection was lost during the build, or the server restarted: no run_begin is replayed.
+  it.each([
+    ["an answer", { id: "a1", role: "assistant", content: "Hi" }],
+    ["a note that it did not run", { id: "n1", role: "system", content: "Your message did not run." }],
+  ])("ends when history brings %s", (_name, reply) => {
+    const f = open()
+    act(() => f.result.current.loadHistory(saved, { revision: 1 }))
+    told()
+    frame({ type: "run_state", payload: { session_id: "s", status: "completed", revision: 2 } })
+    expect(f.result.current.waitingForBuild).toBe(true) // the frame alone says nothing about the wait
+    act(() => f.result.current.loadHistory([...saved as never[], { ...reply, timestamp: "2027-01-02T11:05:00Z" }] as never, { revision: 2 }))
+    expect(f.result.current.waitingForBuild).toBe(false)
+    expect(shown(f)).toEqual([["user", undefined, "Hello"], [reply.role, undefined, reply.content]])
+  })
+
+  it("stays when only a teammate's later message was answered", () => {
+    const f = open()
+    act(() => f.result.current.loadHistory(saved, { revision: 1 }))
+    told()
+    act(() => f.result.current.loadHistory([...saved as never[],
+      { id: "m2", role: "user", content: "Me too", authorUserId: "someone-else", timestamp: "2027-01-02T11:01:00Z" },
+      { id: "a2", role: "assistant", content: "Hi", timestamp: "2027-01-02T11:02:00Z" }] as never, { revision: 3 }))
+    expect(f.result.current.waitingForBuild).toBe(true)
   })
 
   it("adds nothing to the notice this page received itself", () => {

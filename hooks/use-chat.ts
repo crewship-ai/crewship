@@ -3457,6 +3457,14 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       pendingControlsRef.current.delete(turn.runId)
       return { ...turn, parts: foldControls(turn.parts, controls, turn.runId, turn.timestamp) }
     })
+    // The message can have run while this page was away, and nothing else says so: the answer, or the note that it did
+    // not run, follows it. A teammate's message after it can have an answer of its own, which says nothing.
+    const mine = loaded.findLastIndex(turn => turn.role === "user" && (!turn.authorUserId || turn.authorUserId === currentUserIdRef.current))
+    const next = mine < 0 ? undefined : loaded[mine + 1]
+    if (buildWaitRef.current && next && next.role !== "user" && !isNewerRevision(serverRevisionRef.current, options.revision)) {
+      if (stopRequestRef.current) stopRequestRef.current.waitEnded = true
+      else setBuildWait(false)
+    }
     const stale = new Set<string>()
     for (const message of history) {
       const parsed = checkpointSchema.safeParse(message.checkpoint)
@@ -3554,7 +3562,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (serverRunStatusRef.current === "running") reloadAfterRunRef.current = true
       else onStreamResetRef.current?.()
     }
-  }, [drainPending, ingestCanonicalEvent, clearStreamState, clearStopRequest, isCurrentAuthority, authorityKey, sessionId, adoptRunState])
+  }, [drainPending, ingestCanonicalEvent, clearStreamState, clearStopRequest, isCurrentAuthority, authorityKey, sessionId, adoptRunState, setBuildWait])
 
   // markHistoryUnavailable opens the streaming gate WITHOUT replacing turns, for
   // when the history fetch fails outright. Without this a transient history 5xx
