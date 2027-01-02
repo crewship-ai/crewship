@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -463,25 +463,26 @@ func (h *InternalHandler) UpdateRun(w http.ResponseWriter, r *http.Request) {
 	// blip, 503 retry) would otherwise append duplicate run.completed/
 	// run.failed/... rows, polluting the timeline and double-counting the
 	// run in KPIs.
-	var existingTerminal sql.NullString
-	if err := h.db.QueryRowContext(r.Context(),
-		`SELECT entry_type FROM journal_entries
-		 WHERE trace_id = ? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout')
-		 LIMIT 1`, runID,
-	).Scan(&existingTerminal); err == nil && existingTerminal.Valid {
+	recorded, err := recordedRunEnds(r.Context(), h.db, runID)
+	if err != nil {
+		h.logger.Error("update run: terminal-exists check", "error", err, "run_id", runID)
+		replyError(w, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+	if len(recorded) > 0 {
 		// Already terminal — acknowledge with the already-recorded status
 		// rather than the new one, so retries don't appear to "succeed"
-		// at flipping a finished run.
-		statusFromEntry := strings.ToUpper(strings.TrimPrefix(existingTerminal.String, "run."))
-		if workOwned && projection.Ready && statusFromEntry != body.Status {
+		// at flipping a finished run. A history may hold two ends; one that
+		// agrees is enough.
+		status := recorded[0]
+		if slices.Contains(recorded, body.Status) {
+			status = body.Status
+		}
+		if workOwned && projection.Ready && status != body.Status {
 			replyError(w, http.StatusConflict, "Run history disagrees with confirmed work outcome")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": runID, "status": statusFromEntry})
-		return
-	} else if err != nil && err != sql.ErrNoRows {
-		h.logger.Error("update run: terminal-exists check", "error", err, "run_id", runID)
-		replyError(w, http.StatusInternalServerError, "Internal server error")
+		writeJSON(w, http.StatusOK, map[string]string{"id": runID, "status": status})
 		return
 	}
 

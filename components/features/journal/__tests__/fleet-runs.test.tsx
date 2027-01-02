@@ -146,3 +146,14 @@ it("Copy link of a run starts with the server's public address", async () => {
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument()
   } finally { setPublicOrigin("") }
 })
+
+describe("a run whose end nobody saw", () => {
+  it("shows no duration instead of zero", () => {
+    const at = iso(10)
+    render(<FleetRuns data={data({ runs: [run("r9", { started_at: at, finished_at: at })], live: [] })} window="24h" page={1} onPageChange={vi.fn()} filtered={false} onClearFilters={vi.fn()} onTechnicalLog={vi.fn()} />)
+    const row = within(screen.getByRole("list", { name: "Runs" }))
+    expect(row.getByText("—")).toBeTruthy()
+    fireEvent.click(row.getAllByRole("button")[0])
+    expect(screen.getByTestId("fleet-run-detail").textContent).toContain("Took—")
+  })
+})

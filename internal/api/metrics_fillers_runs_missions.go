@@ -236,7 +236,7 @@ func (h *MetricsHandler) fillRunOutcomes(r *http.Request, p timeseriesParams, id
 			t.failed++
 		}
 		if !run.FinishedAt.IsZero() {
-			if ms := run.FinishedAt.Sub(run.StartedAt).Milliseconds(); ms >= 0 {
+			if ms := run.FinishedAt.Sub(run.StartedAt).Milliseconds(); ms > 0 { // 0: nobody saw its end
 				t.durations = append(t.durations, ms)
 			}
 		}
