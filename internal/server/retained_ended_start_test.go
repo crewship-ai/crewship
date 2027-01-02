@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +66,8 @@ func (endedExec) Start(context.Context, runoutput.HostCommand) (*runoutput.HostE
 func (e endedExec) Inspect(context.Context, string) (bool, int, error) { return e.running, 137, e.err }
 func (endedExec) Stop(context.Context, string) error                   { return nil }
 
-// newLostChat is a parked chat turn in a container that still runs.
+// newLostChat is a parked chat turn in a container that still runs, with a
+// process in it that the agent had started.
 func newLostChat(t *testing.T, code int, reason string) (retainedChat, *captureContainer) {
 	t.Helper()
 	return newLostChatSaying(t, codexLateAnswer, code, reason)
@@ -73,7 +76,7 @@ func newLostChat(t *testing.T, code int, reason string) (retainedChat, *captureC
 func newLostChatSaying(t *testing.T, output string, code int, reason string) (retainedChat, *captureContainer) {
 	t.Helper()
 	c := newRetainedChat(t, "CODEX_CLI", output, code, reason)
-	box := &captureContainer{recoveredProbeContainer: &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running"}}
+	box := &captureContainer{recoveredProbeContainer: &recoveredProbeContainer{mockContainer: &mockContainer{}, state: "running", left: "LEFT"}}
 	c.s.container = box
 	c.s.orchestrator = orchestratorFor(t, c)
 	c.run.Output.Authority = json.RawMessage(`{"start":"first"}`)
@@ -643,7 +646,7 @@ func TestLateStopOfAForgottenExecution(t *testing.T) {
 				c.saveRun(t)
 				c.s.lostCaptures = map[string]time.Time{}
 				damage(t, c)
-				box.restoreErr = forgotten
+				box.restoreErr, box.left = forgotten, ""
 				if tc.set != nil {
 					tc.set(t, c, box)
 				}
@@ -666,6 +669,53 @@ func TestLateStopOfAForgottenExecution(t *testing.T) {
 				require.ErrorIs(t, c.nextTurn(t), work.ErrNoWork)
 				require.Empty(t, c.replies(t))
 			})
+		}
+	}
+}
+
+// A restart of the service asks the helper to stop the agent. When the host
+// refuses that, the helper keeps no output from then on, and the agent works to
+// its end. Nobody has to press Stop for the chat to go on after that.
+func TestChatGoesOnAfterARefusedStop(t *testing.T) {
+	forgotten := fmt.Errorf("inspect: %w", provider.ErrExecNotFound)
+	for _, helper := range []string{"killed", "lived on"} {
+		for name, restoreErr := range map[string]error{"known": nil, "forgotten": forgotten} {
+			for _, by := range []string{"itself", "stop"} {
+				t.Run(helper+", "+name+", by "+by, func(t *testing.T) {
+					c, box := newLostChatSaying(t, codexLateAnswer, 0, "execution_cancelled")
+					want := unknownResultChatMessage
+					if helper == "killed" {
+						c, box = newLostChatSaying(t, codexLateAnswer, 0, "")
+					}
+					c.run.ExecID = "actual-exec"
+					c.saveRun(t)
+					var logged bytes.Buffer
+					c.s.logger = slog.New(slog.NewTextHandler(&logged, nil))
+					require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+					box.exec, box.restoreErr = endedExec{running: true}, nil
+					c.requireHeld(t)
+					box.exec, box.restoreErr = endedExec{}, restoreErr
+					for _, left := range []string{"LEFT", "UNKNOWN"} {
+						box.left = left
+						c.requireHeld(t)
+					}
+					box.left = ""
+					if by == "stop" {
+						if helper == "killed" { // its result may come late; and a stop leaves open what still runs
+							_, why := c.stop(t)
+							require.Equal(t, ws.CancelReasonUnconfirmed, why)
+							c.s.lostCaptures[c.run.ID] = time.Now().Add(-time.Minute)
+							want = unknownResultCommandChatMessage
+						}
+						_, why := c.stop(t)
+						require.Equal(t, ws.CancelReasonEnded, why)
+					}
+					c.requireFreed(t, want)
+					if helper == "killed" { // a lasting reason is told once, not on every pass
+						require.Equal(t, 1, strings.Count(logged.String(), c.run.ID+": its agent still runs"), logged.String())
+					}
+				})
+			}
 		}
 	}
 }
