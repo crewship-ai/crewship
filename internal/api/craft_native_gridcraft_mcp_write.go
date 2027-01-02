@@ -239,7 +239,14 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 		return m.saveGridCraftMCPWrite(ctx, active, e, store, profile, nil, func() {}, call, plan, base, requestID, slug, audit, run, false)
 	}
 	started = time.Now()
-	session, closeSession, err := manager.OpenHostedWriteFromRead(active, key, func() ([]byte, error) { return native, nil })
+	// The run may have been stopped, or lost the Sheet, while it waited in line.
+	waiting := craftsession.WaitForSlot(active, CraftNativeSheetSlotWait, func(ctx context.Context) error {
+		if err := m.toolAuthority(ctx, e); err != nil {
+			return err
+		}
+		return m.directMandate(ctx, e)
+	})
+	session, closeSession, err := manager.OpenHostedWriteFromRead(waiting, key, func() ([]byte, error) { return native, nil })
 	craftsession.RecordWritePhase(active, "wasi_open", 1, time.Since(started))
 	if err != nil {
 		return zero, sheetApplyPhase(active, sheetApplyOpen, err)
