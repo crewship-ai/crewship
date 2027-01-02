@@ -16,16 +16,17 @@ import (
 // issueAtWork is an issue with a running agent, a queued one and a task that
 // waits, next to another issue whose agent must never notice anything.
 type issueAtWork struct {
-	h                     *IssueHandler
-	user, ws, crew, agent string
-	id, neighbour         string
-	runID                 string // the run of a-running
+	h              *IssueHandler
+	user, ws, crew string
+	agent, lead    string
+	id, neighbour  string
+	runID          string // the run of a-running
 }
 
 func newIssueAtWork(t *testing.T, owned bool) issueAtWork {
 	t.Helper()
 	h, user, ws, crew, lead, worker := newTestIssueHandler(t)
-	f := issueAtWork{h: h, user: user, ws: ws, crew: crew, agent: worker}
+	f := issueAtWork{h: h, user: user, ws: ws, crew: crew, agent: worker, lead: lead}
 	f.id = seedIssue(t, h.db, ws, crew, lead, "ENG-1", "IN_PROGRESS")
 	f.neighbour = seedIssue(t, h.db, ws, crew, lead, "ENG-2", "IN_PROGRESS")
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -88,6 +89,12 @@ func (f issueAtWork) call(t *testing.T, handler http.HandlerFunc, method, body s
 	return rr
 }
 
+func (f issueAtWork) agentSets(t *testing.T, status, agent, run string) *httptest.ResponseRecorder {
+	t.Helper()
+	return chatIssueCall(t, NewInternalIssueHandler(f.h.db, nil, f.h.logger).UpdateStatus, http.MethodPatch, "ENG-1",
+		map[string]any{"workspace_id": f.ws, "agent_id": agent, "author_run_id": run, "status": status})
+}
+
 func (f issueAtWork) text(t *testing.T, query string, args ...any) (out string) {
 	t.Helper()
 	if err := f.h.db.QueryRow(query, args...).Scan(&out); err != nil {
@@ -130,6 +137,15 @@ func TestIssue_CancelByStatusStopsItsWork(t *testing.T) {
 		"bulk": func(t *testing.T, f issueAtWork) *httptest.ResponseRecorder {
 			return f.call(t, f.h.BulkUpdate, http.MethodPatch, `{"ids":["`+f.id+`"],"updates":{"status":"CANCELLED"}}`)
 		},
+		"bulk duplicate": func(t *testing.T, f issueAtWork) *httptest.ResponseRecorder {
+			return f.call(t, f.h.BulkUpdate, http.MethodPatch, `{"ids":["`+f.id+`"],"updates":{"status":"DUPLICATE"}}`)
+		},
+		"agent": func(t *testing.T, f issueAtWork) *httptest.ResponseRecorder {
+			return f.agentSets(t, "CANCELLED", f.lead, "")
+		},
+		"agent duplicate": func(t *testing.T, f issueAtWork) *httptest.ResponseRecorder {
+			return f.agentSets(t, "DUPLICATE", f.lead, "")
+		},
 		"mission": func(t *testing.T, f issueAtWork) *httptest.ResponseRecorder {
 			return f.call(t, NewMissionHandler(f.h.db, nil, nil, f.h.logger).Update, http.MethodPatch, `{"status":"CANCELLED"}`)
 		},
@@ -148,6 +164,10 @@ func TestIssue_CancelByStatusStopsItsWork(t *testing.T) {
 			}
 			if status := f.text(t, `SELECT status FROM missions WHERE id=?`, f.id); !endedStatus(status) {
 				t.Errorf("issue = %s", status)
+			}
+			// The check before a start compares with this time.
+			if f.text(t, `SELECT COALESCE(completed_at,'') FROM missions WHERE id=?`, f.id) == "" {
+				t.Error("the cancellation has no time")
 			}
 		})
 	}
@@ -174,15 +194,30 @@ func TestIssue_OtherChangesLeaveItsWorkAlone(t *testing.T) {
 // what it did. Everybody else on the issue stops.
 func TestAgentCancelsIssue_StopsTheOthers(t *testing.T) {
 	f := newIssueAtWork(t, true)
-	h := NewInternalIssueHandler(f.h.db, nil, f.h.logger)
-	rr := chatIssueCall(t, h.UpdateStatus, http.MethodPatch, "ENG-1", map[string]any{
-		"workspace_id": f.ws, "agent_id": f.agent, "author_run_id": f.runID, "status": "CANCELLED"})
+	rr := f.agentSets(t, "CANCELLED", f.agent, f.runID)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
 	}
 	f.expectStopped(t, "a-queued")
 	if assignment, behind := f.asked(t, "a-running"); assignment || behind {
 		t.Error("the agent was cut off while it reported the cancellation")
+	}
+}
+
+// An agent that names somebody else's run does not save that run.
+func TestAgentCancelsIssue_CannotSpareAnotherAgent(t *testing.T) {
+	f := newIssueAtWork(t, true)
+	if rr := f.agentSets(t, "CANCELLED", f.lead, f.runID); rr.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
+	}
+	f.expectStopped(t, "a-running", "a-queued")
+}
+
+// The mission route knows no duplicates, so it needs no time for them.
+func TestMissionUpdate_RefusesDuplicate(t *testing.T) {
+	f := newIssueAtWork(t, true)
+	if rr := f.call(t, NewMissionHandler(f.h.db, nil, nil, f.h.logger).Update, http.MethodPatch, `{"status":"DUPLICATE"}`); rr.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rr.Code)
 	}
 }
 

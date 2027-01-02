@@ -350,7 +350,7 @@ func (h *IssueHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	var stopped []cancelTarget
 	if req.Status != nil && endsIssueWork(*req.Status) {
-		if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, time.Now().UTC().Format(time.RFC3339)); err != nil {
 			internalError(w, r, h.logger, "stop the work of a cancelled issue", err)
 			return
 		}

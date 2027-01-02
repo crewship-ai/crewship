@@ -161,6 +161,7 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// fire AFTER persistence — see emitMissionOutcomeLessonAsync. Empty
 	// means either no status change or a non-terminal transition.
 	var committedTerminalStatus string
+	var stopped []cancelTarget
 
 	// Validate status transition
 	if req.Status != nil {
@@ -200,7 +201,7 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if endsIssueWork(newStatus) {
-			if _, err = stopIssueWorkTx(r.Context(), tx, missionID, "", now); err != nil {
+			if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, now); err != nil {
 				internalError(w, r, h.logger, "stop the work of a cancelled mission", err)
 				return
 			}
@@ -233,6 +234,7 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, h.logger, "commit mission update", err)
 		return
 	}
+	(&IssueHandler{db: h.db, logger: h.logger, journal: noopEmitter{}, container: h.container}).hardStopTargets(r.Context(), WorkspaceIDFromContext(r.Context()), missionID, stopped)
 
 	// F4.5 mission outcomes → crew memory. Fires only when the
 	// transition was to a terminal state; the helper is a no-op

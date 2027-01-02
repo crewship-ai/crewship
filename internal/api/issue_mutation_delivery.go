@@ -17,6 +17,7 @@ func (e issueEvents) mutationDelivery() *IssueHandler {
 func (h *InternalIssueHandler) mutationDelivery() *IssueHandler {
 	d := h.events().mutationDelivery()
 	d.mentionDispatch = h.mentionDispatch
+	d.container = h.container
 	return d
 }
 

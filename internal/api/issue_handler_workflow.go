@@ -550,7 +550,7 @@ func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
 		// See assignmentMatch (issue_handler_hard_stop.go) for why mission_id
 		// is matched directly with a chat_id/group_id fallback.
 		var terr error
-		cancelTargets, terr = stopIssueWorkTx(r.Context(), tx, missionID, "", now)
+		cancelTargets, terr = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, now)
 		if terr != nil {
 			return terr
 		}

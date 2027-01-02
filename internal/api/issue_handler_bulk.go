@@ -172,7 +172,7 @@ func (h *IssueHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			var targets []cancelTarget
 			if req.Updates.Status != nil && endsIssueWork(*req.Updates.Status) {
-				if targets, err = stopIssueWorkTx(r.Context(), tx, issueID, "", now); err != nil {
+				if targets, err = stopIssueWorkTx(r.Context(), tx, issueID, issueWorkCaller{}, now); err != nil {
 					h.logger.Error("bulk stop the work of a cancelled issue", "error", err, "issue_id", issueID)
 					return false
 				}

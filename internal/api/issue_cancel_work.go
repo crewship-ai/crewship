@@ -15,14 +15,18 @@ const issueStopReason = "issue stopped"
 // DONE is not one of them: a run may still finish what was accepted.
 func endsIssueWork(status string) bool { return status == "CANCELLED" || status == "DUPLICATE" }
 
+// issueWorkCaller names an agent and its run. The run id comes with the
+// request, so it spares only a run of that very agent, never somebody else's.
+type issueWorkCaller struct{ agentID, runID string }
+
 // stopIssueWorkTx ends the work of an issue in the caller's transaction:
 // waiting routines, open tasks and every live assignment. Stop, a move to
 // Cancelled or Duplicate and a deletion all go through here, so none of them
 // can leave an agent at work on an issue nobody wants any more.
 //
-// callerRunID is the agent run that asks, if one does. It is left to finish
-// its turn: an agent told to cancel an issue must still be able to say so.
-func stopIssueWorkTx(ctx context.Context, tx *sql.Tx, missionID, callerRunID, now string) ([]cancelTarget, error) {
+// caller is the agent run that asks, if one does. It is left to finish its
+// turn: an agent told to cancel an issue must still be able to say so.
+func stopIssueWorkTx(ctx context.Context, tx *sql.Tx, missionID string, caller issueWorkCaller, now string) ([]cancelTarget, error) {
 	if err := cancelParkedIssueRoutinesTx(ctx, tx, missionID, now); err != nil {
 		return nil, err
 	}
@@ -33,8 +37,8 @@ func stopIssueWorkTx(ctx context.Context, tx *sql.Tx, missionID, callerRunID, no
 	}
 	return requestAssignmentCancelTx(ctx, tx, now, issueStopReason, assignmentMatch+`
 		AND id NOT IN (SELECT w.domain_id FROM work_attempts t JOIN work_items w ON w.id = t.work_id
-			WHERE t.run_id = ? AND w.source = ? AND w.domain_kind = ?)`,
-		missionID, missionID, missionID, callerRunID, work.SourceAssignment, work.DomainAssignment)
+			WHERE t.run_id = ? AND w.agent_id = ? AND w.source = ? AND w.domain_kind = ?)`,
+		missionID, missionID, missionID, caller.runID, caller.agentID, work.SourceAssignment, work.DomainAssignment)
 }
 
 // errIssueWorkUnstoppable refuses a deletion that would leave a run nobody
@@ -46,7 +50,7 @@ const issueWorkUnstoppable = "An agent still works on this issue, and deleting t
 
 // stopDeletedIssueWorkTx ends the work of an issue that is about to be deleted.
 func stopDeletedIssueWorkTx(ctx context.Context, tx *sql.Tx, missionID, now string) error {
-	targets, err := stopIssueWorkTx(ctx, tx, missionID, "", now)
+	targets, err := stopIssueWorkTx(ctx, tx, missionID, issueWorkCaller{}, now)
 	if err != nil {
 		return err
 	}
@@ -78,7 +82,7 @@ func assignmentStopped(ctx context.Context, db *sql.DB, assignmentID string) (bo
 			OR EXISTS(SELECT 1 FROM assignments p WHERE p.id = a.parent_assignment_id AND p.workspace_id = a.workspace_id
 				AND p.cancel_requested_at IS NOT NULL AND p.cancel_reason = ?)
 			OR EXISTS(SELECT 1 FROM missions m WHERE m.id IN (a.mission_id, a.chat_id, a.group_id) AND m.workspace_id = a.workspace_id
-				AND m.status IN ('CANCELLED', 'DUPLICATE') AND julianday(a.created_at) < julianday(m.completed_at))
+				AND m.status IN ('CANCELLED', 'DUPLICATE') AND julianday(a.created_at) < julianday(COALESCE(m.completed_at, m.updated_at)))
 		FROM assignments a WHERE a.id = ?`, issueStopReason, assignmentID).Scan(&stopped)
 	return stopped, err
 }
