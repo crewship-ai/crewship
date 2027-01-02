@@ -438,6 +438,28 @@ func TestSystemRuntime_InUseIsFalseWhenNoRuntimeIsHeld(t *testing.T) {
 	}
 }
 
+// The setup wizard takes an answer without in_use for a check that failed and
+// sends the person to look at their connection. A server that finds no runtime
+// at all has to say false as well, to an admin and to everybody else.
+func TestSystemRuntime_InUseIsFalseWhenNoRuntimeExists(t *testing.T) {
+	t.Parallel()
+	h := stubbedRuntimeHandler(t, nil, "")
+	plain := httptest.NewRequest(http.MethodGet, "/api/v1/system/runtime", nil)
+	plain = plain.WithContext(withUser(plain.Context(), &AuthUser{ID: "u1"}))
+
+	for name, req := range map[string]*http.Request{"admin": adminRuntimeRequest(), "no role": plain} {
+		rec := httptest.NewRecorder()
+		h.Runtime(rec, req)
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got, ok := body["in_use"]; !ok || got != false || body["available"] != false {
+			t.Errorf("%s: available = %v, in_use = %v (present: %v), want false and false", name, body["available"], got, ok)
+		}
+	}
+}
+
 func mapKeys(m map[string]any) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

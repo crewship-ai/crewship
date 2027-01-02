@@ -267,6 +267,7 @@ func (h *SystemHandler) Runtime(w http.ResponseWriter, r *http.Request) {
 	if len(runtimes) == 0 {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"available":     false,
+			"in_use":        false,
 			"runtime":       nil,
 			"version":       nil,
 			"socket":        nil,
