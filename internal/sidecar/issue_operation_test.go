@@ -117,6 +117,7 @@ func TestIssueOperationV1DowngradeRefusedOnEveryIssueMutation(t *testing.T) {
 		{"/issue/create", "POST", `{"title":"Synthetic"}`, (*Server).handleIssueCreate},
 		{"/issue/ENG-1", "PATCH", `{"status":"DONE"}`, (*Server).handleIssueUpdate},
 		{"/issue/ENG-1/comment", "POST", `{"body":"Synthetic"}`, (*Server).handleIssueComment},
+		{"/issue/ENG-1/start", "POST", `{"operation_key":"k"}`, (*Server).handleIssueStart},
 		{"/issue/ENG-1/link", "POST", `{"target_identifier":"ENG-2","relation_type":"relates_to"}`, (*Server).handleIssueLink},
 		{"/issue/ENG-1/work", "POST", `{"action":"handoff_human","target_id":"human"}`, (*Server).handleIssueWork},
 		{"/issue/ENG-1/attachments", "POST", `{"filename":"report.txt","content_base64":"YQ=="}`, (*Server).handleIssueAttach},
@@ -197,5 +198,39 @@ func TestIssueOperationKeylessRunDefersHumanRequirementToHost(t *testing.T) {
 	run, operationKey, ok := server.issueOperationOrigin(rec, req, "")
 	if !ok || run != "autonomous-run" || operationKey != "" {
 		t.Fatalf("autonomous origin refused: %s %s %v %s", run, operationKey, ok, rec.Body.String())
+	}
+}
+
+// The host decides over a start in the same transaction that makes it, so a
+// run a person asked for reaches it, through the tool and the HTTP verb alike.
+func TestIssueStartOfAHumanRunReachesTheHost(t *testing.T) {
+	var got []map[string]string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/internal/issues/authority" {
+			_, _ = w.Write([]byte(`{"mode":"human"}`))
+			return
+		}
+		body := map[string]string{"path": r.Method + " " + r.URL.Path}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = append(got, body)
+		_, _ = w.Write([]byte(`{"status":"IN_PROGRESS"}`))
+	}))
+	defer upstream.Close()
+	server, key := newRunIdentityServer(t)
+	server.ipc.BaseURL, server.ipc.Token = upstream.URL, "host-token"
+	token := internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-boot", "verified-run")
+	req := httptest.NewRequest("POST", "/issue/ENG-1/start", strings.NewReader(`{"operation_key":"k1"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	server.handleIssueStart(rec, req)
+	tool := issueMCPRequestForTest(t, server, "tools/call", map[string]any{"name": "start_issue", "arguments": map[string]any{"request_key": "k2", "identifier": "ENG-1"}}, token)
+	if rec.Code != 200 || !strings.Contains(tool.Body.String(), "IN_PROGRESS") || len(got) != 2 {
+		t.Fatalf("http %d %s, tool %s, reached the host %d times", rec.Code, rec.Body, tool.Body, len(got))
+	}
+	for i, k := range []string{"k1", "k2"} {
+		if b := got[i]; b["path"] != "POST /api/v1/internal/issues/ENG-1/start" || b["author_run_id"] != "verified-run" || b["agent_id"] != "agent-boot" || b["operation_key"] != k {
+			t.Errorf("call %d = %v", i, b)
+		}
 	}
 }
