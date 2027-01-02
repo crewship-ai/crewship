@@ -255,13 +255,17 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 		// No process can survive inside a positively inspected stopped container.
 	case "running", "idle":
 		alive, err := s.orchestrator.RunIsAliveAt(probeCtx, orchestrator.RunLocation{ContainerID: run.ContainerID, AgentSlug: run.AgentSlug, RunID: run.ID, Managed: run.ManagedLaunch != nil})
-		if err != nil || alive {
+		// A run with a proven end need not be found again. A new start of its
+		// container takes away what names it, and then only the look decides. A
+		// start that may still come holds on, and a chat has its own settlement.
+		unfound := err != nil
+		if alive || unfound && (!proven || hostChat || run.StartingExecID != "" && !run.StartRuledOut) {
 			return false
 		}
 		// The CLI may end with the server while a command it had started works
 		// on in a session of its own. A stop, and work that a person has closed,
 		// need only the end of the agent.
-		if !closed && !run.StopUnderWay() && !s.orchestrator.RunLeftNothing(ctx, run) {
+		if (unfound || !closed && !run.StopUnderWay()) && !s.orchestrator.RunLeftNothing(ctx, run) {
 			return false
 		}
 	default:
