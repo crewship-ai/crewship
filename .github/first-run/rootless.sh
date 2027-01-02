@@ -12,7 +12,7 @@ echo "user manager: $(user show-environment | grep -E '^(XDG_|HOME)' | tr '\n' '
 sudo systemctl stop crewship; sudo rm -f $D/rootless.conf; user reset-failed podman.socket podman.service; user restart podman.socket; sleep 1
 ping_from 'plain account' ProtectHome=no; ping_from 'sandbox as shipped' ProtectHome=yes
 echo "RESULT socket alive before the trial: $(user is-active podman.socket)"
-if [ "$TRIALS" = rootlessopen ]; then sudo mkdir -p $D; printf '[Service]\nProtectHome=no\n' | sudo tee $D/rootless.conf; fi
+if [ "$TRIALS" != rootlessshipped ]; then sudo mkdir -p $D; printf '[Service]\nProtectHome=no\n' | sudo tee $D/rootless.conf; fi
 sudo systemctl daemon-reload; sudo systemctl reset-failed crewship; AT=$(date '+%F %T'); sudo systemctl start crewship
 for _ in $(seq 30); do curl -fsS -m 2 http://127.0.0.1:8080/healthz > /dev/null 2>&1 && break; sleep 1; done
 echo "RESULT $TRIALS: $(systemctl show crewship -p ProtectHome,ActiveState,SubState,NRestarts | tr '\n' ' ') healthz=$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz) readyz=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/readyz)"

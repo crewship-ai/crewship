@@ -1,5 +1,5 @@
 """Print the run records of a copied state database: a small read-only bbolt walk."""
-import json, struct, sys
+import json, os, struct, sys
 d = open(sys.argv[1], 'rb').read()
 def meta(at):
     magic, ver, size, _, root, seq, free, high, tx, _ = struct.unpack_from('<IIIIQQQQQQ', d, at + 16); return (tx, size, root) if magic == 0xED0CDAED else None
@@ -17,5 +17,7 @@ n = 0
 for fl, key, at, _ in leaves(root * size):
     if fl & 1 and key == b'agent_runs':
         for fl2, k, a, v in bucket(at):
-            n += 1; x = json.loads(d[a:a + v]); print(json.dumps({'key': k.decode(), **{f: x[f] for f in x if f in ('id', 'status', 'agent_id', 'crew_id', 'chat_id', 'container_id', 'started_at', 'updated_at', 'assignment_id')}}))
+            n += 1; x = json.loads(d[a:a + v]); 
+            if os.environ.get('RUN') == k.decode(): print(json.dumps({'one': {f: v for f, v in x.items() if any(w in f for w in ('status', 'output', 'stop', 'finish', 'end', 'exec', 'managed', 'start', 'exit'))}}))
+            print(json.dumps({'key': k.decode(), **{f: x[f] for f in x if f in ('id', 'status', 'agent_id', 'crew_id', 'chat_id', 'container_id', 'started_at', 'updated_at', 'assignment_id')}}))
 print('records', n)
