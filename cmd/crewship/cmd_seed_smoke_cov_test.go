@@ -41,6 +41,10 @@ func TestMain(m *testing.M) {
 	default:
 		os.Exit(0)
 	}
+	if port := os.Getenv("OWN_SERVER_TEST_PORT"); port != "" {
+		fmt.Fprintln(os.Stderr, runOwnServerChild(port))
+		os.Exit(1)
+	}
 	// The developer's shell may export CREWSHIP_* for their own dev instance;
 	// those beat the config a test just wrote (#1305). See testenv_test.go.
 	scrubAmbientCrewshipEnv()

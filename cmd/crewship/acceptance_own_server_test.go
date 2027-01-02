@@ -134,7 +134,7 @@ func TestStartOwnServer_PortTakenMeanwhile(t *testing.T) {
 				}))
 			}()
 		}
-		child := exec.Command(os.Args[0], "-test.run=^TestStartOwnServer_Child$")
+		child := exec.Command(os.Args[0])
 		child.Env = append(os.Environ(), fmt.Sprintf("OWN_SERVER_TEST_PORT=%d", port))
 		return child
 	})
@@ -145,16 +145,10 @@ func TestStartOwnServer_PortTakenMeanwhile(t *testing.T) {
 	}
 }
 
-// TestStartOwnServer_Child is the server process of the test above.
-func TestStartOwnServer_Child(t *testing.T) {
-	port := os.Getenv("OWN_SERVER_TEST_PORT")
-	if port == "" {
-		t.Skip("only runs as a child process")
-	}
+// runOwnServerChild is the server process of the test above, started by TestMain.
+func runOwnServerChild(port string) error {
 	time.Sleep(500 * time.Millisecond) // the other one answers first
-	if err := http.ListenAndServe("127.0.0.1:"+port, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return http.ListenAndServe("127.0.0.1:"+port, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"service":"crewshipd"}`))
-	})); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
