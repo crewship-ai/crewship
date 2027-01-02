@@ -1,0 +1,1 @@
+- **Managed Codex could fail to start after a successful lock resolution.** Crewship now accepts native mise v5 locks alongside v3 and v4 and reports which launch check failed without printing configuration values. ⚠️ **Behaviour change:** Ambiguous tool entries and malformed semantic versions are rejected.

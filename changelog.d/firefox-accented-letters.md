@@ -1,0 +1,1 @@
+- **Accented letters stay in the chat's message box in Firefox.** A letter made from more than one key, such as ř typed with a dead key, could disappear as soon as it was typed.

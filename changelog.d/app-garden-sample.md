@@ -1,0 +1,1 @@
+- **A sample page for a garden.** `examples/app-kit/garden` is a template of a page for one customer: a logo, a 3D model, views, tasks, photos of the work, a drawing in PDF and a team diary. The agent guide says how to make one page per customer from it.

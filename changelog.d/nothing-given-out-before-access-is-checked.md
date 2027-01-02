@@ -1,0 +1,1 @@
+- **An open editor gives nothing out once its last access check has expired, for example after the computer slept.** A download or a comparison that was still on its way waits for a new check or stops, and the version history is hidden until then.

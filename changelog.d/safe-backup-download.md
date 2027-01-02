@@ -1,0 +1,1 @@
+- **Interrupted backup downloads leave the previous file intact**, even with `--force`. JSON output reports the saved path and byte count.

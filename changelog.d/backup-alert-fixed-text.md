@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Backup alerts in a channel say what kind of failure it is and link to the app.** The plan and the error are there. Webhooks get `vars.incident_kind` and no longer `source_id`, `vars.incident_id`, `vars.plan`, `vars.plan_id` and `vars.run_id`. Adjust templates that use them.

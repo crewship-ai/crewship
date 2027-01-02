@@ -1,0 +1,1 @@
+- **Chat keeps every character that arrives without a pause.** Text entered with no gap between characters could lose one of them and show a page error.

@@ -1,0 +1,2 @@
+- **Chat could keep showing a warning after a run recovered.** Check status refreshes the conversation without resending a saved message. Earlier notices stay in the history, and available sites fold into one list.
+- **Stop was missing from a stuck chat when its next run could not start.** With a spent budget or a missing or expired model login, a run that had already started now keeps its Stop button.

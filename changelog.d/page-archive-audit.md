@@ -1,0 +1,1 @@
+- **Archiving or restoring an artifact left no trace of who did it.** The audit log now records `artifact.archived` and `artifact.unarchived` with the person and the Page, written together with the change itself. Entries for private Pages stay out of the journal that every member can read.

@@ -1,0 +1,1 @@
+- **Retrying a workspace restore preserves local mission edits.** When importing an older backup, Crewship now repairs mission statuses, escalation and pipeline timestamps, assignment tracking and deleted credential links only on rows added by that import.

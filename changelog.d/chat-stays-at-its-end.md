@@ -1,0 +1,1 @@
+- **A chat stays at its newest message.** After a notice or the keyboard had come and gone, the chat could stop following and leave later messages below the edge, also right after it was opened.

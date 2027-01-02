@@ -1,0 +1,416 @@
+---
+title: "Harbormaster"
+description: "Human-in-the-loop (HITL) approval queue that gates high-risk agent actions behind a human decision."
+icon: "anchor"
+stability: stable
+tag: Stable
+---
+
+# Harbormaster
+
+Harbormaster is the HITL approval workflow. Agents call `Gate` before high-risk actions (destructive ops, production targets, expensive tool calls); if a rule matches, the action is queued in `approvals_queue` and either logged-and-continued (**async**) or paused until a human decides (**sync**). Decisions and timeouts emit journal entries so the audit trail is complete.
+
+This complements [Lookout](/guides/lookout): Lookout sanitises *content*; Harbormaster gates *actions*.
+
+## Gate modes
+
+```go
+const (
+    ModeNone  Mode = iota // bypass rules entirely (trusted callers)
+    ModeAsync             // enqueue, agent keeps going
+    ModeSync              // enqueue, block agent until decided or timeout
+)
+```
+
+| Mode | Behaviour | Use |
+|---|---|---|
+| `ModeNone` | Returns `{Approved: true, NotGated: true}` without consulting rules. | Keeper or system-level callers that are trusted. |
+| `ModeAsync` | If a rule matches, enqueue and return `Pending=true`. Caller continues. | Low-risk logging; humans see a trailing record but the agent never waits. |
+| `ModeSync` | Poll `approvals_queue` every second until status leaves `pending`. | High-risk actions that must not proceed without a human yes/no. |
+
+`Gate` stores the effective mode after reward tuning in `payload.gate_mode`. Whole-run `agent_run` approvals also carry host run correlation in `payload.correlation`; chat and trigger references appear only with authenticated host provenance. A configured sync gate may therefore produce a nonblocking async review, and a configured async gate may block after tuning. Legacy approval List/Get responses omit this new host correlation; authorized chat source adapters use the unchanged stored metadata. Pending reviews with an unknown adapter mode remain blocked. Direct human chat references additionally require a durable `run.started` source with a current host admission receipt. That requester is checked again after approval before execution proceeds; inherited, missing and legacy provenance contributes only the run ID and keeps its existing gate path.
+
+Sync mode respects `ctx.Done()` (so request cancellation unblocks the poll) and uses a client-side deadline (`TimeoutSecs`, default 3600) on top of the server-side timeout sweeper -- either can flip the row to `timeout` and unblock the gate.
+
+## Rule evaluation
+
+The default `Evaluator` comes pre-loaded with rules for destructive ops, cost thresholds, and production target patterns (see `rules.go`). Callers can compose their own:
+
+```go
+eval := harbormaster.NewEvaluator(
+    harbormaster.RuleMatcher{
+        Name:        "destructive_shell",
+        ToolPattern: regexp.MustCompile(`(?i)^(rm|drop|delete|truncate)`),
+        MapsToKind:  harbormaster.KindDestructiveOp,
+    },
+    harbormaster.RuleMatcher{
+        Name:             "expensive_tool",
+        CostThresholdUSD: 5.0,
+        MapsToKind:       harbormaster.KindCostThreshold,
+    },
+    harbormaster.RuleMatcher{
+        Name:              "production_target",
+        TargetEnvPatterns: []string{"prod", "production"},
+        MapsToKind:        harbormaster.KindTargetEnvironment,
+    },
+)
+```
+
+A rule fires when ANY of its non-zero conditions match. `RequireWhen(tool, args)` is a free-form last-resort predicate.
+
+The orchestrator wires this via `approvalGateAdapter` in `internal/server/orchestrator_adapters.go`, which uses `NewEvaluatorWithDefaults()`.
+
+## Where the run-level mode comes from
+
+Before a run starts, the orchestrator calls the gate once with tool `agent_run`. The mode for that check — `none`, `async`, or `sync` — is derived from the run's crew **[autonomy level](/guides/autonomy-and-self-learning)** and stamped onto the dispatch request by the single request-builder that every path (chat, pipeline, cron, webhook, mission, peer) funnels through. The mapping is:
+
+| Autonomy level | Gate mode | Meaning |
+|---|---|---|
+| `strict` | `sync` | Every gated action blocks for a human decision. |
+| `guided` | `sync` | Writes need an OK (default for new crews). |
+| `trusted` | `async` | Gated actions log to the inbox; the agent keeps going. |
+| `full` | `none` | Autonomous — the gate is bypassed, journal-only. |
+
+Because the run-level mode is now sourced from policy on **every** dispatch path, the gate is live everywhere, not just interactive chat. Note that the baked-in default rule set does not match the `agent_run` tool, so raising a crew to `sync` does not block ordinary runs on its own — it takes effect once a rule matches the run (custom `agent_run` rules, cost, or a production target). The mode governs whether the rules are consulted at all.
+
+Operators can explicitly enable the existing whole-run rule for one crew:
+
+```bash
+crewship policy set --crew synthetic-gate-demo --level guided --whole-run-approval
+crewship policy get --crew synthetic-gate-demo --format json
+```
+
+`whole_run_approval` defaults to `false`; an omitted field preserves its saved
+value. The rule matches `agent_run` only. Autonomy still determines whether
+matches block (`strict`/`guided`), log without blocking (`trusted`) or are bypassed
+(`full`). Chat preflight and actual runtime load the same live crew setting.
+Reward tuning still applies, so use a new synthetic agent for an acceptance
+run rather than resetting another agent's approval history.
+
+For a bounded dev acceptance, create a dedicated synthetic crew and agent, enable
+the rule above, and read `crewship chat run-preflight CHAT_ID` before sending a
+human chat message. Confirm that the actual pending whole-run decision appears
+in `crewship chat decision list CHAT_ID`, review its source version, and answer
+through the existing decision API/CLI. Approving releases that specific run;
+rejecting starts no paid work. Change only this synthetic crew's setting back
+with `--whole-run-approval=false` when finished. Do not insert approval rows as
+substitute evidence: they do not prove that the runtime gate matched.
+
+## Queue schema
+
+```sql
+CREATE TABLE approvals_queue (
+  id               TEXT PRIMARY KEY,
+  workspace_id     TEXT NOT NULL,
+  crew_id          TEXT,
+  agent_id         TEXT,
+  mission_id       TEXT,
+  requested_by     TEXT,
+  kind             TEXT NOT NULL,  -- tool_call | cost_threshold | destructive_op | target_environment | custom
+  reason           TEXT,
+  payload          TEXT NOT NULL DEFAULT '{}',
+  status           TEXT NOT NULL CHECK (status IN ('pending','approved','denied','timeout','cancelled')),
+  decided_by       TEXT,
+  decided_at       TEXT,
+  decision_comment TEXT,
+  timeout_at       TEXT,
+  created_at       TEXT NOT NULL
+);
+```
+
+`payload` is `{"tool": "...", "args": {...}, "review": {...}}` — `review` is
+omitted when the caller passes none. `args` is both the rule-evaluator input
+and the reward-tuning fingerprint (see [Reward-adjusted
+gating](#reward-adjusted-gating) — `HashArgs` hashes it verbatim, key *and*
+value), so a caller must only put values there that are stable across
+repeated, unrelated calls of the same shape. `review` is extra, human-facing
+context — for `agent_run` this is a scrubbed, length-bounded preview of the
+prompt that triggered the call (`{"user_prompt": "...", "user_prompt_truncated": bool}`)
+— and is stored alongside `args` for the approvals UI/CLI to show, but is
+never hashed and never affects cohorting, so it may carry per-invocation
+text that `args` cannot.
+
+## Endpoints
+
+- `GET /api/v1/approvals?status=pending&limit=50` -- inbox. Status defaults to `pending`; use `?status=all` for full history. **Requires OWNER or ADMIN** workspace role; 403 otherwise (#2233 -- before this it had no role floor).
+- `GET /api/v1/approvals/{id}` -- full request including payload. **Requires OWNER or ADMIN** workspace role; 403 otherwise (#2233).
+- `POST /api/v1/approvals/{id}/decide` -- body `{"status":"approved|denied","comment":"..."}`. **Requires OWNER or ADMIN** workspace role; 403 otherwise.
+- `POST /api/v1/approvals/{id}/cancel` -- withdraw a still-pending request without approving or denying it (flips the row to `cancelled`, records no approve/deny decision). Use when the request is moot.
+- `POST /api/v1/approvals/reset-auto-tuning` -- body `{"tool":"..."}`. Clears the rolling `gate_reward_history` window for one tool (see [Reward-adjusted gating](#reward-adjusted-gating)).
+
+Cross-tenant IDs return 404 with the "not found" shape. Deciding a non-pending row returns 409 (`already decided`).
+
+See [Approvals API](/api-reference/approvals) for full schemas.
+
+## Timeout sweeper
+
+`harbormaster.StartTimeoutSweeper(ctx, db, j, 30*time.Second)` runs a background goroutine that flips rows past `timeout_at` from `pending` to `timeout` and emits `approval.timeout`. The server starts this once at boot.
+
+On `ModeSync`, the sweeper AND the client-side deadline both try to flip the row -- whichever wins, the row is consistent. A race with a last-second decide is handled: if the UPDATE affects zero rows Gate re-reads the row and returns the human decision rather than misreporting a timeout.
+
+## Retention
+
+The timeout sweeper above only ever changes `status`; nothing deleted a row until #2233. `harbormaster.StartApprovalsRetentionSweeper(ctx, db, logger, 24*time.Hour)` runs daily and deletes **terminal** rows older than the workspace's window -- `workspaces.approvals_retention_days`, defaulting to 90 days when unset -- but only for an ALLOWLISTED `kind`: `tool_call`, `cost_threshold`, `destructive_op`, `target_environment`, `custom`, `ephemeral_hire` (`harbormaster.sweepableApprovalKinds`). A `pending` row is never eligible regardless of age; that stays the timeout sweeper's job, and an async gate's row is the operator's only handle on the wait while it's open (`gate.go`'s poll loop already treats a vanished row as denied, so deleting one out from under an agent would not strand it -- it just isn't retention's job to retire an open wait).
+
+`kind=autonomy_gate` is never eligible either, regardless of status or age -- that's not an oversight, it's excluded on purpose. For a mission target, a terminal `autonomy_gate` row **is** the hold: denying (or timing out) a mission's autonomy gate writes no marker on the mission itself, so `PLANNING` → `IN_PROGRESS` is blocked only by `autonomyGateApproved` finding that row (`internal/api/internal_autonomy_gate.go`) -- no row at all reads as "proceed". Sweep a denied/timed-out `autonomy_gate` row on the ordinary 90-day clock and a mission nobody approved eventually starts running. `sweepableApprovalKinds` is an allowlist rather than "every kind except autonomy_gate" specifically so a future `Kind` is excluded from the sweep by default until someone deliberately adds it, instead of being swept by default the day it's introduced.
+
+Set the window with `crewship workspace update --approvals-retention-days N` (`PATCH /api/v1/workspaces/{id}`, see [Workspaces](/api-reference/workspaces)). `0` means keep forever, same as `--credential-audit-retention-days` and `--audit-log-retention-days` on the same command -- deliberately, so the three flags agree: an operator who reaches for `0` on one expecting "never delete" gets that behaviour on all of them. The Crew Journal (`journal_entries`, via `AfterDecide`) durably records that a decision happened, but not the full picture -- only `approval_id`/`kind`/comment, never `reason` or the `payload` -- so `approvals_queue` is the only place those survive, and "keep forever" is a real answer here, not just a courtesy copy of the audit pair's shape. See [Migrations -- 20260901134904](/guides/migrations).
+
+The same rows are also reachable through the [GDPR Article 17 cascade](/security/gdpr) -- a live SAR ticket can't wait out a 90-day default, so erasure for a specific subject (matched on `requested_by`/`decided_by`) happens immediately on request rather than only via this sweep.
+
+## Standing approvals leave a trail
+
+A [routine trust grant](/cli/routine#crewship-routine-trust) disarms a `wait:approval` gate for one step of one routine body — the "you have approved this same gate twelve times, stop asking me" surface. It is the bluntest decision in the HITL system, because it removes the human from the loop rather than answering one question in it.
+
+Granting and revoking therefore emit journal entries with the same shape every other decision uses (`harbormaster.AfterDecide`):
+
+| Entry type | When | Actor |
+|---|---|---|
+| `approval.trust_granted` | a gate stopped asking | the granting user |
+| `approval.trust_revoked` | a gate starts asking again | the revoking user |
+
+Both carry `refs.trust_grant_id`, `refs.pipeline_slug`, `refs.step_id` and `payload.definition_hash`. The hash is the load-bearing field: a grant only fires against that exact routine body, so an entry without it records that *something* was trusted but not *what*. Filter with `approval.*` to see one-off decisions and standing ones together — they are the same control at two levels, which is why they share a namespace rather than getting a `trust.*` family of their own.
+
+A revoke that changed no row (already revoked, wrong routine) emits nothing. An entry for a withdrawal that did not happen would make the journal disagree with the table, which is worse than an entry that is missing.
+
+## Escalations: the other human decision
+
+Harbormaster gates an action an agent is about to take. An **escalation** is the reverse direction — an agent asking a human a question and blocking on the answer (`internal/api/escalation_handler.go`, raised through the sidecar's `/escalate`). Both are human decisions, and until release 1.0 only one of them could end.
+
+### The state machine
+
+```
+PENDING → RESOLVED    a human decided; `action` is approve | reject | redirect
+        → EXPIRED     the deadline passed and no human decided
+        → CANCELLED   a human withdrew the question before deciding
+```
+
+Terminal is terminal: resolving or cancelling a row that already reached one of the three returns **409**, with a message naming the state it actually reached. `RESOLVED` was kept rather than renamed to `ANSWERED`, and rejection stays in the `action` column rather than becoming a fourth status — see `internal/database/migrations/20260813212851_escalation_deadline.sql` for why either change would have been a second spelling of "done".
+
+### Two clocks: the agent's wait and the human's answer
+
+An escalation is bounded twice, because it contains two different questions.
+
+| Column | Bounds | Default | What running out means |
+|---|---|---|---|
+| `deadline_at` | the **agent's** long poll | 300 s | the agent stops waiting and continues with a warning; `agent_gave_up_at` is stamped. **The row stays `PENDING`.** |
+| `answer_deadline_at` | the **human's** answerability | 7 days | the row goes `EXPIRED`, and any staged credential is disposed of |
+
+The create response publishes `deadline_at` + `timeout_seconds` (the agent's window — the sidecar bounds its long poll on **what the server told it**, not on a constant of its own) and `answer_deadline_at` separately, for the console and the CLI.
+
+<Warning>
+An earlier build of this feature wrote **one** deadline and used it for both. The approval queue then expired 300 s after the agent asked: an operator saw the inbox item, walked off to fetch the API key, came back seven minutes later, clicked Approve — and got **409 expired** for a question nobody had ever answered. Do not collapse these two numbers. They measure a poll and a person.
+</Warning>
+
+The agent's clock is still server-owned, which was the real fix in the first version and is kept: the agent used to give up after a hardcoded 300 s while the row stayed `PENDING` forever because nothing told the server the question had been abandoned. Now the long poll ends on `deadline_at`, and the same event stamps `agent_gave_up_at` — a fact about the *run*, not a decision about the *question*.
+
+Expiry — the human's clock — is swept, exactly as approval timeouts are: `QueryHandler.StartEscalationExpirySweeper` runs every 60 s, and every escalation read path (`escalation list`, `pending-count`) sweeps its own workspace first so no surface can show a question as open past the point where it can still be answered.
+
+Every path goes through one compare-and-swap on `status = 'PENDING'`, so the transition — and its journal entry — happens exactly once no matter how many observers notice at the same moment. Losing that CAS at the deadline means a human decided in the same instant, and the waiter returns *their* decision rather than a false expiry.
+
+Rows with a NULL `answer_deadline_at` (raised before the column existed) never expire. Back-filling them would retro-expire questions somebody may still intend to answer.
+
+One knock-on worth knowing: `PENDING` rows now persist for days rather than minutes, so a crew's routine-escalation backlog budget (`escalation.max_pending_per_crew`, default 10) is consumed until an operator actually answers. That is what that cap was designed against; the five-minute window had been quietly refunding it.
+
+### What happens when nobody answers
+
+<Info>
+**The agent continues, with an explicit warning.** The run is not failed, it is not paused, and no default answer is invented.
+</Info>
+
+This was previously decided by omission — the client timed out and the agent proceeded in silence. It is now a stated policy, with two distinct wire answers because there are two distinct situations:
+
+| Wire `status` | When | Row |
+|---|---|---|
+| `UNANSWERED` | the agent's window closed, the question is still open | `PENDING`, `still_open: true` |
+| `EXPIRED` | the answer deadline passed | terminal, `resolved_by = 'system'` |
+| `CANCELLED` | a human withdrew the question | terminal, `resolved_by = 'user'` |
+
+All three carry an empty `resolution` and a **mandatory** `warning` telling the agent to continue without the answer, not to assume approval, to say in its result that the question went unanswered, and to avoid irreversible actions that depended on it. `UNANSWERED` adds one more instruction — *do not wait for it and do not ask again* — because an agent told "no answer yet" would otherwise reasonably infer that it should keep waiting, which is the wait that just ended.
+
+`UNANSWERED` is a wire status only. It is deliberately **not** a row status: nothing transitioned, so nothing claims a transition, and an agent handed `EXPIRED` for a question an operator can still see and answer in their inbox would be reporting a state the system is not in.
+
+An expiry writes a `peer.escalation` journal entry with `payload.state = "expired"`, `payload.agent_outcome = "continued_with_warning"` and **severity `warn`**, so it surfaces in the default "needs attention" filter. An operator finds out that a decision they meant to make was made for them by a clock.
+
+Failing the run instead was considered and rejected: an agent blocked on a question can usually make progress without it, and failing runs because a human was at lunch makes the escalation tool too expensive for agents to use. What is not acceptable is doing any of that silently.
+
+The same warning discipline covers the degraded paths. If the sidecar loses the connection or gets a 5xx it answers `status: TIMEOUT` — it does not know the outcome, so it does not claim one — but it still carries a warning. `{"status":"TIMEOUT","resolution":""}` with nothing else reads to a model exactly like a question that was answered with silence.
+
+### Answering after the agent gave up
+
+This is the case the single-deadline design avoided by making everything expire at once, and it is now explicit. Resolving a `PENDING` escalation whose `agent_gave_up_at` is set **succeeds** — 200, not 409 — and the response says what it did and did not accomplish:
+
+```json
+{
+  "id": "esc_abc",
+  "status": "RESOLVED",
+  "action": "approve",
+  "agent_still_waiting": false,
+  "agent_gave_up_at": "2026-08-18T09:14:02Z",
+  "note": "Recorded, but nela stopped waiting at 2026-08-18T09:14:02Z and continued without this answer — that run will not receive it. The credential is now active in the vault, so the next run has it."
+}
+```
+
+**The run that asked is not resumed.** It was told in writing, minutes or days earlier, that it was continuing without the answer, and it has since finished; there is nothing left to deliver to, and reviving it would be a second, unannounced execution of work an operator already saw complete.
+
+What a late answer *does* accomplish is why it is still worth giving:
+
+- a `CREDENTIAL` approval activates the staged credential, so the **next** run has the secret and the agent does not have to ask again — which is exactly what the operator walking to the password manager was trying to achieve;
+- the decision is on the record, journaled with `payload.agent_still_waiting: false`, so "why did that agent proceed without my approval" is answerable from the resolution entry rather than only from a give-up hours earlier.
+
+The console and the CLI get `agent_gave_up_at` on every listed escalation for the same reason. A surface that shows the agent's deadline as the operator's countdown recreates the bug in the UI after it was fixed in the server.
+
+### Cancelling vs rejecting
+
+`POST /api/v1/escalations/{id}/cancel` withdraws a question that stopped mattering. It is deliberately not `resolve --action reject`: a rejection is a decision the agent should act on ("no, do not do that"), while a cancellation says nobody ever considered it. Collapsing them would tell an agent it was refused when it was not. Cancellation is MANAGER+, journaled with the operator's user id and reason, and unblocks any waiting agent with the same "no answer" warning.
+
+### Staged credentials do not outlive their question
+
+A `CREDENTIAL` escalation may carry an agent's *proposal*: the value is encrypted into the vault up front as a `PENDING_APPROVAL` credential, and approving the escalation is one click rather than a human retyping a secret.
+
+That row is reachable through exactly one route — the escalation's resolve path (approve → `ACTIVE`, reject → `REJECTED` + `deleted_at`). So **every** terminal transition has to dispose of it, not just rejection. Expiry and cancellation now do, with the same `REJECTED` + `deleted_at` disposal and a `REJECTED` credential-audit event carrying `disposed_reason`.
+
+Before that, an expired or cancelled credential escalation left an encrypted secret that no route could activate and no route could reject, while the name-conflict probe counted it as a live name — so every later proposal of that name came back as a conflict and the agent was told to have a human type the value in by hand. One unanswered question jammed auto-staging for that name permanently.
+
+The probe itself is now keyed on reachability rather than on the row merely existing: a `PENDING_APPROVAL` credential conflicts only while a `PENDING` escalation still links it. A proposal whose question is still open genuinely is live and must still conflict; a proposal whose question is terminal is dead and is retired in passing.
+
+## CLI
+
+```bash
+crewship approvals list                             # inbox
+crewship approvals list --status approved --limit 100
+crewship approvals approve <id> --comment "looks safe"
+crewship approvals deny <id>   --comment "wrong mission"
+crewship approvals cancel <id> --reason "request is moot"   # withdraw, no decision
+```
+
+See [`crewship approvals`](/cli/approvals) for the full command surface. Pending requests resolve by `approve`, `deny`, `cancel`, or the server-side timeout sweeper.
+
+The escalation side has the mirror set:
+
+```bash
+crewship escalation list --crew backend --status PENDING     # DEADLINE column shows the agent's wait window
+crewship escalation resolve <id> --action approve --resolution "yes"
+crewship escalation cancel  <id> --reason "the deploy was rolled back"   # withdraw, no decision
+crewship escalation sweep-expired                            # force the deadline sweep now
+```
+
+See [`crewship escalation`](/cli/escalation).
+
+## Hook integration
+
+The [hooks](/guides/hooks) system fires `on_approval_requested` when Harbormaster determines approval is required — specifically, when `Gate` returns `Required=true` (applies to Approved, Denied, and Pending branches). The orchestrator's `HookDispatcher` dispatches the event after the gate decision lands; the harbormaster package itself stays hook-agnostic. Use this hook to page oncall, post to Slack, or auto-escalate:
+
+```yaml
+# hooks_config row (illustrative -- registration is config-time)
+event: on_approval_requested
+handler_kind: http
+handler_config:
+  url: https://hooks.slack.com/services/...
+  method: POST
+matcher:
+  severities: ["high", "critical"]
+```
+
+## Reward-adjusted gating
+
+Every `Decide` call also feeds `gate_reward_history` — one row per
+outcome, keyed by `(workspace_id, tool_name, args_hash)`. On the next
+`Gate()` call for the same shape, `harbormaster.AdjustMode` walks the
+last 20 outcomes and:
+
+- downgrades `sync → async` when **approval rate > 90%** (humans are
+  rubber-stamping — stop blocking the agent)
+- upgrades `async → sync` when **denial rate > 70%** (humans are
+  rejecting — start blocking instead of logging and running anyway)
+
+Both require a quorum of at least `RewardHistorySize/2 = 10` decisions
+before tuning — a single denial won't flip the mode. Timeouts and
+cancellations are tracked but excluded from the rate calculation so
+inaction doesn't dilute operator intent.
+
+Every mode change emits a `keeper.rule_auto_tuned` journal entry so
+the audit trail shows *why* a later call took a different path than
+the rule says.
+
+**Reset** — operators can wipe the rolling window for a tool via CLI:
+
+```bash
+crewship approvals reset-auto-tuning shell.exec
+# → Reset auto-tuning for "shell.exec" — cleared 17 rows from gate_reward_history
+```
+
+or HTTP:
+
+```bash
+curl -X POST /api/v1/approvals/reset-auto-tuning -d '{"tool":"shell.exec"}'
+```
+
+Use when automation approved on behalf of humans for a while and
+biased the window (the next decisions will retrain naturally).
+
+`args_hash` is a sha256 over JSON-sorted keys — the raw args are
+never stored in `gate_reward_history`, only in the original
+`approvals_queue` row. Semantically-equal calls hash the same, so
+one cohort per operation shape.
+
+**A cohort is defined entirely by `args`, key and value.** Any
+per-invocation value in there — a prompt, a path, a timestamp — puts every
+call in a cohort of one, and the quorum this section describes can then
+never be reached. This is why `args` for `agent_run` is just `{agent_slug,
+agent_role}` (see [Payload shape](#queue-schema) above): before that, it
+also carried the user's message, so no two runs of the same agent ever
+hashed the same and reward-adjusted gating silently could not learn
+anything for `agent_run`. Any new gated tool should keep the same
+discipline — put per-invocation context in `review`, not `args`.
+
+Because the fingerprint shape changed, `agent_run` rows written before this
+fix carry an `args_hash` nothing will ever look up again — each was already
+a cohort of one, so nothing of value is orphaned. No migration was run;
+`gate_reward_history` accumulates fresh under the new shape, same as any
+`crewship approvals reset-auto-tuning` reset.
+
+Inspired by Self-Evolve's Q-value update loop, simplified: operator
+decision *is* the signal (no LLM judge needed).
+
+## Gotchas
+
+<Accordion title="Edge cases and footguns">
+- **Only OWNER and ADMIN can decide.** The `Decide` handler inline-checks `RoleFromContext` and returns 403 for anyone else. This used to be documented as "middleware-enforced" but there was no middleware -- the check is now explicit in the handler.
+- **Soft-delete = denial.** If the row vanishes between enqueue and poll (e.g. DB cleanup), Gate fails closed with `Denied=true`.
+- **Sync mode holds an HTTP goroutine.** A long-running sync approval pins one connection. Don't route high-volume traffic through sync mode; use async + a hook for routing.
+- **TimeoutSecs is per-call.** If a caller passes 30 and the sweeper interval is 30, you can get one extra poll where the row is still pending but timeout_at has passed -- both paths converge, but test expectations should allow 1-2s of slop.
+</Accordion>
+
+## Related
+
+- [Crew Journal](/guides/crew-journal) -- `approval.requested`, `approval.granted`, `approval.denied`, `approval.timeout`, `approval.cancelled`, `approval.trust_granted`, `approval.trust_revoked`, and `peer.escalation` (with `payload.state` of `pending` | `resolved` | `expired` | `cancelled`).
+- [Hooks](/guides/hooks) -- `on_approval_requested` event.
+- [`crewship approvals`](/cli/approvals), [Approvals API](/api-reference/approvals).
+- [`crewship escalation`](/cli/escalation), [Crews API](/api-reference/crews#crew-escalations) -- the escalation lifecycle.
+
+
+### Whole-run decision sources
+
+The chat decision adapter accepts only existing `agent_run` requests whose actual
+persisted gate mode is `sync` and whose host correlation matches a unique durable
+`USER` run start with a human admission receipt. Async reviews, per-tool approvals
+and legacy uncorrelated rows retain their existing Inbox flow. This adapter enables
+no new rule and grants no authority to start a run.
+
+Whole-run replies use `approve` or `reject`, an empty `values` object and no
+`action_id`. New writes require a current trusted chat audience, OWNER or ADMIN,
+and the existing `workspace:admin` token scope. The source version binds the
+reviewed intent. Retry key/hash metadata stays on the approval source row and is
+not serialized; retries recheck current read access and cannot transfer to a
+changed actor or answer.
+
+Newly host-correlated synchronous human approvals also enforce expiry and current
+operator admission, original chat generation and current source read audience
+in the canonical Inbox/store transaction. Approving also
+requires a live original requester. A currently authorized operator may reject a
+pending run after its requester loses access, because refusal grants no execution
+authority. A rejected
+check rolls back the provisional decision and emits no outcome. The committed
+winner alone runs the existing journal/reward tail. Uncorrelated legacy, per-tool
+and nonblocking approval semantics are preserved.

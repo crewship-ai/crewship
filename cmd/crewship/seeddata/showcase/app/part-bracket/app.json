@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Motor bracket",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#7A55E0"
+  },
+  "screens": [
+    {
+      "id": "part",
+      "title": "Part",
+      "blocks": [
+        {
+          "id": "head",
+          "type": "heading",
+          "level": 1,
+          "text": "Motor bracket BR-120"
+        },
+        {
+          "id": "text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "One page for one part: the model, the drawing, the versions and the quote. This is what the customer opens."
+            }
+          ]
+        },
+        {
+          "id": "model",
+          "type": "model",
+          "title": "Motor bracket BR-120",
+          "file": "models/bracket.glb",
+          "image": {
+            "file": "pictures/bracket.jpg",
+            "alt": "The 3D model: Motor bracket BR-120"
+          },
+          "description": "Plate 120 × 85 × 12 mm with a bearing seat Ø32 H7."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "weight",
+                  "type": "metric",
+                  "label": "Weight",
+                  "source": {
+                    "collection": "part",
+                    "document": "br-120"
+                  },
+                  "fields": {
+                    "value": "weight"
+                  },
+                  "unit": "kg"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "batch",
+                  "type": "metric",
+                  "label": "Pieces in a batch",
+                  "source": {
+                    "collection": "part",
+                    "document": "br-120"
+                  },
+                  "fields": {
+                    "value": "batch"
+                  }
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "time",
+                  "type": "metric",
+                  "label": "Delivery",
+                  "source": {
+                    "collection": "part",
+                    "document": "br-120"
+                  },
+                  "fields": {
+                    "value": "weeks"
+                  },
+                  "unit": "weeks"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "data",
+          "type": "table",
+          "title": "Data",
+          "source": {
+            "collection": "data",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "what",
+              "label": "What"
+            },
+            {
+              "field": "value",
+              "label": "Value"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "drawing",
+      "title": "Drawing",
+      "blocks": [
+        {
+          "id": "drawing-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Drawing, version C"
+        },
+        {
+          "id": "dxf",
+          "type": "drawing",
+          "title": "Motor bracket BR-120",
+          "file": "docs/motor-bracket.dxf",
+          "description": "Dimensions in millimetres"
+        },
+        {
+          "id": "versions",
+          "type": "table",
+          "title": "Versions",
+          "source": {
+            "collection": "versions",
+            "sort": "-day"
+          },
+          "columns": [
+            {
+              "field": "version",
+              "label": "Version"
+            },
+            {
+              "field": "day",
+              "label": "Day",
+              "format": "date"
+            },
+            {
+              "field": "change",
+              "label": "What changed"
+            },
+            {
+              "field": "who",
+              "label": "Approved by"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "making",
+      "title": "Making it",
+      "blocks": [
+        {
+          "id": "making-head",
+          "type": "heading",
+          "level": 1,
+          "text": "From order to delivery"
+        },
+        {
+          "id": "operations",
+          "type": "cards",
+          "title": "Operations",
+          "source": {
+            "collection": "operations",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "step",
+            "subtitle": "machine",
+            "text": "note",
+            "status": "status",
+            "state": "state"
+          }
+        },
+        {
+          "id": "checks",
+          "type": "tasks",
+          "title": "Checks before delivery",
+          "source": {
+            "collection": "checks",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "task",
+            "note": "note"
+          },
+          "done": "checks-done"
+        }
+      ]
+    },
+    {
+      "id": "quote",
+      "title": "Quote",
+      "blocks": [
+        {
+          "id": "quote-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Quote for 200 pieces"
+        },
+        {
+          "id": "pdf",
+          "type": "file",
+          "title": "Quote Q-2027-031",
+          "file": "docs/quote.pdf",
+          "description": "One page. All amounts are made up."
+        },
+        {
+          "id": "answer",
+          "type": "form",
+          "title": "Your answer",
+          "submit": "Send answer",
+          "answers": true,
+          "fields": [
+            {
+              "name": "version",
+              "label": "Is version C the right one?",
+              "kind": "yes_no",
+              "required": true
+            },
+            {
+              "name": "pieces",
+              "label": "How many pieces do you need?",
+              "kind": "choice",
+              "options": [
+                "50",
+                "200",
+                "500"
+              ]
+            },
+            {
+              "name": "surface",
+              "label": "Which surface?",
+              "kind": "choice",
+              "options": [
+                "Plain",
+                "Zinc plated",
+                "Painted"
+              ]
+            },
+            {
+              "name": "note",
+              "label": "Anything else?",
+              "kind": "long_text"
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The company, the people and all numbers on this page are made up."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

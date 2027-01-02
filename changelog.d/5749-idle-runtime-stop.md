@@ -1,0 +1,1 @@
+- **Changed:** When an idle agent container is replaced after a rebuild, it is stopped with a 10-second grace period instead of 30, so the next chat starts up to 20 seconds sooner where the runtime cannot deliver SIGTERM (rootful Podman under Debian's AppArmor profile).

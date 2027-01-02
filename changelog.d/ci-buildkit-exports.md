@@ -1,0 +1,1 @@
+- **CI skips repeated image cache uploads on main.** A successful build, scan and boot check let later builds for the same architecture and dependency inputs skip the upload until the next UTC day. Every build still checks its own image.

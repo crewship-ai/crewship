@@ -1,0 +1,1 @@
+- **A new Page opens after you discard what you typed since creating it.** The editor used to close and leave you to find the Page in the list.

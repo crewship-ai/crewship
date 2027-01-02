@@ -1,0 +1,1 @@
+- **Text typed into a crew default while it saves is no longer lost.** The editor stays open with it, and the next Save sends it.

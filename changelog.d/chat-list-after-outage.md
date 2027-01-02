@@ -1,0 +1,1 @@
+- **An agent's list of chats comes back by itself after an outage.** "Sessions unavailable" stayed until someone pressed Retry.

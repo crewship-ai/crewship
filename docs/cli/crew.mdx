@@ -1,0 +1,1702 @@
+---
+title: "Crew Commands"
+description: "Create and manage crews, members, connections, and MCP configurations."
+icon: "users"
+stability: stable
+tag: Stable
+---
+
+# crewship crew
+
+A crew is a team of AI agents that share one runtime container and a common Shared Ship volume. Use these commands to create and tune crews, manage members and cross-crew connections, wire up MCP servers, drive the devcontainer build pipeline (provision, rebuild, cache), and read or write files in the crew's shared workspace.
+
+```bash
+crewship crew <subcommand> [flags]
+```
+
+Crew settings and deletion require their audit to commit with the change.
+Audit failures leave the previous settings and memberships in place. Changes
+to privileged mode and explicit capabilities retain their previous/new values
+without copying private environment settings into the audit.
+
+## Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `list` | List all crews in the workspace |
+| `get` | Show crew details |
+| `create` | Create a new crew |
+| `update` | Update a crew |
+| `delete` | Delete a crew |
+| `status` | Show live crew status (agents, assignments, escalations) |
+| `standup` | Show crew standup summary (last 24h activity) |
+| `peer-conversations` | List peer conversations in a crew |
+| `suggest` | Get AI-powered crew suggestions based on a goal |
+| `member list` | List crew members |
+| `member add` | Add a user to a crew |
+| `member remove` | Remove a member from a crew |
+| `connect` | Create a connection between two crews |
+| `disconnect` | Remove a crew connection |
+| `connections` | List all crew connections in the workspace |
+| `file-access` | Change directed shared-file access using the observed version |
+| `mcp` | Show or set MCP server configuration for a crew |
+| `config` | Manage runtime configuration (devcontainer, mise, runtime image) |
+| `network show\|allow\|remove\|access\|private` | Show and change which sites the crew can reach |
+| `network requests\|approve\|reply` | List, approve or answer sites agents asked for |
+| `home` | Show the folders in the crew's shared home and whether the last backup captured them |
+| `credential-readiness` | Report credentials whose CLI is missing from the crew's container |
+| `credential-modes` | Show how each of the crew's credentials reaches its agents (protected, exception, refused) |
+| `start` | Start the crew's runtime container (builds its image first if needed) |
+| `stop` | Stop the crew's runtime container and its sidecar services |
+| `container-status` | Show the crew's runtime container state and whether its configuration is current |
+| `services` | Show the live sidecar service inventory |
+| `service-states` | Show desired and reconciled service state |
+| `service-state` | Persist running or stopped service intent |
+| `containers` | Show every live container the crew has, with state and usage |
+| `provision` | Trigger devcontainer provisioning |
+| `provision status` | Check provisioning status |
+| `provision summary` | List crews whose build failed or that need a build |
+| `budget get\|set\|clear` | Show, set or remove the crew's monthly spend limit |
+| `restart-agents` | Drop the runtime container so the next exec rebuilds from the cached image |
+| `image-status` | Report whether the running container is behind its image tag |
+| `refresh-image` | Pull the current image and recycle the container so agents pick it up |
+| `rebuild` | Rebuild the image without reusing the build cache; the previous image stays selected until the new build succeeds |
+| `apply-avatar-style` | Apply (or reset) an avatar style across every agent in the crew |
+| `cache list` | List cached devcontainer images (`crewship-cache:*`) |
+| `cache prune` | Remove old or unreferenced cached images |
+| `volumes prune` | Remove home and tools volumes whose crew is gone (instance admin) |
+| `files list` | List entries under the crew's `/crew/shared/` Shared Ship volume |
+| `files get` | Download a file from the crew's shared volume |
+| `files save` | Upload bytes (stdin / `--file` / `--content`) into the shared volume |
+| `files delete` | Remove a file from the shared volume (alias `files rm`) |
+
+For moves, copies, the trash and activity across every place, use [`crewship files`](/cli/files).
+
+---
+
+## `crewship crew list`
+
+List all crews in the workspace.
+
+```bash
+crewship crew list
+crewship crew list --runtime
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--runtime` | `bool` | `false` | Append runtime image, cached image, and provisioning-status columns. |
+| `--limit` | `int` | server default (100) | Rows per page; the server caps it at 500. |
+| `--offset` | `int` | `0` | Rows to skip — page with `--offset 100`, `200`, … |
+| `--q` | `string` | | Server-side search on name and slug (case-insensitive substring); the total narrows with it. |
+
+When the table is a window on a longer list, the human formats end with
+`showing 1–100 of 103 · next page: --offset 100`; `json`, `yaml`, `ndjson`
+and `quiet` print the rows only.
+
+**Output columns:** SLUG, NAME, AGENTS, NETWORK, MEMORY, CPUS (plus runtime/cached-image/provisioning columns when `--runtime` is set).
+
+---
+
+## `crewship crew get`
+
+Show detailed information about a crew.
+
+```bash
+crewship crew get <slug-or-id>
+```
+
+**Output fields:** Name, Slug, ID, Description, Memory, CPUs, TTL, Network Mode, Allowed Domains, Created.
+
+---
+
+## `crewship crew access`
+
+Explain your own explicit Guest View/Use share, using
+`GET /api/v1/crews/{crewId}/access/me`. Trusted callers and unavailable shares
+receive 404. This command does not change permissions.
+
+```bash
+crewship crew access <slug-or-id>
+crewship crew access <slug-or-id> --format json
+```
+
+**Output:** ACTION, STATE, REASON for View, conditional Use and denied Manage.
+Use still requires each agent's authority and runtime preflight. No Delegate or
+credential access is implied.
+
+For Guests, `crew list` and `crew get` show only explicitly shared crew identities
+and counts; detail includes current agent identities/status. Configuration and
+runtime columns are omitted even with `crew list --runtime`; JSON/YAML retain
+only the safe projection. Existing trusted output remains unchanged.
+
+---
+
+## `crewship crew create`
+
+Create a new crew.
+
+```bash
+crewship crew create --name "Backend Team" --memory-mb 4096 --cpus 2.0
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--name` | `string` | _(required)_ | Crew name. |
+| `--slug` | `string` | _(auto from name)_ | Crew slug. |
+| `--description` | `string` | | Description. |
+| `--color` | `string` | | Hex color (e.g. `#3B82F6`). |
+| `--icon` | `string` | | Lucide icon name (e.g. `code`, `rocket`, `terminal`). |
+| `--memory-mb` | `int` | `0` | Container memory limit in MB. 6–262144; `0` uses the server default (`4096`). Below `2048` the crew is created with a warning — see [Sizing a crew](#sizing-a-crew). |
+| `--cpus` | `float64` | `0` | Container CPU limit. 0.01–512; `0` uses the server default (`2.0`). Below `0.5` the crew is created with a warning. |
+| `--ttl` | `int` | _(server default)_ | Auto-stop the crew container after this many idle hours. Omit it to take the server default (4 hours). `0` means never stop. |
+| `--network-mode` | `string` | | Network policy: `free` or `restricted`. |
+| `--allowed-domains` | `string` | | Comma-separated allowed domains for restricted mode. Supports `*.example.com` subdomain wildcards. |
+| `--allow-package-registries` | `bool` | `false` | Also allow the common package registries (npm, pip, cargo, go, apt, Docker Hub). Appended to `--allowed-domains`. |
+| `--allow-private-endpoints` | `bool` | `false` | Allow agents to reach a private/LAN model endpoint (RFC1918/loopback). Link-local and cloud-metadata addresses stay blocked. Subject to the instance ceiling `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`. |
+| `--runtime-image` | `string` | server default | Base image for the crew container, for example `mcr.microsoft.com/devcontainers/python:1-3.12-bookworm`. `crewship features base-images` lists the catalog. |
+
+### Sizing a crew
+
+`--memory-mb` and `--cpus` are checked by the server against **two**
+different floors.
+
+**The hard floor is Docker's own** — `6` MB and `0.01` CPU. The daemon
+refuses to create a container below either, so a value under them comes
+back as a `400` naming the field. Failing here is strictly better than
+failing at wake time, where the daemon's own error ("Range of CPUs is
+from 0.01") names neither the crew nor the field and every run wedges on
+it. The `--cpus` ceiling cannot be fully validated server-side, because
+the daemon's real upper bound is the host's core count.
+
+**The usable floor is advisory** — `2048` MB and `0.5` CPU by default.
+A crew sized between the two is **created**, and the CLI prints a
+warning:
+
+```bash
+crewship crew create --name "Tiny" --memory-mb 512
+# ✓ Crew created: tiny (c...)
+# Warning: container_memory_mb 512 is below 2048, the memory one agent
+# needs: the container will be created, but the agent CLI is likely to be
+# OOM-killed (exit 137) on start. Raise the crew's memory, or lower the
+# floor with `crewship instance settings set runtime.agent_min_memory_mb <mb>`.
+```
+
+The numbers behind the default: a warmed agent CLI holds 1.5–2 GiB once
+its token caches load, and 512 MB was measured OOM-killing real runs.
+`0.5` CPU is a quarter of the shipped `2.0` default — the CPU limit is a
+hard quota, so a smaller fraction stretches toolchain startup
+proportionally, past the run timeout.
+
+This is a warning rather than a refusal because a small crew can be a
+deliberate choice, and refusing does not make an undersized crew any
+bigger — it only stops it existing. Memory is a cgroup *ceiling*, not a
+reservation, so sizing every crew at the floor does not commit that much
+RAM on an idle host.
+
+**Moving the floor.** Both values are instance settings, so an operator
+who knows their workload can change them:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `runtime.agent_min_memory_mb` | `2048` | Memory one agent needs. Three consumers: this warning, a crew's concurrent-run budget (a crew's memory divided by this), and the host memory floor admission control holds starts against — see [Host capacity](#host-capacity). |
+| `runtime.agent_min_cpus` | `0.5` | CPU one agent needs. Advisory only. |
+
+```bash
+crewship instance settings set runtime.agent_min_memory_mb 4096
+```
+
+Raising `runtime.agent_min_memory_mb` warns earlier **and** lowers every
+crew's concurrency budget; lowering it does the reverse. A value that
+does not parse, or that falls outside the hard bounds, is ignored in
+favour of the default.
+
+<Note>
+**On upgrade: crews that were set to `0` change size.** `crewship crew update
+--memory-mb 0` used to store the literal `0` instead of resolving it, and the
+runtime then substituted its own fallback of `8192` MB — twice the documented
+default, and `2.0` CPUs became a fallback too. Those rows are corrected on
+first boot after this release, so an affected crew moves from an effective
+`8192` MB to the `4096` it always said it had, and its concurrent-run budget
+goes from `1` back to `2`. Crews with an explicitly configured size are not
+touched. Run `crewship crew get <slug>` to see where a crew landed, and
+`--memory-mb <n>` if it needs more.
+</Note>
+
+### Host capacity
+
+A crew's own size says nothing about whether the **host** can afford to start
+its container. Twenty crews waking on the same cron minute used to start
+twenty containers in parallel; the only limit in the product sat *inside* the
+run, after every one of those containers already existed.
+
+Crewship now **holds a container start** — before the container is created —
+while the host cannot afford another one, and starts it when it can. A held
+start is not a failed one and not a hung one; `crewship capacity` shows what
+is being held and why, and `crewship now` says so on its status board.
+
+```bash
+crewship capacity
+# Capacity: 2 container start(s) held for capacity · 4 start(s) in flight · host memory 900/16000 MiB available, pressure 3.10%
+#
+# Limits: memory floor 3072 MiB · max concurrent starts 4 · stagger 150ms · pressure ceiling 20.00%
+#
+# Held container starts:
+#   alpha  held 42s  reason=host_memory  host has 900 MiB available, 3072 MiB needed for one more agent container
+#   beta   held 1s   reason=concurrency  4 container starts already in flight, limit 4
+```
+
+Four thresholds, all instance settings:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `runtime.host_memory_reserve_mb` | `1024` | Host headroom kept free **on top of** `runtime.agent_min_memory_mb`. The floor a start is held against is the sum of the two — `2048 + 1024 = 3072 MiB` by default. `0` disables the host-memory gate. |
+| `runtime.host_memory_pressure_pct` | `20` | Ceiling on the kernel's memory-pressure figure (`/proc/pressure/memory`, `some avg10`). A host already stalling on memory is not handed another container even when it looks like it has room. `0` disables the veto. |
+| `runtime.max_concurrent_container_starts` | `4` | How many container creates/starts may be in flight at once. `0` = unbounded. |
+| `runtime.container_start_stagger_ms` | `150` | Minimum spacing between two admitted starts. `0` = no stagger. |
+
+```bash
+crewship instance settings set runtime.host_memory_reserve_mb 4096
+```
+
+**Why the floor is one agent plus a reserve, and not a percentage.** The
+question is absolute — does the *next* container fit — so a fraction of total
+memory answers the wrong one: "keep 10% free" is 819 MiB on an 8 GiB host and
+51 GiB on a 512 GiB host, for identical work. The agent's own memory figure is
+already configured; the reserve is what is left for the kernel, the container
+runtime and its shims, `crewshipd`, and enough page cache that the host stays
+responsive.
+
+**Why starts are staggered.** Creating a network namespace takes a single
+global kernel lock whose cost grows steeply with concurrency — measured at
+1.45 ms serial and ~418 ms at 24× concurrency on a production fleet. Spreading
+a twenty-crew wake over a few seconds makes every start in it cheaper than
+firing them together would.
+
+<Note>
+The host-memory signal is read from `/proc/meminfo` and
+`/proc/pressure/memory`, which exist on **Linux only**. On macOS — where the
+`apple` container provider runs — the host-memory gate is **inactive**, and
+`crewship capacity` says so rather than reporting a gate that is quietly doing
+nothing. The concurrency bound and the stagger still apply there; they need no
+kernel file. `/proc/pressure/memory` additionally requires a kernel built with
+`CONFIG_PSI`; where it is absent the pressure veto simply never fires, and is
+never treated as infinite pressure.
+</Note>
+
+Admission control is deliberately narrow. It answers "do not start the
+twenty-first container while the host is thrashing" — it does not tune
+cgroups, evict, rebalance, or pause anything that is already running. (A
+running container cannot be paused to free memory: `docker pause` is one write
+to `cgroup.freeze` and the cgroup keeps every page.)
+
+### Idle crews are stopped
+
+A crew container that has done nothing for **4 hours** is stopped. That is
+the server default, applied to any crew whose `--ttl` was never set; set
+`--ttl <hours>` to change it for one crew, or `--ttl 0` to opt that crew out
+entirely. `crewship crew get` shows which of the three states a crew is in:
+
+| `TTL:` shows | Meaning |
+|---|---|
+| `Server default` | Never configured — the server's 4-hour idle stop applies |
+| `Never stop` | `--ttl 0` — the container is never stopped for idleness |
+| `12 hours` | An explicit per-crew value |
+
+Nothing is lost when a container stops. `/workspace`, `/output` and `/crew`
+are host-persistent mounts and survive; the writable layer and volumes
+survive; only running processes and the scratch tmpfs (`/tmp`, `/secrets`)
+do not. The next wake starts the container again, which costs a few hundred
+milliseconds — less than the model round trip of the run that triggered it.
+
+**A busy container is never stopped**, even long past its TTL. Four things
+count as busy:
+
+- a running `type: script` routine step
+- a detached agent session (a run whose CLI is still alive in `tmux`)
+- an attached terminal (the dashboard's container terminal)
+- a live exposed port
+
+**Service sidecars are not touched.** A crew's declared `services:` (redis,
+postgres, …) run as their own containers alongside the crew container, not
+inside it, so stopping an idle crew leaves them running. Crewship stops the
+agent runtime it owns and manages nothing else.
+
+---
+
+## `crewship crew update`
+
+Update a crew. Only changed flags are sent.
+
+```bash
+crewship crew update <slug-or-id> --memory-mb 8192 --cpus 4.0
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--name` | `string` | | Crew name. |
+| `--description` | `string` | | Description. |
+| `--color` | `string` | | Hex color. |
+| `--icon` | `string` | | Lucide icon name (e.g. `code`, `rocket`, `terminal`). |
+| `--memory-mb` | `int` | | Container memory limit in MB. 6–262144; `0` resets to the server default (`4096`). Shrinking below `2048` warns — see [Sizing a crew](#sizing-a-crew). |
+| `--cpus` | `float64` | | Container CPU limit. 0.01–512; `0` resets to the server default (`2.0`). Shrinking below `0.5` warns. |
+| `--ttl` | `int` | | Auto-stop the crew container after this many idle hours. `0` means never stop. Omitting the flag leaves the crew's current setting alone. |
+| `--network-mode` | `string` | | Network policy: `free` or `restricted`. |
+| `--allowed-domains` | `string` | | Comma-separated allowed domains. Supports `*.example.com` subdomain wildcards. Pass empty string to clear. |
+| `--allow-package-registries` | `bool` | `false` | Append the common package registries (npm, pip, cargo, go, apt, Docker Hub) to the crew's allowed domains. When passed alone it unions onto the crew's existing domains rather than replacing them. |
+| `--allow-codex-outer-sandbox` | `bool` | `false` | Deprecated, no effect. Tool-enabled Codex always uses the crew container boundary. The value is still accepted and stored. |
+| `--allow-private-endpoints` | `bool` | `false` | Allow agents to reach a private/LAN model endpoint (RFC1918/loopback). Link-local and cloud-metadata addresses stay blocked. Subject to the instance ceiling `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`. |
+| `--issue-prefix` | `string` | | Prefix for this crew's issue identifiers — `ENG` gives `ENG-42`. Must match `^[A-Za-z0-9_-]{1,16}$`. Pass an empty string to clear it, after which identifiers use the first three letters of the crew slug upper-cased. See [Issue prefixes](#issue-prefixes). |
+
+### Issue prefixes
+
+An issue identifier is `<prefix>-<n>`. The prefix is the crew's
+`--issue-prefix`, or, when it is not set, the first three letters of the crew
+slug upper-cased — so a crew slugged `engineering` files `ENG-1` without anyone
+configuring anything.
+
+```bash
+crewship crew update engineering --issue-prefix ENG
+crewship issue create --crew engineering --title "Ship it"
+# ✓ Created issue ENG-1: Ship it
+
+crewship crew update engineering --issue-prefix ""   # back to the slug
+```
+
+**The prefix must match `^[A-Za-z0-9_-]{1,16}$`** — letters, digits, underscore
+or hyphen, one to sixteen characters. The identifier is a single URL path
+segment on every route that addresses an issue, so a prefix carrying `/`, a
+space, `%`, `#` or `?` would mint an issue at an address no route can reach:
+
+```bash
+crewship crew update engineering --issue-prefix "A/B"
+# Error: issue_prefix must match ^[A-Za-z0-9_-]{1,16}$ (letters, digits,
+#        underscore or hyphen; 1-16 characters) — it becomes part of the issue
+#        identifier, which is a single URL path segment.
+#        Send "" to clear it and fall back to the crew slug.
+```
+
+A prefix stored before this rule existed is **not** migrated and keeps minting
+identifiers exactly as it does today — but the next write to that crew's prefix
+has to satisfy the rule.
+
+**Two crews in a workspace may share a prefix.** They then share one sequence
+and interleave — `engineering` files `ENG-1`, `engine` files `ENG-2` — because
+the number comes from a counter keyed on the workspace and the prefix, not on
+the crew. Nothing is rejected and nothing collides: identifiers are unique per
+workspace, and one sequence per prefix is what makes that true by construction.
+
+Changing a crew's prefix does not renumber or rewrite the identifiers it has
+already minted, and does not restart numbering: the new prefix picks up above
+whatever that prefix already holds in the workspace.
+
+<Note>
+**`--memory-mb` and `--cpus` reach a running container only when it is
+recreated.** They are cgroup limits, fixed when the container is created, so a
+crew that is already up keeps the old ones while `crewship crew get` reports
+the new ones. When the crew is running, the update says so:
+
+```
+✓ Crew updated successfully.
+! container_memory_mb changed, but this crew's container is already running and keeps the
+  limits it was created with until it is recreated. `crewship crew container-status backend`
+  reports the gap; an idle-TTL stop or `crewship crew restart-agents backend` closes it.
+```
+
+A **stopped** crew needs no action and gets no notice: a container whose limits
+no longer match its crew is rebuilt, not restarted, the next time the crew
+wakes. `crewship crew container-status` shows the configured and effective
+figures side by side — see [`Limits:`](#limits-is-this-container-running-today-s-crew-configuration).
+</Note>
+
+---
+
+## `crewship crew network`
+
+The same settings as **Crew → Environment → Network**, plus the site requests agents raise in chat and the Inbox.
+
+```bash
+crewship crew network show ops                      # access, allowed hosts, private endpoints
+crewship crew network allow ops httpbin.org "*.github.com"
+crewship crew network remove ops httpbin.org        # applies at once; running work stops
+crewship crew network access ops providers          # Provider APIs only, clears the list
+crewship crew network access ops hosts              # Selected hosts; needs at least one allowed host
+crewship crew network access ops open               # Open network (owner or admin); removes and lists the hosts
+crewship crew network private ops on                # private and LAN addresses (owner or admin)
+crewship crew network requests                      # requests you can approve (your Inbox)
+crewship crew network requests ops                  # every request for one crew
+crewship crew network approve ops <request-id>
+crewship crew network reply <chat-id> <request-id> --reason "needed for the API docs"
+crewship crew network reply <chat-id> <request-id> --remind
+```
+
+Adding a site or approving a request needs an owner, admin or a manager of the crew. Removing a site or narrowing access is open to anyone who can change the crew. An approved site stays allowed for every agent of the crew, on every port, until someone removes it. It applies once the crew's current work finishes, and the waiting chat continues by itself.
+
+A command that changes access waits up to 20 seconds for the change to apply, then prints the
+**Last change** state: `in effect`; `in effect; no crew work is running, the next run uses it`;
+`saved; applies when the crew's current work finishes`; or, if it is still being applied,
+`saved; Crewship is still applying it to the running crew`. `crewship inbox list` also lists the
+sites waiting for your approval.
+
+To keep the list in a file, put it in the crew's manifest and run `crewship apply`:
+
+```yaml
+apiVersion: crewship/v1
+kind: Crew
+metadata:
+  name: Operations
+  slug: ops
+spec:
+  runtime_image: mcr.microsoft.com/devcontainers/base:bookworm
+  devcontainer:
+    network_mode: restricted
+    allowed_domains:
+      - httpbin.org
+      - "*.github.com"
+```
+
+`allowed_domains: []` clears the list; leaving the key out keeps the crew's current list. `crewship export crew ops` writes the current list back out.
+
+---
+
+## `crewship crew image-status`
+
+Report whether a crew's **running** container is behind the image tag it was
+built from. A pure read — it never pulls and never restarts anything.
+
+```bash
+crewship crew image-status <slug-or-id>
+crewship crew image-status backend-team --format json
+```
+
+```
+Crew:             backend-team
+Image:            ghcr.io/crewship-ai/agent-runtime:latest
+Status:           BEHIND
+Running digest:   sha256:1111…
+Tag resolves to:  sha256:2222…
+Container:        3f1a9c02b7de (running)
+
+Run 'crewship crew refresh-image backend-team' to pull the current image and recycle the container.
+```
+
+<Warning>
+  `Status: current` and `Status: unknown (…)` are different answers. When the
+  registry is unreachable, the crew has no container, or it runs a locally built
+  `crewship-cache:*` image, nothing could be compared — the command says so
+  rather than reporting the crew as up to date.
+</Warning>
+
+Full background, including the daily check and the notification it raises:
+[Keeping crew images current](/guides/crew-image-freshness).
+
+---
+
+## `crewship crew refresh-image`
+
+Pull the crew's configured image, then drop its runtime container so the next
+agent exec recreates it from the fresh copy.
+
+```bash
+crewship crew refresh-image <slug-or-id>
+crewship crew refresh-image backend-team --format json
+```
+
+The pull happens **first**: a failed pull leaves the crew exactly as it was
+rather than without a container *and* without a current image.
+
+Requires the `update` role action (OWNER, ADMIN, MANAGER).
+
+<Warning>
+  Agents executing in the container when it is removed are interrupted.
+</Warning>
+
+<Note>
+  **Not the same as `restart-agents`.** `restart-agents` drops the container
+  *without* pulling — that picks up a devcontainer image you have already
+  rebuilt locally. `refresh-image` pulls first, which is what picks up a base
+  image that has moved on in the registry.
+</Note>
+
+---
+
+## `crewship crew delete`
+
+Delete a crew. Prompts for confirmation.
+
+```bash
+crewship crew delete <slug-or-id>
+crewship crew delete backend-team --yes
+```
+
+| Flag | Short | Type | Default | Description |
+|------|-------|------|---------|-------------|
+| `--yes` | `-y` | `bool` | `false` | Skip confirmation prompt. |
+
+<Warning>
+Deleting a crew removes its agents and runtime context. `--yes` bypasses the prompt — use it only in scripts.
+</Warning>
+
+The crew's agents are retired with it, which frees **their** slugs as well as
+the crew's: re-applying the manifest that created them works straight away.
+Before v1.x the agents survived their crew and kept holding their slugs, so the
+re-apply answered `409 Agent slug already taken in this workspace` until each
+one was deleted by hand (#1712).
+
+The crew's auto-managed service credentials go with it (#2771). A credential
+that `crewship apply` minted for one of the crew's `services:`, such as
+`REDIS_PASSWORD`, is removed when nothing outside the crew is bound to it, and
+the command names each one it removed:
+
+```
+Crew deleted.
+Removed auto-managed service credentials: REDIS_PASSWORD
+```
+
+With `--format json|yaml|ndjson` the command prints the server's outcome
+document — `removed_credentials`, `cleanup` and `sidecar_teardown` — instead
+of these lines, or `{"deleted": true, "crew_id": …}` when the server sent none.
+
+User-created credentials are never removed, even when they have the same name.
+An auto-managed credential that another crew's agent or a workspace-wide
+binding still uses is also kept. Orphans left by crews deleted before this
+change are not removed automatically; delete them with
+`crewship credential delete`.
+
+---
+
+## `crewship crew status`
+
+Show live crew status including agents, recent assignments, and open escalations.
+
+Requires login and workspace context. The command resolves the crew by slug or
+ID, then reads `GET /api/v1/crews/{crewId}`,
+`GET /api/v1/agents?crew_id={crewId}`,
+`GET /api/v1/crews/{crewId}/assignments`, and
+`GET /api/v1/crews/{crewId}/escalations`. A missing crew is `404`; each list is
+workspace-scoped and a failed dependency is reported as a command error.
+
+```bash
+crewship crew status <slug-or-id>
+crewship crew status backend-team --assigned-to ava --status PENDING,QUEUED
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--assigned-to` | `string` | _(all agents)_ | Only assignments to this agent, by slug or id. Sent as the route's `assigned_to` and resolved by the server within the current workspace; an unknown agent shows `No assignments` rather than an error. |
+| `--status` | `string` | _(all statuses)_ | Only assignments in these statuses, comma-separated: `PENDING`, `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` (case-insensitive). An unknown status fails with the server's `400`. |
+
+Both filters are applied by the server before the page is cut, so
+`--assigned-to ava --status QUEUED` finds Ava's oldest queued work even behind
+many newer rows. With a filter the section heading names it, for example
+`ASSIGNMENTS (last 5, assigned to ava, status QUEUED)`.
+
+Displays a compound view with three sections:
+- **AGENTS** -- all agents with their slug, role, and status
+- **ASSIGNMENTS (last 5)** -- recent task assignments with status colors
+- **ESCALATIONS (open)** -- pending or open escalations
+
+Agent and assignment statuses are printed as returned by the API. A `QUEUED`
+assignment also shows why it is waiting, from the row's `queued_reason`:
+`QUEUED (crew_budget)` — the crew's concurrency budget was full and the queue
+pump will claim it in FIFO order as budget frees; `QUEUED (agent_busy)` — the
+assignee already had a live run and the dispatch was parked behind it (see
+[`crewship run`](/cli/run#streaming-protocol)). Under `--format json` the
+same value is the `queued_reason` field on each assignment, omitted when the
+row is not queued. Open escalations are those with status `PENDING` or `OPEN`;
+closed escalations are not shown in the open section. The command is a
+read-only member operation and does not resolve assignments or escalations.
+
+---
+
+## `crewship crew standup`
+
+Show crew standup summary (last 24h activity).
+
+```bash
+crewship crew standup <slug-or-id>
+crewship crew standup backend-team --since 2024-01-01T00:00:00Z
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--since` | `string` | _(24h ago)_ | Show activity since (RFC3339 timestamp). |
+
+---
+
+## `crewship crew peer-conversations`
+
+List peer conversations in a crew.
+
+```bash
+crewship crew peer-conversations <slug-or-id>
+crewship crew peer-conversations backend-team --limit 20
+crewship crew peer-conversations backend-team --agent ava
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--limit` | `int` | `50` | Number of conversations to show (the server caps it at 100). |
+| `--offset` | `int` | `0` | Skip this many conversations; the next page is `--offset <limit>`. |
+| `--agent` | `string` | _(all agents)_ | Only conversations this agent (slug or id) asked **or** answered. Sent as the route's `agent_id` and applied before the page is cut, so `--agent ava --limit 1` is Ava's newest conversation, not the crew's newest row filtered to nothing. |
+
+**Output columns:** ID, FROM, TO, QUESTION, STATUS, ESCALATED, CREATED
+
+---
+
+## `crewship crew suggest`
+
+Get AI-powered crew suggestions based on a goal.
+
+```bash
+crewship crew suggest --goal "Build a SaaS billing system with invoicing"
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--goal` | `string` | _(required)_ | What should this crew accomplish? 10–2000 bytes of UTF-8. |
+
+The goal is sent to [`POST /api/v1/crew-ai-suggest`](/api-reference/skills#ai-crew-wizard)
+as its `description` field; a goal outside 10–2000 bytes is refused
+locally, naming `--goal`, before any request is made.
+
+**Prerequisite:** the workspace needs an `ACTIVE` credential with
+`provider = ANTHROPIC` and `type = API_KEY`. Without one the command exits 2
+with `No Anthropic API key found` — a Claude Code OAuth token does not work
+here, the Messages API needs a plain `sk-ant-api*` key.
+
+---
+
+## Crew Members
+
+### `crewship crew member list`
+
+List members of a crew.
+
+```bash
+crewship crew member list <crew-slug-or-id>
+```
+
+**Output columns:** ID, USER, EMAIL, JOINED
+
+### `crewship crew member add`
+
+Add a user to a crew.
+
+```bash
+crewship crew member add <crew-slug-or-id> <user-id>
+```
+
+### `crewship crew member remove`
+
+Remove a member from a crew.
+
+```bash
+crewship crew member remove <crew-slug-or-id> <member-id>
+```
+
+### `crewship crew member set-role`
+
+Set or clear a member's per-crew role override.
+
+```bash
+crewship crew member set-role <crew-slug-or-id> <member-id> <role>
+crewship crew member set-role <crew-slug-or-id> <member-id> --clear
+```
+
+Use `-f json` to print the confirmed `status`, `member_id` and `role`. With `--clear`, the empty role means the member inherits the workspace role.
+
+`<role>` is one of `OWNER`, `ADMIN`, `MANAGER`, `MEMBER`, `VIEWER` and cannot exceed your own workspace role. Requires workspace ADMIN/OWNER. Backed by `PATCH /api/v1/crews/{crewId}/members/{memberId}`.
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--clear` | bool | `false` | Clear the override so the member inherits their workspace role again. Mutually exclusive with `<role>`; one of the two is required. |
+
+---
+
+## Crew Connections
+
+Crew connections ("crew links" in the UI) are what let one crew hand work to another: with a link, a
+lead can assign to an agent in the other crew (`/assign` with a `crew` field), crews can message each
+other. Shared-file access is separately restricted to none, read, or read plus delivery. Without
+a link, these cross-crew operations are refused.
+
+`--direction unidirectional` means work flows from the FIRST crew to the second only. Re-running
+`connect` on a pair that is already linked updates that link rather than creating a second one; naming
+the pair the other way round makes it bidirectional.
+
+### `crewship crew connect`
+
+Create a connection between two crews.
+
+```bash
+crewship crew connect <crew-slug-A> <crew-slug-B>
+crewship crew connect backend-team frontend-team --direction unidirectional
+crewship crew connect backend-team frontend-team --file-access read_write
+```
+
+A new link starts at **Work only** (`none`) shared-file access, as in Settings.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--direction` | `string` | `bidirectional` | Connection direction: `bidirectional` or `unidirectional`. |
+| `--file-access` | `string` | `none` | Shared-file access in each direction the link allows: `none` (Work only), `read` (View files) or `read_write` (Deliver files). |
+
+### `crewship crew disconnect`
+
+Remove a crew connection by connection ID.
+
+```bash
+crewship crew disconnect <connection-id>
+```
+
+### `crewship crew file-access`
+
+```bash
+crewship crew connections --format json
+crewship crew file-access <connection-id> <requester-crew-slug> read <access-version>
+```
+
+Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s
+`shared/incoming/<sending crew slug>/` folder). Agents deliver from inside the crew by calling `/connections/<crew slug>/files` with `-F path=<name> -F file=@<file>` after the address, as [Calling the sidecar](/architecture#calling-the-sidecar) shows.
+The folder takes the sending crew's slug at delivery time: after a crew's slug changes, new deliveries go to a new folder and earlier ones stay where they are.
+Requires MANAGER+ and the current `access_version` from the connection. A stale version is rejected;
+reload instead of overwriting another administrator’s change. This does not grant shell or credential
+access and does not change task/message permissions. Existing connections retain their historical
+file permissions until changed.
+
+### `crewship crew connections`
+
+List all crew connections in the workspace.
+
+```bash
+crewship crew connections
+```
+
+**Output columns:** ID, FROM, TO, DIRECTION, STATUS, CREATED
+
+---
+
+## `crewship crew mcp`
+
+Show or set MCP server configuration for a crew.
+For the GitHub example, set `githubMCPServer` to `true` in the devcontainer
+config and provision the crew. See
+[GitHub MCP server in the crew image](/guides/devcontainers#github-mcp-server-in-the-crew-image)
+for credential setup.
+
+```bash
+# Show current config
+crewship crew mcp <crew-slug>
+
+# Set from inline JSON
+crewship crew mcp <crew-slug> --set '{"mcpServers":{"github":{"command":"/opt/crewship/mcp/github-mcp-server","args":["stdio"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${GITHUB_PERSONAL_ACCESS_TOKEN}"}}}}'
+
+# Set from file
+crewship crew mcp <crew-slug> --set-file .mcp.json
+
+# Clear config
+crewship crew mcp <crew-slug> --set ''
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--set` | `string` | | Set MCP config from JSON string. Pass empty to clear. |
+| `--set-file` | `string` | | Set MCP config from file path. |
+
+<Note>
+`--set` and `--set-file` are mutually exclusive. The JSON must contain a `"mcpServers"` top-level object.
+</Note>
+
+When an OWNER or ADMIN sets a server under the name of an existing integration,
+the JSON server runs instead of it. The exception is an HTTP integration on a
+server with the [MCP gateway](/configuration/environment) on
+(`CREWSHIP_MCP_GATEWAY_V1`, off by default): there the integration keeps
+running and the JSON server does not. Disable or delete the integration to use
+the JSON server.
+
+---
+
+## `crewship crew credential-readiness`
+
+Report which of a crew's credentials are for a CLI the crew's container does not have.
+
+The sandbox runtime image ships `git`, `curl` and `jq`. Tools like `gh`, `aws`, `az`, `gcloud`, `kubectl`, `docker`, `terraform`, `npm` and `ansible` only exist in the container when the crew's devcontainer config declares the matching feature (or mise installs the tool). A valid credential and a working agent are therefore two different things — a healthy GitHub PAT on a crew with no `github-cli` feature still gets the agent `gh: command not found`, with nothing connecting the two facts.
+
+```bash
+crewship crew credential-readiness engineering
+crewship crew credential-readiness engineering --format json
+```
+
+```
+Crew engineering: 1 of 2 credential(s) need a tool the container doesn't have.
+
+CREDENTIAL   PROVIDER   TOOL   FEATURE
+gh-pat       GITHUB     gh     ghcr.io/devcontainers/features/github-cli:1
+
+Already in the container: terraform
+
+Add the missing feature(s) to the crew's devcontainer config, then re-provision:
+  crewship crew config engineering --show
+  crewship crew config engineering --devcontainer ./devcontainer.json
+```
+
+<Note>
+This command only **reports**. It never edits the crew's devcontainer config and never triggers a rebuild — adding a feature changes what runs inside the container, so it stays your call. Apply the fix with [`crewship crew config`](#crewship-crew-config), then [`crewship crew rebuild`](#crewship-crew-rebuild).
+</Note>
+
+A provider with no known CLI (Notion, Stripe, anything unrecognised) reports nothing rather than guessing. Matching is on the tool name, not the feature ref, so an equivalent feature counts: `docker-outside-of-docker` satisfies a `DOCKER` credential and a mise `nodejs` satisfies an `NPM` one.
+
+Credentials are considered when they are workspace-scoped, scoped to this crew, or assigned to one of its agents with a live lease. Revoked and deleted credentials are ignored.
+
+---
+
+
+## `crewship crew credential-modes`
+
+Show the delivery mode of every credential the crew's agents would receive, so you see before a run which ones will fail it.
+
+| Mode | Meaning |
+|------|---------|
+| `PROTECTED` | The agent never holds the value: the sidecar proxy or the MCP gateway uses it. |
+| `EXCEPTION` | An OWNER or ADMIN approved plaintext delivery, with a reason ([`crewship credential exception`](/cli/credential#crewship-credential-exception)). |
+| `REFUSED` | No protected path and no exception. The run fails once credential delivery v2 is enforced (`CREWSHIP_CRED_DELIVERY_V2`); until then it is logged and audited as a warning. |
+
+```bash
+crewship crew credential-modes engineering
+crewship crew credential-modes engineering --format json
+```
+
+```
+Crew engineering: 1 protected, 0 exception, 1 refused.
+
+CREDENTIAL  TYPE     MODE       CONSUMERS      WHY
+legacy-db   SECRET   REFUSED    agent_env      no_protected_path
+anthropic   API_KEY  PROTECTED  sidecar_proxy  sidecar
+
+Other paths (not runs of the crew's agents):
+  anthropic – agent-to-agent queries: delivered in plaintext into the queried agent's environment, with a warning in the audit timeline; refused once credentials.delivery_v2 is on
+  anthropic – crew services: delivered in plaintext to the service image, with a warning in the audit timeline; refused once credentials.delivery_v2 is on
+```
+
+Refused credentials are listed first. "Other paths" lists agent-to-agent queries and crew service containers that would get a credential: their outcome does not change the mode unless an exception allows them, so while credential delivery v2 is off a `PROTECTED` key can still go there in plaintext. The workspace's default local-model endpoint is listed when one of the crew's agents runs a local model. MEMBER and VIEWER see only the credentials they could list with `crewship credential list`. `--format json` prints the API response (`crew_id`, `mcp_gateway_v1`, `summary`, `credentials`, with `delivery_peer_query` and `delivery_crew_service` on a credential that has those paths).
+
+## `crewship crew services`
+
+Show the crew's live sidecar service inventory, including status, image, inferred
+type, and published ports. This is the running-container view, not a snapshot of
+the services declared in the last configuration.
+
+```bash
+crewship crew services backend-team
+crewship crew services backend-team --format json
+```
+
+**Output columns:** NAME, TYPE, STATUS, IMAGE, PORTS
+
+Backed by `GET /api/v1/crews/{crewId}/services`.
+
+---
+
+## `crewship crew containers`
+
+Show every container the crew has on the runtime right now — its agent runtime
+container **and** its sidecars — with live state, CPU, memory, and how many
+agents run in the runtime container.
+
+```bash
+crewship crew containers backend-team
+crewship crew containers backend-team --format json
+```
+
+**Output columns:** NAME, KIND, STATUS, IMAGE, CPU, MEM, AGENTS
+
+`KIND` is `crew` (the agent runtime) or `sidecar` (a declared service). `NAME`
+is the real container name, so it can be pasted straight into `docker logs`.
+
+A `-` in CPU, MEM or AGENTS means **unmeasured**, not zero: a stopped container
+has no usage reading, a runtime without stats support reports none at all, and
+only the `crew` row has an agent count.
+
+<Note>
+Three commands answer three different questions. `containers` is the whole-crew
+docker view. [`crew container-status`](#crewship-crew-container-status) answers
+about the crew's one runtime container in depth, including configuration drift.
+[`crew services`](#crewship-crew-services) answers about the sidecars under
+their manifest service names.
+</Note>
+
+Backed by `GET /api/v1/crews/{crewId}/containers`.
+
+---
+
+## `crewship crew config`
+
+Manage runtime configuration for a crew — the devcontainer `devcontainer.json`, mise tool config, and optional runtime base image override. Together these drive what `crewship crew provision` builds.
+
+```bash
+# Inspect current config
+crewship crew config <slug-or-id> --show
+
+# Emit as JSON (pipe into jq / stash in a secret store)
+crewship crew config <slug-or-id> --export
+
+# Upload a devcontainer.json
+crewship crew config <slug-or-id> --devcontainer ./devcontainer.json
+
+# Upload a mise config alongside the devcontainer
+crewship crew config <slug-or-id> --devcontainer ./devcontainer.json --mise ./.mise.toml.json
+
+# Pin a custom base image instead of the default runtime
+crewship crew config <slug-or-id> --runtime-image debian:bookworm-slim
+
+# Reset everything back to defaults
+crewship crew config <slug-or-id> --clear
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--show` | `bool` | `false` | Pretty-print the current runtime configuration. |
+| `--export` | `bool` | `false` | Export runtime configuration as JSON to stdout. |
+| `--clear` | `bool` | `false` | Clear all runtime configuration (sets to NULL in the DB). |
+| `--devcontainer` | `string` | | Path to a `devcontainer.json` file to upload. |
+| `--mise` | `string` | | Path to a mise config JSON file to upload. |
+| `--runtime-image` | `string` | | Custom base image reference (e.g. `debian:bookworm-slim`). |
+
+`--show`, `--export`, and `--clear` are read-or-reset operations; the three upload flags apply a new value. Combine upload flags in one invocation to update multiple fields atomically.
+
+`--show` and `--export` need the right to change the crew. For anyone else `--show` prints the privileged mode, the features and the tools, and `--export` stops with an explanation.
+
+After changing runtime configuration, run `crewship crew rebuild` to invalidate the container cache and apply the new build.
+
+### Container-privilege controls
+
+The highest-blast-radius runtime settings have dedicated flags rather than
+requiring a hand-edited `devcontainer.json`. They **merge onto** the crew's
+stored config (image, features and mise stay intact) and the server re-validates
+every one on save — see
+[Container isolation → Runtime escape hatches](/security/container-isolation).
+
+```bash
+# Run the crew container privileged (403 unless the server sets
+# CREWSHIP_ALLOW_PRIVILEGED_CREWS=true and the workspace has
+# allow_privileged_credentials; workspace OWNER or instance admin only)
+crewship crew config <slug-or-id> --privileged
+
+# Add a single capability instead. Only NET_BIND_SERVICE is grantable
+# directly; anything broader is refused with 400.
+crewship crew config <slug-or-id> --cap-add NET_BIND_SERVICE
+
+# Install a start hook that runs on EVERY container start
+crewship crew config <slug-or-id> --init-hook ./init.sh
+
+# Remove the start hook
+crewship crew config <slug-or-id> --init-hook ""
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--privileged` | `bool` | `false` | Run the container privileged. Nulls `no-new-privileges`, drops the read-only rootfs, grants host device access. **Refused with `403`** unless the server sets `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` and the workspace has `allow_privileged_credentials`. Only the workspace OWNER or an instance administrator can turn it on. Both settings are checked again at every container start. |
+| `--cap-add` | `[]string` | | Linux capabilities to add. Names normalize across `CAP_`/case forms. Only `NET_BIND_SERVICE` is accepted; broader caps are **refused with `400`** — use privileged mode so the escalation stays visible. Only the workspace OWNER or an instance administrator can add or change capabilities. Pass no values to clear. |
+| `--init` | `bool` | | **Deprecated no-op.** A tiny init as PID 1 (docker `--init`) is always enabled for crew containers, so there is nothing to switch. The flag is still accepted — it prints a warning and changes nothing — and will be removed in a future release. |
+| `--init-hook` | `string` | | Path to a shell script stored as `postStartCommand` and run on **every** container start as the agent user. Pass an empty value (`--init-hook ""`) to remove it. |
+
+<Warning>
+The crew's `/crew` directory is an agent-writable host bind that **survives
+container removal**. A start hook that executes anything from there is a
+persistence surface — treat it as code you wrote or audited.
+</Warning>
+
+Security flags form their own mode: they cannot be combined with `--show`,
+`--export`, `--clear`, or the upload flags in a single invocation. The crew must
+already have a `devcontainer_config` (there would otherwise be no base image to
+merge onto).
+
+---
+
+## `crewship crew provision`
+
+Trigger devcontainer provisioning for a crew. Kicks off the same build pipeline the server runs when an agent first starts in a fresh workspace. Streams live build progress until the build completes or fails — pass `--no-watch` to fire-and-forget.
+
+```bash
+crewship crew provision <slug-or-id>
+crewship crew provision <slug-or-id> --no-watch
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--no-watch` | `bool` | `false` | Do not watch progress; return immediately after triggering. |
+
+For scripts, use `-f json`, `-f yaml`, or `-f ndjson` with `crew provision`,
+`crew rebuild`, or `crew provision status --watch`. The command prints one
+final status record. A failed build includes the server's error and exits
+with a nonzero code. With `--no-watch`, provision and rebuild print the
+server's acknowledgement with `crew_id` and `status: started`. Check the
+build separately before using the image.
+
+<Warning>
+**Provision builds an image. It does not start a container.**
+
+`Crew "x" provisioned.` means the image exists — nothing is running.
+The container is created lazily on the crew's first agent run, and
+`crewship crew container-status <crew>` reports `stopped` until then. On
+a cache hit provision prints `Using cached image` and finishes in
+seconds having started nothing at all.
+
+To start the container, use [`crewship crew start`](#crewship-crew-start).
+</Warning>
+
+### `crewship crew provision lock-pack <directory>`
+
+Package a local mise lock and its auxiliary files as JSON on stdout. This
+command reads the directory locally and makes no server changes.
+
+### `crewship crew provision revisions <slug-or-id>`
+
+List up to 100 recent build records with the revision, build time, image ID
+and definition hash. Add `--format json` for the build hash and any recorded
+toolchain inventory. A record can outlive its image.
+
+```bash
+crewship crew provision lock-pack ./environment > lock-bundle.json
+crewship crew provision revisions engineering --format json
+```
+
+### `crewship crew provision summary`
+
+List, for the whole workspace and in one request, the crews whose latest image build failed and the crews that have no built image yet.
+
+```bash
+crewship crew provision summary
+crewship crew provision summary --format json
+```
+
+Columns: slug, name, state (`failed` or `needs_provision`) and the build error when there is one. Calls `GET /api/v1/crews/provisioning-summary`.
+
+### `crewship crew provision status`
+
+Check the build status, cached image and config hash. Pass `--watch` to follow the build. A `completed` build alone does not establish that an agent can start.
+
+The human view shows versions observed during installation and checks offline `--version` evidence for the requested CLIs against the cached image ID. Missing or inconsistent evidence produces an advisory with a next step. A passing check leaves authentication and tool execution unverified. For scripts, use the existing `status`, `cached_image`, `toolchain.requested` and `toolchain.built` fields in JSON.
+
+When the most recent build **failed**, the command also prints `Error`: the step, the number of the command within the step, its exit code and the kind of failure, for example `environment setup failed at step postCreateCommand, command 2 of 3, exit code 1: a download or a network connection failed`. It is read back from the journal, so it survives a server restart. The command and its output are not shown to any role because they can hold a secret.
+
+```bash
+crewship crew provision status <slug-or-id>
+crewship crew provision status <slug-or-id> --watch
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--watch` | `bool` | `false` | Stream live progress until the build completes. |
+
+---
+
+
+### `crewship crew provision lock-resolve`
+
+Resolve a mise JSON/TOML file in a disposable Docker builder. Choose either a
+trusted local Linux image (`--image`) or a provisioned crew on your selected
+server (`--crew`). Both need registry network access. Neither installs or
+activates the proposed lock or changes crew configuration.
+
+```bash
+crewship crew provision lock-resolve mise.json --image sha256:<local-image-id>
+crewship crew provision lock-resolve mise.json --image sha256:<local-image-id> --bump
+crewship --profile dev crew provision lock-resolve mise.json --crew my-crew > proposal.json
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--image` | `string` | — | Immutable local Docker image ID containing mise and the documented resolver utilities. Mutually exclusive with `--crew`. |
+| `--crew` | `string` | — | Crew slug or ID. Resolve remotely using its server-selected, immutable provisioned image. Requires an OWNER/ADMIN human session or CLI credential with `crews:write`. |
+| `--bump` | `bool` | `false` | Update an existing input lock within its selectors; exact version pins remain exact. |
+
+Output JSON includes `tools` (native previous/resolved versions), selector and
+complete-bundle hashes, `lock_changed`, `lock`, `resolver_image_id`, `platform`
+and `mise_version`. Hashes bind the proposal, not an authorization to apply it.
+Supply the proposed lock through the ordinary manifest/build path. See
+[resolver limits and trust requirements](/guides/devcontainers#resolving-or-updating-a-lock-with-crewship).
+
+Remote mode calls `POST /api/v1/crews/{crewId}/provision/lock-resolve` with
+`config.tools`, optional `config.lock`, and `bump`. It sends no environment
+values, tasks, caller-selected image or credentials from the mise file. The
+server requires the selected cached image to match a saved environment revision
+of that crew in the current workspace, and the provider verifies installation
+ownership before reusing the existing hardened resolver. Missing/foreign images,
+agent credentials and unsupported providers fail closed. Two builders at most
+run concurrently per server; a busy server returns 429 and can be retried later.
+Review the returned proposal, then use `lock-apply` and the normal explicit crew
+configuration/provisioning path. A proposal does not qualify the running crew.
+
+---
+
+### `crewship crew provision lock-apply`
+
+Apply a reviewed `lock-resolve` proposal to the unchanged local mise inputs.
+The command checks selectors, the previous complete lock and the proposed
+bundle digest before emitting updated JSON. It preserves current environment,
+policy and unknown JSON fields. It needs no Docker or Crewship server and
+neither modifies input files nor installs or activates an environment.
+
+```bash
+crewship crew provision lock-resolve mise.json --image sha256:<local-image-id> --bump > proposal.json
+# Review proposal.json, including its complete native lock bundle.
+crewship crew provision lock-apply mise.json proposal.json > mise.updated.json
+```
+
+Use a separate output file; shell redirection to either input truncates that
+input before Crewship starts. Review the resulting configuration and send it
+through the ordinary manifest/API build flow. Hashes detect stale inputs and
+accidental corruption, **not** a malicious plan author. Native locked install
+and any required CLI startup checks still run during provisioning.
+
+---
+
+## `crewship crew rebuild`
+
+Force a new build without reusing the build cache. The previous selected image remains available until the new build succeeds. An input mise lock still pins dependencies; update the lock explicitly to change those versions. This command does not replace a running container. After a rejected catalog CLI version check the crew keeps its selected revision until its environment definition or the catalog selection changes; `crewship crew rebuild` retries. Streams live progress unless `--no-watch` is passed. The watcher retries timed-out status reads up to twice in a row.
+
+```bash
+crewship crew rebuild <slug-or-id>
+crewship crew rebuild <slug-or-id> --no-watch
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--no-watch` | `bool` | `false` | Do not watch progress; return immediately after triggering. |
+
+---
+
+## `crewship crew start`
+
+Start a crew's runtime container and wait until it is running.
+
+```bash
+crewship crew start <slug-or-id>
+crewship crew start <slug-or-id> --timeout 30m
+```
+
+```
+Starting crew "uctarna"…
+Container: running
+ID:        3f9a1c02b7de
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--timeout` | `duration` | `20m` | Max wait for the container to come up. The default clears the server's own 15-minute provisioning ceiling, so a cold crew's image build is not cut off mid-flight; raise it for a slow daemon or a very large base image. |
+
+This is **not** `crew provision`. Provision builds the container *image*;
+this creates and starts the container itself, running the same sequence
+an agent run performs — the crew's provisioned image, its mounts, env,
+capabilities and resource limits, and any declared sidecar services. A
+crew with no image yet is provisioned first, so `start` works on a cold
+crew (that build can take minutes).
+
+**Idempotent.** Starting a current running crew returns its container and exits
+`0`. If Docker needs to replace the runtime after an image change, it first
+checks that the runtime is idle. A busy runtime or a concurrent replacement
+returns HTTP 409 and a nonzero exit. Retry after active work finishes.
+
+Reach for it when you need the container up without spending tokens:
+
+```bash
+crewship crew start uctarna
+crewship crew files save uctarna shared/scripts/archiv.py --file scripts/archiv.py
+```
+
+Files under `shared/` are owned by the container user, so the server
+replays the write inside the container. On a stopped crew that write
+fails with `409 file is owned by the crew runtime` — this is the command
+that answers it.
+
+Anything the start had to do without (a container provider with no
+sidecar support, for instance) is printed under `Notices:` rather than
+logged, because "up, but without its declared postgres" changes what you
+do next.
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Container is running |
+| non-zero | `409` runtime busy during replacement, `503` no container runtime on this server, or `502` the image build or the start itself failed |
+
+---
+
+## `crewship crew stop`
+
+Stop a crew's runtime container and its sidecars. Use `--timeout 5m` to change the default three-minute wait.
+
+```bash
+crewship crew stop <slug-or-id>
+```
+
+```
+Container: stopped
+```
+
+The crew's image and its shared files are untouched — only the running
+container goes away. The next agent run (or `crewship crew start`) brings
+it back.
+
+Because container memory and CPU limits are fixed at container-create
+time, this is also how a resize takes effect: `crew stop` then `crew
+start` recreates the container with the crew's current limits. See
+[`container-status`](#crewship-crew-container-status), whose
+`config_drift` block reports when a running container no longer matches
+its crew.
+
+Stopping an already-stopped crew succeeds — the caller asked for a
+stopped crew and got one, so a script never has to bracket the call in a
+status check.
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Container is stopped |
+| non-zero | `503` no container runtime on this server, or `502` crewshipd refused the stop |
+
+<Note>
+Sidecars stop with the crew. A crew that declares `services:` gets them
+stopped on the same call, which is the point — a "stopped" crew whose
+Postgres still held its memory would not be stopped in any sense the
+operator meant. Named volumes are **not** removed, so data survives.
+</Note>
+
+---
+
+## `crewship crew container-status`
+
+Show the crew's runtime container state.
+
+```bash
+crewship crew container-status <slug-or-id>
+```
+
+```
+Container: running
+Started:   2026-08-02T09:14:31Z
+Config:    current
+```
+
+`Container:` is one of `running`, `creating`, `stopping`, `stopped`, `error`,
+`not_configured` (no container runtime configured on the server) or `unknown`
+(the runtime could not be reached). Backed by
+[`GET /api/v1/crews/{crewId}/container-status`](/api-reference/crews#container-status).
+
+`--format json` (or `yaml`) emits the endpoint's payload as it stands, which is
+how an agent reads the figures behind the `Limits:` block below — including
+fields this command does not print:
+
+```bash
+crewship crew container-status backend --format json
+```
+
+```json
+{
+  "crew_id": "cm...",
+  "status": "running",
+  "runtime_contract": "current",
+  "configured_memory_mb": 8192,
+  "configured_cpus": 2,
+  "effective_memory_mb": 4096,
+  "effective_cpus": 2,
+  "config_drift": [
+    { "field": "container_memory_mb", "configured": 8192, "effective": 4096 }
+  ]
+}
+```
+
+`config_drift` is absent when the container matches its crew, and when the
+provider reported no limits to compare against. An absent `effective_*` is
+"this provider said nothing", never zero.
+
+### `Config:` — is this container running today's configuration?
+
+A crew container is created once and reused for as long as it keeps running.
+Everything that hardens it is applied at **create** time and nowhere else: the
+init process that reaps orphaned processes, the `core: 0` limit that stops a
+crashing agent writing a core dump full of its credentials onto disk,
+supplementary groups, swap being off, the `/dev/shm` size, the restart policy.
+Upgrade the server while a crew is up and that crew keeps the configuration it
+was created with — indefinitely, and until now silently.
+
+```
+Config:    from an older build
+           This container was created before the current container configuration and does not
+           carry the settings added since — including hardening that is applied at create time
+           and nowhere else. It picks them up the next time the container is recreated: an
+           idle-TTL stop, or `crewship crew restart-agents <crew>`.
+```
+
+Three things follow from that line, and none of them is an emergency:
+
+- **Nothing is broken.** The crew runs exactly as it did before the upgrade.
+  What it lacks are improvements, some of which are security hardening.
+- **A stopped container fixes itself.** When a crew whose container is stopped
+  is next woken, a container carrying an older configuration is rebuilt rather
+  than restarted — at that moment the rebuild costs nothing (the crew's root
+  filesystem is read-only, so its writable layer holds nothing, and the wake was
+  going to pay for a container start anyway). With the
+  [idle TTL](#idle-crews-are-stopped) stopping crews after four hours, a fleet
+  converges on its own.
+- **A running container is never torn down for it.** That would kill whatever
+  the crew is executing. Run
+  [`crewship crew restart-agents <slug>`](#crewship-crew-restart-agents) when
+  the crew is idle, or leave it to the TTL.
+
+No `Config:` line at all means the provider does not report it — the Apple
+container provider does not today. Absence is "unknown", not "current".
+
+### `Limits:` — is this container running today's *crew* configuration?
+
+The same shape of gap, one level down. `Config:` asks whether the container is
+older than the build; `Limits:` asks whether it is older than **this crew's own
+settings**. `container_memory_mb` and `container_cpus` are cgroup limits, and a
+cgroup limit is set when the container is created — it cannot be changed on a
+running one. So `crewship crew update <slug> --memory-mb 8192` stores the new
+figure, `crewship crew get` reports it, and the container keeps the old one:
+
+```
+Container: running
+Limits:    configured, not yet in effect
+           container_memory_mb: 8192 configured, container running with 4096
+           Container limits are applied when the container is created and cannot be changed
+           on a running one. The crew picks these up the next time it is recreated: an
+           idle-TTL stop, or `crewship crew restart-agents <crew>`.
+```
+
+The two numbers come from different places on purpose: the configured one is
+the crews row, the effective one is read off the running container itself. No
+line at all means they agree, or that the provider reported no limits to
+compare — an absent limit is not a limit of zero.
+
+A stopped crew fixes itself here too: a container whose limits no longer match
+its crew is rebuilt rather than restarted the next time the crew is woken. The
+report says which of the two you are looking at, because the answer to "what do
+I do about it" is different:
+
+```
+Container: stopped
+Limits:    configured, not yet in effect
+           container_memory_mb: 8192 configured, container created with 4096
+           Container limits are applied when the container is created. This container is
+           stopped, so the crew is recreated with the configured limits the next time it starts.
+           No action needed.
+```
+
+No remedy is named there on purpose — `restart-agents` on a stopped crew
+answers `restarted=0`, which reads as the report being wrong.
+
+A running container is never torn down for a resize — unlike a network-policy
+change, where the stale policy is a live exposure, a stale memory limit is not,
+and killing a run to apply it would cost more than it saves. `crewship crew
+update` says so on the spot when the crew is running, so the gap does not have
+to be discovered here.
+
+---
+
+## `crewship crew budget`
+
+Show, set or remove a crew's monthly spend limit (calendar month, UTC). Needs the Admin role.
+
+```bash
+crewship crew budget get <slug-or-id>
+crewship crew budget set <slug-or-id> --limit 80
+crewship crew budget set <slug-or-id> --limit 80 --mode soft
+crewship crew budget clear <slug-or-id> --yes
+```
+
+| Flag | Applies to | Description |
+|---|---|---|
+| `--limit` | `set` | Monthly limit in US dollars, greater than 0 (required). |
+| `--mode` | `set` | `tiered` (default: warn from 80 %, stop new runs at 100 %), `soft` (warn only) or `hard` (stop at 100 %). |
+| `--yes` | `clear` | Skip the confirmation. |
+
+Each call prints the limit, mode, this month's spend and the state (`none`, `ok`, `warn`, `exceeded`). They call `GET`, `PUT` and `DELETE /api/v1/crews/{id}/budget`.
+
+## `crewship crew restart-agents`
+
+Remove the crew's idle runtime container so the next agent exec picks up configuration changes from the current cached image. Wait for active work to finish and retry if the server reports a conflict. With no container to remove, the command succeeds with `restarted=0`.
+
+```bash
+crewship crew restart-agents <slug-or-id>
+crewship crew restart-agents <slug-or-id> --format json
+```
+
+Backed by `POST /api/v1/crews/{crewId}/restart-agents`. The handler returns `{"restarted": <n>, "runtime_removed": <bool>}`. Use `restart-agents` for hot config refreshes; reach for [`rebuild`](#crewship-crew-rebuild) only when the image itself has changed.
+
+You do **not** need `restart-agents` after an upgrade to pick up a new sidecar. A crew container keeps executing the `crewship-sidecar` it was created with (the binary is bind-mounted, and the mount pins the file of that moment), so every crew container is stamped with the hash of its sidecar (label `crewship.sidecar-hash`). When a crew starts and its stamp differs from the sidecar the server stages now, or the container has no stamp because an older version created it, Crewship replaces the container on its own:
+
+- **Stopped** container: removed and recreated on that start.
+- **Running and idle** container: stopped and recreated before the new run starts, and a `sidecar.recreated` entry (severity info, with `previous_sidecar_hash` and `sidecar_hash`) is written to the activity feed.
+- **Running with an active run** (or a terminal session, or any work the server cannot confirm is finished): never interrupted. The new run uses the container as it is, the run still records a `sidecar.stale` **severity-error** entry (`GET /api/v1/journal?severity=error`), and the container is replaced at the next start that finds the crew idle.
+
+Recreating keeps what any recreate keeps: the home and tools volumes, the host-bound `/workspace`, `/output` and `/crew` data, and the credentials wiring, which is set up again for the new container.
+
+On servers built via `make build` / `make build:go`, the expected sidecar hash is baked into the server binary at build time, so detection also catches a **stale artifact** — a deploy that updated the server but never rebuilt/recopied `crewship-sidecar` (the on-disk file is as old as the running one, which runtime file-hashing alone cannot see). In that case the server additionally logs a `stale sidecar ARTIFACT detected` error: recreating is **not** enough, because a fresh container would remount the same old file, so the automatic replacement does not churn on it — rebuild the sidecar (`make build:sidecar`) and redeploy it; idle crews then pick it up on their next start. Builds without the baked-in hash (plain `go build`, `go run`) fall back to comparing against the on-disk binary, as before.
+
+<Note>
+`restarted: <n>` (n > 0) confirms the container was actually dropped; a fresh one is created cold on the next exec. `restarted: 0` means no running container was found for this crew — expected when the crew is idle, but if you *know* a container is up and still see `0`, you're on a build that predates the container-name-matching fix (the matcher looked for `crewship-team-<slug>` and missed the real `<prefix>-team-<slug>-<crewID>` name on any multi-instance or post-cross-tenant-fix deployment, so the drop silently no-op'd). Upgrade the server.
+</Note>
+
+---
+
+## `crewship crew apply-avatar-style`
+
+Set the `avatar_style` override for every agent in a crew in one call, or clear existing per-agent overrides so they fall back to the template default. Mirrors the crew toolbar's "Apply to all agents" avatar action.
+
+```bash
+crewship crew apply-avatar-style <slug-or-id> --style voxel-bot
+crewship crew apply-avatar-style <slug-or-id> --reset
+```
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--style <name>` | (unset) | Avatar style, one of the [avatar styles](/api-reference/agents#avatar-styles) (for example `voxel-bot`, `voxel-art`, `bottts-neutral`). An unknown slug fails before anything is sent. |
+| `--reset` | `false` | Clear `avatar_style` overrides for every agent in the crew. Mutually exclusive with `--style`. |
+
+Exactly one of `--style` or `--reset` is required. Backed by `POST /api/v1/crews/{crewId}/apply-avatar-style`. The response reports `updated` (agent row count affected) plus either `style` or `reset: true`.
+
+This also drops any [stored avatar renders](/cli/agent#crewship-agent-avatar) for the crew's agents, since those depict the previous style. Affected agents go back to generating from their seed until their renders are stored again — viewing them does not do that; use the [explicit backfill](/api-reference/agents#agent-avatars) in the dashboard.
+
+---
+
+## `crewship crew home <crew>`
+
+List folders in the crew's shared home with size, last modification time and
+backup coverage. The listing needs a running crew container. Use
+`crewship crew home engineering --format json` to inspect the full result.
+
+## `crewship crew shared-files`
+
+Work with [attachments shared with the crew](/api-reference/crews#list-files-shared-with-the-crew).
+Use a crew slug or ID. These files have attachment IDs and can be shared
+without giving the crew access to the source chat.
+
+### `crewship crew shared-files list <crew>`
+
+List shared files, newest first. Each row includes the attachment `id`,
+filename, size, digest and whether you can open a document now (`can_open`).
+
+### `crewship crew shared-files get <crew> <attachment-id>`
+
+Download to the required `--output` filename. The CLI replaces the file
+atomically after a successful download (up to 32 MiB). A failed download
+leaves the previous file intact.
+
+### `crewship crew shared-files document <crew> <attachment-id>`
+
+The uploader opens a shared file first. This can create the crew's document,
+so the command requires `--yes`. Later calls retrieve the existing document.
+The CLI prints the page ID and available document metadata and omits the
+editor session credentials.
+
+```bash
+crewship crew shared-files list engineering
+crewship crew shared-files get engineering att_123 --output report.xlsx
+crewship crew shared-files document engineering att_123 --yes
+```
+
+## `crewship crew files`
+
+Inspect or write files in the crew's `/crew/shared/` directory — the inter-agent **Shared Ship** namespace. Alias: `crew file`. Server routes live in `internal/api/proxy_files.go`; the CLI download path mirrors [`crewship agent files`](/cli/agent#crewship-agent-files) so the table / json / yaml output feels identical across scopes.
+
+### `crewship crew files list <slug-or-id>`
+
+```bash
+crewship crew files list demo-crew
+crewship crew files list demo-crew --path /shared/notes
+crewship crew files list demo-crew --recursive --format json --filter '.[] | .name'
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--path <subdir>` | string | (root) | Which tree to list: without it the crew's `/output` tree (what agents wrote to `/output/`); `--path shared` the `/crew/shared` bind mount (the inter-agent "Shared Ship", where a manifest's bundled files land), and `--path shared/<dir>` a subdirectory of it. Forwarded as `?subdir=`. |
+| `--recursive` | bool | `false` | Recurse into subdirectories. Forwarded as `?recursive=true`. |
+| `--filter <expr>` | string | | jq filter applied before rendering. |
+
+### `crewship crew files get <slug-or-id> <path>`
+
+Stream a file from the crew shared volume. Defaults to stdout when no `--out` is given so the output is pipe-friendly; pass `--out <file>` (or `-` to force stdout) to land bytes on disk.
+
+```bash
+crewship crew files get demo-crew shared/notes.md
+crewship crew files get demo-crew shared/dump.bin --out /tmp/dump.bin
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--out <path>` | string | (stdout) | Output path. `-` or empty means stdout. |
+
+Disk writes use the same atomic-tempfile-then-`rename(2)` pattern as `agent files --download`, so a Ctrl-C or transport hiccup mid-copy does not clobber an existing good file.
+
+### `crewship crew files save <slug-or-id> <path>`
+
+Upload bytes to the crew shared volume. Source comes from `--file` (local path), `--content` (inline string), or stdin when neither flag is given. `--content` and `--file` are mutually exclusive.
+
+```bash
+echo "hi" | crewship crew files save demo-crew shared/hi.txt
+crewship crew files save demo-crew shared/note.md --content "draft"
+crewship crew files save demo-crew shared/data.bin --file /tmp/data.bin
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--content` | string | | Inline content string. |
+| `--file` | string | | Local file path to upload. |
+
+Save issues a raw `PUT /api/v1/crews/{crewId}/files/save?path=…` with `Content-Type: application/octet-stream` so binary uploads round-trip byte-for-byte.
+
+### `crewship crew files delete <slug-or-id> <path>`
+
+Remove a file from the crew shared volume — the CLI-native way to clean up a probe script or scratch file instead of falling back to `rm` on the host. Alias: `crew files rm`. Prompts for confirmation unless `--yes` is given. Path-traversal is rejected server-side, identical to save.
+
+```bash
+crewship crew files delete demo-crew shared/probe.sh
+crewship crew files delete demo-crew shared/tmp.log --yes
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--yes`, `-y` | bool | `false` | Skip the confirmation prompt. |
+
+Delete issues `DELETE /api/v1/crews/{crewId}/files/delete?path=…` and is idempotent — removing a file that is already gone still succeeds. On a running crew whose shared tree the runtime owns (UID 1001), the removal is routed through the container so it lands regardless of host-side file ownership.
+
+---
+
+## `crewship crew cache`
+
+Manage the devcontainer image cache shared across crews. Cache tags use the `crewship-cache:*` prefix and are keyed by a hash of `devcontainer.json` + mise config + runtime image, so two crews with identical configs share a single image.
+
+### `crewship crew cache list`
+
+```bash
+crewship crew cache list
+```
+
+**Output columns:** TAG, SIZE, CREATED, USED BY (crews of your workspace that use the image). The list holds the images your workspace uses. An instance administrator sees every cached image on the server; `another workspace` in USED BY means that other crews use it too, `kept for rollback` that a crew can still go back to it. Pruning leaves both alone.
+
+### `crewship crew cache prune`
+
+Remove cached images that no crew uses. With no flags, defaults to `--older-than 30d`. Images in use are always left alone, in every workspace.
+
+Unused images belong to the whole server, so only an instance administrator sees and removes them. For anyone else the command finds nothing to prune.
+
+```bash
+# Default — drop images older than 30 days, keep referenced ones
+crewship crew cache prune
+
+# Drop only images no crew currently points at
+crewship crew cache prune --unused
+
+# Tighter window
+crewship crew cache prune --older-than 7d
+
+# Scripted / CI
+crewship crew cache prune --older-than 7d --force
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--older-than` | `string` | `30d` _(when no flags set)_ | Remove images older than this duration (e.g. `30d`, `72h`). |
+| `--unused` | `bool` | `false` | Remove only images not referenced by any crew. |
+| `--force` | `bool` | `false` | Skip interactive confirmation. Required in non-TTY sessions. |
+
+<Warning>
+  `--force` bypasses the confirmation prompt. Use it only in scripts. It does not remove images that crews use.
+</Warning>
+
+## See also
+
+- [Guides → Devcontainers & Runtime Images](/guides/devcontainers) — end-to-end walkthrough of the provisioning pipeline.
+- [Configuration → Devcontainers](/configuration/devcontainers) — flat reference for config fields and env vars.
+- [`crewship features`](/cli/features) — browse the devcontainer feature catalog before editing `devcontainer.json`.
+- [`crewship runtimes`](/cli/runtimes) — browse the mise runtime catalog before editing the mise config.
+
+## `crewship crew volumes`
+
+Each crew keeps two persistent volumes: its home directory (`/home/agent`, about 850 MB once the agent CLI is installed) and its tools directory (`/opt/crew-tools`). They belong to the crew. The server removes them by itself 24 hours after the crew is deleted, or 24 hours after it first sees a volume whose crew no longer exists in its database (after a restore, reset or reseed). Volumes created by older versions carry no owner labels and appear in the dry run as `kept_unverified`.
+
+### `crewship crew volumes prune`
+
+Remove the home and tools volumes of crews that no longer exist on this server: crews with no row in its database and deleted crews. Instance admins only.
+
+```bash
+# List what would be removed
+crewship crew volumes prune --orphaned --dry-run
+
+# Remove after a confirmation
+crewship crew volumes prune --orphaned
+
+# Scripted
+crewship crew volumes prune --orphaned --yes --format json
+```
+
+The command always asks the server for a dry run first and prints every candidate with its crew id, kind, whether it carries owner labels, the reason (`no_crew` or `crew_deleted`) and the action (`would_remove`, `removed`, `kept_in_use`, `kept_unverified`, `kept_busy` or `failed`). After confirmation, the command sends names and creation timestamps from that preview in batches that fit the API request limit. The server requires labels for the current installation and never removes a volume of a live crew, a volume a container still uses (running or stopped) or a volume labelled for another installation. Unlike the automatic cleanup it does not wait 24 hours, so run it after a restore only once the restored crews are back.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--orphaned` | `bool` | `false` | Select volumes whose crew has no row or is deleted. Required; it is the only selection. |
+| `--dry-run` | `bool` | `false` | Only list what would be removed. |
+| `--yes`, `-y` | `bool` | `false` | Skip the confirmation. |
+
+<Warning>
+  A removed home volume cannot be recovered. Legacy volumes are matched by name under the server's `container_prefix`; two installations sharing one Docker daemon must use different prefixes.
+</Warning>
+
+## `crewship crew service-states`
+
+Show durable requested state and the last reconciliation for a crew's declared services.
+
+```bash
+crewship crew service-states backend --format json
+```
+
+`<crew-slug-or-id>` is required. Read the returned `version` before changing a service.
+Unmanaged services have version 0 and remain on demand. `observed_state` describes the last
+reconciliation; use `crew services` for live container inventory.
+
+## `crewship crew service-state`
+
+Keep a declared service running while agents sleep, or persist an explicit stop.
+
+```bash
+crewship crew service-state backend redis running 0
+crewship crew service-state backend redis stopped 1
+```
+
+Required arguments: `<crew-slug-or-id> <service> <running|stopped> <expected-version>`.
+MANAGER or higher is required. The version must be nonnegative and match `crew service-states`.
+A conflict exits nonzero; reread current state before retrying. Success means intent was accepted,
+not that startup finished. Intent survives Crewship restart. Missing credentials block service
+startup, and agent wakeups do not override an explicit service stop.
+
+
+## Crew shares and the web controls
+
+Workspace OWNER/ADMIN users share View/Use with a Guest from crew Settings →
+Share or the person's Access editor → Crew. The equivalent CLI operations are:
+
+```bash
+crewship share crew <crew-id> --with <member> --operation view,use
+crewship unshare crew <crew-id> --with <member> --operation use
+```
+
+These use `PUT /api/v1/workspaces/{workspaceId}/members/{memberId}/access` with
+the saved membership ID and revision, preserving unrelated rights and account
+mode. Crew Use includes agent Chat/Run for the crew's current and future agents;
+agent authorization and execution preflight still apply. It never grants
+Delegate, credential visibility or crew administration. Existing grant issuers
+are retained unless an inactive grant is explicitly reissued; conflicts require
+reviewing the current policy, without a silent retry.
+
+### Explicit Manage and ordinary membership
+
+`crewship crew member add` and `crewship crew member remove` also use a live
+trusted crew Manage share. This permits only ordinary membership: assigning,
+editing or removing an explicit crew role retains the existing administrator
+check. Crew Settings mirrors this boundary using the signed-in actor's own
+`GET /api/v1/workspaces/{workspaceId}/access/me` explanation. Missing, inactive,
+unavailable or Guest-ceiling decisions never enable the additional controls.
+The API rechecks authority on the writer and after audit; stale UI state does
+not authorize a mutation.

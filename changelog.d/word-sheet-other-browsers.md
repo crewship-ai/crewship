@@ -1,0 +1,1 @@
+- **Firefox and Safari say at once that Word and Sheet need Chrome or Edge.** The document opened to an empty area, and the Sheet panel kept saying that it was opening. A file in a chat now shows its preview with Download, and Artifacts shows a picture of the document's beginning and gives a Sheet as an Excel file.

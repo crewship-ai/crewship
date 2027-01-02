@@ -1,0 +1,1 @@
+- **An App the agent makes in a chat opens beside it.** It appears on the right as soon as it is saved, as other files do: once per chat, and never over work you have not saved.

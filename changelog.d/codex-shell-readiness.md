@@ -1,0 +1,1 @@
+- **`crewship doctor --codex-crew ID` reports whether the server supports Codex with tools for a crew.** The check reads the crew's `codex_readiness` and never launches an agent.

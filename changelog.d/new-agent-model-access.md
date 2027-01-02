@@ -1,0 +1,1 @@
+- **A new agent in a running crew can work at once.** An agent that was just given the crew's model credential no longer fails for up to a minute with "no credential available".

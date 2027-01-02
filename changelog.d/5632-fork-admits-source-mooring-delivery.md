@@ -1,0 +1,1 @@
+- **`crewship backup restore --as-workspace` and `--as-crew` say that this version does not make copies, whatever is open in the source workspace.** An open Mooring delivery there used to stop such a copy with a message about the wrong workspace. Both options are now refused before the backup is checked against any workspace.

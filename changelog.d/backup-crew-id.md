@@ -1,0 +1,1 @@
+- **A restore checks the backup before it writes anything.** A backup with a crew id Crewship cannot use is refused with a clear message, also on a dry run, and nothing is changed. Restore an unmodified copy.

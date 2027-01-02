@@ -1,0 +1,1 @@
+- **Opening Ask in chat with another tab open could leave the message box empty.** A tab that only reads the draft now avoids writing an older copy back over it.

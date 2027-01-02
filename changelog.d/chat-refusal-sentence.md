@@ -1,0 +1,1 @@
+- **The reason a chat message was not sent is a readable sentence.** "Not sent: access denied. Your message is back here."
