@@ -367,13 +367,27 @@ func TestLedgerAdmission_ServerFullWithOptInStillQueues(t *testing.T) {
 }
 
 // fullCrewBridge is a bridge whose crew has no run place, with "first"
-// queued in queueChat. Nothing has woken the mailbox when it returns.
+// queued in queueChat. The mailbox is asleep when it returns.
 func fullCrewBridge(t *testing.T) (*Bridge, *chatqueue.Store, *conversation.Store, *fakeLedger, *ws.MessageQueued) {
 	t.Helper()
 	b, store, _, conv := surfaceBridge(t, queueChatInfo(), successContainer())
 	ledger := &fakeLedger{}
 	b.SetChatLedger(ledger)
-	return b, store, conv, ledger, queueSend(t, b, "user-1", queueChat, "first")
+	first := queueSend(t, b, "user-1", queueChat, "first")
+	awaitMailboxAsleep(t, b, ledger, 2)
+	return b, store, conv, ledger, first
+}
+
+// awaitMailboxAsleep waits for the wake that ends each queued send: one that
+// is still on its way would find the place a test opens. probes is how often the
+// ledger has been asked by then.
+func awaitMailboxAsleep(t *testing.T, b *Bridge, ledger *fakeLedger, probes int32) {
+	t.Helper()
+	waitFor(t, "the mailbox to go back to sleep", func() bool {
+		b.mailbox.mu.Lock()
+		defer b.mailbox.mu.Unlock()
+		return ledger.calls.Load() >= probes && !b.mailbox.waking["agent-1"]
+	})
 }
 
 func sendOptedIn(t *testing.T, b *Bridge, text string) {
@@ -408,6 +422,54 @@ func TestLedgerAdmission_LaterSendDoesNotOvertakeTheChatsOwnQueue(t *testing.T) 
 	}
 }
 
+// The same once the mailbox has picked the older message up: between its claim
+// and its start the chat's slot is free, and the later message must not take it.
+func TestLedgerAdmission_LaterSendDoesNotOvertakeAClaimedMessage(t *testing.T) {
+	b, store, conv, ledger, _ := fullCrewBridge(t)
+	ledger.open.Store(true)
+	first, ok, busy, err := b.claimWhileIdle(context.Background(), queueChat)
+	if err != nil || !ok || busy {
+		t.Fatalf("claim: ok %v, busy %v, %v", ok, busy, err)
+	}
+	sendOptedIn(t, b, "second")
+	b.runQueuedItem(first)
+	wantSavedOrder(t, b, conv, "first", "second")
+	waitFor(t, "the queue to empty", func() bool { return queuesEmpty(store, queueChat) })
+}
+
+// The older message may try to start while the later one holds the chat's slot to
+// queue itself. It is refused and goes back to its place, and both then run
+// without another wake, once and in order.
+func TestLedgerAdmission_ClaimedMessageThatMeetsTheLaterOneKeepsItsPlace(t *testing.T) {
+	b, store, conv, ledger, _ := fullCrewBridge(t)
+	host := &overtakenHost{}
+	b.SetChatQueue(store, host)
+	ledger.open.Store(true)
+	first, ok, _, err := b.claimWhileIdle(context.Background(), queueChat)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok %v, %v", ok, err)
+	}
+	refused := false
+	meet := func() {
+		if !b.runInFlight(queueChat) {
+			t.Error("the later message does not hold the chat's slot")
+		}
+		b.runQueuedItem(first)
+		it, err := store.Get(context.Background(), queueChat, first.ID)
+		refused = err == nil && it.State == chatqueue.StateQueued
+	}
+	host.during.Store(&meet)
+	sendOptedIn(t, b, "second")
+	if !refused {
+		t.Fatal("the older message did not go back to the queue")
+	}
+	wantSavedOrder(t, b, conv, "first", "second")
+	waitFor(t, "the queue to empty", func() bool { return queuesEmpty(store, queueChat) })
+	if b.claimedItemWaits(queueChat) {
+		t.Fatal("a claimed item is still noted")
+	}
+}
+
 // The later message does not hang on an older one that will never run.
 func TestLedgerAdmission_LaterSendDoesNotWaitForAMessageThatCannotStart(t *testing.T) {
 	ctx := context.Background()
@@ -420,6 +482,11 @@ func TestLedgerAdmission_LaterSendDoesNotWaitForAMessageThatCannotStart(t *testi
 		"paused": func(t *testing.T, _ *Bridge, store *chatqueue.Store, _ string) {
 			if _, err := store.PauseChat(ctx, queueChat); err != nil {
 				t.Fatal(err)
+			}
+		},
+		"left behind as starting": func(t *testing.T, _ *Bridge, store *chatqueue.Store, _ string) {
+			if _, ok, err := store.ClaimNext(ctx, queueChat); err != nil || !ok {
+				t.Fatalf("claim: %v, %v", ok, err)
 			}
 		},
 		"held by a credential wait": func(t *testing.T, _ *Bridge, store *chatqueue.Store, _ string) {
@@ -455,6 +522,7 @@ func TestLedgerAdmission_RemovingTheOlderMessageLetsTheLaterOneRun(t *testing.T)
 func TestLedgerAdmission_SendNowStillJumpsTheChatsOwnQueue(t *testing.T) {
 	b, _, conv, ledger, _ := fullCrewBridge(t)
 	second := queueSend(t, b, "user-1", queueChat, "second")
+	awaitMailboxAsleep(t, b, ledger, 3)
 	ledger.open.Store(true)
 	if started, err := b.SendQueuedNow(context.Background(), queueChat, second.ItemID, "user-1"); err != nil || !started {
 		t.Fatalf("send now: started %v, %v", started, err)

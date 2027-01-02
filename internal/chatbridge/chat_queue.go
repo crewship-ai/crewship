@@ -70,6 +70,8 @@ type chatTurn struct {
 	slotAgent string
 	// stopAsked: a person stopped this server-started turn.
 	stopAsked bool
+	// itemStarted, for a claimed item: it has its turn now.
+	itemStarted func()
 }
 
 // Not-run code and note texts for B9. The "will be answered" sentence is
@@ -736,7 +738,7 @@ func (b *Bridge) claimWhileIdle(ctx context.Context, chatID string) (item chatqu
 	if b.claimHook != nil {
 		b.claimHook(chatID)
 	}
-	if owed := b.endQueueClaim(chatID); owed && !ok {
+	if owed := b.endQueueClaim(chatID, ok); owed && !ok {
 		go b.drainQueue(chatID)
 	}
 	return item, ok, false, err
@@ -755,15 +757,34 @@ func (b *Bridge) tryMarkQueueClaim(chatID string) bool {
 }
 
 // endQueueClaim frees the slot a claim took and reports whether a message
-// was queued meanwhile.
-func (b *Bridge) endQueueClaim(chatID string) (owed bool) {
+// was queued meanwhile. A claimed item is noted before the slot is free.
+func (b *Bridge) endQueueClaim(chatID string, claimed bool) (owed bool) {
 	b.activeRunsMu.Lock()
 	defer b.activeRunsMu.Unlock()
+	if claimed {
+		b.claimedItems[chatID]++
+	}
 	owed = b.owedDrains[chatID]
 	delete(b.owedDrains, chatID)
 	delete(b.queueClaims, chatID)
 	b.freeSlotLocked(chatID)
 	return owed
+}
+
+// claimedItemSettled forgets a claimed item that started or went back.
+func (b *Bridge) claimedItemSettled(chatID string) {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.claimedItems[chatID]--; b.claimedItems[chatID] <= 0 {
+		delete(b.claimedItems, chatID)
+	}
+}
+
+// claimedItemWaits reports whether a claimed item of the chat is about to start.
+func (b *Bridge) claimedItemWaits(chatID string) bool {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	return b.claimedItems[chatID] > 0
 }
 
 // drainUnlessBusy drains the chat's queue after a change to it, unless the
@@ -809,6 +830,8 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 // resolver was unreachable, or a network continuation's passing failure), so
 // the waker must not claim it again at once.
 func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLater bool) {
+	settled := sync.OnceFunc(func() { b.claimedItemSettled(item.ChatID) })
+	defer settled()
 	b.broadcastQueue(item.ChatID)
 	authority := decodeAuthority(item.Authority)
 	if authority == nil || authority.UserID != item.UserID || authority.ChatID != item.ChatID {
@@ -828,7 +851,7 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	opt.ClientMessageID = item.ClientMessageID
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
-	turn := &chatTurn{}
+	turn := &chatTurn{itemStarted: settled}
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt, turn)
 	if !item.NetworkContinuation && errors.Is(err, errQueuedAppendUnsettled) {
 		// Leave the claim in starting until its durable transcript is reconciled.

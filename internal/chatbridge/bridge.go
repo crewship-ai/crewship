@@ -313,6 +313,12 @@ type Bridge struct {
 	// it, and the failed turn pauses again. Both guarded by activeRunsMu.
 	queueClaims map[string]bool
 	owedDrains  map[string]bool
+	// claimedItems counts, by chat, the items claimed by this process that have
+	// neither started nor gone back. The chat's slot is free between the claim
+	// and the start, and a later message must not take their turn there. A
+	// "starting" row does not say that: one left behind would hold the chat.
+	// Guarded by activeRunsMu.
+	claimedItems map[string]int
 	// sentNow: the items of a chat promoted with "Send now" while its run
 	// slot was held. The run's last pause leaves them queued (releaseTurn).
 	// Forgotten when the slot is freed. Guarded by activeRunsMu.
@@ -449,6 +455,7 @@ func New(
 		containerCache: make(map[string]string),
 		activeRuns:     make(map[string]int),
 		queueClaims:    make(map[string]bool),
+		claimedItems:   make(map[string]int),
 		owedDrains:     make(map[string]bool),
 		sentNow:        make(map[string][]string),
 		agentRunLock:   NewAgentRunLock(),
@@ -1834,6 +1841,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
 	turn.agentID = info.AgentID
+	if turn.itemStarted != nil {
+		turn.itemStarted()
+	}
 	// A turn that won its agent ends the chat's mailbox wait before it is
 	// saved: the rest of the queue now waits for this chat's run, and a
 	// restart after the save pauses it like any queue behind an interrupted
