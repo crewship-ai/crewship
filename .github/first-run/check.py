@@ -523,17 +523,18 @@ def tmux_hold(own, rescue):
     t = bg(lambda: send('one', c, 'RUN<<%s @@ sleep 611; echo NEVER>>' % (new if own else 'sleep 612')))
     if not own:
         if wait(lambda: alive(612), 90) is None: return result(tag + ': the scene is as meant', False)
-        log('B', repr(send('two', new_chat('two'), 'RUN<<' + new + '>>')[1][-100:])); sh("sudo pkill -x -f 'sleep 612'")
+        d = new_chat('two'); log('B', repr(send('two', d, 'RUN<<' + new + '>>')[1][-100:])); sh("sudo pkill -x -f 'sleep 612'")
     ok = wait(lambda: alive(611) and alive(733) and server(), 90) is not None; log('processes\n' + sh("ps -eo pid,ppid,sid,etimes,comm,args --no-headers | grep -E 'tmux|sleep (611|733)$' | grep -vE 'grep|sh -c|bash -c' | cut -c1-130")); result(tag + ': the scene is as meant', ok)
     if not ok: return
     time.sleep(3); z = time.time(); rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); log('FINDING', tag, 'stop confirmed' if rc == 0 else 'stop NOT confirmed', '%.1fs %r' % (time.time() - z, out[-240:]))
     def answers():
         rc, out = send('one', new_chat('one'), 'SAY<<NEXT>>', t=60); ok = 'NEXT' in out; log('%.0fs after the stop: %s, run %s, work %s, server %s' % (time.time() - z, 'ANSWERS' if ok else 'refuses', last_run(c).get('status'), works(), server()), '' if ok else repr(out[-260:])); return ok
     at = wait(answers, 90, 5); log('FINDING', tag, 'with the server alive the agent', 'answers' if at is not None else 'does NOT answer', '%.0fs after the stop' % (time.time() - z)); result(tag + ': its own command ended', not alive(611))
+    log('FINDING', tag, 'while held, B run', 'none' if own else last_run(d).get('status'), 'processes pid ppid age name\n' + sh("%s exec $(%s ps -q | head -1) ps -eo pid,ppid,etimes,comm --no-headers" % (POD, POD)))
     if at is not None: return
     if rescue:
         rc, out = cli('crew', 'stop', 'first', js=False, t=240); q = time.time(); log('crew stop', rc); log('closed after', wait(lambda: not works(), 120, 1)); time.sleep(5); log('crew start', cli('crew', 'start', 'first', js=False, t=300)[0])
-    else: sh("sudo pkill -f '^/crew/shared/tm/bin/tmux'"); sh("sudo pkill -x -f 'sleep 733'"); q = time.time(); log('server alive', server())
+    else: sh("sudo pkill -x -f 'sleep 733'"); q = time.time(); time.sleep(1); log('FINDING', tag, 'only the command in the window was ended; the server', 'lives' if server() else 'ended by itself')
     at = wait(answers, 120, 2); result(tag + ': the agent answers after that', at is not None, '%.0fs after, run %s' % (time.time() - q, last_run(c).get('status')))
 def issue_crash():
     """A crash during an issue, with a detached process that outlives its command. Nobody stops the crew."""
