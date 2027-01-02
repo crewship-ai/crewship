@@ -52,7 +52,10 @@ func unclosedChat(t *testing.T, phase string, edit func(*orchestrator.RunState))
 	container := &crewLookupContainer{recoveredProbeContainer: s.container.(*recoveredProbeContainer), found: "runtime"}
 	s.container = container
 	if edit == nil {
-		delete(s.state.(*mockState).data["agent_runs"], interruptedRun) // its Delete does nothing
+		state := s.state.(*mockState) // its Delete does nothing
+		state.mu.Lock()
+		delete(state.data["agent_runs"], interruptedRun)
+		state.mu.Unlock()
 		return s, store, container
 	}
 	setRunRecord(t, s, func(r *orchestrator.RunState) { r.CrewID = "crew"; edit(r) })
