@@ -143,9 +143,6 @@ func (o *Orchestrator) followHostHelper(ctx context.Context, req AgentRunRequest
 	reader, writer := io.Pipe()
 	go func() {
 		decoder, decodeErr := runoutput.NewLineDecoder(16*1024*1024, func(line runoutput.Line) error {
-			if line.TornJSON() {
-				return nil
-			}
 			// stderr remains available through retained raw output. It must
 			// never impersonate a structured CLI result in the live parser.
 			if line.Stream != "stdout" {
@@ -371,15 +368,6 @@ func (o *Orchestrator) ReplayRetainedRun(ctx context.Context, run RunState, proj
 		return runoutput.Snapshot{}, err
 	}
 	return runoutput.ReplayHost(ctx, directory, 16*1024*1024, project, complete)
-}
-
-// ReplayRetainedRunBatches is ReplayRetainedRun with up to batch lines at once.
-func (o *Orchestrator) ReplayRetainedRunBatches(ctx context.Context, run RunState, batch int, project func([]runoutput.Line) error, complete func(runoutput.Snapshot) error) (runoutput.Snapshot, error) {
-	directory, err := o.validatedHostRunDirectory(run)
-	if err != nil {
-		return runoutput.Snapshot{}, err
-	}
-	return runoutput.ReplayHostBatches(ctx, directory, 16*1024*1024, batch, project, complete)
 }
 
 // AcknowledgeRetainedRunResult is called only after downstream history and the

@@ -13,8 +13,8 @@ import (
 // rate over the finished ones, and what it ran and spent in a window.
 type RoutineHealth struct {
 	PipelineID string
-	// Outcomes are the newest runs, oldest first: completed, failed, stopped,
-	// waiting or running.
+	// Outcomes are the newest runs, oldest first: completed, partial, failed,
+	// stopped, waiting or running.
 	Outcomes []string
 	// Runs and SpendUSD cover started_at inside the window.
 	Runs     int
@@ -22,17 +22,20 @@ type RoutineHealth struct {
 }
 
 // healthOutcome names how a run stands: a failed outcome wins over a
-// completed status, because the run did not do its job.
+// completed status, because the run did not do its job. A run that ended by
+// asking a person waits, and one that did a part of its work is no success.
 func healthOutcome(status, outcome string) string {
 	switch {
 	case status == "failed" || status == "interrupted" || outcome == "FAILED":
 		return "failed"
 	case status == "cancelled":
 		return "stopped"
-	case status == "waiting":
+	case status == "waiting" || outcome == "NEEDS_HUMAN":
 		return "waiting"
 	case status == "running" || status == "queued":
 		return "running"
+	case outcome == "PARTIAL":
+		return "partial"
 	default:
 		return "completed"
 	}

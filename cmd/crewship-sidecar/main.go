@@ -48,9 +48,6 @@ type sidecarInput struct {
 	GitHubBroker *sidecar.GitHubBrokerConfig `json:"github_broker,omitempty"`
 }
 
-// probePeerFlag starts the process that the capture probe signals.
-const probePeerFlag = "--host-capture-probe-peer"
-
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--memory-publish-v2" {
 		os.Exit(runAuthorizedMemoryPublish(os.Args[2:], func() error { return requestPublication(os.Stdin, os.Stdout) }))
@@ -71,10 +68,6 @@ func main() {
 	// proxy after flag parsing stops at an unrecognized positional command.
 	if len(os.Args) == 2 && os.Args[1] == "--host-capture-probe-v1" {
 		os.Exit(runStopProcessCommand([]string{"--probe"}, os.Stdout))
-	}
-	if len(os.Args) == 2 && os.Args[1] == probePeerFlag {
-		_, _ = io.Copy(io.Discard, os.Stdin) // until the probe ends it or lets go
-		os.Exit(0)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "run-stop-process" {
 		os.Exit(runStopProcessCommand(os.Args[2:], os.Stderr))

@@ -105,7 +105,6 @@ func (p *Provider) QualifyHostCapture(ctx context.Context, containerID string) (
 		return false, errors.New("container identity changed during host capture qualification")
 	}
 	if code != 0 || len(data) > 256 {
-		p.explainCaptureRefusal(c.ID, c.State.StartedAt, code, data)
 		return false, nil
 	}
 	sourceAfter, err := os.Stat(trusted)
@@ -120,17 +119,6 @@ func (p *Provider) QualifyHostCapture(ctx context.Context, containerID string) (
 		return false, nil
 	}
 	return true, nil
-}
-
-// explainCaptureRefusal says once for each start of a container why its runs are
-// not captured: a restart of the server then loses a reply in progress, and an
-// administrator looks for the reason here.
-func (p *Provider) explainCaptureRefusal(containerID, startedAt string, code int, output []byte) {
-	if _, said := p.captureRefused.LoadOrStore(containerID+" "+startedAt, true); said || p.logger == nil {
-		return
-	}
-	reason := strings.TrimSpace(strings.ToValidUTF8(string(output[:min(len(output), 256)]), ""))
-	p.logger.Warn("agent output is not kept through a server restart in this container", "container_id", containerID, "exit_code", code, "reason", reason)
 }
 
 // The mounted binary and each canonical ancestor must be controlled by the

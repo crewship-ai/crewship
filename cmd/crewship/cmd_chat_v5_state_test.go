@@ -75,6 +75,42 @@ func TestChatStateCmd_DescribesAStoppedRun(t *testing.T) {
 	}
 }
 
+// The run state has no word for a failed run or for a message that never ran;
+// "finished" told the person that the work was done.
+func TestChatStateCmd_DoesNotCallAFailureFinished(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state map[string]any
+		run   map[string]any
+		want  []string
+	}{
+		"time limit": {
+			map[string]any{"status": "completed", "run_id": "run_9", "last_message_id": "m_1"},
+			map[string]any{"id": "run_9", "status": "FAILED", "error_message": "The agent exceeded its time limit (1 min)."},
+			[]string{"failed", "run_9", "time limit (1 min)"},
+		},
+		"did not run": {
+			map[string]any{"status": "completed", "last_message_id": "notrun-msg_1"},
+			nil,
+			[]string{"did not run", "crewship chat c_abc123"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := covSetupCli5(t)
+			stub.OnGet("/api/v1/chats/c_abc123/messages", clitest.JSONResponse(200, map[string]any{"chat_id": "c_abc123", "messages": []any{}, "run_state": tc.state}))
+			stub.OnGet("/api/v1/runs/run_9", clitest.JSONResponse(200, tc.run))
+			out := humanOut(t, func() error { return chatStateCmd.RunE(chatStateCmd, []string{"c_abc123"}) })
+			if strings.Contains(out, "finished") {
+				t.Errorf("reported as finished: %s", out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q: %s", want, out)
+				}
+			}
+		})
+	}
+}
+
 func TestDescribeChatRunState_NamesTheCause(t *testing.T) {
 	got := describeChatRunState("c_1", &chatRunState{Status: "interrupted", InterruptCause: "server_restart"})
 	if !strings.Contains(got, "interrupted: the server restarted") {

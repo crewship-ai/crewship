@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
@@ -196,7 +195,7 @@ func (h *PipelineHandler) StepRun(w http.ResponseWriter, r *http.Request) {
 	if user := UserFromContext(r.Context()); user != nil {
 		startedBy = user.ID
 	}
-	res, err := h.runner.RunStep(orchestrator.WithCaller(r.Context()), pipeline.AgentStepRequest{
+	res, err := h.runner.RunStep(r.Context(), pipeline.AgentStepRequest{
 		WorkspaceID:  workspaceID,
 		AuthorCrewID: p.AuthorCrewID,
 		AgentSlug:    step.AgentSlug,

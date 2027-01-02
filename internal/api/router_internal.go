@@ -311,12 +311,16 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// (internal/notifyroute), nothing an agent did to the board could ever
 	// notify anyone — #1768 F1.
 	internalIssues.SetJournal(r.Journal())
+	internalIssues.SetContainer(r.keeperContainer)
 	// #1768 item 3: an @mention in an agent's comment wakes the mentioned
 	// agent through the /assign chokepoint, so it inherits the delegation
 	// depth + fan-out caps instead of getting a cap of its own. Same
 	// AssignmentHandler instance the sidecar's /assign uses.
 	if oh.assign != nil {
 		internalIssues.SetMentionDispatcher(oh.assign)
+	}
+	if missionEngineForInternal != nil {
+		internalIssues.SetMissionStarter(missionEngineForInternal)
 	}
 	r.mux.Handle("GET /api/v1/internal/issues", internalAuth(http.HandlerFunc(internalIssues.List)))
 	r.mux.Handle("GET /api/v1/internal/issues/{identifier}", internalAuth(http.HandlerFunc(internalIssues.Get)))
@@ -325,6 +329,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	r.mux.Handle("POST /api/v1/internal/issues", internalAuth(withRoutineStepEffect(r.db, "issue.create", http.HandlerFunc(internalIssues.Create))))
 	r.mux.Handle("POST /api/v1/internal/issues/authority", internalAuth(http.HandlerFunc(internalIssues.ClassifyRun)))
 	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/show", internalAuth(http.HandlerFunc(internalIssues.Show)))
+	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/start", internalAuth(http.HandlerFunc(internalIssues.StartWork)))
 	r.mux.Handle("PATCH /api/v1/internal/issues/{identifier}", internalAuth(withRoutineStepEffect(r.db, "issue.update", http.HandlerFunc(internalIssues.UpdateStatus))))
 	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/work", internalAuth(http.HandlerFunc(internalIssues.Work)))
 	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/comments", internalAuth(withRoutineStepEffect(r.db, "issue.comment", http.HandlerFunc(internalIssues.CreateComment))))

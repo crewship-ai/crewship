@@ -166,7 +166,7 @@ export function IssueOptionsMenu({
           open
           onOpenChange={(o) => { if (!o) setDialog(null) }}
           title={`Cancel ${id}?`}
-          description="The issue moves to Cancelled and stops counting as open work. You can reopen it from its status."
+          description="The issue moves to Cancelled and stops counting as open work. Agents working on it are stopped. You can reopen it from its status."
           confirmLabel="Cancel issue"
           onConfirm={async () => {
             setDialog(null)
@@ -180,7 +180,7 @@ export function IssueOptionsMenu({
           open
           onOpenChange={(o) => { if (!o) setDialog(null) }}
           title={`Delete ${id}?`}
-          description="Permanently removes this issue, its comments and attachments. This cannot be undone."
+          description="Permanently removes this issue, its comments and attachments. Agents working on it are stopped. This cannot be undone."
           destructive
           confirmLabel="Delete issue"
           onConfirm={async () => {

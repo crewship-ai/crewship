@@ -4,12 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
 // intPtr is a tiny literal-pointer helper for *int validation fields.
@@ -377,24 +374,6 @@ func TestExecutor_CtxCancelledBetweenSteps(t *testing.T) {
 	}
 	if res.ErrorMessage != "run cancelled at step s1" {
 		t.Errorf("pre-cancelled reason = %q, want a readable one that claims no progress", res.ErrorMessage)
-	}
-}
-
-// A cancelled run says that a command of its agent may still finish. The page of
-// the run reads it from the message.
-func TestExecutor_CancelledRunTellsOfALeftCommand(t *testing.T) {
-	store, resolver, cleanup := openExecutorTestDB(t)
-	defer cleanup()
-	ctx, cancel := context.WithCancel(t.Context())
-	runner := runnerFunc(func(ctx context.Context, _ AgentStepRequest) (AgentStepResult, error) {
-		cancel()
-		return AgentStepResult{}, fmt.Errorf("orchestrator: run cancelled: %w", errors.Join(ctx.Err(), orchestrator.ErrStoppedCommandMayFinish))
-	})
-	res, err := NewExecutor(store, resolver, runner, nil).RunDefinition(ctx,
-		&DSL{Name: "left", Steps: []Step{{ID: "s1", Type: StepAgentRun, AgentSlug: "a", Prompt: "p"}}},
-		RunInput{WorkspaceID: "ws_test", AuthorCrewID: "crew_a", Mode: ModeRun})
-	if err != nil || res.Status != "CANCELLED" || !strings.Contains(res.ErrorMessage, "may still finish") {
-		t.Fatalf("%+v %v", res, err)
 	}
 }
 

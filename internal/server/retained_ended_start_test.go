@@ -136,7 +136,7 @@ func TestRestartedContainerFreesTheChat(t *testing.T) {
 	}{
 		{"no final event", "exited", unfinishedReplyChatMessage, 0},
 		{"forced end", "execution_cancelled", unfinishedReplyChatMessage, 137},
-		{"output limit", "output_limit", "The agent was stopped: it wrote more output than one run may keep (64 MB). What it wrote before that is kept, and so are its files. Ask it to write long results to a file, or split the task.", 137},
+		{"output limit", "output_limit", unfinishedReplyChatMessage, 137},
 		{"lost result", "", unknownResultChatMessage, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

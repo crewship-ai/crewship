@@ -24,12 +24,11 @@ func (auth assignmentWorkAuthorizer) Authorize(ctx context.Context, a dispatch.A
 		return dispatch.Refuse("assignment input identity mismatch"), nil
 	}
 	var ws, agent, crew, task, status, agentStatus, creator, actor, actorCrew, session string
-	var cancelled sql.NullString
-	err := auth.h.db.QueryRowContext(ctx, `SELECT asn.workspace_id,asn.assigned_to_id,COALESCE(ag.crew_id,''),asn.task,asn.status,ag.status,COALESCE(asn.created_by_user_id,''),COALESCE(asn.assigned_by_id,''),COALESCE(actor.crew_id,''),COALESCE(asn.session_id,''),asn.cancel_requested_at
+	err := auth.h.db.QueryRowContext(ctx, `SELECT asn.workspace_id,asn.assigned_to_id,COALESCE(ag.crew_id,''),asn.task,asn.status,ag.status,COALESCE(asn.created_by_user_id,''),COALESCE(asn.assigned_by_id,''),COALESCE(actor.crew_id,''),COALESCE(asn.session_id,'')
  FROM assignments asn JOIN agents ag ON ag.id=asn.assigned_to_id AND ag.workspace_id=asn.workspace_id
  JOIN crews cr ON cr.id=ag.crew_id AND cr.workspace_id=ag.workspace_id JOIN workspaces w ON w.id=ag.workspace_id
  LEFT JOIN agents actor ON actor.id=asn.assigned_by_id AND actor.workspace_id=asn.workspace_id AND actor.deleted_at IS NULL
- WHERE asn.id=? AND ag.deleted_at IS NULL AND cr.deleted_at IS NULL AND w.deleted_at IS NULL`, in.AssignmentID).Scan(&ws, &agent, &crew, &task, &status, &agentStatus, &creator, &actor, &actorCrew, &session, &cancelled)
+ WHERE asn.id=? AND ag.deleted_at IS NULL AND cr.deleted_at IS NULL AND w.deleted_at IS NULL`, in.AssignmentID).Scan(&ws, &agent, &crew, &task, &status, &agentStatus, &creator, &actor, &actorCrew, &session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return dispatch.Refuse("assignment target or workspace no longer exists"), nil
 	}
@@ -42,7 +41,11 @@ func (auth assignmentWorkAuthorizer) Authorize(ctx context.Context, a dispatch.A
 	if status == "COMPLETED" || status == "FAILED" || status == "CANCELLED" {
 		return dispatch.Refuse("assignment domain already terminal"), nil
 	}
-	if cancelled.Valid {
+	stopped, err := assignmentStopped(ctx, auth.h.db, in.AssignmentID)
+	if err != nil {
+		return dispatch.Decision{}, fmt.Errorf("authorize assignment: %w", err)
+	}
+	if stopped {
 		// Allow is safe here: it only lets the runtime observe the durable cancel.
 		// RequestCancel commits cancel_requested_at on the attempt first, and
 		// MarkRuntimeRequestedTx refuses any attempt carrying it, so this

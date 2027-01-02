@@ -676,6 +676,7 @@ file descriptor 3 — never on a command line), the `GET`s included.
 | `/issues` | GET | Search / list the board (`q`, `status`, `assignee_id`, `limit`, `offset`) |
 | `/issue/{identifier}` | GET | Read one issue |
 | `/issue/{identifier}` | PATCH | Update status, priority, assignee, labels, estimate, due date |
+| `/issue/{identifier}/start` | POST | Put the agent the issue is assigned to to work on it |
 | `/issue/{identifier}/comment` | POST | Comment on the issue, recorded as the calling agent |
 | `/issue/{identifier}/link` | POST | Relate two issues, or make one a sub-issue of another |
 | `/issue/{identifier}/attachments` | GET | List the files attached to the issue (metadata only) |
@@ -685,6 +686,24 @@ file descriptor 3 — never on a command line), the `GET`s included.
 | `/issue/{identifier}/work` | POST | Hand the issue's work off (`operation_id`, `revision`, `action`, `target_id`, `note`). An agent may only `handoff_agent` or `handoff_human`, and only while it is the issue's current delegate; `take_over` and `submit` are refused as human-only |
 
 Identifiers are the human-readable ones (`ENG-42`), not row ids.
+
+### Starting an issue
+
+Creating or assigning an issue starts nobody. `POST /issue/{identifier}/start`
+(the `start_issue` tool) hands it to the agent it is assigned to, as a
+delegation: the delegate must be in the caller's crew or a connected one, the
+depth and fan-out limits above apply, and the work runs with the rights of the
+person whose request the caller is working on. The body carries an
+`operation_key`; a retry with the same key starts nothing twice.
+
+The issue must be in `BACKLOG` or `TODO`. A start is refused, and the issue
+stays as it was, when work already runs on it, when it waits for another issue,
+when a person took it over or stopped it, when the agent has no working login to
+its model, or when the caller is its own assignee. A full crew is no refusal:
+the work waits in the queue.
+
+Setting `status` to `IN_PROGRESS` on an issue of another agent that nobody works
+on answers `409` and names `start_issue`.
 
 ### Updating an issue
 

@@ -7,11 +7,21 @@ import (
 )
 
 func (s *Server) handleIssueShow(w http.ResponseWriter, r *http.Request) {
+	s.forwardIssueAction(w, r, "show")
+}
+
+// handleIssueStart hands an issue over to its assignee (POST /issue/<id>/start).
+func (s *Server) handleIssueStart(w http.ResponseWriter, r *http.Request) {
+	s.forwardIssueAction(w, r, "start")
+}
+
+// forwardIssueAction forwards an action that carries nothing but its key.
+func (s *Server) forwardIssueAction(w http.ResponseWriter, r *http.Request, action string) {
 	agentID, ok := s.issueActor(w, r)
 	if !ok {
 		return
 	}
-	ident, ok := issueIdentFromPath(w, r.URL.Path, "/show")
+	ident, ok := issueIdentFromPath(w, r.URL.Path, "/"+action)
 	if !ok {
 		return
 	}
@@ -30,5 +40,5 @@ func (s *Server) handleIssueShow(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, 500, map[string]string{"error": "request_unavailable"})
 		return
 	}
-	s.proxyIPCJSON(w, r, http.MethodPost, "/api/v1/internal/issues/"+url.PathEscape(ident)+"/show", "issue show", body)
+	s.proxyIPCJSON(w, r, http.MethodPost, "/api/v1/internal/issues/"+url.PathEscape(ident)+"/"+action, "issue "+action, body)
 }

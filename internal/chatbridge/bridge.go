@@ -2765,10 +2765,6 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 			defer cancel()
 			status, message, fields := chatOutputFailure(outputErr)
-			if errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) {
-				message += leftCommandNote
-				fields["command_may_finish"] = true
-			}
 			if auditIncomplete || logErr != nil || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
 				fields["audit_incomplete"] = true
 			}
@@ -3075,9 +3071,6 @@ func (b *Bridge) persistInBandFailureTurn(
 		message.Role = conversation.RoleSystem
 		message.RunResults = nil
 		message.Content = orchestrator.ErrRunOutputIncomplete.Error()
-		if reason != message.Content {
-			message.Content = reason + " " + message.Content // why it ended is not lost with the text
-		}
 		message.Parts = []conversation.Part{{Type: "error", Content: message.Content}}
 		err = b.convStore.Append(ctx, chatID, message)
 	}

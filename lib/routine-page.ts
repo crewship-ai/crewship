@@ -138,8 +138,10 @@ export function lastRunBars(records: RunBarInput[], n = 20): { id: string; tone:
 export function runBarTone(r: Pick<RunBarInput, "status" | "outcome">): { tone: RunBarTone; label: string } {
   if (r.outcome === "FAILED" || r.status === "failed" || r.status === "interrupted") return { tone: "bad", label: "Could not finish" }
   if (r.status === "waiting" || r.outcome === "NEEDS_HUMAN") return { tone: "warn", label: "Waiting for a person" }
-  if (r.status === "running" || r.status === "queued") return { tone: "info", label: "Running" }
+  if (r.status === "queued") return { tone: "info", label: "Waiting to start" }
+  if (r.status === "running") return { tone: "info", label: "Running" }
   if (r.status === "cancelled") return { tone: "mut", label: "Stopped" }
+  if (r.outcome === "PARTIAL") return { tone: "warn", label: "Partially completed" }
   if (r.outcome === "NO_CHANGE") return { tone: "mut", label: "Nothing changed" }
   return { tone: "ok", label: "Completed" }
 }

@@ -29,21 +29,8 @@ type replayAcknowledgement struct {
 // not make external side effects transactional. complete has the same contract
 // for the terminal sequence and is called only after full prefix validation.
 func ReplayHost(ctx context.Context, dir string, maxLineBytes int, project func(Line) error, complete func(Snapshot) error) (Snapshot, error) {
-	if project == nil {
-		return Snapshot{}, errors.New("replay requires line and terminal projections")
-	}
-	return ReplayHostBatches(ctx, dir, maxLineBytes, 1, func(lines []Line) error { return project(lines[0]) }, complete)
-}
-
-// maxReplayBatchBytes bounds the output that one batch holds in memory.
-const maxReplayBatchBytes = 1024 * 1024
-
-// ReplayHostBatches is ReplayHost with up to batch lines for each call of
-// project and each synced acknowledgement. The same contract holds for every
-// line of a batch: a crash in between delivers all of them again.
-func ReplayHostBatches(ctx context.Context, dir string, maxLineBytes, batch int, project func([]Line) error, complete func(Snapshot) error) (Snapshot, error) {
 	var snapshot Snapshot
-	if project == nil || complete == nil || batch < 1 {
+	if project == nil || complete == nil {
 		return snapshot, errors.New("replay requires line and terminal projections")
 	}
 	if err := validateHostDirectory(dir); err != nil {
@@ -54,10 +41,10 @@ func ReplayHostBatches(ctx context.Context, dir string, maxLineBytes, batch int,
 		return snapshot, err
 	}
 	defer release()
-	return replayHostLocked(ctx, dir, maxLineBytes, batch, project, complete)
+	return replayHostLocked(ctx, dir, maxLineBytes, project, complete)
 }
 
-func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, project func([]Line) error, complete func(Snapshot) error) (Snapshot, error) {
+func replayHostLocked(ctx context.Context, dir string, maxLineBytes int, project func(Line) error, complete func(Snapshot) error) (Snapshot, error) {
 	if err := cleanupHostTemps(dir); err != nil {
 		return Snapshot{}, err
 	}
@@ -69,24 +56,6 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 	var sequence uint64
 	var prefixHash string
 	verifiedAck := ack.Sequence == 0
-	var held []Line
-	var heldBytes int
-	var heldHash string // of the prefix that ends with the last held line
-	flush := func() error {
-		if len(held) == 0 {
-			return nil
-		}
-		if err := project(held); err != nil {
-			return err
-		}
-		last := held[len(held)-1]
-		next := replayAcknowledgement{Version: 1, Sequence: last.Sequence, Index: last.Index, Hash: heldHash}
-		if err := writeReplayAcknowledgement(dir, next); err != nil {
-			return err
-		}
-		ack, held, heldBytes = next, nil, 0
-		return nil
-	}
 	decoder, err := NewLineDecoder(maxLineBytes, func(line Line) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -97,11 +66,15 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 		if ack.Terminal {
 			return errors.New("retained source extended after terminal acknowledgement")
 		}
-		held, heldBytes, heldHash = append(held, line), heldBytes+len(line.Data), prefixHash
-		if len(held) < batch && heldBytes < maxReplayBatchBytes {
-			return nil
+		if err := project(line); err != nil {
+			return err
 		}
-		return flush()
+		next := replayAcknowledgement{Version: 1, Sequence: line.Sequence, Index: line.Index, Hash: prefixHash}
+		if err := writeReplayAcknowledgement(dir, next); err != nil {
+			return err
+		}
+		ack = next
+		return nil
 	})
 	if err != nil {
 		return Snapshot{}, err
@@ -142,9 +115,6 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 				}
 				return nil
 			}
-			if err = flush(); err != nil {
-				return err
-			}
 			if err = complete(snapshot); err != nil {
 				return err
 			}
@@ -157,9 +127,6 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 		return nil
 	})
 	if err != nil {
-		return Snapshot{}, err
-	}
-	if err = flush(); err != nil {
 		return Snapshot{}, err
 	}
 	if !verifiedAck || ack.Sequence > sequence {
@@ -290,7 +257,7 @@ func CollectHost(ctx context.Context, dir string, cutoff time.Time) (bool, error
 		}
 		// Verify the source before atomically moving it out of the replay path.
 		// The rename makes collection resumable after a crash between unlinks.
-		snapshot, err := replayHostLocked(ctx, dir, 16*1024*1024, 1, func([]Line) error { return errors.New("retention encountered unacknowledged output") }, func(Snapshot) error { return errors.New("retention encountered unacknowledged terminal") })
+		snapshot, err := replayHostLocked(ctx, dir, 16*1024*1024, func(Line) error { return errors.New("retention encountered unacknowledged output") }, func(Snapshot) error { return errors.New("retention encountered unacknowledged terminal") })
 		if err != nil {
 			return false, err
 		}
