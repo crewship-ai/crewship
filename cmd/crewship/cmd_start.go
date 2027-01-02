@@ -2157,6 +2157,9 @@ func initProviders(ctx context.Context, cfg *config.Config, gate provider.Admiss
 		if err != nil {
 			return nil, fmt.Errorf("init localfs provider: %w", err)
 		}
+		if n, err := fs.RemoveUnfinishedSaves(); err != nil || n > 0 {
+			logger.Info("removed the temporary files of unfinished saves", "count", n, "error", err)
+		}
 		deps.Storage = fs
 	default:
 		// Unlike Container and State next door, an unrecognised storage

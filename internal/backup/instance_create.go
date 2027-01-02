@@ -1072,6 +1072,12 @@ func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *sta
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if store == StoreOutput && p != srcAbs && safepath.IsUnfinishedSave(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
 			for _, s := range skip {
 				if s != "" && p == s {
