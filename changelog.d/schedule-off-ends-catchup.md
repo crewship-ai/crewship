@@ -1,1 +1,1 @@
-- **Switching a routine schedule off also ends its catch-up.** With the `all` policy the missed runs went on after the schedule was switched off or removed. Only the run already at work finishes now.
+- **Switching a routine schedule off also ends its catch-up.** With the `all` policy the missed runs went on after the schedule was switched off. Only the run already at work finishes now.
