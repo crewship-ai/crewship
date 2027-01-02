@@ -24,6 +24,9 @@ vi.mock("sonner", () => ({
   },
 }))
 
+const member = vi.hoisted(() => ({ role: "MEMBER" }))
+vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: member.role, abilities: { can: () => true }, hasCapability: () => true, loading: false }) }))
+
 import { KindActions } from "../kind-actions"
 
 const ACTIONS = [
@@ -269,5 +272,15 @@ describe("a resolved card", () => {
     expect(rec).toHaveTextContent("asg_2")
     expect(rec).toHaveTextContent("#14")
     expect(screen.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument()
+  })
+})
+
+describe("who may answer an agent", () => {
+  afterEach(() => { member.role = "MEMBER"; cleanup() })
+  it.each([["MEMBER", true], ["VIEWER", false]])("a %s sees Answer: %s", (role, shown) => {
+    member.role = role
+    render(<KindActions item={card()} onAct={vi.fn()} onRefresh={vi.fn()} />)
+    expect(screen.queryByRole("button", { name: "Answer" }) !== null).toBe(shown)
+    expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeNull()
   })
 })
