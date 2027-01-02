@@ -73,8 +73,8 @@ describe("Stop for a message that waits for the crew's environment", () => {
   it("ends when the message runs after the build", () => {
     const f = waiting()
     begin(5)
-    expect(f.result.current.waitingForBuild).toBe(false)
     event(6, "text", "Hi")
+    expect(f.result.current.waitingForBuild).toBe(false)
     event(7, "done", "", { message_id: "a1" })
     expect(f.result.current.waitingForBuild).toBe(false)
   })
@@ -103,5 +103,54 @@ describe("Stop for a message that waits for the crew's environment", () => {
     expect(f.result.current.waitingForBuild).toBe(false)
     act(() => f.result.current.stopGeneration())
     expect(stops()).toHaveLength(0)
+  })
+
+  // Stop can reach the server before the message is kept for after the build: nothing was stopped, and it still waits.
+  it("stays when the Stop found the send just ended, and can be sent again", () => {
+    const f = waiting()
+    act(() => f.result.current.stopGeneration())
+    answer(false, "run_ended_without_cancellation")
+    expect(f.result.current.stopping).toBe(false)
+    expect(f.result.current.isStreaming).toBe(false)
+    expect(f.result.current.waitingForBuild).toBe(true)
+    act(() => f.result.current.stopGeneration())
+    answer(true)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    expect(f.result.current.turns.map(turn => [turn.role, turn.turnState])).toEqual([["user", undefined], ["assistant", "cancelled"]])
+  })
+
+  it("ends when the server knows of nothing that waits", () => {
+    const f = waiting()
+    act(() => f.result.current.stopGeneration())
+    answer(false, "no_active_run")
+    expect(f.result.current.waitingForBuild).toBe(false)
+  })
+
+  it("does not come back after a run that began while the Stop was not taken", () => {
+    const f = waiting()
+    act(() => f.result.current.stopGeneration())
+    begin(5)
+    event(6, "text", "Hi")
+    answer(false, "stop_not_taken")
+    expect(f.result.current.waitingForBuild).toBe(false)
+    event(7, "done", "", { message_id: "a1" })
+    expect(f.result.current.waitingForBuild).toBe(false)
+    expect(f.result.current.isStreaming).toBe(false)
+  })
+
+  it("stays when a teammate writes meanwhile, and leaves their notice alone", () => {
+    const f = waiting()
+    begin(5)
+    event(6, "user_message", "Me too", { author_user_id: "someone-else", message_id: "m2" })
+    event(7, "crew_provisioning", "Their message will run automatically.", { crew_id: "c", status: "running" })
+    event(8, "done")
+    expect(f.result.current.waitingForBuild).toBe(true)
+    act(() => f.result.current.stopGeneration())
+    answer(true)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    expect(f.result.current.turns.map(turn => [turn.role, turn.turnState, turn.parts[0]?.content])).toEqual([
+      ["user", undefined, "Hello"], ["assistant", "cancelled", undefined],
+      ["user", undefined, "Me too"], ["system", undefined, "Their message will run automatically."],
+    ])
   })
 })

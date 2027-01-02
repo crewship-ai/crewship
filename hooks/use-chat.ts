@@ -730,6 +730,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const setBuildWait = useCallback((waits: boolean) => { buildWaitRef.current = waits; setBuildWaitValue(waits) }, [])
   // Whether the chat's newest message is this person's: a teammate's wait is not theirs to stop.
   const lastMessageMineRef = useRef(true)
+  // The notices of this person's own waiting messages: Stop takes back those, not a teammate's.
+  const ownBuildNoticesRef = useRef(new Set<string>())
+  // A run has begun and its first event will tell whose: a teammate's starts with their message.
+  const runJustBegunRef = useRef(false)
   const stopPendingRef = useRef(false)
   const stopRequestRef = useRef<{
     id: string
@@ -743,6 +747,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     timer: ReturnType<typeof setTimeout>
     /** Whether this page was streaming when Stop was pressed. */
     wasStreaming: boolean
+    /** The message that waited for the environment has begun to run since. */
+    waitEnded?: boolean
   } | null>(null)
   // The run going on now. runState keeps the previous run's ID after run_begin,
   // which names no run, so that ID alone cannot say which run a Stop is for.
@@ -983,6 +989,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     currentRunRef.current = { begun: false }
     endedRunRef.current = undefined
     lastMessageMineRef.current = true
+    runJustBegunRef.current = false
+    ownBuildNoticesRef.current.clear()
     setBuildWait(false)
     setRunStateValue(null)
     setModelRetry(null)
@@ -1733,10 +1741,17 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // carrying the crew_id so the chat surface can render the same
       // build progress card the toolbar popover shows. Replaces the
       // legacy red "Run `crewship crew provision …` first" error.
+      const id = uuid()
+      // A teammate's build leaves this person's own wait as it is.
+      if (lastMessageMineRef.current) {
+        const waits = metadata?.status !== "failed"
+        if (waits) ownBuildNoticesRef.current.add(id)
+        setBuildWait(waits)
+      }
       setTurns((prev) => [
         ...prev,
         {
-          id: uuid(),
+          id,
           role: "system",
           parts: [
             {
@@ -1752,7 +1767,6 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         },
       ])
       setIsStreaming(false)
-      setBuildWait(metadata?.status !== "failed" && lastMessageMineRef.current)
     },
     [setBuildWait],
   )
@@ -1842,6 +1856,15 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const applyChatEvent = useCallback(
     (eventType: StreamEventType | undefined, content: string, metadata?: Record<string, unknown>) => {
       streamProgressAtRef.current = Date.now()
+      if (runJustBegunRef.current) {
+        runJustBegunRef.current = false
+        const author = eventType === "user_message" ? metadata?.author_user_id : undefined
+        // Not a teammate's message: the build is over and the waiting message runs. A Stop under way still settles it.
+        if (typeof author !== "string" || author === currentUserIdRef.current) {
+          if (stopRequestRef.current) stopRequestRef.current.waitEnded = true
+          else setBuildWait(false)
+        }
+      }
       const controlRun = typeof metadata?.run_id === "string" ? metadata.run_id : undefined
       if (((eventType === "result" || eventType === "done") && (canonicalActiveRef.current || metadata?.event_contract_version === 1))
         || (eventType === "system" && (metadata?.event_contract_version === 1 || (controlRun && canonicalRef.current.has(controlRun))))) {
@@ -1896,7 +1919,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         case "message_saved": handleStoppedReplySaved(metadata); break
         case "error": {
           // The message could not be kept for after the build.
-          if (metadata?.reason === "queue_unavailable") setBuildWait(false)
+          if (metadata?.reason === "queue_unavailable" && lastMessageMineRef.current) setBuildWait(false)
           const saved = notRunMessage(metadata)
           const refused = saved && !metadata?.client_message_id ? undefined : refusedSend(metadata?.client_message_id)
           const isOwn = !!own && refused?.clientMessageId === own.clientMessageId
@@ -2103,8 +2126,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }
     setTurns((prev) => {
       let stopped = false
-      // The notice says the message will run after the build. It will not any more.
-      const shown = waited ? prev.filter(turn => turn.parts[0]?.type !== "crew_provisioning" || turn.parts[0].metadata?.status === "failed") : prev
+      // The notice says the message will run after the build. It will not any more, and shows as stopped there.
+      const own = waited ? prev.filter(turn => ownBuildNoticesRef.current.has(turn.id)) : []
+      const notice = own.at(-1)
+      const shown = !notice ? prev : prev.filter(turn => turn === notice || !own.includes(turn)).map((turn): ChatTurn => turn === notice
+        ? { id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() } : turn)
       const next = shown.map((turn): ChatTurn => {
         if (turn.role !== "assistant" || !turn.isStreaming || (turn.turnState && terminalTurn(turn.turnState))) return turn
         stopped = true
@@ -2112,20 +2138,22 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       })
       // Stop can precede the first legacy status/text frame after our send.
       // A completed assistant turn or idle conversation must not gain a note.
-      if (!stopped && localRequestPending && shown.at(-1)?.role === "user") {
+      if (!stopped && !notice && localRequestPending && shown.at(-1)?.role === "user") {
         next.push({ id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() })
       }
       return next
     })
   }, [])
 
-  const settleStopRequest = useCallback((id: string, cancelled: boolean, stopState?: ChatStopState, notTaken = false) => {
+  const settleStopRequest = useCallback((id: string, cancelled: boolean, stopState?: ChatStopState, reason?: unknown) => {
+    const notTaken = reason === "stop_not_taken"
     if (stopRequestRef.current?.id !== id) return
     const pending = clearStopRequest()
     const current = runStateRef.current
     const target = pending?.target
     const waited = buildWaitRef.current
-    if (!notTaken) setBuildWait(false)
+    // A Stop that reached nothing leaves the message waiting, unless it runs by now or the server knows of none.
+    if (cancelled || pending?.waitEnded || reason === "no_active_run") setBuildWait(false)
     // The transcript can advance while the same run is still streaming.
     // Only a terminal update, two distinct run IDs or a later run_begin supersede this Stop.
     const differentRun = !!pending && (pending.beginsLeft < 0 ||
@@ -2250,7 +2278,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         const payload = typeof msg.payload === "object" && msg.payload
         if (payload && payload.session_id === sessionId && typeof payload.request_id === "string" && typeof payload.cancelled === "boolean") {
           const stopState = stopStateOfReason(payload.reason)
-          settleStopRequest(payload.request_id, payload.cancelled, stopState, payload.reason === "stop_not_taken")
+          settleStopRequest(payload.request_id, payload.cancelled, stopState, payload.reason)
         }
         return
       }
@@ -2355,8 +2383,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           // Once the run being stopped is done, any later run_begin is another run's.
           const stop = stopRequestRef.current
           if (stop) stop.beginsLeft = stop.done ? -1 : stop.beginsLeft - 1
-          // The build is over, or a further message is on its way. A Stop under way still settles the wait.
-          if (!stop) setBuildWait(false)
+          runJustBegunRef.current = true
           // What was stopped here is over: this is another run, started from
           // the queue or from another tab, and its message and reply show.
           cancelledRef.current = false
@@ -2503,7 +2530,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       ingestChatEvent(envSeq, eventType, content, metadata)
     },
     [
-      setBuildWait, dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
+      dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
       sessionId,
       isCurrentAuthority,
       applyServerRunState,
