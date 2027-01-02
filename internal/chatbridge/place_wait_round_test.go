@@ -254,14 +254,29 @@ func TestStopWaiting_PausesOwnQueuedMessages(t *testing.T) {
 		}
 	}
 	stop("user-1", "")
-	mine, err := b.EnqueueIfBusy(t.Context(), "user-1", "chat-b", "mine", optIn)
-	if err != nil || mine.ItemID == "" {
-		t.Fatalf("the full crew did not queue the message: %+v, %v", mine, err)
+	// The crew is full: a new message goes to the chat's queue.
+	send := func(userID, text string) chatqueue.Item {
+		t.Helper()
+		var queued *ws.MessageQueued
+		if err := b.HandleChatMessage(t.Context(), userID, "chat-b", text, func(ws.ChatEvent) {}, optIn); !errors.As(err, &queued) {
+			t.Fatalf("send to a full crew: %v, want it queued", err)
+		}
+		var found chatqueue.Item
+		waitForWithin(t, independentAgentWait, "the message to wait in the queue", func() bool {
+			items, err := q.List(t.Context(), "chat-b")
+			if err != nil || b.runInFlight("chat-b") {
+				return false
+			}
+			for _, it := range items {
+				if it.Content == text && it.State == chatqueue.StateQueued {
+					found = it
+				}
+			}
+			return found.ID != ""
+		})
+		return found
 	}
-	theirs, err := b.EnqueueIfBusy(t.Context(), "user-2", "chat-b", "theirs", optIn)
-	if err != nil || theirs.ItemID == "" {
-		t.Fatal(theirs, err)
-	}
+	mine, theirs := send("user-1", "mine"), send("user-2", "theirs")
 	// Somebody's run goes on in the chat: a stop that is not theirs changes nothing.
 	b.tryMarkRunStart("chat-b")
 	stop("user-1", "")
@@ -273,18 +288,18 @@ func TestStopWaiting_PausesOwnQueuedMessages(t *testing.T) {
 	stop("user-1", "")
 	paused := func(when string) {
 		t.Helper()
-		if it, err := q.Get(t.Context(), "chat-b", mine.ItemID); err != nil || it.State != chatqueue.StatePaused || it.Content != "mine" || userTurns(t, conv, "mine") != 0 {
+		if it, err := q.Get(t.Context(), "chat-b", mine.ID); err != nil || it.State != chatqueue.StatePaused || it.Content != "mine" || userTurns(t, conv, "mine") != 0 {
 			t.Errorf("%s: %+v, %v", when, it, err)
 		}
 	}
 	paused("after the stop")
-	if it, err := q.Get(t.Context(), "chat-b", theirs.ItemID); err != nil || it.State != chatqueue.StateQueued {
+	if it, err := q.Get(t.Context(), "chat-b", theirs.ID); err != nil || it.State != chatqueue.StateQueued {
 		t.Errorf("another person's message: %+v, %v", it, err)
 	}
 	door.open.Store(true)
 	b.WakeAgentMailbox("agent-2")
 	waitForWithin(t, independentAgentWait, "the other person's message to run", func() bool {
-		_, err := q.Get(t.Context(), "chat-b", theirs.ItemID)
+		_, err := q.Get(t.Context(), "chat-b", theirs.ID)
 		return errors.Is(err, chatqueue.ErrNotFound) && c.runs.Load() == 1 && !b.runInFlight("chat-b")
 	})
 	paused("with a free place")
