@@ -24,6 +24,10 @@ Scoped to the selected agent or crew container:
 | **Files** | Browse + edit the agent's home dir or the crew's shared tree |
 | **Logs** | An agent's container log (agents only) |
 
+Closing the terminal ends its shell and every command still running in it, also one started with `nohup`. So does a lost connection, even a short one. Opening it again starts a new shell. To leave a command running, type `exit` after starting it in the background, or start it with `setsid`. The crew then counts as busy until that command ends, and a change of its allowed domains or image waits for it. Agents and other open terminals are not affected.
+
+Two cases still leave the shell behind, and with it a busy crew: a host that runs Podman as root with AppArmor, as on Ubuntu, and a shell you replaced, for example with `exec zsh`. Type `exit` before you close the terminal there. If you did not, stop and start the crew.
+
 Messages from teammates are on the agent's **Overview**; a crew's containers, image and services are on its **Environment** tab.
 
 ## CLI parity

@@ -503,6 +503,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var execCmd []string
 	var execEnv []string
 	var workingDir string
+	marker := newShellMarker()
 
 	switch init.Mode {
 	case "attach":
@@ -571,7 +572,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		execCmd = []string{"tmux", "attach", "-t", tmuxSession}
+		// Ending this client only detaches it: the agent belongs to the tmux
+		// server, which has a session of its own.
+		execCmd = []string{"sh", "-c", `tmux attach -t "$1"; exit $?`, marker, tmuxSession}
 		execEnv = []string{"TERM=xterm-256color"}
 		workingDir = ""
 
@@ -597,7 +600,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A login shell would reset it via /etc/profile; a private PATH here
 		// also hid mise tools. Inherit the runtime contract, without any
 		// agent-run environment (which may contain scoped credentials).
-		execCmd = []string{"/bin/bash", "-i"}
+		// With -s the marker is only an argument, see endShellScript.
+		execCmd = []string{"/bin/bash", "-i", "-s", marker}
 		execEnv = []string{
 			"TERM=xterm-256color",
 			"HOME=/home/agent",
@@ -625,6 +629,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError("failed to start shell: " + err.Error())
 		return
 	}
+	defer h.endShell(r.Context(), containerName, execResult.ExecID, marker)
 	defer execResult.Conn.Close()
 	if !current(r.Context()) {
 		return
