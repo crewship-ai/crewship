@@ -547,21 +547,10 @@ func (h *IssueHandler) Stop(w http.ResponseWriter, r *http.Request) {
 			stopConflict = true
 			return errIssueStopConflict
 		}
-		if err := cancelParkedIssueRoutinesTx(r.Context(), tx, missionID, now); err != nil {
-			return err
-		}
-		// Cancel running/pending tasks
-		if _, err := tx.ExecContext(r.Context(), `
-			UPDATE mission_tasks SET status = 'CANCELLED', updated_at = ? WHERE mission_id = ? AND status IN ('PENDING', 'IN_PROGRESS', 'BLOCKED')`,
-			now, missionID); err != nil {
-			return err
-		}
-
-		// Signal the live assignment(s) for this issue — see assignmentMatch
-		// (issue_handler_hard_stop.go) for why mission_id is matched
-		// directly with a chat_id/group_id fallback.
+		// See assignmentMatch (issue_handler_hard_stop.go) for why mission_id
+		// is matched directly with a chat_id/group_id fallback.
 		var terr error
-		cancelTargets, terr = stampCancelRequested(r.Context(), tx, now, missionID)
+		cancelTargets, terr = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, now)
 		if terr != nil {
 			return terr
 		}

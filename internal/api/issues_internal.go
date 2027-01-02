@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/setupfail"
 	"github.com/crewship-ai/crewship/internal/untrusted"
@@ -36,7 +37,13 @@ type InternalIssueHandler struct {
 	// the feature half-works. nil = record and audit, dispatch nothing.
 	mentionDispatch mentionDispatcher
 	missionStarter  MissionStarter
+	// container reaches the process of a run that has no work record when its
+	// issue is cancelled; see IssueHandler.container.
+	container provider.ContainerProvider
 }
+
+// SetContainer wires the crew container runtime.
+func (h *InternalIssueHandler) SetContainer(c provider.ContainerProvider) { h.container = c }
 
 // NewInternalIssueHandler creates a new InternalIssueHandler.
 func NewInternalIssueHandler(db *sql.DB, hub *ws.Hub, logger *slog.Logger) *InternalIssueHandler {
@@ -864,6 +871,7 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 	var inlineCommentID string
 	operationResult := map[string]any{"status": "ok"}
 	effectiveStatus := req.Status
+	var stopped []cancelTarget
 
 	var evs []issueEvent
 	ev := func(action issueAction, details string) {
@@ -955,6 +963,12 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 			if _, err := tx.ExecContext(r.Context(), query, args...); err != nil {
 				internalError(w, r, h.logger, "update issue", err)
 				return
+			}
+			if statusChanged && endsIssueWork(effectiveStatus) {
+				if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{agentID: req.AgentID, runID: req.AuthorRunID}, time.Now().UTC().Format(time.RFC3339)); err != nil {
+					internalError(w, r, h.logger, "stop the work of a cancelled issue", err)
+					return
+				}
 			}
 			// After the write, so a new assignee counts; a refusal rolls back.
 			// A routine step keeps its own meaning of the status.
@@ -1067,7 +1081,9 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 		broadcastIssueCardInvalidations(r.Context(), h.db, h.hub, req.WorkspaceID, missionID, false)
 	}
 
-	h.mutationDelivery().drainCommittedIssueMutation(req.WorkspaceID)
+	delivery := h.mutationDelivery()
+	delivery.drainCommittedIssueMutation(req.WorkspaceID)
+	delivery.hardStopTargets(r.Context(), req.WorkspaceID, ident, stopped)
 	broadcastWorkspaceEvent(h.hub, req.WorkspaceID, "issue.updated", map[string]string{"id": missionID, "identifier": ident})
 
 	// Mirrors the human PATCH's issue.status_changed broadcast (#2257,

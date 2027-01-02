@@ -125,11 +125,7 @@ func (r *Router) restrictedIssueDeletion(w http.ResponseWriter, req *http.Reques
 			return
 		}
 	}
-	if _, err = tx.ExecContext(req.Context(), `PRAGMA defer_foreign_keys = ON`); err != nil {
-		guestIssueError(w, err)
-		return
-	}
-	if _, err = tx.ExecContext(req.Context(), `UPDATE assignments SET issue_execution_id=NULL WHERE issue_execution_id IN (SELECT id FROM issue_executions WHERE mission_id=?)`, issue.ID); err != nil {
+	if err = releaseIssueExecutionRefsTx(req.Context(), tx, `SELECT ?`, issue.ID); err != nil {
 		guestIssueError(w, err)
 		return
 	}

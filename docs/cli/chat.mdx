@@ -52,7 +52,8 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat export <chat-id>` | Write the transcript as Markdown — the chat's Export dialog. `-o file.md` writes it atomically. |
 | `chat retry <chat-id>` | Resend the last message for a fresh answer — Regenerate. Alias: `regenerate`. |
 | `chat edit <chat-id> -m <text>` | Send a corrected version of your message and stream the answer — Edit and resend. |
-| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. Exits non-zero when the server did not take the stop, and `0` when nothing was running. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. Also stops a reply a server restart left behind (its author, or a workspace OWNER or ADMIN). |
+| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. Exits non-zero when the server did not take the stop, and `0` when nothing was running. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. Also stops a reply a server restart left behind (its author, or a workspace OWNER or ADMIN). Agents it handed work to go on; the command names those not finished yet. |
+| `chat stop-handed <work-id>` | Stop one piece of work a chat handed to another agent. `chat stop` lists the IDs. Needs `MANAGER` or above. |
 | `chat answer-again <chat-id>` | Answer the last message again; the earlier answer stays as a version (Chat v5 Answer again). |
 | `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
@@ -787,6 +788,18 @@ SIGTERM degrades the same way: it keeps the output, prints
 ```bash
 crewship chat stop c_abc123
 crewship chat stop c_abc123 --wait
+```
+
+### `chat stop-handed <work-id>`
+
+Stops one piece of work that the agent of a chat handed to another agent, and
+nothing else that agent does (`POST /api/v1/assignments/{assignmentId}/stop`).
+`chat stop` prints the ID of each one that is not finished. Work that waits
+never starts; a running agent may take a moment to end. Needs `MANAGER` or
+above. Work that belongs to an issue is refused; use `crewship issue stop`.
+
+```bash
+crewship chat stop-handed a_abc123
 ```
 
 ### `chat stream <chat-id>`
