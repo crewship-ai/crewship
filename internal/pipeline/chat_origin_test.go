@@ -23,14 +23,14 @@ func TestRoutineChildUnconfirmedDetachedRunIsNotRecordedTerminal(t *testing.T) {
 	resolver := &orchCovResolver{}
 	runner := &OrchestratorRunner{resolver: resolver}
 	for _, unsettled := range []error{orchestrator.ErrDetachedStillRunning, orchestrator.ErrHostCaptureUnconfirmed} {
-		if err := runner.recordChildTerminal(t.Context(), "child", fmt.Errorf("wrapped: %w", unsettled)); err != nil {
+		if err := runner.recordChildTerminal(t.Context(), "child", fmt.Errorf("wrapped: %w", unsettled), "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(resolver.terminalStatuses) != 0 {
 		t.Fatal("unconfirmed detached run ended")
 	}
-	if err := runner.recordChildTerminal(t.Context(), "child", nil); err != nil {
+	if err := runner.recordChildTerminal(t.Context(), "child", nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(resolver.terminalStatuses) != 1 || resolver.terminalStatuses[0] != "COMPLETED" {
@@ -45,11 +45,11 @@ func TestRoutineChildOfACancelledRunIsCancelled(t *testing.T) {
 	runner := &OrchestratorRunner{resolver: resolver}
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := fmt.Errorf("run cancelled: %w", context.Canceled)
-	if err := runner.recordChildTerminal(ctx, "child", ended); err != nil {
+	if err := runner.recordChildTerminal(ctx, "child", ended, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	if err := runner.recordChildTerminal(ctx, "child", ended); err != nil {
+	if err := runner.recordChildTerminal(ctx, "child", ended, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := fmt.Sprint(resolver.terminalStatuses); got != "[FAILED CANCELLED]" {

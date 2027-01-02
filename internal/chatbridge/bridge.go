@@ -2527,6 +2527,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	var observedTerminalAfterStop bool
 	req.ObservedTerminalAfterStop = func() { observedTerminalAfterStop = true }
 	req.CapturedExit = func(at string) { capturedCompletedAt = at }
+	var observedEnd string
+	req.ObservedEnd = func(at string) { observedEnd = at }
 	// OnExecStarted runs only after a successful provider exec. This measures
 	// transport startup, not the CLI inside a possible shell wrapper.
 	req.OnExecStarted = func(string) { launch.mark("exec_started", "run_id", runID) }
@@ -2575,14 +2577,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 
 	updateRun := func(ctx context.Context, id, status string, exitCode *int, message *string, metadata map[string]interface{}) error {
 		ctx = chatWork.completionContext(ctx, runErr)
-		if capturedCompletedAt == "" {
-			return b.resolver.UpdateRun(ctx, id, status, exitCode, message, metadata)
-		}
-		updater, ok := b.resolver.(CompletionTimeUpdater)
-		if !ok {
-			return errors.New("resolver cannot retain captured completion time")
-		}
-		return updater.UpdateRunWithCompletion(ctx, id, status, exitCode, message, metadata, capturedCompletedAt)
+		return UpdateEndedRun(ctx, b.resolver, id, status, exitCode, message, metadata, capturedCompletedAt, observedEnd)
 	}
 
 	// Bill the ledger before branching on runErr, the way the scheduler does.
