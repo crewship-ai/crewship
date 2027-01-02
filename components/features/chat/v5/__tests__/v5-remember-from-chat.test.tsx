@@ -156,6 +156,42 @@ describe("Remember from this chat · card", () => {
     expect(screen.getByRole("button", { name: "Save 2 to memory" })).toBeInTheDocument()
   })
 
+  // A mouse click on Save keeps the focus in the field, so no Enter and no blur comes first.
+  const sentItems = () => JSON.parse(String(api.fetch.mock.calls.find(([, init]) => init?.method === "POST")?.[1]?.body ?? "{}")).items
+  const clickWithMouse = (name: string) => {
+    const button = screen.getByRole("button", { name })
+    fireEvent.mouseDown(button); fireEvent.mouseUp(button); fireEvent.click(button)
+  }
+  const edit = (line: string, value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: line }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit what Scout should remember" }), { target: { value } })
+  }
+
+  it.each([
+    ["the edited text", "Pavel prefers short tables.", "Save 2 to memory", ["The weekly report goes out on Mondays at 8:00.", "Pavel prefers short tables."]],
+    ["not an emptied line", "  ", "Save 1 to memory", ["The weekly report goes out on Mondays at 8:00."]],
+    ["not a line that became a secret", "api_key=" + "abc123xyz", "Save 1 to memory", ["The weekly report goes out on Mondays at 8:00."]],
+  ])("Save with the mouse during an edit sends %s", async (_name, value, button, want) => {
+    api.fetch.mockImplementation((_url: string, init?: RequestInit) => init?.method ? respond({ error: "stop here" }, 500) : respond({ saves: [] }, 200))
+    mountCard()
+    edit("Pavel prefers tables over prose.", value)
+    clickWithMouse(button)
+    await waitFor(() => expect(sentItems()).toBeDefined())
+    expect(sentItems().map((item: { text: string }) => item.text)).toEqual(want)
+  })
+
+  it("Save with the mouse does not send a removed line, and sends one just added", async () => {
+    api.fetch.mockImplementation((_url: string, init?: RequestInit) => init?.method ? respond({ error: "stop here" }, 500) : respond({ saves: [] }, 200))
+    mountCard()
+    edit("Pavel prefers tables over prose.", "changed")
+    fireEvent.click(within(screen.getAllByTestId("v5-memory-row")[1]).getByRole("button", { name: "Remove this line" }))
+    fireEvent.click(screen.getByRole("button", { name: "Add your own" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit what Scout should remember" }), { target: { value: "Invoices use net-30." } })
+    clickWithMouse("Save 2 to memory")
+    await waitFor(() => expect(sentItems()).toBeDefined())
+    expect(sentItems().map((item: { text: string }) => item.text)).toEqual(["The weekly report goes out on Mondays at 8:00.", "Invoices use net-30."])
+  })
+
   it("saves the chosen lines in one request, then offers Undo and Open memory", async () => {
     const ctx = memoryCtx()
     api.fetch.mockImplementation((url: string, init?: RequestInit) => {

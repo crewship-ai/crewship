@@ -172,18 +172,17 @@ func TestOpencodeAdapter_WriteMCPConfig_EmptyMCP_StillEmitsMemoryMCP(t *testing.
 	// native memory.* tool calls regardless of operator MCP config.
 	// Pre-PR-A this short-circuited to zero Exec calls — pin the new
 	// behaviour so a future refactor cannot silently drop memory tools.
-	fake := &adapterTestContainer{}
+	fake := &captureContainer{}
 	err := opencodeAdapter{}.WriteMCPConfig(
-		context.Background(), fake, "ct-mcp", AgentRunRequest{MemoryEnabled: true}, "/work", quietAdapterLogger(),
+		context.Background(), fake, "ct-mcp", AgentRunRequest{AgentSlug: "delta", RunID: "run-1", MemoryEnabled: true}, "/work", quietAdapterLogger(),
 	)
 	if err != nil {
 		t.Errorf("WriteMCPConfig on empty MCP = %v, want nil", err)
 	}
-	if fake.execCalls == 0 {
-		t.Fatalf("empty MCP triggered 0 Exec calls; expected ≥1 (memory MCP auto-injection)")
+	if len(fake.calls) != 1 {
+		t.Fatalf("empty MCP wrote %d files; expected opencode.json (memory MCP auto-injection)", len(fake.calls))
 	}
-	script := findScriptForPath(t, fake.execScripts, "opencode.json")
-	body := decodeBase64FromShellScript(t, script)
+	body := fake.calls[0].body
 	if !strings.Contains(body, "crewship-memory") || !strings.Contains(body, "/mcp/memory") {
 		t.Errorf("opencode empty-MCP body missing crewship-memory/mcp/memory; body=%s", body)
 	}

@@ -456,6 +456,9 @@ func planCrewRemovals(logger *slog.Logger, ctr provider.ContainerProvider, files
 			// Removing it is conservative when one grant is revoked; the next
 			// run reconstructs it from the remaining grants, never stale disk.
 			paths = append(paths, agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel)...)
+			// The same holds for the values of its MCP servers. Nothing says
+			// which file holds this credential, so all of them go.
+			paths = append(paths, agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeMCPValuesRel)...)
 		}
 		if len(paths) == 0 {
 			continue // type has no on-disk form

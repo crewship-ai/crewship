@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 // standupConvEntry holds a single peer conversation for standup formatting.
@@ -94,6 +95,27 @@ func (h *QueryHandler) fetchStandupEscalations(ctx context.Context, crewID, sinc
 	return escs, nil
 }
 
+// fenceStandup marks what people and agents wrote as data for the agent that
+// reads the report. A person's view stays plain text.
+func fenceStandup(convs []standupConvEntry, escs []standupEscEntry) {
+	for i := range convs {
+		convs[i].question = untrusted.Wrap("peer_question", convs[i].question)
+		if convs[i].response != "" {
+			convs[i].response = untrusted.Wrap("peer_answer", shortStandupText(convs[i].response))
+		}
+	}
+	for i := range escs {
+		escs[i].reason = untrusted.Wrap("escalation", escs[i].reason)
+	}
+}
+
+func shortStandupText(text string) string {
+	if len(text) > 200 {
+		return strings.ToValidUTF8(text[:200], "") + "..."
+	}
+	return text
+}
+
 // formatStandupTimestamp returns a short HH:MM time or the raw string on parse failure.
 func formatStandupTimestamp(raw string) string {
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
@@ -114,11 +136,7 @@ func formatConversations(b *strings.Builder, convs []standupConvEntry) {
 		ts := formatStandupTimestamp(c.createdAt)
 		fmt.Fprintf(b, "%d. %s -> %s: \"%s\"\n", i+1, c.fromName, c.toName, c.question)
 		if c.response != "" {
-			resp := c.response
-			if len(resp) > 200 {
-				resp = resp[:200] + "..."
-			}
-			fmt.Fprintf(b, "   %s: \"%s\"\n", c.toName, resp)
+			fmt.Fprintf(b, "   %s: \"%s\"\n", c.toName, c.response)
 		}
 		suffix := ""
 		if c.escalated != 0 {
@@ -218,6 +236,13 @@ func (h *QueryHandler) Standup(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString("[CREW STANDUP]\n")
 
+	if viewer == nil {
+		fenceStandup(convs, escs)
+	} else {
+		for i := range convs {
+			convs[i].response = shortStandupText(convs[i].response)
+		}
+	}
 	formatConversations(&b, convs)
 	pending, resolved := formatEscalations(&b, escs)
 
