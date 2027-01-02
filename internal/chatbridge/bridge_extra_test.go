@@ -258,6 +258,10 @@ func TestHandleChatMessageAutoTriggersProvisioning(t *testing.T) {
 	for _, e := range events {
 		if e.Type == "crew_provisioning" {
 			sawProvisioning = true
+			// A page that opens the chat later is told the same.
+			if n := enq.attachMsg.Notice; e.Content == "" || n.Content != e.Content || n.CrewID != "crew-1" {
+				t.Errorf("attached notice = %+v, want the streamed %q", n, e.Content)
+			}
 			meta, _ := e.Metadata.(map[string]any)
 			if meta["crew_id"] != "crew-1" {
 				t.Errorf("crew_provisioning event missing crew_id: %v", meta)

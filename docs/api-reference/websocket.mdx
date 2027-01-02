@@ -304,6 +304,12 @@ server knows of no stop for, for example after a restart. Without a run-state
 provider (early boot) the payload carries only `session_id` and
 `running`/`idle`.
 
+`environment_wait` is in the answer to a resume while a saved message of the
+same user waits for the crew's environment to be built: `content` is the notice
+to show, next to `crew_id`, `crew_slug` and `status`. The message runs by itself
+later, and `cancel_message` withdraws it. Other users of the chat do not get it.
+Without the field, nothing is said about a wait.
+
 A `run_state` frame also follows `run_begin` once the run is recorded. It has only
 `session_id`, `status: "running"` and `run_id`, and no `revision`, so there is
 nothing to reload.

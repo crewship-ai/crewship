@@ -907,6 +907,26 @@ func (h *ProvisioningHandler) stopDeferredMessages(userID, chatID string) bool {
 	return found || len(withdrawn) > 0
 }
 
+// environmentWait is the notice of userID's newest message in the chat that
+// stopDeferredMessages would still find.
+func (h *ProvisioningHandler) environmentWait(userID, chatID string) (ws.EnvironmentWait, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, job := range h.jobs {
+		for i := len(job.Pending) - 1; i >= 0; i-- {
+			if msg := job.Pending[i]; msg.UserID == userID && msg.ChatID == chatID && msg.Notice.Content != "" {
+				return msg.Notice, true
+			}
+		}
+	}
+	for stop, msg := range h.resumeWaits {
+		if msg.UserID == userID && msg.ChatID == chatID && msg.Notice.Content != "" && !stop.Requested() {
+			return msg.Notice, true
+		}
+	}
+	return ws.EnvironmentWait{}, false
+}
+
 // setResumeWait says whether a resumed message waits. It is unset only while the
 // hub has the run registered.
 func (h *ProvisioningHandler) setResumeWait(stop *ws.RunStop, msg chatbridge.PendingChatMessage, waits bool) {

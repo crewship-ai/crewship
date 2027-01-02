@@ -223,6 +223,9 @@ type PendingChatMessage struct {
 	// received on the original send, so the resumed run honours the same
 	// MaxTurns / Metadata the deferred message carried.
 	Opts ws.ChatMessageOption
+	// Notice is what its sender was told about the build. A page that opens
+	// the chat later is told the same.
+	Notice ws.EnvironmentWait
 }
 
 // ProvisioningEnqueuer kicks off an asynchronous provisioning job for a crew
@@ -1637,6 +1640,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				ChatID:  chatID,
 				Content: originalContent,
 				Opts:    msgOpt,
+				Notice:  ws.EnvironmentWait{CrewID: info.CrewID, CrewSlug: info.CrewSlug, Status: status, Content: evtContent},
 			}) {
 				b.logger.Warn("could not attach deferred message to provisioning job",
 					"crew_id", info.CrewID, "chat_id", chatID)
