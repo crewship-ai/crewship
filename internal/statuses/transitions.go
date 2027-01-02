@@ -17,7 +17,7 @@ var ValidIssueTransitions = map[string][]string{
 	"IN_PROGRESS": {"REVIEW", "DONE", "FAILED", "CANCELLED", "TODO", "DUPLICATE"},
 	"REVIEW":      {"DONE", "TODO", "IN_PROGRESS", "FAILED", "CANCELLED", "DUPLICATE"},
 	"DONE":        {"BACKLOG"},
-	"FAILED":      {"BACKLOG", "TODO", "IN_PROGRESS"},
+	"FAILED":      {"BACKLOG", "TODO", "IN_PROGRESS", "CANCELLED", "DUPLICATE"},
 	"CANCELLED":   {"BACKLOG", "TODO"},
 	"DUPLICATE":   {},
 }

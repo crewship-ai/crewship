@@ -1,0 +1,1 @@
+- **A failed issue can be cancelled, and then deleted.** Cancel issue used to fail with "Invalid status transition", while Delete asked to cancel it first. The options menu now also shows why an issue cannot be deleted yet, on a phone too.
