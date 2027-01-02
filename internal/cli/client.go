@@ -574,17 +574,24 @@ func (c *Client) Delete(path string) (*http.Response, error) {
 	return c.Do("DELETE", path, nil)
 }
 
+// maxJSONResponse bounds one decoded response. A chat transcript comes whole and
+// is the largest of them; the server reads one up to the same size.
+const maxJSONResponse = 64 << 20
+
 // ReadJSON decodes a JSON response body into v and closes the body.
 func ReadJSON(resp *http.Response, v interface{}) error {
 	defer resp.Body.Close()
 	// Streaming decode straight off the (capped) body: the previous
 	// ReadAll+Unmarshal made a full []byte copy of every response before a
 	// second parse pass — at ~275 call sites, that doubled peak allocation
-	// on large list payloads. The 10 MB LimitReader stays as the safety cap;
+	// on large list payloads. The limit stays as the safety cap;
 	// a body past it fails the decode (truncated JSON) rather than silently
 	// producing a half-decoded value.
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 10<<20))
-	if err := dec.Decode(v); err != nil {
+	body := &io.LimitedReader{R: resp.Body, N: maxJSONResponse}
+	if err := json.NewDecoder(body).Decode(v); err != nil {
+		if body.N <= 0 {
+			return fmt.Errorf("the response is larger than %d MB, the most the CLI reads: %w", maxJSONResponse>>20, err)
+		}
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
