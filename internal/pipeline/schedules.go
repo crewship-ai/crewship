@@ -1390,8 +1390,11 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// next tick fires it again. That's the expected behaviour for
 	// short-interval crons; long-interval crons (daily, hourly)
 	// have plenty of headroom.
-	loc, _ := time.LoadLocation(sched.Timezone)
-	if loc == nil {
+	loc, zoneErr := time.LoadLocation(sched.Timezone)
+	if zoneErr != nil {
+		// Keep firing, but say so: the times are now UTC, not the schedule's.
+		s.logger.Warn("pipeline scheduler: unknown timezone, using UTC",
+			"schedule", sched.ID, "timezone", sched.Timezone, "error", zoneErr)
 		loc = time.UTC
 	}
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
@@ -1416,7 +1419,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// single breadcrumb so an incident review can see it.
 	if sched.NextRunAt != nil {
 		localNow := now.In(loc)
-		if missed := countMissedOccurrences(cronSched, *sched.NextRunAt, localNow); missed > 0 {
+		if missed := countMissedOccurrences(cronSched, sched.NextRunAt.In(loc), localNow); missed > 0 {
 			s.emitMissedOccurrences(ctx, sched, missed, *sched.NextRunAt, localNow)
 		}
 	}
@@ -1434,7 +1437,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// the one occurrence is still counted and surfaced via
 	// notifyMissedOccurrences so it isn't silently invisible.
 	if sched.WakePipelineID != "" {
-		dueAt := scheduleDueAt(sched, now)
+		dueAt := scheduleDueAt(sched, now).In(loc) // cron reads the zone of the time it is given
 		missed := len(missedOccurrencesSince(cronSched, dueAt, now))
 		wake := s.runWakeCheck(ctx, sched)
 		if wake.unchecked != nil {
@@ -1461,7 +1464,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// (#1422 item 2). dueAt is the occurrence that made this row due;
 	// extra is every ADDITIONAL occurrence that also came due before now
 	// (scheduler downtime, a long disable/re-enable gap, …).
-	dueAt := scheduleDueAt(sched, now)
+	dueAt := scheduleDueAt(sched, now).In(loc) // cron reads the zone of the time it is given
 	extra := missedOccurrencesSince(cronSched, dueAt, now)
 	if len(extra) == 0 {
 		// Common case: on time. Behaviour is identical regardless of
