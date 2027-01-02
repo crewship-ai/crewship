@@ -77,7 +77,8 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 		}
 		return craftNativeAgentRefusal{reason: reason}
 	}
-	if len(m.entries) >= 128 {
+	m.makeTaskRoomLocked(ctx, tx)
+	if len(m.entries) >= craftNativeAgentRoom {
 		return zero, refuse(craftNativeAgentReasonCapacity)
 	}
 	if application, ok := m.documents.resolveDocument(proof.application, proof.pin); !ok || application.application.Store.Format == mooring.NativeFormatWorkbook ||

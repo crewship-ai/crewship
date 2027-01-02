@@ -124,9 +124,10 @@ func CraftNativeChatRun(ctx context.Context) bool {
 	return v
 }
 
-// craftNativeChatRunMaxAge bounds how long a chat run's registration lingers
-// after the run is gone, so finished runs never fill the 128-entry registry.
-const craftNativeChatRunMaxAge = 2 * time.Hour
+// craftNativeChatRunCheckAge is how old a chat run's registration is before it
+// is looked up whether the run has ended, so finished runs never fill the
+// registry. A run still at work keeps its registration however long it takes.
+const craftNativeChatRunCheckAge = 10 * time.Minute
 
 // craftNativeChatRunEngineWindow bounds one engine operation of a chat run, a
 // cold open of a large Sheet included (measured 27 to 105 s under load).
@@ -846,16 +847,17 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	if made != "" {
 		e.workID += "|" + made
 	}
+	finished := m.finishedChatRuns(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pruneChatRunsLocked()
+	m.pruneChatRunsLocked(finished)
 	if known := m.runs[a.RunID]; made == "" && known != nil {
 		return known, nil
 	}
 	if known := m.created[craftCreatedKey(a.RunID, made)]; made != "" && known != nil {
 		return known, nil
 	}
-	if len(m.entries) >= 128 || m.ctx.Err() != nil {
+	if len(m.entries) >= craftNativeAgentRoom || m.ctx.Err() != nil {
 		return nil, chatRunDenied(16)
 	}
 	if made != "" {
@@ -873,9 +875,9 @@ func chatRunReach(reach string, made bool) bool {
 	return reach == runReachReferenced || made && reach == runReachCreated
 }
 
-func (m *craftNativeAgentManager) pruneChatRunsLocked() {
+func (m *craftNativeAgentManager) pruneChatRunsLocked(finished map[*craftNativeAgentEntry]bool) {
 	for id, e := range m.entries {
-		if e.chat != nil && (e.closed || time.Since(e.chat.created) > craftNativeChatRunMaxAge) {
+		if e.chat != nil && (e.closed || finished[e]) {
 			if e.chat.made {
 				m.dropCreatedLocked(e)
 				continue
