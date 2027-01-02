@@ -132,6 +132,7 @@ name as proof that it never contacts a server.
 | [ci/native-runtime.py](ci/native-runtime.md) | Explicitly approved released native GHCR digest and reviewed AppArmor host required; runs the named restricted Codex race acceptance, verifies image/binary identity and removes run-labeled containers/volumes on timeout/cancellation; no paid provider |
 | [ci/managed-environments.py](ci/managed-environments.py) | Requires preloaded `alpine:3`, `postgres:16` and `redis:7` on an isolated GitHub-hosted Docker runner. Checks synthetic fixtures for both run and pass events. Uses no provider credentials or global cleanup |
 | [api-contract/](api-contract/README.md) | API contract/fuzz checks; use its isolation, authentication and pacing instructions |
+| [test-harness/post-update.py](test-harness/post-update.py) | Run isolated post-update checks and emit JSON. Live checks require an explicit external driver. |
 | [test-harness/](test-harness/) | CLI-driven acceptance scenarios; may create and delete resources on the selected server |
 | [acceptance-macos-sleep-lock.sh](acceptance-macos-sleep-lock.sh) | Word and Sheet edit locks across a real sleep of a Mac; without `--sleep-this-mac` it only rehearses the steps |
 | [test-pages-apps.sh](test-pages-apps.sh) | Pages application acceptance checks; inspect required build/runtime setup |

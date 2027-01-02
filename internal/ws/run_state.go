@@ -99,6 +99,24 @@ func (c *Client) writeRunState(channel string, payload any) {
 	c.safeSend(data)
 }
 
+// AnnounceRun tells everybody who has the chat open the id of the run that is
+// going on. run_begin comes before the run has one, and without it an open page
+// cannot tell a run that works from one that never started. The caller is the
+// run itself, after it was recorded, so the frame always precedes its end. It
+// carries no revision: nothing in the transcript changed, and a page must not
+// reload for it.
+func (h *Hub) AnnounceRun(chatID, runID string) {
+	if runID == "" || !h.SessionRunActive(chatID) {
+		return
+	}
+	channel := "session:" + chatID
+	data, err := json.Marshal(ServerMessage{Type: "run_state", Channel: channel,
+		Payload: map[string]any{"session_id": chatID, "status": "running", "run_id": runID}})
+	if err == nil {
+		h.dispatch(channel, data, nil)
+	}
+}
+
 // PublishRunState tells everybody who has the chat open its current state.
 func (h *Hub) PublishRunState(chatID string) { h.publishRunState(chatID, nil) }
 

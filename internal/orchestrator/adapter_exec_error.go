@@ -42,8 +42,8 @@ type AdapterExecError struct {
 	// Empty when the process produced no output before exiting.
 	Output string
 	// ContainerGone is true when the crew container was positively seen not
-	// running once the process had exited: inspected as stopped or dead, or
-	// no longer present. It is the evidence that the workspace itself went
+	// running once the process had exited: inspected as stopping, stopped or
+	// dead, or no longer present. It is the evidence that the workspace itself went
 	// away under the run (a kill, a stop, an out-of-memory kill of the whole
 	// container), as opposed to the CLI dying in a container that is still
 	// up. False when the container is running or could not be inspected:

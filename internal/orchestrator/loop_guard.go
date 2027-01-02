@@ -5,20 +5,15 @@ import (
 	"sync"
 )
 
-// loopGuardThreshold is the number of *consecutive identical* tool calls
-// (same tool name + byte-identical input) that trips the guard and aborts
-// the run. A confused agent re-issuing the exact same failing action is the
-// most expensive failure mode we see: it burns to the --max-turns ceiling
-// re-sending the full context every turn for zero progress. Nobody in the
-// ecosystem ships this repeated-call detector by default; a numeric turn cap
-// is the usual only stop, so this is a cheap, high-leverage complement.
+// loopGuardThreshold is the number of consecutive identical tool calls (same
+// tool name, same input) after which a background run is stopped. Nobody
+// watches such a run, and only Claude Code has a turn cap of its own. A person
+// in an interactive chat can press Stop, so there the guard is off: polling one
+// job many times is ordinary work.
 //
-// 5 (not 3) is deliberate: a legitimate poll-until-ready loop ("check status"
-// with unchanged args) can repeat a few times before state flips. 5 identical
-// calls in a row is well past any healthy poll and squarely in stuck-loop
-// territory, while still cutting a 50-turn runaway by ~90%. Only *consecutive*
-// repeats count — any differing call in between resets the streak, so varied
-// work never trips it.
+// Any differing call ends the streak. A call whose input is missing or null is
+// never counted and ends the streak too: several CLIs leave the input out, and
+// such calls look identical whatever they did.
 const loopGuardThreshold = 5
 
 // loopGuard detects a stuck agent that repeats the identical tool call with no
@@ -37,10 +32,14 @@ type loopGuard struct {
 // consecutive-identical streak first reaches loopGuardThreshold. Calls after a
 // trip return false so the caller's abort fires a single time.
 func (g *loopGuard) observe(toolName string, input any) bool {
-	sig := toolCallSignature(toolName, input)
+	sig, known := toolCallSignature(toolName, input)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.tripped {
+		return false
+	}
+	if !known {
+		g.lastSig, g.count = "", 0
 		return false
 	}
 	if sig == g.lastSig && g.count > 0 {
@@ -66,13 +65,12 @@ func (g *loopGuard) Tripped() bool {
 
 // toolCallSignature is the identity key for loop detection: tool name plus a
 // canonical JSON encoding of the input. A NUL separator keeps a crafted tool
-// name from colliding with the input boundary. Unmarshalable input collapses
-// to a sentinel — two such calls still compare equal, which is the correct
-// conservative behaviour (identical unknown inputs look identical).
-func toolCallSignature(toolName string, input any) string {
+// name from colliding with the input boundary. known is false when the input is
+// missing, null or cannot be encoded, so the call cannot be compared.
+func toolCallSignature(toolName string, input any) (sig string, known bool) {
 	b, err := json.Marshal(input)
-	if err != nil {
-		b = []byte("\x00unencodable")
+	if err != nil || string(b) == "null" {
+		return "", false
 	}
-	return toolName + "\x00" + string(b)
+	return toolName + "\x00" + string(b), true
 }

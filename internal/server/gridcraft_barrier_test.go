@@ -22,7 +22,7 @@ func TestHealthzOmitsTestBarrierWhenInactive(t *testing.T) {
 		os.Unsetenv(appengine.TestBarrierDirEnv)
 		_, _ = appengine.ConfigureTestBarrier(0)
 	})
-	s := newTestServer()
+	s := newTestServerForT(t)
 	if err := startGridCraftTestBarrier(nil, 8082); err != nil {
 		t.Fatal(err)
 	}

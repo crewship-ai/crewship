@@ -68,7 +68,7 @@ func TestHandleFileList_RecursiveAndSubdir(t *testing.T) {
 	cfg.Storage.BasePath = dir
 	logger := logging.New("error", "json", nil)
 	stor, _ := localfs.New(dir)
-	s := New(cfg, logger, &Deps{Storage: stor, DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{Storage: stor, DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 
@@ -167,7 +167,7 @@ func TestRecoverOrphanedRuns_MarksRunningCancelled(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-routes-more-test-32ch"
-	s := New(cfg, logger, &Deps{DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB})
 	s.startedAt = time.Now()
 	// recoverOrphanedRuns needs a journal writer to emit cancel entries;
 	// without one it logs and falls through, and the agent reset still
@@ -231,7 +231,7 @@ func TestEnsureFileWatcher_NoOpIfNil(t *testing.T) {
 
 func TestSetChatHandler_AndChannelAuthorizer(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	// These are pure setters — call them and verify no panic.
 	s.SetChatHandler(nil)
 	s.SetChannelAuthorizer(nil)
@@ -284,7 +284,7 @@ func TestNew_WithJWTSecret_MountsAPI(t *testing.T) {
 	cfg.Storage.BasePath = dir
 	cfg.Auth.BootstrapDataDir = dir
 
-	s := New(cfg, logger, &Deps{DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB})
 	t.Cleanup(func() {
 		// Shutdown drains every background goroutine New() started
 		// (journal writer, file watcher, catalog/mise refresh tickers, …)
@@ -331,7 +331,7 @@ func TestNew_Shutdown_TempDirRemovableAfterward(t *testing.T) {
 	cfg.Auth.InternalToken = "internal-tok"
 	cfg.Storage.BasePath = dir
 
-	s := New(cfg, logger, &Deps{DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB})
 	if err := s.Shutdown(); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
@@ -368,7 +368,7 @@ func TestHandleFileSave_StorageWriteFailure(t *testing.T) {
 	cfg.Auth.JWTSecret = "test-secret-for-routes-more-test-32ch"
 	cfg.Storage.BasePath = t.TempDir()
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.storage = failingStorage{}

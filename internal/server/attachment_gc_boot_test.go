@@ -57,7 +57,7 @@ func TestStart_AttachmentBlobGC_ReclaimsAnOrphanedBlob(t *testing.T) {
 	cfg.Server.Port = 0 // ephemeral — the HTTP surface is irrelevant here
 	cfg.Storage.BasePath = storage
 
-	s := New(cfg, logging.New("error", "json", nil), &Deps{DB: db})
+	s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{DB: db})
 	t.Cleanup(s.StopBackground)
 
 	ctx, cancel := context.WithCancel(context.Background())

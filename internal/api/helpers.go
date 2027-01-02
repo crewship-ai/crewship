@@ -405,7 +405,12 @@ const (
 	// errCodeNotWorkspaceMember tells "you are not in this workspace" from
 	// every other 403, so an open page can check its membership at once.
 	errCodeNotWorkspaceMember = "not_workspace_member"
+	// errCodeAgentWithoutCrew refuses a chat file for an agent that cannot
+	// start, so the composer can say what to do instead of "not found".
+	errCodeAgentWithoutCrew = "agent_without_crew"
 )
+
+const agentWithoutCrewMessage = "This agent is not in a crew, so it cannot run or read files. Add it to a crew first."
 
 // replyJSONBodyError answers a failed request-body read or decode: 413 with
 // errCodeBodyTooLarge when the body was over its limit (errBodyTooLarge),

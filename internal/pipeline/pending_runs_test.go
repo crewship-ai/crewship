@@ -20,7 +20,14 @@ func newPendingDB(t *testing.T) *sql.DB {
 	// A :memory: DB is per-connection; pin the pool to one connection so
 	// concurrent dispatch goroutines all see the same table.
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`
+	addPendingTable(t, db)
+	return db
+}
+
+// addPendingTable adds the queue to a database that also holds the routines.
+func addPendingTable(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec(`
 CREATE TABLE pending_runs (
     run_id TEXT, idempotency_key TEXT, due_at TEXT, reason_code TEXT,
 chat_origin_id TEXT,
@@ -45,7 +52,6 @@ CREATE UNIQUE INDEX idx_pending_runs_debounce ON pending_runs (pipeline_id, debo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return db
 }
 
 // TestPendingRuns_InvokingUserRoundTrip pins the deferred-run half of

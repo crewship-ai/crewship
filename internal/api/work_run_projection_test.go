@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -204,20 +206,62 @@ func TestWorkRunProjection_LegacyTerminalRetryDoesNotRequireBackfill(t *testing.
 	}
 }
 
-func TestWorkRunProjection_ConflictingHistoricalTerminalStaysVisible(t *testing.T) {
+// The history cannot be rewritten, so a recorded end that differs from the work's
+// was sent again every second for good. It is said once; both sides keep what
+// they recorded, and a result that the history lacks is an error.
+func TestWorkRunProjection_ConflictingHistoryIsSettledOnce(t *testing.T) {
+	for _, tc := range []struct {
+		to            work.State
+		status, level string
+	}{{work.StateCancelled, "CANCELLED", "WARN"}, {work.StateSucceeded, "COMPLETED", "ERROR"}} {
+		t.Run(tc.status, func(t *testing.T) {
+			h, s, a, writer := outcomeFixture(t)
+			settleOutcome(t, s, a, tc.to)
+			if _, err := writer.EmitSync(t.Context(), journal.Entry{WorkspaceID: a.Item.WorkspaceID, AgentID: a.Item.AgentID, Type: journal.EntryRunFailed, Severity: journal.SeverityError, ActorType: journal.ActorSystem, Summary: "old incorrect failure", TraceID: a.RunID}); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			rt := NewWebhookRuntime(&WebhookHandler{db: h.db, resolver: &outcomeProjectionResolver{handler: h}, logger: slog.New(slog.NewTextHandler(&logs, nil))})
+			for range 2 {
+				if err := rt.FlushRunOutcomes(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := logs.String(); strings.Count(got, "disagree") != 1 || !strings.Contains(got, "level="+tc.level) ||
+				!strings.Contains(got, a.RunID) || !strings.Contains(got, "history=FAILED work="+tc.status) {
+				t.Fatalf("log: %s", got)
+			}
+			if ids, err := s.PendingRunProjections(t.Context(), 10); err != nil || len(ids) != 0 {
+				t.Fatalf("still pending: %v %v", ids, err)
+			}
+			if p, _, err := s.RunProjection(t.Context(), a.RunID); err != nil || p.Status != tc.status {
+				t.Fatalf("the work outcome changed: %+v %v", p, err)
+			}
+			if n := outcomeTerminalCount(t, h, a.RunID); n != 1 {
+				t.Fatalf("immutable history rewritten: %d", n)
+			}
+		})
+	}
+}
+
+// Only two different recorded ends settle it. Any other failure is tried again.
+func TestWorkRunProjection_OtherFailuresStayPending(t *testing.T) {
 	h, s, a, writer := outcomeFixture(t)
 	settleOutcome(t, s, a, work.StateCancelled)
-	if _, err := writer.EmitSync(t.Context(), journal.Entry{WorkspaceID: a.Item.WorkspaceID, AgentID: a.Item.AgentID, Type: journal.EntryRunFailed, Severity: journal.SeverityError, ActorType: journal.ActorSystem, Summary: "old incorrect failure", TraceID: a.RunID}); err != nil {
-		t.Fatal(err)
+	resolver := &outcomeProjectionResolver{handler: h}
+	rt := NewWebhookRuntime(&WebhookHandler{db: h.db, resolver: resolver})
+	pending := func(when string) {
+		t.Helper()
+		if err := rt.FlushRunOutcomes(t.Context()); err == nil {
+			t.Fatal(when + ": acknowledged")
+		}
+		if ids, err := s.PendingRunProjections(t.Context(), 10); err != nil || len(ids) != 1 {
+			t.Fatalf("%s: %v %v", when, ids, err)
+		}
 	}
-	rt := NewWebhookRuntime(&WebhookHandler{db: h.db, resolver: &outcomeProjectionResolver{handler: h}})
-	if err := rt.FlushRunOutcomes(t.Context()); err == nil {
-		t.Fatal("contradictory terminal acknowledged as corrected")
-	}
-	if ids, err := s.PendingRunProjections(t.Context(), 10); err != nil || len(ids) != 1 {
-		t.Fatalf("conflict lost retry/evidence: %v %v", ids, err)
-	}
-	if n := outcomeTerminalCount(t, h, a.RunID); n != 1 {
-		t.Fatalf("immutable history rewritten: %d", n)
-	}
+	h.SetJournal(failingOutcomeJournal{writer})
+	pending("no end recorded")
+	h.SetJournal(writer)
+	resolver.loseReply.Store(true)
+	pending("the same end recorded")
 }

@@ -34,25 +34,18 @@ func (claudeCodeAdapter) Name() string { return "CLAUDE_CODE" }
 // --output-format stream-json) — verified against the real CLI (v2.1.x).
 const promptArgMaxBytes = 96 * 1024
 
-// DefaultMaxTurns is the adapter-side agent-loop cap for interactive runs when
-// AgentRunRequest.MaxTurns is unset. 50 is generous enough for complex
-// multi-step tasks without letting a stuck agent burn budget indefinitely.
-//
-// RoutineMaxTurns is the tighter cap the scheduler stamps onto unattended
-// (routine / cron) runs. A background job that gets confused has no human to
-// hit stop, so it's exactly where a loose cap quietly runs up the bill — 20
-// still covers realistic scheduled work (fetch → reason → act → report).
+// Non-interactive launches retain a turn cap. Scheduled jobs set the tighter routine cap.
 const (
 	DefaultMaxTurns = 50
 	RoutineMaxTurns = 20
 )
 
-// resolveMaxTurns picks the effective turn cap: an explicit per-run value wins,
-// otherwise the interactive default. Kept tiny and pure so the adapter argv
-// stays trivially testable.
 func resolveMaxTurns(req AgentRunRequest) int {
 	if req.MaxTurns > 0 {
 		return req.MaxTurns
+	}
+	if req.InteractiveChat {
+		return 0
 	}
 	return DefaultMaxTurns
 }
@@ -134,11 +127,9 @@ func (claudeCodeAdapter) BuildCommand(req AgentRunRequest) []string {
 		tools = ""
 	}
 	cmd = append(cmd, "--tools", tools)
-	// --max-turns caps runaway loops at the Claude side as defense-in-depth
-	// alongside Crewship's mission-level paymaster budget and the orchestrator
-	// loop guard. Interactive runs default to DefaultMaxTurns; routine runs
-	// carry a tighter RoutineMaxTurns via req.MaxTurns (see resolveMaxTurns).
-	cmd = append(cmd, "--max-turns", strconv.Itoa(resolveMaxTurns(req)))
+	if turns := resolveMaxTurns(req); turns > 0 {
+		cmd = append(cmd, "--max-turns", strconv.Itoa(turns))
+	}
 	// WriteMCPConfig provides first-party servers such as routines even
 	// without user-declared servers or automatic memory tools.
 	cmd = append(cmd, "--mcp-config", agentHomeDir(req.AgentSlug, req.RunID)+"/.mcp.json")

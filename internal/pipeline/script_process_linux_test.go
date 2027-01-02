@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,27 +21,59 @@ func TestScriptProcessStop_KillsChildBeforeSideEffect(t *testing.T) {
 	root := t.TempDir()
 	control := filepath.Join(root, "control")
 	marker := filepath.Join(root, "unwanted-output")
-	cmd := exec.Command("setsid", "sh", "-c", scriptProcessWrapper, "crewship-script", control, strings.Repeat("a", 32), "sh", "-c", `trap '' TERM; (sleep 1; touch "$1") & wait`, "test", marker)
+	ready := filepath.Join(root, "child")
+	cmd := exec.Command("setsid", "sh", "-c", scriptProcessWrapper, "crewship-script", control, strings.Repeat("a", 32), "sh", "-c", `trap '' TERM; (sleep 1; touch "$1") & printf %s "$!" > "$2"; wait`, "test", marker, ready)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	// Redirection creates pid before printf writes it. Keep the nonempty read;
 	// observing the file alone can pass an empty expected PID to the stop guard.
-	var pid []byte
+	var pid, child []byte
 	var err error
 	for i := 0; i < 100; i++ {
 		pid, err = os.ReadFile(filepath.Join(control, "pid"))
 		if err == nil && len(pid) > 0 {
-			break
+			child, err = os.ReadFile(ready)
+			if err == nil && len(child) > 0 {
+				break
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err != nil || len(pid) == 0 {
+	if err != nil || len(pid) == 0 || len(child) == 0 {
 		t.Fatalf("PID publication not ready: pid=%q err=%v", pid, err)
 	}
-	// Capture guard diagnostics for any future failure without weakening it.
-	stop := exec.Command("sh", "-x", "-c", scriptStopWrapper, "crewship-script-stop", control, string(pid))
+	// The runner shares /proc with unrelated jobs under the same UID.
+	// Those can legitimately produce UNKNOWN after the group is gone.
+	// This fixture never detaches. Pin its live session before signalling,
+	// including the actual child that would write the marker. Leave the
+	// group probe, signal, and all per-PID reads on the real host.
+	members, err := exec.Command("ps", "-s", string(pid), "-o", "pid=").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := strings.Fields(string(members))
+	if !slices.Contains(ids, string(pid)) || !slices.Contains(ids, string(child)) {
+		t.Fatal("script leader and child must both be live in the fixture session")
+	}
+	proc := filepath.Join(root, "proc")
+	if err := os.Mkdir(proc, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range append(ids, "1") {
+		if err := os.Symlink(filepath.Join("/proc", id), filepath.Join(proc, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep the probe's required self and init entries. The fixed directory
+	// uses the stable-list branch instead of the host-wide PID watermark.
+	const setup = `fixture_proc=$3
+ln -s "/proc/$$" "$fixture_proc/$$" || exit 1
+`
+	wrapper := strings.ReplaceAll(scriptStopWrapper, "/proc/[0-9]*/stat", `"$fixture_proc"/[0-9]*/stat`)
+	wrapper = strings.ReplaceAll(wrapper, "/proc/loadavg", "$fixture_proc/loadavg")
+	stop := exec.Command("sh", "-x", "-c", setup+wrapper, "crewship-script-stop", control, string(pid), proc)
 	if out, err := stop.CombinedOutput(); err != nil {
 		t.Fatalf("stop failed for expected PID %q: %v %s", pid, err, out)
 	}

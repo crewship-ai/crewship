@@ -97,7 +97,7 @@ func seedHostOutputEnded(t *testing.T, s *Server, runID, text string, code int, 
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	run := orchestrator.RunState{ID: runID, AgentID: "retained-agent", AgentSlug: "retained", WorkspaceID: "retained-ws", ContainerID: "runtime", ExecID: "actual-exec", Status: "running", StartedAt: time.Now().UTC(), Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(directory, "output"), Deadline: deadline, Adapter: "fixture-command"}}
+	run := orchestrator.RunState{ID: runID, AgentID: "retained-agent", AgentSlug: "retained", WorkspaceID: "retained-ws", ContainerID: "runtime", ExecID: "actual-exec", Status: "running", StartedAt: time.Now().UTC(), Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(directory, "output"), Deadline: deadline, Adapter: "fixture-command", Secrets: &orchestrator.RunSecretProof{}}}
 	raw, err := json.Marshal(run)
 	if err != nil {
 		t.Fatal(err)

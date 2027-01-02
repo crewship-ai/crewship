@@ -414,9 +414,10 @@ func (o *Orchestrator) signalRunAt(ctx context.Context, location RunLocation) (b
 			// cannot be inspected: the provider's ExecInspect then fails and
 			// surfaces as an identity error. As on the tmux path below, an
 			// authoritative container inspect settles it; any other inspect
-			// failure stays an error.
-			absent, inspectErr := o.containerRuntimeAbsent(ctx, containerID)
-			if inspectErr == nil && absent {
+			// failure stays an error. A container that was started again
+			// does not hold it either.
+			ended, inspectErr := RunRuntimeEnded(ctx, o.container, run)
+			if inspectErr == nil && ended {
 				return true, nil
 			}
 			return false, errors.Join(err, inspectErr)
@@ -499,7 +500,13 @@ func (o *Orchestrator) probeExec(ctx context.Context, containerID, script string
 }
 
 func (o *Orchestrator) containerRuntimeAbsent(ctx context.Context, id string) (bool, error) {
-	status, err := o.container.ContainerStatus(ctx, id)
+	return ContainerRuntimeAbsent(ctx, o.container, id)
+}
+
+// ContainerRuntimeAbsent is the one rule for when an inspected container can no
+// longer hold any process of a run that was started in it.
+func ContainerRuntimeAbsent(ctx context.Context, container provider.ContainerProvider, id string) (bool, error) {
+	status, err := container.ContainerStatus(ctx, id)
 	if errors.Is(err, provider.ErrContainerNotFound) {
 		return true, nil
 	}
@@ -508,7 +515,8 @@ func (o *Orchestrator) containerRuntimeAbsent(ctx context.Context, id string) (b
 	}
 	// Docker reports non-running OOM/dead containers as error. Unknown
 	// provider vocabulary (including an empty state) is not absence evidence.
-	return status != nil && (status.State == "stopped" || status.State == "error"), nil
+	// Nor is the state of a container that names itself differently.
+	return status != nil && (status.ID == "" || status.ID == id) && (status.State == "stopped" || status.State == "error"), nil
 }
 
 // runTmuxSessionProbe probes a run's exact session with its pane identity.

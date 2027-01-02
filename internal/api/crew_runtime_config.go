@@ -432,58 +432,96 @@ func (h *ProvisioningHandler) EnsureProvisioned(ctx context.Context, crewID, wor
 	// present locally, and the image verified for every live agent's
 	// adapter CLI (agents_adapter_rebuild.go). An agent added by any path
 	// after the last build is caught here, before it is dispatched.
+	result, err := h.provisionIfNeeded(ctx, crewID, workspaceID)
+	if err != nil || result == nil {
+		return err
+	}
+	return h.waitForProvisionJob(ctx, result, workspaceID, timeout)
+}
+
+func (h *ProvisioningHandler) provisionIfNeeded(ctx context.Context, crewID, workspaceID string) (*ProvisionJob, error) {
 	needsBuild, ready, reason, err := crewImageReady(ctx, h.db, crewID, workspaceID, func(img string) bool {
 		return h.imagePresentLocally(ctx, img)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !needsBuild || ready {
-		return nil
+		return nil, nil
 	}
 	h.logger.Info("crew image not ready for dispatch; provisioning", "crew_id", crewID, "reason", reason)
 
 	// EnqueueForCrew returns AlreadyRunning (nil error) when a build is already
 	// in flight — we still want to wait for it below. A non-nil error means we
 	// cannot prepare the container at all (rate limit, no devcontainer, etc.).
-	if _, err := h.EnqueueForCrew(ctx, crewID, workspaceID); err != nil {
-		return fmt.Errorf("trigger provisioning: %w", err)
+	result, err := h.EnqueueForCrew(ctx, crewID, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("trigger provisioning: %w", err)
 	}
 
+	return result.job, nil
+}
+
+// Wait only on a job admitted for this caller. A newer background build can
+// withdraw until EnqueueForCrew promotes it to a requested build.
+func (h *ProvisioningHandler) waitForProvisionJob(ctx context.Context, job *ProvisionJob, workspaceID string, timeout time.Duration) error {
+	crewID := job.CrewID
 	if timeout <= 0 {
 		timeout = 15 * time.Minute
 	}
-	pollInterval := h.provisionPollInterval
-	if pollInterval <= 0 {
-		pollInterval = 2 * time.Second
-	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	waitErr := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if waitCtx.Err() != nil {
 			return fmt.Errorf("provisioning crew %s did not finish within %s", crewID, timeout)
-		case <-ticker.C:
-			h.mu.Lock()
-			var status string
-			var jobErr error
-			if job := h.jobs[crewID]; job != nil {
-				status, jobErr = job.Status, job.failure
-			}
+		}
+		return nil
+	}
+	for {
+		if err := waitErr(); err != nil {
+			return err
+		}
+		h.mu.Lock()
+		switch job.Status {
+		case "completed":
+			replaced := h.jobs[crewID] != job
 			h.mu.Unlock()
-			switch status {
-			case "completed":
+			if !replaced {
 				return nil
-			case "failed":
-				if jobErr == nil {
-					jobErr = &setupfail.Error{}
-				}
-				return fmt.Errorf("provisioning crew %s failed: %w", crewID, jobErr)
 			}
+			// The original build may have published a usable image. Otherwise join
+			// the current build under the original caller's deadline.
+			next, err := h.provisionIfNeeded(waitCtx, crewID, workspaceID)
+			// Image inspection treats transport failures as inconclusive.
+			// A canceled inspection cannot establish readiness for this caller.
+			if stopped := waitErr(); stopped != nil {
+				return stopped
+			}
+			if err != nil || next == nil {
+				return err
+			}
+			job = next
+			continue
+		case "failed":
+			jobErr := job.failure
+			h.mu.Unlock()
+			if jobErr == nil {
+				jobErr = &setupfail.Error{}
+			}
+			return fmt.Errorf("provisioning crew %s failed: %w", crewID, jobErr)
+		}
+		if job.done == nil {
+			job.done = make(chan struct{})
+		}
+		done := job.done
+		h.mu.Unlock()
+
+		select {
+		case <-waitCtx.Done():
+		case <-done:
 		}
 	}
 }

@@ -431,8 +431,45 @@ func requireCrewReach(w http.ResponseWriter, r *http.Request, db rowQuerier, cre
 		return false
 	}
 	if !ok {
+		noteUploadRefusal(r, uploadRefusedCrewMembers)
 		replyCode(w, http.StatusForbidden, "crew_members_only", crewMembersOnlyMessage)
 		return false
 	}
 	return true
+}
+
+// chatFileShareCrews answers, for the crew of any agent, whether the caller may
+// share a chat file with it: the role that uploads attachments plus
+// callerReachesCrew, read once for a whole list. The upload checks again; this
+// only tells the composer what to offer.
+func chatFileShareCrews(r *http.Request, db *sql.DB) (func(crewID *string) bool, error) {
+	none := func(*string) bool { return false }
+	role := strings.ToUpper(RoleFromContext(r.Context()))
+	if !canRole(role, "create") {
+		return none, nil
+	}
+	if role == "OWNER" || role == "ADMIN" {
+		return func(crewID *string) bool { return crewID != nil && *crewID != "" }, nil
+	}
+	user := UserFromContext(r.Context())
+	if user == nil || user.ID == "" {
+		return none, nil
+	}
+	rows, err := db.QueryContext(r.Context(), "SELECT crew_id FROM crew_members WHERE user_id = ?", user.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	mine := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		mine[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return func(crewID *string) bool { return crewID != nil && mine[*crewID] }, nil
 }

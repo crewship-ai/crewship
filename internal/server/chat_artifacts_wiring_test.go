@@ -59,7 +59,7 @@ func TestServerTellsARunOfAChatWithArtifactsToSaveMemoryOnRequest(t *testing.T) 
 	cfg.Auth.JWTSecret = "test-secret-for-server-routes-test-32"
 	cfg.Storage.BasePath = t.TempDir()
 	db, container := openTestDB(t), &promptContainer{}
-	s := New(cfg, quietLogger(), &Deps{Container: container, State: newMockState(), DB: db})
+	s := newServerForTest(t, cfg, quietLogger(), &Deps{Container: container, State: newMockState(), DB: db})
 	t.Cleanup(s.StopBackground)
 	for _, q := range []string{
 		`INSERT INTO users(id,email) VALUES('u','u@test.local')`,

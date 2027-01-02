@@ -85,6 +85,10 @@ func (b *Bridge) tryMarkRunStart(chatID string) bool {
 	return true
 }
 
+// ChatTurnActive reports whether a turn holds chatID's run slot. It does until
+// its reply is saved and its outcome written, longer than its run.
+func (b *Bridge) ChatTurnActive(chatID string) bool { return b.runInFlight(chatID) }
+
 // runInFlight reports whether at least one run is currently live for chatID.
 func (b *Bridge) runInFlight(chatID string) bool {
 	b.activeRunsMu.Lock()

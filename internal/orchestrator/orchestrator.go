@@ -166,11 +166,9 @@ type AgentRunRequest struct {
 	// with no model credential left is refused with a re-login message.
 	ExpiredLogins []ExpiredLogin
 	TimeoutSecs   int
-	// MaxTurns caps the adapter-side agent loop (via an adapter-specific
-	// turn-cap flag) as defense-in-depth against a runaway that burns budget
-	// re-sending context every turn. 0 means "use DefaultMaxTurns". Routine /
-	// scheduled runs set RoutineMaxTurns — lower, because an unattended job
-	// with no human watching is exactly where a stuck loop goes unnoticed.
+	// InteractiveChat identifies a user turn. Background runs can also have a ChatID.
+	InteractiveChat bool `json:"-"`
+	// MaxTurns overrides the adapter default when positive. Scheduled runs set RoutineMaxTurns.
 	MaxTurns       int
 	MemoryEnabled  bool
 	MemoryRevision int64
@@ -605,6 +603,8 @@ type RunOutputState struct {
 	// output: its ownership could never be verified. It is not a projection
 	// acknowledgement, and the output is never replayed after it is set.
 	Unprojected string `json:"unprojected,omitempty"`
+	// Secrets lets recovery prove that it can mask every secret of the run.
+	Secrets *RunSecretProof `json:"secrets,omitempty"`
 }
 
 // AgentEvent is a streaming event emitted during an agent run, such as text

@@ -28,6 +28,11 @@ type RunOutputError struct {
 	Limit          time.Duration
 }
 
+// agentLimitError is the result of a run that its own time limit ended.
+func agentLimitError(limit time.Duration) *RunOutputError {
+	return &RunOutputError{Reason: RunOutputDeadline, DeadlineSource: RunDeadlineAgent, Limit: limit}
+}
+
 func (e *RunOutputError) Error() string {
 	switch e.Reason {
 	case RunOutputDeadline:

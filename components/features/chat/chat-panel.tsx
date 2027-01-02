@@ -1,6 +1,7 @@
 "use client"
 
 import { HeldSends } from "./held-sends"
+import { RunCheck } from "./run-check"
 import { NetworkAccessRequests } from "@/components/features/crews/network-access-requests"
 import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSENT_STALE, SHEET_SEND_UNCONFIRMED } from "@/lib/artifact-refusal"
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
@@ -150,7 +151,7 @@ import { V5TopDocument } from "./v5/panel/top-document"
 import { HandoverDocument, HandoverDocuments, HandoverLine, useDocumentHandover } from "@/components/features/pages/document-handover"
 import { findAttachmentTarget } from "./v5/panel/attachment-preview"
 import { V5Queue } from "./v5/composer/v5-queue"
-import { useRunState } from "@/hooks/use-run-state"
+import { runHasStarted, useRunState } from "@/hooks/use-run-state"
 import { CHAT_V5_SEND_OPT_INS, MEMORY_REVIEW_TEXT, MODEL_CREDENTIAL_MISSING, memoryReviewOf, waitsForCredential, type MemoryReviewScope } from "@/lib/chat-v5-api"
 import { ExportDialog } from "./export/export-dialog"
 import { ReconnectBanner } from "./messages/reconnect-banner"
@@ -2015,7 +2016,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }
   showSheetNow.current = showSheetAgain
   const sendAgain = (() => {
-    if (!canChat || isStreaming || !notRunId) return undefined
+    if (!canChat || isStreaming || runState?.status === "running" || !notRunId) return undefined
     const turnId = `notrun-${notRunId}`
     if (!staleRetryPage) return { turnId, run: () => { if (resendNotRun(notRunId)) setPinNonce((n) => n + 1) } }
     // Until the profile is verified, openSheet cannot accept a selection.
@@ -2443,6 +2444,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       <SheetTitle className="sr-only">Proposal detail</SheetTitle>{proposalPanel}
     </SheetContent>
   </Sheet> : null
+  const runCheck = !historyDenied && sessionId && workspaceId && runState?.status === "running" && (runState.held || runState.stopState)
+    ? <RunCheck checking={historyLoading} failed={historyProblem?.sessionId === sessionId}
+        onCheck={() => { setHistoryLoading(true); requestHistoryReload() }} /> : null
   const networkRequestCards = !historyDenied && !historyLoading && currentUserId && workspaceId && sessionId
     ? <NetworkAccessRequests key={chatReadScope} workspaceId={workspaceId} chatId={sessionId} /> : null
   const entityStatus = accessMode === "loading" || executionProfile === "pending" ? null : entities.state === "unavailable" ? <p role="status" className="px-4 py-2 text-xs text-muted-foreground">Unavailable</p>
@@ -2489,7 +2493,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       onEditUserMessage={canChat && !isStreaming ? editAndResendWithPin : undefined}
       resolveAuthorName={resolveAuthorName}
       resolveAskProvenance={resolveAskProvenance}
-      footer={<>{networkRequestCards}{entityStatus}{documentResultCards}{artifactContextCards}<StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} /></>}
+      footer={<>{runCheck}{networkRequestCards}{entityStatus}{documentResultCards}{artifactContextCards}<StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} /></>}
     />
   ) : (
     <Conversation>
@@ -2552,7 +2556,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             />
           ))}
         </AnimatePresence>
-        {networkRequestCards}{entityStatus}
+        {runCheck}{networkRequestCards}{entityStatus}
         {documentResultCards}
         {artifactContextCards}
         <StreamingIndicator isStreaming={isStreaming} stopping={stopping} turns={turns} agentName={agentName} />
@@ -2581,6 +2585,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // when this page did not start it (reload, coming back): working row and Stop
   // until done / message_saved moves the run state on.
   const v5RunActive = isStreaming || v5RunView.kind === "working" || v5RunView.kind === "held"
+  const v5RunStarted = runHasStarted(runState, turns)
   // P6: what the running agent is creating shows as Drafting… in Artifacts.
   // V15: the saved attachment behind a tile opens on top of the panel; one not saved yet (still uploading) opens Files.
   const openV5Attachment = useCallback((path: string) => {
@@ -2805,6 +2810,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         onEditLast={canChat && !isStreaming && !lastUserIsInstruction && executionProfile === "trusted" ? editAndResendWithPin : undefined}
         onContinue={canChat && !isStreaming ? () => { void (async () => { if (await ensureSessionForSend() && await sendFromComposer("Continue")) setPinNonce((n) => n + 1) })() } : undefined}
         runView={v5RunView}
+        runStarted={v5RunStarted}
         onOpenAttachment={onOpenAttachment ?? openV5Attachment}
         onFileClick={openFilePreview}
         onOpenDocument={openV5Document}
@@ -2832,6 +2838,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         hideComposer={v5Unavailable}
         unavailable={conversationUnavailable ? unavailableNotice : null}
         sharedRestrictedChat={sharedRestrictedChat}
+        runCheck={runCheck}
         threadFooter={<>{networkRequestCards}{entityStatus}{v5CardContext ? null : documentResultCards}{artifactContextCards}</>}
         aboveComposer={<>
           {prepareProjectInputs}

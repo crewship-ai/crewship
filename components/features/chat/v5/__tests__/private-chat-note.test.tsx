@@ -70,4 +70,7 @@ it("the mark of a private chat says the same again at any time", async () => {
   expect(screen.queryByRole("dialog")).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Private session" }))
   expect(screen.getByRole("dialog", { name: "Who can see this chat" })).toHaveTextContent(`This chat belongs to the person who started it.${TEXT}`)
+  // Where the note is hidden for lack of room this is the only place that says it; its end must stay within reach.
+  expect(screen.getByRole("dialog").className).toContain("max-h-(--radix-popover-content-available-height)")
+  expect(screen.getByRole("dialog").className).toContain("overflow-y-auto")
 })

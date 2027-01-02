@@ -38,7 +38,18 @@ import (
 // features + mise + commit) without growing the JSON response unboundedly.
 const provisionLogTailCap = 50
 
+// finishLocked wakes all synchronous callers. The job status and signal
+// share h.mu so a caller cannot miss completion while registering.
+func (job *ProvisionJob) finishLocked(status string) {
+	job.Status = status
+	if job.done != nil {
+		close(job.done)
+		job.done = nil
+	}
+}
+
 type ProvisionJob struct {
+	done              chan struct{} // created by the first synchronous waiter under h.mu
 	CrewID            string
 	Status            string // "pending", "running", "completed", "failed"
 	StartedAt         time.Time
@@ -463,9 +474,10 @@ func payloadString(payload map[string]any, key string) string {
 // "started a fresh build" from "build was already running" without having to
 // double-check the in-memory jobs map.
 type EnqueueResult struct {
-	Started        bool   // true when a new goroutine was spawned
-	AlreadyRunning bool   // true when a job for this crew was pending/running
-	Status         string // existing job status, including a queued rebuild
+	job            *ProvisionJob // exact build admitted or joined under h.mu
+	Started        bool          // true when a new goroutine was spawned
+	AlreadyRunning bool          // true when a job for this crew was pending/running
+	Status         string        // existing job status, including a queued rebuild
 }
 
 // ErrProvisionerUnavailable is returned by EnqueueForCrew when the handler
@@ -553,9 +565,9 @@ func (h *ProvisioningHandler) coalesceBuildLocked(crewID string, force, ahead bo
 	}
 	if force && job.waitingForSlot {
 		job.forceRebuild = true
-		return EnqueueResult{Status: "pending"}, true
+		return EnqueueResult{job: job, Status: "pending"}, true
 	}
-	return EnqueueResult{AlreadyRunning: true, Status: job.Status}, true
+	return EnqueueResult{job: job, AlreadyRunning: true, Status: job.Status}, true
 }
 
 func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspaceID string, request provisionBuildRequest) (EnqueueResult, error) {
@@ -698,10 +710,10 @@ func (h *ProvisioningHandler) enqueueBuild(ctx context.Context, crewID, workspac
 		h.runProvisioning(crewID, workspaceID, effectiveCfg, miseCfg.String, runtimeImage.String, job)
 	}()
 	if admissionErr != nil {
-		return EnqueueResult{Started: true, Status: "pending"}, nil
+		return EnqueueResult{job: job, Started: true, Status: "pending"}, nil
 	}
 	h.logger.Info("provisioning triggered", "crew_id", crewID)
-	return EnqueueResult{Started: true}, nil
+	return EnqueueResult{job: job, Started: true}, nil
 }
 
 // Each pending crew waits independently. Both the concurrency limit and
@@ -1492,12 +1504,12 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 			panicErr := failure.Error()
 			var pending []chatbridge.PendingChatMessage
 			h.mu.Lock()
-			if j, ok := h.jobs[crewID]; ok {
-				j.Status = "failed"
-				j.Error, j.failure = panicErr, failure
+			if job.Status == "running" || job.Status == "pending" {
+				job.finishLocked("failed")
+				job.Error, job.failure = panicErr, failure
 				now := time.Now()
-				j.CompletedAt = &now
-				pending, j.Pending = j.Pending, nil
+				job.CompletedAt = &now
+				pending, job.Pending = job.Pending, nil
 			}
 			h.mu.Unlock()
 			h.logger.Error("provisioning panicked",
@@ -1793,7 +1805,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 
 	now := time.Now()
 	h.mu.Lock()
-	job.Status = "completed"
+	job.finishLocked("completed")
 	job.CompletedAt = &now
 	job.CachedImage = result.CachedImage
 	job.ConfigHash = result.ConfigHash
@@ -1862,7 +1874,7 @@ func (h *ProvisioningHandler) finishFailedAttempt(ctx context.Context, job *Prov
 	}
 	err = safeSetupError(err)
 	now := time.Now()
-	job.Status = "failed"
+	job.finishLocked("failed")
 	job.CompletedAt = &now
 	job.Error, job.failure = err.Error(), err
 	pending := job.Pending

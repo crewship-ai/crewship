@@ -215,6 +215,7 @@ func (m *AuthMiddleware) restrictedRequest(w http.ResponseWriter, r *http.Reques
 		} else if rule.denyStatus == http.StatusForbidden {
 			replyError(w, http.StatusForbidden, "A browser session is required")
 		} else {
+			noteUploadRefusal(r, uploadRefusedRestricted)
 			replyError(w, http.StatusNotFound, "Resource not found")
 		}
 	} else {

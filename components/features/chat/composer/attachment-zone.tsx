@@ -16,7 +16,7 @@ import { useComposerStore, type ComposerAttachment } from "@/stores/composer-sto
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useAttachmentScope } from "@/hooks/use-attachment-scope"
 import { useSheetIntake } from "../artifact-context/sheet/sheet-intake"
-import { AttachmentAudienceNotice, attachmentShare, useAgentCrew } from "./attachment-audience"
+import { AttachmentAudienceNotice, attachmentShare, useAgentCrew, useAttachmentAudience } from "./attachment-audience"
 import {
   abortIfPending,
   clearAbort,
@@ -34,9 +34,11 @@ import {
   filesFromClipboard,
   textFromClipboard,
   refusalMessage,
+  uploadAnswerRefusal,
   uploadFailureLabel,
   validateAttachmentBatch,
   type RejectedFile,
+  type UploadRefusal,
 } from "@/lib/chat-attachment-queue"
 
 /** Where the bytes came from. Four controls, one upload path. */
@@ -67,6 +69,8 @@ class UploadFailure extends Error {
     message: string,
     readonly reason: UploadFailureReason,
     readonly status?: number,
+    /** What the chip says when it can be more exact than `reason`. Also a closed set. */
+    readonly refusal?: UploadRefusal,
   ) {
     super(message)
     this.name = "UploadFailure"
@@ -171,12 +175,14 @@ async function uploadOne(
   workspaceId: string,
   file: File,
   signal?: AbortSignal,
-  share: "crew" | "chat" = "chat",
+  shareCrewId: string | null = null,
 ): Promise<{ path: string; agent_path: string }> {
   const form = new FormData()
   form.append("file", file)
   // Who besides the chat may use the file; the server stores it with the file.
-  form.append("share", share)
+  form.append("share", shareCrewId ? "crew" : "chat")
+  // The crew the person saw. The server refuses if the agent has moved on.
+  if (shareCrewId) form.append("share_crew_id", shareCrewId)
   // workspace_id is required by the wsCtx middleware — without it the
   // request 400s before reaching the handler. Same pattern as every
   // other agent-scoped endpoint on the canvas. encodeURIComponent on
@@ -189,15 +195,22 @@ async function uploadOne(
     body: form,
     signal,
   })
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+  // A sign-in page or a proxy answers with HTML, sometimes even with 200.
+  const body: unknown = await res.json().catch((err: unknown) => {
+    // Cancelled, or the connection dropped while the answer was read.
+    if (isAbortError(err) || err instanceof TypeError) throw err
+    return null
+  })
+  const answer = body && typeof body === "object" ? body as { error?: unknown; code?: unknown; path?: unknown; agent_path?: unknown } : null
+  if (!res.ok || typeof answer?.path !== "string") {
     throw new UploadFailure(
-      typeof body.error === "string" ? body.error : "upload failed",
-      uploadFailureReason(res.status),
+      typeof answer?.error === "string" ? answer.error : `HTTP ${res.status}`,
+      res.ok ? "unknown" : uploadFailureReason(res.status),
       res.status,
+      uploadAnswerRefusal(res.status, answer !== null, answer?.code),
     )
   }
-  return res.json()
+  return { path: answer.path, agent_path: typeof answer.agent_path === "string" ? answer.agent_path : "" }
 }
 
 function errorMessage(err: unknown): string {
@@ -227,17 +240,23 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
   const { key: storeKey, ready } = useAttachmentScope(sessionId)
   const sheetIntake = useSheetIntake()
   const onRefused = useContext(AttachmentRefusalContext)
-  // Read when each upload starts: the audience the person saw then.
+  // Read when the person attaches or retries: the audience they saw then.
   const crew = useAgentCrew()
   const crewRef = useRef(crew)
   useEffect(() => { crewRef.current = crew }, [crew])
+
+  /** The crew a file attached now would be shared with, as the line above the attachments says. */
+  const seenCrew = useCallback(
+    () => attachmentShare(agentId, crewRef.current) === "crew" ? crewRef.current?.crewId ?? null : null,
+    [agentId],
+  )
 
   /** One file, start to finish. The chip already exists in the store and is
    *  patched IN PLACE — never removed and re-added, which would move it to the
    *  end of the list and reorder both the chips and the paths the message
    *  names. */
   const runUpload = useCallback(
-    async (att: ComposerAttachment, file: File, wsId: string, epoch: number, source?: AttachmentSource) => {
+    async (att: ComposerAttachment, file: File, wsId: string, epoch: number, seen: string | null, source?: AttachmentSource) => {
       // Cancelled while it waited in the queue: stay cancelled.
       // The scope this job was queued under is gone (other human, other
       // workspace, signed out - even if the same person is back since).
@@ -271,7 +290,11 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
           if (identityConfirmed()) break // re-read synchronously right before sending
         }
         if (stale() || ac.signal.aborted || !(useComposerStore.getState().attachments[storeKey] ?? []).some((a) => a.id === att.id)) return
-        const { path, agent_path } = await uploadOne(agentId, sessionId, wsId, file, ac.signal, attachmentShare(agentId, crewRef.current))
+        // Never wider than what the person saw when they attached it, and
+        // narrower if sharing was switched off or refused since, or if the
+        // agent is in another crew by now.
+        const share = seen !== null && seenCrew() === seen ? seen : null
+        const { path, agent_path } = await uploadOne(agentId, sessionId, wsId, file, ac.signal, share)
         // `path` (relative to the agent's working directory) is what the
         // outgoing message names — without it the file lands in the
         // container and nothing ever tells the agent it is there.
@@ -295,6 +318,8 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
       } catch (err) {
         if (isAbortError(err)) return
         const reason = errorMessage(err)
+        const refusal = err instanceof UploadFailure ? err.refusal : undefined
+        if (refusal === "crew_members_only") useAttachmentAudience.getState().refuseShare(agentId)
         // The classification, never `reason` — that string is the server's and
         // it is the thing this component works to keep off the screen.
         emitChatEvent("attachment_upload_failed", {
@@ -313,7 +338,8 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
           path: undefined,
           url: undefined,
           error: reason,
-          failureLabel: uploadFailureLabel(err instanceof UploadFailure ? err.reason : "network", file.name),
+          failureLabel: uploadFailureLabel(refusal ?? (err instanceof UploadFailure ? err.reason : "network"), file.name),
+          shareRefused: refusal === "crew_members_only",
           file,
         })
         // No toast: a toast sits over the chip row and can cover the very
@@ -323,7 +349,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         clearAbort(storeKey, att.id)
       }
     },
-    [agentId, sessionId, storeKey, updateAttachment, ensureChatSession],
+    [agentId, sessionId, storeKey, updateAttachment, ensureChatSession, seenCrew],
   )
 
   const upload = useCallback(
@@ -341,6 +367,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
       }) : added
       if (files.length === 0) return
       const epoch = currentScopeEpoch()
+      const seen = seenCrew()
       // Optimistically add chips with status: uploading; flip to ready
       // (with the server-side path) on success or to error on fail.
       // Pair each chip with its source File so a skipped (oversized)
@@ -380,10 +407,10 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
       if (queued.length === 0) return
       addAttachments(storeKey, queued.map(({ att }) => att))
       await Promise.all(
-        queued.map(({ att, file }) => queueFor(storeKey).enqueue(att.id, () => runUpload(att, file, workspaceId, epoch, source))),
+        queued.map(({ att, file }) => queueFor(storeKey).enqueue(att.id, () => runUpload(att, file, workspaceId, epoch, seen, source))),
       )
     },
-    [sessionId, storeKey, workspaceId, ready, addAttachments, runUpload, sheetIntake, onRefused],
+    [sessionId, storeKey, workspaceId, ready, seenCrew, addAttachments, runUpload, sheetIntake, onRefused],
   )
 
   /** Re-send a chip whose upload was refused, keeping its id and its place in
@@ -417,10 +444,11 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         else toast.error(refusalMessage(att.name, "too_many", PROVISIONAL_ATTACHMENT_LIMITS))
         return
       }
-      updateAttachment(storeKey, id, { status: "validating", error: undefined, failureLabel: undefined })
-      await queueFor(storeKey).enqueue(id, () => runUpload(att, att.file as File, workspaceId, epoch))
+      const seen = seenCrew()
+      updateAttachment(storeKey, id, { status: "validating", error: undefined, failureLabel: undefined, shareRefused: undefined })
+      await queueFor(storeKey).enqueue(id, () => runUpload(att, att.file as File, workspaceId, epoch, seen))
     },
-    [storeKey, workspaceId, ready, updateAttachment, runUpload, onRefused],
+    [storeKey, workspaceId, ready, seenCrew, updateAttachment, runUpload, onRefused],
   )
 
   /** Stop a queued or running upload but keep the chip (as cancelled) so the
@@ -496,6 +524,7 @@ export function AttachmentZone({
     [storeKey, removeAttachment],
   )
 
+  const shareRefused = sessionAttachments.filter((a) => a.status === "error" && a.shareRefused)
   const chips = showChips && sessionAttachments.length > 0 ? (
     <Attachments attachments={sessionAttachments} onRemove={handleRemove} onRetry={handleRetry}
       onCancel={cancel} className={cn("px-2", chipListClassName)} />
@@ -503,7 +532,8 @@ export function AttachmentZone({
 
   return (
     <div className="flex flex-col gap-2">
-      <AttachmentAudienceNotice agentId={agentId} crew={crew} />
+      <AttachmentAudienceNotice agentId={agentId} crew={crew} refusedFiles={shareRefused.length}
+        onKeepRefused={() => { for (const a of shareRefused) void retry(a.id) }} />
       {chipsBeforeInput && chips}
       <AttachmentDropZone onFiles={handleFiles} onPasteCapture={handlePasteCapture} className="rounded-xl">
         {children}

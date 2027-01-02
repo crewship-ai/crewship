@@ -102,3 +102,35 @@ func TestBootRecoveryLeavesDetachedProjectionToOutbox(t *testing.T) {
 		t.Fatalf("boot recovery wrote %s/%s, want the detached projection", kind, reason)
 	}
 }
+
+// A background run its loop guard ended is a failure with its own reason, never a person's stop.
+func TestLoopGuardHeldRunProjectsFailedRun(t *testing.T) {
+	s := newTestServerWithDeps(t)
+	mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
+	mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)
+	seedRecoveryTrace(t, s, "loop", "a")
+	raw, err := json.Marshal(orchestrator.RunState{ID: "loop", AgentID: "a", WorkspaceID: "rw", Status: "error",
+		StopJournalPending: true, StopOrigin: "loop_detected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.state.Set(t.Context(), "agent_runs", "loop", raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.flushRecoveredStops(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if pendingStop(t, s, "loop") {
+		t.Fatal("projected loop end not acknowledged")
+	}
+	if kind, reason := terminalOf(t, s, "loop"); kind != "run.failed" || reason != "loop_detected" {
+		t.Fatalf("terminal = %s/%s, want run.failed/loop_detected", kind, reason)
+	}
+	var status string
+	if err := s.db.QueryRow(`SELECT status FROM agents WHERE id='a'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "IDLE" {
+		t.Fatalf("agent status = %s, want IDLE", status)
+	}
+}

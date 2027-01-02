@@ -260,13 +260,14 @@ func (d *PendingRunDispatcher) fireOne(ctx context.Context, pr PendingRun) {
 	}
 	triggeredVia, triggeredByID := effectivePendingTrigger(pr)
 	// Unattributed deferred work also reports "schedule" for historical
-	// reasons. Only an explicit schedule is subject to a late pin.
+	// reasons. Only an explicit schedule has authors to carry over.
 	var origin cronOrigin
 	if pr.TriggeredVia == TriggeredViaSchedule {
 		origin.pendingID = pr.ID
 	}
 	res, runErr := d.executor.Run(adm.Context(), RunInput{
 		cronOrigin:     origin,
+		pendingID:      pr.ID,
 		RunIDOverride:  pr.RunID,
 		IdempotencyKey: idempotencyKey,
 		DueAt:          pr.DueAt,

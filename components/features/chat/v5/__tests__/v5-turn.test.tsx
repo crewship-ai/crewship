@@ -35,7 +35,7 @@ it("hides Word and App activity while disconnected even if the run keeps streami
   ] })
   const props: V5ChatPanelSurfaceProps = {
     ...base, agentSlug: "ledger", agentMeta: null, sessionId: "c1", sessionKind: "direct", currentUserId: "u",
-    canChat: true, isPrivate: true, turns: [turn], turnKeys: ["t1"], isStreaming: true, stopping: false,
+    canChat: true, isPrivate: true, turns: [turn], turnKeys: ["t1"], isStreaming: true, runStarted: false, stopping: false,
     historyLoading: false, historyDenied: false, virtual: false, pinNonce: 0, lastUserTurnId: null,
     connectionStatus: "connected", runView: { kind: "working", label: "" }, onFileClick: vi.fn(),
     renderEntityCards: () => null, resolveAuthorName: () => null, suggestions: [], onPickSuggestion: vi.fn(),
@@ -64,7 +64,7 @@ it.each([["one’s own private chat, also begun before", true, true, true], ["a 
   localStorage.clear()
   const props: V5ChatPanelSurfaceProps = {
     ...base, agentSlug: "ledger", agentMeta: null, sessionId: "c1", sessionKind: "direct", currentUserId: "u-explained",
-    canChat, isPrivate, turns: [t({})], turnKeys: ["t1"], isStreaming: false, stopping: false,
+    canChat, isPrivate, turns: [t({})], turnKeys: ["t1"], isStreaming: false, runStarted: false, stopping: false,
     historyLoading: false, historyDenied: false, virtual: false, pinNonce: 0, lastUserTurnId: null,
     connectionStatus: "connected", runView: { kind: "working", label: "" }, onFileClick: vi.fn(),
     renderEntityCards: () => null, resolveAuthorName: () => null, suggestions: [], onPickSuggestion: vi.fn(),
@@ -251,4 +251,12 @@ it("offers to take a message that was not confirmed back, and says nothing on an
   expect(onTakeBack).toHaveBeenCalledWith("own")
   view.rerender(<V5Turn {...base} turn={{ ...own, unconfirmed: undefined }} onTakeBack={onTakeBack} />)
   expect(screen.queryByText(/Not confirmed/)).toBeNull()
+})
+
+it("keeps a historical not-run note without a live alert or CLI instructions", () => {
+  const turn = t({ role: "system", id: "notrun-msg", parts: [part({ id: "p", type: "error", content: "Your message was saved but did not run. The agent is held by a run the server lost track of (work item demo, waiting for reconciliation). Check it with `crewship work get demo`." })] })
+  render(<V5Turn {...base} turn={turn} />)
+  expect(screen.getByText(/Message saved/)).toBeVisible()
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByText(/crewship work get/)).toBeNull()
 })

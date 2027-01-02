@@ -72,6 +72,7 @@ describe("runStateView", () => {
   })
   it.each([
     ["refused", "The stop did not reach the agent.", /may still be running\. Press Stop to try again\..*cancelled separately/],
+    ["not_allowed", "You can’t stop this run.", /Only the person who sent the message, or a workspace owner or admin/],
     ["unsupported", "Stopping this agent is not verified on this server.", /may still be running/],
     ["unconfirmed", "The stop could not be confirmed.", /may still be running/],
     ["command_may_finish", "The agent has stopped.", /may still finish, with its effects/],

@@ -16,7 +16,7 @@ func docsServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := silentCfg()
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.spaHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

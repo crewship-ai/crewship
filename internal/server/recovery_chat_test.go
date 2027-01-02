@@ -54,7 +54,7 @@ func TestRecoverOrphanedRuns_SurfacesInterruptedChatReply(t *testing.T) {
 	// Point the conversation store at the test dir so the appended turn
 	// is observable (and never lands in the default storage path).
 	cfg.Storage.BasePath = dir
-	s := New(cfg, logger, &Deps{DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.journalWriter = journal.NewWriter(db.DB, logger, journal.WriterOptions{FlushSize: 1})
@@ -156,7 +156,7 @@ func TestRecoverOrphanedRuns_InterruptedChatTurnIsIdempotent(t *testing.T) {
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-recovery-chat-test-32c"
 	cfg.Storage.BasePath = dir
-	s := New(cfg, logger, &Deps{DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.journalWriter = journal.NewWriter(db.DB, logger, journal.WriterOptions{FlushSize: 1})

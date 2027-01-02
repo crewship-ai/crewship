@@ -336,7 +336,7 @@ func init() {
 	askCmd.Flags().Bool("wait", false, "Wait for completion, show only result (alias for --no-stream, matches 'crewship pipeline run --wait')")
 	askCmd.Flags().Int("timeout", 0, "Timeout in seconds (0 = no timeout)")
 	askCmd.Flags().Bool("queue-if-busy", false, "If the agent is busy, queue the message and wait for its answer instead of failing with agent_busy")
-	askCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = adapter default, 50 interactive)")
+	askCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = no explicit chat limit)")
 	askCmd.Flags().Bool("with-git-diff", false, "Append `git diff` as context")
 	askCmd.Flags().Bool("with-git-staged", false, "Append `git diff --staged` as context")
 	askCmd.Flags().Bool("with-git-log", false, "Append last 20 commits as context")

@@ -150,7 +150,7 @@ func TestPrivateDetachedInspectionUsesSelectedLogger(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		running, _, err := o.awaitExecTerminalWithLogger(ctx, marker, o.loggerForRun(req))
+		running, _, err := o.awaitExecTerminalWithLogger(ctx, nil, marker, o.loggerForRun(req))
 		if !running || err != nil {
 			t.Fatal("fixture did not inspect live detached exec")
 		}

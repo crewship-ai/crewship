@@ -283,7 +283,7 @@ On the two paths that carry the agent's words — chat and delegation — the co
 
 ### Turn cap (`error_max_turns`)
 
-Crewship always passes a turn cap to Claude Code (`--max-turns`): 50 for interactive runs, and a tighter 20 for unattended routine runs. An agent that reaches it stops mid-task and reports `error_max_turns` **with exit 0**, so it is the in-band failure you are most likely to meet. It gets its own message naming the cap and the turn count — *"agent stopped at its turn cap (20 turns) before finishing the task — raise max_turns for this run, or split the work into smaller steps"* — because the generic "check the journal" copy would leave you paying for a limit you didn't know existed.
+For interactive Claude Code chat, Crewship passes `--max-turns` only for an explicit positive cap. Scheduled routines use 20 turns and other non-interactive runs default to 50. Claude Code can report `error_max_turns` even with exit code 0. Crewship reports the cap and turn count so you can raise the limit or split the work into smaller steps.
 
 <Note>
   A turn-cap failure currently walks the fallback-tier chain like any other step failure, which means a task that flails for 20 turns on a cheap model can replay all 20 on a more expensive one. Whether the turn cap *should* escalate — a smarter model may need fewer turns, but the cap itself does not change — is under review; if you hit this, set an explicit `max_turns` or `on_fail: abort` on the step.

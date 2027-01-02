@@ -5,39 +5,80 @@ export const HISTORY_NAVIGATION_GUARD_SCRIPT = `(() => {
   const history = window.history;
   const key = "__crewshipHistoryIndex";
   let current = Number.isInteger(history.state?.[key]) ? history.state[key] : 0;
-  let restoring = false;
+  let href = window.location.href;
+  let restoring = null;
+  let stepsLeft = 0;
+  // One entry at a time: after a pushState that raced with a traversal, Chromium
+  // counts one entry too few until the next step and drops a longer one.
+  const restoreFrom = index => history.go(restoring > index ? 1 : -1);
+  // A write on the way back would land on an entry the page is only passing, or
+  // remove the one it returns to. It waits for the arrival, a few milliseconds.
+  const held = [];
+  const restored = () => {
+    window.clearTimeout(overdue);
+    restoring = null;
+    for (const write of held.splice(0)) write();
+  };
+  let overdue;
   const push = history.pushState.bind(history);
   const replace = history.replaceState.bind(history);
   replace({ ...history.state, [key]: current }, "");
   history.pushState = (state, title, url) => {
+    if (restoring !== null) return void held.push(() => history.pushState(state, title, url));
     push({ ...state, [key]: current + 1 }, title, url);
     current += 1;
+    href = window.location.href;
   };
   history.replaceState = (state, title, url) => {
+    if (restoring !== null) return void held.push(() => history.replaceState(state, title, url));
     replace({ ...state, [key]: current }, title, url);
+    href = window.location.href;
   };
   window.addEventListener("popstate", event => {
-    if (restoring) {
-      restoring = false;
+    const target = event.state?.[key];
+    if (restoring !== null) {
       event.stopImmediatePropagation();
+      if (Number.isInteger(target) && target !== restoring && stepsLeft-- > 0) restoreFrom(target);
+      else {
+        if (Number.isInteger(target)) current = target;
+        href = window.location.href;
+        restored();
+      }
       return;
     }
-    const target = event.state?.[key];
+    const left = { index: current, href };
+    const arrive = () => {
+      if (Number.isInteger(target)) current = target;
+      href = window.location.href;
+    };
     for (const guard of Array.from(guards).reverse()) {
-      if (guard(event) === false) {
+      const answer = guard(event, left);
+      if (answer === "quiet") {
+        event.stopImmediatePropagation();
+        arrive();
+        return;
+      }
+      if (answer === false) {
         event.stopImmediatePropagation();
         if (Number.isInteger(target) && target !== current) {
-          restoring = true;
-          history.go(current - target);
+          restoring = current;
+          // Room for a few more Back presses on the way, and an end if the entry is gone.
+          stepsLeft = Math.abs(current - target) + 8;
+          overdue = window.setTimeout(restored, 1000);
+          restoreFrom(target);
         }
         return;
       }
     }
-    if (Number.isInteger(target)) current = target;
+    arrive();
   }, true);
 })();`
 
-type HistoryGuard = (event: PopStateEvent) => boolean
+/** true lets the traversal go, false undoes it, "quiet" keeps it and tells nobody, the router included. */
+type HistoryGuard = (event: PopStateEvent, left?: HistoryPlace) => boolean | "quiet"
+
+/** Where the page stood when the traversal arrived. Only the dispatcher in the document head knows it. */
+type HistoryPlace = { index: number; href: string }
 
 declare global {
   interface Window {
@@ -56,13 +97,13 @@ export function registerHistoryNavigationGuard(guard: HistoryGuard): () => void 
   // added by an editor after the router mounted can be removed by that
   // router's unmount before it ever gets to handle the same popstate.
   const onPop = (event: PopStateEvent) => {
-    if (!guard(event)) event.stopImmediatePropagation()
+    if (guard(event) !== true) event.stopImmediatePropagation()
   }
   window.addEventListener("popstate", onPop, true)
   return () => window.removeEventListener("popstate", onPop, true)
 }
 
-const HISTORY_INDEX_KEY = "__crewshipHistoryIndex"
+export const HISTORY_INDEX_KEY = "__crewshipHistoryIndex"
 
 /**
  * Put `ask` in front of Back and Forward, for as long as it is registered.

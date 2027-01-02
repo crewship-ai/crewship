@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 // =============================================================================
 // The last hop of the ask-envelope chain.
@@ -22,6 +22,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 // =============================================================================
 
 const chatStub = {
+  runState: undefined as import("@/lib/chat-run-state").ChatRunState | undefined,
   turns: [] as unknown[],
   sendMessage: vi.fn(),
   stopGeneration: vi.fn(),
@@ -193,4 +194,28 @@ describe("chat history URL path boundaries", () => {
     const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
     expect(urls.filter((url) => /\/(messages|participants)\?/.test(url))).toEqual([])
   })
+})
+
+it.each([390, 1280])("checks a held run without sending or stopping at %ipx", async width => {
+  const previous = window.innerWidth
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width })
+  chatStub.runState = { status: "running", held: true, runId: "demo", revision: 1, partialSaved: false }
+  try {
+    const panel = () => <ChatPanel design="v5" agentId="agent-1" sessionId="chat-1" agentName="Riley" agentSlug="riley" />
+    const view = render(panel())
+    await waitFor(() => expect(chatStub.loadHistory).toHaveBeenCalled())
+    vi.mocked(fetch).mockClear()
+    fireEvent.click(await screen.findByRole("button", { name: "Check status" }))
+    await waitFor(() => expect(chatStub.loadHistory).toHaveBeenCalledTimes(2))
+    const reads = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/messages?"))
+    expect(reads.map(([, options]) => options?.method ?? "GET")).toEqual(["GET"])
+    expect(chatStub.sendMessage).not.toHaveBeenCalled()
+    expect(chatStub.stopGeneration).not.toHaveBeenCalled()
+    chatStub.runState = { status: "completed", runId: "demo", revision: 2, partialSaved: false }
+    view.rerender(panel())
+    expect(screen.queryByRole("button", { name: "Check status" })).toBeNull()
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: previous })
+    chatStub.runState = undefined
+  }
 })

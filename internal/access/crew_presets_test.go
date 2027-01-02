@@ -2,6 +2,7 @@ package access
 
 import (
 	"database/sql"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -137,7 +138,8 @@ func TestCrewPresetV1IsImmutableAndWithinGuestCeiling(t *testing.T) {
 func TestCrewPresetViewUsePreservesIndependentGrants(t *testing.T) {
 	s := fixture(t)
 	independent := Right{"agent", "a", "delegate"}
-	policy(t, s, "h1", independent)
+	chat := Right{"agent", "a", "chat"}
+	policy(t, s, "h1", independent, chat)
 	for _, level := range []string{"use", "view", "none"} {
 		req := presetRequest(t, s, "crew", "crew", level)
 		preview, err := planPreset(t, s, req)
@@ -166,7 +168,7 @@ func TestCrewPresetViewUsePreservesIndependentGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []Right{independent}
+		want := []Right{independent, chat}
 		if level != "none" {
 			want = append(want, Right{"crew", "crew", "view"})
 		}
@@ -194,6 +196,17 @@ func TestCrewPresetViewUsePreservesIndependentGrants(t *testing.T) {
 		choices := *p.PresetSelections
 		if len(choices) != 1 || choices[0].Kind != "crew" || choices[0].ResourceID != "crew" || choices[0].Level != level || choices[0].State != "selected" {
 			t.Fatalf("explicit choice: %+v", choices)
+		}
+		// The same agent has direct Chat, but only the crew can supply Run.
+		if err := s.Check(t.Context(), "h1", "w", chat); err != nil {
+			t.Fatalf("%s lost direct Chat: %v", level, err)
+		}
+		runErr := s.Check(t.Context(), "h1", "w", Right{"agent", "a", "run"})
+		if level == "use" && runErr != nil {
+			t.Fatalf("Use did not supply Run: %v", runErr)
+		}
+		if level != "use" && !errors.Is(runErr, ErrDenied) {
+			t.Fatalf("%s Run = %v, want denied", level, runErr)
 		}
 		for _, op := range []string{"discover", "chat", "run"} {
 			allowed := s.Check(t.Context(), "h1", "w", Right{"agent", "b", op}) == nil

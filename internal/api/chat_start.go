@@ -161,6 +161,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// replace.
 	member, err := (access.Store{DB: h.db}).Membership(r.Context(), user.ID, workspaceID)
 	if err != nil || member.Mode != "trusted" {
+		noteUploadRefusal(r, uploadRefusedRestricted)
 		replyErrorCode(w, http.StatusForbidden, "Start this chat from the standard chat page.", "restricted_member", "")
 		return
 	}
@@ -168,6 +169,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// A multipart start carries files. Refuse it before the body is read, so
 	// only a member who may upload gets the long upload read window.
 	if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media == "multipart/form-data" && !canRole(RoleFromContext(r.Context()), "create") {
+		noteUploadRefusal(r, uploadRefusedRole)
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
@@ -181,6 +183,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.files) > 0 && !canRole(RoleFromContext(r.Context()), "create") {
+		noteUploadRefusal(r, uploadRefusedRole)
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
@@ -204,7 +207,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(in.files) > 0 {
-		scope, ok := h.proxy.resolveChatScope(w, r, agentID, chatID, workspaceID)
+		scope, ok := h.proxy.resolveChatUploadScope(w, r, agentID, chatID, workspaceID)
 		if !ok {
 			return
 		}

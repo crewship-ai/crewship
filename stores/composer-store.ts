@@ -34,6 +34,8 @@ export type ComposerAttachment = Attachment & {
    * only `modelId` and `drafts`, so nothing here is ever serialised.
    */
   file?: File
+  /** Not uploaded because the server refused to share it with the agent's crew. */
+  shareRefused?: boolean
   /** Open as a Sheet was requested. Keep the choice on this chip until resolved. */
   sheetPending?: boolean
   /**

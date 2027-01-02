@@ -100,9 +100,10 @@ func TestProjectVersionReplaceRetireAndTransitiveRevocation(t *testing.T) {
 			if _, err = s.BuildContext(t.Context(), consumer, "next turn"); err != nil {
 				t.Fatal(err)
 			}
+			var replacement ProjectFileVersion
 			switch change {
 			case "replace":
-				_, err = s.PutProjectFile(t.Context(), "h1", "w", "p1", ProjectFileWrite{FileID: one.FileID, Name: one.Name, ExpectedRevision: one.Revision}, []byte("replacement"))
+				replacement, err = s.PutProjectFile(t.Context(), "h1", "w", "p1", ProjectFileWrite{FileID: one.FileID, Name: one.Name, ExpectedRevision: one.Revision}, []byte("replacement"))
 			case "retire":
 				err = s.RetireProjectFile(t.Context(), "h1", "w", "p1", one.FileID, one.Revision)
 			case "delete-blob":
@@ -128,6 +129,35 @@ func TestProjectVersionReplaceRetireAndTransitiveRevocation(t *testing.T) {
 				}
 				if _, _, err = s.ReadProjectFile(t.Context(), "h1", "w", "p1", one.ID); !errors.Is(err, ErrDenied) {
 					t.Fatal("retired source readable")
+				}
+			}
+			if change == "replace" {
+				if replacement.FileID != one.FileID || replacement.ID == one.ID || replacement.Revision != one.Revision+1 {
+					t.Fatalf("unexpected replacement identity: %+v", replacement)
+				}
+				if _, err := s.ProjectFileRights(t.Context(), "h1", "w", []string{one.ID}); !errors.Is(err, ErrDenied) {
+					t.Fatalf("selecting the retired version: %v, want denied", err)
+				}
+
+				// Explicitly select the new head for a fresh attempt in the same chat.
+				ids := []string{replacement.ID}
+				selected, err := s.ProjectFileRights(t.Context(), "h1", "w", ids)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fresh, _, err := s.Admit(t.Context(), "h1", "w", "a", "c1", "", selected)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.BindProjectFileInputs(t.Context(), fresh, ids); err != nil {
+					t.Fatal(err)
+				}
+				inputs, err := s.FrozenProjectInputs(t.Context(), fresh)
+				if err != nil || len(inputs) != 1 || inputs[0].Version.ID != replacement.ID || string(inputs[0].Content) != "replacement" {
+					t.Fatalf("replacement input: %v %#v", err, inputs)
+				}
+				if _, err := s.Resolve(t.Context(), next); !errors.Is(err, ErrDenied) {
+					t.Fatalf("selecting the replacement revived the previous consumer: %v", err)
 				}
 			}
 		})

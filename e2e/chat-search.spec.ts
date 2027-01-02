@@ -254,8 +254,9 @@ test("Enter opens the exact message, scrolled into view", async ({ page }) => {
   await expect(target).toBeVisible({ timeout: TIMEOUT })
   const vh = page.viewportSize()!.height
   const inViewport = async (id: string) => {
-    const box = await page.locator(`[data-turn-id="${id}"]`).boundingBox()
-    return box !== null && box.y >= 0 && box.y + box.height <= vh
+    // A long chat draws only the messages near the view: one that is not drawn is not in view. boundingBox would wait for it.
+    const [box] = await page.locator(`[data-turn-id="${id}"]`).evaluateAll(els => els.map(el => { const { top, bottom } = el.getBoundingClientRect(); return { top, bottom } }))
+    return box !== undefined && box.top >= 0 && box.bottom <= vh
   }
   await expect
     .poll(() => inViewport(seed.longTargetId), { timeout: TIMEOUT, message: "target message is not inside the viewport" })

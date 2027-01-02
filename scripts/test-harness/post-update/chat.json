@@ -1,0 +1,37 @@
+{
+  "id": "chat",
+  "tests": [
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_ChatMailbox_SocketSendToBusyAgentIsQueued"
+    },
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_ChatEntities_RealHostMutationAndCLI"
+    },
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_ChatMailbox_SerialAgentQueuesFivePrivateChats"
+    },
+    {
+      "package": "./internal/provider/docker",
+      "name": "TestEnsureCrewRuntime_StoppedContainerWithOldContractIsRecreated"
+    },
+    {
+      "package": "./internal/chatqueue",
+      "name": "TestNetworkWaitResumesOnceAfterReleaseAndActivation"
+    },
+    {
+      "package": "./internal/chatqueue",
+      "name": "TestNetworkWaitRestartPreservesContinuationAndPausesOrdinaryMessage"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestRunMemoryRevisionSurvivesHostRestart"
+    },
+    {
+      "package": "./internal/memory",
+      "name": "TestRecoverPending_RenamedIntentIsConfirmedWithoutARecheck"
+    }
+  ]
+}

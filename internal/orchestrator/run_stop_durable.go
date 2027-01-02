@@ -78,9 +78,11 @@ func (r RunState) StopUnderWay() bool {
 // restart. An end during a stop is that stop's: a stop which had failed is known
 // as such, and one that had not reached the agent yet is repeated at boot.
 // nothingLeft: none of the run's processes is left either.
+// A direct chat error has lost its result, whether or not a server restarted.
 func (r *RunState) recoveredEnd(nothingLeft bool) {
+	unknownResult := r.Status == "error"
 	r.Status, r.StopJournalPending, r.StopOrigin = "cancelled", true, "recovered_absence"
-	if r.StopRequest == nil {
+	if r.StopRequest == nil && !unknownResult {
 		return
 	}
 	if r.StopUnderWay() {

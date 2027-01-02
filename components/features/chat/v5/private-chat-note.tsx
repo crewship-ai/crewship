@@ -62,12 +62,13 @@ export function PrivateChatNote({ userId, className }: { userId: string | null; 
   </section>
 }
 
-/** What marks a chat as private; pressed, it says the same again at any time. */
+/** What marks a chat as private; pressed, it says the same again at any time. In a low window it scrolls: the note is
+ *  hidden there, so all of this text must be within reach. */
 export function PrivateChatInfo({ label, className, children, ...rest }: { label: string; className?: string; children: ReactNode; "data-testid"?: string }) {
   const title = useId()
   return <Popover>
     <PopoverTrigger asChild><button type="button" aria-label={label} className={className} {...rest}>{children}</button></PopoverTrigger>
-    <PopoverContent align="start" aria-labelledby={title} className="flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 p-4 text-label">
+    <PopoverContent align="start" aria-labelledby={title} className="flex max-h-(--radix-popover-content-available-height) w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto p-4 text-label">
       <h2 id={title} className="font-semibold">{TITLE}</h2>
       <Explanation byWhom />
       <LearnMore />

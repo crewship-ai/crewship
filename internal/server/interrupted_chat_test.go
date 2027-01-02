@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/logging"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -58,7 +61,7 @@ func restartedChatServer(t *testing.T, probe string, parked bool) (*Server, *wor
 	cfg.Auth.JWTSecret = "test-secret-for-interrupted-chat-32c"
 	cfg.Storage.BasePath = t.TempDir()
 	container := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: probe}
-	s := New(cfg, logger, &Deps{DB: db.DB, State: newMockState(), Container: container})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db.DB, State: newMockState(), Container: container})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.container = container
@@ -229,4 +232,61 @@ func TestChatStopAfterTheAgentHadEndedFreesTheChat(t *testing.T) {
 	if err := nextChatTurn(store, t); err != nil {
 		t.Fatalf("chat still refuses its next message: %v", err)
 	}
+}
+
+func TestChatStopSurvivesMissingAgentsInRecoveryBatch(t *testing.T) {
+	ctx := t.Context()
+	s, store, events := restartedChatServer(t, "ABSENT", true)
+	s.container.(*recoveredProbeContainer).lives = true
+	require.NoError(t, s.convStore.Append(ctx, "chat", conversation.Message{
+		ID: "message", Role: conversation.RoleUser, Content: "Count to three", Timestamp: time.Now().UTC(),
+	}))
+
+	// These keys sort before the valid turn so a drain that stops on the
+	// first ownership error would leave the chat parked.
+	missing := []string{"absent-a", "absent-b", "absent-c"}
+	for _, id := range missing {
+		raw, err := json.Marshal(orchestrator.RunState{
+			ID: id, AgentID: "agent-" + id, WorkspaceID: "ws",
+			Status: "cancelled", StopJournalPending: true,
+		})
+		require.NoError(t, err)
+		require.NoError(t, s.state.Set(ctx, "agent_runs", id, raw))
+	}
+
+	stopped, why := s.stopDetachedChat(ctx, "user", "chat")
+	require.True(t, stopped, "stop refused: %s", why)
+	require.Empty(t, why)
+
+	checkHistory := func() {
+		t.Helper()
+		for _, id := range missing {
+			require.True(t, pendingStop(t, s, id), "lost pending stop %s", id)
+			require.Zero(t, recoveryTerminalCount(t, s, id), "published unowned stop %s", id)
+		}
+		require.False(t, pendingStop(t, s, interruptedRun))
+		require.Equal(t, 1, recoveryTerminalCount(t, s, interruptedRun))
+		attempt, _, err := store.HostChatAttempt(ctx, interruptedRun)
+		require.NoError(t, err)
+		require.Equal(t, work.StateCancelled, attempt.State)
+
+		msgs, err := s.convStore.Read(ctx, "chat", 0, 0)
+		require.NoError(t, err)
+		require.Len(t, msgs, 2)
+		require.Equal(t, "message", msgs[0].ID)
+		require.Equal(t, conversation.RoleUser, msgs[0].Role)
+		require.Equal(t, "Count to three", msgs[0].Content)
+		require.Equal(t, interruptedRun, msgs[1].RunID)
+		require.Equal(t, conversation.RoleAssistant, msgs[1].Role)
+		require.Empty(t, msgs[1].Content)
+		require.True(t, isInterrupted(msgs[1].Metadata))
+		require.Len(t, *events, 1)
+		require.Equal(t, "message_saved", (*events)[0].Type)
+	}
+	checkHistory()
+	for range 2 {
+		s.recoverOrphanedRuns(ctx)
+		checkHistory()
+	}
+	require.NoError(t, nextChatTurn(store, t))
 }

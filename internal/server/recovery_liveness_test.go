@@ -67,6 +67,7 @@ func TestRecoveryChecksPersistedRuntimeLiveness(t *testing.T) {
 		{name: "unreadable", err: errors.New("runtime unavailable")},
 		{name: "stopped-container", state: "stopped", err: errors.New("must not exec a stopped container"), terminal: true},
 		{name: "unknown-container-state", state: "creating", answer: "ABSENT"},
+		{name: "stopping-container", state: "stopping", answer: "ABSENT"},
 		{name: "different-container", identity: "replacement-runtime", answer: "ABSENT"},
 		{name: "retained-output-running-container", answer: "ABSENT", output: true},
 		{name: "retained-output-stopped-container", state: "stopped", output: true},

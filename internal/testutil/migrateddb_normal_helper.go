@@ -14,25 +14,28 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil/migratedtemplate"
 )
 
 const normalHelperPackage = "./internal/testutil/cmd/migratedtemplate"
 
 // Nothing is prepared before the requesting fixture starts: source hashing,
-// helper compilation, verification and full Migrate all belong to that call.
-func buildNormalMigratedTemplate(path string) (bool, error) {
+// helper compilation, verification and the migrations all belong to that call.
+func buildNormalMigratedTemplate(path string, variant migratedtemplate.Variant) (bool, error) {
 	plan, reason, err := normalTemplatePlan()
 	if err != nil {
 		return true, err
 	}
 	if reason != "" {
-		fmt.Fprintln(os.Stderr, "testutil: normal fixture helper unavailable ("+reason+"); running full migrations in this process")
+		fmt.Fprintln(os.Stderr, "testutil: normal fixture helper unavailable ("+reason+"); running the migrations in this process")
 		return false, nil
 	}
+	plan.variant = variant
 	root, err := fixtureRoot()
 	if err != nil {
 		return true, err
@@ -66,7 +69,7 @@ func (p templateHelperPlan) buildFixture(ctx context.Context, root, path string)
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 	stagedPath := filepath.Join(stage, "template.db")
-	out, err := p.execute(ctx, p.moduleRoot, p.env, helper, "--output", stagedPath, "--fingerprint", p.fingerprint, "--go-version", runtime.Version())
+	out, err := p.execute(ctx, p.moduleRoot, p.env, helper, append([]string{"--output", stagedPath, "--fingerprint", p.fingerprint, "--go-version", runtime.Version()}, p.variant.Args()...)...)
 	if err != nil {
 		return fmt.Errorf("build migrated fixture with normal helper: %w", err)
 	}
@@ -99,6 +102,8 @@ type templateHelperPlan struct {
 	cacheKey    string
 	tags        string
 	env         []string
+	// Not in cacheKey: one helper builds every variant.
+	variant migratedtemplate.Variant
 	// Per-call seams keep failure/cache tests isolated; no mutable global hooks.
 	execute        func(context.Context, string, []string, string, ...string) ([]byte, error)
 	sourceIdentity func(string) (string, error)
@@ -229,7 +234,7 @@ func (p templateHelperPlan) cachedHelper(ctx context.Context, root string) (stri
 	if err = os.Chmod(binary, 0500); err != nil {
 		return "", err
 	}
-	out, err := p.execute(ctx, p.moduleRoot, p.env, binary, "--check", "--fingerprint", p.fingerprint, "--go-version", runtime.Version())
+	out, err := p.execute(ctx, p.moduleRoot, p.env, binary, append([]string{"--check", "--fingerprint", p.fingerprint, "--go-version", runtime.Version()}, p.variant.Args()...)...)
 	if err != nil {
 		return "", fmt.Errorf("verify normal fixture helper: %w", err)
 	}
@@ -249,9 +254,10 @@ func (p templateHelperPlan) cachedHelper(ctx context.Context, root string) (stri
 
 func (p templateHelperPlan) checkReceipt(raw []byte) error {
 	var receipt struct {
-		Fingerprint string `json:"fingerprint"`
-		GoVersion   string `json:"go_version"`
-		RaceEnabled *bool  `json:"race_enabled"`
+		Fingerprint string   `json:"fingerprint"`
+		GoVersion   string   `json:"go_version"`
+		RaceEnabled *bool    `json:"race_enabled"`
+		Variant     []string `json:"variant"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -262,7 +268,7 @@ func (p templateHelperPlan) checkReceipt(raw []byte) error {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("normal fixture helper returned trailing output")
 	}
-	if receipt.Fingerprint != p.fingerprint || receipt.GoVersion != runtime.Version() || receipt.RaceEnabled == nil || *receipt.RaceEnabled {
+	if receipt.Fingerprint != p.fingerprint || receipt.GoVersion != runtime.Version() || receipt.RaceEnabled == nil || *receipt.RaceEnabled || !slices.Equal(receipt.Variant, p.variant.Args()) {
 		return fmt.Errorf("normal fixture helper receipt does not match the test binary")
 	}
 	return nil

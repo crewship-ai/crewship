@@ -255,6 +255,10 @@ type agentCounts struct {
 }
 
 type agentResponse struct {
+	// CurrentUserCanShareFiles says whether the caller may share a chat file
+	// with this agent's crew, by the same rule the upload applies. Only List
+	// and Get answer it; a response without it claims nothing.
+	CurrentUserCanShareFiles   *bool                             `json:"current_user_can_share_files,omitempty"`
 	HumanInboxEnabled          bool                              `json:"human_inbox_enabled,omitempty"`
 	CredentialReadiness        *agentCredentialReadinessResponse `json:"credential_readiness,omitempty"`
 	RestrictedExecutionProfile string                            `json:"restricted_execution_profile"`

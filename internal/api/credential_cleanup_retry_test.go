@@ -235,6 +235,7 @@ func TestCredentialDelete_ContainerStateDecidesAFailedExec(t *testing.T) {
 		{"gone", nil, fmt.Errorf("inspect: %w", provider.ErrContainerNotFound), http.StatusOK},
 		{"stopped", &provider.ContainerStatus{State: "stopped"}, nil, http.StatusOK},
 		{"running", &provider.ContainerStatus{State: "running"}, nil, http.StatusServiceUnavailable},
+		{"stopping", &provider.ContainerStatus{State: "stopping"}, nil, http.StatusServiceUnavailable},
 		{"unknown", nil, errors.New("daemon unreachable"), http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

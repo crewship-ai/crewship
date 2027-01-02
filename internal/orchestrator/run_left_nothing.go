@@ -103,12 +103,18 @@ func (o *Orchestrator) runLeftNothing(ctx context.Context, run RunState) bool {
 		return true
 	}
 	// Either file names the CLI's process and when the kernel started it.
-	since := "for crewship_file in '" + directRunPIDFile(run.ID) + "' '" + tmuxPaneIdentityFile(run.AgentSlug, run.ID) + `'; do
+	// A variable of the container must not take the place of ours.
+	since := "crewship_since=''; crewship_execs=''\nfor crewship_file in '" + directRunPIDFile(run.ID) + "' '" + tmuxPaneIdentityFile(run.AgentSlug, run.ID) + `'; do
  [ -n "$crewship_since" ] || ! [ -r "$crewship_file" ] || read -r crewship_p crewship_since < "$crewship_file" || :
 done
 `
+	return o.lookFindsNothing(ctx, run.ContainerID, since+LeftProcessProbe(run.ID, "/proc"))
+}
+
+// lookFindsNothing repeats the look until it finds nothing or ctx ends.
+func (o *Orchestrator) lookFindsNothing(ctx context.Context, containerID, look string) bool {
 	for {
-		out, err := o.probeExec(ctx, run.ContainerID, since+LeftProcessProbe(run.ID, "/proc"))
+		out, err := o.probeExec(ctx, containerID, look)
 		if err == nil && strings.TrimSpace(out) == "NOTHING" {
 			return true
 		}
@@ -119,6 +125,12 @@ done
 		}
 	}
 }
+
+// lookAtExecs before LeftProcessProbe is for a run whose own exec may still be
+// there. The look then takes no exec for that of somebody else, however early it
+// started, unless it carries the mark of a run or script at work: the agent can
+// have closed its environment to us.
+const lookAtExecs = "crewship_since=''; crewship_execs=1\n"
 
 // ScriptControlEnv is in the environment of everything a routine's script starts.
 const ScriptControlEnv = "CREWSHIP_SCRIPT_CONTROL"
@@ -137,9 +149,10 @@ const leftTableAwk = `$0 == "CUT" { print; next }
  state[pid] = f[1]; parent[pid] = f[2]; sess[pid] = f[4]; start[pid] = f[20] }
 END { if (broken || (real && (!(self in start) || !(1 in start)))) { print "UNREADABLE"; exit }
  if (since == "") since = (1 in start) ? start[1] + 200 : 0
- for (p in start) { if (p == 1 || p == self || state[p] ~ /^[ZX]/ || start[p] + 0 < since + 0 || ((self in start) && sess[p] == sess[self])) continue
+ for (p in start) { if (p == 1 || p == self || state[p] ~ /^[ZX]/ || ((self in start) && sess[p] == sess[self])) continue
   for (q = p; q != 1 && (parent[q] in start) && ++deep[p] < 1000; ) q = parent[q]
   kind = (q != 1 && parent[q] == 0) ? "exec" : "free"
+  if (start[p] + 0 < since + 0 && !(execs && kind == "exec")) continue
   if (name[parent[p]] == "tmux: server") kind = "pane"
   if (name[p] == "tmux: server") kind = "server"
   print p ":" start[p] ":" kind } }`
@@ -167,12 +180,24 @@ func readEnvironments(list, procRoot string) string {
 // the shell itself reads those, as each program would take a number of its own.
 // When the numbers start again, or cannot be followed, the list has to be the
 // same before and after it was read. Without either the last line is CUT: a
-// process may be missing.
-func readProcessTable(procRoot string) string {
-	return `crewship_table() {
+// process may be missing. With strict it is the last line too when a process is
+// there whose stat cannot be read; one that just ended is not.
+func readProcessTable(procRoot string, strict bool) string {
+	one, all := `while IFS= read -r crewship_q || [ -n "$crewship_q" ]; do printf '%s\n' "$crewship_q"; done < "`+procRoot+`/$crewship_last/stat"`, ""
+	stat := ""
+	if strict {
+		stat = `crewship_stat() { crewship_got=''
+ while IFS= read -r crewship_line || [ -n "$crewship_line" ]; do crewship_got=1; printf '%s\n' "$crewship_line"; done < "` + procRoot + `/$1/stat"
+ [ -n "$crewship_got" ] || [ ! -d "` + procRoot + `/$1" ] || echo CUT
+}
+`
+		one = `crewship_stat "$crewship_last"`
+		all = ` || for crewship_each in ` + procRoot + `/[0-9]*; do crewship_stat "${crewship_each##*/}"; done`
+	}
+	return stat + `crewship_table() {
  crewship_last=''; read -r crewship_q crewship_q crewship_q crewship_q crewship_last < "` + procRoot + `/loadavg" || :
  case "$crewship_last" in ''|*[!0-9]*) ;; *)
-  cat ` + procRoot + `/[0-9]*/stat
+  cat ` + procRoot + `/[0-9]*/stat` + all + `
   crewship_n=0
   while crewship_next=''; read -r crewship_q crewship_q crewship_q crewship_q crewship_next < "` + procRoot + `/loadavg"; do
    case "$crewship_next" in "$crewship_last") return 0;; ''|*[!0-9]*) break;; esac
@@ -180,13 +205,13 @@ func readProcessTable(procRoot string) string {
    crewship_n=$((crewship_n+crewship_next-crewship_last))
    while [ "$crewship_last" -lt "$crewship_next" ]; do
     crewship_last=$((crewship_last+1))
-    while IFS= read -r crewship_q || [ -n "$crewship_q" ]; do printf '%s\n' "$crewship_q"; done < "` + procRoot + `/$crewship_last/stat"
+    ` + one + `
    done
   done;;
  esac
  for crewship_n in 1 2 3; do
   set -- ` + procRoot + `/[0-9]*/stat
-  crewship_q="$*"; cat "$@"; set -- ` + procRoot + `/[0-9]*/stat
+  crewship_q="$*"; cat "$@"` + all + `; set -- ` + procRoot + `/[0-9]*/stat
   [ "$crewship_q" != "$*" ] || return 0
  done
  echo CUT
@@ -256,11 +281,11 @@ crewship_works() {
  return 1
 }
 crewship_seen=''; crewship_busy=''; crewship_gone=''
-` + readProcessTable(procRoot) + `if [ "$crewship_left" = NOTHING ]; then crewship_uid=$(id -u) || crewship_left=UNKNOWN
+` + readProcessTable(procRoot, true) + `if [ "$crewship_left" = NOTHING ]; then crewship_uid=$(id -u) || crewship_left=UNKNOWN
 for crewship_round in 1 2 3 4 5 6; do
  [ "$crewship_round" -le 3 ] || [ -n "$crewship_gone" ] || break
  crewship_gone=''
- crewship_young=$(crewship_table 2>/dev/null | awk -v self="$$" -v real=` + real + ` -v since="$crewship_since" '` + leftTableAwk + `') || crewship_left=UNKNOWN
+ crewship_young=$(crewship_table 2>/dev/null | awk -v self="$$" -v real=` + real + ` -v since="$crewship_since" -v execs="$crewship_execs" '` + leftTableAwk + `') || crewship_left=UNKNOWN
  crewship_new=''
  for crewship_p in $crewship_young; do case "$crewship_p" in
   UNREADABLE) crewship_left=UNKNOWN;;
@@ -280,11 +305,17 @@ for crewship_round in 1 2 3 4 5 6; do
   */*) case " $crewship_busy " in *" $crewship_mark "*) continue;; esac
    if crewship_works; then crewship_busy="$crewship_busy $crewship_mark"; continue; fi;;
   esac
-  [ "$crewship_left" = NOTHING ] && [ "${crewship_p##*:}" != exec ] || continue
+  [ "$crewship_left" = NOTHING ] && { [ -n "$crewship_execs" ] || [ "${crewship_p##*:}" != exec ]; } || continue
   crewship_dir="` + procRoot + `/${crewship_p%%:*}"
   # Gone before anybody could judge it: a child it left is in the next table.
-  [ -r "$crewship_dir/status" ] || { crewship_gone=1; continue; }
-  grep -q "^Uid:[[:space:]]*$crewship_uid[[:space:]]" "$crewship_dir/status" 2>/dev/null || continue
+  # One that is there but cannot be read may be the one in question.
+  crewship_who=$(grep '^Uid:' "$crewship_dir/status" 2>/dev/null)
+  case "$crewship_who" in Uid:*) ;; *)
+   if [ -d "$crewship_dir" ]; then crewship_left=UNKNOWN; else crewship_gone=1; fi
+   continue;;
+  esac
+  for crewship_who in ${crewship_who#Uid:}; do break; done
+  [ "$crewship_who" = "$crewship_uid" ] || continue
   if grep -q '^State:[[:space:]]*[ZX]' "$crewship_dir/status" 2>/dev/null; then crewship_gone=1; else crewship_left=UNKNOWN; fi
  done
 done; fi

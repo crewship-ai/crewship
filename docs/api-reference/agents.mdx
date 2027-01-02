@@ -381,6 +381,7 @@ headers to say "showing 1–100 of 103" instead of calling a page the whole.
 | `mcp_config_json` | string? | Agent-level MCP server config (omitted when empty) |
 | `crew` | object? | Embedded crew info (name, slug, color, avatar_style) |
 | `_count` | object | Counts: skills, credentials, chats |
+| `current_user_can_share_files` | boolean | Whether the caller may share a chat file with this agent's crew: the role allows uploading and the caller is an `OWNER`, an `ADMIN` or a member of the crew. `false` for an agent without a crew. Returned by the list and by [Get Agent](#get-agent) |
 | `created_by_user_id` | string | Creator user ID; omitted for legacy rows with no creator |
 | `ephemeral` | boolean | `true` for hired contractor agents, `false` for permanent agents |
 | `expires_at` | string? | RFC3339 TTL deadline (ephemeral agents only) |
@@ -2133,7 +2134,10 @@ Errors from the storage layer are forwarded as a single sentence prefixed with
 **Auth:** Authenticated caller with create/write access to the agent chat.
 
 **Request:** `multipart/form-data` with required binary `file` field; no JSON
-body.
+body. Optional `share` is `chat` (default) or `crew`, which shares the file with
+the agent's crew. Optional `share_crew_id` names the crew the uploader was shown:
+if the agent is in another crew by then, a `share=crew` upload is refused with
+`403` and `code: crew_members_only`.
 
 **Response:** `201 Created` with `{filename, size, path, agent_path}`. `path`
 is the agent-relative
@@ -2141,8 +2145,10 @@ is the agent-relative
 location as an absolute in-container path.
 
 **Status:** `400` invalid upload, `401` unauthenticated, `403` denied or the
-chat is not this agent's, `404` unknown agent/chat, `409` the crew container is
-not running (start the crew and retry), `413` too large to write through the
+chat is not this agent's (`code: crew_members_only` when the file was to be
+shared with a crew the caller is not in, or one the agent has left), `404` unknown agent/chat, `409` with
+`code: agent_without_crew` when the agent is not in a crew and so cannot run or
+read files, `409` the crew container is not running (start the crew and retry), `413` too large to write through the
 crew container, `503` no container runtime is configured, and `502` sidecar
 failure.
 

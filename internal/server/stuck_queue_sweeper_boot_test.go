@@ -74,7 +74,7 @@ func TestStart_StuckQueueSweeper_RescuesStrandedQueuedRow(t *testing.T) {
 	cfg.Server.Port = 0 // ephemeral — the HTTP surface is irrelevant here
 
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: db})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db})
 	t.Cleanup(s.StopBackground)
 
 	ctx, cancel := context.WithCancel(context.Background())

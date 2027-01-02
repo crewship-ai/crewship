@@ -309,18 +309,24 @@ func (s *Server) Start(ctx context.Context) error {
 		go func() {
 			defer s.bgWg.Done()
 			lookup := deletedAgentLookup(s.db)
+			var stopWarnings stopRetryWarnings
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
+			var pending repeatedError
 			for tick := 0; ; tick++ {
 				if res := s.orchestrator.StopDeletedAgentRuns(ctx, "", lookup); res.Stopped > 0 || res.Pending > 0 {
 					s.logger.Info("deleted agent runs", "stopped", res.Stopped, "pending", res.Pending, "error", errors.Join(res.Errors...))
 				}
-				s.reconcileRecoveredRuntimes(ctx)
-				if err := s.flushRetainedOutput(ctx); err != nil {
-					s.logger.Warn("retained output pending projection", "error", err)
+				if err := s.closeUnclosedTurns(ctx); err != nil {
+					s.logger.Warn("close chat turns that were left open", "error", err)
 				}
-				if err := s.flushRecoveredStops(ctx); err != nil {
-					s.logger.Warn("confirmed stop history pending retry", "error", err)
+				s.reconcileRecoveredRuntimes(ctx)
+				if text := pending.changed(s.flushRetainedOutput(ctx)); text != "" {
+					s.logger.Warn("retained output pending projection", "error", text)
+				}
+				s.retryRecoveredStops(ctx, &stopWarnings, tick)
+				if err := s.announceParkedChats(ctx); err != nil {
+					s.logger.Warn("tell open chats about a parked turn", "error", err)
 				}
 				// History-only and scan-heavy: every tenth tick (5 min).
 				if tick%10 == 0 {
@@ -1238,6 +1244,14 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 	// Bound all boot probes together, not two seconds per persisted run.
 	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer probeCancel()
+	if s.db != nil {
+		if err := s.inheritOpenChats(ctx); err != nil {
+			s.logger.Error("find chat turns left open", "error", err)
+		}
+		if err := s.closeUnclosedTurns(probeCtx); err != nil {
+			s.logger.Warn("close chat turns that were left open", "error", err)
+		}
+	}
 	if s.state != nil {
 		states, err := s.state.List(ctx, "agent_runs")
 		if err != nil {
@@ -1256,7 +1270,12 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 				return
 			}
 			run = s.reconcileRecoveredRuntimeAtBoot(probeCtx, key, s.adoptWorkCancel(ctx, key, s.reopenUnsettledCancel(ctx, key, run)))
-			if run.Status == "running" && run.ID != "" && run.ID != run.AgentID && key == run.ID {
+			parked, lookupErr := s.parkedDirectChat(ctx, key, run)
+			if lookupErr != nil {
+				s.logger.Warn("check interrupted chat", "run_id", run.ID, "error", lookupErr)
+			}
+			track := run.Status == "running" || parked || lookupErr != nil
+			if track && run.ID != "" && run.ID != run.AgentID && key == run.ID {
 				s.recoveredRuntimesMu.Lock()
 				if s.recoveredRuntimes == nil {
 					s.recoveredRuntimes = make(map[string]orchestrator.RunState)
@@ -1264,7 +1283,7 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 				s.recoveredRuntimes[key] = run
 				s.recoveredRuntimesMu.Unlock()
 			}
-			if run.Status == "running" && run.AgentID != "" {
+			if track && run.AgentID != "" {
 				protectedAgents[run.AgentID] = true
 				if run.ID == "" || run.ID == run.AgentID {
 					legacyAgents[run.AgentID] = true

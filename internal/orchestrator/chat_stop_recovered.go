@@ -42,9 +42,11 @@ func (o *Orchestrator) StopRecoveredChatRun(ctx context.Context, runID string) e
 	}
 	var state RunState
 	if err := json.Unmarshal(raw, &state); err != nil {
-		return fmt.Errorf("decode recovered run %s: %w", runID, err)
+		return fmt.Errorf("%w: decode recovered run %s: %w", ErrRunNotRecovered, runID, err)
 	}
-	if state.ID != runID || state.Status != "running" || state.ContainerID == "" || state.AgentSlug == "" {
+	// The record of a protected run can have ended while its turn still waits.
+	protected := state.Output != nil && state.Output.Version == 2
+	if state.ID != runID || state.Status != "running" && !protected || state.ContainerID == "" || state.AgentSlug == "" {
 		return ErrRunNotRecovered
 	}
 	return o.stopRecoveredRun(ctx, state, ChatStopOrigin)
@@ -72,6 +74,13 @@ func (o *Orchestrator) stopRecoveredRun(ctx context.Context, state RunState, ori
 			}
 			o.noteStopState(runID, stopStateOf(err))
 			return err
+		}
+		if stopped && origin == ChatStopOrigin && state.Output != nil && state.Output.Version == 2 {
+			// Ending the record now would lose a finished reply for good.
+			if _, readErr := o.ReadRetainedRunResult(ctx, state); CaptureUnreadable(readErr) {
+				o.noteStopState(runID, StopStateUnconfirmed)
+				return fmt.Errorf("stop recovered run %s: %w: %w: %w", runID, ErrStopNotConfirmed, ErrEndedCaptureUnreadable, readErr)
+			}
 		}
 		if stopped {
 			err := o.persistEndedRun(ctx, state, origin)
@@ -131,4 +140,95 @@ func (o *Orchestrator) persistEndedRun(ctx context.Context, state RunState, orig
 		return err
 	}
 	return ErrRunEndedUnstopped
+}
+
+// StopParkedChatRun stops what may still work for a direct chat turn whose
+// outcome was lost. The caller has checked that the ledger holds the turn. Its
+// record is not running. The end of the agent itself must be proven, else the
+// stop is reported as unconfirmed and the turn stays as it is. A command it left
+// does not hold the chat, as in StopRecoveredChatRun: it may run on purpose. It
+// is noted, and the person is told to check what the agent did.
+func (o *Orchestrator) StopParkedChatRun(ctx context.Context, state RunState) error {
+	if o.state == nil || !state.DirectChatError() || o.RunLocallyOwned(state.ID) {
+		return ErrRunNotRecovered
+	}
+	if state.AgentSlug == "" {
+		// Nothing tells how its session is called, so the agent can neither be
+		// signalled nor be found missing. Only the end of its container counts.
+		absent, err := o.containerRuntimeAbsent(ctx, state.ContainerID)
+		if err != nil || !absent {
+			o.noteStopState(state.ID, StopStateUnconfirmed)
+			return errors.Join(fmt.Errorf("stop parked run %s: %w", state.ID, ErrStopNotConfirmed), err)
+		}
+		return o.persistParkedStop(ctx, state)
+	}
+	e := o.stopEscalationFor(state.ID)
+	e.mu.Lock()
+	e.asked = true
+	e.mu.Unlock()
+	location := RunLocation{ContainerID: state.ContainerID, AgentSlug: state.AgentSlug, RunID: state.ID, Managed: state.ManagedLaunch != nil}
+	for {
+		stopped, err := o.StopRunAt(ctx, location)
+		if err != nil {
+			if errors.Is(err, ErrStopRefused) && o.RunStopState(state.ID) == StopStateUnsupported {
+				err = errors.Join(ErrStopUnsupported, err)
+			}
+			o.noteStopState(state.ID, stopStateOf(err))
+			return err
+		}
+		if stopped {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			o.noteStopState(state.ID, StopStateUnconfirmed)
+			return fmt.Errorf("stop parked run %s: %w: %w", state.ID, ErrStopNotConfirmed, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if !o.runLeftNothing(ctx, state) {
+		o.noteCommandsLeft(state.ID)
+	}
+	return o.persistParkedStop(ctx, state)
+}
+
+// persistParkedStop records the proven end of a parked turn: as a stop when a
+// signal had reached it or a command is left, else as an end with an unknown
+// result.
+func (o *Orchestrator) persistParkedStop(ctx context.Context, state RunState) error {
+	atomic, ok := o.state.(provider.AtomicStateProvider)
+	if !ok {
+		return errors.New("state provider cannot atomically persist ended run")
+	}
+	left, changed := o.StopLeftCommands(state.ID), false
+	stopped := left || o.stopDelivered(state.ID)
+	o.runRecoveryMu.Lock()
+	defer o.runRecoveryMu.Unlock()
+	err := atomic.Update(ctx, "agent_runs", state.ID, func(raw []byte) ([]byte, error) {
+		changed = false
+		if raw == nil {
+			return nil, nil
+		}
+		var current RunState
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return nil, err
+		}
+		if !SameRecoveryCandidate(current, state) {
+			return raw, nil // the sweep was faster, or the record is another run's
+		}
+		current.LastActivity, current.StopJournalPending = time.Now(), true
+		current.StopOrigin, current.CommandMayFinish = DetachedConfirmedGoneOrigin, left
+		if stopped {
+			current.Status, current.StopOrigin = "cancelled", ChatStopOrigin
+		}
+		changed = true
+		return json.Marshal(current)
+	})
+	if err != nil {
+		return err
+	}
+	if !changed || !stopped {
+		return ErrRunEndedUnstopped
+	}
+	return nil
 }

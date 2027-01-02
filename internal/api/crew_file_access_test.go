@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 func TestCrewFileAccess_AdmissionAndRevocation(t *testing.T) {
@@ -206,4 +208,72 @@ func TestCrewFileAccess_RelinkVersionChangesOnlyWithAuthority(t *testing.T) {
 			t.Fatalf("version=%d want=%d", version, tc.version)
 		}
 	}
+}
+
+// The links are converted by the real migration, run on the verified template with only that step taken back.
+// TestCrewFileAccessMigrationKeepsExistingLinks in internal/database upgrades the same links through the whole
+// history, and proves that the table taken back here is the one the older release had.
+func TestCrewFileAccessUpgradePreservesExistingLinks(t *testing.T) {
+	db := setupTestDB(t)
+	logger := newTestLogger()
+	execOrFatal(t, db, `
+		ALTER TABLE crew_connections DROP COLUMN forward_file_access;
+		ALTER TABLE crew_connections DROP COLUMN reverse_file_access;
+		ALTER TABLE crew_connections DROP COLUMN access_version;
+		DELETE FROM _migrations WHERE name='crew_file_access'`)
+	if pending, err := database.PendingForegroundMigrations(t.Context(), db); err != nil || pending != 1 {
+		t.Fatalf("pending migrations = %d, %v, want only crew_file_access", pending, err)
+	}
+	_, err := db.ExecContext(t.Context(), `
+		INSERT INTO workspaces(id,name,slug) VALUES('w','Workspace','workspace');
+		INSERT INTO crews(id,workspace_id,name,slug) VALUES
+			('a','w','Finance','finance'),('b','w','HR','hr'),('c','w','Sales','sales');
+		INSERT INTO crew_connections(id,workspace_id,from_crew_id,to_crew_id,direction) VALUES
+			('one','w','a','b','unidirectional'),('both','w','a','c','bidirectional');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(t.Context(), db, logger); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"one": "unidirectional", "both": "bidirectional"} {
+		var direction, forward, reverse string
+		var version int
+		err := db.QueryRowContext(t.Context(), `
+			SELECT direction, forward_file_access, reverse_file_access, access_version
+			FROM crew_connections WHERE id=?`, id).Scan(&direction, &forward, &reverse, &version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if direction != want || forward != "read_write" || reverse != "read_write" || version != 1 {
+			t.Errorf("%s: direction=%s forward=%s reverse=%s version=%d", id, direction, forward, reverse, version)
+		}
+	}
+
+	h := NewCrewMessagingHandler(db, t.TempDir(), logger)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	check := func(from, to string, work, read, write bool) {
+		t.Helper()
+		if got, err := h.canCommunicate(r, from, to); err != nil || got != work {
+			t.Errorf("%s to %s work = %v, %v, want %v", from, to, got, err, work)
+		}
+		if got, err := h.canAccessSharedFiles(r, from, to, false); err != nil || got != read {
+			t.Errorf("%s to %s read = %v, %v, want %v", from, to, got, err, read)
+		}
+		if got, err := h.canAccessSharedFiles(r, from, to, true); err != nil || got != write {
+			t.Errorf("%s to %s write = %v, %v, want %v", from, to, got, err, write)
+		}
+	}
+	// A stored reverse level is effective only on a two-way link.
+	check("a", "b", true, true, true)
+	check("b", "a", false, false, false)
+	check("a", "c", true, true, true)
+	check("c", "a", true, true, true)
+
+	// Narrow file access on the same links without changing work handoffs.
+	execOrFatal(t, db, `UPDATE crew_connections SET forward_file_access='none', reverse_file_access='read' WHERE id IN ('one','both')`)
+	check("a", "b", true, false, false)
+	check("b", "a", false, false, false)
+	check("a", "c", true, false, false)
+	check("c", "a", true, true, false)
 }

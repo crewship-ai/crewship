@@ -33,6 +33,7 @@ func withUploadLimit(store *ratelimitcfg.Store, next http.Handler) http.Handler 
 		if chatMultipartUpload(r) || fileSaveUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r) {
 			n := uploadReservation(r)
 			if !reserveUpload(n) {
+				noteUploadRefusal(r, uploadRefusedBusy)
 				w.Header().Set("Retry-After", "60")
 				replyError(w, http.StatusServiceUnavailable, "Other large uploads are in progress. Try again in a minute.")
 				return

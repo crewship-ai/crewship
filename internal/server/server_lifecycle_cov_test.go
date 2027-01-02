@@ -338,7 +338,7 @@ func TestStart_FullDepsBootAndShutdown(t *testing.T) {
 	cfg.Auth.NextjsURL = "http://127.0.0.1:1"    // unreachable, fails fast
 
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: db, Container: &mockContainer{}, State: newMockState()})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: db, Container: &mockContainer{}, State: newMockState()})
 	t.Cleanup(s.StopBackground)
 
 	// The LLM proxy branch of New must have wired both workers — Start
@@ -418,7 +418,7 @@ func TestStart_HTTPListenErrorPropagates(t *testing.T) {
 	cfg.Server.Port = portStr
 
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 
 	ctx, cancel := context.WithCancel(context.Background())

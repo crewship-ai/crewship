@@ -81,9 +81,14 @@ type Server struct {
 	deletedOrphanCursor     string
 	recoveredRuntimesMu     sync.Mutex
 	recoveredRuntimes       map[string]orchestrator.RunState
+	inheritedChats          sync.Map        // run ids of the turns an earlier process left open
+	announcedParked         map[string]bool // parked turns told to open pages; only the recovery loop uses it
+	unreadableReplies       sync.Map        // run id -> since when the chat of its finished run cannot be read
+	unclosedTurnCursor      string          // the turn closeUnclosedTurns looked at last; only boot and then that loop use it
 	recoveredRuntimesCursor string
 	retainedOutputMu        sync.Mutex
 	retainedOutputCursor    string
+	lostCaptures            map[string]time.Time // first seen ended without a result; guarded by retainedOutputMu
 
 	httpServer    *http.Server
 	managedServer *http.Server

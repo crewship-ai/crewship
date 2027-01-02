@@ -61,7 +61,7 @@ Legacy `claude-opus-4-6 / 4-5 / 4-1`, `claude-sonnet-4-5`, `claude-opus-4-5` sti
 
 ## Command shape
 
-Crewship's adapter builds:
+For interactive chat without an explicit turn limit, Crewship builds the following command.
 
 ```bash
 claude --print --output-format stream-json --include-partial-messages \
@@ -69,7 +69,6 @@ claude --print --output-format stream-json --include-partial-messages \
        --setting-sources "" --strict-mcp-config --no-session-persistence \
        --model <model> --system-prompt <preamble+persona> \
        --tools <per-profile built-in allowlist> \
-       --max-turns 50 \
        --mcp-config /crew/agents/<slug>/.mcp.json \
        -- <user message>
 ```

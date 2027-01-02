@@ -144,14 +144,14 @@ func TestClassifyAdapterExecError(t *testing.T) {
 		},
 		{
 			name: "an unrelated error type is passed through unchanged",
-			err:  fmt.Errorf("run aborted: agent repeated the same tool call 6 times (stuck loop)"),
+			err:  fmt.Errorf("run aborted: synthetic adapter failure"),
 			prevents: "this classifier claiming a code/metadata for failure classes it does " +
-				"not own (loop-guard aborts, in-band failures, MCP injection errors, …) — " +
+				"not own (in-band failures, MCP injection errors, …) — " +
 				"those already have their own handling upstream and must reach the chat " +
 				"exactly as before.",
 			wantCode: "internal",
 			wantMsgContains: []string{
-				"stuck loop",
+				"synthetic adapter failure",
 			},
 			wantMeta: false,
 		},

@@ -17,6 +17,7 @@ import { useIssuePeople } from "@/hooks/use-issue-people"
 import { parseSuggestedPrompts } from "@/lib/agent-suggestions"
 import { cn } from "@/lib/utils"
 import type { ChatTreeAgent } from "@/components/features/chat/chat-tree-data"
+import { AGENT_WITHOUT_CREW } from "@/components/features/chat/composer/attachment-audience"
 import { isWorkbookName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
 
 import { FirstSend, firstSendFailure, type FirstSendResult, type WorkbookImporter } from "./first-send"
@@ -477,6 +478,9 @@ export function V5NewChatPage(props: V5NewChatPageProps) {
             <button type="button" disabled={sending} onClick={() => setFiles((old) => old.filter((x) => x !== f))} aria-label={`Remove ${f.name}`} className="kit-tap inline-flex size-6 coarse:size-[44px] items-center justify-center rounded text-muted-foreground hover:bg-accent"><X aria-hidden className="size-3" /></button>
           </li>)}
         </ul>}
+        {recipient === "agent" && files.length > 0 && agent?.crew_id === null && (
+          <p role="status" className="px-1 text-label text-muted-foreground">{AGENT_WITHOUT_CREW}</p>
+        )}
         {recipient === "agent" && files.length > 0 && !text.trim() && (
           <p role="status" className="px-1 text-label text-muted-foreground">
             {files.length === 1 ? "Add a message to send this file." : "Add a message to send these files."}

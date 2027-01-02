@@ -39,6 +39,9 @@ import (
 // generic-error copy style used elsewhere in the chat stream.
 const noOutputChatMessage = "The agent returned no output — try again"
 
+// NoOutputChatMessage is the same copy for a turn that restart recovery closes.
+const NoOutputChatMessage = noOutputChatMessage
+
 // ledgerWriteTimeout bounds the terminal bookkeeping writes that must outlive
 // the turn's own context — the paymaster ledger write, and the CANCELLED
 // branch's run-status/transcript writes. Both run after the agent has stopped,
@@ -2222,6 +2225,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// caller: scheduler, webhook, routine step, agent-start IPC.
 	req.SuppressSessionStream = true
 	req = withoutMemoryForArtifacts(req, hasArtifactRefs)
+	req.InteractiveChat = true
 	req.RequireCompleteChatOutput = true
 	// Chat v5 B5: tell the chat what the composed context holds and keep the
 	// latest summary for an explicit request. The figures also go on the saved
@@ -2487,6 +2491,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return fmt.Errorf("create durable run: %w", err)
 	}
 	b.ledgerTurnStarted(info.AgentID, chatID)
+	if host, ok := b.queueHost.(interface{ AnnounceRun(chatID, runID string) }); ok {
+		host.AnnounceRun(chatID, runID)
+	}
 	// Put the run on the context so every journal entry emitted beneath it
 	// inherits trace_id = runID. The orchestrator's JournalEntry has no
 	// TraceID field of its own — it reads the id from here — so without this
@@ -2614,7 +2621,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// through to normal failure/cancellation bookkeeping below.
 			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 			defer cleanCancel()
-			if acc.Text() != "" || len(partAcc.Parts()) > 0 {
+			if outputErr != nil && outputErr.DeadlineSource == orchestrator.RunDeadlineAgent && errors.Is(runErr, orchestrator.ErrDetachedStillRunning) && !ws.StopRequested(ctx) {
+				// Whatever becomes of the process, the limit ended this reply.
+				// The later end of the run finds it explained and adds nothing.
+				_, message, fields := chatOutputFailure(outputErr)
+				b.persistInBandFailureTurn(journal.WithRunID(cleanCtx, runID), chatID, info, acc.Text(), partAcc.Parts(), partAcc.Results(), message, alreadySaved)
+				fields["run_id"] = runID
+				streamFn(ws.ChatEvent{Type: "error", Content: message, Metadata: fields})
+			} else if acc.Text() != "" || len(partAcc.Parts()) > 0 {
 				repliedAt := time.Now().UTC()
 				_ = b.convStore.Append(cleanCtx, chatID, conversation.Message{
 					RunID:      runID,

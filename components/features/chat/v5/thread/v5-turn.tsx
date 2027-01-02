@@ -1,5 +1,6 @@
 "use client"
 
+import { SavedBehindRun } from "@/components/features/chat/run-check"
 import { V5_REMARK_PLUGINS } from "./v5-line-breaks"
 import { withWorkspace } from "@/lib/admin-api"
 import React, { memo, useEffect, useMemo, useState } from "react"
@@ -12,7 +13,7 @@ import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
 import type { ChatAttachment } from "@/lib/crew-files/origins"
-import { isEnvironmentMissing, notRunMessage } from "@/lib/chat-not-run"
+import { isEnvironmentMissing, notRunMessage, savedBehindRun } from "@/lib/chat-not-run"
 import { cn } from "@/lib/utils"
 import { CrewProvisioningCard } from "../../crew-provisioning-card"
 import { groupTurnParts } from "../../turn-grouping"
@@ -386,6 +387,9 @@ function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceI
   const part = turn.parts[0]
   if (!part || part.type === "system_init" || !part.content) return null
   // The block above the composer is the one place a held run is explained.
+  if (savedBehindRun(turn.id, turn.metadata, part?.content ?? "")) {
+    return <div data-turn-id={turn.id} data-role="system"><SavedBehindRun onSendAgain={sendAgain?.run} /></div>
+  }
   if (isHeldRunNote(turn.metadata)) return null
   // A missing environment has one card. A saved message shows it on its note, live and after a reload, while
   // Send again can still run it; an older note stays a sentence. Only an unsaved message shows it on the event.

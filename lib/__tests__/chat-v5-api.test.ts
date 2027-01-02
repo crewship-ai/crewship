@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch }))
 
-import { answerAgain, editLastMessage, fetchContextSummary, rerunConflictMessage } from "@/lib/chat-v5-api"
+import { startAgentChat, answerAgain, editLastMessage, fetchContextSummary, rerunConflictMessage } from "@/lib/chat-v5-api"
 
 const target = { agentId: "agent-1", chatId: "chat-1", workspaceId: "ws 1" }
 const accepted = { status: "accepted", kind: "answer_again", run_id: "run-2", trigger_message_id: "msg-u", superseded_message_ids: ["msg-a"], revision: 5 }
@@ -63,4 +63,12 @@ describe("chat v5 rerun client", () => {
     await expect(fetchContextSummary({ agentId: "a", chatId: "c" })).resolves.toEqual({ available: true, summarized_messages: 3, summary: "s" })
     expect(apiFetch.mock.calls[0][0]).toBe("/api/v1/agents/a/chats/c/context-summary")
   })
+})
+
+it("explains a 409 lost run without retrying or claiming the new message was saved", async () => {
+  apiFetch.mockResolvedValueOnce(json(409, { code: "agent_busy", chat_id: "chat-1",
+    error: "The agent is held by a run the server lost track of (work item demo, waiting for reconciliation). Check it with `crewship work get demo`." }))
+  await expect(startAgentChat({ ...target, clientRequestId: "demo", content: "Draft", send: true }))
+    .rejects.toMatchObject({ message: "An earlier run may still be active. Check the conversation before sending again.", status: 409 })
+  expect(apiFetch).toHaveBeenCalledTimes(1)
 })

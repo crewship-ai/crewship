@@ -29,7 +29,7 @@ const reasonID = `[\w.:/-]{1,200}`
 
 var (
 	fixedReasons = map[string]bool{
-		"": true, ReasonNotShown: true, ReasonAgentStopped: true, ReasonStoppedUnclear: true, HostChatInterruptedReason: true,
+		"": true, ReasonNotShown: true, ReasonAgentStopped: true, ReasonStoppedUnclear: true, HostChatInterruptedReason: true, HostChatLostReason: true,
 		"accepted": true, "claimed": true, "completed": true, "runtime confirmed": true,
 		"completed; a cancel was requested but the run had already finished":               true,
 		"cancelled after claim, before any runtime was created":                            true,

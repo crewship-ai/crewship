@@ -162,7 +162,7 @@ while :; do sleep 0.05; done
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	input := runoutput.HostInput{Endpoint: cli.DaemonHost(), Authority: authority, Directory: directory, Deadline: deadline, MaxBytes: runoutput.DefaultLimit, Command: runoutput.HostCommand{ContainerID: created.ID, User: "1001:1001", Args: []string{"/usr/local/bin/claude"}}}
-	run := orchestrator.RunState{ID: runID, AgentID: "retained-agent", AgentSlug: "retained", WorkspaceID: "retained-ws", ContainerID: created.ID, Status: "running", StartedAt: time.Now().UTC(), Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(directory, "output"), Deadline: deadline, Adapter: "CLAUDE_CODE", Endpoint: input.Endpoint, Authority: authority}}
+	run := orchestrator.RunState{ID: runID, AgentID: "retained-agent", AgentSlug: "retained", WorkspaceID: "retained-ws", ContainerID: created.ID, Status: "running", StartedAt: time.Now().UTC(), Output: &orchestrator.RunOutputState{Version: 2, Directory: filepath.Join(directory, "output"), Deadline: deadline, Adapter: "CLAUDE_CODE", Endpoint: input.Endpoint, Authority: authority, Secrets: &orchestrator.RunSecretProof{}}}
 	statePath := filepath.Join(root, "state.db")
 	spec, err := json.Marshal(retainedDockerControllerInput{Input: input, Run: run, StatePath: statePath})
 	if err != nil {
@@ -255,7 +255,7 @@ while :; do sleep 0.05; done
 	cfg := config.Default()
 	cfg.Auth.JWTSecret = "test-secret-for-server-routes-test-32"
 	cfg.Storage.RunOutputPath = outputRoot
-	s := New(cfg, logging.New("error", "json", nil), &Deps{Container: &mockContainer{}, State: state, DB: db})
+	s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{Container: &mockContainer{}, State: state, DB: db})
 	defer s.StopBackground()
 	for range 2 { // the second sweep must be a no-op
 		if err = s.flushRetainedOutput(ctx); err != nil {

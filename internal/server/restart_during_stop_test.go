@@ -81,7 +81,11 @@ func TestRestartDuringAStopKeepsTheStop(t *testing.T) {
 				t.Fatalf("%d terminal entries", n)
 			}
 			attempt, _, err := store.HostChatAttempt(t.Context(), interruptedRun)
-			if err != nil || attempt.State != work.StateCancelled {
+			want := work.StateCancelled
+			if tc.request.State == orchestrator.StopStateRefused {
+				want = work.StateFailed // it ended by itself, as its history says
+			}
+			if err != nil || attempt.State != want {
 				t.Fatalf("turn %s, %v", attempt.State, err)
 			}
 			if err := nextChatTurn(store, t); err != nil {

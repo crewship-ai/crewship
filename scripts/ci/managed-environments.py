@@ -95,6 +95,8 @@ HOST_TESTS = {
         'TestHostRunAgentExplicitStopRequiresRetainedTerminal',
         'TestHostRunAgentExplicitStopConfirmsProviderCancelledReceipt',
         'TestHostRunAgentObserverCancellationRetainsHomeThenRecoversResult',
+        'TestHostRunAgentPollingStop',
+        'TestHostRunAgentBackgroundLoopStopsAndKeepsOwnership',
         'TestHostStopReceiptSettlesProviderStoppedForcedEnds',
         'TestRetainedAcknowledgementRefusesActiveOwnerAndForeignRoot',
         'TestRetainedAcknowledgementRespectsAuthoritativeNonSuccess',
@@ -116,10 +118,12 @@ HOST_TESTS = {
         'TestHostCaptureRejectsBindBackedVolumeExposingSpool',
         'TestHostCaptureRejectsExposedSpoolBeforeAuthority',
         'TestHostCaptureRestoreRejectsForeignExecIdentity',
+        'TestHostCaptureRestoreTellsAForgottenExec',
         'TestHostCaptureStartRefusesChangedContainerBeforeExecCreate',
         'TestHostCaptureStopRefusesRestartBeforeSignal',
     },
     'internal/server': {
+        'TestChatMidRunRestart',
         'TestHostChatRetainedOutputSettlesSameAttemptAfterUnknownReturn',
         'TestHostChatLeaseExpiredRetainedFailureSettlesOnlyConfirmedEnd',
         'TestLegacyRetainedMetadataCannotInventCompletion',
@@ -150,7 +154,7 @@ HOST_FIXTURE_GROUPS = {
     'internal/orchestrator': ('run_output_analysis_test.go', 'run_output_host_test.go',
                               'run_output_runagent_test.go', 'run_completion_time_test.go'),
     'internal/server': ('retained_output_test.go', 'retained_completion_time_test.go',
-                        'retained_ownership_settlement_test.go'),
+                        'retained_ownership_settlement_test.go', 'mid_restart_test.go'),
     'internal/provider/docker': ('host_capture_test.go', 'host_capture_linux_test.go'),
 }
 HOST_FIXTURE_HELPERS = {('internal/runoutput', 'TestHostCaptureSubprocess')}

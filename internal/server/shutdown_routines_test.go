@@ -100,7 +100,7 @@ func TestShutdownLeavesRoutinesToTheNextServer(t *testing.T) {
 			cfg := config.Default()
 			cfg.Auth.JWTSecret = "test-secret-for-interrupted-chat-32c"
 			cfg.Storage.BasePath = filepath.Join(t.TempDir(), "s")
-			s := New(cfg, logging.New("error", "json", nil), &Deps{DB: db.DB, State: newMockState(), Container: &mockContainer{}})
+			s := newServerForTest(t, cfg, logging.New("error", "json", nil), &Deps{DB: db.DB, State: newMockState(), Container: &mockContainer{}})
 			s.startedAt = time.Now()
 			t.Cleanup(s.StopBackground)
 

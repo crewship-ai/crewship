@@ -93,7 +93,7 @@ func newTestServerWithDeps(t *testing.T) *Server {
 		// can no longer fall back to the test stub.
 		DB: openTestDB(t),
 	}
-	s := New(cfg, logger, deps)
+	s := newServerForTest(t, cfg, logger, deps)
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	return s
@@ -187,7 +187,7 @@ func TestSessionMessagesWithStore(t *testing.T) {
 	cfg.Storage.BasePath = dir
 	cfg.Auth.JWTSecret = "test-secret-for-server-routes-test-32"
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	// New() spawns the catalog/runtime refreshers, which write into
 	// <BasePath>/catalog-cache on their own schedule. Without this the test
 	// returns, t.TempDir() starts removing the directory underneath them, and

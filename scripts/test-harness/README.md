@@ -11,6 +11,67 @@ memory, a routine run's outcome being **observable** afterwards, recipe
 > clone's dev target — never a DB shell or hand-rolled `curl`. Dogfooding the
 > CLI is the QA budget.
 
+## Post-update checks
+
+From the repository root with Python 3, Go and the normal build prerequisites,
+run `scripts/test-harness/post-update.py`. This entry point runs only isolated
+Go tests, sequentially. It needs no server profile. To inspect one scenario,
+use `scripts/test-harness/post-update.py --scenario chat`.
+
+Each `post-update/<id>.json` declares a unique scenario. For example,
+
+```json
+{"id":"example","tests":[{"package":"./internal/sidecar","name":"TestMCPGateway_CallTool"}]}
+```
+
+Names are exact top-level Go tests. Add a manifest to extend the suite and
+include its ID in `REQUIRED` to prevent removal or renaming from reducing coverage.
+Every selected test must run and pass under `go test -count=1 -json`. A package
+with no matching test fails. A skipped subtest prevents a pass. For a targeted
+CI gate run both commands from a checkout containing all scenario dependencies.
+The --require-all gate checks HEAD and rejects staged, unstaged or untracked
+changes before and after the tests. Keep reports outside the checkout.
+
+```sh
+python3 -B scripts/test-harness/test_post_update.py
+scripts/test-harness/post-update.py --require-all
+```
+
+The chat tests use a temporary host and a simulated container. The MCP gateway
+uses a local fixture server. The skills check materializes a synthetic skill,
+uses a deterministic stand-in for the agent to invoke its fixed command and
+checks the output. The routine test saves and runs a definition with a held
+step. Isolated checks do not establish live model availability.
+
+### Live release checks
+
+A trusted external driver owns the isolated test environment, verification
+of the installed build, scenario assertions and cleanup. Use only synthetic
+data. Do not point the driver at an existing user's workspace. The runner
+does not install, reset, sign in or configure a provider.
+
+```sh
+scripts/test-harness/post-update.py --release --revision "$SHA" \
+  --run-id "$UUID" --digest "$HEX64" --driver /absolute/path/to/driver \
+  --output report.json
+```
+
+The driver receives `SCENARIO SHA RUN_ID` as positional arguments and the
+expected package SHA-256 in `CREWSHIP_POST_UPDATE_DIGEST`. Return one JSON object
+on stdout with `scenario`, `revision`, `run_id`, `digest`, `mode` (live) and
+`status`. Use the observed revision and digest. A driver must verify product
+outcomes before reporting PASS. The runner checks receipt identity and exit
+status, discards diagnostics and never substitutes isolated results for missing
+live evidence. Without a driver or digest the live gate is blocked.
+
+The single JSON report on stdout and optional new output file uses schema 1,
+suite `post-update`, run_id, commit, digest, status, code, duration_ms and
+checks containing id, status, code, duration_ms and mode. The digest is null
+when omitted in isolated mode. Codes for both drivers and aggregate reports are
+0 PASS, 1 FAIL, 2 BLOCKED and 3 SKIP. Failure takes precedence over blockage,
+then skips. Only a full pass exits zero. Release and --require-all reject
+partial selection. Driver timeouts fail after 15 minutes per scenario.
+
 ## Which of these run in CI
 
 The CI workflow now has two distinct harness protections. The shell job runs

@@ -57,7 +57,7 @@ func silentCfg() *config.Config {
 
 func TestRegisterRoutes_AllPathsMounted(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	cases := []struct {
 		method, path string
 		wantStatus   int
@@ -106,7 +106,7 @@ func TestRegisterRoutes_AllPathsMounted(t *testing.T) {
 
 func TestRegisterIPCRoutes_AllPathsMounted(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	// Each IPC path returns ≥some response (200 or 503), proving registration.
 	paths := []string{
 		"GET /health",
@@ -352,7 +352,7 @@ func TestCombinedHandler_RoutesAPIPathsToMux(t *testing.T) {
 	t.Parallel()
 	cfg := silentCfg()
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 	s.spaHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -393,7 +393,7 @@ func TestCombinedHandler_RoutesAPIPathsToMux(t *testing.T) {
 // with paths, not a 200-status-with-no-schema SPA fallback page.
 func TestOpenAPISpec_IsRealJSON(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 
 	req := httptest.NewRequest("GET", "/openapi.json", nil)
 	w := httptest.NewRecorder()
@@ -534,7 +534,7 @@ func newServerWithStorage(t *testing.T) (*Server, string) {
 	if err != nil {
 		t.Fatalf("localfs: %v", err)
 	}
-	s := New(cfg, logger, &Deps{Storage: stor, DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{Storage: stor, DB: openTestDB(t)})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		// Stop the catalog/runtime refresh goroutines and wait for
@@ -625,7 +625,7 @@ func TestHandleFileDownload_NotFound(t *testing.T) {
 
 func TestHandleFileSave_NoStorageProvider(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("PUT", "/crews/crewA/files/save?path=crewA/x", strings.NewReader("x"))
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
@@ -638,7 +638,7 @@ func TestHandleFileSave_NoStorageProvider(t *testing.T) {
 
 func TestHandleAgentLogs_RequiresCrewID(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/agents/a1/logs", nil)
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
@@ -649,7 +649,7 @@ func TestHandleAgentLogs_RequiresCrewID(t *testing.T) {
 
 func TestHandleAgentLogs_EmptyWhenNoReader(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	// Force logReader to nil to trip that branch.
 	s.logReader = nil
 	req := httptest.NewRequest("GET", "/agents/a1/logs?crew_id=c", nil)
@@ -673,7 +673,7 @@ func TestHandleAgentLogs_EmptyWhenNoReader(t *testing.T) {
 
 func TestHandleCredentialSync_NoSyncerReturns503(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("POST", "/credentials/sync", nil)
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
@@ -684,7 +684,7 @@ func TestHandleCredentialSync_NoSyncerReturns503(t *testing.T) {
 
 func TestHandleCredentialToken_NoTokenPool(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	s.tokenPool = nil
 	req := httptest.NewRequest("GET", "/credentials/ws1/token", nil)
 	rec := httptest.NewRecorder()
@@ -696,7 +696,7 @@ func TestHandleCredentialToken_NoTokenPool(t *testing.T) {
 
 func TestHandleCredentialToken_NoActiveCredential(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/credentials/ws-empty/token?provider=ANTHROPIC", nil)
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
@@ -709,7 +709,7 @@ func TestHandleCredentialToken_NoActiveCredential(t *testing.T) {
 
 func TestHandleCrewStats_NoContainer(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/crews/c/stats", nil)
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
@@ -727,7 +727,7 @@ func TestHandleCrewStats_WithRegisteredContainer(t *testing.T) {
 	t.Parallel()
 	cfg := silentCfg()
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{Container: &mockContainer{}, DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{Container: &mockContainer{}, DB: openTestDB(t)})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()
@@ -762,7 +762,7 @@ func TestHandleCrewStats_WithRegisteredContainer(t *testing.T) {
 
 func TestHandleContainerFileList_NoContainer(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	req := httptest.NewRequest("GET", "/crews/c1/container-files", nil)
 	rec := httptest.NewRecorder()
 	s.ipcMux.ServeHTTP(rec, req)
@@ -776,7 +776,7 @@ func TestHandleContainerGitLog_CrewNotFound(t *testing.T) {
 	cfg := silentCfg()
 	db := testutil.MigratedDB(t)
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{Container: &mockContainer{}, DB: db.DB})
+	s := newServerForTest(t, cfg, logger, &Deps{Container: &mockContainer{}, DB: db.DB})
 	s.startedAt = time.Now()
 	t.Cleanup(func() {
 		s.StopBackground()
@@ -840,7 +840,7 @@ func TestStatsCollector_Run_StopsOnCancel(t *testing.T) {
 
 func TestServer_Shutdown_NoSubsystems(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	// Ensure shutdown doesn't panic when nothing is started.
 	if err := s.Shutdown(); err != nil {
 		t.Errorf("Shutdown returned error: %v", err)
@@ -851,7 +851,7 @@ func TestServer_Shutdown_NoSubsystems(t *testing.T) {
 
 func TestServer_Accessors(t *testing.T) {
 	t.Parallel()
-	s := newTestServer()
+	s := newTestServerForT(t)
 	if s.Orchestrator() == nil {
 		t.Error("orchestrator nil")
 	}
@@ -885,7 +885,7 @@ func TestStartIPC_BindsAndCleansUpStaleSocket(t *testing.T) {
 	cfg := silentCfg()
 	cfg.IPC.SocketPath = sockPath
 	logger := logging.New("error", "json", nil)
-	s := New(cfg, logger, &Deps{DB: openTestDB(t)})
+	s := newServerForTest(t, cfg, logger, &Deps{DB: openTestDB(t)})
 	t.Cleanup(s.StopBackground)
 	s.startedAt = time.Now()
 

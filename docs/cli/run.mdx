@@ -135,7 +135,7 @@ packet for you.
 | `--artifact-target <file>` | (unset) | Explicit artifact purpose (`artifact_project_intent`) for one trusted, non-interactive message in the artifact's source chat. Mutually exclusive with `--document-target`. |
 | `--no-stream` | `false` | Wait for completion and print the final text only. |
 | `--wait` | `false` | Alias for `--no-stream` — same spelling as `crewship pipeline run --wait` / `crewship hire --wait` / `crewship mission start --wait`, for scripts that want one consistent "block until done" flag across commands. |
-| `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = adapter default, `50` interactive). |
+| `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = no explicit chat limit). |
 | `-q`, `--quiet` | `false` | Suppress `[agent: …]` / `[thinking]` / `[done]` stderr chatter. |
 | `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). With `--queue-if-busy` it also bounds the wait in the queue. |
 | `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy`, then wait for its answer. See [Queue when the agent is busy](#queue-when-the-agent-is-busy). Not with `--interactive`. |

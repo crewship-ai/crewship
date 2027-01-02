@@ -97,6 +97,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	workspaceID := WorkspaceIDFromContext(r.Context())
 	role := RoleFromContext(r.Context())
 	if !canRole(role, "create") {
+		noteUploadRefusal(r, uploadRefusedRole)
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
@@ -105,7 +106,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	scope, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID)
+	scope, ok := h.resolveChatUploadScope(w, r, agentID, chatID, workspaceID)
 	if !ok {
 		return
 	}
@@ -116,6 +117,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	defer r.MultipartForm.RemoveAll()
 	files := r.MultipartForm.File["file"]
 	if len(files) != 1 {
+		noteUploadRefusal(r, uploadRefusedFileCount)
 		replyError(w, http.StatusBadRequest, "exactly one file field is required")
 		return
 	}
@@ -131,7 +133,16 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	case "", "chat":
 	case "crew":
 		if scope.crewID == "" {
+			noteUploadRefusal(r, uploadRefusedShareNoCrew)
 			replyError(w, http.StatusBadRequest, "this chat's agent has no crew to share the file with")
+			return
+		}
+		// The crew the person was shown. The agent may have moved to another
+		// one since; the file never goes to a crew they did not see. A client
+		// that does not name it is treated as before.
+		if seen := r.FormValue("share_crew_id"); seen != "" && seen != scope.crewID {
+			noteUploadRefusal(r, uploadRefusedCrewMembers)
+			replyCode(w, http.StatusForbidden, "crew_members_only", "This agent is no longer in the crew the file was to be shared with.")
 			return
 		}
 		// Only someone who can use the crew's files shares into them.
@@ -140,12 +151,14 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		}
 		sharedCrew = scope.crewID
 	default:
+		noteUploadRefusal(r, uploadRefusedShareValue)
 		replyError(w, http.StatusBadRequest, `share must be "chat" or "crew"`)
 		return
 	}
 
 	filename, msg := chatAttachmentFilename(header.Filename)
 	if msg != "" {
+		noteUploadRefusal(r, uploadRefusedFilename)
 		replyError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -162,7 +175,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
+	if _, ok := h.resolveChatUploadScope(w, r, agentID, chatID, workspaceID); !ok {
 		return
 	}
 	// The stored rule, not the requested one: a re-upload keeps an earlier share.
@@ -397,6 +410,18 @@ type chatAttachmentScope struct {
 // 404, indistinguishable from "never existed", so a caller cannot use this
 // route to probe another tenant's ids.
 func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, agentID, chatID, workspaceID string) (chatAttachmentScope, bool) {
+	return h.resolveChatScopeFor(w, r, agentID, chatID, workspaceID, false)
+}
+
+// resolveChatUploadScope is resolveChatScope for the routes that add a file.
+// Someone who may use the conversation is told when its agent has no crew:
+// such an agent cannot start and would never read the file. Anyone else gets
+// the same 404 as before.
+func (h *ProxyHandler) resolveChatUploadScope(w http.ResponseWriter, r *http.Request, agentID, chatID, workspaceID string) (chatAttachmentScope, bool) {
+	return h.resolveChatScopeFor(w, r, agentID, chatID, workspaceID, true)
+}
+
+func (h *ProxyHandler) resolveChatScopeFor(w http.ResponseWriter, r *http.Request, agentID, chatID, workspaceID string, upload bool) (chatAttachmentScope, bool) {
 	user := UserFromContext(r.Context())
 	if user == nil || user.ID == "" {
 		replyError(w, http.StatusUnauthorized, "auth required")
@@ -412,6 +437,7 @@ func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, 
 		  AND (`+chataudience.VisibleSQL+`)`,
 		append([]any{agentID, workspaceID, chatID}, chataudience.Args(user.ID)...)...).Scan(&slug, &crewID)
 	if errors.Is(err, sql.ErrNoRows) {
+		noteUploadRefusal(r, uploadRefusedChat)
 		replyError(w, http.StatusNotFound, "Chat not found")
 		return chatAttachmentScope{}, false
 	}
@@ -419,7 +445,8 @@ func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, 
 		replyInternalError(w, h.logger, "check chat attachment audience", err)
 		return chatAttachmentScope{}, false
 	}
-	if !crewID.Valid {
+	hasCrew := crewID.String != ""
+	if !hasCrew && !upload {
 		replyError(w, http.StatusNotFound, "Chat not found")
 		return chatAttachmentScope{}, false
 	}
@@ -429,7 +456,13 @@ func (h *ProxyHandler) resolveChatScope(w http.ResponseWriter, r *http.Request, 
 		return chatAttachmentScope{}, false
 	}
 	if !allowed {
+		noteUploadRefusal(r, uploadRefusedChat)
 		replyError(w, http.StatusNotFound, "Chat not found")
+		return chatAttachmentScope{}, false
+	}
+	if !hasCrew {
+		noteUploadRefusal(r, uploadRefusedAgentNoCrew)
+		replyCode(w, http.StatusConflict, errCodeAgentWithoutCrew, agentWithoutCrewMessage)
 		return chatAttachmentScope{}, false
 	}
 	return chatAttachmentScope{crewID: crewID.String, slug: slug.String}, true

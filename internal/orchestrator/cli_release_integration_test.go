@@ -152,9 +152,13 @@ func TestOpenCodeV2LocalEndpoint(t *testing.T) {
 }
 
 // --max-turns is hidden from Claude's normal help in 2.1.325. Verify the
-// adapter's real argv reaches a local provider; removing the flag just to make
-// a help-text assertion pass would remove Crewship's runaway-loop cap.
+// adapter reaches a local provider with and without an explicit chat cap.
 func TestCurrentClaudeCLIAdapterArguments(t *testing.T) {
+	t.Run("interactive", func(t *testing.T) { checkClaudeCLIArguments(t, 0) })
+	t.Run("explicit", func(t *testing.T) { checkClaudeCLIArguments(t, 1) })
+}
+
+func checkClaudeCLIArguments(t *testing.T, turns int) {
 	if _, err := os.Stat("/etc/claude-code"); err == nil {
 		t.Fatal("run native qualification without managed /etc/claude-code configuration")
 	} else if !os.IsNotExist(err) {
@@ -187,7 +191,7 @@ func TestCurrentClaudeCLIAdapterArguments(t *testing.T) {
 
 	}))
 	defer server.Close()
-	req := AgentRunRequest{CLIAdapter: "CLAUDE_CODE", LLMModel: "claude-sonnet-4-6", ToolProfile: "MINIMAL", MaxTurns: 1, UserMessage: "Reply with one word"}
+	req := AgentRunRequest{CLIAdapter: "CLAUDE_CODE", LLMModel: "claude-sonnet-4-6", ToolProfile: "MINIMAL", InteractiveChat: true, MaxTurns: turns, UserMessage: "Reply with one word"}
 	argv := (claudeCodeAdapter{}).BuildCommand(req)
 	home := t.TempDir()
 	// Provisioning creates this file in the container's /crew/runs tree.
