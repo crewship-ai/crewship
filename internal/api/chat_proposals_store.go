@@ -150,7 +150,11 @@ func (r *Router) createProposal(ctx context.Context, run, agent, workspace, key 
 	if a.ChatID == "" || a.TriggerMessageID == "" || a.HumanAuthority == nil {
 		return zero, errProposalForbidden
 	}
-	card := chatentities.ProposalCard{SchemaVersion: 1, Version: 1, Status: "draft", Title: body.Title, Items: body.Items, ExpiresAt: tsformat.Format(time.Now().Add(24 * time.Hour)), AllowedActions: []string{"view"}}
+	proposed, err := resolveProposalRefs(ctx, tx, workspace, body.Items)
+	if err != nil {
+		return zero, err
+	}
+	card := chatentities.ProposalCard{SchemaVersion: 1, Version: 1, Status: "draft", Title: body.Title, Items: proposed, ExpiresAt: tsformat.Format(time.Now().Add(24 * time.Hour)), AllowedActions: []string{"view"}}
 	if err = validateProposalCard(card); err != nil {
 		return zero, err
 	}
@@ -413,7 +417,11 @@ func (r *Router) editAgentProposal(ctx context.Context, run, agent, workspace, i
 	if body.ExpectedVersion != p.Card.Version || p.Card.Status != "draft" {
 		return p.response(), errProposalVersion
 	}
-	p.Card.Title, p.Card.Items = body.Title, body.Items
+	proposed, err := resolveProposalRefs(ctx, tx, workspace, body.Items)
+	if err != nil {
+		return zero, err
+	}
+	p.Card.Title, p.Card.Items = body.Title, proposed
 	p.Card.Version++
 	if err = validateProposalCard(p.Card); err != nil {
 		return zero, err

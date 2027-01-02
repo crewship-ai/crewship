@@ -20,6 +20,7 @@ import {
 import { apiFetch } from "@/lib/api-fetch"
 
 import { FileWorkspace } from "@/components/features/chat/files/file-workspace"
+import { leaveFileEdits } from "@/components/features/chat/files/file-edits"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 
 import { fileKindIcon } from "./file-kind"
@@ -61,6 +62,8 @@ export interface CrewFilesProps {
   onExpand?: () => void
   /** Show this one place and no place picker (the chat panel's Run records and Trash). */
   lockPlace?: PlaceId
+  /** The opened file has unsaved text; whoever takes this explorer away asks first. */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 type Status = { kind: "busy" | "done" | "failed" | "hint"; text: string; action?: { label: string; run: () => void } } | null
@@ -165,6 +168,11 @@ export function CrewFiles(props: CrewFilesProps) {
   const picker = useRef<HTMLInputElement>(null)
   const generation = useRef(0)
   const refresh = useCallback(() => setNonce(n => n + 1), [])
+  const { onDirtyChange } = props
+  const [fileDirty, setFileDirty] = useState(false)
+  const reportDirty = useCallback((dirty: boolean) => { setFileDirty(dirty); onDirtyChange?.(dirty) }, [onDirtyChange])
+  // Everything that changes the selection goes through here.
+  const leaveFile = useCallback((go: () => void) => leaveFileEdits(fileDirty, () => { if (fileDirty) reportDirty(false); go() }), [fileDirty, reportDirty])
 
   // The crew's agents: their homes are places only when no agent is in view.
   useEffect(() => {
@@ -179,14 +187,16 @@ export function CrewFiles(props: CrewFilesProps) {
   const goPlace = useCallback((id: PlaceId) => {
     const next = places.find(p => p.id === id)
     if (!next) return
-    setPlaceId(id)
-    setFolder(next.root)
-    setSelected(null)
-    setQuery("")
-    setSearchHits(null)
-    setMenu(null)
-    setEditing(null)
-  }, [places])
+    leaveFile(() => {
+      setPlaceId(id)
+      setFolder(next.root)
+      setSelected(null)
+      setQuery("")
+      setSearchHits(null)
+      setMenu(null)
+      setEditing(null)
+    })
+  }, [places, leaveFile])
 
   // The folder's listing, or the trash.
   useEffect(() => {
@@ -258,7 +268,12 @@ export function CrewFiles(props: CrewFilesProps) {
     return [...list].sort((a, b) => a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : (sort.desc ? -1 : 1) * compare(a, b) || byName(a, b))
   }, [items, searchHits, showHidden, sort, places])
 
-  const selectedItem = rows.find(r => r.path === selected) ?? null
+  // A list that loads again, or a search that leaves the file out, does not
+  // close it: the editor beside the list would lose its text.
+  const listed = rows.find(r => r.path === selected) ?? null
+  const [lastListed, setLastListed] = useState<CrewFileItem | null>(null)
+  if (listed && listed !== lastListed) setLastListed(listed)
+  const selectedItem = listed ?? (selected && lastListed?.path === selected && (items === null || fileDirty) ? lastListed : null)
   const canWriteHere = !writeRefused && !place.runtimeOnly && place.id !== "trash" && (folderActions ? folderActions.includes("write") : rows.some(r => has(r, "write")))
   const readOnly = place.id !== "trash" && !canWriteHere
 
@@ -286,6 +301,10 @@ export function CrewFiles(props: CrewFilesProps) {
   }
 
   const openItem = (item: CrewFileItem, opener?: HTMLButtonElement | null) => {
+    if (item.path === selected) return showItem(item, opener)
+    leaveFile(() => showItem(item, opener))
+  }
+  const showItem = (item: CrewFileItem, opener?: HTMLButtonElement | null) => {
     if (item.is_dir) {
       const target = placeOf(places, item.path)
       if (target && target.id !== place.id) setPlaceId(target.id)
@@ -302,6 +321,12 @@ export function CrewFiles(props: CrewFilesProps) {
   }
 
   const fileRef = (item: CrewFileItem): CrewFileRef => ({ path: crewContentPath(crewId, item.path) ?? item.path, name: item.name, size: item.size, crewId })
+
+  /** Moving, renaming or trashing the open file closes its editor. */
+  const changing = (item: CrewFileItem, go: () => void) => {
+    if (item.path !== selected || !fileDirty) { go(); return }
+    leaveFile(() => { setSelected(null); go() })
+  }
 
   const closeDetail = () => {
     setSelected(null)
@@ -487,13 +512,13 @@ export function CrewFiles(props: CrewFilesProps) {
       case "ArrowDown": event.preventDefault(); focusRow(Math.min(rows.length - 1, focusIndex + 1)); break
       case "ArrowUp":
         event.preventDefault()
-        if (event.altKey && folder !== place.root) { setFolder(parentKey(folder)); break }
+        if (event.altKey && folder !== place.root) { leaveFile(() => { setSelected(null); setFolder(parentKey(folder)) }); break }
         focusRow(Math.max(0, focusIndex - 1)); break
       case "Home": event.preventDefault(); focusRow(0); break
       case "End": event.preventDefault(); focusRow(rows.length - 1); break
       case "Enter": if (row) { event.preventDefault(); openItem(row, rowRefs.current.get(row.path)) } break
-      case "F2": if (row && has(row, "organize")) { event.preventDefault(); startRename(row) } break
-      case "Delete": if (row && has(row, "organize")) { event.preventDefault(); void trashOne(row) } break
+      case "F2": if (row && has(row, "organize")) { event.preventDefault(); changing(row, () => startRename(row)) } break
+      case "Delete": if (row && has(row, "organize")) { event.preventDefault(); changing(row, () => void trashOne(row)) } break
       case "Escape":
         if (menu) setMenu(null)
         else if (selected) closeDetail()
@@ -600,7 +625,7 @@ export function CrewFiles(props: CrewFilesProps) {
       {crumbs(place, folder).map((c, i, all) => <span key={c.key} className="flex items-center gap-1">
         {i > 0 && <ChevronRight className="size-3" aria-hidden />}
         {i === all.length - 1 ? <span className="text-foreground" aria-current="location">{c.label}</span>
-          : <button type="button" onClick={() => setFolder(c.key)} className="hover:underline">{c.label}</button>}
+          : <button type="button" onClick={() => leaveFile(() => { setSelected(null); setFolder(c.key) })} className="hover:underline">{c.label}</button>}
       </span>)}
     </nav>
   )
@@ -679,9 +704,9 @@ export function CrewFiles(props: CrewFilesProps) {
 
   const detail = selectedItem && !selectedItem.is_dir && (!narrow || !props.onPreviewFile) && <aside aria-label={selectedItem.name} data-testid="crew-files-detail"
     className={cn("flex min-h-0 flex-col", narrow ? "absolute inset-0 z-10 bg-background" : "w-1/2 min-w-[22rem] max-w-[60rem] shrink-0 border-l")}
-    onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); closeDetail() } }}>
+    onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); leaveFile(closeDetail) } }}>
     <FilePane item={selectedItem} props={props} place={placeOf(places, selectedItem.path) ?? place} lastChange={lastChange(selectedItem)} onClose={closeDetail} fail={fail}
-      onShare={() => setDialog({ kind: "share", item: selectedItem })} onSaved={refresh}
+      onShare={() => setDialog({ kind: "share", item: selectedItem })} onSaved={refresh} onDirty={reportDirty}
       onMore={opener => { const r = opener.getBoundingClientRect(); setMenu({ item: selectedItem, x: r.left, y: r.bottom, opener }) }} />
   </aside>
 
@@ -722,12 +747,12 @@ export function CrewFiles(props: CrewFilesProps) {
       actions={{
         open: () => openItem(menu.item, menu.opener as HTMLButtonElement | null),
         addToChat: props.onAddToChat ? () => props.onAddToChat?.(fileRef(menu.item)) : undefined,
-        rename: () => startRename(menu.item),
-        move: () => setDialog({ kind: "move", item: menu.item }),
+        rename: () => changing(menu.item, () => startRename(menu.item)),
+        move: () => changing(menu.item, () => setDialog({ kind: "move", item: menu.item })),
         duplicate: () => duplicate(menu.item),
         copyPath: () => { void writeClipboard(crewContentPath(crewId, menu.item.path) ?? menu.item.path).then(() => say("Path copied."), () => say("Couldn’t copy the path.", "failed")) },
         share: () => setDialog({ kind: "share", item: menu.item }),
-        trash: () => void trashOne(menu.item),
+        trash: () => changing(menu.item, () => void trashOne(menu.item)),
         copyHome: props.agentSlug ? () => void copyTo(menu.item, `${crewId}/${props.agentSlug}`, `${props.agentName || props.agentSlug}’s home`) : undefined,
         copyShared: () => void copyTo(menu.item, `crews/${crewId}/shared`, `Crew shared · ${props.crewName || "this crew"}`),
       }} />}
@@ -876,7 +901,7 @@ export function ContextMenu({ menu, place, props, close, actions }: {
  * for text the person may change) under one line that says where it is, who
  * sees it and who changed it last. Everything else is in the row's menu.
  */
-function FilePane({ item, props, place, lastChange, onClose, fail, onShare, onMore, onSaved }: {
+function FilePane({ item, props, place, lastChange, onClose, fail, onShare, onMore, onSaved, onDirty }: {
   item: CrewFileItem
   props: CrewFilesProps
   place: Place
@@ -886,18 +911,24 @@ function FilePane({ item, props, place, lastChange, onClose, fail, onShare, onMo
   onShare: () => void
   onMore: (opener: HTMLElement) => void
   onSaved: () => void
+  onDirty: (dirty: boolean) => void
 }) {
   const { workspaceId, crewId } = props
   // The editor reports "no changes" when it opens; only a change that was
   // there and is gone (saved) refreshes the list.
   const wasDirty = useRef(false)
+  const [dirty, setDirty] = useState(false)
+  // A newer version opens anew, but never over text that is not saved.
+  const version = `${item.path}:${item.etag ?? item.mod_time ?? ""}`
+  const [opened, setOpened] = useState({ path: item.path, version })
+  if (opened.version !== version && (!dirty || opened.path !== item.path)) setOpened({ path: item.path, version })
   const content = crewContentPath(crewId, item.path) ?? item.path
   const download = `/api/v1/crews/${encodeURIComponent(crewId)}/files/download?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(content)}`
   const button = "inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent"
   const subtitle = [place.label, `visible to ${place.who}`, formatSize(item.size), lastChange ?? (item.mod_time ? `changed ${formatWhen(item.mod_time)}` : null)].filter(Boolean).join(" · ")
-  return <FileWorkspace key={`${item.path}:${item.etag ?? item.mod_time ?? ""}`} file={{ path: content, name: item.name, scope: { kind: "crew", crewId } }}
+  return <FileWorkspace key={opened.version} changedOutside={opened.version !== version} file={{ path: content, name: item.name, scope: { kind: "crew", crewId } }}
     agentId={props.agentId ?? ""} workspaceId={workspaceId} canEdit={has(item, "write")} readOnly={!has(item, "write")}
-    closeLabel="Close file" onClose={onClose} subtitle={subtitle} onDirtyChange={dirty => { if (wasDirty.current && !dirty) onSaved(); wasDirty.current = dirty }}
+    closeLabel="Close file" onClose={onClose} subtitle={subtitle} onDirtyChange={dirty => { if (wasDirty.current && !dirty) onSaved(); wasDirty.current = dirty; setDirty(dirty); onDirty(dirty) }}
     actions={<>
       {has(item, "read") && WORKBOOK.test(item.name) && <OpenInGridCraft key={JSON.stringify([workspaceId, props.chatId, download, item.etag, item.mod_time])}
         workspaceId={workspaceId} chatId={props.chatId ?? undefined} download={download} name={item.name} className={button} fail={fail} />}
