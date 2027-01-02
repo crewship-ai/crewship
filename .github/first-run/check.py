@@ -259,10 +259,12 @@ def restart_issue():
 def big(name, command, over):
     c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
     s0 = time.time(); t = bg(lambda: send('one', c, 'RUN<<' + find + command + ' | tee /proc/$t/fd/1 > /dev/null; echo WROTE>>', t=150))
-    time.sleep(5); at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 140, 2); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    time.sleep(5); other = []; o = bg(lambda: (lambda s1: other.append((send('two', new_chat('two'), 'SAY<<BESIDE>>', t=120)[1][-200:], round(time.time() - s1, 1))))(time.time()))
+    at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 140, 2); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
     log(name, 'agent processes', agents() or 'none', 'stored', sh('sudo du -sh /var/lib/crewship/run-output'))
     good = any('more output than one run may keep' in x for x in m) and r.get('status') == 'FAILED' if over else r.get('status') == 'COMPLETED'
     result(name + ': ended as it should', bool(at is not None and good), 'over after %ss status=%s messages=%r' % (at, r.get('status'), [(len(x), x[-260:]) for x in m]))
+    result(name + ': one message', len(m) == 1, '%d messages, lengths %s, tells its end: %s' % (len(m), [len(x) for x in m], over or any('WROTE' in x for x in m))); o.join(); result(name + ': neighbour answers', bool(other) and 'BESIDE' in other[0][0], repr(other))
     if at is None:
         rc, out = cli('chat', 'stop', c, js=False, t=60); freed = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 40, 2)
         result(name + ': stop frees the chat', freed is not None, 'rc=%s %r after %ss status=%s' % (rc, out[-240:], freed, last_run(c).get('status')))
@@ -287,7 +289,19 @@ def lines(n, limit=400):
     reply = wait(lambda: any('LINES-DONE' in x for x in said()), limit - 60, .3 if n <= 20000 else 3); over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 60, .5)
     rc, out = cli('chat', c); log('the same chat in the CLI', rc, len(out), repr(out[-200:]) if rc else 'readable')
     result('%d lines without a restart' % n, reply is not None and last_run(c).get('status') == 'COMPLETED', 'reply %ss after the work ended, run over %s, status=%s messages=%r' % (reply, over, last_run(c).get('status'), said())); t.join()
+def big_stop():
+    c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
+    t = bg(lambda: send('one', c, 'RUN<<' + find + 'sleep 301 & while :; do yes "$(printf %099d 0)" | head -c 200000 | tee /proc/$t/fd/1 > /dev/null; sleep .05; done>>', t=200))
+    if wait(lambda: alive(301), 90) is None: result('stop during large output', False, 'work never started: %s' % last_run(c).get('status')); t.join(); return
+    time.sleep(6); log('stored before the stop', sh('sudo du -sh /var/lib/crewship/run-output'), 'status', last_run(c).get('status')); s0 = time.time()
+    rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False, t=90); took = round(time.time() - s0, 1); gone = wait(lambda: not alive(301) and not agents(), 30)
+    over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 90, 1); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    result('stop during large output: confirmed', rc == 0, '%ss %r' % (took, out[-240:])); result('stop during large output: agent ended', gone is not None, 'after %ss, agents %r' % (gone, agents()))
+    result('stop during large output: run over', over is not None, 'after %ss status=%s messages=%r' % (over, last_run(c).get('status'), [(len(x), x[-200:]) for x in m])); t.join()
+    for a, w in (('one', c), ('two', new_chat('two'))):
+        s0 = time.time(); rc, out = send(a, w, 'SAY<<AFTER-CUT>>', t=120); result('stop during large output: %s answers' % a, 'AFTER-CUT' in out, '%.1fs %r' % (time.time() - s0, out[-200:]))
+    sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
