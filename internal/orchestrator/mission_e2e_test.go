@@ -530,7 +530,10 @@ func TestE2E_MissionBrief_ContextPropagation(t *testing.T) {
 		}
 	}
 
-	brief := engine.buildMissionBrief(context.Background(), ms, t2Info, allTasks)
+	brief, err := engine.buildMissionBrief(context.Background(), ms, t2Info, allTasks)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Verify mission header
 	if !strings.Contains(brief, "[MISSION]") {
@@ -1614,7 +1617,10 @@ func TestE2E_LargeBriefSize(t *testing.T) {
 		}
 	}
 
-	brief := engine.buildMissionBrief(context.Background(), ms, targetTask, allTasks)
+	brief, err := engine.buildMissionBrief(context.Background(), ms, targetTask, allTasks)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Brief should include all 51 tasks in the DAG overview but truncate dep outputs
 	if !strings.Contains(brief, "Tasks in pipeline: 51") {
