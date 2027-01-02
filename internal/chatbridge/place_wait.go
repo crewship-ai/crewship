@@ -174,7 +174,10 @@ func (b *Bridge) restorePlaceNote(ctx context.Context, w chatqueue.Wait) bool {
 // place and a start that never gets it would otherwise repeat without a break.
 func (b *Bridge) pausePlaceWait(messageID string) {
 	b.placeTried.Store(messageID, struct{}{})
-	time.AfterFunc(placeRetryDelay, func() { b.placeTried.Delete(messageID) })
+	time.AfterFunc(placeRetryDelay, func() {
+		b.placeTried.Delete(messageID)
+		b.pokePlaceWaits() // a wake during the pause passed it over
+	})
 }
 
 // heldNoted marks a waiting message whose chat already says what holds it.
@@ -260,12 +263,11 @@ func (b *Bridge) sweepPlaceWaits(ctx context.Context) int {
 		return 0
 	}
 	refused := map[string]bool{} // agents without a place: their other chats have none either
-	paused := map[string]bool{}  // chats whose older message was just tried: the others stay behind it
 	for _, w := range waits {
 		if _, tried := b.placeTried.Load(w.MessageID); tried {
-			paused[w.ChatID] = true
+			continue
 		}
-		if paused[w.ChatID] || refused[w.AgentID] || b.agentRunLock.InFlight(w.AgentID) {
+		if refused[w.AgentID] || b.agentRunLock.InFlight(w.AgentID) {
 			continue
 		}
 		switch b.ledgerAdmission(ctx, w.AgentID, w.ChatID, true) {
