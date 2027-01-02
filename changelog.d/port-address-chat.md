@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **The address of an exposed port goes to the chat it was opened from.** The workspace event `port_expose.created` names the agent, the crew, the description and the expiry. Integrations that read `url` from it take it from `port_expose_created` in the chat.

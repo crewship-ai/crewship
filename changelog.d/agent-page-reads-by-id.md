@@ -1,0 +1,1 @@
+- **An agent page keeps your edits when another agent takes its old slug during a rename.** Once its agent is deleted, the page says so instead of showing another one.

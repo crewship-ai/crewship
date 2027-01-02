@@ -1,0 +1,60 @@
+---
+title: "Find your way around Crewship"
+description: "Choose a starting page by the job you want to accomplish instead of by the command or API resource name."
+icon: "map"
+stability: stable
+tag: Stable
+---
+
+# I want to…
+
+| I want to… | Start here |
+|---|---|
+| Run my first agent task | [First projects](/guides/first-projects) |
+| Understand crews, agents, and Keeper | [Concepts and glossary](/concepts) |
+| Give an agent a task that produces a reliable result | [Writing a good task](/guides/writing-good-tasks) |
+| Automate recurring work | [Routines](/guides/routines) and [scheduling](/guides/scheduling) |
+| Give an agent access to an API key safely | [Credentials](/guides/credentials) |
+| See what a run changed | [Crew Journal](/guides/crew-journal) |
+| Find, review or share what an agent produced | **Artifacts** in the sidebar; browse the [library guide](/guides/artifacts/library) |
+| Turn on an experimental artifact kind for one workspace | The [Artifacts configuration matrix](/configuration/artifacts) and [`crewship feature-flag`](/cli/feature-flag) |
+| Describe a workspace declaratively | [Manifest guide](/guides/manifests) |
+| Decide whether Crewship fits the job | [When not to use Crewship](/guides/when-not-to-use) |
+| Find an exact HTTP route or CLI flag | [API reference](/api-reference/overview) or [CLI overview](/cli/overview) |
+
+## Where to go in the app
+
+On a computer, use the sidebar. On a phone, look under **More** for
+destinations outside the tab bar.
+
+| Menu item | What you can do there |
+|---|---|
+| Dashboard | Get an overview of work in the workspace. |
+| Inbox | Review items waiting for your attention. |
+| Chat | Open a conversation with an agent. |
+| Activity | Trace what happened during a run. |
+| Issues | Track work, ownership and status. |
+| Routines | Set up repeatable work and inspect runs. |
+| Artifacts | Find documents, projects and Apps. |
+| Calendar | See work by date. |
+| Crews | Find teams and their agents. |
+| Skills | Browse instructions agents can use. |
+| Vault | Manage credentials for external services. |
+| Integrations | Connect external tools. |
+| Settings | Manage your account and the workspace settings available to you. |
+| Admin | Manage the Crewship instance. |
+
+Standard workspace roles see the same destinations through **Settings**.
+The actions inside each page depend on your [permissions](/security/rbac).
+Only an instance administrator sees **Admin**. Being a workspace owner
+or admin alone does not add that menu item.
+
+A Guest sees only the areas available to their session. For example, a
+Guest with chat and account security sees **Chat** and **Settings**.
+On a phone, **Home** opens the Guest's starting page instead of Dashboard.
+
+## Pick the smallest useful path
+
+Start with a direct agent task when you are still learning the workspace and want to inspect one result. When an agent saves a dashboard, document or project, open **Artifacts** in the sidebar to find it again. Move to a routine when the task has a repeatable definition and a trigger. Add an issue when work needs ownership, status, or a reviewable queue. Add a waitpoint when an external decision must pause execution without losing the run context.
+
+For access questions, read [Concepts](/concepts) first: a workspace owns the tenant-wide boundary, a crew owns the shared runtime, and an agent is the worker. For safety questions, read [Credentials](/guides/credentials), [Keeper](/guides/keeper), and [Harbormaster](/guides/harbormaster) together; no single page describes the entire access decision.

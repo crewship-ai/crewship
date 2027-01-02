@@ -1,0 +1,1 @@
+- **Less in the way in Word, CAD, FigCraft and Presentation.** Inside Crewship the editors no longer show their own start page, community links and, in CAD and FigCraft, **Share**. Crewship opens and shares the document. This needs the updated Craft packages.

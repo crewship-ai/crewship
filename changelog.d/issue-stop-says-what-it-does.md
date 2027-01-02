@@ -1,0 +1,1 @@
+- **Stopping an issue says what it really does.** The issue page, the CLI and the docs promised that Stop lets the running agent finish its step, and that **Stop now** had already ended it. Stop asks the running agent to end; the message now says that the stop was requested and that the agent may take a moment to end. What Stop does has not changed.

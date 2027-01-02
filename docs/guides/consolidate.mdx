@@ -1,0 +1,190 @@
+---
+title: "Consolidate"
+description: "Nightly workers that compact old journal entries and extract semantic rules into crew memory."
+icon: "layers"
+stability: stable
+tag: Stable
+---
+
+# Consolidate
+
+Two background workers run against the [Crew Journal](/guides/crew-journal). Both start automatically at server boot (`consolidate.StartBackground`) on the cadences below; you can also trigger a consolidation run on demand via the API/CLI.
+
+1. **Consolidator** — runs every 6h. Walks recent journal entries per crew and produces a set of learned rules appended to `{crewSlug}/topics/learned-YYYY-MM-DD.md` in the crew's shared memory. Emits `memory.consolidated`. Nothing reads these files back into an agent's context -- see [Who reads learned rules](#who-reads-learned-rules).
+2. **Compactor** — runs daily at 03:00 UTC. Rolls up low-signal entries older than 30 days into a single `system.compaction` entry and deletes the originals. `warn`/`error` rows are preserved indefinitely.
+
+Each degrades gracefully when its inputs are absent: no summarizer (auxiliary LLM) configured → the consolidator loop still runs but produces no rules; the compactor always runs its retention sweep.
+
+<Note>
+The "supervisor crew" orchestration pattern (a dedicated crew that reviews and curates consolidated rules) is on the roadmap and not part of the current automatic workers.
+</Note>
+
+## Candidate entry types
+
+The consolidator considers these entry types for rule extraction:
+
+```go
+var candidateTypes = []journal.EntryType{
+    journal.EntryPeerEscalation,
+    journal.EntrySummaryGenerated,
+    journal.EntryKeeperDecision,
+    journal.EntryMissionStatus,
+    journal.EntryEvalRegression,
+}
+```
+
+Everything else (exec chunks, metrics, broadcast noise) is explicitly excluded so the LLM prompt stays dense and the rules grounded in decisions rather than activity.
+
+## Rules output
+
+Rules land in `{memoryRoot}/{crewSlug}/topics/learned-YYYY-MM-DD.md`, inside the crew's shared memory directory (`/crew/shared/.memory/{crewSlug}/topics/` in the container). Each run appends one block:
+
+```markdown
+# Learned rules — 2026-04-17
+
+## Run at 03:00:12
+
+- **Pattern:** prefer staged deployments for schema changes
+  **Action:** roll out non-nullable columns in two steps (add nullable, backfill, alter to NOT NULL)
+  **Confidence:** 0.8
+  **Evidence:** peer.escalation j_a1b2..., mission.status_change j_xyz...
+```
+
+With human-in-the-loop review on, the consolidator stages rules under `.proposed/` and writes the canonical file only when an operator approves -- see [Memory Observability](/guides/memory-observability).
+
+Every consolidator writer -- the learned-rules append, an approved proposal, peer cards and the per-user model -- publishes through the same memory mutation contract agents use (`memory.Mutate`), so each write advances the file's revision in the `memory_mutations` ledger together with the bytes. If another writer changed a learned file between the read and the write, the append is refused as `memory_conflict` and retried on a fresh read (up to three attempts); it never overwrites the other write. See [Conflicts are visible](/guides/agent-memory#conflicts-are-visible).
+
+### Who reads learned rules
+
+**No agent receives learned rules today.** The files are written, versioned and audited, but nothing delivers them to a running agent:
+
+- they are not part of the memory block injected at session start;
+- `memory.read` has no `learned` tier, and `memory.search` filters them out of its results;
+- the memory instructions the agent sees point at `/crew/shared/.memory/topics/`, not at the crew-slug directory the files are written to.
+
+What they are used for: the consolidator reads them back to avoid re-proposing a pattern it already landed, operators review and approve them through the inbox and `crewship consolidate proposed`, and a rule with sustained recall can be promoted to a skill proposal. Treat them as an operator-reviewed artefact, not as instructions your agents follow.
+
+What does reach agents is narrower: at session start the **Lead** (only) gets the most recent mission outcomes from the crew's `lessons.md` in its crew memory block. Delivering learned rules to agents is tracked as a post-1.0 feature.
+
+## Summarizer
+
+`SummarizerClient` is an interface:
+
+```go
+type SummarizerClient interface {
+    Summarize(ctx context.Context, req SummarizeRequest) (SummarizeResponse, error)
+}
+```
+
+### Which model runs it
+
+The summarizer resolves the **`curator` auxiliary slot** -- the slot the Judge
+models card and `crewship keeper aux list` have always described as "Skill
+review + memory consolidation". Repointing it applies to the **next**
+consolidation, not the next restart:
+
+```bash
+crewship keeper aux set curator --provider anthropic --model claude-haiku-4-5
+crewship keeper aux set curator --provider ollama --model qwen2.5:7b
+```
+
+If that slot has no buildable provider -- the common case being the shipped
+`anthropic` default on an instance with no `ANTHROPIC_API_KEY` -- consolidation
+falls back to the boot-time `KEEPER_OLLAMA_URL` + `KEEPER_MODEL` client, so an
+install running a local judge with no API key keeps consolidating. Only when
+there is neither is the summarizer absent.
+
+The `curator` slot's `--timeout` bounds the slot's **evaluator** (skill review)
+and the operator-model sweep; it is deliberately not applied to a consolidation
+prompt, which is batch work over up to a few hundred journal entries and is
+bounded by the provider's own client timeout instead.
+
+If no summarizer is configured at all:
+
+- Background runner skips every crew silently (the pin-snapshot path still runs).
+- Manual trigger returns **202 Accepted** with `note: "no summarizer configured, skipping"` and emits `system.consolidation_triggered` + `system.consolidation_completed` (`status=skipped-no-summarizer`) so the audit trail captures the no-op.
+
+## Compactor
+
+Compaction target: `info` and `notice` entries older than 30 days that are NOT type `summary.generated`, `memory.consolidated`, or any checkpoint/fork/approval/regression. Rolls up into one `system.compaction` entry per (crew, day) bucket with a count and kind breakdown in the payload, then **archives** the originals to `journal_entries_archived` (with the payload truncated to 400 chars) before deleting from the base table. Done in a single transaction so neither side can drift.
+
+Preserved indefinitely (never compacted):
+
+- `warn` and `error` severity
+- `summary.generated`, `memory.consolidated`
+- Everything under `approval.*`, `checkpoint.*`, `fork.*`, `eval.regression_detected`
+- Anything tagged with `priority='permanent'` (see [Crew Journal — Priority markers](/guides/crew-journal#priority-markers))
+
+### Archive layer (PR #212)
+
+Migration 55 added `journal_entries_archived` so compaction is no longer destructive. The aged row is copied into the archive with its `summary` truncated to 200 chars and its `payload` truncated to 400 chars (stored in the `compressed_payload` column); the pre-truncation size is recorded in `original_size_bytes`. There is no trailing marker — the copy is a plain `substr`. The archive table has the same workspace/ts indexes as the base, so historical forensic queries still work — they just have to include the archive table:
+
+```sql
+SELECT id, ts, entry_type, summary
+FROM (
+  SELECT id, ts, entry_type, summary FROM journal_entries
+  UNION ALL
+  SELECT id, ts, entry_type, summary FROM journal_entries_archived
+) WHERE workspace_id = ?
+ORDER BY ts DESC
+LIMIT 100;
+```
+
+The frontend `/journal` view does **not** read from the archive by default — operators have to explicitly opt in via `?include_archive=true`. This keeps the live UI fast and the archive as a forensic-only surface.
+
+If you want to tune journal compaction retention, edit `RunnerOptions.CompactionOlderThan` and restart. Per-workspace retention for `memory_versions` (a separate Iter 4 worker sweep) is configurable at runtime via `PATCH /api/v1/admin/memory/config` — see [Memory Observability — Per-workspace retention](/guides/memory-observability#per-workspace-retention).
+
+## Manual trigger
+
+```
+POST /api/v1/consolidate/run
+Body: {"crew_id": "...", "since": "24h"}  // both optional
+```
+
+`OWNER` or `ADMIN` only. Returns **202 Accepted** immediately; the actual run happens in a 10-minute background goroutine.
+
+Response shapes:
+
+| Condition | Response |
+|---|---|
+| Run started | `{"accepted": true, "triggered": true, "worker_id": "csd_..."}` |
+| No summarizer configured | `202 {"accepted": true, "note": "no summarizer configured, skipping"}` |
+| Consolidator not wired (dev/test build) | `503 {"error": "consolidator not configured"}` |
+| Same workspace already running | `409 {"error": "already running"}` |
+| Invalid / cross-tenant crew_id | `404 {"error": "crew not found"}` |
+
+`since` accepts Go durations (`90m`, `24h`) plus shorthand `d` (days) and `w` (weeks). Default 24h if unset or unparseable. Soft-deleted crews are treated as not found -- a deleted crew can't grow fresh memory artifacts via explicit ID.
+
+## CLI
+
+```bash
+crewship consolidate run
+crewship consolidate run --crew cmo2pe4dj0005ba0a129f
+crewship consolidate run --since 24h
+crewship consolidate run --since 7d
+```
+
+Full reference: [`crewship consolidate`](/cli/consolidate).
+
+## Journal entries emitted
+
+| Entry | When |
+|---|---|
+| `system.consolidation_triggered` | On `Run()` entry. Payload includes `worker_id` and `reason` (`manual` or `scheduled`). |
+| `system.consolidation_completed` | On `Run()` exit. Payload includes `status` (`ok`, `skipped-no-summarizer`, `crew-not-found`, `enumerate-failed`), `crews_run`, `rules_appended`. |
+| `memory.consolidated` | Per crew, per successful cycle. Payload lists `rules_count` and paths to the output file. |
+| `system.compaction` | Per (crew, day) bucket after compaction. Payload lists kinds and row counts rolled up. |
+
+## Gotchas
+
+- **Ollama must be reachable when the `curator` slot points at it** (and for the episodic indexer, which always does). Set `OLLAMA_MODELS="/Volumes/SSD 990 PRO/ollama-models"` and `ollama serve` before starting the server locally. Consolidation itself is no longer Ollama-only: a `curator` slot on a hosted provider works with no Ollama at all.
+- **The triggered journal entry is always emitted.** Even the "no summarizer" skip path emits both triggered + completed so operators see the full round-trip. If you filter for `memory.consolidated` only, you'll miss skipped runs.
+- **Per-workspace in-flight guard.** A second manual trigger for the same workspace while the first is running returns 409. Track `worker_id` if you need to wait for completion.
+- **Compactor is aggressive on info/notice.** If you rely on `exec.command` entries older than 30 days for forensics, export them out-of-band before the Compactor rolls them up.
+
+## Related
+
+- [Crew Journal](/guides/crew-journal) -- input stream.
+- [Episodic memory](/guides/episodic-memory) -- the vector index built from the entry types these workers emit.
+- [Memory System](/guides/agent-memory) -- the tiers agents actually read. It does not consume `topics/learned-*.md`; see [Who reads learned rules](#who-reads-learned-rules).
+- [`crewship consolidate`](/cli/consolidate), [Consolidate API](/api-reference/consolidate).

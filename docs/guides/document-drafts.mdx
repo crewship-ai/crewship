@@ -1,0 +1,42 @@
+---
+title: "Document save state"
+description: "What the Document editor's save status means while work is not yet confirmed by the server."
+icon: "file-text"
+stability: stable
+tag: Stable
+---
+
+The Document header shows one status line with two parts.
+
+| Status | Meaning |
+|---|---|
+| Saved · Confirmed by server | The server has stored every change. Other people see it. |
+| Saving to this browser… | Your edits are not confirmed yet and the browser has not finished keeping a copy. |
+| Saved locally in this browser · not yet confirmed by server | The browser kept a copy of your unsent edits; nobody else sees them yet. |
+| Not stored in this browser or on the server | The browser refused to keep a copy (private window, full storage). Keep the tab open. |
+| An earlier unsent draft is held in this browser and was not restored | A draft from an earlier session was found. Download or discard it from the recovery panel. |
+
+Only a server confirmation turns the line to **Confirmed by server**.
+
+## When the browser copy is deleted
+
+The browser copy holds private text, so it is deleted rather than kept for later:
+
+- **Access lost.** When the server proves you can no longer read the document, the copy of that document (for you, in that workspace) is deleted from the browser together with what is on screen. After this point it cannot be recovered. An expired sign-in or a dropped connection is not proof, and the copy stays.
+- **Back to the tab.** When you return to a tab, or the connection returns, a Word, Sheet or Project draft leaves the screen for a moment while the page checks that you can still read the document. It comes back with your cursor where it was. If the check takes more than a second, the page says so.
+- **Sign-out.** When you confirm sign-out, the copies it warned about are deleted. Download or copy any draft you need first.
+- **Expired sign-in or a different user signing in.** Your encrypted copy stays in this browser and comes back when you sign in again as the same person. Nobody else can read it. Copies stored unencrypted by older versions of Crewship are deleted.
+
+## Artifact source and comment drafts
+
+An artifact project keeps two kinds of unsent work in this browser: the Project source you are editing (offered back as **Restore source draft**) and the text of an unsent comment in the project page or the artifact viewer. They are kept per person, workspace and project, and another person signed in on the same browser never sees them.
+
+Each change is written to the browser's IndexedDB storage and counts as kept only after the browser has flushed it to disk, so the draft survives a closed tab and a browser that is killed right after typing. Drafts stored by an older version of Crewship in the browser's local storage are moved over the first time they are read.
+
+While a kept source draft is offered back, **Edit source** is not available: choose **Restore source draft** or **Discard it** first, so starting a fresh edit never replaces the kept draft. If the browser cannot read its storage, the page says so and offers **Check again**; editing anyway may replace a draft kept there. A failed read never deletes a stored comment draft. Edits typed after **Save project** was pressed stay in the editor and in the browser after that save succeeds; save them again.
+
+These drafts are encrypted the same way as Design drafts: confirming **Sign out** deletes them, an expired session or a different user signing in keeps them for their owner, and proven loss of read access, shown by a `draft_read_revoked` answer, deletes the drafts of that Page; see [Design canvas and comment drafts](#design-canvas-and-comment-drafts). A change typed in an open tab after that point is not stored. Save or copy your source before you sign out on a shared computer.
+
+## Design canvas and comment drafts
+
+The Design canvas keeps your unsaved canvas and an unsent Design comment in this browser's IndexedDB storage, encrypted per person, workspace and Page with a key the server hands out only to someone who can still read that Page. Each tab stores its own unsent canvas until the server has confirmed it; the canvas of a tab that closed or crashed stays until you reopen the Page. Confirming **Sign out** deletes the drafts stored when you pressed it; a change still being stored at that moment, or stored later from another tab, stays encrypted for you. An expired session, a sign-out in another tab or a different user signing in keeps the encrypted drafts for when their owner signs in again, and removes only unencrypted copies, including those saved by older versions. The drafts of a Page are deleted when the server answers `draft_read_revoked`, which means your read access to that Page has ended. A 403 or 404 for the Page alone, a dropped connection or losing edit rights while you can still open the Page keeps them.

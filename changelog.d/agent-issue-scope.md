@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **An agent reads the issues of its own crew, of crews linked to it, and issues it is working on.** An issue handed over to another crew's agent is readable while that work lasts.

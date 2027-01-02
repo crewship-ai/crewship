@@ -1,0 +1,2 @@
+- **Fresh installations no longer show an administrator recovery warning before the first account exists.** External sign-in alone prompts a warning only for existing or upcoming suspensions. After migration, upgrade checks describe current access.
+- **Snapshot restore checks invitation expiry at a single point in time.** An invitation expiring during restore no longer causes a row count mismatch.

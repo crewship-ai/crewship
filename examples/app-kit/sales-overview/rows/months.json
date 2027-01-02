@@ -1,0 +1,125 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "m01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "month": "Jan",
+        "revenue": 182,
+        "plan": 190
+      }
+    },
+    {
+      "id": "m02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "month": "Feb",
+        "revenue": 196,
+        "plan": 200
+      }
+    },
+    {
+      "id": "m03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "month": "Mar",
+        "revenue": 224,
+        "plan": 210
+      }
+    },
+    {
+      "id": "m04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "month": "Apr",
+        "revenue": 219,
+        "plan": 220
+      }
+    },
+    {
+      "id": "m05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "month": "May",
+        "revenue": 251,
+        "plan": 240
+      }
+    },
+    {
+      "id": "m06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "month": "Jun",
+        "revenue": 263,
+        "plan": 250
+      }
+    },
+    {
+      "id": "m07",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "month": "Jul",
+        "revenue": 240,
+        "plan": 250
+      }
+    },
+    {
+      "id": "m08",
+      "ifVersion": 0,
+      "value": {
+        "order": 8,
+        "month": "Aug",
+        "revenue": 232,
+        "plan": 250
+      }
+    },
+    {
+      "id": "m09",
+      "ifVersion": 0,
+      "value": {
+        "order": 9,
+        "month": "Sep",
+        "revenue": 287,
+        "plan": 270
+      }
+    },
+    {
+      "id": "m10",
+      "ifVersion": 0,
+      "value": {
+        "order": 10,
+        "month": "Oct",
+        "revenue": 301,
+        "plan": 290
+      }
+    },
+    {
+      "id": "m11",
+      "ifVersion": 0,
+      "value": {
+        "order": 11,
+        "month": "Nov",
+        "revenue": 318,
+        "plan": 300
+      }
+    },
+    {
+      "id": "m12",
+      "ifVersion": 0,
+      "value": {
+        "order": 12,
+        "month": "Dec",
+        "revenue": 334,
+        "plan": 310
+      }
+    }
+  ]
+}

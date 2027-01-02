@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Sales overview (sample)",
+  "theme": {
+    "style": "clean",
+    "accent": "#0E6BE8"
+  },
+  "screens": [
+    {
+      "id": "overview",
+      "title": "Overview",
+      "blocks": [
+        {
+          "id": "head",
+          "type": "heading",
+          "level": 1,
+          "text": "Sales 2026 (sample)"
+        },
+        {
+          "id": "note",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Sample data. The companies and the amounts are made up."
+            }
+          ]
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "revenue",
+                  "type": "metric",
+                  "label": "Revenue this year",
+                  "source": {
+                    "collection": "totals",
+                    "document": "year"
+                  },
+                  "fields": {
+                    "value": "revenue",
+                    "delta": "revenue_change"
+                  },
+                  "unit": "k EUR",
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "closed",
+                  "type": "metric",
+                  "label": "Closed deals",
+                  "source": {
+                    "collection": "totals",
+                    "document": "year"
+                  },
+                  "fields": {
+                    "value": "deals",
+                    "delta": "deals_change",
+                    "target": "deals_plan"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "margin",
+                  "type": "metric",
+                  "label": "Margin",
+                  "source": {
+                    "collection": "totals",
+                    "document": "year"
+                  },
+                  "fields": {
+                    "value": "margin"
+                  },
+                  "format": "percent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "charts",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 2,
+              "blocks": [
+                {
+                  "id": "trend",
+                  "type": "chart",
+                  "kind": "line",
+                  "title": "Revenue and plan by month",
+                  "unit": "k EUR",
+                  "source": {
+                    "collection": "months",
+                    "sort": "order"
+                  },
+                  "label": "month",
+                  "series": [
+                    {
+                      "field": "revenue",
+                      "name": "Revenue"
+                    },
+                    {
+                      "field": "plan",
+                      "name": "Plan"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "by-region",
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "By region",
+                  "unit": "k EUR",
+                  "source": {
+                    "collection": "regions",
+                    "sort": "-revenue"
+                  },
+                  "label": "region",
+                  "series": [
+                    {
+                      "field": "revenue",
+                      "name": "Revenue"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "open-deals",
+          "type": "table",
+          "title": "Largest open deals",
+          "source": {
+            "collection": "deals",
+            "sort": "-amount",
+            "limit": 8
+          },
+          "columns": [
+            {
+              "field": "client",
+              "label": "Client"
+            },
+            {
+              "field": "stage",
+              "label": "Stage"
+            },
+            {
+              "field": "due",
+              "label": "Due",
+              "format": "date"
+            },
+            {
+              "field": "chance",
+              "label": "Chance",
+              "format": "percent"
+            },
+            {
+              "field": "amount",
+              "label": "Amount (EUR)",
+              "format": "number"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "team",
+      "title": "Team",
+      "blocks": [
+        {
+          "id": "team-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Sales team (sample)"
+        },
+        {
+          "id": "people-cards",
+          "type": "cards",
+          "source": {
+            "collection": "people",
+            "sort": "-revenue"
+          },
+          "fields": {
+            "title": "name",
+            "subtitle": "region",
+            "text": "note",
+            "status": "status",
+            "state": "state"
+          }
+        }
+      ]
+    }
+  ]
+}

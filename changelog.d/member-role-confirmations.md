@@ -1,0 +1,1 @@
+- **Read role changes in scripts.** `crew member set-role` and `workspace member role` now return the membership ID and confirmed role with `-f json`. Clearing a crew override returns an empty role.

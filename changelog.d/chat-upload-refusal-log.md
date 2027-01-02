@@ -1,0 +1,1 @@
+- **The server log says why a chat upload was refused.** Each refused upload writes one warning with the status and a short reason, such as the person's role or their crew membership. It never contains the file name or its content. Uploads stopped by the rate limit or by a proxy in front of the server are not in this log.

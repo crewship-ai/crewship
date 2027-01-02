@@ -1,0 +1,3 @@
+- **Backups recognise agents at work.** A backup now waits for an agent that has a run in progress. A status left behind without a run does not put backups off; the run's record says the agent was not waited for.
+- **The workspace overview for agents counts open issues correctly.** Finished and cancelled issues are no longer included.
+- **A credential's rotation history keeps rotations made by a user who was erased since.**

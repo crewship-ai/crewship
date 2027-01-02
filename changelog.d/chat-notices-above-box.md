@@ -1,0 +1,1 @@
+- **On a phone, chat notices no longer cover the message box.** A notice such as "It is back in the message box" now appears above the box and the Send button.

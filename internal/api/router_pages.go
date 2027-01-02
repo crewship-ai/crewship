@@ -1,0 +1,266 @@
+package api
+
+// Pages route registration (docs/specs/pages.md §11).
+//
+// The routes are WORKSPACE-UNSCOPED — /api/v1/pages/... with wsCtx supplying
+// the workspace (§11b decision 1), following saved-views, missions, runs,
+// journal and automations. Pipelines' scoped shape
+// (/api/v1/workspaces/{ws}/pipelines) is the older pattern, and the CLI
+// already appends workspace_id (internal/cli/client.go).
+//
+// Registration constraints, all CI-gated (§11 and rbac_routes.go):
+//
+//   - Mutations register through authedMut, never bare authed(...) —
+//     route_authz_invariant_test.go fails the build otherwise.
+//   - Each pattern needs a scopeForRoute case, or the scope resolves to ""
+//     and the enumeration invariant fails the build.
+//   - The golden is regenerated with
+//     `go test ./internal/api -run TestMutationRouteRolesMatchManifest -update-route-roles`.
+//
+// Why three of the four mutations are roleSelf and one is roleInline:
+//
+//	POST   /pages          roleInline — the v109 layered gate. A MEMBER holding
+//	                       the page.create capability passes; gating on the
+//	                       plain workspace role in middleware would wrongly
+//	                       refuse them, which is exactly what roleInline exists
+//	                       to avoid.
+//	PATCH  /pages/{slug}   roleSelf   — ownership, or a `write` grant, decided
+//	DELETE /pages/{slug}   roleSelf     in the handler. A page is a per-object
+//	                       ACL (§7.2), and the workspace role is not the whole
+//	                       answer for either verb.
+//	PUT    …/panels/…/data roleSelf   — producer authority (§7.1 rule 4) is not
+//	                       a workspace role at all: the declared producer, or a
+//	                       `produce` grant, is what decides, and a MEMBER
+//	                       holding one must pass.
+//	PUT    …/grants        roleSelf   — a page is a per-object ACL (§7.2) and
+//	DELETE …/grants          its owner may be a MEMBER. §7.1 rule 3 gives the
+//	                       verb to "the page owner or a workspace ADMIN/OWNER",
+//	                       and only the handler can answer the first half.
+//	                       §7.1b rule 1 — only a human issues a grant — is
+//	                       likewise the handler's: the middleware knows roles,
+//	                       not whether a container is holding the pen.
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+
+	"github.com/crewship-ai/crewship/internal/pagebuild"
+	"github.com/crewship-ai/crewship/internal/pages"
+	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
+)
+
+// validateExplicitPageBuildImage accepts an unset image (use the recorded one) or
+// a pinned one; a mutable tag leaves the worker unwired, as before.
+func validateExplicitPageBuildImage(image string) error {
+	if image == "" {
+		return nil
+	}
+	return pagebuild.ValidateImage(image)
+}
+
+func (r *Router) registerPageRoutes() {
+	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
+	p.artifactMasterToken = r.internalToken
+	p.storagePath = r.storagePath
+	p.tickets = r.authMw.validator
+	p.crewFiles = NewProxyHandler(r.db, r.logger, r.socketPath).openCrewFile
+	p.restrictedWorkflow = func() *restrictedworkflow.Service { return r.restrictedWorkflow }
+	// Held on the Router so cmd_start can reach THIS instance: it owns the
+	// create/update/delete paths that write wake-gate rules, and the freshness
+	// sweeper has to run against the same clock and journal.
+	r.pages = p
+	r.registerArtifactProjectCreateRoutes()
+	// openapi: responses 200,400,401,403,500,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/draft-key", roleInline, p.LocalDraftKey)
+	r.registerDesignRoutes()
+	r.registerArtifactProjectVersionRoutes()
+	r.registerArtifactSlidesRoutes()
+	r.registerArtifactKindGuideRoutes()
+	r.registerArtifactDataRoutes()
+	r.registerArtifactClientRoutes()
+	if r.pageProjectsPath != "" {
+		p.SetProjectStore(&pages.ProjectStore{Directory: r.pageProjectsPath})
+	}
+
+	// The worker is always wired with project storage. Whether it may build is
+	// decided per request: an explicit CREWSHIP_PAGE_BUILD_IMAGE, or else the
+	// image `crewship page enable` recorded for this release. Without either,
+	// only the record is read (and `docker image inspect` run) — no Pages
+	// container (#3108).
+	if r.pageProjectsPath != "" {
+		if err := validateExplicitPageBuildImage(r.pageBuildImage); err != nil {
+			r.logger.Error("Page build configuration", "error", err)
+		} else {
+			builder := &pagebuild.DockerBuilder{Resolver: &pagebuild.ImageResolver{Explicit: r.pageBuildImage, RecordDir: r.pageProjectsPath, Lookup: r.pageBuildImageLookup}}
+			p.SetBuildWorker(builder, &pagebuild.Store{Directory: filepath.Join(r.pageProjectsPath, "artifacts")})
+			p.builds.resultCtx, r.stopBuildResults = context.WithCancel(context.Background())
+			if err := p.recoverPageBuilds(context.Background()); err != nil {
+				r.logger.Error("recover Page builds", "error", err)
+				p.builds = nil
+			}
+		}
+	}
+	if r.pageRuntimeOrigin != "" {
+		if err := pagebuild.ValidateRuntimeOriginForDevelopment(r.pageRuntimeOrigin, r.pageStudioOrigin, r.pageRuntimeDevelopmentSameOrigin); err != nil {
+			r.logger.Error("Page runtime configuration", "error", err)
+		} else {
+			p.pageRuntimeOrigin = r.pageRuntimeOrigin
+			p.pageRuntimeDerived = r.pageRuntimeDerived
+			p.pageStudioOrigin = r.pageStudioOrigin
+			p.pageRuntimeDevelopmentSameOrigin = r.pageRuntimeDevelopmentSameOrigin
+			if r.pageRuntimeDevelopmentSameOrigin {
+				r.logger.Warn("Pages same-origin development mode enabled: reviewed code only, no browser process isolation guarantee")
+			}
+		}
+	}
+	// Same two wrappers every read route in this package uses; the local
+	// aliases keep the registration lines readable (router_orchestration.go).
+	authed := r.authMw.RequireAuth
+	wsCtx := r.authMw.RequireWorkspace
+	// The administrative ceiling never grants a run permission to publish.
+	// openapi: responses 200,400,401,403,404,500
+	r.mux.Handle("GET /api/v1/workspaces/{workspaceId}/artifact-creation-policy", authed(wsCtx(http.HandlerFunc(p.GetArtifactCreationPolicy))))
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("PUT", "/api/v1/workspaces/{workspaceId}/artifact-creation-policy", roleManage, p.UpdateArtifactCreationPolicy)
+	// Action-only clients get restricted_runtime_unavailable without a runtime (#2877).
+	// openapi: query include_shared:boolean; responses 200,400,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/workspaces/{workspaceId}/restricted-pages", authed(wsCtx(http.HandlerFunc(p.RestrictedCatalog))))
+
+	// Catalog filters and paging run after existing per-object authorization.
+	// openapi: query workspace_id:string audience:string test_items:string archived:string limit:integer offset:integer q:string kind:string access:string version:string owner:string folder:string empty:string created_by_agent:string sort:string; responses 200,400,401,403,404,500
+	r.mux.Handle("GET /api/v1/pages", authed(wsCtx(http.HandlerFunc(p.List))))
+	r.mux.Handle("GET /api/v1/pages/{slug}", authed(wsCtx(http.HandlerFunc(p.Get))))
+	r.mux.Handle("GET /api/v1/pages/{slug}/grants", authed(wsCtx(http.HandlerFunc(p.ListGrants))))
+	// Effective access (pages_access.go) — read-only renderings of the
+	// model above. The literal /pages/access wins over /pages/{slug} in the
+	// mux by specificity, so a page cannot be slugged "access" — and
+	// internal/pages refuses that slug on every document (reservedPageSlugs),
+	// so no page is ever created that this route would shadow.
+	// openapi: query limit:integer cursor:string; responses 200,400,401,403,404,500
+	r.mux.Handle("GET /api/v1/pages/{slug}/access", authed(wsCtx(http.HandlerFunc(p.PageAccess))))
+	// openapi: query subject:string! subject_type:string limit:integer cursor:string; responses 200,400,401,403,404,500
+	r.mux.Handle("GET /api/v1/pages/access", authed(wsCtx(http.HandlerFunc(p.SubjectAccess))))
+	r.authedMut("POST", "/api/v1/pages", roleInline, p.Create)
+	r.authedMut("PATCH", "/api/v1/pages/{slug}", roleSelf, p.Update)
+	r.authedMut("DELETE", "/api/v1/pages/{slug}", roleSelf, p.Delete)
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("POST", "/api/v1/pages/{slug}/archive", roleSelf, p.ArchivePage)
+	r.authedMut("POST", "/api/v1/pages/{slug}/archive/delete", roleSelf, p.DeleteArchivedPage)
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("POST", "/api/v1/pages/{slug}/unarchive", roleSelf, p.UnarchivePage)
+	// PX-11: the human owner returns a shared artifact to their personal space,
+	// same Page ID, after a reviewed dry run (pages_return_private.go).
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("POST", "/api/v1/pages/{slug}/return-private", roleSelf, p.ReturnPageToPrivate)
+	r.authedMut("PUT", "/api/v1/pages/{slug}/panels/{panelId}/data", roleSelf, p.PushData)
+	// The page's owner authorizes the panel's agent producer explicitly (#5260).
+	// openapi: responses 200,401,403,404,409,500
+	r.authedMut("POST", "/api/v1/pages/{slug}/panels/{panelId}/producer/authorize", roleSelf, p.AuthorizePanelProducer)
+	r.authedMut("PUT", "/api/v1/pages/{slug}/grants", roleSelf, p.PutGrant)
+	r.authedMut("DELETE", "/api/v1/pages/{slug}/grants", roleSelf, p.DeleteGrant)
+
+	// Folders (#2527, pages_folders.go). Under /page-folders rather than
+	// /pages/folders: `GET /pages/folders/{slug}` and `GET /pages/{slug}/grants`
+	// both match /pages/folders/grants and neither is more specific, which
+	// Go's mux refuses at registration — the same reason inbound webhooks
+	// live at /page-webhooks. The three mutations that need MANAGER+ by §4
+	// (create; rename; delete; and add, whose accepting half is MANAGER+ or
+	// admin) declare roleCreate so the middleware refuses a MEMBER before the
+	// handler decides crew membership; remove is the page owner's, who may
+	// be a MEMBER, so it is roleSelf.
+	// openapi: query test_items:string archived:string
+	// openapi: responses 200,400,401,500
+	r.mux.Handle("GET /api/v1/page-folders", authed(wsCtx(http.HandlerFunc(p.ListFolders))))
+	// openapi: query test_items:string archived:string
+	// openapi: responses 200,400,401,404,500
+	r.mux.Handle("GET /api/v1/page-folders/{slug}", authed(wsCtx(http.HandlerFunc(p.GetFolder))))
+	// openapi: responses 201,400,401,403,409,413,500
+	r.authedMut("POST", "/api/v1/page-folders", roleCreate, p.CreateFolder)
+	// openapi: responses 200,400,401,403,404,413,500
+	r.authedMut("PATCH", "/api/v1/page-folders/{slug}", roleSelf, p.UpdateFolder)
+	// openapi: responses 204,401,403,404,409,500
+	r.authedMut("DELETE", "/api/v1/page-folders/{slug}", roleCreate, p.DeleteFolder)
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("POST", "/api/v1/page-folders/{slug}/pages", roleSelf, p.AddFolderPage)
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("DELETE", "/api/v1/page-folders/{slug}/pages/{page}", roleSelf, p.RemoveFolderPage)
+
+	// Inherited permissions (#2533, pages_folder_acl.go). The ACL is a
+	// manager's (admin or the owning crew's MANAGER+), so its two mutations
+	// declare roleCreate; a MEMBER is refused by the middleware before the
+	// handler asks about the crew. Rename and add above are roleSelf since
+	// this change: a holder of `w` on the folder — who may be a MEMBER — can
+	// rename it and accept a page they own into it, and only the handler
+	// knows who holds `w`. The batch move is roleSelf for the same reason.
+	// openapi: responses 200,401,403,404,500
+	r.mux.Handle("GET /api/v1/page-folders/{slug}/acl", authed(wsCtx(http.HandlerFunc(p.GetFolderACL))))
+	// openapi: responses 200,400,401,403,404,413,500
+	r.authedMut("PUT", "/api/v1/page-folders/{slug}/acl", roleCreate, p.PutFolderACL)
+	// Access for the agents of the owning crew (#5317 D2): none, read or propose.
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("PUT", "/api/v1/page-folders/{slug}/agent-access", roleCreate, p.PutFolderAgentAccess)
+	// openapi: responses 204,400,401,403,404,500
+	r.authedMut("DELETE", "/api/v1/page-folders/{slug}/acl/{subject_type}/{subject_id}", roleCreate, p.DeleteFolderACL)
+	// openapi: responses 200,400,401,403,404,409,413,500
+	r.authedMut("POST", "/api/v1/page-folders/{slug}/pages:batch", roleSelf, p.BatchMoveFolderPages)
+	// openapi: responses 200,401,404,500
+	r.mux.Handle("GET /api/v1/pages/{slug}/access/me", authed(wsCtx(http.HandlerFunc(p.MyPageAccess))))
+
+	// Export/import (§10b.2) and the version history behind `page rollback`
+	// (§10b.1) register themselves, next to their handlers — see
+	// router_pages_transfer.go.
+	r.registerPageTransferRoutes()
+	// openapi: responses 200,404
+	r.mux.Handle("GET /api/v1/pages/runtime/bootstrap", http.HandlerFunc(p.PageRuntime))
+	// openapi: responses 200,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project", authed(wsCtx(http.HandlerFunc(p.GetProject))))
+	// openapi: responses 200,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/source", authed(wsCtx(http.HandlerFunc(p.GetProjectSource))))
+	// openapi: responses 200,400,401,403,404,409,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/history/{revision}/source", authed(wsCtx(http.HandlerFunc(p.GetProjectRevisionSource))))
+	// openapi: responses 200,400,401,403,404,409,413,422,500,503,507
+	r.authedMut("PUT", "/api/v1/pages/{slug}/project", roleSelf, p.PutProject)
+	// 503 carries code page_apps_not_enabled when no tools image is installed (#3108).
+	// openapi: responses 202,400,401,403,404,409,413,429,500,503,507
+	r.authedMut("POST", "/api/v1/pages/{slug}/project/build", roleSelf, p.BuildProject)
+	// 503 page_apps_not_enabled replaces the "no draft" 404 while not enabled (#3108).
+	// openapi: responses 200,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/preview", authed(wsCtx(http.HandlerFunc(p.GetProjectPreview))))
+	// openapi: responses 200,400,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/fsck", authed(wsCtx(http.HandlerFunc(p.VerifyProjectStorage))))
+	r.authedMut("POST", "/api/v1/pages/maintenance", roleManage, p.CompactPageProjects)
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/history", authed(wsCtx(http.HandlerFunc(p.ProjectHistory))))
+	// openapi: responses 200,400,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/review", authed(wsCtx(http.HandlerFunc(p.ReviewProject))))
+	// openapi: responses 200,400,401,403,404,409,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/history/{revision}", authed(wsCtx(http.HandlerFunc(p.GetProjectRevision))))
+	// openapi: responses 200,400,401,403,404,409,413,422,500,503,507
+	r.authedMut("POST", "/api/v1/pages/{slug}/project/restore", roleSelf, p.RestoreProject)
+
+	// Check, publish and application 503s carry code page_apps_not_enabled
+	// (no project storage) or page_runtime_origin_missing (#3108).
+	// openapi: responses 200,400,401,403,404,409,413,422,500,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/project/check", roleSelf, p.CheckProject)
+	// openapi: responses 200,400,401,403,404,409,413,422,500,503,507
+	r.authedMut("POST", "/api/v1/pages/{slug}/project/publish", roleSelf, p.PublishProject)
+	// openapi: responses 200,400,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/project/publications", authed(wsCtx(http.HandlerFunc(p.PublicationHistory))))
+	// openapi: responses 200,400,401,403,404,409,413,500,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/project/unpublish", roleSelf, p.UnpublishProject)
+	// openapi: responses 200,304,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/application", authed(wsCtx(http.HandlerFunc(p.PageApplication))))
+
+	// openapi: responses 202,400,401,403,404,409,413,429,500,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/application/actions/{panelId}/{actionId}", roleCreate, p.DispatchApplicationAction)
+	// openapi: responses 200,401,403,404,500
+	r.mux.Handle("GET /api/v1/pages/{slug}/application/actions/{pendingId}", authed(wsCtx(http.HandlerFunc(p.ApplicationActionStatus))))
+
+	// openapi: responses 200,400,401,404,409,413,500
+	r.mux.Handle("GET /api/v1/pages/{slug}/application/panels/{panelId}/history", authed(wsCtx(http.HandlerFunc(p.ApplicationPanelHistory))))
+
+	// Action dispatch (§8b.2) — router_pages_actions.go, which also argues why
+	// its POST declares a role floor where the mutations above declare roleSelf.
+	r.registerPageActionRoutes()
+	r.registerArtifactProjectFeedbackRoutes()
+}

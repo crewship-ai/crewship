@@ -1,0 +1,1 @@
+- **Offline CLI qualification uses a writable temporary home on local Podman.** Podman rejects the Docker-specific ownership options at container creation. Crewship now checks the running keeper’s Linux capabilities and no-new-privileges flag before allowing CLI probes. A remote daemon or unreadable process status blocks qualification.

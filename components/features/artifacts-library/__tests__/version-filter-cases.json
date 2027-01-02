@@ -1,0 +1,12 @@
+{
+  "about": "One list for the library's own version filter and the server's: library-filter.test.ts and pages_catalog_version_test.go both read it.",
+  "items": [
+    {"slug": "project-shared", "kind": "project", "content_type": "artifact_project", "shared_version": 2, "private": false, "version": "shared"},
+    {"slug": "project-back-to-private", "kind": "project", "content_type": "artifact_project", "shared_version": 2, "private": true, "version": "shared"},
+    {"slug": "project-never-shared", "kind": "project", "content_type": "artifact_project", "shared_version": 0, "private": true, "version": "unshared"},
+    {"slug": "word-private-with-preview", "kind": "word", "content_type": "wordcraft", "shared_version": 2, "private": true, "version": "shared"},
+    {"slug": "word-open-to-a-crew", "kind": "word", "content_type": "wordcraft", "shared_version": 0, "private": false, "version": "unshared"},
+    {"slug": "design-never-shared", "kind": "design", "content_type": "design", "shared_version": 0, "private": false, "version": "unshared"},
+    {"slug": "page", "kind": "", "content_type": "", "shared_version": 0, "private": false, "version": "unversioned"}
+  ]
+}

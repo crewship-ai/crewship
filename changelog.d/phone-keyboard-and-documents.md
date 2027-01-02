@@ -1,0 +1,1 @@
+- **On a phone, an open document has room.** Expand makes a Word, Sheet or PDF as tall as the screen; it did nothing there. The document's name, download and Expand are no longer cut off at the edge.

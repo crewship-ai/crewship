@@ -1,0 +1,2 @@
+- **An agent changes a workbook made in Crewship in one step.** The list of documents gives the agent the workbook's content and the schema of `edit_workbook`, a search for a chart, a sheet, a width or a format finds that tool first, and the single tools it replaces are no longer offered beside it. A workbook from a file keeps the tools it had.
+- **A wrapped heading no longer makes its row too tall.** `edit_workbook` sets column widths before it writes and wraps text.

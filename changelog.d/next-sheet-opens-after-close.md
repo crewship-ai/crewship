@@ -1,0 +1,1 @@
+- **A Sheet opened while another document is still saving opens once that one has closed.** The Sheet or Word document that was closing could refuse it, and the panel stayed empty.

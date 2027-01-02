@@ -1,0 +1,1 @@
+- **`crewship recover --force` leaves out the compiled document engines.** The server makes them again, so they no longer take time and space in the copy.

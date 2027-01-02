@@ -1,0 +1,1 @@
+- **Codex web searches could appear without a query.** Chat now shows explicit search terms even when they arrive only on completion, without copying unrelated arguments or adding a second tool call.

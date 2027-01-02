@@ -1,0 +1,1 @@
+- **A server restart during a chat reply no longer leaves the chat and its agent stuck (#6001).** Once the agent's process is confirmed gone, the interrupted reply is closed with a notice in the chat, the agent returns to idle and the chat accepts the next message right away. A chat stop also ends a reply that a restart left behind.

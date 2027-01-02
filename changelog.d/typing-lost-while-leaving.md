@@ -1,0 +1,1 @@
+- **Leaving a Word document or a Sheet that fills the page now tells you when something you typed was not entered.** While the document saves and closes it takes no typing. If you typed anyway, a notice says so once, for eight seconds. The notice goes away when you move on or sign out.

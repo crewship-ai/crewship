@@ -1,0 +1,2 @@
+- **You can scroll up while a reply is being written.** When text came quickly right after a chat was opened, the chat took you back to its end at once, whether you used the wheel, a finger, Page Up or the scrollbar. It now stays where you are until you return to the end, press Jump to latest, or open a message from search or a link.
+- **The chat keeps following a reply after a key or a swipe that moved nothing**, such as Home inside a field of a message or a swipe past the end.

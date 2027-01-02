@@ -1,0 +1,1 @@
+- **Unsaved text on an agent page no longer disappears when the agent is saved or changes elsewhere.** The form shows the newer agent only once your edits are saved or discarded.

@@ -1,0 +1,25 @@
+{
+  "id": "automation",
+  "tests": [
+    {
+      "package": "./internal/api",
+      "name": "TestRoutineCalendar_PendingLimitAppliesInsideRequestedWindow"
+    },
+    {
+      "package": "./internal/api",
+      "name": "TestPipelineWebhooks_Fire_DuplicateAnswersTheOriginalRun"
+    },
+    {
+      "package": "./internal/scheduler",
+      "name": "TestAcceptDueTx_ConcurrentTicksAcceptOnce"
+    },
+    {
+      "package": "./internal/pipeline",
+      "name": "TestSQLInboxNotifier_InsertsAndDedupes"
+    },
+    {
+      "package": "./internal/inbox",
+      "name": "TestInsert_DedupedRetryDoesNotRefireExternalNotifier"
+    }
+  ]
+}

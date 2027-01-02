@@ -1,0 +1,721 @@
+---
+title: "Workspace"
+description: "Switch the active workspace, list members, invite users, and update workspace settings."
+icon: "folder"
+stability: stable
+tag: Stable
+---
+
+# crewship workspace
+
+A workspace is the top-level tenant. Every other resource — crews, agents, credentials, projects, integrations — lives inside one. Aliases: `ws`. Defined in `cmd/crewship/cmd_workspace.go`.
+
+```bash
+crewship workspace <subcommand> [flags]
+crewship ws <subcommand> [flags]
+```
+
+The active workspace is stored in `~/.crewship/cli-config.yaml` under `workspace` (slug or id). It is sent as `workspace_id=` on workspace-scoped API requests by the CLI client. Switching workspaces writes local config and, when authenticated, validates the slug or ID against the server.
+
+<Note>
+**Auth:** `list`, `get`, and `create` require `crewship login`. `update`, all `member` operations, and `invite` additionally require an active workspace. `use` writes the local config and validates the slug or ID against the server when you're already logged in. Role gates apply server-side — `OWNER`/`ADMIN` to update or invite, `OWNER` only to `delete`, `MEMBER+` to read.
+</Note>
+
+Workspace settings, member provisioning/removal and invitation changes require
+a durable audit before success. If audit storage or the final commit fails,
+the access change is rolled back. Provisioning audit records whether an account
+and setup link were created; it never includes the setup link itself.
+
+## Subcommands
+
+| Command | Purpose |
+| --- | --- |
+| `workspace list` | List every workspace the caller can see (SLUG, NAME, KIND, ID, ROLE); marks the active one with `*`. `--format json` prints the server's rows as sent. |
+| `workspace use <slug-or-id>` | Set the default workspace in the local config. |
+| `workspace get [slug-or-id]` | Show workspace details (defaults to the active one). |
+| `workspace create` | Create a new workspace (you become its OWNER). |
+| `workspace update` | Patch mutable fields on the current workspace. |
+| `workspace delete [slug-or-id]` | Delete a workspace (OWNER only, irreversible). Requires `--confirm <slug>`. |
+| `workspace logo set <file>` | Upload or replace the current workspace's logo (PNG, JPEG or WebP, max 2MB; ADMIN+). |
+| `workspace logo remove` | Remove the logo; the workspace is drawn with its initial again (ADMIN+). |
+| `workspace logo get --output <path>` | Download the current logo; the destination is replaced only after a complete download. |
+| `workspace member list` | List members of the active workspace. |
+| `workspace member add <user-id>` | Add an existing user to the workspace. Takes a **user** id. For instance administrators; everybody else uses `member invite`. |
+| `workspace member role <member-id-or-user-id> <ROLE>` | Change a member's role (`MANAGER+`, ladder-guarded). |
+| `workspace member remove <member-id-or-user-id>` | Remove a member (prompts unless `-y`). |
+| `workspace member invite <email>` | Add someone by email. An instance administrator gets a setup link, anybody else sends an invitation. |
+| `workspace member capabilities ...` | Manage per-member capability grants (aliases: `caps`, `capability`). See [below](#workspace-member-capabilities). |
+| `workspace invite [email]` | Invite someone by email (shortcut for `invite create`). |
+| `workspace invite create <email>` | Create an invitation. |
+| `workspace invite list` | List pending invitations. |
+
+## `crewship workspace get [slug-or-id]`
+
+Show details for the specified workspace, or for the active workspace when no
+argument is supplied.
+
+```bash
+crewship workspace get
+crewship workspace get acme-platform
+```
+
+The command takes no command-specific flags. It prints `Name`, `Slug`,
+`Kind` (`team` or `personal` — a personal workspace was made at sign-up for
+its owner), `Personal owner` (the owner's user id, personal workspaces only),
+`Language`, `Allow privileged credentials`, `Pages theme`,
+`Guest routine max run` (the hard limit for one run of a Guest-published
+routine, set with `workspace update --guest-routine-max-run-minutes`), `ID`,
+and `Created`. Machine formats print the server's workspace document as sent:
+`kind`, `personal_owner_id`, `guest_routine_max_run_minutes`, the retention
+settings, counts, `pages_theme`, `appearance_default` and every other field. `Appearance default` lists the default look as `key=value` pairs, or `(none)`. `Pages theme` lists the shared Page colours as
+`key=#RRGGBB` pairs, or `(SDK defaults)` when none is set — see
+[`workspace update --pages-theme`](#workspace-update).
+
+## Flags
+
+### `workspace create`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--name <string>` | (required) | Display name. |
+| `--slug <string>` | (derived) | URL slug, 2–50 characters. When omitted, the CLI derives it from `--name` like the web UI create dialog, except that accents are folded instead of cut: lowercase, every other run of characters one hyphen, cut to 50 (`"Účetnictví 7. 11."` → `ucetnictvi-7-11`). A name with nothing to derive (for example only non-Latin letters) exits non-zero and asks for `--slug`; a derived slug that is already taken is the server's 409. |
+| `--language <code>` | (server default) | Preferred reply language for agents (e.g. `cs`, `en`). Reinforced at the top and bottom of every agent prompt — including chat sessions, assignments, and pipelines — so the agent answers in this language. |
+
+### `workspace update`
+
+Only flags you actually set are sent — passing nothing returns `no fields to update`.
+
+| Flag | Effect |
+| --- | --- |
+| `--name <string>` | Rename the workspace. |
+| `--slug <string>` | Change the slug (URLs flip immediately). |
+| `--language <code>` | Preferred reply language for agents (e.g. `cs`, `en`). Reinforced at the top and bottom of every agent prompt — including chat sessions, assignments, and pipelines — so the agent answers in this language. |
+| `--allow-privileged-credentials` | Allow privileged crews in this workspace and deliver credentials to them. The server must also set `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true`. Enabling requires an instance administrator with workspace OWNER/ADMIN rights; scoped tokens need `workspace:admin` and `instance:admin`. Defaults to `false` (fails closed). Workspace administrators may disable it. |
+| `--credential-audit-retention-days` | Days of `credential_audit` history to keep. `0` means keep forever. Leave unset to use the 90-day default. |
+| `--audit-log-retention-days` | Days of `audit_logs` history to keep. `0` means keep forever, which is the default — `audit_logs` is the compliance trail and its retention obligation is yours to declare. |
+| `--approvals-retention-days` | Days of decided `approvals_queue` history (approved/denied/timeout/cancelled) to keep. `0` means keep forever. Leave unset to use the 90-day default. A pending approval is never swept regardless of age. Rejected above `106751` days (~292 years) — past that the day count overflows the retention sweep's `int64`-nanosecond cutoff arithmetic. |
+| `--guest-routine-max-run-minutes` | Hard limit, 1-240 minutes (default 30), for one Guest-published routine run, measured from its scheduled start. Applies to runs accepted afterwards. `OWNER`/`ADMIN` only, and audited. |
+| `--pages-theme <json\|@file>` | The shared colours every custom [Page application](/guides/pages#shared-company-colors) reads through the `--crewship-page-*` design tokens: a JSON object whose keys are `accent`, `background`, `surface`, `text`, `muted` and `border` and whose values are `#RRGGBB` colours. Inline (`'{"accent":"#0f766e"}'`) or `@theme.json`. The object **replaces** the stored one — omitted keys fall back to the SDK defaults — and `{}` resets it. Any other key, any other colour form, or more than 1 KiB is refused by the server. This is the same setting as **Settings → General → Pages appearance**; `OWNER`/`ADMIN` only, and audited. |
+| `--appearance-default <json\|@file>` | The default look members get until they choose their own: a JSON object with optional keys `style`, `knobs`, `accent` and `theme` (`dark`, `light` or `system`). Inline (`'{"style":"slate","accent":"teal","theme":"dark"}'`) or `@look.json`. The object **replaces** the stored one and `{}` resets it. Ids are checked for shape and the object for 2 KiB by the server. This is the same setting as **Settings → Appearance → Workspace default**; `OWNER`/`ADMIN` only (`403` for a Manager or Member), and audited. |
+
+<Warning>
+Only flags you actually pass are sent, and that matters here: `0` is a
+meaningful value on all three retention flags (an explicit "keep forever"),
+so an unset flag must not be transmitted as zero. `crewship workspace update
+--name x` never touches your retention windows.
+</Warning>
+
+### `workspace logo`
+
+Sets or removes the logo the current workspace is drawn with (the switcher,
+Admin lists, the Backups and Security scope). Same rules as `auth avatar`:
+PNG, JPEG or WebP, at most 2MB and 4096 px a side. Needs `ADMIN` or `OWNER`.
+
+```bash
+crewship workspace logo set ./logo.png
+crewship workspace logo remove
+```
+
+With `--format json`, both print the updated workspace document — after
+`set` its `logo_url` is the new logo, after `remove` it is `null`.
+
+### `workspace logo get`
+
+Downloads the current workspace logo to `--output`. The file is replaced only
+after a complete download (at most 2 MiB); a refused request leaves it
+untouched.
+
+```bash
+crewship workspace logo get --output ./logo.png
+```
+
+### `workspace delete`
+
+Deletes a workspace and everything under it. Soft-delete with cascade over
+crews and agents; `OWNER` only, and refused if it is your only workspace.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--confirm <slug>` | (required) | Re-type the workspace slug to confirm. Sent as `confirm_slug`; the server re-validates it. |
+| `-y`, `--yes` | `false` | Skip the interactive confirmation prompt (the `--confirm` slug is still required). |
+
+### `workspace member add`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--role <ROLE>` | `MEMBER` | One of `MEMBER` or `ADMIN`. Owners are seeded at workspace-create time. |
+
+### Which id do the member commands take?
+
+`workspace member list` prints two ids per row and they are not
+interchangeable at the API:
+
+| Column | What it is | Consumed by |
+| --- | --- | --- |
+| `MEMBER ID` | The `workspace_members` row | `PATCH` / `DELETE /api/v1/workspaces/{id}/members/{memberId}` |
+| `USER ID` | The person | `POST /api/v1/workspaces/{id}/members` |
+
+So `member add` takes a **user** id while the endpoints behind `member role`
+and `member remove` match only a **membership** row. Passing the user id used
+to answer a bare `Member not found` — which reads as "that person is not in
+this workspace" rather than "wrong id", and cost a test suite its most
+important assertion (#1829).
+
+Both commands now accept **either** column and resolve it for you. An argument
+that is in neither is refused by name before any request goes out:
+
+```
+no workspace member matches "nobody": it is neither a MEMBER ID nor a USER ID
+in 'crewship workspace member list'
+```
+
+Resolution is a convenience, not a new dependency: if the member roster cannot
+be read (permissions, an unreachable server), the argument is sent through
+untouched and the server answers as it always did.
+
+`workspace member list --format json` carries the address in a flat `email`
+field **and** in the nested `user.email` the server sends. The flat field used
+to be present and always empty — a shape that silently broke every
+`jq 'select(.email == …)'` written against it.
+
+The `ACCESS` column (`access_mode` in machine formats) is the member's access
+mode, `trusted` or `restricted`, kept apart from `ROLE`: a restricted `MEMBER`
+and a trusted `MEMBER` share a role. The mode is part of the member access
+policy, so the server sends it only to a trusted `OWNER`/`ADMIN` whose token
+may administer the workspace; everyone else sees `-` and no `access_mode`
+field. Settings › Members marks the same members **Restricted** next to their
+role. Change the mode with [`workspace member access set`](#crewship-workspace-member-access).
+
+### `workspace member role`
+
+```bash
+crewship workspace member role <member-id-or-user-id> <ROLE>
+```
+
+Use `-f json` to print the confirmed `status`, `member_id` and `role`. When you supply a user ID, the confirmation identifies the resolved membership.
+
+`<ROLE>` is one of `OWNER`, `ADMIN`, `MANAGER`, `MEMBER`, `VIEWER`
+(case-insensitive). `MANAGER+` only, and subject to the server ladder:
+you can only grant a role below your own, cannot modify a member ranked
+above you, and cannot demote the last `OWNER`.
+
+### `workspace member remove`
+
+```bash
+crewship workspace member remove <member-id-or-user-id> --yes
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-y`, `--yes` | `false` | Skip the confirmation prompt. |
+
+Removal also drops every **crew** membership the person holds in this
+workspace, and first transfers any page they own to a crew — a page that
+resolves to no crew refuses the whole removal. Adding them back later
+restores neither: crew membership and any per-crew role override have to
+be granted again. See
+[Remove member](/api-reference/workspaces#remove-member).
+
+### `workspace invite` / `workspace invite create`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--role <ROLE>` | `MEMBER` | Role to grant. `ADMIN`, `MANAGER`, `MEMBER`, or `VIEWER`; no email is sent. |
+| `--access-mode <mode>` | `trusted` | Use `restricted` for Guest access across the account. |
+| `--rights-file <file>` | — | Initial rights JSON array (file or `-` for stdin); requires restricted mode. |
+
+The role flag is mirrored on the parent `invite` command so the shortcut form (`workspace invite alice@example.com --role ADMIN`) works without an explicit `create`.
+
+## `crewship workspace invite create <email>`
+
+Invite somebody by email address. They have no access until they accept while
+signed in with that address. You never see the code of the invitation:
+
+- When the server [sends email](/configuration/environment) and
+  `CREWSHIP_PUBLIC_URL` is set, the invited address gets the link.
+- Otherwise an instance administrator checks the person and runs
+  [`crewship admin instance approve-invitation`](/cli/admin#crewship-admin-instance).
+  The command names whom to ask.
+
+The answer is the same whether or not the address has an account.
+
+```bash
+crewship workspace invite create alice@acme.com
+crewship workspace invite create alice@acme.com --role ADMIN --confirm-admin
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--role <ROLE>` | `MEMBER` | Role recorded on the invitation: `ADMIN`, `MANAGER`, `MEMBER`, or `VIEWER`. |
+| `--confirm-admin` | `false` | Required with `--role ADMIN`: that person will administer the workspace. |
+| `--access-mode <mode>` | `trusted` | `restricted` creates a Guest invitation with account-wide restrictions. |
+| `--rights-file <file>` | — | Initial rights JSON array; use `-` for stdin. Requires restricted mode. |
+
+On success the CLI prints whom it invited and what happens next. `workspace invite list` shows
+invitations that an upgrade cancelled as `cancelled by the upgrade, invite again`.
+
+### `workspace member invite`
+
+Run by an instance administrator, it creates the account when needed, adds the
+membership and prints a one-time setup link. Run by anybody else who may add
+people, it sends the same invitation as `workspace invite create`: no
+membership, no link, and the person joins after they accept.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--full-name <name>` | — | Set the display name for a new account. Existing names stay unchanged. |
+| `--role <ROLE>` | `MEMBER` | Role to grant: `ADMIN`, `MANAGER`, `MEMBER`, or `VIEWER`. |
+| `--access-mode <mode>` | `trusted` | Use `restricted` for Guest access. Claimed accounts must accept an invitation instead. OWNER/ADMIN accounts are refused. |
+| `--rights-file <file>` | — | Initial rights JSON array (file or `-` for stdin); requires restricted mode. |
+| `--confirm-admin` | `false` | Required with `--role ADMIN` when the command sends an invitation. |
+| `--create-only` | `false` | Instance administrators only. Require a new account. If the email already exists, return `409` before changing membership, role or setup tokens. |
+
+Use `--create-only` for isolated demo provisioning when an existing person must
+remain untouched. The default provisioning behavior is unchanged when omitted;
+the flag does not reset an existing account’s password.
+
+If the reply is lost or incomplete, the CLI checks membership by email and
+role without issuing another setup link. The command still reports an error
+because the original receipt is unavailable.
+
+- If membership and the requested role are confirmed, do not invite again.
+  Claimed accounts use their existing sign-in. Only for an unclaimed account,
+  ask an instance administrator to run `crewship admin instance setup-link <email>`
+  to replace the old link.
+- If the role differs or you see `invite outcome unknown`, inspect
+  `crewship workspace member list` and verify the role before making changes.
+
+## Examples
+
+### List + switch
+
+```bash
+crewship workspace list
+# SLUG                     NAME                KIND      ID        ROLE
+# acme-engineering *       ACME Engineering    team      ws_…      OWNER
+# acme-design              ACME Design         team      ws_…      MEMBER
+
+crewship ws use acme-design
+# ✓ Default workspace set to: acme-design
+```
+
+`workspace use` validates that the slug actually exists and is accessible before writing the config, so a typo doesn't quietly orphan every future command.
+
+### Create a workspace
+
+```bash
+crewship workspace create \
+  --name "ACME Platform" \
+  --slug acme-platform \
+  --language en
+```
+
+### Update a workspace
+
+```bash
+crewship workspace update --name "ACME Platform Team" --language cs
+
+# Keep two years of audit_logs; keep credential reads forever.
+crewship workspace update --audit-log-retention-days 730 --credential-audit-retention-days 0
+```
+
+### Delete a workspace
+
+```bash
+# OWNER only, irreversible. Re-type the slug to confirm.
+crewship workspace delete acme-robotics --confirm acme-robotics --yes
+```
+
+Refused with `409` if it is your only workspace, and with `403` if you are
+not the `OWNER`.
+
+### Member management
+
+```bash
+crewship workspace member list
+crewship workspace member add usr_abc123 --role ADMIN   # instance administrators
+crewship workspace member remove usr_abc123 --yes   # user id or MEMBER ID both work
+crewship workspace member invite alice@acme.com --full-name "Alice Chen" --role MEMBER
+```
+
+Add `-f json` to the invite command to get `user_id` for the next command.
+Keep the response private because it may contain a one-time setup link.
+You can also find user IDs with `crewship admin list-users` or in the web UI's user table.
+
+## `workspace member capabilities`
+
+Per-member capabilities grant individual high-value actions (create routines, skills, credentials, ...) to one member **without** promoting them to a wider RBAC role. They layer on top of the member's role — a `MEMBER` can be handed `routine.create` while everyone else in that role stays chat-only.
+
+Aliases: `caps`, `capability`. **ADMIN+ required** to mutate; the CLI exits non-zero on a `403` so a misconfigured CI pipeline fails loudly. Capabilities are workspace-scoped — a user in multiple workspaces is configured separately in each.
+
+The dashboard equivalent is **Settings → Members** (`/settings/members`). It keeps two questions apart: the **role** says what a person manages (people, crews, settings); what they may **do** is read as three areas — **Routines**, **Content** and **Secrets** — so a row shows chips like "Routines · Content 3/4", a red "Secrets · reveal" for anyone who can read secrets in plaintext, and "Chat only" for someone with nothing beyond chat. The page starts with **Needs attention**: how many people can reveal secrets, Members or Viewers who hold skills or credentials (marked with a warning beside their role), and invitations that have expired or expire within two days, each with a button that lists or opens them. The side panel filters by role, by area ("Can do"), by "needs a look" and shows pending **Invited** people with when each invitation runs out. Clicking a row opens that person in a side panel (full screen on a phone): the role, a preset (*Chat only*, *Power user*, *Builder* = `chat`, `power`, `admin`) with what differs from it ("+Reveal −Run"), each ability as a switch grouped by area, crews and agents, and removal. When a Member or Viewer holds high-stakes access the panel says so first and offers to turn it off or make them a Manager. Tick rows to set a preset, grant or revoke for many people at once. **Add member** asks for the role and what the person may do — the role's default, or one of the three presets, applied as a `{"set"}` PATCH right after the account is created (if that fails the person is still added, and the dialog says so). Capability changes are drafts: nothing reaches the server until **Save** in the page's bar (**Discard** drops them, and leaving the page asks first); each changed person is then one `PATCH …/capabilities` with the full `set`. Putting a high-stakes grant into the draft asks first. A role change is separate and applies after its own confirmation. `/settings/members?member=<user-id>` opens one person directly; `?area=`, `?flag=` and `?status=invited` keep a filter in the link.
+
+The `chat` capability is always implied and cannot be granted or revoked individually; removing chat means removing the member entirely (`workspace member remove`). The OWNER target is immutable, and you cannot mutate your own row (downgrade-then-restore defence).
+
+Valid capability strings: `chat`, `routine.create`, `routine.run`, `skill.create`, `credential.create`, `credential.rotate`, `credentials:reveal`, `issue.create`, `page.create`, `memory.write`. Note the colon in `credentials:reveal` — it is the one capability spelled the way the security document names it.
+
+### Subcommands
+
+| Command | Args | Purpose |
+| --- | --- | --- |
+| `capabilities list [user-id]` | 0 or 1 | Show capabilities granted to one member, or to every member when no id is given. |
+| `capabilities set <user-id> <cap> [<cap>...]` | 2+ | Replace individual grants in one request. Chat is always included. |
+| `capabilities grant <user-id> <cap> [<cap>...]` | 2+ | Grant one or more capabilities incrementally (existing grants preserved). |
+| `capabilities revoke <user-id> <cap> [<cap>...]` | 2+ | Revoke one or more capabilities incrementally (other grants preserved). |
+| `capabilities preset <user-id> <chat\|power\|admin>` | exactly 2 | Replace the member's capability set with a named bundle (overwrites existing grants). |
+
+## `crewship workspace member capabilities list [user-id]`
+
+With a `<user-id>`, shows that member's role and capabilities (`GET /api/v1/workspaces/{id}/members/{user}/capabilities`). Without one, lists every member of the active workspace in a single request (`GET /api/v1/workspaces/{id}/members/capabilities`). `ADMIN+` required.
+
+```bash
+crewship workspace member capabilities list
+crewship workspace member capabilities list ludmila
+```
+
+The command has no command-specific flags.
+
+## `crewship workspace member capabilities set <user-id> <capability> [<capability>...]`
+
+Replace the member’s individual grants in this workspace. **Omitted grants are removed.** The role stays the same. Supply at least one capability. Use `chat` alone to clear all other individual grants.
+
+```bash
+crewship workspace member capabilities set ludmila routine.run issue.create -f json
+crewship workspace member capabilities set ludmila chat
+```
+
+With `-f json`, `set`, `grant`, `revoke` and `preset` print the server’s resulting `user_id`, `role` and `capabilities` on stdout.
+
+## `crewship workspace member capabilities grant <user-id> <capability> [<capability>...]`
+
+Grant one or more capabilities incrementally; existing grants are preserved.
+
+```bash
+crewship workspace member capabilities grant ludmila routine.create issue.create memory.write
+```
+
+The command requires at least one capability and has no command-specific
+flags. Valid values are `chat`, `routine.create`, `skill.create`,
+`credential.create`, `credential.rotate`, `issue.create`, and `memory.write`.
+On success it prints `<user-id> (<role>): <capabilities>`.
+
+## `crewship workspace member capabilities revoke <user-id> <capability> [<capability>...]`
+
+Revoke one or more capabilities incrementally; other grants are preserved.
+
+```bash
+crewship workspace member capabilities revoke ludmila memory.write
+```
+
+The command requires at least one capability and has no command-specific
+flags. Revoking `chat` is rejected because chat is always implied; remove the
+member instead. On success it prints `<user-id> (<role>): <capabilities>`.
+
+## `crewship workspace member capabilities preset <user-id> <chat|power|admin>`
+
+Replace the member's capability set with the named bundle, overwriting
+existing grants.
+
+```bash
+crewship workspace member capabilities preset ludmila power
+```
+
+The command takes exactly the user ID and one of `chat`, `power`, or `admin`,
+with no command-specific flags. On success it prints
+`<user-id> (<role>): <capabilities>`.
+
+Bundles map to common combinations:
+
+| Bundle | Capabilities |
+| --- | --- |
+| `chat` | chat-only baseline (default for new MEMBERs). |
+| `power` | chat + `routine.create` + `routine.run` + `issue.create` + `memory.write` (trusted team members). |
+| `admin` | full set, including `credential.create`, `credential.rotate` and `credentials:reveal` (everything but `page.create`). An OWNER/ADMIN with no explicit set holds the admin preset minus `routine.run` (the role clears that gate on its own). |
+
+```bash
+crewship workspace member capabilities list usr_abc123
+crewship workspace member caps grant usr_abc123 routine.create issue.create memory.write
+crewship workspace member caps revoke usr_abc123 memory.write
+crewship workspace member caps preset usr_abc123 power
+```
+
+Unknown capability strings are rejected server-side (`400`, typo guard). Revoking `chat` is rejected by the server. The `list` command prints `USER`, `ROLE`, `CAPABILITIES` columns; mutations print the resulting capability set.
+
+### Invitations
+
+```bash
+crewship workspace invite alice@acme.com --role ADMIN --confirm-admin
+# ✓ Invited alice@acme.com as ADMIN. They have no access until they accept.
+# ! This server sends no email. Ask Jana (jana@acme.com) to check the person and approve the invitation: crewship admin instance invitations
+
+crewship workspace invite list
+# ID            EMAIL                ROLE     EXPIRES               CREATED
+# inv_…         alice@acme.com       ADMIN    2026-05-26T…          2026-05-19T…
+```
+
+The shortcut form (`invite <email>`) and the explicit form (`invite create <email>`) share one implementation, so role flags behave identically on both.
+
+## Common errors
+
+<Accordion title="Common errors and what they mean">
+
+- **`workspace "X" not found or not accessible`** — `workspace use` validated against `/api/v1/workspaces` and your token has no membership.
+- **`--name is required`** — `create` needs at least a name.
+- **`no fields to update`** — `update` was called without any of `--name` / `--slug` / `--language` / `--allow-privileged-credentials` / `--credential-audit-retention-days` / `--audit-log-retention-days` / `--approvals-retention-days` / `--guest-routine-max-run-minutes` / `--pages-theme` / `--appearance-default`.
+- **`--pages-theme must be a JSON object …`** — the value (or the `@file`) did not parse as a JSON object of strings. The colour vocabulary itself is checked by the server: `pages_theme supports accent, background, surface, text, muted and border as #RRGGBB colors` is its answer to an unknown key or a named colour.
+- **`--appearance-default must be a JSON object …`** — the value (or the `@file`) did not parse as a JSON object. The server answers an unknown key, theme or id with `appearance_default supports style, knobs, accent and theme` and similar.
+- **`no workspace selected`** — `update` ran without an active workspace. Run `crewship workspace use` first or pass `--workspace`.
+
+</Accordion>
+
+## See also
+
+- [`crewship login`](/cli/login) — `crewship login --workspace <slug>` sets the workspace at login time.
+- [`crewship config`](/cli/config) — direct access to the `workspace` config key.
+- [`crewship admin`](/guides/admin-cli) — cross-workspace operations (only OWNER on the workspace itself, or instance admin).
+- [Workspaces API](/api-reference/workspaces) — `GET /api/v1/workspaces`.
+
+## `crewship workspace member access`
+
+Read or replace a member's resource access policy. These grants limit specific
+agent/project operations in addition to roles and capabilities. Current trusted
+OWNER/ADMIN access is required; scoped tokens need `workspace:admin`.
+Restricted mode currently blocks unintegrated routes, including model execution.
+It also applies to sessions with mixed trusted/restricted memberships.
+
+### `crewship workspace member access get <member-id-or-user-id>`
+
+Read the complete policy, including `membership_id`, `mode`, `revision` and
+`rights`. Accepts either a membership row ID or user ID. There are no
+command-specific flags. The default table shows MEMBER, MODE, REVISION and
+RIGHTS count; `--format json` returns the editable document.
+
+```bash
+crewship --workspace WORKSPACE --format json workspace member access get MEMBER > policy.json
+```
+
+### `crewship workspace member access set <member-id-or-user-id>`
+
+To deliberately take over a saved share, use `workspace member access set MEMBER --file policy.json --reissue routine:ROUTINE_ID:run` (repeatable). The right must be in the complete policy. The default policy table shows each issuer and whether a share is active or inactive. The API and CLI can explicitly reissue active shares too; Settings offers this action for inactive shares. Policy saves and reissues record old and new issuers and rights atomically in workspace activity.
+
+
+Replace the complete policy using its original membership ID and revision.
+Edit the `mode` and `rights` fields from `access get`; do not invent a revision.
+An explicit empty `rights` array in restricted mode denies all resource grants.
+Trusted mode restores ordinary workspace access and permits only explicit crew
+Manage shares for trusted MEMBER/MANAGER recipients. Revoke and save trusted-only
+shares before changing the account to Guest; otherwise the server returns422.
+
+| Flag | Required | Description |
+| --- | --- | --- |
+| `--file` | Yes | Complete policy JSON file; `-` reads JSON from stdin. |
+
+```bash
+crewship --workspace WORKSPACE --format json workspace member access set MEMBER --file policy.json
+```
+
+Success prints the resulting policy using the same output formats as `get`.
+A stale revision exits nonzero with HTTP 409; the command does not retry or
+silently refresh it. Revisions may advance by more than one. Missing/null rights,
+unknown fields and a document for a different membership are rejected.
+This command does not enable restricted model execution or stop an already
+running shared process. See [the API contract](/api-reference/workspaces#replace-member-resource-access).
+
+## `crewship workspace invite accept --token-stdin [--switch]`
+
+Accept the presented invitation with the signed-in account matching its email. Requires an unrestricted credential and no active workspace. Membership and invitation consumption commit together. An already accepted invitation can be retried before expiry by a current member with the matching email without restoring an old role or a removed membership.
+
+```bash
+crewship workspace invite accept --token-stdin < /path/to/private-invitation-proof
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--token-stdin` | `false` | Read invitation proof from stdin. Required unless you give `--id`. |
+| `--id` | | Accept the invitation with this ID, which an instance administrator approved for you. No proof is needed. |
+| `--switch` | `false` | Save the accepted workspace as the default for the active profile. |
+| `--confirm-account-restriction` | `false` | Explicitly accept Guest restrictions across all workspaces. OWNER/ADMIN accounts are refused even with consent. |
+
+The command prints the accepted workspace ID (`workspace_id` in JSON and YAML). The saved default stays unchanged unless you pass `--switch`.
+
+Without confirmation a Guest invitation returns 400 `guest_confirmation_required`.
+Review the account-wide consequence, then retry with the flag. A stale invitation
+returns 409 `invitation_changed`; request a new link.
+
+Proof is read from standard input, never a positional argument or secret-valued flag. Use a private file or a secret manager pipe; do not paste a literal proof into shell command history. New recipient links use a fragment. The join page removes the proof from the current URL and retains it only in that tab during sign-in/signup.
+
+## `crewship workspace invite reissue <invitation-id>`
+
+Send an unaccepted invitation again. Requires a live trusted workspace OWNER/ADMIN; an ADMIN invitation requires OWNER. The previous link stops working and an approval by an instance administrator ends. The new link goes to the invited address, or the invitation waits for an instance administrator. An existing membership is not changed.
+
+```bash
+crewship workspace invite list
+crewship workspace invite reissue INVITATION_ID
+```
+
+## `crewship workspace invite revoke <invitation-id>`
+
+Revoke an unaccepted invitation without removing or changing an existing member. Uses the same issuer authority checks as reissue.
+
+```bash
+crewship workspace invite revoke INVITATION_ID
+```
+
+## `crewship workspace member access explain <member-id-or-user-id>`
+
+Read saved effective access and prerequisites as a trusted workspace OWNER/ADMIN.
+Calls `GET /api/v1/workspaces/{workspaceId}/members/{memberId}/access/effective`.
+The output includes membership revision, account restriction scope and each saved
+grant's allowed/denied/conditional/unavailable state and reason. This does not
+expose private conversations or execution results. There are no command-specific flags.
+
+```bash
+crewship --format json workspace member access explain MEMBER
+crewship workspace invite create client@example.test --role VIEWER --access-mode restricted --rights-file grants.json
+```
+
+`grants.json` is an array, for example
+`[{"kind":"routine","id":"routine-id","operation":"run"},{"kind":"agent","id":"agent-id","operation":"run"}]`.
+Grant every dependency's agent run/delegate rights separately.
+
+## `crewship workspace access`
+
+Inspect your own access in the selected workspace.
+
+## `crewship workspace access me`
+
+Calls `GET /api/v1/workspaces/{workspaceId}/access/me` without looking up the
+workspace roster. Available to Guests and trusted members. The table explains
+saved resource grants and execution prerequisites; JSON/YAML includes membership
+revision and the account-wide restriction explanation.
+
+```bash
+crewship --format json workspace access me
+```
+
+Resource policy JSON includes read-only `grant_details` with each grant’s
+`issuer_id`, `created_at` and `live` status. Saving unchanged rights preserves
+their provenance. To deliberately reissue a share as the authenticated admin,
+include its exact `{kind,id,operation}` in both `rights` and optional `reissue`.
+Unrelated edits do not reactivate shares from an inactive issuer.
+
+## Object sharing
+
+Use [`share`](./share) and [`unshare`](./unshare) to change an existing Guest's
+individual routine or project operations without replacing unrelated rights.
+The versioned member-policy commands remain available for complete policies.
+
+### List resource access presets
+
+```bash
+crewship workspace member access presets --format json
+```
+
+Lists immutable definitions and hashes for the selected workspace using the administrative API catalog. JSON, YAML and NDJSON preserve the complete definitions and API field names; the table lists each explicit level. Listing changes no permissions; application uses preview and confirmation below.
+
+`routine-levels` v2 manages only Edit and Publish, with the levels `none`
+(removes both), `edit` (keeps Edit, revokes Publish) and `edit_publish`
+(**Edit + Publish**). It preserves existing View, Results and Run grants and
+their issuers and does not add them; publication still needs separate current
+View. The v1 definitions and hashes remain unchanged. Saved choices are kept
+per preset version, so `access get` can show a v1 and a v2 record for the same
+routine. A v1 level without Edit is refused with 422 while Publish is held.
+
+Administrative `workspace member access get --format json` (or YAML) preserves the server's informational `preset_selections`, including API field names in this new metadata. Existing policy YAML keys remain unchanged. These saved labels are not effective permissions. Read-edit-set can round-trip the read-only metadata, but `access set` cannot create a selection through it; the server computes the returned choices from canonical state. The default table continues to show grant issuers and active/inactive rights.
+
+
+For a Guest crew bundle, use the existing preview/apply commands with
+`resource: {kind: "crew", id: "CREW"}`, `preset_id: "crew-levels"`,
+`preset_version: 1` and level `none`, `view` or `use`. None removes only the
+crew-root View/Use shares; View selects `view`, Use selects `view,use`.
+Review the current/future-agent audience warning and exact checksum before
+apply. Individual agent rights, original issuers and other resource shares are
+preserved; execution still needs per-agent preflight. The person Access editor
+provides the same explicit preset flow after selecting Crew.
+
+### `crewship workspace member access preset preview MEMBER`
+
+Preview an explicit bundle for an existing restricted member without saving it. `--file` is required; provide a JSON file or `--file -` for stdin. Input contains current `membership_id`, `revision`, `resource: {kind,id}`, `preset_id`, `preset_version`, `level` and optional explicit `reissue` rights. Read the revision with `access get`; unknown/trailing/oversized input is rejected and conflicts are never silently refreshed or retried.
+
+```bash
+crewship --workspace WORKSPACE --format json workspace member access preset preview MEMBER --file selection.json
+```
+
+Table output shows the saved choice or Custom, managed changes, retained orthogonal rights and original issuers/timestamps. Review Results history, execution prerequisites, file-role floors and conditional `delete_issues` eligibility. JSON/YAML/NDJSON preserve the complete normalized selection, provenance, consequences and confirmation checksum, including exact int64 revisions. The checksum supplies no authority; this command never applies a preset. See the [API contract](../api-reference/workspaces.mdx#preview-member-access-preset).
+
+### `crewship workspace member access preset apply MEMBER`
+
+Apply an explicitly reviewed preview using required `--file confirmed.json` or `--file -` for stdin. The JSON document contains only `selection` copied unchanged from preview and its exact `confirmation_digest`. Review preview warnings and provenance before creating this document. Requires current trusted OWNER/ADMIN authority and `workspace:admin` for scoped credentials.
+
+```bash
+crewship --workspace WORKSPACE workspace member access preset apply MEMBER --file confirmed.json
+```
+
+The command resolves the member once, sends one write and returns canonical policy/provenance in table/JSON/YAML/NDJSON. Unknown/trailing/oversized or malformed consent is rejected before network access. Conflicts/denials exit nonzero without rereading, retrying or replacing consent. Recompute and review a new preview after409; inspect current policy first after an uncertain write outcome.
+
+## Review and transfer content ownership
+
+Review content requiring a human successor before removing a workspace member:
+
+```bash
+crewship workspace page-ownership list --owner USER_ID --limit 25
+crewship workspace page-ownership list --owner USER_ID --cursor NEXT_CURSOR
+crewship workspace page-ownership transfer PAGE_ID --expected-owner USER_ID --successor READER_ID
+```
+
+Choose an eligible successor from the list. The transfer takes effect immediately
+and preserves content and grant records. A successor who has lost read access,
+or an owner changed since review, causes refusal instead of an automatic grant.
+Workspace administrator access is required. Instance administrator access alone
+does not grant access to private content metadata. Workbooks are listed and
+transferred only by a workspace OWNER, and only after their owner has left, is
+suspended, or a removal or erasure was refused because of the workbook; see
+[When the owner leaves](/cli/workbook#when-the-owner-leaves). Use `--format json` for
+machine-readable responses, including `next_cursor` when more results exist.
+
+Scoped CLI credentials need `workspace:admin` for both listing and transfer.
+`workspace:*` and unrestricted tokens also carry this authority. Session callers
+need a current trusted workspace OWNER or ADMIN session.
+
+## `crewship workspace artifact-policy show`
+
+Read the selected workspace's artifact creation switch, complete crew allowlist
+and current policy version. Requires a trusted workspace OWNER/ADMIN and
+`workspace:admin` for scoped CLI credentials.
+
+## `crewship workspace artifact-policy set`
+
+Replace the entire administrative policy using the version just reviewed with
+`show`. This ceiling does not grant consent for individual agent runs.
+
+| Flag | Meaning |
+| --- | --- |
+| `--base-version` | Required current policy version; use 0 before the first save. |
+| `--enabled` | Required explicit `true` or `false` switch value. |
+| `--crew-id` | Complete allowed crew IDs, repeated or comma-separated. |
+| `--clear-crews` | Explicitly empty the allowlist; mutually exclusive with `--crew-id`. |
+| `--chat-run-create-limit` | Artifacts one chat run may create (1–200, default 25). Omitted keeps the current value. |
+| `--run-read-limit` | Distinct artifacts one run may read through the agent's own access (1–500, default 50). |
+| `--crew-hourly-page-limit` | Pages one crew may create per hour through the sidecar save path (1–1000, default 20). |
+| `--save-requires-run-token` | `true` refuses an agent page save without the agent run token (`403 run_token_required`); default `false`. Omitted keeps the current value. |
+
+The three limits and the run token requirement apply only with the
+`artifact_agent_access_modes` flag on. The hourly limit applies once a policy
+was saved; before that `show` prints the value the first save would store. A
+sidecar page save that carries the agent run token counts against its run's `--chat-run-create-limit`; one
+without it (a sidecar older than this release) is accepted under the crew
+hourly limit only until `--save-requires-run-token=true`; so is a save from an
+agent that holds only a per-agent v1 token. The host's own routine
+`page.create` is not affected. The token is
+accounting, not a boundary between agents of one crew.
+
+A stale version refuses the change. Read the policy again before deciding on a
+replacement. Use `--format json` for machine-readable responses.
+
+
+### Routine Publish dependency
+
+Member access policies and invitation/provisioning rights require `edit` for
+any routine with `publish`; otherwise the server returns 422. Add `view`
+separately for effective publication access. Run remains separate. Preset
+preview/apply reject a policy that retains Publish after removing Edit.

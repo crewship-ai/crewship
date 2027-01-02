@@ -1,0 +1,1 @@
+- Account setup links now support direct HTTP on localhost and loopback addresses. Private IP addresses also support HTTP when the browser sends a matching HTTP origin. A configured public URL still takes precedence.

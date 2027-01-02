@@ -1,0 +1,23 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "d01",
+      "ifVersion": 0,
+      "value": {
+        "what": "The inner walls stand",
+        "note": "The meeting room and the server room have their final shape. We checked the door openings against the drawing.",
+        "sent_at": "2027-03-25T15:10:00Z"
+      }
+    },
+    {
+      "id": "d02",
+      "ifVersion": 0,
+      "value": {
+        "what": "Floors are down",
+        "note": "The oak needs two days of rest before anybody walks on it.",
+        "sent_at": "2027-04-08T14:30:00Z"
+      }
+    }
+  ]
+}
