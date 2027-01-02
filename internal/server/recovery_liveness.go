@@ -229,11 +229,13 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 	// Its settlement still waits for the exact absence probe below (#4820).
 	// So does the end of a run that a person had stopped, and that of an attempt
 	// which is closed already: nobody else is going to end that run.
-	var workOwned, hostChat, closed bool
+	// Work closed once the end of its run was proven leaves the record to us too.
+	var workOwned, hostChat, closed, proven bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=?),
  EXISTS (SELECT 1 FROM work_attempts a JOIN work_items w ON w.id=a.work_id WHERE a.run_id=? AND w.source=? AND w.domain_kind=?),
- `+closedAttemptSQL,
-		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn, run.ID).Scan(&workOwned, &hostChat, &closed); err != nil || workOwned && !hostChat && !closed && !run.StopUnderWay() {
+ `+closedAttemptSQL+`,
+ EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'' AND runtime_end_confirmed_at IS NOT NULL)`,
+		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn, run.ID, run.ID).Scan(&workOwned, &hostChat, &closed, &proven); err != nil || workOwned && !hostChat && !closed && !proven && !run.StopUnderWay() {
 		return false
 	}
 	if run.StartReleased {
