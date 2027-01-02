@@ -55,7 +55,8 @@ an acknowledgement the command reports "run ended; cancellation not confirmed
 by server" and exits 10.
 
 A stop ends only the chat's own agent. Agents it handed work to go on; the
-command names those still working or waiting to start.
+command names those still working or waiting to start. Stop one of them with
+"crewship chat stop-handed".
 
 Examples:
   crewship chat stop c_abc123
@@ -160,7 +161,7 @@ type handedWork struct {
 // does not turn it into a failure.
 func chatHandedWork(client *cli.Client, chatID string) []handedWork {
 	var body struct {
-		Items []handedWork `json:"items"`
+		Items []handedWork `json:"items" yaml:"items"`
 	}
 	if err := getJSON(client, "/api/v1/chats/"+url.PathEscape(chatID)+"/handed-work", &body); err != nil {
 		return nil
@@ -184,8 +185,47 @@ func printHandedWork(items []handedWork) {
 		if item.Identifier != "" {
 			state += " on " + item.Identifier
 		}
-		fmt.Printf("  %s (%s): %s\n", item.AgentName, item.AgentSlug, state)
+		fmt.Printf("  %s (%s): %s  %s\n", item.AgentName, item.AgentSlug, state, item.ID)
 	}
+}
+
+var chatStopHandedCmd = &cobra.Command{
+	Use:   "stop-handed <work-id>",
+	Short: "Stop one piece of work that a chat handed to another agent",
+	Long: `Stop one piece of work that the agent of a chat handed to another agent,
+and nothing else that agent does. "crewship chat stop" lists the IDs.
+
+Work that waits never starts; a running agent may take a moment to end. Needs
+MANAGER or above. Work on an issue is stopped with "crewship issue stop".
+
+Examples:
+  crewship chat stop-handed a_abc123
+  crewship chat stop-handed a_abc123 --format json`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(_ *cobra.Command, args []string) error {
+		client, err := requireAuthAndWorkspace()
+		if err != nil {
+			return err
+		}
+		var receipt struct {
+			ID       string `json:"id" yaml:"id"`
+			Status   string `json:"status" yaml:"status"`
+			Stopping bool   `json:"stopping" yaml:"stopping"`
+		}
+		if err := postJSON(client, "/api/v1/assignments/"+url.PathEscape(args[0])+"/stop", nil, &receipt); err != nil {
+			return err
+		}
+		f := newFormatter()
+		if !f.RoutesToHuman() {
+			return f.Machine(receipt)
+		}
+		if receipt.Stopping {
+			cli.PrintSuccess(fmt.Sprintf("Stop requested for %s. A running agent may take a moment to end.", receipt.ID))
+		} else {
+			cli.PrintSuccess(fmt.Sprintf("%s had already ended (%s).", receipt.ID, receipt.Status))
+		}
+		return nil
+	},
 }
 
 // stopRestrictedRun is `chat stop` in a restricted member's chat: POST
@@ -565,6 +605,7 @@ func init() {
 	chatStopCmd.Flags().Bool("wait", false, "Stay connected until the server confirms the stop")
 	chatStopCmd.Flags().Duration("timeout", chatStopDefaultWait, "With --wait: give up after this long without confirmation")
 	chatCmd.AddCommand(chatStopCmd)
+	chatCmd.AddCommand(chatStopHandedCmd)
 }
 
 // cancellationResult accepts only the private answer for this exact request.
