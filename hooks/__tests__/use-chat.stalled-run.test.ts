@@ -81,3 +81,34 @@ describe("a run that ended on an ask_person question while the live stream stall
     expect(resumes()).toHaveLength(0)
   })
 })
+
+describe("the reload after a finished reply that the server answers before it has closed the run", () => {
+  const answered = [question, { id: "a1", role: "assistant", content: "Done.", timestamp: new Date() } as ChatMessage]
+  function finishedRun() {
+    const f = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "token", sessionId: "s", currentUserId: "me" }))
+    act(() => f.result.current.loadHistory([question], { revision: 1 }))
+    frame({ type: "run_begin", seq: 1, payload: { from_seq: 0 } })
+    event(2, "text", "Done.")
+    event(3, "done", "", { message_id: "a1", run_id: "r1", revision: 2 })
+    expect(f.result.current.runState?.status).toBe("completed")
+    return f
+  }
+
+  it("does not show the finished run as working again", () => {
+    const f = finishedRun()
+    act(() => f.result.current.loadHistory(answered, { revision: 2, runState: { status: "running", runId: "r1", revision: 2, partialSaved: false } }))
+    expect(f.result.current.runState?.status).toBe("completed")
+    expect(f.result.current.turns.map(turn => turn.id)).toEqual(["u1", "a1"])
+  })
+
+  it.each([
+    ["another run", { runId: "r2" }],
+    ["a run without a name", {}],
+    ["a run the server holds", { runId: "r1", held: true }],
+    ["a run that could not be stopped", { runId: "r1", stopState: "unconfirmed" as const }],
+  ])("still shows %s as running", (_name, more) => {
+    const f = finishedRun()
+    act(() => f.result.current.loadHistory(answered, { revision: 2, runState: { status: "running", revision: 2, partialSaved: false, ...more } }))
+    expect(f.result.current.runState?.status).toBe("running")
+  })
+})

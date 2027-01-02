@@ -1,0 +1,1 @@
+- **A finished reply no longer shows "Working on it…" for a few more seconds.** The chat reads its history again when a reply ends, and the server could still answer that the run was open. The chat then said the agent was working until its next check, about eight seconds later, and a message for an open Sheet was not accepted in that time.
