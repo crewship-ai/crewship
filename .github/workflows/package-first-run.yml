@@ -2,7 +2,7 @@ name: Package first run
 # One-off measurement on its own branch: install the package on a clean host and use it.
 on:
   push:
-    branches: [agent/dev3/package-first-run-probe]
+    branches: [agent/dev3/package-first-run-probe-3]
 permissions:
   contents: read
   actions: read
@@ -14,8 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: lines20 }
-          - { kind: docker, trials: lines80 }
+          - { kind: docker, trials: neworder }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -30,7 +29,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53263690365 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -65,36 +64,3 @@ jobs:
           tail -30 /tmp/model.log | cut -c1-1100
           (sudo docker ps -a || sudo podman ps -a || true) 2>/dev/null | head
           free -m; df -h / | tail -1
-  first-run-rpm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix: { trials: [lines20] }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: packages
-          path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
-          github-token: ${{ github.token }}
-      - name: Fedora with systemd
-        run: |
-          set -euo pipefail
-          (nohup python3 .github/first-run/scripted_model.py 11500 /tmp/model.log > /tmp/model.out 2>&1 &)
-          docker run -d --name fedora --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/containers -v "$PWD:/work" -w /work fedora:43 bash -c 'dnf -y -q install systemd podman python3 sudo procps-ng curl binutils iproute findutils > /var/log/dnf.log 2>&1; exec /sbin/init'
-          for _ in $(seq 60); do docker exec fedora systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break; sleep 3; done
-          docker exec fedora bash -c 'dnf -y install ./pkg/crewship_*_linux_amd64.rpm 2>&1 | tail -5; id crewship; crewship version; podman --version'
-      - name: Use it
-        run: |
-          H=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' fedora)
-          docker exec -e RUNTIME_KIND=podman-rootful fedora bash .github/first-run/runtime.sh
-          docker exec -e RUNTIME_KIND=podman-rootful -e LABEL=rpm-podman-rootful -e TRIALS=${{ matrix.trials }} -e MODEL_HOST="$H" fedora python3 -u .github/first-run/check.py
-      - name: Logs
-        if: always()
-        run: |
-          docker exec fedora journalctl -u crewship --no-pager -o cat | grep -iE 'warn|error|capture' | cut -c1-420 | tail -60
-          tail -10 /tmp/model.log | cut -c1-600
