@@ -166,8 +166,11 @@ func TestBuildPeerQueryRequest_ThroughBuilder(t *testing.T) {
 	if !req.SkipSidecar || !req.SkipConvHistory || req.AgentRole != "AGENT" {
 		t.Errorf("peer flags wrong: role=%q skipSidecar=%v skipConv=%v", req.AgentRole, req.SkipSidecar, req.SkipConvHistory)
 	}
-	if req.UserMessage != body.Question {
-		t.Errorf("UserMessage = %q, want %q", req.UserMessage, body.Question)
+	if !strings.HasPrefix(req.UserMessage, "<untrusted") || !strings.Contains(req.UserMessage, body.Question) {
+		t.Errorf("UserMessage = %q, want the fenced question", req.UserMessage)
+	}
+	if strings.Contains(req.SystemPrompt, body.Question) {
+		t.Errorf("the question is part of the system prompt: %q", req.SystemPrompt)
 	}
 }
 

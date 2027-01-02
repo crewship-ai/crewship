@@ -63,6 +63,7 @@ func gwLinearServer() MCPServerConfig {
 // ${VAR}, and an OAuth access token.
 func gwRequest(adapter string, gatewayOn bool) AgentRunRequest {
 	req := AgentRunRequest{
+		runEnv:     []string{"LINEAR_TOKEN=linear-value", "CREWSHIP_AGENT_TOKEN=agent-value"},
 		AgentSlug:  gwAgentSlug,
 		RunID:      gwRunID,
 		CLIAdapter: adapter,
@@ -324,12 +325,12 @@ func gwAdapterCases() []gwAdapterCase {
 		{"opencode", writeMCPOpenCode, "opencode.json", func(t *testing.T, body string, on bool) {
 			linear := gwEntry(t, gwJSON(t, body), "mcp", "linear")
 			if !on {
-				if linear["url"] != gwUpstreamURL || gwHeader(linear, "Authorization") != "Bearer {env:LINEAR_TOKEN}" {
+				if linear["url"] != gwUpstreamURL || gwHeader(linear, "Authorization") != "Bearer linear-value" {
 					t.Fatalf("flag off opencode changed: %v", linear)
 				}
 				return
 			}
-			if linear["type"] != "remote" || linear["url"] != gwWantURL || gwHeader(linear, "Authorization") != "Bearer {env:CREWSHIP_AGENT_TOKEN}" {
+			if linear["type"] != "remote" || linear["url"] != gwWantURL || gwHeader(linear, "Authorization") != "Bearer agent-value" {
 				t.Fatalf("opencode gateway entry = %v", linear)
 			}
 		}},

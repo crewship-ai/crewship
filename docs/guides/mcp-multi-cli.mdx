@@ -15,7 +15,7 @@ Every CLI adapter implements MCP (Model Context Protocol) differently. Crewship'
 | Claude Code | `/crew/runs/<slug>/<run-id>/.mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
 | Codex | `/crew/runs/<slug>/<run-id>/.codex/config.toml` | `[mcp_servers.X]` | TOML literal | `bearer_token_env_var = "VAR"` | none |
 | Gemini | `/output/<slug>/runs/<run-id>/.gemini/settings.json` | `mcpServers` | `${VAR}` or `$VAR` | (in `headers`) | none |
-| OpenCode | `/output/<slug>/runs/<run-id>/opencode.json`; `OPENCODE_CONFIG_CONTENT` for Amazon Bedrock | `mcp` | `{env:VAR}`; `{file:...}` for Amazon Bedrock | (in `headers`) | none |
+| OpenCode | `/output/<slug>/runs/<run-id>/opencode.json`; `OPENCODE_CONFIG_CONTENT` for Amazon Bedrock | `mcp` | `{file:...}`, written by Crewship | (in `headers`) | none |
 | Cursor | Disabled in headless mode | `mcpServers` | `${env:VAR}` | (in `headers`) | `--approve-mcps` |
 | Factory Droid | `/output/<slug>/runs/<run-id>/.factory/mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
 
@@ -50,7 +50,7 @@ web integration form's args field, or the MCP config editor — it is split into
 
 **OpenCode** — `command` is an array (binary + args together), env field is `environment`:
 ```json
-{"type": "local", "command": ["npx", "-y", "@scope/pkg"], "environment": {"FOO": "{env:VAR}"}}
+{"type": "local", "command": ["npx", "-y", "@scope/pkg"], "environment": {"FOO": "{file:...}"}}
 ```
 
 **Codex** (TOML):
@@ -76,7 +76,7 @@ env = { "MODE" = "production" }       # literal values
 
 **OpenCode** — `type: remote`:
 ```json
-{"type": "remote", "url": "https://mcp.example.com", "headers": {"Authorization": "Bearer {env:TOKEN}"}}
+{"type": "remote", "url": "https://mcp.example.com", "headers": {"Authorization": "{file:...}"}}
 ```
 
 **Codex** — narrower schema, uses dedicated env-var fields:
@@ -111,9 +111,9 @@ Crewship translates each variable:
 
 A credential assigned to an agent for one MCP server (instead of being named in the server's `env`) reaches the server only when the agent runs on Claude Code. On other CLIs the server starts without it and the run's activity shows a warning. For a stdio server, name the credential in `env` as `${NAME}`, or in `env_mapping` in a manifest, assign it to the agent, and remove the direct assignment; the warning stays until you do.
 
-### 3. OpenCode `{env:VAR}` syntax
+### 3. OpenCode value files
 
-Cursor's `${env:VAR}` and Anthropic's `${VAR}` are NOT recognised by OpenCode. Crewship's `translateEnvRefsToOpenCode` converts standard forms — including substrings like `"Bearer ${LINEAR_TOKEN}"` (the dominant Authorization header pattern).
+Cursor's `${env:VAR}` and Anthropic's `${VAR}` are NOT recognised by OpenCode. Crewship resolves the standard forms in headers and environment values itself, including substrings like `"Bearer ${LINEAR_TOKEN}"`, and stores each value in a private file that `opencode.json` names as `{file:...}`.
 
 ### 4. Codex config in `$HOME`, not project root
 

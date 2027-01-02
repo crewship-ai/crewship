@@ -1939,6 +1939,13 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 		}
 	}
 
+	o.mu.RLock()
+	crewshipTools := o.sidecarEnabled && !req.SkipSidecar
+	o.mu.RUnlock()
+	if crewshipTools {
+		promptBuf.WriteString(codexToolSearchNote(*req))
+	}
+
 	// The workspace preference controls conversation, independently of product copy.
 	promptBuf.WriteString("\n\n[LANGUAGE]\n")
 	promptBuf.WriteString(ReplyLanguageInstruction(req.PreferredLanguage))
@@ -2601,9 +2608,10 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.reportUndeliveredMCPBindings(ctx, req)
 		o.reportMCPConfigNotices(ctx, req)
 		var err error
+		req.runEnv = env
 		if req.CLIAdapter == "OPENCODE" && bedrockRun(req) {
 			var withMCP []string
-			if withMCP, err = addOpenCodeMCPToEnv(ctx, batch, req.ContainerID, req, env, o.loggerForRun(req)); err == nil {
+			if withMCP, err = addOpenCodeProjectConfigToEnv(ctx, batch, req.ContainerID, req, workDir); err == nil {
 				env = withMCP
 			}
 		} else {
