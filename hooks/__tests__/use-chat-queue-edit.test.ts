@@ -132,7 +132,7 @@ describe("editing a queued message never loses its text", () => {
     const { answer, edit, receive } = open()
     edit()
     receive(answer({ ok: false, error: "unavailable" }))
-    expect(toast.warning).toHaveBeenLastCalledWith("The queue could not be changed. The message may still be in it.")
+    expect(toast.warning).toHaveBeenLastCalledWith("The queue could not be read, so nothing was changed. Your message may still be waiting.")
     expect(queuedEdits("u1", "c1")).toHaveLength(1)
     receive(queue([item("cq_1")]))
     act(() => { vi.advanceTimersByTime(2_000) })
