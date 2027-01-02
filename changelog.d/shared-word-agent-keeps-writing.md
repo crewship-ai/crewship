@@ -1,0 +1,1 @@
+- **An agent keeps writing into a shared Word document for its whole run.** With live collaborative editing switched on, its changes were refused about a minute after its first one. A run the server has lost is still refused.

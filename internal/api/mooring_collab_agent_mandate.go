@@ -119,6 +119,9 @@ type collaborationAgentPageAccess struct {
 	credentialBinding              [32]byte
 	intent                         string
 	allowPartial                   bool
+	// admittedUntil is credentialExpiry without the run's current lease, which
+	// the server keeps renewing. What outlives one call is held with it.
+	admittedUntil time.Time
 }
 
 // This default-off registry is deliberately absent from PageHandler routes.
@@ -394,14 +397,15 @@ func (s *collaborationAgentMandateStore) Check(r *http.Request, tx *sql.Tx, hand
 	}
 	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, entry.binding.expiresAt)
 	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, principalExpiry)
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, leaseExpiry)
 	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, time.Now().Add(time.Duration(entry.expiresTick-tickNow)))
+	admittedUntil := page.credentialExpiry
+	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, leaseExpiry)
 	if !time.Now().Before(page.credentialExpiry) {
 		return result, errCollaborationAgentAccess
 	}
 	deliveryPermission := page.permissionVersion
 	page.permissionVersion = entry.binding.task.permissionVersion // immutable original metadata
-	result = collaborationAgentPageAccess{authorVector: entry.binding.task.authorVector, currentDeliveryPermission: deliveryPermission, collaborationHumanPageAccess: page, agentID: a.agentID, crewID: a.crewID, runID: a.runID, workID: a.workID, attempt: a.attempt, generation: a.generation, store: s, mandateRef: handle, credentialBinding: entry.binding.credentialSHA256, intent: intent, allowPartial: entry.binding.task.allowPartial}
+	result = collaborationAgentPageAccess{authorVector: entry.binding.task.authorVector, currentDeliveryPermission: deliveryPermission, collaborationHumanPageAccess: page, agentID: a.agentID, crewID: a.crewID, runID: a.runID, workID: a.workID, attempt: a.attempt, generation: a.generation, store: s, mandateRef: handle, credentialBinding: entry.binding.credentialSHA256, intent: intent, allowPartial: entry.binding.task.allowPartial, admittedUntil: admittedUntil}
 	return result, nil
 }
 
