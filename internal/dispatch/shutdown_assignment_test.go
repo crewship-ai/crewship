@@ -12,7 +12,9 @@ import (
 // nothing repeats it. Other work, a failure of its own and a stop that a person
 // asked for keep what they say.
 func TestShutdown_EndedAssignmentIsInterrupted(t *testing.T) {
-	const own = "an error of the run"
+	// An engine that obeys the signal leaves the context of the run alone: the
+	// agent just exits, and only the dispatcher knows why.
+	const own = "agent exited with code 143"
 	for _, tc := range []struct {
 		name           string
 		source         work.Source
