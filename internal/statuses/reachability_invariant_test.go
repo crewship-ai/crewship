@@ -79,19 +79,15 @@ func TestValidIssueTransitions_AllStatusesReachable(t *testing.T) {
 // terminal sink (no outgoing transitions) -- see
 // docs/api-reference/issues.mdx's Issue Statuses table.
 func TestDuplicateTransition_SpecificFix(t *testing.T) {
-	openStatuses := []string{"BACKLOG", "TODO", "IN_PROGRESS", "REVIEW"}
+	openStatuses := []string{"BACKLOG", "TODO", "IN_PROGRESS", "REVIEW", "FAILED"}
 	for _, from := range openStatuses {
 		if !IsValidTransition(ValidIssueTransitions, from, "DUPLICATE") {
 			t.Errorf("%s -> DUPLICATE should be a valid transition (mirrors %s -> CANCELLED)", from, from)
 		}
 	}
-	// DONE and FAILED were never able to reach CANCELLED either; DUPLICATE
-	// stays consistent with that existing asymmetry rather than inventing
-	// a new one.
-	for _, from := range []string{"DONE", "FAILED"} {
-		if IsValidTransition(ValidIssueTransitions, from, "DUPLICATE") {
-			t.Errorf("%s -> DUPLICATE should not be valid (matches %s -> CANCELLED, which is also not valid)", from, from)
-		}
+	// Shipped work is not cancelled, so DONE reaches neither.
+	if IsValidTransition(ValidIssueTransitions, "DONE", "DUPLICATE") {
+		t.Error("DONE -> DUPLICATE should not be valid (matches DONE -> CANCELLED, which is also not valid)")
 	}
 	// Still a sink: nothing transitions out of DUPLICATE.
 	if len(ValidIssueTransitions["DUPLICATE"]) != 0 {

@@ -185,6 +185,37 @@ func TestIssue_CancelByStatusStopsItsWork(t *testing.T) {
 	}
 }
 
+// A failed issue is cancelled in one step, by a person, in bulk or by an agent,
+// and can then be deleted.
+func TestIssue_CancelAfterFailure(t *testing.T) {
+	for name, cancel := range map[string]func(issueAtWork) *httptest.ResponseRecorder{
+		"person": func(f issueAtWork) *httptest.ResponseRecorder {
+			return f.call(t, f.h.Update, http.MethodPatch, `{"status":"CANCELLED"}`)
+		},
+		"bulk": func(f issueAtWork) *httptest.ResponseRecorder {
+			return f.call(t, f.h.BulkUpdate, http.MethodPatch, `{"ids":["`+f.id+`"],"updates":{"status":"CANCELLED"}}`)
+		},
+		"agent": func(f issueAtWork) *httptest.ResponseRecorder {
+			return f.agentSets(t, "CANCELLED", f.lead, "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIssueAtWork(t, true)
+			execOrFatal(t, f.h.db, `UPDATE missions SET status='FAILED' WHERE id=?`, f.id)
+			if rr := cancel(f); rr.Code != http.StatusOK {
+				t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
+			}
+			if status := f.text(t, `SELECT status FROM missions WHERE id=?`, f.id); status != "CANCELLED" {
+				t.Fatalf("issue = %s, want CANCELLED", status)
+			}
+			f.expectStopped(t, "a-running", "a-queued")
+			if rr := f.call(t, f.h.Delete, http.MethodDelete, ``); rr.Code != http.StatusNoContent {
+				t.Fatalf("delete = %d %s", rr.Code, rr.Body)
+			}
+		})
+	}
+}
+
 func endedStatus(status string) bool { return status == "CANCELLED" || status == "DUPLICATE" }
 
 // Other changes, and DONE, leave the work alone.

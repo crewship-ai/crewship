@@ -36,6 +36,12 @@ import { fullLink } from "@/lib/public-address"
 
 /** The server deletes only BACKLOG and CANCELLED issues (issue_handler_update.go). */
 const DELETABLE = new Set(["BACKLOG", "CANCELLED"])
+/** What has to happen before this issue can be deleted. Shown, not a tooltip: a phone has no hover. */
+function deleteFirst(status: string): string {
+  if (status === "DONE" || status === "COMPLETED") return "Move it to Backlog first."
+  return status === "DUPLICATE" ? "A duplicate cannot be deleted." : "Cancel it first."
+}
+
 const CLOSED = new Set(["DONE", "CANCELLED", "DUPLICATE", "COMPLETED"])
 
 async function problem(res: Response, fallback: string): Promise<string> {
@@ -141,10 +147,13 @@ export function IssueOptionsMenu({
             <DropdownMenuItem
               variant="destructive"
               disabled={!deletable}
-              title={deletable ? undefined : "Only Backlog or Cancelled issues can be deleted. Cancel it first."}
               onSelect={() => setDialog("delete")}
             >
-              <Trash2 className="size-3.5" aria-hidden /> Delete issue…
+              <Trash2 className="size-3.5" aria-hidden />
+              <span>
+                Delete issue…
+                {!deletable && <span className="block text-xs">{deleteFirst(String(issue.status))}</span>}
+              </span>
             </DropdownMenuItem>
           )}
         </DropdownMenuContent>

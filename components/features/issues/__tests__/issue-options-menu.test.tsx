@@ -95,3 +95,17 @@ it("Copy link starts with the server's public address", async () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://crew.example.com/issues/ENG-7"))
   } finally { setPublicOrigin("") }
 })
+
+it.each([
+  ["FAILED", "Cancel it first.", true],
+  ["IN_PROGRESS", "Cancel it first.", true],
+  ["DONE", "Move it to Backlog first.", false],
+  ["DUPLICATE", "A duplicate cannot be deleted.", false],
+])("says what a %s issue needs before it can be deleted", async (status, hint, cancel) => {
+  render(<IssueOptionsMenu issue={{ ...ISSUE, status } as Mission} projects={[]} workspaceId="ws-1" onChanged={vi.fn()} onDeleted={vi.fn()} />)
+  open()
+  const item = await screen.findByRole("menuitem", { name: /Delete issue/ })
+  expect(item).toHaveAttribute("aria-disabled", "true")
+  expect(item).toHaveTextContent(hint)
+  expect(Boolean(screen.queryByRole("menuitem", { name: /Cancel issue/ }))).toBe(cancel)
+})
