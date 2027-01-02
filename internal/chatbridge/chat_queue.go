@@ -1569,7 +1569,18 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 		}
 	default:
 		// It ran (answered or failed in its run), or it can no longer run
-		// (already answered, no longer this person's): never again.
+		// (refused for another reason, already answered, no longer this
+		// person's): never again. A refusal is said in the chat first; while
+		// it cannot be, the promise stands.
+		if notRun != nil {
+			if _, nerr := b.endKeptPromise(ctx, w.ChatID, w.MessageID, notRun.Reason); nerr != nil {
+				b.logger.Warn("cannot note a kept message that did not run", "chat_id", w.ChatID, "message_id", w.MessageID, "error", nerr)
+				if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+					b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
+				}
+				return
+			}
+		}
 		if derr := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); derr != nil {
 			b.logger.Warn("cannot end a credential wait that ran", "chat_id", w.ChatID, "message_id", w.MessageID, "error", derr)
 		}

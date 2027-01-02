@@ -168,6 +168,8 @@ type MessageNotRun struct {
 	MessageID string
 	Code      string
 	Err       error
+	// Reason is the sentence saved for the person.
+	Reason string
 }
 
 func (e *MessageNotRun) Error() string { return e.Err.Error() }

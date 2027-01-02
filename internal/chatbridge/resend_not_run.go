@@ -49,7 +49,7 @@ const (
 	notRunPendingReviewReason  = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."
 	notRunRuntimeReason        = "Your message was saved but did not run: the agent's environment could not start. Send it again."
 	notRunRestartReason        = "Your message was saved but did not run: the server was restarting. Send it again."
-	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again."
+	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again once that is fixed."
 	notRunEnvironmentMissing   = "Your message was saved but did not run: this crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
 )
 

@@ -282,7 +282,8 @@ func startFailedOnMissingImage(code string, err error) bool {
 // Bridge connects the WebSocket chat interface to the orchestrator, resolving
 // sessions, managing containers, persisting conversations, and streaming events.
 type Bridge struct {
-	notRunRecorded sync.Map // chatID/triggerID of saved messages whose not-run reason is already in the transcript
+	keptPromiseMu  sync.Mutex // one writer of a keptPromiseEndedPrefix note at a time
+	notRunRecorded sync.Map   // chatID/triggerID of saved messages whose not-run reason is already in the transcript
 	orch           *orchestrator.Orchestrator
 	container      provider.ContainerProvider
 	convStore      *conversation.Store
@@ -1239,15 +1240,28 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// not say "Untitled session" while it waits (credential, busy).
 			b.autoTitle(ctx, chatID, content)
 		}
-		if noteMeta == nil {
-			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+		noted := false
+		if resend && code != notRunCredentialCode && !errors.Is(refusal, ws.ErrAgentBusy) {
+			// A busy refusal is tried again; any other one is the end of a
+			// message that was promised an answer.
+			var err error
+			if noted, err = b.endKeptPromise(ctx, chatID, triggerMessageID, reason); err != nil {
+				b.logger.Error("failed to end a kept message", "error", err, "chat_id", chatID)
+			}
+		}
+		if noted {
+			// Its first note is there already, written by this process or an earlier one.
+		} else if noteMeta == nil {
+			if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
+				b.logger.Error("failed to record not-run turn", "error", err, "chat_id", chatID)
+			}
 		} else if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, noteMeta); err != nil {
 			// A second refusal of the same saved message (an automatic
 			// resend that found the credential still missing) already has
 			// its note.
 			b.logger.Debug("not-run note with metadata not written", "chat_id", chatID, "error", err)
 		}
-		return &ws.MessageNotRun{MessageID: triggerMessageID, Code: code, Err: refusal},
+		return &ws.MessageNotRun{MessageID: triggerMessageID, Code: code, Err: refusal, Reason: reason},
 			map[string]any{"message_id": triggerMessageID, "status": "not_run", "not_run_reason": code}
 	}
 	withNotRun := func(meta map[string]any, kept map[string]any) map[string]any {
@@ -3000,6 +3014,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 // at most one turn per saved message (the id is derived from the trigger id),
 // however many times the failure is reported.
 func (b *Bridge) RecordNotRun(ctx context.Context, chatID, triggerMessageID, reason string) {
+	noted, err := b.endKeptPromise(ctx, chatID, triggerMessageID, reason)
+	if err != nil {
+		b.logger.Error("failed to end a kept message", "error", err, "chat_id", chatID)
+	}
+	if noted {
+		return
+	}
 	if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
 		b.logger.Error("failed to record not-run turn", "error", err, "chat_id", chatID)
 	}
