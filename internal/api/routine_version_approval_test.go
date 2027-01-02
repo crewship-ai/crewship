@@ -218,9 +218,9 @@ func TestEverySourceOfARunAsksForTheApprovedVersion(t *testing.T) {
 			mustExec(t, r.h.db, `INSERT INTO pending_runs(id,workspace_id,pipeline_id,pipeline_slug,pinned_version,fire_at,triggered_via,created_at,updated_at) VALUES(?,?,?,'r',1,?,'schedule',?,?)`,
 				id, r.ws, r.rID, past, past, past)
 			d := pipeline.NewPendingRunDispatcher(pipeline.NewPendingRunStore(r.h.db), webhookQueuedTestExecutor{r.h}, testLogger())
+			before := r.riskyRuns(t) // the dispatcher may start it at once
 			d.Start(ctx)
 			defer d.Stop()
-			before := r.riskyRuns(t)
 			var status, reason sql.NullString
 			waitFor(t, "pending run", func() bool {
 				if err := r.h.db.QueryRow(`SELECT status, last_error FROM pending_runs WHERE id=?`, id).Scan(&status, &reason); err != nil {
