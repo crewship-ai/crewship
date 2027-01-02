@@ -311,6 +311,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// (internal/notifyroute), nothing an agent did to the board could ever
 	// notify anyone — #1768 F1.
 	internalIssues.SetJournal(r.Journal())
+	internalIssues.SetContainer(r.keeperContainer)
 	// #1768 item 3: an @mention in an agent's comment wakes the mentioned
 	// agent through the /assign chokepoint, so it inherits the delegation
 	// depth + fan-out caps instead of getting a cap of its own. Same

@@ -121,6 +121,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	}
 	missions := NewMissionHandler(r.db, r.hub, missionEngineForPublic, r.logger)
 	missions.SetStoragePath(r.storagePath)
+	missions.SetContainer(r.keeperContainer)
 	// Paging goes through parsePagination, which the body scan cannot see.
 	// openapi: query include_tasks:string limit:integer offset:integer q:string status:string
 	r.mux.Handle("GET /api/v1/missions", authed(wsCtx(http.HandlerFunc(missions.ListAll))))
