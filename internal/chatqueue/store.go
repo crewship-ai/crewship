@@ -863,9 +863,14 @@ func (s *Store) WaitsForPlace(ctx context.Context, chatID, messageID string) (bo
 	return n > 0, nil
 }
 
-// PlaceWaits lists the messages waiting for a run place, oldest first.
-func (s *Store) PlaceWaits(ctx context.Context, limit int) ([]Wait, error) {
-	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' AND reason = 'place' ORDER BY created_at, rowid LIMIT ?`, limit)
+// PlaceWaits lists the messages waiting for a run place that can be next: the
+// oldest of each chat, oldest first. A chat whose oldest one is starting has
+// none. There is no limit: what a full crew holds must not hide the others.
+func (s *Store) PlaceWaits(ctx context.Context) ([]Wait, error) {
+	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits AS w WHERE state = 'waiting' AND reason = 'place'
+		AND NOT EXISTS (SELECT 1 FROM chat_credential_waits AS older WHERE older.chat_id = w.chat_id AND older.reason = 'place'
+			AND (older.created_at, older.rowid) < (w.created_at, w.rowid))
+		ORDER BY created_at, rowid`)
 }
 
 // AddWait records (or refreshes) a wait for a saved message.
@@ -1012,6 +1017,25 @@ func (s *Store) WithdrawWait(ctx context.Context, chatID, messageID, userID stri
 		return fmt.Errorf("withdraw waiting message: %w", err)
 	}
 	return ErrNotFound
+}
+
+// WithdrawWaits removes every waiting message of one person in a chat and
+// returns their ids.
+func (s *Store) WithdrawWaits(ctx context.Context, chatID, userID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `DELETE FROM chat_credential_waits WHERE chat_id = ? AND user_id = ? AND state = 'waiting' RETURNING message_id`, chatID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("withdraw waiting messages: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return ids, fmt.Errorf("withdraw waiting messages: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // DeleteWait removes a wait (the message ran, or can no longer run).

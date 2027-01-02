@@ -393,6 +393,7 @@ type Bridge struct {
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
 	placeSweeps          atomic.Int64 // pokePlaceWaits calls not answered yet
+	placeHeld            sync.Map     // message id -> since when its chat's previous turn is parked
 
 	// ledger: the work ledger's admission check for chat turns and the
 	// chats waiting for its capacity (ledger_admission.go).
@@ -1740,6 +1741,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if msgOpt.QueuedItemID == "" && msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
 		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID) || b.placeWaitHolds(ctx, chatID)
 	}
+	// So does a message that was saved while the crew's environment was being
+	// built: an older one of this chat already waits for a place.
+	waitsBehind := userTurnSaved && !resend && msgOpt.QueuedItemID == "" && canWaitForPlace(info, msgOpt) && b.placeWaitHolds(ctx, chatID)
+	mailboxOwed = mailboxOwed || waitsBehind
 	admitted, full := !mailboxOwed, ledgerOpen
 	// A release while chats wait in the agent's mailbox is reserved for
 	// the mailbox (AgentRunLock.SetMailboxWaiting): only the item it picked
@@ -1821,6 +1826,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// The agent is free but the server or its crew has no run place
 		// (F11): say so, since waiting for the agent would not help. The
 		// refusal still matches ErrAgentBusy for callers that only retry.
+		if waitsBehind {
+			if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, ledgerOpen, streamFn, msgOpt, resend, stopBeforeStart, nil); waits {
+				return err
+			}
+		}
 		if full != ledgerOpen {
 			if userTurnSaved || resend {
 				if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, full, streamFn, msgOpt, resend, stopBeforeStart, nil); waits {

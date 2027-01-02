@@ -26,7 +26,7 @@ func TestStore_PlaceWaitsAreTheirOwnKind(t *testing.T) {
 	only("credential waits", got, err, "m-login")
 	got, err = s.ExpiredWaits(t.Context(), clock.AddDate(1, 0, 0), 10)
 	only("expired after a year", got, err, "m-login")
-	got, err = s.PlaceWaits(t.Context(), 10)
+	got, err = s.PlaceWaits(t.Context())
 	only("place waits", got, err, "m-place")
 	if err := s.DeleteWait(t.Context(), "chat", "m-login"); err != nil {
 		t.Fatal(err)

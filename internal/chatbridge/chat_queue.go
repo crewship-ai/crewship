@@ -522,6 +522,7 @@ func (b *Bridge) RemoveQueued(ctx context.Context, chatID, itemID, userID string
 			b.noteWithdrawn(ctx, chatID, itemID)
 			b.broadcastQueue(chatID)
 			b.drainUnlessBusy(chatID) // what waited behind it
+			b.pokePlaceWaits()
 			return nil
 		}
 	}
@@ -1636,6 +1637,9 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 	// The items queued behind the wait were held while it existed; the
 	// run's own end found them held, so start them now.
 	b.drainUnlessBusy(w.ChatID)
+	if w.Reason == chatqueue.WaitPlace {
+		b.pokePlaceWaits() // the next one of this chat was held as well
+	}
 }
 
 // settleCredentialWait records how a replayed credential wait ended.
@@ -1653,6 +1657,9 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 		// The agent was busy (here or elsewhere), or the sweep came between
 		// recording the wait and writing its "will be answered" note: try
 		// again on a later sweep.
+		if w.Reason == chatqueue.WaitPlace && errors.Is(err, errResendNoteMissing) && !b.restorePlaceNote(ctx, w) {
+			return // the sweeper's tick tries again
+		}
 		if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
 			b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
 		}

@@ -21,6 +21,10 @@ import (
 const (
 	waitsForCrewPlaceText   = "Your message is saved and runs on its own when a place is free: this crew already runs as many agents as it can at once."
 	waitsForServerPlaceText = "Your message is saved and runs on its own when a place is free: the server already runs as many agents as it can at once."
+	// waitsBehindText: an older message of the chat waits already.
+	waitsBehindText = "Your message is saved and runs on its own after your earlier message in this chat, which waits for a free place."
+	// waitsForPlaceText is for a wait whose own note was lost with the server.
+	waitsForPlaceText = "Your message is saved and runs on its own when a place is free."
 	// waitsForPlaceCode is the not_run_reason of a message that waits for a place.
 	waitsForPlaceCode = "waiting_for_place"
 	// waitsForPlaceKey marks its note and event, as waiting_for_credential does.
@@ -35,7 +39,21 @@ const placeRetryDelay = time.Second
 // placeSweepTimeout bounds one look at the waiting messages.
 const placeSweepTimeout = 30 * time.Second
 
-// keepWaitingForPlace lets a saved message wait for the place it was refused.
+// heldNoteAfter is how long the previous turn of a waiting message's chat is
+// parked before the chat says so. A turn that a restart interrupted is often
+// settled by the server itself. A variable so a test need not wait.
+var heldNoteAfter = time.Minute
+
+// canWaitForPlace reports whether a message may start by itself later. The
+// sender's client has to expect that, and the message must not be one that is
+// checked against live state when it runs.
+func canWaitForPlace(info *ChatInfo, opt ws.ChatMessageOption) bool {
+	return info.HumanAuthority != nil && info.Visibility != "group" && (opt.QueuedItemID != "" || opt.QueueIfBusy) &&
+		!opt.NetworkContinuation && opt.Rerun == nil && opt.AcceptDocument == nil && !hasMetadataBeyondOpenDocument(opt.Metadata)
+}
+
+// keepWaitingForPlace lets a saved message wait for the place it was refused,
+// or, with full ledgerOpen, behind an older message of its chat that does.
 // handled is false when it cannot wait; the caller then refuses it as before.
 func (b *Bridge) keepWaitingForPlace(
 	ctx context.Context,
@@ -48,12 +66,19 @@ func (b *Bridge) keepWaitingForPlace(
 	stopped func() error,
 	cause error,
 ) (handled bool, result error) {
-	if b.queue == nil || info.HumanAuthority == nil || info.Visibility == "group" || (full != ledgerCrewFull && full != ledgerServerFull) {
+	if b.queue == nil || info.HumanAuthority == nil || info.Visibility == "group" {
 		return false, nil
 	}
-	text, scope := waitsForServerPlaceText, ws.ErrServerCapacity
-	if full == ledgerCrewFull {
-		text, scope = waitsForCrewPlaceText, fmt.Errorf("%w: %w", ws.ErrCrewCapacity, ws.ErrServerCapacity)
+	text, waits := "", ws.ErrWaitsForPlace
+	switch full {
+	case ledgerCrewFull:
+		text, waits = waitsForCrewPlaceText, fmt.Errorf("%w: %w: %w", waits, ws.ErrCrewCapacity, ws.ErrServerCapacity)
+	case ledgerServerFull:
+		text, waits = waitsForServerPlaceText, fmt.Errorf("%w: %w", waits, ws.ErrServerCapacity)
+	case ledgerOpen:
+		text = waitsBehindText
+	default:
+		return false, nil
 	}
 	if resend {
 		// Only a message that waits already goes on waiting; its note is there.
@@ -61,9 +86,7 @@ func (b *Bridge) keepWaitingForPlace(
 		if err != nil || !held {
 			return false, nil
 		}
-	} else if opt.QueuedItemID == "" && !opt.QueueIfBusy || opt.NetworkContinuation || opt.Rerun != nil || opt.AcceptDocument != nil || hasMetadataBeyondOpenDocument(opt.Metadata) {
-		// The sender's client does not expect an automatic start, or the
-		// message is checked against live state when it runs.
+	} else if !canWaitForPlace(info, opt) {
 		return false, nil
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
@@ -106,7 +129,7 @@ func (b *Bridge) keepWaitingForPlace(
 	b.broadcastQueue(chatID)
 	// The place may have come free before the wait was recorded.
 	time.AfterFunc(placeRetryDelay, b.pokePlaceWaits)
-	err := fmt.Errorf("agent %s: %w: %w", info.AgentID, ws.ErrWaitsForPlace, scope)
+	err := fmt.Errorf("agent %s: %w", info.AgentID, waits)
 	if cause != nil {
 		err = errors.Join(err, cause)
 	}
@@ -132,6 +155,78 @@ func (b *Bridge) pokePlaceWaits() {
 	}()
 }
 
+// restorePlaceNote writes the note of a wait that was recorded just before the
+// server went down. Without it the message could never be sent again.
+func (b *Bridge) restorePlaceNote(ctx context.Context, w chatqueue.Wait) bool {
+	err := b.recordNotRun(ctx, w.ChatID, w.MessageID, waitsForPlaceText, map[string]any{"reason": waitsForPlaceCode, waitsForPlaceKey: true})
+	if err == nil {
+		return true
+	}
+	b.logger.Error("failed to restore the note of a message that waits for a run place", "chat_id", w.ChatID, "message_id", w.MessageID, "error", err)
+	if err := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); err != nil {
+		b.logger.Warn("cannot release a place wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", err)
+	}
+	return false
+}
+
+// notePlaceHeld says once that w no longer waits for a place: the previous turn
+// of its chat is parked and may stay so until a person ends it.
+func (b *Bridge) notePlaceHeld(ctx context.Context, w chatqueue.Wait) {
+	hold := b.reconciliationHold(ctx, w.AgentID, w.ChatID, true)
+	if hold == nil {
+		b.placeHeld.Delete(w.MessageID)
+		return
+	}
+	since, _ := b.placeHeld.LoadOrStore(w.MessageID, time.Now())
+	if b.convStore == nil || time.Since(since.(time.Time)) < heldNoteAfter {
+		return
+	}
+	id := "placewait-held-" + w.MessageID
+	msgs, err := b.convStore.ReadTranscript(ctx, w.ChatID)
+	if err != nil {
+		b.logger.Warn("cannot read the chat of a waiting message", "chat_id", w.ChatID, "error", err)
+		return
+	}
+	for _, m := range msgs {
+		if m.ID == id {
+			return
+		}
+	}
+	text := "Your message still waits. The previous turn in this chat is held by a run the server lost track of (work item " + hold.WorkID + "). It may not free itself. " +
+		reconciliationNextStep(hold, w.UserID) + " Your message then runs on its own."
+	if err := b.convStore.Append(ctx, w.ChatID, conversation.Message{
+		ID:        id,
+		Role:      conversation.RoleSystem,
+		Content:   text,
+		Parts:     []conversation.Part{{Type: "text", Content: text}},
+		Metadata:  map[string]any{waitsForPlaceKey: true, "message_id": w.MessageID, "work_id": hold.WorkID},
+		Timestamp: time.Now().UTC(),
+	}); err != nil {
+		b.logger.Warn("cannot note what a waiting message waits for", "chat_id", w.ChatID, "error", err)
+	} else if err := b.resolver.IncrementMessageCount(ctx, w.ChatID, 1); err != nil {
+		b.logger.Warn("increment message count (waiting message held)", "chat_id", w.ChatID, "error", err)
+	}
+	b.broadcastQueue(w.ChatID)
+}
+
+// StopWaiting implements ws.WaitingMessageStopper: a stop in a chat where
+// nothing runs takes back the person's messages that wait there. Like any stop
+// it pauses what is queued behind them.
+func (b *Bridge) StopWaiting(ctx context.Context, userID, chatID string) (bool, error) {
+	if b.queue == nil {
+		return false, nil
+	}
+	ids, err := b.queue.WithdrawWaits(ctx, chatID, userID)
+	for _, id := range ids {
+		b.noteWithdrawn(ctx, chatID, id)
+	}
+	if len(ids) > 0 {
+		b.pauseBehindStop(chatID)
+		b.broadcastQueue(chatID)
+	}
+	return len(ids) > 0, err
+}
+
 // sweepPlaceWaits starts the oldest waiting message whose agent is free and has
 // a place. One at a time keeps their order: once it holds its place the next
 // one is looked at (releasePlace).
@@ -143,17 +238,25 @@ func (b *Bridge) sweepPlaceWaits(ctx context.Context) int {
 	if !ok {
 		return 0
 	}
-	waits, err := b.queue.PlaceWaits(ctx, 50)
+	waits, err := b.queue.PlaceWaits(ctx)
 	if err != nil {
 		b.logger.Warn("cannot list messages waiting for a run place", "error", err)
 		return 0
 	}
+	refused := map[string]bool{} // agents without a place: their other chats have none either
 	for _, w := range waits {
-		if b.agentRunLock.InFlight(w.AgentID) || b.ledgerAdmission(ctx, w.AgentID, w.ChatID, true) != ledgerOpen {
+		if refused[w.AgentID] || b.agentRunLock.InFlight(w.AgentID) {
 			continue
 		}
-		if b.startWait(ctx, resolver, w, func(*ChatInfo) bool { return true }) {
-			return 1
+		switch b.ledgerAdmission(ctx, w.AgentID, w.ChatID, true) {
+		case ledgerOpen:
+			if b.startWait(ctx, resolver, w, func(*ChatInfo) bool { return true }) {
+				return 1
+			}
+		case ledgerSessionBusy:
+			b.notePlaceHeld(ctx, w)
+		default:
+			refused[w.AgentID] = true
 		}
 	}
 	return 0

@@ -76,6 +76,7 @@ type ledgerWait struct {
 	server     bool
 	crew       bool // the place it waits for is the crew's
 	starting   bool
+	session    bool // the chat's own previous turn is in the way now, not capacity
 	agedPassed bool
 	seq        uint64
 }
@@ -165,14 +166,14 @@ func (b *Bridge) ledgerAdmissionLocked(ctx context.Context, agentID, chatID stri
 	}
 	if got.Open {
 		if noted {
-			w.starting = true
+			w.starting, w.session = true, false
 			b.ledger.waiting[agentID][chatID] = w
 		}
 		return ledgerOpen
 	}
 	if got.SessionBusy {
 		if noted {
-			w.starting = false
+			w.starting, w.session = false, true
 			b.ledger.waiting[agentID][chatID] = w
 		}
 		return ledgerSessionBusy
@@ -234,7 +235,7 @@ func (b *Bridge) capacityWait(chatID string) string {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
 	for _, chats := range b.ledger.waiting {
-		if w, ok := chats[chatID]; ok && w.server && !w.starting {
+		if w, ok := chats[chatID]; ok && w.server && !w.starting && !w.session {
 			if w.crew {
 				return heldCrewCapacity
 			}

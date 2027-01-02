@@ -325,6 +325,10 @@ Cancel an in-progress agent chat response.
 }
 ```
 
+When nothing runs in the chat, it takes back the caller's messages that wait
+there (`place_waits`, `credential_waits`): they stay in the chat and no longer
+run on their own. That counts as cancelled.
+
 With optional `payload.request_id` (at most 128 bytes), the server answers
 privately on the requesting socket. When a run of the caller's is active on
 the chat it first acknowledges the request:
