@@ -123,7 +123,9 @@ upgrade that interrupted its work:
    work is left.
 4. Start the crew: `crewship crew start <crew>`. The agent is then free.
 
-An issue becomes Failed, with a comment that its agent was interrupted. Crewship
+An issue becomes Failed, with a comment that its agent was interrupted. When a
+command of the agent may still be running, the comment says so: wait for the
+command to end, or stop the crew, before you start the issue again. Crewship
 does not run the interrupted work again by itself: start the issue again when you
 know what is left to do.
 
