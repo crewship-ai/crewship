@@ -14,7 +14,7 @@ import (
 // tell the person that the restart had interrupted the reply, and ask them to
 // send again what an ended agent has partly done.
 type RunStopRequest struct {
-	// Origin is ChatStopOrigin, RoutineStopOrigin, TimeLimitOrigin or "agent_stop".
+	// Origin is ChatStopOrigin, RoutineStopOrigin or "agent_stop".
 	Origin string    `json:"origin"`
 	At     time.Time `json:"at"`
 	// Ending: the container runtime was asked to end the agent's process. It
@@ -28,16 +28,6 @@ type RunStopRequest struct {
 // RoutineStopOrigin marks the agent of a routine step that has to end because
 // its routine was cancelled. Nobody stopped that agent itself.
 const RoutineStopOrigin = "routine_stop"
-
-// TimeLimitOrigin marks an agent that has to end because its time is over. That
-// is a failure of the run, no cancellation.
-const TimeLimitOrigin = "time_limit"
-
-// Cancelled reports whether an end during that stop is a cancellation nobody
-// else tells of: the routine, or whoever else ran the agent, was cancelled.
-func (r RunState) Cancelled() bool {
-	return r.StopUnderWay() && r.StopRequest.Origin == RoutineStopOrigin
-}
 
 // StopRecoveredStep asks that the agent run of a cancelled routine's step ends.
 // It belongs to boot, before the recovered runs are looked at: they are ended

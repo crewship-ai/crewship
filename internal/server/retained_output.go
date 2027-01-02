@@ -9,7 +9,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/runoutput"
@@ -265,13 +264,6 @@ func (s *Server) missingReplyRuntimeGone(ctx context.Context, run orchestrator.R
 	return orchestrator.RunRuntimeEnded(probe, s.container, run)
 }
 
-// endedAtLimit reports whether the capture ended no sooner than the time limit
-// of its run.
-func endedAtLimit(run orchestrator.RunState, snapshot runoutput.Snapshot) bool {
-	at, err := time.Parse(time.RFC3339Nano, snapshot.Result.CompletedAt)
-	return err == nil && !run.StartedAt.IsZero() && !run.Output.Deadline.IsZero() && run.Output.Deadline.After(run.StartedAt) && !at.Before(run.Output.Deadline.Truncate(time.Millisecond))
-}
-
 func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot) error {
 	if err := snapshot.Validate(); err != nil || !snapshot.Complete {
 		return errors.New("retained completion lacks terminal evidence")
@@ -303,15 +295,6 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed && !analysis.Unknown
 	// An end during a stop is that stop's. A stop that failed ended nothing.
 	stopped := chatID != "" && !success && run.StopUnderWay()
-	// Likewise one of a run that was cancelled. Work tells its own outcome.
-	forced := !success && (code == 143 || code == 137 || snapshot.Result.Reason == "execution_cancelled")
-	cancelled := forced && run.Cancelled()
-	if !success && !stopped && !cancelled {
-		reply.limit = chatbridge.OutputEndMessage(snapshot.Result.Reason)
-		if forced && snapshot.Result.Reason != orchestrator.RunOutputLimit && endedAtLimit(run, snapshot) {
-			reply.limit = chatbridge.AgentLimitMessage(run.Output.Deadline.Sub(run.StartedAt).Round(time.Second))
-		}
-	}
 	result := work.RunResult{CompletedAt: snapshot.Result.CompletedAt, ExitCode: &code, Metadata: analysis.Metadata}
 	status := "FAILED"
 	if success {
@@ -321,14 +304,8 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 		if analysis.ErrorMessage != "" {
 			message = analysis.ErrorMessage
 		}
-		if reply.limit != "" {
-			message = reply.limit
-		}
 		if stopped {
 			message = work.ReasonAgentStopped
-		}
-		if cancelled {
-			message = "The run was cancelled."
 		}
 		result.ErrorMessage = &message
 	}
@@ -340,10 +317,7 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 	if owned && (p.WorkspaceID != run.WorkspaceID || p.AgentID != run.AgentID || (p.CrewID != "" && p.CrewID != run.CrewID)) {
 		return errors.New("retained work scope differs")
 	}
-	if cancelled && !owned {
-		status = "CANCELLED"
-	}
-	if analysis.Unknown && !cancelled && (!owned || p.Ready && p.Status == "COMPLETED") {
+	if analysis.Unknown && (!owned || p.Ready && p.Status == "COMPLETED") {
 		return errors.New("retained CLI output lacks a terminal envelope")
 	}
 	if owned && !p.Ready {

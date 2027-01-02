@@ -184,10 +184,6 @@ type Provider struct {
 	logger           *slog.Logger
 	detected         DetectResult
 
-	// captureRefused holds the containers whose refusal of protected capture
-	// the log has already explained, by ID and start.
-	captureRefused sync.Map
-
 	// bindProbeMu serialises the readiness probe; bindVerdict is its last result.
 	bindProbeMu sync.Mutex
 	bindVerdict atomic.Pointer[bindVerdict]

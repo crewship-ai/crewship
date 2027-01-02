@@ -9,9 +9,6 @@ Before a protected launch, Docker qualifies the read-only staged stop helper
 against its current trusted source hash and versioned process-capability probe.
 Known missing or older helpers keep the legacy transport before any protected
 claim or CLI execution; operational qualification errors refuse launch.
-The probe ends a process of its own with a real signal. Where the kernel refuses
-that (AppArmor on rootful Podman), the run uses the legacy transport, whose stop
-can end the exec through Podman.
 
 The controller persists version-2 capture authority before launching its own
 executable in private `--internal-run-capture` mode. The helper receives admitted

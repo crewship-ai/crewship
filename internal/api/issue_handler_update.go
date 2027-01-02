@@ -348,6 +348,13 @@ func (h *IssueHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var stopped []cancelTarget
+	if req.Status != nil && endsIssueWork(*req.Status) {
+		if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			internalError(w, r, h.logger, "stop the work of a cancelled issue", err)
+			return
+		}
+	}
 	if req.Labels != nil {
 		if err = replaceIssueLabelsTx(r.Context(), tx, missionID, *req.Labels); err != nil {
 			internalError(w, r, h.logger, "replace issue labels", err)
@@ -433,6 +440,7 @@ func (h *IssueHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.drainCommittedIssueMutation(wsID)
+	h.hardStopTargets(r.Context(), wsID, ident, stopped)
 	h.broadcastIssueEvent(wsID, "issue.updated", map[string]string{"id": missionID})
 
 	// A distinct, second broadcast for a status transition specifically
@@ -511,10 +519,6 @@ func (h *IssueHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(r.Context(), `PRAGMA defer_foreign_keys = ON`); err != nil {
-		internalError(w, r, h.logger, "delete issue: defer foreign keys", err)
-		return
-	}
 	// Capture only identity and revisions before hard deletion. The receipt
 	// stores no title, identifier, description or arbitrary mutation response.
 	var deletedID string
@@ -523,13 +527,22 @@ func (h *IssueHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, h.logger, "delete issue: read receipt identity", err)
 		return
 	}
+	// Once the issue is gone, nothing leads to its work any more. A refusal
+	// below rolls this back with the rest.
+	if deletedID != "" {
+		if err := stopDeletedIssueWorkTx(r.Context(), tx, deletedID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			if errors.Is(err, errIssueWorkUnstoppable) {
+				writeProblem(w, r, http.StatusConflict, issueWorkUnstoppable)
+				return
+			}
+			internalError(w, r, h.logger, "delete issue: stop its work", err)
+			return
+		}
+	}
 	// Scoped by the same status filter as the DELETE below, so an issue this
 	// call is not allowed to delete keeps its execution pointers intact.
-	if _, err := tx.ExecContext(r.Context(),
-		`UPDATE assignments SET issue_execution_id = NULL WHERE issue_execution_id IN (
-			SELECT x.id FROM issue_executions x JOIN missions m ON m.id = x.mission_id
-			WHERE m.identifier = ? AND m.crew_id = ? AND m.workspace_id = ?
-			  AND m.status IN ('BACKLOG', 'CANCELLED'))`,
+	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
+		`SELECT id FROM missions WHERE identifier = ? AND crew_id = ? AND workspace_id = ? AND status IN ('BACKLOG', 'CANCELLED')`,
 		ident, crewID, wsID); err != nil {
 		internalError(w, r, h.logger, "delete issue: release execution pointers", err)
 		return

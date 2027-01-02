@@ -92,13 +92,7 @@ func (o *Orchestrator) AcquireContainerCfg(ctx context.Context, cfg provider.Cre
 // SkipSidecar is respected from the caller — regular AGENT tasks skip sidecar,
 // while LEAD planning tasks need sidecar for mission management API access.
 
-// LeaveRuns says that the server goes down. Call it before any run's context
-// ends with the server: from then on a context that ends stops no agent whose
-// output is protected, because the next server goes on with it.
-func (o *Orchestrator) LeaveRuns() { o.leaving.Store(true) }
-
 func (o *Orchestrator) StopAccepting() {
-	o.LeaveRuns()
 	o.mu.Lock()
 	o.accepting = false
 	o.mu.Unlock()

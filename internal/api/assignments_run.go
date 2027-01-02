@@ -2007,7 +2007,7 @@ func (h *AssignmentHandler) finishAssignment(
 
 // assignmentCancelRequested reports whether issue Stop
 // (internal/api/issue_handler_workflow.go) has stamped cancel_requested_at
-// on this assignment row — the Tier 1 cooperative signal that the runner
+// on this assignment row, or ended the issue it belongs to — the Tier 1 cooperative signal that the runner
 // (runAssignment, finishAssignment above) checks before starting further
 // work and when deciding a late completion's terminal status.
 //
@@ -2016,12 +2016,8 @@ func (h *AssignmentHandler) finishAssignment(
 // (runAssignerID, crewID/assignedByID/assignedToID) — a DB hiccup here
 // must not turn into a spuriously-cancelled run.
 func (h *AssignmentHandler) assignmentCancelRequested(ctx context.Context, assignmentID string) bool {
-	var cancelAt sql.NullString
-	if err := h.db.QueryRowContext(ctx,
-		`SELECT cancel_requested_at FROM assignments WHERE id = ?`, assignmentID).Scan(&cancelAt); err != nil {
-		return false
-	}
-	return cancelAt.Valid
+	stopped, err := assignmentStopped(ctx, h.db, assignmentID)
+	return err == nil && stopped
 }
 
 // List handles GET /api/v1/crews/{crewId}/assignments.

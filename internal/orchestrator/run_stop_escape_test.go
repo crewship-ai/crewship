@@ -60,7 +60,7 @@ func TestStopCatchesACommandThatKeepsDetaching(t *testing.T) {
 			if len(marked()) < 2 {
 				t.Fatal("the fixture does not run")
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // a busy machine needs long for one look
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			for {
 				stopped, err := o.StopRunAt(ctx, loc)

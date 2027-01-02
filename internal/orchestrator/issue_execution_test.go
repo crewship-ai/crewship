@@ -16,7 +16,6 @@ func executionFixture(t *testing.T) (*MissionEngine, *missionState, *sql.DB) {
  CREATE TABLE issue_executions(id TEXT PRIMARY KEY,mission_id TEXT,work_revision INTEGER,brief_revision INTEGER,attempt INTEGER DEFAULT 0,stage TEXT,reviewer_agent_id TEXT,review_task_id TEXT,review_note TEXT,verdict TEXT,routine_run_id TEXT,created_at TEXT,updated_at TEXT);
  CREATE UNIQUE INDEX active_execution ON issue_executions(mission_id) WHERE stage IN ('working','reviewing');
  CREATE TABLE issue_work(mission_id TEXT PRIMARY KEY,revision INTEGER,brief_revision INTEGER,mode TEXT,client_review_required INTEGER);
- ALTER TABLE assignments ADD COLUMN issue_execution_id TEXT;
  INSERT INTO issue_work VALUES('issue',0,0,'agent',0);
  INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at) VALUES('execution','issue',0,0,'working','agent-lead','2026-09-08');
  INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,status,outcome,result_summary,issue_execution_id,created_at)

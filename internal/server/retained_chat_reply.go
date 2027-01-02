@@ -55,7 +55,6 @@ type retainedReply struct {
 	parts *conversation.PartAccumulator
 	text  *orchestrator.Accumulator
 	tools []string
-	limit string // the message of a run that its time limit or its output ended
 }
 
 // readRetainedRun reads the outcome of run, and its reply when a chat waits for
@@ -177,8 +176,6 @@ func retainedReplyMessage(run orchestrator.RunState, snapshot runoutput.Snapshot
 		explanation = chatbridge.NoOutputChatMessage
 	case success:
 		return message
-	case reply.limit != "":
-		explanation = reply.limit
 	case snapshot.Result.Reason == "exited" && analysis.ErrorMessage != "":
 		explanation = analysis.ErrorMessage
 	default:

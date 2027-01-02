@@ -19,7 +19,6 @@ type overLimitContainer struct {
 	outputFailureContainer
 	silent atomic.Bool // the stop gets no answer
 	ended  atomic.Bool
-	left   bool // the agent ends, a command it had started does not
 }
 
 func (c *overLimitContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
@@ -29,9 +28,6 @@ func (c *overLimitContainer) Exec(ctx context.Context, cfg provider.ExecConfig) 
 			return &provider.ExecResult{ExecID: "noop", Reader: io.NopCloser(strings.NewReader(""))}, nil
 		}
 		c.ended.Store(true)
-		if c.left {
-			return &provider.ExecResult{ExecID: "noop", Reader: io.NopCloser(strings.NewReader("DIRECT\nDENIED\nPRESENT\n"))}, nil
-		}
 	}
 	return c.outputFailureContainer.Exec(ctx, cfg)
 }
@@ -48,12 +44,9 @@ func (c *overLimitContainer) ExecInspect(ctx context.Context, id string) (bool, 
 func TestChatOverItsTimeLimitKeepsTheReplyAndSaysWhy(t *testing.T) {
 	const partial = `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial response"}}}
 `
-	const limitMessage = "The agent exceeded its time limit (1 s). Files saved so far are kept. Increase the limit in the agent settings."
-	for name, message := range map[string]string{
-		"its end is confirmed": limitMessage, "its end is not confirmed": limitMessage,
-		"a command it started is left": limitMessage + " A command it had started may still finish, with its effects.",
-	} {
-		unconfirmed := name == "its end is not confirmed"
+	const message = "The agent exceeded its time limit (1 s). Files saved so far are kept. Increase the limit in the agent settings."
+	for _, unconfirmed := range []bool{false, true} {
+		name := map[bool]string{false: "its end is confirmed", true: "its end is not confirmed"}[unconfirmed]
 		t.Run(name, func(t *testing.T) {
 			pipe, writer := io.Pipe()
 			t.Cleanup(func() { _ = writer.Close() })
@@ -62,7 +55,6 @@ func TestChatOverItsTimeLimitKeepsTheReplyAndSaysWhy(t *testing.T) {
 				io.Closer
 			}{io.MultiReader(strings.NewReader(partial), pipe), pipe}}}
 			c.silent.Store(unconfirmed)
-			c.left = message != limitMessage
 			t.Cleanup(func() { c.silent.Store(false); c.ended.Store(true) })
 			info := baseInfo()
 			info.TimeoutSecs = 1
@@ -92,14 +84,5 @@ func TestChatOverItsTimeLimitKeepsTheReplyAndSaysWhy(t *testing.T) {
 				t.Fatalf("after a reload: %+v, %v", saved, err)
 			}
 		})
-	}
-}
-
-func TestChatSaysWhyTheOutputEndedTheAgent(t *testing.T) {
-	for reason, want := range map[string]string{orchestrator.RunOutputLimit: "(64 MB)", orchestrator.RunOutputCapture: "could not be recorded"} {
-		status, message, fields := chatOutputFailure(&orchestrator.RunOutputError{Reason: reason})
-		if status != "FAILED" || !strings.Contains(message, want) || fields["reason"] != reason {
-			t.Errorf("%s: %s %q %v", reason, status, message, fields)
-		}
 	}
 }
