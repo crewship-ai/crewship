@@ -2,7 +2,9 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
+	"time"
 )
 
 // loopGuardThreshold is the number of consecutive identical tool calls (same
@@ -26,7 +28,15 @@ type loopGuard struct {
 	lastSig string
 	count   int
 	tripped bool
+	// lastWait is when the last call that waits for a colleague was seen.
+	lastWait time.Time
+	now      func() time.Time // time.Now when nil
 }
+
+// loopGuardWaitGap is how far apart two calls that wait for a colleague must be.
+// A call that really waited takes about 20 seconds; one that is answered at once
+// and repeated at once is a stuck loop like any other.
+const loopGuardWaitGap = 10 * time.Second
 
 // observe records one tool call and returns true exactly once — the moment the
 // consecutive-identical streak first reaches loopGuardThreshold. Calls after a
@@ -35,6 +45,17 @@ func (g *loopGuard) observe(toolName string, input any) bool {
 	sig, known := toolCallSignature(toolName, input)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// Waiting for a colleague is the same call again and again, and the agent is
+	// told to do it. The run's own time limit still ends it.
+	if known && waitsForAssignment(sig) {
+		now := time.Now
+		if g.now != nil {
+			now = g.now
+		}
+		at := now()
+		known = !g.lastWait.IsZero() && at.Sub(g.lastWait) < loopGuardWaitGap
+		g.lastWait = at
+	}
 	if g.tripped {
 		return false
 	}
@@ -61,6 +82,13 @@ func (g *loopGuard) Tripped() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.tripped
+}
+
+// waitsForAssignment recognizes the call by its tool name, inside the code some
+// CLIs wrap a tool call in, and as the shell recipe.
+func waitsForAssignment(sig string) bool {
+	return strings.Contains(sig, "get_assignment_result") ||
+		strings.Contains(sig, "localhost:9119") && strings.Contains(sig, "/results/") && strings.Contains(sig, "?wait=")
 }
 
 // toolCallSignature is the identity key for loop detection: tool name plus a
