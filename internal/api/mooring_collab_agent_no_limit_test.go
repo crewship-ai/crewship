@@ -108,30 +108,71 @@ func TestCollaborationAgentTaskMayWait(t *testing.T) {
 	}
 }
 
-// Finished tasks give their room back; those still waiting keep it.
+// Finished tasks, and those nobody can continue, give their room back at the
+// next task. Those waiting or working keep it.
 func TestCollaborationAgentTaskRoom(t *testing.T) {
-	for state, want := range map[string]bool{"cancelled": true, "queued": false} {
-		t.Run(state, func(t *testing.T) {
-			x := newCollaborationAgentTestFixture(t)
-			var err error
-			if x.store, err = newCollaborationAgentMandateStore(x.f.pages, true, x.fence, x.clock, collaborationAgentTaskLimit, 1); err != nil {
-				t.Fatal(err)
-			}
-			d, err := newCollaborationAgentTaskDispatcher(x.store)
-			if err != nil {
-				t.Fatal(err)
-			}
-			first, err := d.Produce(x.human, x.key, "task", x.f.a.MessageID, x.f.receipt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state != "queued" {
-				mustExec(t, x.f.rig.db, `UPDATE work_items SET state=?,terminal_at='2027-01-01T00:00:00Z' WHERE id=?`, state, first.WorkID)
-			}
-			mustExec(t, x.f.rig.db, `INSERT INTO conversation_messages(id,session_id,agent_id,role,content,author_user_id) VALUES('second-message',?,?,'user','Go on',?)`, x.f.a.ChatID, x.f.a.AgentID, x.f.a.HumanUserID)
-			if _, err = d.Produce(x.human, x.key, "task", "second-message", x.f.receipt); (err == nil) != want {
-				t.Errorf("the next task: %v", err)
-			}
-		})
+	for state, over := range map[work.State]bool{
+		work.StateQueued: false, work.StateRetryWait: false, work.StateStarting: false, work.StateRunning: false, work.StateWaiting: false,
+		work.StateSucceeded: true, work.StateFailed: true, work.StateExpired: true, work.StateCancelled: true, work.StateNeedsReconciliation: true,
+	} {
+		for capacity, name := range map[int]string{1: "full", 4: "room left"} {
+			t.Run(string(state)+" "+name, func(t *testing.T) {
+				x := newCollaborationAgentTestFixture(t)
+				var err error
+				if x.store, err = newCollaborationAgentMandateStore(x.f.pages, true, x.fence, x.clock, collaborationAgentTaskLimit, capacity); err != nil {
+					t.Fatal(err)
+				}
+				d, err := newCollaborationAgentTaskDispatcher(x.store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, err := d.Produce(x.human, x.key, "task", x.f.a.MessageID, x.f.receipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustExec(t, x.f.rig.db, `UPDATE work_items SET state=? WHERE id=?`, string(state), first.WorkID)
+				mustExec(t, x.f.rig.db, `INSERT INTO conversation_messages(id,session_id,agent_id,role,content,author_user_id) VALUES('second-message',?,?,'user','Go on',?)`, x.f.a.ChatID, x.f.a.AgentID, x.f.a.HumanUserID)
+				if _, err = d.Produce(x.human, x.key, "task", "second-message", x.f.receipt); (err == nil) != (over || capacity > 1) {
+					t.Errorf("the next task: %v", err)
+				}
+				if _, kept := d.entries[first.WorkID]; kept == over {
+					t.Errorf("the first task is kept: %t", kept)
+				}
+			})
+		}
 	}
+}
+
+// A waiting task whose session has run out does not start, and does not hold
+// its room for ever.
+func TestCollaborationAgentTaskWaitsPastItsSession(t *testing.T) {
+	f, source := originalSessionFixture(t)
+	ends := time.Now().Add(2 * time.Second).UTC()
+	source.ExpiresAt = ends.Format(time.RFC3339Nano)
+	mustExec(t, f.rig.db, `UPDATE user_sessions SET expires_at=? WHERE id=?`, source.ExpiresAt, source.ID)
+	if err := f.rig.db.QueryRow(`SELECT CAST(authority_revision AS TEXT) FROM users WHERE id=?`, source.UserID).Scan(&source.UserAuthorityRevision); err != nil {
+		t.Fatal(err)
+	}
+	x := newCollaborationAgentTestFixtureForPrincipal(t, f, source)
+	var err error
+	if x.store, err = newCollaborationAgentMandateStore(f.pages, true, x.fence, x.clock, collaborationAgentTaskLimit, 4); err != nil {
+		t.Fatal(err)
+	}
+	_, d, _, _, _, a := collaborationRuntimeFixtureFor(t, x)
+	time.Sleep(time.Until(ends) + 50*time.Millisecond)
+	if _, err := d.Authorize(t.Context(), a); err == nil {
+		t.Fatal("the task started after its session had run out")
+	}
+	// What the dispatcher does with work it may not start.
+	if err := work.NewStore(f.rig.db).Transition(t.Context(), work.TransitionRequest{WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation, To: work.StateNeedsReconciliation, Reason: "authorization could not be checked at dispatch"}); err != nil {
+		t.Fatal(err)
+	}
+	x.tx(t, func(tx *sql.Tx) {
+		x.store.mu.Lock()
+		defer x.store.mu.Unlock()
+		x.store.makeRoomLocked(t.Context(), tx)
+		if len(x.store.pending) != 0 {
+			t.Error("the task still holds its room")
+		}
+	})
 }

@@ -188,16 +188,14 @@ func (s *collaborationAgentMandateStore) until(tick int64) int64 {
 	return tick + int64(s.ttl)
 }
 
-// makeRoomLocked forgets tasks whose work has ended, so that only waiting and
-// working ones use up the room. Nothing else would without a time limit. Such a
-// task has no access any more: every check reads its work item.
+// makeRoomLocked forgets tasks whose work has ended or that nobody can continue,
+// so that only waiting and working ones use up the room. Nothing else would
+// without a time limit. Such a task has no access any more: every check reads
+// its work item.
 func (s *collaborationAgentMandateStore) makeRoomLocked(ctx context.Context, tx *sql.Tx) {
-	if len(s.pending)+len(s.attached) < s.capacity {
-		return
-	}
 	over := func(work string) bool {
 		var over bool
-		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM work_items WHERE id=? AND terminal_at IS NULL)`, work).Scan(&over)
+		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM work_items WHERE id=? AND state IN ('queued','retry_wait','waiting','starting','running'))`, work).Scan(&over)
 		return err == nil && over
 	}
 	for id, e := range s.pending {
