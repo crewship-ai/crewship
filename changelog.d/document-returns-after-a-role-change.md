@@ -1,0 +1,1 @@
+- **A Word or Sheet document no longer stays blank with “The connection was closed.” after your role changes.** It opens again by itself, and there is a Try again button. Unsaved changes are offered back sooner.

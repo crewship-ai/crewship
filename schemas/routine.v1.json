@@ -1,0 +1,648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewship.io/schemas/routine.v1.json",
+  "title": "Crewship Routine DSL",
+  "description": "Workspace-scoped declarative AI workflow recipe. Same shape the server's pipeline.Parse + pipeline.Validate functions accept. Add `\"$schema\": \"./schemas/routine.v1.json\"` (or the published URL) to a routine.json to get inline editor validation + autocomplete in VSCode, JetBrains, etc.",
+  "type": "object",
+  "required": ["dsl_version", "name", "steps"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string", "description": "JSON Schema reference (informational; runtime ignores)." },
+    "dsl_version": {
+      "type": "string",
+      "enum": ["1.0"],
+      "description": "DSL schema version. Forward-compat field; server rejects unknown values."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Workspace-unique slug. 1-64 chars, lowercase alpha-num + hyphen/underscore, must start with alpha-num (matches server slugRE)."
+    },
+    "display_name": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Human-readable label rendered in lists. Optional; falls back to `name` when absent."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "One-line summary shown in the [AVAILABLE ROUTINES] system-prompt block + UI lists."
+    },
+    "inputs": {
+      "type": "array",
+      "description": "Declared input parameters. Each input is template-substitutable as {{ inputs.<name> }}.",
+      "items": { "$ref": "#/$defs/InputSpec" }
+    },
+    "outputs": {
+      "type": "array",
+      "description": "Declared output names. Read from the final step's output by name. MVP: documentary + UI rendering only.",
+      "items": { "$ref": "#/$defs/OutputSpec" }
+    },
+    "execution_tier": {
+      "$ref": "#/$defs/TierOverride",
+      "description": "Optional override of workspace tier mapping. Per-step `complexity` still wins; this sets the default."
+    },
+    "estimated_cost_usd": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Author estimate. UI surfaces cost overruns; not enforced."
+    },
+    "estimated_duration_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Author estimate. Not enforced."
+    },
+    "max_cost_usd": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Runtime cost cap. Run aborts with FAILED status if cumulative cost exceeds this between steps."
+    },
+    "concurrency_key": {
+      "type": "string",
+      "description": "Template-substituted partition key. Same workspace + same rendered key gates runs to MaxConcurrent at a time. Empty = unlimited parallelism."
+    },
+    "max_concurrent": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Cap on simultaneous runs for the resolved concurrency_key. Defaults to 1 when concurrency_key is set, ignored otherwise."
+    },
+    "concurrency_policy": {
+      "type": "string",
+      "enum": ["queue", "skip"],
+      "description": "What a start does when concurrency_key is already at max_concurrent. queue (default): a manual run or webhook is refused, a deferred start waits. skip: a scheduled fire or webhook delivery is dropped (recorded SKIPPED; no failure, alert or circuit-breaker tick). skip needs a concurrency_key."
+    },
+    "egress_targets": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Declared outbound hostnames. Enforced for `http` step type via the workspace egress allowlist."
+    },
+    "credentials_required": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/CredReq" },
+      "description": "Declared credential needs. Type-matched, not ID-matched, so the routine ports across workspaces; a type of name.<NAME> requires the one credential with that exact name instead."
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Step" },
+      "description": "Ordered (or DAG-structured via needs[]) sequence of steps. At least one step required."
+    },
+    "agentless": {
+      "type": "boolean",
+      "description": "Token-zero guarantee: the routine may only contain http/code/wait/transform/notify/script/query steps and can never invoke an LLM. agent_run, call_pipeline and crewship are rejected. See Agentless routines in docs/guides/routines."
+    },
+    "parallelism": {
+      "type": "string",
+      "enum": ["explicit", "auto", "off"],
+      "description": "How independent steps are scheduled. 'explicit' (default, and when omitted): parallel DAG only where a step declares needs[]; otherwise steps run in source order. 'auto': independence is derived from data flow — a step that references no prior step's {{ steps.X }} output runs in the first wave, so sibling steps fan out concurrently (bounded) without hand-wiring needs[]. 'off': force sequential source-order execution even if needs[] are declared. Opt-in: 'auto' changes the implicit depends-on-previous semantics, so existing routines are unaffected unless they set it."
+    },
+    "integrations_required": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Third-party integrations (Composio) the author crew must have connected before the routine runs. Lowercased/trimmed; gated at run time."
+    },
+    "hooks": {
+      "$ref": "#/$defs/RoutineHooks",
+      "description": "Routine-level lifecycle steps (before_all / after_all / on_failure)."
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Agent-declared capability manifest — datastores/tools the routine's container needs. Gated at run time. See docs/guides/routines 'resources block'."
+    },
+    "guardrails": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Per-routine input/output safety-scanning configuration. See docs/guides/routines."
+    },
+    "eval": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Continuous grading of production runs (online sampler + offline regression suite). See docs/guides/routines 'Observability'."
+    },
+    "slash": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Opt this routine into the slash-command palette. Absent or false keeps it out, which is why routines written before this block behave unchanged."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Palette row text. Empty falls back to the routine's display name, then its slug. The command a user TYPES is always the slug — /msn-etn-podklady — not the label."
+        },
+        "label_cs": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Czech label; the dashboard picks by user locale. Empty falls back to label."
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9-]*$",
+          "description": "Lucide icon name, lowercase kebab-case (e.g. 'receipt'). Empty is allowed and means 'derive one' — validateSlashIcon accepts it, so the schema must too or a manifest sending \"icon\": \"\" fails before it reaches the server. The set is open: an unknown name renders a generic icon rather than failing."
+        }
+      },
+      "description": "Offers this routine as /<slug> in chat and the CLI repl, with a form built from its inputs. Requires the caller to hold the routine.run capability. See docs/guides/slash-commands."
+    }
+  },
+  "$defs": {
+    "RoutineHooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Routine-level lifecycle steps run around the main step graph. Each is a Step restricted to deterministic side-channel types (code | http | transform) — no agent_run (a hook must not recurse or spend tokens). before_all aborts the run on failure; after_all runs after a COMPLETED run; on_failure after a FAILED run.",
+      "properties": {
+        "before_all": { "$ref": "#/$defs/Step" },
+        "after_all": { "$ref": "#/$defs/Step" },
+        "on_failure": { "$ref": "#/$defs/Step" }
+      }
+    },
+    "InputSpec": {
+      "type": "object",
+      "required": ["name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "widget": { "type": "string", "enum": ["text", "textarea", "number", "boolean", "select", "multiselect"] },
+        "options": { "type": "array", "maxItems": 200, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "format": { "type": "string", "enum": ["absolute_path"], "description": "Absolute POSIX path without traversal or control characters. Syntax only, not existence or authorization." },
+        "allow_custom": { "type": "boolean", "description": "Permit a custom answer alongside a single-choice string list." },
+        "placeholder": { "type": "string" },
+        "label": { "type": "string", "description": "Human-readable field name; name stays the stable input key." },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$",
+          "description": "Identifier used in {{ inputs.<name> }} substitution. C-style: starts with letter or _."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["string", "integer", "number", "boolean", "array", "object"]
+        },
+        "required": { "type": "boolean", "default": false },
+        "default": {
+          "description": "Default value if input is omitted at invocation. Type must match `type`."
+        },
+        "description": { "type": "string", "maxLength": 500 },
+        "min": { "type": "number", "description": "Minimum (numeric types only). *float64 for decimal support." },
+        "max": { "type": "number", "description": "Maximum (numeric types only)." }
+      }
+    },
+    "OutputSpec": {
+      "type": "object",
+      "required": ["name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string" },
+        "value_labels": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Author-defined descriptions of primitive result values." },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object"] },
+        "description": { "type": "string" }
+      }
+    },
+    "CredReq": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "description": "Credential type the runtime resolves at run time (e.g. 'anthropic', 'github', 'stripe'), or 'name.<NAME>' for one credential by its exact name." },
+        "scope": { "type": "string", "description": "Optional scope / role hint (e.g. 'read', 'write', 'admin')." }
+      }
+    },
+    "TierOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preferred": { "type": "string", "enum": ["trivial", "fast", "moderate", "smart"] },
+        "fallback": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["trivial", "fast", "moderate", "smart"] }
+        }
+      }
+    },
+    "Step": {
+      "type": "object",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_-]*$",
+          "description": "Unique within this routine. Referenced via {{ steps.<id>.output }}."
+        },
+        "name": { "type": "string", "description": "Optional human-readable step name. The UI derives an action label when omitted." },
+        "type": {
+          "type": "string",
+          "enum": ["agent_run", "call_pipeline", "http", "code", "wait", "transform", "notify", "script", "query", "foreach", "crewship"]
+        },
+        "complexity": {
+          "type": "string",
+          "enum": ["trivial", "fast", "moderate", "smart"],
+          "description": "Tier hint resolved against workspace.execution_tiers_json."
+        },
+        "model_override": {
+          "type": "string",
+          "description": "Explicit (adapter, model) pin that wins over `complexity` resolution."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Step-level timeout. Tighter of (agent default, this) wins."
+        },
+        "if": {
+          "type": "string",
+          "description": "Optional gate. A bare CEL expression is evaluated against inputs / steps / run (e.g. `inputs.dry_run == false`, `steps.classify == \"spam\"`); a {{ ... }} template is rendered then truthy-checked (back-compat). Falsey (empty/false/0/null/nil/no/off) → step skipped."
+        },
+        "needs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "DAG dependency. Independent steps with disjoint needs[] execute in parallel."
+        },
+        "on_fail": {
+          "type": "string",
+          "enum": ["escalate_tier", "abort"],
+          "default": "escalate_tier",
+          "description": "Behavior when step's validation gate fails."
+        },
+        "validation": { "$ref": "#/$defs/Validation" },
+        "outcomes": { "$ref": "#/$defs/Outcomes" },
+        "agent_slug": { "type": "string", "description": "Used by agent_run." },
+        "prompt": { "type": "string", "description": "Used by agent_run + call_pipeline." },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Used by call_pipeline. Inputs forwarded to the nested routine."
+        },
+        "pipeline_slug": { "type": "string", "description": "Used by call_pipeline." },
+        "action": {
+          "type": "string",
+          "enum": ["issue.create", "issue.update", "issue.comment", "issue.link", "assignment.create", "escalation.create", "page.create", "page.write"],
+          "description": "Used by crewship. The namespaced verb this step performs against Crewship's own API. Every verb is bounded by a policy action resolved against the author crew's autonomy_level; a verb declared without one is refused at save time. All seven are available."
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Used by crewship. Arguments for the verb, template-substituted before dispatch. Identity fields (workspace_id, crew_id, author_agent_id, author_run_id) are injected from the run and cannot be set here."
+        },
+        "retry": { "$ref": "#/$defs/RetryPolicy" },
+        "hooks": { "$ref": "#/$defs/StepHooks" },
+        "http": { "$ref": "#/$defs/HTTPStep" },
+        "code": { "$ref": "#/$defs/CodeStep" },
+        "wait": { "$ref": "#/$defs/WaitStep" },
+        "transform": { "$ref": "#/$defs/TransformStep" },
+        "notify": { "$ref": "#/$defs/NotifyStep" },
+        "script": { "$ref": "#/$defs/ScriptStep" },
+        "query": { "$ref": "#/$defs/QueryStep" },
+        "foreach": { "$ref": "#/$defs/ForeachStep" },
+        "state_write": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Cross-run state bindings: map of state key → template, rendered after this step and persisted per (routine, schedule). The next run reads them via {{ routine.state.<key> }} (watermark pattern)."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "agent_run" } } },
+          "then": { "required": ["agent_slug", "prompt"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "call_pipeline" } } },
+          "then": { "required": ["pipeline_slug"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "http" } } },
+          "then": { "required": ["http"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "code" } } },
+          "then": { "required": ["code"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "wait" } } },
+          "then": { "required": ["wait"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "transform" } } },
+          "then": { "required": ["transform"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "notify" } } },
+          "then": { "required": ["notify"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "script" } } },
+          "then": { "required": ["script"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "query" } } },
+          "then": { "required": ["query"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "foreach" } } },
+          "then": { "required": ["foreach"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "crewship" } } },
+          "then": { "required": ["action"] }
+        }
+      ]
+    },
+    "ForeachStep": {
+      "type": "object",
+      "required": ["items", "steps"],
+      "additionalProperties": false,
+      "description": "Fan a body of steps out over each element of a JSON array with bounded concurrency, collecting per-item outputs into a JSON array.",
+      "properties": {
+        "items": {
+          "type": "string",
+          "description": "Template rendering to a JSON array, e.g. {{ inputs.urls }} or {{ steps.fetch.output }}."
+        },
+        "as": {
+          "type": "string",
+          "default": "item",
+          "description": "Name the loop variable is bound to in each body step's context, read as {{ inputs.<as> }}."
+        },
+        "parallelism": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Max concurrent items. 0 = default wave concurrency; 1 = sequential. Clamped to the wave cap."
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Step" },
+          "description": "Per-item body. Runs sequentially within an item, in parallel across items. wait / call_pipeline / nested foreach are not allowed."
+        }
+      }
+    },
+    "Outcomes": {
+      "type": "object",
+      "required": ["criteria", "grader_agent_slug"],
+      "additionalProperties": false,
+      "description": "Rubric-based output evaluation by a separate grader agent. Runs after structural Validation passes. Can try configured fallback worker tiers with feedback; max_iterations caps those tier attempts. agent_run-only.",
+      "properties": {
+        "required": {"type": "boolean", "description": "Fail closed if the grader cannot establish a verdict. Omitted preserves legacy advisory behavior on grader errors."},
+        "grader_agent_slug": {
+          "type": "string",
+          "description": "Slug of an agent in the routine's AUTHOR crew that grades worker output. Cross-family judging recommended (smart-tier judge for fast-tier worker)."
+        },
+        "max_iterations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0,
+          "description": "Cap on worker/checker model tiers per execution attempt. Zero or omitted uses configured tiers; no extra same-tier revisions."
+        },
+        "on_fail": {
+          "type": "string",
+          "enum": ["escalate_tier", "abort"],
+          "default": "abort",
+          "description": "Behaviour when the rubric ultimately can't be satisfied after max_iterations is exhausted."
+        },
+        "criteria": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["name", "rule"],
+            "additionalProperties": false,
+            "properties": {
+              "name":        { "type": "string", "description": "Stable identifier the grader returns in its verdict. Unique within criteria[]." },
+              "rule":        { "type": "string", "description": "Natural-language pass/fail statement the grader evaluates against." },
+              "description": { "type": "string", "description": "Optional longer-form context for the grader." }
+            }
+          }
+        }
+      }
+    },
+    "Validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Step output gate. Schema is JSON Schema draft 2020-12 subset; must_not_contain / must_contain / min_length / max_length are Crewship extensions.",
+      "properties": {
+        "schema": {
+          "description": "JSON Schema draft 2020-12 subset: type, required, properties, items, pattern, format, enum, minLength, maxLength, minimum, maximum, etc.",
+          "type": "object"
+        },
+        "must_not_contain": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Output must include none of these substrings. Credential-leak tripwire."
+        },
+        "must_contain": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Output must include all of these substrings."
+        },
+        "min_length": { "type": "integer", "minimum": 0 },
+        "max_length": { "type": "integer", "minimum": 0 },
+        "on_validation_fail": {
+          "type": "string",
+          "enum": ["escalate_tier", "abort"]
+        }
+      }
+    },
+    "HTTPStep": {
+      "type": "object",
+      "required": ["method", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+        "url": { "type": "string", "description": "Template-substitutable. Host enforced against egress allowlist + redirect targets." },
+        "body": { "type": "string", "description": "Template-substitutable raw body string (typically JSON)." },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Header values are template-substitutable; KEYS are NOT (security: prevents Authorization overwrite)."
+        },
+        "credential_ref": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "description": "Credential type, or 'name.<NAME>' for one credential by its exact name." },
+            "inject_as": { "type": "string", "enum": ["bearer", "header", "query"], "default": "bearer" },
+            "header_name": { "type": "string" },
+            "query_name": { "type": "string" }
+          }
+        },
+        "max_response_bytes": { "type": "integer", "minimum": 1, "default": 1000000 },
+        "success_codes": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 100, "maximum": 599 },
+          "default": [200, 201, 202, 204]
+        }
+      }
+    },
+    "CodeStep": {
+      "type": "object",
+      "required": ["runtime", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "enum": ["expr", "cel"],
+          "description": "Sandboxed, deterministic, token-zero runners wired in this build. 'python' | 'go' | 'bash' are NOT wired and are rejected at author time — use expr/cel for agentless logic, or an agent_run step. See docs/manifest/routine.md 'Code steps'."
+        },
+        "version": { "type": "string", "description": "Optional runtime version pin." },
+        "code": { "type": "string", "description": "Script body. Template-substitutable. Inputs auto-mapped to CREWSHIP_INPUT_<NAME> env vars." },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Additional env vars (template-substitutable values)."
+        }
+      }
+    },
+    "ScriptStep": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "description": "Execs a BUNDLED script that lives in the crew shared dir (delivered with the routine / via `crewship crew files save`) inside the crew container. Deterministic, token-zero — the first-class replacement for 'agent_run whose prompt tells the LLM to shell out'. Stdout is the step output; exit != 0 fails the step.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to the script under /crew/shared (e.g. 'scripts/parse_vypis.py'). Traversal + absolute paths escaping /crew/shared are rejected."
+        },
+        "interpreter": {
+          "type": "string",
+          "description": "Interpreter to run the script with (e.g. python3, bash, node). Inferred from the extension (.py→python3, .sh→bash, .js→node, …) when omitted."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Arguments passed to the script (template-substitutable). Passed as argv — never through a shell, so they cannot inject."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Additional env vars (template-substitutable values). Declared inputs also flow as CREWSHIP_INPUT_<NAME>."
+        }
+      }
+    },
+    "DecisionForm": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fields", "actions"],
+      "properties": {
+        "fields": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/InputSpec"}},
+        "actions": {"type": "array", "minItems": 2, "maxItems": 20, "items": {
+          "type": "object", "additionalProperties": false, "required": ["id", "label", "approved"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"},
+            "label": {"type": "string", "minLength": 1},
+            "approved": {"type": "boolean", "description": "True continues with structured output; false denies using the existing failure path."}
+          }
+        }}
+      }
+    },
+    "WaitStep": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string", "enum": ["approval", "datetime", "event"] },
+        "approval_prompt": { "type": "string" },
+        "decision_form": { "$ref": "#/$defs/DecisionForm" },
+        "approval_title": {
+          "type": "string",
+          "description": "One-line label for the inbox row — what this approval would DO, e.g. \"Scale payments-api to 12 replicas\". Templated like approval_prompt. Without it the row falls back to the prompt's first line, which is identical on every invocation."
+        },
+        "risk_level": {
+          "type": "string",
+          "enum": ["normal", "destructive"],
+          "description": "Author-declared blast radius, never inferred from the prompt text. \"destructive\" marks an approval whose action cannot be undone by re-running it. Unset means normal."
+        },
+        "until": { "type": "string", "description": "RFC3339 timestamp or template (datetime kind)." },
+        "event_type": { "type": "string" },
+        "event_filter": { "type": "string", "description": "Match on a JSON signal payload: terms `path == value` joined by `&&` (dotted path; value is bare text or a double-quoted string). A non-matching signal is not delivered to this wait. Empty accepts any signal." },
+        "correlation_key": { "type": "string", "description": "Templated key under which a signed webhook configured for signal delivery finds this parked wait (event kind)." },
+        "timeout_sec": { "type": "integer", "minimum": 0, "description": "Wait timeout in seconds; a positive step timeout_seconds takes precedence. Zero/omitted uses the kind default: approval 24h, event 1h." }
+      }
+    },
+    "TransformStep": {
+      "type": "object",
+      "required": ["input", "expression"],
+      "additionalProperties": false,
+      "properties": {
+        "input": { "type": "string", "description": "Template-substitutable; usually {{ steps.X.output }}." },
+        "expression": { "type": "string", "description": "Identity '.', field/array paths such as '.items[0].name', or length, keys, tostring, @json (alias tojson). Arithmetic and pipes are unsupported; use code." }
+      }
+    },
+    "QueryStep": {
+      "type": "object",
+      "required": ["source"],
+      "additionalProperties": false,
+      "description": "Deterministic, read-only aggregate query over the run's own workspace's operational data. No LLM, no network egress. Output is a JSON object; use a transform step to extract a single field (e.g. '.summary_md') for a downstream notify/http step.",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": ["pipeline_runs"],
+          "description": "Only 'pipeline_runs' is supported today: run counts, cost, and top failures over a trailing window — the data source behind the workspace-digest routine template."
+        },
+        "window_hours": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bounds the query to rows from the trailing N hours. Default 24 when 0/absent; capped at 720 (30 days) at runtime regardless of what's authored here."
+        }
+      }
+    },
+    "NotifyStep": {
+      "type": "object",
+      "required": ["to"],
+      "additionalProperties": false,
+      "description": "Non-blocking inbox message pushed mid-run. Renders title/body from the run context, scrubs secrets, and posts to a recipient's inbox, then continues. At least one of title/body is required.",
+      "properties": {
+        "to": {
+          "type": "string",
+          "description": "Recipient selector: 'workspace' (default), 'trigger' (the user who ran it; workspace fallback if unattended), 'user:<id>', 'role:OWNER', 'role:MANAGER', or 'crew:<slug>' (fans out to every human member of that crew in this workspace; an unknown slug or an empty crew degrades to a workspace notice). Template-substitutable."
+        },
+        "title": { "type": "string", "description": "Inbox card title (rendered, secret-redacted, truncated)." },
+        "body": { "type": "string", "description": "Markdown body (rendered, secret-redacted). Usually {{ steps.X.output }}." },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"],
+          "description": "Inbox priority. Default medium."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["routines.completed", "routines.failed", "routines.skipped", "routines.missed", "issues.created", "issues.state", "issues.assigned", "issues.comment", "agents.approval", "agents.escalation", "agents.error", "agents.budget", "system.health", "system.migration", "security", "pages.stale", "chat.replies", "memory"],
+          "description": "Notification category this notice routes under. A routing label, not a privilege: it selects which row of a recipient's preference matrix the notice is matched against, and every row stays opt-in per user. Empty keeps the default."
+        }
+      },
+      "anyOf": [
+        { "required": ["title"] },
+        { "required": ["body"] }
+      ]
+    },
+    "RetryPolicy": {
+      "type": "object",
+      "required": ["max_attempts"],
+      "additionalProperties": false,
+      "description": "Per-step retry policy for transient EXECUTION failures (HTTP 5xx, timeouts, rate limits, net blips). Distinct from on_fail, which handles a validation/rubric failure. The loop is cost-aware: it stops mid-retry rather than breaching max_cost_usd.",
+      "properties": {
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 10, "description": "Total attempts including the first. Capped at 10." },
+        "backoff": { "$ref": "#/$defs/BackoffPolicy" },
+        "retry_on": { "type": "string", "description": "CEL predicate deciding whether an error is retryable. Sees `error` (message string), `transient` (bool: the built-in 429/5xx/timeout classifier), and `status` (int: the HTTP status an http step failed with, parsed from its 'HTTP <code>' error; 0 for any other error). Must evaluate to bool. Empty = retry any error. E.g. 'transient' or 'status == 429' or 'status >= 500' or 'error.contains(\"429\")'." }
+      }
+    },
+    "BackoffPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Delay growth between retry attempts. First retry waits min_ms; each subsequent delay is multiplied by factor and clamped at max_ms.",
+      "properties": {
+        "min_ms": { "type": "integer", "minimum": 0, "description": "First retry delay. Default 1000." },
+        "max_ms": { "type": "integer", "minimum": 0, "description": "Delay ceiling. Default 60000." },
+        "factor": { "type": "number", "minimum": 1, "description": "Multiplier per attempt. Default 2.0. 1.0 = constant." },
+        "jitter": { "type": "boolean", "description": "Full jitter — actual sleep is uniform in [0, delay). Default true." }
+      }
+    },
+    "StepHooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-step lifecycle steps: before runs ahead of this step (its failure fails the step); after runs once the step completes (best-effort). Restricted to code | http | transform.",
+      "properties": {
+        "before": { "$ref": "#/$defs/Step" },
+        "after": { "$ref": "#/$defs/Step" }
+      }
+    }
+  }
+}

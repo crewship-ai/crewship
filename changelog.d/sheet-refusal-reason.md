@@ -1,0 +1,1 @@
+- **An agent hears why a Sheet change was refused.** A request with a formula was always answered "formulas are not allowed", also when only the sheet name was missing, so an agent could write a total as a plain number that did not follow later changes.

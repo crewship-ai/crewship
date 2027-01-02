@@ -1,0 +1,1 @@
+- **A short database outage no longer signs people out or reads as a wrong password.** The page says that signing in is not available right now, and a sign-out that did not finish says so and can be tried again.

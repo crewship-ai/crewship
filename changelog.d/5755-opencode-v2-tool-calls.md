@@ -1,0 +1,1 @@
+- **OpenCode agents' tool calls show in the chat again.** OpenCode 2 reports each tool once, after it finished; the chat received only the result, so it showed a nameless step and could not show cards such as Remember from this chat. The finished tool now brings its call (name and input), and a failed tool reports its error.

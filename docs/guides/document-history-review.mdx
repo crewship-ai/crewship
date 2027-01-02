@@ -1,0 +1,54 @@
+---
+title: "Document history and compare"
+description: "Compare a retained Docs revision with the saved document and restore a checkpoint through the CLI."
+icon: "history"
+stability: stable
+tag: Stable
+---
+
+This page covers the Docs backend. Native Craft Word and Sheet documents use
+[Word and Sheet editing](/guides/artifacts/word-and-sheet).
+
+<Note>
+History browsing and compare do not need `NEXT_PUBLIC_DOCUMENT_REVIEW_ACTIONS`.
+Keep that development-only flag off: the server does not serve the review
+endpoints its client controls call.
+</Note>
+
+## The list
+
+History lists the saved document first as **Current version** with its
+revision, then the retained checkpoints, newest first. Each checkpoint shows
+its revision, author and time. Authors are shown by name ("You" for yourself,
+"Agent" for an agent); someone the workspace roster no longer lists appears
+as "Workspace member". Raw account IDs are never shown.
+
+## Compare
+
+Open **History**, pick a revision, then **Compare with saved version**. Each changed
+block is labelled **Added**, **Removed**, **Changed** or **Moved** with its
+before and after text. The comparison is against the last saved version; unsent
+edits are not included, and the page says so. Comparing never edits the document.
+
+Compare also reports formatting and attribute changes (a link target or a
+heading level). Blocks are matched by stable ID, or by identical content when
+a block has none.
+
+## Revert a change
+
+The per-change review action is not a supported workflow in this release.
+To recover saved content, inspect the retained checkpoint first. The existing
+`crewship doc restore` command restores a checkpoint as a new revision with
+revision and epoch checks; preserve its original request packet if the outcome
+is unknown. See [Docs CLI](/cli/doc).
+
+## History limit
+
+History keeps an automatic snapshot of a document at editing-session
+boundaries: at most every ten minutes, or five minutes after another author
+starts editing. Automatic snapshots share half of the document's History
+budget, pause while the workspace storage is more than 80% used, and are not
+deleted while the document exists. When no new automatic snapshot can be kept,
+History says "History is not adding new automatic snapshots of this document
+because its storage limit is reached." Your edits are still saved, and the
+listed revisions can still be compared and restored.

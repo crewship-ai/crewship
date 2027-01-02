@@ -1,0 +1,1427 @@
+---
+title: "Chat"
+description: "Inspect, attach to, and react inside chat sessions — the persistent thread behind every agent run."
+icon: "message-circle"
+stability: stable
+tag: Stable
+---
+
+# crewship chat
+
+A chat session is the thread that backs every `crewship run` or `crewship ask`. The top-level `chat <chat-id>` command prints the whole transcript; the subcommands let you list recent chats per agent, upload attachments, and add emoji reactions. Defined in `cmd/crewship/cmd_chat.go`.
+
+```bash
+crewship chat <chat-id> [flags]
+crewship chat <subcommand> ...
+```
+
+Open WebSocket and NDJSON streams stop after revocation or expiry of their originating session or CLI token. Reconnect with a valid credential; disconnecting does not itself stop an already started run.
+
+Auth: commands require an authenticated session (`crewship login`) except `chat share read`, which uses a dedicated share token. Authenticated commands also require a selected workspace **except `chat stream`**, which resolves tenancy from the chat row itself and so needs only a token and a chat id. The transcript hits `GET /api/v1/chats/{id}/messages?limit=500` — the cap is server-side and not paged today.
+
+## Versioned source messages
+
+`crewship chat source messages agent_session <chat-id> --format json` reads a bounded source snapshot using the same current-human authorization as the ordinary transcript. The snapshot is limited to 16 MiB of source data and 1,000 messages; an oversized snapshot returns an error instead of a partial result. Its `source_position` is an ordinal within that snapshot, not a durable event cursor.
+
+`crewship chat source messages workspace_room <room-id> --limit 50 --after-sequence 7 --format json` uses the room's native sequence and existing membership authorization. Use `--before-sequence` for earlier messages; do not combine the two cursor flags. Agent-session snapshots accept no pagination flags.
+
+The version 1 envelope identifies the workspace, source kind, source ID and original message IDs. Missing legacy identity, author, time and relationship fields remain null. Reply, thread and alternative relationships are separate fields; the read does not infer them from message order or metadata. Legacy thinking content and metadata are withheld. This read sends no message and starts no agent run.
+
+## Subcommands
+
+| Command | Purpose |
+| --- | --- |
+| `chat <chat-id>` | Print the full message history of one chat as a rendered transcript. |
+| `chat create <agent-slug-or-id>` | Open an empty chat session on an agent without sending anything to it. Prints the new chat id on stdout. |
+| `chat list <agent-slug-or-id>` | List recent chats for an agent, ordered by last activity. Includes `KIND` (what wrote the chat) and `UNREAD` (replies you haven't seen). `--kind` narrows to one; `--search`/`-q` matches titles, `--chat`/`--routine` pin one chat or one routine's chats, `--with-source` attaches the work source to each row; `--states` adds a `STATE` column (running, needs answer, needs approval, held, interrupted); `--limit` and `--offset` page (the server's default and ceiling are 100), and a cut page ends with `showing 1–10 of 19 · next page: --offset 10`. |
+| `chat refs <chat-id>` | Read one authorized page of durable Issue cards, with an opaque continuation cursor. |
+| `chat read <chat-id>` | Mark a chat read for you: clears its unread count and the paired "agent replied" inbox notification. |
+| `chat rename <chat-id> <title>` | Give the session a name — what `chat list`, the sidebar and reply notifications call it. Alias: `title`. |
+| `chat attach <chat-id> <path>` | Upload a file into the chat (stored outside the crew container). |
+| `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
+| `crewship chat files <chat-id>` | List the files the agent made in a chat as one folder, with the number of versions of each. |
+| `crewship chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
+| `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
+| `chat attachments open-document <chat-id> <attachment-id>` | Open a workbook, drawing, `.figcraft` or `.pptx` file as the chat's own Craft document (`--yes`). |
+| `chat attachments share-document <chat-id> <attachment-id>` | Put that document into the Artifacts library, like the chat's Share as artifact button (`--yes`). |
+| `chat craft-confirmation <chat-id> <confirmation-id>` | Show, confirm (`--confirm`) or cancel (`--cancel`) an agent's change that alters a Craft document's original content. |
+| `chat artifacts-audience <chat-id>` | Whether what the agent makes in this chat stays with the people in it, and why not. |
+| `chat react add <chat-id> <msg-id> <emoji>` | Add an emoji reaction to a single message. |
+| `chat react remove <chat-id> <msg-id> <emoji>` | Remove your reaction (`rm` / `delete` aliases). |
+| `chat react list <chat-id> <msg-id>` | List reactions with counts and whether the caller already reacted. |
+| `chat export <chat-id>` | Write the transcript as Markdown — the chat's Export dialog. `-o file.md` writes it atomically. |
+| `chat retry <chat-id>` | Resend the last message for a fresh answer — Regenerate. Alias: `regenerate`. |
+| `chat edit <chat-id> -m <text>` | Send a corrected version of your message and stream the answer — Edit and resend. |
+| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. Exits non-zero when the server did not take the stop, and `0` when nothing was running. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. Also stops a reply a server restart left behind (its author, or a workspace OWNER or ADMIN). Agents it handed work to go on; the command names those not finished yet. |
+| `chat stop-handed <work-id>` | Stop one piece of work a chat handed to another agent. `chat stop` lists the IDs. Needs `MANAGER` or above. |
+| `chat answer-again <chat-id>` | Answer the last message again; the earlier answer stays as a version (Chat v5 Answer again). |
+| `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
+| `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
+| `chat state <chat-id>` | Whether the latest run is in progress, finished, stopped or interrupted, why it ended, when, and who stopped it. |
+| `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused or held and why, and messages waiting for a model credential. |
+| `crewship chat queue remove <chat-id> <item-id>` | Remove (cancel) one of your queued messages before it runs. Aliases: `cancel` / `rm` / `delete`. |
+| `chat queue send-now <chat-id> <item-id>` | Move one of your queued messages to the front; it starts at once when the chat is idle (resumes a paused queue). |
+| `chat memory remember <chat-id>` | Ask the chat's agent what to remember from the chat (Chat v5 Remember from this chat); `--since-last-save` reads only what was said since the last save. Nothing is saved. |
+| `chat memory proposal <chat-id>` | The agent's newest suggestion (or `--proposal mp_…`), one numbered line each with where it would be saved; secret-looking lines are marked and never saved. |
+| `chat memory save <chat-id>` | Save the suggestion like the card's Save: `--only 1,3` keeps some lines, `--to 2=crew` moves one (agent, you or crew), `--edit 1=TEXT` rewrites one. |
+| `crewship chat memory saves <chat-id>` | What was saved to memory from the chat, newest first, saved or undone. |
+| `chat memory undo <chat-id> <save-id>` | Take one save back out of memory: exactly the lines it added. Idempotent. |
+| `chat start <agent-slug-or-id> --text <text>` | Create a chat, attach files and send the first message as one idempotent step (the New chat page's Send). |
+| `chat steer <chat-id>` | Queue a mid-turn steering message for a chat (applied on the next turn if a run is in flight). |
+| `chat stream <chat-id>` | Watch the session's agent run live over HTTP — no WebSocket client needed. See [Watching agent runs](/guides/watching-agent-runs). |
+| `chat participants list <chat-id>` | List the humans in a group chat (columns `USER ID` / `EMAIL` / `NAME` / `ROLE`). Prints `No participants (private chat).` when empty. Alias: `members`. |
+| `chat participants add <chat-id> <user-id>` | Add a workspace user. Adding the first participant promotes the chat to a group, after which the agent only replies when @mentioned. |
+| `chat participants remove <chat-id> <user-id>` | Remove a user (`rm` / `delete` aliases). Cannot remove the chat owner. |
+| `chat room list` | List the workspace rooms you can see — DMs, private groups and channels — one page at a time. `rooms` is an alias for the group. |
+| `chat room create` | Create a private human group or a workspace-visible channel. |
+| `chat room direct <user-id>` | Open, or reuse, your fixed two-person DM with another workspace member. |
+| `chat room get <room-id>` | Room metadata plus your own read cursor, unread count and mute state. |
+| `chat room messages <room-id>` | Read the latest page, older history (`--before-sequence`) or catch up (`--after-sequence`). |
+| `chat room send <room-id>` | Send a message with a stable retry id; `--mention-agent` is the only thing that invokes an agent. |
+| `chat room read <room-id>` | Advance your read cursor to an explicit sequence. |
+| `chat room mute <room-id>` | Mute — or with `--muted=false` unmute — the room's inbox notifications for you. |
+| `chat room jobs <room-id>` | The agent mention jobs a room has queued, with their state, assignment and error. |
+| `chat room participants list / add / remove` | The human roster of a private group (creator-only mutations). |
+| `chat room agents list / add / remove` | The agents joined to a channel (creator-only mutations; channels only). |
+| `chat room activity <room-id>` | Show, or as the creator set, whether a channel receives issue and routine lifecycle events. |
+| `chat room continue <room-id>` | Start a fresh group or channel from a DM or private group; private history is never copied. |
+
+## `crewship chat content-request <agent-id> <chat-id> <request-id>`
+
+Read an agent's request to add content in your private chat. The response
+shows the decision state, eligible pages and collections, and whether an
+earlier permission is still active. The server requires page read access.
+Allow or decline on the request card while signed in to the web app.
+
+```bash
+crewship chat content-request "$agent_id" "$chat_id" "$request_id"
+```
+
+## `crewship chat artifact-refs <chat-id>`
+
+List artifacts attached to chat messages, Sheets opened from uploads and
+artifacts an agent made in the chat, oldest first. You must still have access to the chat and the referenced
+artifact. Each entry identifies its `source` as `message`, `upload` or `created`.
+
+```bash
+crewship chat artifact-refs c_abc123 --limit 25
+crewship chat artifact-refs c_abc123 --cursor 'NEXT_CURSOR' --limit 25
+```
+
+The default `--limit` is 100 (range 1–100). Pass the opaque `next_cursor`
+from the response to `--cursor` to continue.
+
+## `crewship chat network-requests <chat-id>`
+
+Read the network requests visible in this chat, including any reasons
+given here and whether you can approve a request. To respond, use
+`crewship crew network reply` with the chat and request IDs.
+
+## `crewship chat run-audit <chat-id> <run-id>`
+
+Use the IDs from a run's journal reference to read its [private audit](/api-reference/agents#chat-run-audit).
+The server checks your current access to the chat. The response can include
+private output. Use `--sheet-only` to request the status and available Sheet
+changes without the archived events. Use `--format quiet` to print only the audit status.
+
+```bash
+crewship chat network-requests c_abc123
+crewship chat run-audit c_abc123 run_123 --sheet-only
+```
+
+## `crewship chat refs`
+
+```bash
+crewship chat refs <chat-id>
+crewship chat refs <chat-id> --limit 25
+crewship chat refs <chat-id> --cursor '<next_cursor>' --limit 25 --format yaml
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--limit` | `100` | Maximum references per page; accepts 1–100. |
+| `--cursor` | empty | Opaque `next_cursor` from the preceding response. |
+| `--watch` | `false` | Print the page, then print it again whenever the chat's cards change (`chat-hints:<chat-id>`, the web chat's invalidation channel). Ctrl-C ends it with exit 0. |
+
+Calls `GET /api/v1/chats/{chatId}/entity-refs`. The response retains `refs`,
+`reset`, `next_cursor`, `snapshot_id`, `has_more` and `snapshot_complete`.
+Default output is JSON; global `--format yaml` and `--format ndjson` are also
+supported. `--filter` applies a jq expression to the JSON response.
+
+A first page starts a replacement list (`reset: true`). Continue with its
+cursor while `has_more` is true; continuation pages share `snapshot_id`.
+Passing a completed cursor starts a new replacement snapshot. The command
+never fetches every page automatically. Discard an invalid or expired cursor
+and restart without `--cursor`; cursors also expire when the server restarts.
+
+Current chat and issue access are required. Restricted sessions are unsupported;
+unreadable references are omitted rather than replaced with metadata stubs.
+This is a read-only API projection, not a command that creates cards or work.
+See [Chat entity references](/specs/chat-entity-references) for synchronization
+rules and [Operation](/cli/operation) for operation metadata.
+
+## Flags
+
+### `chat <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--since <duration>` | (unset) | Only show messages newer than this. Accepts `1h`, `24h`, an RFC 3339 timestamp. Filtering is client-side over the 500-row server response. |
+| `--markdown` | `false` | Force markdown ANSI styling (overrides config). |
+| `--no-markdown` | `false` | Disable markdown ANSI styling. |
+| `--filter <jq>` | (unset) | jq expression applied to the raw `[]message` JSON. Implies JSON output. |
+| `--parts` | `false` | Print each message's structure instead of its flattened text: thinking, every tool call (`[tool <name>] …`) and its result, images. |
+
+The transcript renders assistant / `model` messages through the markdown ANSI renderer; user and system messages stay plain. Each block carries a coloured `role · timestamp` header (yellow for user, green for assistant, dim for system). The time is the message's `ts` field (UTC), which is also what `--since` compares against.
+
+### `chat attach <chat-id> <path>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent. By default the CLI walks `GET /api/v1/agents` and asks each agent for its chats until the chat id is found. |
+
+The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. The server defaults to 80 MiB per file. An administrator can lower the upload limit or allow larger Excel workbooks up to 256 MiB. For `chat attach` and `chat start --file`, the CLI checks the `.xlsx` or `.xlsm` extension case-insensitively for files above 80 MiB. The server validates the workbook contents. Use `chat attachments open-document` to open the upload as a Sheet.
+
+A single `chat start` accepts up to eight files. Files of 80 MiB or less together may total at most 160 MiB. The entire batch may total up to 160 MiB or the configured workbook limit, whichever is larger. The server allows another 1 MiB for multipart framing and fields. An upload may take up to 15 minutes to arrive, so a large file also gets through a slow connection.
+
+New uploads go to the server's blob store. The attachment ID identifies the file within the chat. The displayed `attachments/<chat-id>/<attachment-id>/<filename>` path is a reference. Older uploads can still have a path inside the container.
+
+Two different files called `evidence.pdf` have separate checksums and IDs. Uploading the same name and content again in the same chat returns the existing attachment.
+
+Both facts are printed by `chat attachments list`, which is also where you get the id that `chat attachments delete` takes.
+
+### `chat files <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--hidden` | `false` | Include dot-files, `node_modules` and the instruction files the platform writes. |
+
+Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/files`. Columns are `FILE` / `SIZE` / `VERSIONS` / `MODIFIED` / `PATH`. A file the agent wrote again under the same name is one row with its newest version; `--format json` also has the older ones in `versions`.
+
+### `chat attachments list <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+
+Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments`. Columns are `ID` / `FILENAME` / `SIZE` / `SHA256` (first 12 hex characters — the full digest is in `--format json`) / `AGENT PATH` / `CREATED`. An upload that did not finish is never listed.
+
+### `chat attachments get <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--out`, `-o <path>` | the attachment's file name | Where to write the file; `-` writes to standard output. The server's file name is reduced to a base name, so it never writes outside the current directory. |
+| `--force` | `false` | Replace an existing file at the target path. Without it the command refuses and nothing is written. |
+
+Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. Prints `Saved <path> (<n> bytes).`; with `--format json` (or yaml/ndjson) it prints `{attachment_id, path, bytes, content_type}` instead. `--out -` streams the raw bytes and prints nothing else. A partial file is removed when the download fails.
+
+### `chat attachments delete <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--yes` | `false` | Skip the confirmation prompt. Required in scripts — without a tty the prompt reads as "no" and the command aborts. |
+
+Calls `DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. Removes the stored file and then the metadata row.
+
+Idempotent: deleting an attachment that is already gone succeeds, because what you asked for is already true. This is the only way to reclaim a chat attachment's bytes short of deleting the whole chat — chat blobs are not content-addressed (the path is what the agent is told to open), so they sit outside the background reclaim sweep that collects issue attachments.
+
+### `chat attachments open-document <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--yes` | `false` | Confirm. The first open creates a document, so the command refuses without it. |
+
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document`. A workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`, `.doc`) in Word, a drawing (`.dxf`) in CAD, a `.figcraft` file in FigCraft and a PowerPoint file (`.pptx`) in Presentation; any other file is refused with `unsupported`, and a file whose application this server does not have or has turned off with `app_off`. The first open makes one document per attachment, owned by the person who started the chat and kept with the chat. Later opens return the same document. Only the person who started the chat can make it (`chat_owner_only`). A `409 preparing` means another open is still making it; try again in a moment.
+
+Prints `Opened <slug> (<application>, <state>).`; with `--format json` it prints `{page_id, slug, application, state, shared}`. The editor session the first open returns is never printed. The document stays out of the Artifacts library until `share-document`.
+
+### `chat attachments share-document <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--share-anyway <version>` | (none) | Share this version of a Sheet although Crewship cannot calculate some of its formulas. |
+| `--yes` | `false` | Confirm putting the document into the Artifacts library. |
+
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share`. Only the person who opened the file can share it. From then on it follows the library's own sharing like any Page. Sharing again changes nothing. A file that was never opened, or whose document is still being made, answers `404`. A Sheet has to be calculated first; when Crewship does not know a formula, the refusal names it and the version to repeat with `--share-anyway`.
+
+### `chat craft-confirmation <chat-id> <confirmation-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--confirm` | `false` | Confirm the change. Crewship then makes exactly that change, once. |
+| `--cancel` | `false` | Decline the change. |
+
+An agent's Craft tool call that changes a document's original content (deleting PDF pages, replacing or redacting text) answers `needs_confirmation`, and the chat asks the person with Confirm / Cancel. So does a file attached to the chat that workspace owners and administrators would newly see in the person's private document. It does not ask about a document the same agent created empty in the same chat while only that agent has saved versions of it and **Allow agent edits** is on. Without a flag this command calls `GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}` and prints the question and its state (`pending`, `confirmed`, `declined`, `used`, `expired`). With `--confirm` or `--cancel` it calls `POST` on the same path. Only the person whose message started the run sees or answers it; anyone else gets `404`. A question expires after ten minutes (`409 confirmation_expired`); answering the other way after an answer is `409 confirmation_answered`.
+
+On `--confirm` Crewship makes the change itself, also when the agent has already finished, and waits for the result. `used` with a `version` means it was saved. `used` with a `reason` and `message` means nothing was changed, for example because the document has a newer version. `confirmed` with a `reason` means it is not finished yet: run the command again.
+
+Prints `<id>: <summary> (<state>, expires <time>).`, then the saved version or why nothing was changed; with `--format json` it prints `{id, page_id, app, tool, base_version, summary, state, expires_at, version, reason, message}`.
+
+Like the upload, the removal goes through the crew container, so **a stopped crew refuses it** with `failed to delete attachment: …`. Nothing is lost — the row is kept and re-running the command after starting the crew completes the deletion.
+
+### `chat artifacts-audience <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--page <page-id>` | none | A page the agent made in this chat. Repeatable, up to 10. |
+
+Calls `GET /api/v1/chats/{chatId}/artifacts-audience`. Says "Confirmed" when only the people in the chat can read what the agent makes there; otherwise lists the reasons: the agent has no crew, workspace members outside the chat can open the agent's files (with their count), a page was not found, or a page is shared beyond the chat. `--format json` prints `audience_confirmed`, `crew_name`, `outside_readers` and `reasons`.
+
+```bash
+crewship chat artifacts-audience c_abc123 --page pg_1
+```
+
+### `chat list <agent-slug-or-id>`
+
+```bash
+crewship chat list daniel --search "digest"
+crewship chat list daniel --routine rtn_weekly --with-source
+crewship chat list daniel --chat c_abc123
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--search <text>` / `-q` | string | | Case-insensitive search over chat titles, applied server-side before the page limit. |
+| `--chat <id>` | string | | Only the chat with this id (server-side filter). |
+| `--routine <id>` | string | | Only chats minted by this routine (pipeline) id. |
+| `--with-source` | bool | `false` | Attach each chat's work source — the routine (with run/step) or issue it belongs to — to every row: a `SOURCE` column in table output, a `source` object in `--format json`. |
+| `--kind <kinds>` | string | all | Narrow to one or more kinds (`direct`, `routine`, `issue`, `agent`); comma-separates. |
+| `--limit <n>` / `--offset <n>` | int | `100` / `0` | Paging; the server's default and ceiling are 100. |
+| `--states` | bool | `false` | Also report each chat's live state (`GET …/chats?states=1`): a `STATE` column — `needs approval`, `needs answer`, `held: no credential`, `held: budget reached`, `running` or `interrupted`, most urgent first — and in `--format json` the fields `running`, `pending_ask`, `pending_approval`, `held` and `interrupted_at`. Without the flag those fields are absent, which means "not asked", never "no". |
+| `--counts` | bool | `false` | Also report the agent's chat totals per kind (`direct`, `routine`, `issue`, `agent`) — the sidebar's tab numbers, over every chat you may see, not just this page. Printed under the table as `totals: direct 3 · routine 150 · …`; `--format json` wraps the output as `{"chats": [...], "kind_counts": {...}}`. |
+
+See [List an agent's recent chats](#list-an-agents-recent-chats) below for what the rows mean and how to read `KIND` first.
+
+### `chat read <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+
+Calls `PUT /api/v1/agents/{agentId}/chats/{chatId}/read`. Your read cursor advances to now: `UNREAD` in `chat list` drops to 0 for the session, and the "agent replied" inbox item for it flips to read. Read state is per user — marking a shared group chat read doesn't touch anyone else's badge.
+
+### `chat rename <chat-id> <title>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+
+Calls `PATCH /api/v1/agents/{agentId}/chats/{chatId}` with `{"title": "..."}`.
+Quote the title — it is one argument, not the rest of the line.
+
+The server normalises what you send before storing it: the whole title is folded
+onto one line (newlines and tab runs become a single space), control characters
+and invisible formatting characters are stripped, and the result is trimmed and
+capped at **200 characters** (characters, not bytes — an emoji or a Czech title
+gets the same length as an English one). A title that is empty after that, or
+longer than the cap, is refused with `400` rather than silently truncated.
+
+Who may rename: the chat's creator always, and anyone who can edit the agent for
+anyone else's chats — the same gate as `chat delete`.
+
+```bash
+crewship chat rename c_abc123 "Refactor the queue worker"
+crewship chat rename c_abc123 "Audit pass" --agent atlas
+crewship chat rename c_abc123 "Audit pass" --format json
+```
+
+Human output is `Chat <chat-id> renamed to "<title>".` — the title in the message
+is the **stored** one, so normalisation is visible. `--format json` / `yaml` /
+`ndjson` emit `{"id":"<chat-id>","title":"<stored title>"}`.
+
+### `chat steer <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-m`, `--message <text>` | (required) | Steering message text. The text is scanned for prompt-injection before it is accepted. |
+
+The message POSTs to `POST /api/v1/chats/{chatId}/steer`. If a run is in flight, the message is held and applied on the next turn rather than interrupting the running one (live mid-turn injection is a planned follow-up).
+
+```bash
+crewship chat steer c_abc123 --message "focus on the auth bug first"
+crewship chat steer c_abc123 -m "use the staging DB, not prod"
+```
+
+### `chat export <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-o`, `--output <file>` | stdout | Write the Markdown to this file, atomically (an interrupted export leaves no half-written file). |
+
+The document is the one the web chat's Export dialog downloads: a
+`# Conversation with <agent>` title and `Exported <time>` stamp, your messages
+under `## You`, the agent's under `## <agent>` with thinking quoted as
+`> _Thinking:_` and each tool call as `` > _Tool:_ `name` ``. Tool results are
+not exported, as in the dialog. Reads the same 500 messages as `chat <chat-id>`.
+
+```bash
+crewship chat export c_abc123 -o incident.md
+```
+
+### `chat retry <chat-id>`
+
+Retry resends **your** latest message: the newest user turn whose
+`author_user_id` is the authenticated caller (from
+`GET /api/v1/auth/cli-token/validate`, which answers for both CLI tokens and
+browser-login sessions). Turns by other members of a group chat are skipped.
+A turn without an author predates group-chat attribution; it is retried only
+when the server reports the chat as your own private chat (`visibility:
+"private"` and `created_by_caller: true` on `GET /api/v1/agents/{id}/chats`).
+Otherwise — a group chat, someone else's private chat you can read through
+your role, or a server that does not report ownership — retry refuses and asks you
+to send the message again with `crewship run --chat <chat-id>`.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--no-stream` | `false` | Wait for completion and print only the final text. |
+| `-q`, `--quiet` | `false` | Only the agent's text; no stderr chatter. |
+| `--markdown` / `--no-markdown` | config | Force or disable markdown styling. |
+| `--agent <slug-or-id>` | from the transcript | Override the agent the send goes to. |
+
+Sends the chat's last user message again — the web chat's Regenerate. The
+stored transcript keeps the earlier answer; this is a new turn. If the message
+was sent with a Page, the server's appended snapshot is stripped and the Page
+is requested again by slug, so access is re-checked and the snapshot is fresh.
+An ask-form envelope is not resent: its submission id belonged to the original
+send. Restricted chats refuse it (their history is immutable). A saved native
+Craft instruction is refused too: it runs only through `craft task start`, so
+retry stops rather than fall back to an earlier message.
+
+### `chat edit <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-m`, `--message <text>` | (required) | The replacement text. |
+| `--no-stream` | `false` | Wait for completion and print only the final text. |
+| `-q`, `--quiet` | `false` | Only the agent's text; no stderr chatter. |
+| `--markdown` / `--no-markdown` | config | Force or disable markdown styling. |
+| `--agent <slug-or-id>` | from the transcript | Override the agent the send goes to. |
+
+The web chat's Edit and resend: the corrected text is sent as a new message
+with no metadata — a form envelope that described the original answers would
+be false about edited text. The stored transcript keeps the original turn.
+
+```bash
+crewship chat retry c_abc123
+crewship chat edit c_abc123 -m "use the staging database, not prod"
+```
+
+### `chat answer-again <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
+| `--idempotency-key <key>` | generated per attempt | Reuse the original target and revision for this key within 24 hours. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again`. Unlike
+`chat retry`, which sends a new turn, the server replaces the last answer and
+keeps it readable as an earlier version (`GET …/messages?versions=1`). Files
+or actions from the earlier answer stay as they are. The command reads the
+chat's `revision` first and sends it as `expected_revision`: a chat that
+changed in between answers `409 conversation_changed` and nothing is rerun.
+Other refusals are `409` too, with `reason` `not_last_turn`, `run_active`,
+`unsupported_turn` or `unsupported_chat`. The new answer streams to the chat;
+follow it with `crewship chat stream <chat-id>`.
+
+| Outcome | Exit | `--format json` |
+| --- | --- | --- |
+| Accepted | `0` | `{"status":"accepted","kind":"answer_again","run_id":…,"superseded_message_ids":[…],"revision":…}` |
+| Refused | `1` | error envelope with the HTTP status |
+| Outcome unknown | `1` | recovery instructions |
+
+#### Recovering an uncertain answer or edit
+
+If `chat answer-again` or `chat edit-last` reports `chat outcome unknown`,
+inspect the chat first. To retry within 24 hours of the original attempt,
+repeat the identical command on the same machine with the same CLI config,
+server, workspace and account. Keep the same edit text and any explicit
+`--agent` or `--idempotency-key`. If you omitted the key, omit it again.
+The CLI reuses the saved key, message or turn, and revision even after you
+sign back in. It stops before submitting if it cannot verify your account.
+
+If the saved attempt no longer matches or the window has expired, inspect
+the chat history before proceeding. A different key starts a new attempt
+and can run the agent again.
+
+### `chat edit-last <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-t`, `--text <text>` | (required) | The replacement text. |
+| `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
+| `--idempotency-key <key>` | generated per attempt | Reuse the original target and revision for this key within 24 hours. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last` for your last
+message. The old message and its answer stay readable as an earlier version.
+A Page the message was sent with is attached again and resolved fresh; a
+message with Sheet references cannot be edited (send a new message instead).
+Refusals and output are those of `chat answer-again`, with `kind` `edit_last`.
+
+```bash
+crewship chat answer-again c_abc123
+crewship chat edit-last c_abc123 --text "use the staging database"
+```
+
+### `crewship chat document-access <chat-id>`
+
+Inspect the current document grants and verified task permissions visible to
+you in this chat. The command reads the current state without changing grants.
+
+### `crewship chat run-preflight <chat-id>`
+
+Check who would pay for the configured agent's next run, which budgets apply,
+and which approval gate the server predicts. This read starts no run and
+reserves no budget.
+
+```bash
+crewship chat document-access c_abc123 --format json
+crewship chat run-preflight c_abc123 --format json
+```
+
+### `chat context <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | from the chat | Override the chat's agent. |
+
+Prints the chat's newest context report — the history response's `context`:
+the estimated prompt size against the model's window, and how many older
+messages the agent read in full, as a summary or not at all — and, when one
+was kept, the summary itself from
+`GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary`. A summary
+withheld by strict content privacy is reported as not available. With
+`--format json` it prints `{"chat_id":…,"context":{…},"summary":{…}}`.
+
+```bash
+crewship chat context c_abc123
+```
+
+### `chat state <chat-id>`
+
+Reads `run_state` from `GET /api/v1/chats/{chatId}/messages`, the same
+server-confirmed state the web chat shows above the composer. `status` is
+`running`, `completed`, `stopped`, `interrupted` or `idle`. A stopped or
+interrupted run carries `interrupt_cause` (`server_restart`, `runtime_lost`,
+`timeout`, `container_stopped` or `stopped_by_person`), `interrupted_at` and,
+for a person's stop, `stopped_by` (that person's user id). `partial_saved` is
+`true` when the cut-off answer was kept. `--format json` prints
+`{"chat_id": …, "run_state": {…}}`.
+
+A turn the server lost track of (a restart while its runtime may still
+exist) is never reported as finished. Its work item waits for
+reconciliation, `run_state` carries `held_reason: needs_reconciliation` and
+`work_id`, and the command names what to run:
+
+```bash
+crewship chat state c_abc123
+# The last run is not finished: the server lost track of it (run msg_…) and work item w_… waits for reconciliation, holding this chat and its agent. Check it with `crewship work get w_…`. The person who sent its message or a workspace admin can stop it with `crewship chat stop c_abc123`.
+```
+
+A message sent to an agent or chat held this way is refused with that work
+item, not with "send it again once the agent is free". The refusal names only
+commands its sender can run: `crewship chat stop` for the person who sent the
+held turn's message, and for anyone else who may stop it; for a restricted
+workflow's item, which only workspace admins can read, it asks for an admin.
+
+```bash
+crewship chat state c_abc123
+# The last run was stopped by user u_7f2c at 2026-12-03 10:02 (run run_9f2a). The partial answer was saved.
+```
+
+### `chat queue list <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
+
+A message sent from the web chat while the agent is still answering, or
+while the agent is busy in another chat, an assignment, a routine step, a
+webhook or a schedule, waits in the chat's queue (at most 20) and runs when
+the agent is free, oldest waiting chat first; after a stop the queue pauses
+until someone sends a queued message now. The command sends `queue_list` over
+the WebSocket and prints the `queue_updated` snapshot: `ID`, `POS`, `STATE`
+(`queued`, `paused`, or `starting` for the item being handed to the agent),
+`FROM` (user id) and the message. When the agent is busy in another chat
+and the sender opted in to queueing, the message waits here too and starts
+when the agent is free.
+
+Under the table the command explains what holds the queue:
+
+- `held_reason` `model_credential_missing`: queued messages run after the
+  chat's message that waits for a model credential. `crew_capacity` or
+  `server_capacity`: they wait for a free place in the crew or on the server.
+- A paused item's `not_run_reason`: `authority_revoked` (its author lost
+  access), `authority_required` (its author must confirm access again) or
+  `author_busy` (its author's previous message was still running).
+- A paused queue: run `chat queue send-now` to continue.
+- Messages saved while the agent had no usable model credential; they run
+  once one is added.
+
+`--format json` prints the snapshot (`chat_id`, `items` with
+`client_message_id` when the sender gave one and `not_run_reason` on an item
+that paused because it could not run as its author, `paused`, `held_reason`
+only while the queue is held, `credential_waits`). A restricted member's chat has no queue. See
+[Several people, one agent](/guides/multi-user-chat).
+
+### `chat queue remove <chat-id> <item-id>`
+
+Alias: `chat queue cancel`.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
+
+Sends `queue_remove` and waits for the private `queue_action_result`. Only the
+person who queued a message can remove it; another member's item fails with
+`only the person who queued message … can remove it or send it now`, an item
+already sent or removed with `… is not in chat …'s queue`.
+
+### `chat queue send-now <chat-id> <item-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
+
+Sends `queue_send_now`: the message moves to the front of the queue, and a
+paused queue continues. When the chat is idle it starts at once
+(`"started": true` in `--format json`); otherwise it runs when the current
+run ends. Same author rule and errors as `chat queue remove`.
+
+```bash
+crewship chat queue list c_abc123
+crewship chat queue cancel c_abc123 cq_0f3a
+crewship chat queue send-now c_abc123 cq_0f3a --format json
+```
+
+### `chat memory remember <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--since-last-save` | `false` | Read only what was said since the last save from this chat (`last_saved_at` of `chat memory saves`). |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+| `--timeout <duration>` | `15s` | How long to wait for the server to take the request. |
+
+Sends the message `Remember from this chat` with the metadata
+`memory_review` (`{"scope": "all"}` or `{"scope": "since", "since": …}`) over
+the WebSocket, as the web chat's **+ → Remember from this chat** does. The
+agent reads the chat and answers with the `propose_memory` tool; it writes
+nothing. Read the answer with `chat memory proposal`. Without anything saved
+from the chat yet, `--since-last-save` fails and names the whole-chat form.
+
+### `chat memory proposal <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--proposal <id>` | newest | Show this suggestion (`mp_…`) instead of the newest. |
+
+Reads the chat's history (`GET /api/v1/chats/{chatId}/messages`) and prints
+the agent's `propose_memory` result: the suggestion id and one numbered line
+each with its destination (`agent`, `you` or `crew`). A line that looks like a
+secret is shown as `(looks like a secret; never saved)`. `--format json`
+prints `chat_id`, `message_id`, `status`, `proposal_id` and `items`
+(`text`, `destination`, `secret`).
+
+### `chat memory save <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--proposal <id>` | newest | Save this suggestion instead of the newest. |
+| `--only <lines>` | all | Save only these line numbers, comma-separated. |
+| `--to <line>=<agent\|you\|crew>` | as suggested | Move a line to another destination. Repeatable. |
+| `--edit <line>=<text>` | — | Replace a line's text. Repeatable. |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves` with the
+chosen lines. `agent` lines go to the agent's memory, `crew` lines to the
+crew's memory and `you` lines to your own notes (About you; refused with
+`personal memory is off` when you turned personal memory off). Secret-looking
+lines are never sent, and the server checks edited lines again. The
+operation id is the suggestion id, so a retry writes nothing twice; after an
+Undo the next save uses `<id>~1`, `<id>~2`… and writes again. A suggestion
+that is already saved is refused until you undo that save. Prints the save
+id and what went where; `--format json` prints the save.
+
+### `chat memory saves <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+
+`GET …/memory-saves`: the last 20 saves from the chat, newest first, with
+`SAVE`, `STATE` (`saved` or `undone`), what went where and when.
+`--format json` prints `{"saves": […], "last_saved_at": …}`.
+
+### `chat memory undo <chat-id> <save-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | auto | Override the chat's agent. |
+
+`DELETE …/memory-saves/{saveId}` removes exactly the lines that save added; a
+line that was already in memory before it stays. Undoing twice is harmless.
+
+```bash
+crewship chat memory remember c_abc123
+crewship chat memory proposal c_abc123
+#   1. [agent] The weekly report goes out on Mondays at 8:00.
+#   2. [you] Pavel prefers tables over prose.
+crewship chat memory save c_abc123 --to 2=crew
+crewship chat memory undo c_abc123 cms_0f3a91c2
+```
+
+### `chat start <agent-slug-or-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-t`, `--text <text>` | — | The first message. Without it the chat is only prepared. |
+| `--file <path>` | — | Attach a file (repeatable up to eight times, subject to the upload limits under `chat attach`). |
+| `--request-id <id>` | new per call | Retry an earlier start: the same id returns the same chat. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the first message (`state: queued`, with its `item_id`) instead of saving it unrun. |
+
+Sends `POST /api/v1/agents/{agentId}/chats/start` (JSON, or multipart with
+files): the chat is created, the files attached and the first message sent as
+one step. The request id is printed on stderr; a retry with it returns the
+same chat (`replayed: true`) instead of creating another. The request id is
+also the message's `client_message_id`: a retry whose first message the
+server already accepted answers that message (`duplicate: true`) and sends
+nothing again, also after it ran. Restricted members
+get `403 restricted_member` and start chats with `crewship run`. With
+`--format json` it prints the start result (`chat_id`, `state`,
+`message_id`, `item_id`, `duplicate`, `attachments`). With `--queue-if-busy` a busy agent
+answers `state: queued`; the message runs once the agent is free and can be
+removed with `crewship chat queue remove`.
+
+Without `--queue-if-busy` the command does not ask for the chat queue. When
+the agent is busy with other work, the message is saved but not run (`state: "not_run"`) or the
+request is refused with `409 agent_busy`; the web New chat page instead gets
+the message queued (`202`, `state: "queued"`). When the agent is free but the
+server has no run place left (`max_concurrent_runs` or the crew limit), the
+request is refused with `429 server_capacity` (exit `6`, rate limited) or the
+saved message's note names the full server; `--queue-if-busy` queues it.
+
+```bash
+crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
+```
+
+If the connection drops, repeat the start with the same agent, message,
+files and options. Copy the `--request-id` from the error. Keep that ID
+also when a message is still being sent (`409 in_progress`) or the server
+has created the chat but has no free slot (`429`). For example,
+if the ID was `cli-42ac`, retry the command above with
+
+```bash
+crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx --request-id cli-42ac
+```
+
+### `chat stop <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--wait` | `false` | Stay connected until the server privately confirms cancellation of this request. |
+| `--timeout <duration>` | `30s` | With `--wait`: exit non-zero if no confirmation arrives within this long. |
+
+In a restricted member's chat, which has no WebSocket, the command sends
+`POST /api/v1/chats/{chatId}/restricted-run/stop` instead. The server answers
+once your run has ended, so the stop is always confirmed; with no run of yours
+in progress it exits `1`.
+
+Targets an ordinary human chat send registered on this session. Native Craft
+and Mooring tasks have separate work lifecycles and cancellation controls;
+sharing a chat ID does not make those tasks part of `chat stop`.
+
+Sends `cancel_message` over the WebSocket, the frame the chat's Stop button
+sends. Without `--wait` it returns as soon as the server has taken the stop, and
+waits at most 20 seconds for that answer. When nothing is running in the chat it
+says so and exits `0`; when a run is in progress that you cannot stop, it exits
+`1`. The server scopes a cancel to its sender: it stops a run **you** started on
+that chat — from this terminal, another one or a browser tab. The CLI sends a
+unique request ID; the server acknowledges it (`cancel_accepted`) and answers
+with a private `cancel_result` once that exact run has ended (see the [WebSocket
+reference](/api-reference/websocket)). Another member's `done`, a naturally
+completed run, a server shutdown or a missing run cannot confirm a stop.
+
+**A reply left behind by a server restart.** If a restart interrupted a reply
+and no live run answers for the chat, `chat stop` stops that reply. The person
+who started it can do this, and so can a workspace OWNER or ADMIN who is not a
+Guest. Once the agent's process is confirmed gone, the chat shows that the reply
+was interrupted and the agent is free for the next message. The server also
+closes such a reply on its own at start, when it can confirm the process is
+gone.
+
+For protected output capture, a recorded `execution_cancelled` result also
+requires proof that the exact execution's process tree stopped (or its
+container is authoritatively gone). A stopped leader or exit 137 alone does
+not confirm cancellation.
+
+**When the stop does not end the run.** The error says which case it is: the
+stop did not reach the agent, stopping this agent is not verified with the
+server's container runtime, or the stop could not be confirmed. The
+agent and commands it started may then still be working; run `chat stop` again
+or read `chat state`. When the agent has stopped but a command or
+routine step it had started could not be stopped, the command exits `0` and
+prints a note: that work may still finish, with its effects.
+
+**Server requirement.** Confirmation needs a server with the
+`cancel_accepted`/`cancel_result` protocol (this release or later). Against an
+older server the stop still works, but nothing confirms it. Without `--wait` the
+command says after 20 seconds that the server did not answer, and exits `1`.
+With `--wait`, when the run's
+`done` arrives and the server has not acknowledged the request within a few
+seconds, the command reports `run ended; cancellation not confirmed by server
+(server too old?)` and exits **10**. `crewship run` stopped with Ctrl-C or
+SIGTERM degrades the same way: it keeps the output, prints
+`[ended — stop not confirmed]` and exits 10.
+
+| Outcome | Exit | `--format json` |
+| --- | --- | --- |
+| Stop confirmed | `0` | `{"chat_id": …, "status": "stopped"}` |
+| Server took the stop, without `--wait` | `0` | `{"chat_id": …, "status": "requested"}` |
+| Nothing was running in the chat, without `--wait` | `0` | `{"chat_id": …, "status": "not_running"}` |
+| Server did not take the stop or did not confirm it, the connection was lost, or no answer came in time | `1` | error envelope |
+| Run ended, server did not confirm (older server) | `10` | error envelope |
+
+```bash
+crewship chat stop c_abc123
+crewship chat stop c_abc123 --wait
+```
+
+### `chat stop-handed <work-id>`
+
+Stops one piece of work that the agent of a chat handed to another agent, and
+nothing else that agent does (`POST /api/v1/assignments/{assignmentId}/stop`).
+`chat stop` prints the ID of each one that is not finished. Work that waits
+never starts; a running agent may take a moment to end. Needs `MANAGER` or
+above. Work that belongs to an issue is refused; use `crewship issue stop`.
+
+```bash
+crewship chat stop-handed a_abc123
+```
+
+### `chat stream <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--follow` | `false` | Keep the stream open past the run's terminal event, so the next run on the same session streams too. Without it the command exits when the run finishes. |
+| `--last-seq <n>` | `0` | Resume after this sequence number. Use the `last_seq` value from a previous run's `stream.end` frame. |
+| `--idle <seconds>` | `0` (server default, 300s) | Give up after this long with no event. Heartbeats do not reset it. `0` selects the server default rather than disabling the bound. |
+| `--quiet` | `false` | Suppress the stderr chatter (thinking, tool calls, status). The run's text still goes to stdout. |
+
+Reads `GET /api/v1/chats/{chatId}/stream`. The run's text lands on **stdout** and
+nothing else does, so `crewship chat stream c_abc123 > reply.md` captures the
+reply and only the reply; thinking, tool calls and stream notices go to stderr.
+A run that ends in an error exits non-zero.
+
+Only a workspace-scoped token is needed — **not** a selected workspace. The route
+resolves tenancy from the chat itself, so `CREWSHIP_TOKEN` plus a chat id is enough.
+
+Any run that has a chat can be watched this way — a chat message, `crewship run`,
+`crewship ask`, a routine's `agent_run` step, a webhook trigger or a scheduled
+agent. A run executed with no chat row has no session channel to attach to, and a
+delegated sub-agent's output is reported as part of the delegating agent's turn
+rather than as a stream of its own.
+
+Besides text, thinking and tools, the human renderer prints one stderr line for
+each other session event: the human's own line (`[user] …`), the run summary
+(`[summary] $… · … tokens`), a busy bounce (`[busy]`, or `[server full]` when the server had no run place), an environment build, a refused
+form, and delegation, escalation, peer-query and port-exposure progress
+(`[delegated] → lucy · …`, `[escalation] from lucy · …`). Unknown types are
+named under `-v`.
+
+`--format ndjson` (or `json`) switches to passthrough: every server frame is
+printed verbatim, one JSON object per line. That is the mode to script against.
+
+```bash
+crewship chat stream c_abc123
+crewship chat stream c_abc123 --follow
+crewship chat stream c_abc123 --format ndjson | jq -r 'select(.type=="text").content'
+```
+
+If the connection drops mid-run the command reconnects on a bounded backoff and
+resumes from the last sequence number it printed, so a blip neither loses nor
+duplicates output. Full frame reference: [Watching agent runs](/guides/watching-agent-runs).
+
+### `chat participants add <chat-id> <user-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--role <member\|owner>` | `member` | Role to grant the participant. Any value other than `owner` is stored as `member`. |
+
+The command fails for a chat that was used for a private artifact. Such a chat has
+to stay private. Start a new chat to work together.
+
+## `crewship chat create <agent-slug-or-id>`
+
+Create a chat session on an agent without sending it a message. Calls
+`POST /api/v1/agents/{agentId}/chats` with `origin: CLI`; the session starts
+empty and `ACTIVE`.
+
+Every other way to get a session — `ask`, `run`, `routine iterate` — creates it
+on the way to a model call, so none of them can produce one on an instance with
+no provider credential. `chat create` needs none, which makes it the way to set
+up scripted fixtures and to exercise `chat stream`'s idle contract
+(`stream.open` → `stream.end` / `no_active_run`) on a workspace where nothing
+has ever run.
+
+The chat id goes to **stdout** in every format, so it can be captured directly:
+
+```bash
+CHAT=$(crewship chat create atlas)
+crewship chat stream "$CHAT" --idle 10
+crewship chat delete "$CHAT" --yes
+```
+
+| Format | Output |
+| --- | --- |
+| (default) | The chat id on stdout, plus `Chat <chat-id> created.` on stderr. |
+| `--format json` | `{"id":"<chat-id>","agent_id":"<agent-id>"}` |
+| `--format yaml` / `ndjson` | The same object as YAML / one JSON line. |
+| `--format quiet` | The bare chat id, nothing else. |
+
+## `crewship chat delete <chat-id>`
+
+Delete a chat session, its messages, and read cursors. The operation is
+irreversible and requires confirmation unless `--yes` is supplied. The agent
+is resolved automatically; use `--agent` to select it explicitly.
+
+```bash
+crewship chat delete c_abc123 --yes
+crewship chat delete c_abc123 --agent atlas
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--yes` | `false` | Skip the interactive confirmation prompt. |
+| `--agent <slug-or-id>` | (auto) | Override automatic chat-to-agent resolution. |
+
+Human output is `Chat <chat-id> deleted.` Machine output is
+`{"chat_id":"<chat-id>","status":"deleted"}` with `--format json` (or the
+equivalent YAML object with `--format yaml`).
+
+## `crewship chat react remove <chat-id> <message-id> <emoji>`
+
+Remove your emoji reaction from a message. Aliases are `rm` and `delete`.
+
+```bash
+crewship chat react remove c_abc123 msg_7a3b "👍"
+crewship chat react rm c_abc123 msg_7a3b "👍"
+```
+
+The command takes exactly the chat ID, message ID, and emoji; it has no
+command-specific flags. On success it prints
+`Removed <emoji> from message <message-id>.` Repeating the operation is safe
+because reactions are idempotent per chat, message, emoji, and user.
+
+## `crewship chat room`
+
+Workspace **rooms** are the human side of Chat: a DM is a fixed pair of
+people, a private *group* is a roster of people, and a *channel* is visible to
+the whole workspace and may have agents joined to it. They live on the
+`/api/v1/conversations` routes and their ids and message sequences are separate
+from the agent sessions every other `chat` subcommand takes — a room id is not a
+chat id. `chat room` and `chat rooms` are the same group.
+
+Rules that hold for every room command:
+
+- **Auth:** a login plus a selected workspace, like the rest of `chat`. Private
+  groups and DMs also require membership; a room you cannot reach answers
+  `404 conversation not found`, including the creator-only mutations, so a
+  refusal never reveals who else is in it.
+- **Machine output is the server's envelope.** `--format json` / `yaml` /
+  `ndjson` print the response verbatim — pagination cursors, `has_more`, job
+  states — and a `204 No Content` success prints `{"status":"ok"}`. The
+  default human format renders the same envelope as key/value rows, with `id`
+  first. `--format quiet` prints the first row's value only: the bare id for
+  `create`, `direct`, `get`, `send` and `continue`, but for `list`,
+  `messages`, `jobs`, `participants list`, `agents list`, `activity` and the
+  `204` commands it is the value of the first key in sorted order (`agents`,
+  `conversations`, `issues`, `jobs`, `messages`, `participants`, `status`) —
+  use `--format json` to script against those.
+- **Agents run only when mentioned.** Joining an agent to a channel gives it
+  the history when it is asked; only `send --mention-agent` queues work.
+  Plain `@name` in the text does nothing.
+- **Retries are by id.** `send` and `continue` take a `--client-id` you choose;
+  repeating the same request with the same id returns the original result
+  (`200`) instead of a duplicate, and the same id with *different* content is
+  refused with `409`.
+
+### `chat room list`
+
+```bash
+crewship chat room list
+crewship chat room list --limit 20 --offset 20
+crewship chat room list --q planning
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--limit <n>` | `100` | Page size, `1..100`. |
+| `--offset <n>` | `0` | Start offset. A full page's envelope carries a numeric `next_offset`; follow it until it is `null`. |
+| `--q <text>` / `--search <text>` | | Case-insensitive server-side search over room titles. The two spellings are the same filter; passing both is an error rather than a silent preference. |
+
+Calls `GET /api/v1/conversations`. Only rooms you can reach are listed:
+your DMs, the private groups you are in, and every channel in the workspace.
+
+### `chat room create`
+
+```bash
+crewship chat room create --title "Planning" --member usr_bob --member usr_carol
+crewship chat room create --title "Ops" --kind channel
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--title <text>` | (required) | Room title, 1–120 characters after trimming. |
+| `--kind <group\|channel>` | `group` | `group` is private to its roster; `channel` is visible to the whole workspace. |
+| `--member <user-id>` | (none) | Workspace user to include. Repeatable. You are included automatically. |
+
+Calls `POST /api/v1/conversations` and prints the new room (`201`). A member
+who is not in the workspace is refused with `404` — the same answer as a room
+you cannot reach, so the refusal does not confirm who is in the workspace.
+Creating a channel does not
+invoke any agent; use `chat room agents add` and then `chat room send
+--mention-agent`, both below.
+
+### `chat room direct <user-id>`
+
+```bash
+crewship chat room direct usr_bob
+```
+
+No command-specific flags. Calls `POST /api/v1/conversations/direct`. The
+first call creates the pair's DM (`201`); every later call from either side
+returns the same room (`200`) — there is never a second DM for the same two
+people, and its roster cannot be edited (`participants add` on a DM is a
+`400`; use `chat room continue`, below, to bring in a third person without
+exposing the DM's history). The target must be a *different*
+current workspace member.
+
+### `chat room get <room-id>`
+
+```bash
+crewship chat room get ROOM_ID
+crewship chat room get ROOM_ID --format json | jq .unread_count
+```
+
+No command-specific flags. Calls `GET /api/v1/conversations/{conversationId}`
+and prints the room: `id`, `kind`, `title`, `created_by`, `is_direct`,
+`last_sequence`, plus the caller's own `last_read_sequence`, `unread_count`
+and `muted`. A DM adds `direct_user_id`, `direct_user_name` and
+`direct_avatar_url` for the other person.
+
+### `chat room messages <room-id>`
+
+```bash
+crewship chat room messages ROOM_ID                          # the latest page
+crewship chat room messages ROOM_ID --before-sequence 101 --limit 50   # older history
+crewship chat room messages ROOM_ID --after-sequence 150     # catch up after a cursor
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--limit <n>` | `100` | Page size, `1..100`. The envelope's `has_more` says whether the page filled the limit. |
+| `--before-sequence <n>` | (unset) | Messages older than this sequence (must be positive). |
+| `--after-sequence <n>` | (unset) | Messages newer than this sequence; `0` starts at the beginning. |
+| `--follow` | `false` | Print the latest page (or, with `--after-sequence`, everything after that cursor), then each new message as it lands, one line per message (`#12 Ana: …`; `--format ndjson` prints each message object). New messages are announced on your own `user:<user-id>` channel as `conversation.updated`. Not with `--before-sequence`. Ctrl-C ends it with exit 0. |
+
+Calls `GET /api/v1/conversations/{conversationId}/messages`. The two cursor
+flags are mutually exclusive — the CLI refuses both before making a request.
+Messages within a page are in ascending sequence order and carry the server
+id, sequence, author, content, timestamp, retry id, structured mentions and
+kind; a system message (an agent joining, an activity event) is marked
+`source_kind=activity`.
+
+### `chat room send <room-id>`
+
+```bash
+crewship chat room send ROOM_ID -m "Deploy is green" --client-id deploy-note-1
+crewship chat room send CHANNEL_ID -m "Ava, check the queue" --client-id q-1 --mention-agent AGENT_ID
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-m`, `--message <text>` | (required) | Message text, at most 32768 UTF-8 bytes and not blank. |
+| `--client-id <id>` | (required) | Stable retry id, at most 128 bytes. Reuse it with the *same* content to retry after a lost response. |
+| `--mention-agent <agent-id>` | (none) | Joined agent to invoke. Repeatable (up to 10). This — not `@name` in the text — is what queues an agent job. |
+
+Calls `POST /api/v1/conversations/{conversationId}/messages` and prints the
+persisted message (`201`; a retry prints the original, `200`). Two different
+refusals: mentioning *any* agent in a group or DM, which cannot hold agents,
+is a `400`; mentioning an agent that is not joined to the channel is a `404`
+(the agent is treated as unreachable, like a room you are not in). The
+message is accepted before the
+agent has answered: watch `chat room jobs` for the reply's progress.
+
+### `chat room read <room-id>`
+
+```bash
+crewship chat room read ROOM_ID --sequence 175
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--sequence <n>` | (required) | The last message sequence you actually read. Nonnegative. |
+
+Calls `POST /api/v1/conversations/{conversationId}/read`. Your own cursor
+only, and it never moves backwards; nobody else's unread count changes. A
+sequence beyond the room's `last_sequence` is refused with `400` — the cursor
+can only point at a message that exists.
+
+### `chat room mute <room-id>`
+
+```bash
+crewship chat room mute ROOM_ID
+crewship chat room mute ROOM_ID --muted=false
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--muted` | `true` | Whether the room's inbox notifications are muted for you. Pass `--muted=false` to unmute. |
+
+Calls `POST /api/v1/conversations/{conversationId}/mute`. A notification
+preference, not membership — the room keeps counting your unread messages.
+
+### `chat room jobs <room-id>`
+
+```bash
+crewship chat room jobs CHANNEL_ID --format json | jq '.jobs[] | {agent_id, state, error}'
+```
+
+No command-specific flags. Calls
+`GET /api/v1/conversations/{conversationId}/agent-jobs` and prints
+`{"jobs":[…]}`: one entry per mention with `id`, `message_id`, `agent_id`,
+`state` (`pending` until the server picks it up), `assignment_id` once the
+work is running and `error` when it failed. This is how you tell "accepted"
+from "answered".
+
+### `chat room participants` — list, add, remove
+
+```bash
+crewship chat room participants list ROOM_ID
+crewship chat room participants add GROUP_ID usr_carol
+crewship chat room participants remove GROUP_ID usr_carol      # alias: rm
+```
+
+No command-specific flags. `list` calls
+`GET /api/v1/conversations/{conversationId}/participants` and prints
+`{"participants":[…]}` with `user_id`, `name`, `avatar_url`, `joined_at` and
+an informational `role`; for a channel this is the explicit roster, not a
+limit on who can read it.
+
+`add` and `remove` (`POST …/participants`, `DELETE …/participants/{userId}`)
+are **creator-only** — anyone else gets `404`. `add` grants the room's
+existing history and is idempotent. A DM refuses both (`400`), and the creator cannot be removed. Channel removal changes membership without revoking workspace-wide access. Reading, sending or muting a channel does not rejoin it.
+
+### `chat room agents` — list, add, remove
+
+```bash
+crewship chat room agents list CHANNEL_ID
+crewship chat room agents add CHANNEL_ID AGENT_ID
+crewship chat room agents remove CHANNEL_ID AGENT_ID           # alias: rm
+```
+
+No command-specific flags. `list` calls
+`GET /api/v1/conversations/{conversationId}/agents` and prints
+`{"agents":[…]}` with `agent_id`, `name`, `slug`, `joined_at` and avatar
+fields. `add` (`POST …/agents`) and `remove` (`DELETE …/agents/{agentId}`) are
+**creator-only** and **channels only** — a group or DM answers `400`. Joining
+posts a visible notice and gives the agent access to the channel's history
+when it is mentioned; it starts no work. Queued mention jobs re-check access
+before they run, so a removed agent does not answer from the queue.
+
+### `chat room activity <room-id>`
+
+```bash
+crewship chat room activity CHANNEL_ID
+crewship chat room activity CHANNEL_ID --issues=true --routines=false
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--issues` | (unset) | Publish future issue lifecycle events into the channel. |
+| `--routines` | (unset) | Publish future routine run lifecycle events into the channel. |
+
+With neither flag the command reads the settings
+(`GET /api/v1/conversations/{conversationId}/activity`); any workspace member
+who can see the channel may. To change them (`PUT`, **creator-only**) both
+flags must be given explicitly — setting only one is refused before any request
+is made. Both default to `false` on the server. Enabling starts with *future*
+events: nothing is backfilled, and the system messages it posts never queue
+agent jobs. A private group or DM has no activity settings (`400`).
+
+### `chat room continue <room-id>`
+
+```bash
+crewship chat room continue DM_ID --kind group --title "Planning" --member usr_carol --client-id planning-1
+crewship chat room continue PRIVATE_ROOM_ID --kind channel --title "Team and agent" --agent AGENT_ID --client-id channel-1
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--title <text>` | (required) | Title of the new room, 1–120 characters. |
+| `--kind <group\|channel>` | `group` | `group` needs a DM as the source and at least one `--member`; `channel` needs `--agent` and becomes workspace-visible. |
+| `--member <user-id>` | (none) | Additional workspace human. Repeatable; the source room's humans are kept. |
+| `--agent <agent-id>` | (none) | Agent to join the new channel. Joining does not run it. |
+| `--client-id <id>` | (required) | Stable retry id, at most 128 bytes. |
+
+Calls `POST /api/v1/conversations/{conversationId}/continue` and prints the
+new room (`201`; the same request retried prints the same room, `200`). The
+source is left exactly as it was and **its messages are never copied**: a
+group continuation starts empty, a channel continuation holds only the
+agent-joined notice. Inviting an agent into what started as a private
+discussion therefore always means choosing a new, workspace-visible channel on
+purpose. Mixing the two shapes — an `--agent` on a group, or no `--agent` on a
+channel — is refused before any request is made.
+
+## Examples
+
+### Print a transcript
+
+```bash
+crewship chat c_abc123
+crewship chat c_abc123 --no-markdown
+crewship chat c_abc123 --format json | jq '.[] | {role, content}'
+crewship chat c_abc123 --since 24h
+```
+
+### List an agent's recent chats
+
+```bash
+crewship chat list daniel
+# ID            TITLE                                 KIND      STATUS    MSGS  UNREAD  LAST ACTIVITY
+# c_abc123      Refactor the queue worker             direct    active    14    2       2026-05-19 14:02
+# run_9f2a1c    Daily digest · summarize              routine   active    2     -       2026-05-19 09:18
+```
+
+Rows are ordered by `LAST ACTIVITY` (newest message, not creation time). `UNREAD` counts messages you haven't seen — your own don't count; `-` means fully read.
+
+`KIND` is the one to read first, because an agent's chats are not all the same thing. Four writers land in this list:
+
+| Kind | Written by | Where it lives in the console |
+| --- | --- | --- |
+| `direct` | you, from the console or `crewship run` / `crewship ask` | the Direct scope of the conversations column |
+| `routine` | a routine — **one chat per step** — plus cron and webhook dispatches | the Routines scope, and [/routines](/guides/automations) |
+| `issue` | an issue starting work (a `MISSION`-mode chat) | the Issues scope, and /issues |
+| `agent` | one agent delegating to another | the Routines scope, badged as a delegation |
+
+On a busy agent the `routine` rows outnumber the rest by an order of magnitude — a five-step nightly routine writes 150 a month — so `--kind` is usually what you want:
+
+```bash
+crewship chat list daniel --kind direct           # the ones you opened
+crewship chat list daniel --kind routine          # what ran on its own
+crewship chat list daniel --kind direct,issue     # comma-separates
+crewship chat list daniel --kind direct --limit 10 # the ten most recent, then --offset 10 for the next ten
+```
+
+The filter runs **in the query, before the server's page limit**, which is the point of it: narrowing after the fact narrows a page routine rows have already filled. Omitted, every kind is listed — `--kind` narrows, it never reorders.
+
+Casing and stray separators are forgiven (`--kind ALL`, `--kind "direct,"`), but a value with no kind in it at all — `--kind ,` — is an **error** rather than silently meaning "everything". A filter that fails open hands back the mixed list you were trying to escape while you believe you narrowed it. Naming `all` alongside a kind is refused for the same reason.
+
+The raw provenance token is still on the wire as `origin` (`UI`, `CLI`, `WEBHOOK`, `CRON`, `ROUTINE`, `AGENT`); `--output json` carries both it and `kind`. Use `origin` when you specifically want to tell a `crewship run` session from a browser one — handy when grep-ing for terminal sessions to attach a file to.
+
+### Catch up on a reply you missed
+
+```bash
+crewship chat list daniel            # UNREAD column shows what's waiting
+crewship chat c_abc123 --since 24h   # read the tail of the transcript
+crewship chat read c_abc123          # clear the badge + inbox notification
+```
+
+### Attach a file
+
+```bash
+crewship chat attach c_abc123 ./diagram.png
+crewship chat attach c_abc123 ./logs.tar.gz --agent daniel
+```
+
+### List and remove a chat's files
+
+```bash
+crewship chat attachments list c_abc123
+# ID                    FILENAME       SIZE    SHA256        AGENT PATH                                                  CREATED
+# cml9x2k4p0001qz8f     evidence.pdf   184320  9f2a1c7d4b30  /output/daniel/attachments/c_abc123/cml9x2k4p0001qz8f/evidence.pdf   2026-08-13 09:41
+# cml9x8b2r0002qz8f     evidence.pdf   201114  1d77e0a95c62  /output/daniel/attachments/c_abc123/cml9x8b2r0002qz8f/evidence.pdf   2026-08-13 10:02
+
+crewship chat attachments delete c_abc123 cml9x2k4p0001qz8f --yes
+```
+
+Two files with the same name are two attachments with two checksums and two paths — which is the point of the id segment. Use `--format json` when you want the full digest to compare against what an agent reported reading.
+
+Pass `--agent` when the auto-lookup is ambiguous (the chat lives on more than one agent in your visible set) or when you've already pre-resolved the slug.
+
+### Open a chat file as a document
+
+```bash
+crewship chat attachments open-document c_abc123 cml9x8b2r0002qz8f --yes
+# Opened chat-cmla0f3q20004qz8f (gridcraft, ready).
+
+crewship chat attachments share-document c_abc123 cml9x8b2r0002qz8f --yes
+# Shared chat-cmla0f3q20004qz8f (gridcraft, ready).
+
+crewship chat craft-confirmation c_abc123 cfm_0123abcd --confirm
+# cfm_0123abcd: Delete pages 3-5 of Contract.pdf (confirmed, expires 2026-12-17T21:40:00Z).
+```
+
+### React to a message
+
+```bash
+crewship chat react add c_abc123 msg_7a3b "👍"
+crewship chat react list c_abc123 msg_7a3b
+# EMOJI  COUNT  MINE
+# 👍     2      yes
+crewship chat react rm c_abc123 msg_7a3b "👍"
+```
+
+Server-side reactions are idempotent per `(chat, message, emoji, user)` — `add` and `remove` can be called blindly without first checking `list`.
+
+### Manage group-chat participants
+
+```bash
+crewship chat participants add c_abc123 usr_42            # promotes to group
+crewship chat participants add c_abc123 usr_42 --role owner
+crewship chat participants list c_abc123
+crewship chat participants list c_abc123 --format json
+crewship chat participants remove c_abc123 usr_42
+```
+
+Adding the first participant flips the chat to group visibility, after which the agent only replies when @mentioned. Mutations require the caller to be the chat owner or a workspace `OWNER`/`ADMIN` — otherwise the server returns `403`. Adding a user who isn't in the workspace returns `400 user is not a member of this workspace`, and removing the chat owner returns `400 cannot remove the chat owner`.
+
+## Common errors
+
+- **`chat <id> not found in any agent's recent sessions`** — `chat attach` auto-lookup walked every visible agent and didn't find the chat. Pass `--agent` to short-circuit the search.
+- **`bad --since: ...`** — the value isn't a Go duration (`1h`, `24h`) or an RFC 3339 timestamp.
+- **`open <path>: no such file or directory`** — `chat attach` couldn't open the local file.
+
+## See also
+
+- [`crewship run`](/cli/run) — start an agent run (creates the chat).
+- [`crewship ask`](/cli/ask) — one-shot prompt (also creates a chat, tagged `origin=CLI`).
+- [`crewship session`](/cli/session) — browser session management, unrelated noun.
+- [Conversations API](/api-reference/conversations) — the underlying endpoints.
+
+## crewship chat share
+
+Read-only sharing of one direct human chat. A share grants ongoing user/assistant
+text, including future messages until expiry or revocation. It does not grant
+workspace membership, files, tool output, streams, or agent execution.
+
+### crewship chat share create
+
+```bash
+crewship chat share create <agent> <chat-id> --ttl 24h --format json
+```
+
+The chat creator or current workspace OWNER/ADMIN can create a share.
+`--ttl` is a Go duration between `1s` and `168h`, default `24h`. JSON output is
+`{share, token}` (YAML is also supported). The token is shown only once. Keep it
+private and send it separately from the share ID through a trusted channel.
+
+### crewship chat share list
+
+```bash
+crewship chat share list <agent> <chat-id> --format json
+```
+
+Lists metadata as `{shares: [...]}`, including expiry and revocation, without
+tokens. Requires the same current sharing authority as creation.
+
+### crewship chat share revoke
+
+```bash
+crewship chat share revoke <agent> <chat-id> <share-id>
+```
+
+Invalidates the token on the next read request. Already received copies cannot
+be recalled. Removing the issuer's membership also invalidates future reads.
+
+### crewship chat share read
+
+```bash
+crewship chat share read <share-id> --server https://crewship.example --token-stdin
+```
+
+`--token-stdin` is required: provide the token on standard input, then end input.
+An explicit `--server` is required. This command ignores the normal profile's
+credential and workspace. Do not put tokens in command arguments or URLs.
+Output is `{messages: [...]}` as JSON (or YAML). Only user/assistant text is
+included. Recipients can alternatively enter the ID and token at `/shared-chat`.
+
+The management API is `GET`/`POST /api/v1/agents/{agentId}/chats/{chatId}/shares`
+and `DELETE /api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId}`. The reader
+uses `GET /api/v1/shared-chats/{shareId}/messages` with a dedicated share bearer.
+
+## Issue proposals
+
+```bash
+crewship chat proposal list <chat-id> [--cursor opaque] [--watch]
+crewship chat proposal show <chat-id> <proposal-id>
+crewship chat proposal edit <chat-id> <proposal-id> --file proposal.json --version 1 --idempotency-key edit-1
+crewship chat proposal confirm <chat-id> <proposal-id> --version 2 --idempotency-key confirm-1
+crewship chat proposal discard <chat-id> <proposal-id> --version 1 --idempotency-key discard-1
+```
+
+Edit files contain `title` and the complete `items` array. Retain stable item IDs;
+set `selected: false` to exclude an item. Every mutation requires the version
+explicitly reviewed and a stable key. After an unknown network outcome, repeat
+exactly the same command and key. A changed body with the same key returns 409.
+A stale version returns 409 with the currently authorized card; review it before
+using a new key/version. Accepted/discarded/expired cards are read-only.
+
+Confirmation creates the selected backlog issues atomically, attributed to the
+human reviewer with the immutable proposing agent/run/chat provenance. It does
+not directly start agent work. Existing workspace automations still apply.
+Existing issue creation rights apply to MEMBERs; proposing
+is not mandatory for their ordinary issue commands. Guests and restricted members
+cannot access this surface. See [proposal API](/api-reference/conversations#issue-proposals).
+
+Agents use the same executable with their verified sidecar token, without a
+human login/profile:
+
+```bash
+crewship chat proposal propose --file proposal.json --idempotency-key agent-plan-1
+crewship chat proposal revise <proposal-id> --file proposal.json --version 1 --idempotency-key agent-revision-1
+```
+
+`CREWSHIP_AGENT_TOKEN` must be supplied by the runtime. These commands call the
+loopback sidecar (`--sidecar` defaults to `http://127.0.0.1:9119`), which derives
+the host identity from that token. They cannot confirm work. A revision belongs
+to the original proposing agent and chat, uses a freshly admitted run, and
+preserves the source expiry and original run/trigger provenance.
+Late edit retries after a later revision or terminal transition return the current
+authorized card, preserving the original operation receipt; confirmation retries preserve
+the original accepted outcome and Issue IDs.
+
+### crewship chat proposal list
+
+| Flag | Meaning |
+| --- | --- |
+| `--cursor` | Opaque `next_cursor` from the preceding page. |
+| `--watch` | Print the list, then again whenever the chat's cards change (`chat-hints:<chat-id>`). Ctrl-C ends it with exit 0. |
+
+### crewship chat proposal propose
+
+| Flag | Meaning |
+| --- | --- |
+| `--file` | JSON file containing the proposal title and complete items array. Required. |
+| `--idempotency-key` | Stable operation key retained for retries. Required. |
+| `--sidecar` | HTTP loopback origin; defaults to `http://127.0.0.1:9119`. |
+
+### crewship chat proposal revise
+
+| Flag | Meaning |
+| --- | --- |
+| `--file` | JSON file containing the replacement title and complete items array. Required. |
+| `--version` | Existing proposal version reviewed by this agent turn. Required. |
+| `--idempotency-key` | Stable revision key retained for retries. Required. |
+| `--sidecar` | HTTP loopback origin; defaults to `http://127.0.0.1:9119`. |
+## Source-backed decisions
+
+[`crewship chat decision`](/cli/chat-decision) lists, shows and answers existing
+TEXT information requests. Use the reviewed source version and preserve the
+operation key across uncertain retries. These commands share the authoritative
+source with Inbox and cannot approve workflows, credentials or entire runs.

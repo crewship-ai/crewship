@@ -1,0 +1,1 @@
+- If the connection drops while you pass editing to someone else or stop editing, the editor checks who can edit before asking you to try again.

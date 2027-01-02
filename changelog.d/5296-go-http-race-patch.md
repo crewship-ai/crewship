@@ -1,0 +1,1 @@
+- **HTTP server security fix (GO-2026-6859).** The Go update fixes the MaxBytesReader header race.

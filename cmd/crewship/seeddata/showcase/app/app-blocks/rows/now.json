@@ -1,0 +1,16 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "week",
+      "ifVersion": 0,
+      "value": {
+        "runs": 148,
+        "change": 12,
+        "closed": 31,
+        "planned": 35,
+        "share": 0.932
+      }
+    }
+  ]
+}

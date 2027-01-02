@@ -1,0 +1,901 @@
+---
+title: "WebSocket"
+description: "Real-time channels for log streaming, chat, events, and live updates."
+icon: "signal"
+stability: stable
+tag: Stable
+---
+
+Crewship pushes real-time updates — log streaming, chat token streams, and entity-change events — over a single token-authenticated WebSocket. Clients subscribe to typed channels (`workspace:{id}`, `session:{chatId}`, …); the server validates each subscription against database membership and fans state changes out to the subscribers. Most dashboard state arrives on the `workspace` channel, while a few high-fanout streams (chat, mission detail, files) use narrower channels.
+
+<Note>
+  Cost fields on this page are `OWNER` / `ADMIN` only. Other roles receive the same response with them left out — see [Who sees cost figures](/api-reference/paymaster#who-sees-cost-figures).
+</Note>
+
+<Note>
+  Connecting requires a short-lived JWT from `GET /api/v1/ws-token` (itself session- or CLI-authenticated). The token is sent as the first message after the connection opens, not a URL query parameter -- a `?token=` would leak into proxy/access logs, browser history, and Referer headers. It is validated only at that point; the connection stays authenticated afterward.
+</Note>
+
+## Connection
+
+```
+ws://<host>:8080/ws
+```
+
+### Authentication Flow
+
+1. Obtain a short-lived JWT token: `GET /api/v1/ws-token` (requires session or CLI auth)
+2. Open the WebSocket connection (no token in the URL)
+3. Send `{"type":"auth","token":"<jwt>"}` as the first message; the server validates it using the same JWT validator as the REST API and closes the connection if it's missing, invalid, or the underlying session was revoked
+4. After that, the token is no longer needed -- the connection remains authenticated
+
+Subscriptions and queued delivery recheck current account authority. A suspended or deleted account cannot subscribe or receive queued updates, including global, identity and channel-less protocol messages. Any non-null suspension value revokes access; database failures deny new subscriptions and delivery. Conversation channels additionally retain their live audience checks.
+
+The WebSocket server uses `golang.org/x/net/websocket` (not gorilla/websocket). Authentication is token-based. Inbound frames are capped at 64 KiB.
+
+<Warning>
+  The handshake validates the `Origin` header against the request `Host` (cross-site WebSocket hijacking protection). `localhost`/`127.0.0.1` origins are allowed outside production; in production (`CREWSHIP_ENV=production`) the origin host must match exactly.
+</Warning>
+
+---
+
+## Message Format
+
+All messages (client-to-server and server-to-client) are JSON.
+
+### Client Messages
+
+```typescript
+{
+  type: "subscribe" | "unsubscribe" | "ping" | "send_message" | "cancel_message",
+  channel?: string,
+  payload?: any
+}
+```
+
+### Server Messages
+
+```typescript
+{
+  type: string,
+  channel?: string,
+  payload: any
+}
+```
+
+---
+
+## Client Message Types
+
+### subscribe
+
+Subscribe to a channel for real-time events. Channel access is validated against workspace/crew membership in the database.
+
+```json
+{
+  "type": "subscribe",
+  "channel": "workspace:ws_abc123"
+}
+```
+
+If access is denied, the client does not get an error, and the server usually
+closes the connection. Subscribe only to channels the person may read. When the connection
+closes after a subscribe, reconnect without that channel.
+
+### unsubscribe
+
+```json
+{
+  "type": "unsubscribe",
+  "channel": "workspace:ws_abc123"
+}
+```
+
+### ping
+
+Keep-alive ping. The server also sends periodic pings every 30 seconds.
+
+```json
+{
+  "type": "ping"
+}
+```
+
+Server responds with:
+
+```json
+{
+  "type": "pong",
+  "payload": { "client_message_id_dedupe": true }
+}
+```
+
+`client_message_id_dedupe` says that this server recognises a repeated `client_message_id`. Repeat an unconfirmed `send_message` by yourself only when it is `true` on the current connection, and was on the server that got the message first. A server without it answers `"payload": null` and saves a repeat as a second message.
+
+### send_message
+
+Send a chat message to an agent session.
+
+```json
+{
+  "type": "send_message",
+  "channel": "session:chat_abc123",
+  "payload": {
+    "session_id": "chat_abc123",
+    "content": "Review the latest PR and suggest improvements"
+  }
+}
+```
+
+The server processes the message through the ChatHandler, which streams responses back on the same session channel.
+
+#### Opt-in fields (Chat v5)
+
+A client may add these booleans to the payload. A client that omits them gets
+the behaviour described above, unchanged.
+
+| Field | Effect |
+| --- | --- |
+| `queue_if_busy` | When the chat already has a live run, or its agent is busy with a run elsewhere (another chat, an assignment, a routine step), the message is stored in the chat's queue instead of being refused, and the sender alone receives `message_queued`. The queued message runs automatically after the current run ends successfully, or once the agent is free (see [Chat queue](#chat-queue)). Ignored when the chat and its agent are idle, and for sends that carry `metadata`, which keep the busy refusal. Without this field a busy agent is answered with `agent_busy`, as before, and a full server (see `agent_busy` with `metadata.code: server_capacity`) refuses the send instead of queueing it. |
+| `defer_on_missing_credential` | In a private chat whose agent has no model credential, the message is saved, marked not run and recorded as waiting; it runs once, automatically, after a credential that pays for the agent's model is added. The `error` event and the not-run note carry `metadata.waiting_for_credential: true` only when that wait was recorded. |
+| `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
+| `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
+| `client_message_id` | String, 1–128 ASCII letters, digits or `.` `_` `:` `-`. The sender's own stable id for the composed message; send the same id again when retrying it. The server accepts an id at most once per chat and sender and remembers it for at least 30 days, also after the message ran and across a restart: a repeat is answered with the original outcome (see [Safe retry](#safe-retry-of-a-send)) and nothing is saved, queued or run again. The same id from another sender, or in another chat, is another message. A malformed id is refused with an `error` (`invalid client_message_id`), never trimmed. |
+
+A client may also send `client_message_id`, its own id for the composed
+message: 1 to 128 ASCII letters, digits, `.`, `_`, `:` or `-`. Send the same id
+when the same message goes again after a send that did not leave or whose
+answer was lost in a reconnect, and a new id for every new message. A send
+with a malformed id is refused with `invalid client_message_id`.
+
+```json
+{"type":"send_message","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","content":"And the Q3 numbers?","queue_if_busy":true,
+            "defer_on_missing_credential":true,"native_attachments":true,"stream_reasoning":true}}
+```
+
+#### Remember from this chat (Chat v5)
+
+`metadata.memory_review` asks the agent to suggest what to remember from the
+chat. It is `{"scope": "all"}` for the whole chat, or `{"scope": "since",
+"since": "<RFC 3339>"}` for what was said after the last save (the
+`last_saved_at` of [`GET …/memory-saves`](/api-reference/memory#remember-from-this-chat)).
+The message is saved and shown like any other, with the intent in its
+metadata. The agent receives the recent chat as material to read and is asked
+to call the `propose_memory` tool once; that tool returns the suggestion
+(`status`, `proposal_id`, `items` of `{text, destination, secret}`) and saves
+nothing. The client renders the tool call as the suggestion card. It works only
+in a private chat, on its own: a malformed value, a group chat, or a send that
+also carries a Page, a document, an artifact project or artifact references is
+answered with an `error` (`reason: memory_review_unavailable`) and nothing runs.
+
+```json
+{"type":"send_message","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","content":"Remember from this chat",
+            "metadata":{"memory_review":{"scope":"all"}}}}
+```
+
+#### The document open beside the chat
+
+`metadata.open_document` names the chat document the person has open beside
+the chat when they send (the Files document view or the Sheet side panel):
+`{"attachment_id": "<id>", "page_id": "<id>", "version": 7, "format": "xlsx",
+"view": "editing"}`. `attachment_id` or `page_id` is required; the rest is
+optional and `format` is only a hint. The server checks it: a private chat the
+sender started with this agent, a stored file of *this* chat that the agent's
+`attachment read` serves, a page that is this chat's ready Craft document of
+that file, and a version that exists. A Craft document that is no file of the
+chat is accepted by `page_id` alone when it is the sender's own personal
+document; a file of another chat and a document shared with or owned by someone
+else are not. A claim that fails any check is dropped
+and logged; the send itself is never refused for it. The verified document
+(id, name, format, version, latest saved version, view) is saved on the
+message and the agent's turn gets one line naming it and the command that
+reads it. The line also says that a request about another file or a new one has
+nothing to do with it. It is fixed at the send, so a document opened later during the run does not change it. It is
+read-only context: it never lets the agent change the document, which still
+needs **Allow agent edits** for that document. A send whose only metadata is
+`open_document` can still be queued (`queue_if_busy`); a queued message keeps
+no metadata, so it runs without it.
+
+```json
+{"type":"send_message","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","content":"What is the total in row 12?",
+            "metadata":{"open_document":{"page_id":"pg_7","version":7,"format":"xlsx","view":"editing"}}}}
+```
+
+A queued send is answered privately:
+
+```json
+{"type":"message_queued","channel":"session:chat_abc123","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","position":2,"receipt_id":"optional"}}
+```
+
+`message_queued` is a success, and the end of this send's exchange: no
+`user_message` echo and no `done` follow until the queued message runs, when
+it appears in the transcript like any other run. Send a `receipt_id` (up to 64
+characters) with the message to recognise its ack: the client then replaces
+its own optimistic message with the queued item instead of waiting for a
+reply. `item_id` names the item in `queue_updated` and in the queue verbs.
+
+#### Safe retry of a send
+
+A send whose `client_message_id` the server already accepted in this chat
+for this person starts nothing and is answered privately with the original
+outcome:
+
+- the original still waits in the queue: `message_queued` with its
+  `item_id` and `position`, and `"duplicate": true`;
+- otherwise `message_accepted`, with `"duplicate": true` and `status`:
+  `saved` (the original is a transcript message, `message_id`, whether it
+  ran, still runs or was kept as not run; a queued original also names its
+  `item_id`) or `removed` (it was queued and its author removed it before it
+  ran; send it again with a new id to run it).
+
+```json
+{"type":"message_accepted","channel":"session:chat_abc123","payload":{"session_id":"chat_abc123","client_message_id":"web-7f3c…","duplicate":true,"status":"saved","message_id":"msg_1765…","receipt_id":"optional"}}
+```
+
+Treat both as success: the message was sent. When two copies of a send
+arrive at once (a reconnect racing the original), exactly one is accepted;
+the other waits until the first is saved or queued and gets the duplicate
+answer, or runs as the send if the first was refused before anything was
+saved. If the first does not settle within 30 seconds the copy is refused
+with an `error` (`This message is still being sent`) and can be sent again
+with the same id. The id is remembered for at least 30 days.
+
+A queue that is full (20 messages per chat) answers with an ordinary `error`
+frame on the session channel and saves nothing.
+
+### queue_list, queue_remove, queue_send_now
+
+Read and manage a chat's queue. Each needs the same access as subscribing to
+`session:{chatId}`.
+
+```json
+{"type":"queue_list","payload":{"session_id":"chat_abc123"}}
+{"type":"queue_remove","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","request_id":"r1"}}
+{"type":"queue_send_now","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","request_id":"r2"}}
+```
+
+`queue_list` is answered with a `queue_updated` frame (the snapshot) on the
+requesting socket. `queue_remove` and `queue_send_now` are answered there with:
+
+```json
+{"type":"queue_action_result","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","action":"queue_send_now","ok":true,"started":true,"request_id":"r2"}}
+```
+
+Only a message's author may remove it or send it now. On failure `ok` is
+`false` and `error` is `not_found`, `not_author` or `unavailable`.
+`queue_send_now` moves the message to the front; `started` is `true` when the
+chat was idle and it started at once.
+
+### resume
+
+Replays the buffered frames of a run in flight after a (re)connect, then
+answers with exactly one `run_state` frame describing the chat:
+
+```json
+{"type":"resume","channel":"session:chat_abc123","payload":{"session_id":"chat_abc123","last_seq":41}}
+```
+
+```json
+{"type":"run_state","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","status":"completed","run_id":"run_…","revision":57,"last_message_id":"msg_…","partial_saved":false}}
+```
+
+`status` is `running`, `completed`, `stopped`, `interrupted` or `idle`.
+`revision` is the transcript revision the state was derived at: a client that
+rendered an older revision reloads history; a current one does nothing.
+`partial_saved` is `true` only when a stopped or interrupted run's partial
+answer is confirmed saved. When the server lost track of the chat's turn (a
+restart while its runtime may still exist) and the turn's work item waits for
+reconciliation, `status` is `running`, `held_reason` is `needs_reconciliation`
+and `work_id` names the item: `crewship work get <work_id>` shows it, and a
+stop (`cancel_message`, `crewship chat stop`) asks for its end again.
+Until that turn is parked (up to about a minute) the state is the same without
+`held_reason`. Open pages get a `run_state` frame when it is parked.
+`stop_state` says what became of a stop: `refused` (the agent goes on working),
+`unsupported` (the same, because stopping this agent is not verified with the
+server's container runtime) or `unconfirmed` (it is not known) while the turn is held, and
+`command_may_finish` on a `stopped` run whose agent has ended while a command
+it had started may still finish. A held turn without `stop_state` is one this
+server knows of no stop for, for example after a restart. Without a run-state
+provider (early boot) the payload carries only `session_id` and
+`running`/`idle`.
+
+A `run_state` frame also follows `run_begin` once the run is recorded. It has only
+`session_id`, `status: "running"` and `run_id`, and no `revision`, so there is
+nothing to reload.
+
+### cancel_message
+
+Cancel an in-progress agent chat response.
+
+```json
+{
+  "type": "cancel_message",
+  "payload": {
+    "session_id": "chat_abc123"
+  }
+}
+```
+
+With optional `payload.request_id` (at most 128 bytes), the server answers
+privately on the requesting socket. When a run of the caller's is active on
+the chat it first acknowledges the request:
+
+```json
+{"type":"cancel_accepted","payload":{"session_id":"chat-id","request_id":"unique-request-id"}}
+```
+
+and, once that exact run has finished, sends its outcome:
+
+```json
+{"type":"cancel_result","payload":{"session_id":"chat-id","request_id":"unique-request-id","cancelled":true}}
+```
+
+`cancelled:true` means this explicit stop request ended the run and the
+runtime confirmed the stop. A server or hub shutdown, an agent stop
+(`POST /agents/{id}/stop`) or a natural completion never confirms it.
+With `reason` `command_may_finish`, the agent has ended but a command it had
+started could not be stopped and may still finish, with its effects.
+`cancelled:false` carries a `reason`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `stop_refused` | The stop did not reach the agent. The agent, and commands it started, may still be working. The run stays open and can be stopped again. |
+| `stop_unsupported` | Stopping this agent is not verified with the server's container runtime, so it goes on working. The run stays open. |
+| `stop_unconfirmed` | It is not known whether the agent still works. The run stays open and can be stopped again. |
+| `stop_not_allowed` | Another person's run was left behind, for example by a server restart, and holds the chat. Only that person, or a workspace owner or admin, can stop it. Sent without a `cancel_accepted`, and only to somebody who may read the chat. |
+| `stop_not_taken` | The server could not store this stop, for example because it is shutting down. Nothing was stopped. Sent without a `cancel_accepted`; ask again. |
+| `no_active_run` | No run of the caller's is active on this chat (none at all, or another user's that is still going). Sent without a `cancel_accepted`. |
+| `run_ended_without_cancellation` | The run ended, but not because of this stop (natural completion, unrelated failure, other cause). |
+| `confirmation_deadline_exceeded` | The run did not finish within the server's confirmation deadline (90 s). |
+| `too_many_pending_requests` | This socket already has 32 confirmations outstanding. |
+
+Several requests for the same run — repeated on one socket or sent from
+several sockets of the same user — all receive the same outcome when the run
+finishes. The run's frames (trailing text, its `done`) are queued to the
+requesting socket before its `cancel_result`, so a client that stops reading
+at the result has received the whole stream. Ordinary session `done` events
+do not confirm a cancel. Clients must match both request and session IDs.
+Omitting `request_id` retains the existing cancellation behavior without
+requesting a result. A server that predates this protocol sends neither
+frame; a client can recognise it by the missing `cancel_accepted`.
+A single-run client may also set `payload.origin_only:true`: cancellation then
+requires the active run to have originated on this exact WebSocket. This avoids
+stopping a replacement invocation that the same user started in another terminal;
+ordinary `chat stop` intentionally permits stopping from a different socket.
+
+---
+
+## Error frames
+
+The server answers a refused or undeliverable client frame with a top-level
+`error` message (not a `chat_event`). The reason appears under both `message`
+and `error`; what tells a client where to *put* it is the channel:
+
+An error that answers a `send_message` also carries `code: send_refused`: the
+message was neither saved nor run, the connection stays open, and frames that
+follow belong to another run. Without the code the error is about something else,
+such as a denied subscription.
+
+- **Addressed** (`"channel": "session:chat_abc123"`) — the error is about that
+  conversation: a denied or malformed `send_message`, a
+  chat handler that is unavailable. A `send_message` refusal is addressed to
+  the session in its payload, whether or not the client set `channel` on the
+  frame it sent.
+- **Unaddressed** (`"channel": ""`) — a connection-level fault that names no
+  conversation: a frame the server could not parse, or a message type it does
+  not route. Clients must not attribute these to a chat.
+
+An error about a channel the person may not read is not delivered, and the server
+usually closes the connection, see [subscribe](#subscribe). The web client shows
+an error frame only when one ends work it has in flight.
+
+---
+
+## Channels
+
+Channels follow the format `type:id`. Access is validated against database membership when subscribing.
+
+### Channel Types
+
+| Channel | Format | Access Rule | Description |
+|---|---|---|---|
+| `workspace` | `workspace:{workspaceId}` | Workspace member | Workspace-wide events |
+| `crew` | `crew:{crewId}` | Member of crew's workspace | Crew-specific events |
+| `agent` | `agent:{agentId}` | Member of agent's workspace | Agent-specific events |
+| `session` | `session:{chatId}` | Member of chat's workspace | Interactive chat session |
+| `mission` | `mission:{missionId}` | Member of mission's workspace | Mission status updates |
+| `keeper` | `keeper:{workspaceId}` | Workspace `OWNER` or `ADMIN` | Keeper credential access events |
+| `files` | `files:{crewId}` | Member of crew's workspace | File change events |
+| `page` | `page:{pageId}` | Workspace member; for a private Page only its owner or a workspace OWNER, rechecked before every frame | Page refresh hints and workbook revisions |
+| `providers` | `providers` | Any authenticated user | Provider status updates |
+
+---
+
+## Server Event Types
+
+Events are broadcast to channels when state changes occur. Below are the event
+types by channel. Most state changes fan out on the **workspace** channel so a
+single subscription drives the whole dashboard; a few high-fanout streams
+(chat, mission detail, files) use narrower channels.
+
+Many payloads carry only the entity `id` (and sometimes `identifier`/`status`)
+as a refresh hint -- the client is expected to refetch the full resource over
+REST. The shapes below reflect what the server actually sends.
+
+<Note>
+  The web client keeps an explicit allowlist of event types it will dispatch
+  to subscribers (`VALID_REALTIME_TYPES` in `hooks/use-realtime.tsx`) — an
+  unrecognized frame is dropped rather than crashing a handler that assumed a
+  shape it doesn't have. A Vitest parity gate
+  (`hooks/__tests__/realtime-allowlist-docs-parity.test.ts`) reads every
+  workspace-channel event type documented on this page and fails if any of
+  them is missing from that allowlist, so this table and the client can no
+  longer drift apart silently (#2125). Not every allowlisted type has a
+  subscriber yet — registering a type only stops the client from discarding
+  it; wiring a consumer is separate work tracked per surface.
+</Note>
+
+### Workspace Channel (`workspace:{id}`)
+
+#### Crews & agents
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `crew.created` | Crew was created | `{ id, name, slug }` |
+| `crew.updated` | Crew was updated | `{ id }` |
+| `crew.deleted` | Crew was deleted | `{ id }` |
+| `agent.created` | Agent was created | `{ id, ... }` |
+| `agent.updated` | Agent was updated | `{ id }` |
+| `agent.deleted` | Agent was deleted | `{ id }` |
+| `agent.hired` | Agent was hired | `{ id, ... }` |
+| `agent.rehired` | Agent was rehired | `{ id, ... }` |
+| `agent.hire_approved` | Agent hire request approved | `{ id, ... }` |
+| `agent.skill_assigned` | Skill assigned to agent | `{ id, ... }` |
+| `agent.skill_unassigned` | Skill removed from agent | `{ id, ... }` |
+| `agent.expired` | Ephemeral agent reached TTL and was ghosted | `{ id, crew_id, name, expired_at }` |
+| `agent.log` | Agent log output | `{ ts, level, agent, agent_id, event, content, metadata }` |
+| `agent.status` | Agent run status change | `{ agent_id, status, ... }` |
+| `run.started` | An agent run started | `{ agent_id, ... }` |
+
+#### Missions, tasks & issues
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `mission.created` | Mission was created | `{ id, ... }` |
+| `mission.updated` | Mission was updated / status changed | `{ id, crew_id, title, status }` |
+| `task.updated` | Mission task status changed | `{ id, mission_id, status }` |
+| `confidence.low` | A task's planning confidence is low | `{ task_id, mission_id, level }`, or `{ task_id, mission_id, confidence }` when an agent reports it |
+| `approval.required` | A task is awaiting human approval | `{ task_id, mission_id }` |
+| `approval.resolved` | A pending approval was resolved | `{ task_id, mission_id, ... }` |
+| `issue.created` | Issue was created | `{ id, crew_id }` |
+| `issue.updated` | Issue was updated | `{ id }` (sometimes `identifier`, `status`, `crew_id`) |
+| `issue.status_changed` | An issue's status specifically changed — fired alongside `issue.updated` by every status-transition endpoint (PATCH, review, stop) so a board can move a card without a full refetch | `{ id, identifier, crew_id, status, from, to }` |
+| `issue.deleted` | Issue was deleted | `{ identifier, crew_id }` |
+| `issue.started` | Issue execution started | `{ id, identifier, status }` |
+| `issues.bulk_updated` | Multiple issues updated in bulk | `{ count }` |
+| `issue.delivery.acked` | A comment mentioning an agent was received and durably recorded — pushed before any model call, so the human sees "received" without a refresh | `{ mission_id, identifier, agent_id, delivery_id, event_id, seq }` |
+| `issue.session.state` | An issue's agent session moved state (`pending`/`active`/`idle`/`error`/`awaiting_input`) — a claimed run activating it, a run ending settling it, or the outcome table routing it | `{ mission_id, identifier, session_id, agent_id, state }` |
+| `issue.checkpoint.written` | A session-bearing run wrote its end-of-run checkpoint (§11.1/§9.5) | `{ mission_id, identifier, session_id, agent_id }` |
+| `run.outcome` | A run reached a terminal status and its §9.6 outcome was decided | `{ mission_id, identifier, assignment_id, status, outcome }` |
+
+#### Projects & milestones
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `project.created` | Project was created | `{ id }` |
+| `project.updated` | Project was updated | `{ id }` |
+| `project.deleted` | Project was deleted | `{ id }` |
+| `milestone.created` | Milestone was created | `{ id, project_id }` |
+| `milestone.updated` | Milestone was updated | `{ id, project_id }` |
+| `milestone.deleted` | Milestone was deleted | `{ id, project_id }` |
+
+#### Integrations & credentials
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `integration.created` | Integration was added | `{ id, ... }` |
+| `integration.updated` | Integration was changed | `{ id, ... }` |
+| `integration.deleted` | Integration was removed | `{ id, ... }` |
+| `credential.expired` | An OAuth credential expired (token refresh failed) | `{ credential_id, reason }` |
+
+#### Assignments, escalations & peers
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `assignment.updated` | Agent-to-agent assignment changed | `{ id, status, ... }` |
+| `assignment_queued` | Assignment was queued for dispatch | `{ ... }` |
+| `assignment_unqueued` | Assignment was removed from the queue | `{ ... }` |
+| `escalation.created` | An escalation was raised. Read the question from the escalations API, which checks who may see it | `{ id, crew_id, from_slug }`, or `{ id, task_id }` for low task confidence |
+| `escalation.resolved` | An escalation was resolved by a human | `{ id, crew_id, from_slug, action }` |
+| `escalation.expired` | An escalation's deadline passed with no answer; the agent continued without one | `{ id, crew_id, status }` |
+| `escalation.cancelled` | An escalation was withdrawn without being decided | `{ id, crew_id, from_slug }` |
+| `peer_conversation.updated` | Peer (agent-to-agent) conversation changed | `{ ... }` |
+
+#### Containers & provisioning
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `container.stats` | Live container resource metrics (~5s cadence) | `{ container_id, crew_id, cpu_percent, memory_used, memory_limit, memory_percent, net_rx_bytes, net_tx_bytes, pids, timestamp }` |
+| `provision.started` | Crew container provisioning started | `{ ... }` |
+| `provision.progress` | Provisioning progress update | `{ ... }` |
+| `provision.event` | One structured provisioning step — image resolve, build, each feature install, container create, ready, or a failure — emitted by both the explicit provisioning job and the agent-run container prep, so every container preparation lands in the same vocabulary. Richer than `provision.progress`; the Activity Bar prefers it for the per-feature view. The same row is persisted to the journal. | `{ crew_id, phase, step }` plus, when set, `feature`, `status`, `detail`, `reason`, `error`, `tag`, `duration_ms`, and `digest` with `pinned` (always written together — `pinned: false` is a claim, not an omission) |
+| `provision.completed` | Provisioning finished | `{ ... }` |
+| `provision.failed` | Provisioning failed | `{ ... }` |
+| `port_expose.created` | A container port was exposed. The address is not included: it goes to the chat the port was opened from | `{ id, agent_id, agent_slug, crew_id, description, expires_at }` |
+| `port_expose.revoked` | An exposed port was revoked | `{ ... }` |
+
+#### Pipelines
+
+Pipeline run/step events broadcast on the **workspace** channel (not a
+dedicated channel) so the Graph view can update `PipelineRunNode` status
+without polling. Every payload also carries `pipeline_id`, `pipeline_slug`,
+and `run_id`.
+
+| Event Type | Description | Payload (plus the run/pipeline trio) |
+|---|---|---|
+| `pipeline.saved` | The routine catalog moved — a routine was saved, approved, rejected, disabled, enabled or deleted. Carries no routine identity: it is an invalidation, and every consumer refetches the list it holds. | `{ reason }` |
+| `pipeline.run.started` | Pipeline run kicked off | `{ mode, author_crew_id, invoking_crew_id, invoking_agent_id, step_count, inputs_preview }` |
+| `pipeline.run.completed` | Pipeline run finished successfully | `{ total_duration_ms, total_cost_usd }` |
+| `pipeline.run.failed` | Pipeline run failed | `{ failed_at_step, error_message }` |
+| `pipeline.step.started` | Step began | `{ step_id, step_index, step_type, tier_adapter, tier_model }` |
+| `pipeline.step.completed` | Step completed | `{ step_id, output_preview, duration_ms, cost_usd }` |
+| `pipeline.step.skipped` | Step skipped (`if` condition false) | `{ step_id, condition }` |
+| `pipeline.step.retrying` | Transient failure, step is being retried (non-terminal; the step's `completed`/`failed` still follows) | `{ step_id, attempt, max, error_message_preview, sleep_ms }` |
+| `pipeline.step.failed` | Step failed terminally | `{ step_id, error_class, error_message_preview }` |
+| `pipeline.step.validation_failed` | Step output failed a validation gate | `{ step_id, reason, action }` |
+
+#### Pages
+
+Pages broadcast on the workspace channel. Every payload is a refresh hint —
+the client re-reads through the authorised path, so the per-panel permission
+filter lives in one place — and carries no page data of its own.
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `page.updated` | A page's definition, metadata or folder membership changed — an edit, a rollback, a publication, a move into or out of a folder | `{ page_id, slug }` |
+| `page.deleted` | A page was deleted | `{ page_id, slug }` |
+| `page.panel.updated` | A producer pushed one panel's payload | `{ page_id, slug, panel_id }` |
+| `page.folder.updated` | A folder itself changed — created, renamed, re-iconed or recoloured, deleted, or its sharing set or removed. A page moved into or out of the folder broadcasts that page's `page.updated` instead | `{ slug, folder_id }` |
+| `page.action.dispatched` | An action button was clicked and its routine run accepted and scheduled (the `202 SCHEDULED` receipt of the dispatch endpoint). Fires once per accepted click, so every open copy of the page can show the button as running; the run's own progress arrives as `pipeline.run.*` on this channel | `{ page_id, slug, panel, action, pending_id }` |
+
+#### Configuration & inbox
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `workspace.updated` | Workspace settings changed; refresh the authorized workspace settings, including Pages appearance | `{ workspace_id }` |
+| `workspace.deleted` | The workspace was soft-deleted — the last frame this channel carries, after one `crew.deleted` per removed crew. Connected tabs redirect out instead of hammering dead endpoints. See [Delete workspace](/api-reference/workspaces#delete-workspace) | `{ id, slug }` |
+| `inbox.updated` | Unified inbox changed. An agent's reply in a chat is announced on the recipient's `user:{userId}` channel instead | `{ ... }` |
+| `instance_setting.updated` | An instance-level setting changed | `{ key }` |
+| `feature_flag.created` | A feature flag was created | `{ key }` |
+| `feature_flag.updated` | A feature flag was updated | `{ key }` |
+| `feature_flag.deleted` | A feature flag was deleted | `{ key }` |
+| `feature_flag.override_set` | A workspace flag override was set | `{ key }` |
+| `feature_flag.override_cleared` | A workspace flag override was cleared | `{ key }` |
+| `workflow_template.created` | Workflow template created | `{ id }` |
+| `workflow_template.updated` | Workflow template updated | `{ id }` |
+| `workflow_template.deleted` | Workflow template deleted | `{ id }` |
+| `triage_rule.created` | Triage rule created | `{ id }` |
+| `triage_rule.updated` | Triage rule updated | `{ id }` |
+| `triage_rule.deleted` | Triage rule deleted | `{ id }` |
+| `triage.processed` | A `POST /triage/process` batch matched at least one issue | `{ processed, matched }` (string-encoded counts) |
+| `recurring_issue.created` | Recurring issue created | `{ id }` |
+| `recurring_issue.updated` | Recurring issue updated | `{ id }` |
+| `recurring_issue.deleted` | Recurring issue deleted | `{ id }` |
+
+#### Journal Channel (`journal:{id}`)
+
+The journal→WS bridge forwards durably-committed journal entries onto a
+**dedicated, opt-in** channel — `journal:{workspaceId}` — **not** the workspace
+channel. A client only receives these frames if it explicitly subscribes to
+`journal:{workspaceId}` (authorized against the same workspace membership as the
+other tenant channels). Tabs that don't subscribe pay nothing, so this is never
+an unconditional firehose.
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `journal.entry` | One journal entry that just durably committed, forwarded by the journal→WS bridge. Payload is the full serialized entry — the **same shape** the SSE stream (`GET /api/v1/journal/stream`) serves, so a client parses both identically. | `{ id, workspace_id, ts, entry_type, severity, priority, actor_type, summary, crew_id?, agent_id?, mission_id?, actor_id?, trace_id?, payload?, refs? }` |
+
+**Status: realtime plumbing, no dashboard consumer yet.** The authoritative
+journal feed is still the SSE stream, which keeps a gap-free `Last-Event-ID`
+replay and server-side filtering. This channel is the foundation for later
+retiring SSE, but it does **not** yet replace it.
+
+Caveats to know before consuming it:
+
+- **Best-effort delivery.** Under sustained backpressure the bridge drops live
+  frames rather than stalling the journal write path. A consumer that needs a
+  gap-free view must reconcile via the SSE stream's `Last-Event-ID` replay or a
+  `GET /api/v1/journal?since=` refetch on (re)connect.
+- **Coarse server-side filtering only.** High-frequency telemetry (streamed exec
+  output, per-sample container metrics, tracing spans, sweep bookkeeping) is
+  dropped at the bridge and never broadcast. Beyond that the channel is
+  workspace-wide: fine-grained filtering (`crew_id`, `entry_type`, `severity`, …)
+  is server-side on the SSE/REST paths but must be applied **client-side** here.
+
+### Crew Channel (`crew:{id}`)
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `mission.created` | Mission was created in crew | `{ id, title }` |
+| `file.event` | File created/modified/deleted in the crew's output dir | `{ event, path, agent, size, timestamp }` |
+
+<Note>
+The `files:{crewId}` channel exists for subscription (file change events) and
+shares its access rule with `crew`. File-change events are broadcast on the
+`crew:{crewId}` channel as `file.event`.
+</Note>
+
+### Workbook session closure (connection control)
+
+`session_closed` has no channel and carries only `{ artifact_id, session_ids, reason }`.
+Only the listed persisted editor session IDs are closed; a late control cannot
+terminate a newly authorized session. It carries no
+workbook content. A channel is removed only while current read access is denied; retained or
+restored read access and other subscriptions remain active.
+Grant removal closes the persisted editor session in the grant transaction,
+so granting access again cannot revive that session ID. The host rechecks
+current rights before each protected frame and drops queued frames after
+revocation. Active workbook subscriptions also receive a bounded authorization
+recheck every second, with one two-second budget for the entire pass; errors
+fail closed. The five-second closure target is measured in regression tests.
+
+### Page Channel (`page:{pageId}`)
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `workbook.committed` | A workbook revision was confirmed durably (experimental live workbook editing). Sent at most once per revision, and only while the live editor is on for the workspace; a push can be lost (a dropped connection, a restart), so treat it as a hint. Carries no cell content: read the revision through `GET /api/v1/pages/{slug}/workbook/commits?since=` under your own current access, and use that after a reconnect or a revision gap | `{ page_id, rev, generation, kind, cells }` |
+
+`kind` is `cells` or `snapshot` (an import: reread the workbook); `cells` is the
+number of cells the revision wrote. Access to the workbook Page is rechecked
+before every frame, so a frame is never delivered after the recipient lost
+access. A published workbook's channel admits only its owner, the editors the
+owner named and the workspace OWNER.
+
+### Mission Channel (`mission:{id}`)
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `mission.status` | Mission status changed | `{ id, title, status }` |
+| `task.status` | A task within the mission changed status | `{ id, status }` |
+
+<Note>
+  These two are **mission-channel only** and are not part of the workspace
+  allowlist: the web client subscribes to `workspace:{id}` and reads the
+  `mission.updated` / `task.updated` counterparts there, so `VALID_REALTIME_TYPES`
+  does not register `mission.status` / `task.status` and the docs-parity gate
+  (which reads only the Workspace Channel tables) does not cover them. A custom
+  client that wants them subscribes to `mission:{id}` and handles them itself.
+</Note>
+
+### Session Channel (`session:{chatId}`)
+
+#### Chat streaming events from the agent ChatHandler
+
+| Event Type | Description |
+|---|---|
+| `text` | Text content from agent |
+| `tool_call` | Agent is calling a tool |
+| `tool_result` | Tool call result |
+| `thinking` | Agent thinking/reasoning |
+| `status` | Status update |
+| `done` | Agent finished responding — the terminal frame of a normal exchange. Its `metadata` carries the durable id of the reply: `message_id` (the persisted assistant message, which a live turn rendered under a client-generated id until now — reactions and feedback should target this one), `replied_at` (the persist timestamp, RFC3339 UTC with millisecond precision, e.g. `2026-09-15T22:41:07.123Z`), and `trace_id` when telemetry is on. A `done` with `no_reply: true` and no `message_id` closes a group-chat turn the agent was not @mentioned in: the user message was persisted, nothing replied, and this is not an error. |
+| `agent_busy` | **Sender-only, and terminal with no `done` after it.** The agent already had a live run, so this message was rejected and never reached it — nothing ran and nothing was persisted. Sent only to the socket that posted; not broadcast to other subscribers of the session. A client that waits for `done` after this frame waits forever: treat `agent_busy` as the end of the exchange and retry once the live run finishes (`crewship run` / `ask` exit non-zero on it). A send with `queue_if_busy` is queued instead and answered with `message_queued`; only a full queue still answers it with a refusal. Assignment dispatches do not bounce this way — an `/assign` or `@mention` of a busy agent is queued with `queued_reason: agent_busy` instead. `content` is the user-facing notice; `metadata.chat_id` names the session. When the agent itself was free but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), `metadata.code` is `server_capacity` and the notice names the server, not the agent: waiting for the agent will not help, trying again in a moment will. When only the crew is full, `metadata.capacity_scope` is `crew`. A send with `queue_if_busy` is queued in that case too. In a private chat the refused message is kept as not run (`metadata.message_id`, `status: not_run`), its transcript note gives the same reason, and "Send again" replays it. When what holds the agent is a work item parked for reconciliation (its server lost track of the run), waiting will not help: `metadata.code` is `held_for_reconciliation`, `metadata.work_id` names the item, and the notice names `crewship work get <work-id>` and, for a chat turn, `crewship chat stop <chat-id>`, as far as the sender may run them (a restricted workflow's item names a workspace admin instead). |
+| `error` | Error occurred |
+| `result` | Final result (includes metadata: `total_cost_usd`, `num_turns`, `usage`) |
+| `system` | System message |
+| `model_retry` | The runtime is retrying a failed call to the model API. Live only, never stored in history. `metadata`: `runtime` (`claude_code`, `codex`, `opencode`), `attempt`, `max_attempts` (0 when unknown), `reason` (e.g. `overloaded`, `rate_limit`, `server_error`, `unreachable`, `no_response`, `reconnecting`, `retrying`), `status` (HTTP status, 0 when none), and when known `delay_ms`, `retry_at` (RFC3339 UTC) and `message`. Claude supplies every field, Codex only attempt and maximum, OpenCode attempt, retry time and status. A client renders e.g. "Claude Code can't reach the model API (503 · overloaded). Retrying in 4 s · attempt 2 of 5". The runtime's own `system` event is still sent next to it. |
+
+#### Chat queue
+
+Sent on `session:{chatId}` to every subscriber whenever the chat's queue or its
+credential waits change, and as the answer to `queue_list`:
+
+```json
+{"type":"queue_updated","channel":"session:chat_abc123","payload":{
+  "chat_id":"chat_abc123","paused":false,"held_reason":"model_credential_missing",
+  "items":[{"id":"cq_0f3a…","chat_id":"chat_abc123","user_id":"usr_…","content":"…",
+            "attachments":[{"name":"q3.xlsx","path":"attachments/chat_abc123/att_…/q3.xlsx"}],
+            "position":1,"state":"queued","created_at":"2026-12-02T10:00:00.000Z"}],
+  "credential_waits":[{"chat_id":"chat_abc123","message_id":"msg_…","user_id":"usr_…","agent_id":"agt_…",
+                       "provider":"ANTHROPIC","state":"waiting","created_at":"2026-12-02T10:00:00.000Z"}]}}
+```
+
+- `state` is `queued` (starts automatically), `paused` (waits for
+  `queue_send_now` or removal) or `starting` (being handed to the run; it
+  leaves the queue once saved as a message).
+- When a run ends successfully, the first `queued` message starts as its
+  author. The agent takes waiting messages in the order they were accepted
+  across all its chats, so a message another chat queued earlier for the
+  same agent starts first. A Stop, a failed run, or a queued run that was refused pauses every
+  `queued` message.
+- `held_reason` is present when `queued` messages do not start although
+  nothing runs in the chat. They still start on their own once it clears.
+  `model_credential_missing`: a message of this chat waits for a model
+  credential (see `credential_waits`) and the queue runs after it.
+  `crew_capacity` and `server_capacity`: the agent is free, but its crew or the
+  server has no free place to run it. Treat an
+  unknown value as a generic wait for the agent.
+- The queue survives a server restart. A chat whose messages waited only for
+  their agent (it worked elsewhere, or the chat's last run had ended
+  successfully and the next message had not started) stays `queued` and
+  continues on its own once the agent is free. A queued continuation of an
+  active crew network request also stays `queued`. Every other chat with a
+  `queued` or `starting` message waited for its own run (usually the reply
+  the restart interrupted), so it is paused as a whole, including any of its
+  messages that waited for the agent, and waits for `queue_send_now`. A
+  credential wait that was starting goes back to `waiting`. Messages paused
+  before the restart stay paused.
+- Each message keeps its author (`user_id`). In a group chat it runs as that
+  person.
+- A run started from the queue is stopped with the author's ordinary
+  `cancel_message`. `origin_only: true` does not match it, since no socket
+  started it.
+- An answer to an agent's `ask_person` question, given in the chat card or
+  the Inbox, is delivered once as `<question> — <answer>` from the person who
+  answered. When the chat card does not send it itself within a few seconds,
+  the server puts it in this queue.
+- A **restricted** chat has no socket, so it has no queue: a second message
+  while the agent is answering is refused by `POST /api/v1/chats/{chatId}/restricted-run`
+  with HTTP 409 (`code: run_in_progress`), which the web client shows as "The
+  agent is still answering your previous message. Try again when it finishes."
+
+#### Session-scoped lifecycle events
+
+These mirror their `*.updated`/`*.created` workspace counterparts but are
+scoped to the originating chat session.
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `chat.entity_refs_changed` | A durable issue-reference write may require a fresh authorized replacement snapshot. Best-effort, trusted session viewers only. | `{ contract_version: 1 }` |
+| `issue.revision_changed` | A referenced issue may need its current revisions/detail refreshed. Best-effort; polling is still required. | `{ contract_version: 1 }` |
+| `chat.attachments_changed` | A chat file was saved in its Craft application (a person's or an agent's save, or a restore); read the chat's attachments list again for its modified time and size. Sent on `session:{chatId}` and `chat-hints:{chatId}`, so only the chat's audience receives it. Best-effort. | `{ contract_version: 1 }` |
+| `assignment_created` | Assignment created in this session | `{ id, target, task }` |
+| `assignment_running` | Assignment started running | `{ ... }` |
+| `assignment_completed` | Assignment completed | `{ ... }` |
+| `assignment_failed` | Assignment failed | `{ ... }` |
+| `assignment_queued` | Assignment queued | `{ ... }` |
+| `assignment_unqueued` | Assignment unqueued | `{ ... }` |
+| `escalation_created` | Escalation raised in this session | `{ id, from, reason }` |
+| `escalation_resolved` | Escalation resolved by a human | `{ id, resolution, action }` |
+| `escalation_expired` | Escalation deadline passed unanswered — the agent continued with a warning | `{ id, status, warning }` |
+| `escalation_cancelled` | Escalation withdrawn without a decision | `{ id, status, reason }` |
+| `peer_query_running` | Peer query started | `{ ... }` |
+| `peer_query_completed` | Peer query completed | `{ ... }` |
+| `peer_query_failed` | Peer query failed | `{ ... }` |
+| `port_expose_created` | Port exposed from this session | `{ id, agent_id, agent_slug, crew_id, description, expires_at, url }` |
+
+### Keeper Channel (`keeper:{workspaceId}`)
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `keeper_event` | Credential access request/decision | `{ request_id, request_type, agent_name, credential_name, intent, command?, decision, reason, risk_score, decided_at }` |
+
+### Providers Channel (`providers`)
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `provider_status` | Container/credential provider status update | `{ connection_id, old_status, new_status }` |
+
+### User Channel (`user:{userId}`)
+
+The identity-scoped channel. Its only producer, `notification.created`, was
+removed with the entity-scoped in-app notifications table
+([#1751](https://github.com/crewship-ai/crewship/issues/1751)). It now carries:
+
+| Event Type | Description | Payload |
+|---|---|---|
+| `page.access_recheck` | A grant on a native Craft page that names you was added or removed: re-read your access. Open shared previews re-read at once and drop their content when the read is refused. No content, level or other users. After a workspace member removal or role change the payload is empty and means "re-check every open shared preview" | `{ page_id }` or `{}` |
+| `inbox.updated` | Something in your own inbox changed, for example an agent replied in one of your chats. It does not say in which | `{ source }` |
+
+For "what needs my attention", listen for `inbox.updated` on this channel and on
+the workspace channel.
+
+<Note>
+Only the user themselves may subscribe to their own `user:{userId}` channel —
+the authorizer grants access when the connecting user's id equals the channel
+id, with no workspace membership lookup (the channel is scoped to the identity,
+not a tenant).
+</Note>
+
+---
+
+## Connection Lifecycle
+
+1. **Connect** -- token-authenticated WebSocket upgrade
+2. **Subscribe** -- client subscribes to channels (access validated per-channel)
+3. **Receive events** -- server pushes events to subscribed channels
+4. **Send messages** -- client can send chat messages to session channels
+5. **Keepalive** -- server sends pings every 30 seconds; client can also send pings
+6. **Disconnect** -- client disconnects; all channel subscriptions are cleaned up
+
+<Warning>
+  The server maintains a send buffer of 64 messages per client. If the buffer is full, messages are dropped silently for that client — a slow consumer can miss events, so treat most payloads as refresh hints and refetch over REST.
+</Warning>
+
+---
+
+## Example: Subscribing to Workspace Events
+
+```javascript
+// 1. Get WS token
+const response = await fetch('/api/v1/ws-token', {
+  headers: { 'Authorization': 'Bearer <session-token>' }
+});
+const { token } = await response.json();
+
+// 2. Connect (no token in the URL)
+const ws = new WebSocket('ws://localhost:8080/ws');
+
+ws.onopen = () => {
+  // 3. Authenticate as the first message, then subscribe
+  ws.send(JSON.stringify({ type: 'auth', token }));
+  ws.send(JSON.stringify({
+    type: 'subscribe',
+    channel: `workspace:${workspaceId}`
+  }));
+};
+
+ws.onmessage = (event) => {
+  const msg = JSON.parse(event.data);
+  switch (msg.type) {
+    case 'agent.log':
+      console.log(`[${msg.payload.agent}] ${msg.payload.content}`);
+      break;
+    case 'mission.updated':
+      console.log(`Mission ${msg.payload.id} -> ${msg.payload.status}`);
+      break;
+    case 'issue.updated':
+      // Refresh issue list
+      break;
+  }
+};
+```
+
+## Example: Interactive Chat
+
+```javascript
+// Subscribe to session channel
+ws.send(JSON.stringify({
+  type: 'subscribe',
+  channel: `session:${chatId}`
+}));
+
+// Send a message
+ws.send(JSON.stringify({
+  type: 'send_message',
+  channel: `session:${chatId}`,
+  payload: {
+    session_id: chatId,
+    content: 'Explain the authentication flow'
+  }
+}));
+
+// Receive streamed response
+ws.onmessage = (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.channel === `session:${chatId}`) {
+    switch (msg.type) {
+      case 'text':
+        // Append text chunk to UI
+        break;
+      case 'tool_call':
+        // Show tool call indicator
+        break;
+      case 'done':
+        // Agent finished
+        break;
+    }
+  }
+};
+
+// Cancel if needed
+ws.send(JSON.stringify({
+  type: 'cancel_message',
+  payload: { session_id: chatId }
+}));
+```

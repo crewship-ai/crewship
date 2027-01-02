@@ -1,0 +1,119 @@
+---
+title: "Metrics"
+description: "MISSION performance summary or a metric timeseries over a window. Not workspace-wide spend — that is crewship cost."
+icon: "chart-line"
+stability: stable
+tag: Stable
+---
+
+# crewship metrics
+
+Fetch mission performance metrics or pull a metric timeseries. Without flags, returns the mission summary — mission counts, completion time, and the token and cost totals of mission tasks in the trailing 24 hours. With `--series <name>`, switches to a timeseries endpoint and returns time-bucketed points.
+
+<Note>
+Cost figures are `OWNER` / `ADMIN` only. `--series cost_usd` fails with the server's 403 reason for other roles, and the summary leaves out `total_cost_24h` for them. See [Who sees cost figures](/api-reference/paymaster#who-sees-cost-figures).
+</Note>
+
+<Warning>
+**These are MISSION metrics, and so are the money fields.** `total_cost_24h` and `total_tokens_24h` sum **mission tasks** and nothing else. Spend outside a mission — chats, ad-hoc agent runs, routine runs — is not counted, so this command can report `0` on both while the workspace is genuinely spending. That is the design, not a broken query.
+
+| Question | Command |
+| --- | --- |
+| What did **missions** do? | `crewship metrics` |
+| What did the **workspace** spend? | [`crewship cost`](/cli/cost) |
+| Same spend, per crew / agent / mission | [`crewship paymaster`](/cli/paymaster) |
+
+A `0` here next to a non-zero `crewship cost` means no mission task was recorded in the window.
+</Warning>
+
+<Note>
+**The Prometheus series are not here either.** The `crewshipd_*` gauges, counters and percentiles — including the Issues & Routines §19.3 service levels for the mention → wake → reply loop (delivery latency, continuation, duplication, checkpoint compliance, outcome routing) and the `crewshipd_issue_agent_sessions{state=…}` gauge — are exposed on the server's `GET /metrics` scrape endpoint for Prometheus, and there is no CLI command that reads them. See the [Prometheus metrics reference](/observability/metrics).
+</Note>
+
+```bash
+crewship metrics [flags]
+```
+
+Requires an authenticated session and a selected workspace (`requireAuthAndWorkspace`).
+
+The output is always structured JSON (or YAML with `--format yaml`). Pipe through `jq` or use `--filter` for ad-hoc shapes — there is no canonical table form for the records returned.
+
+## Flags
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--series <name>` | `""` | Fetch a timeseries for the named metric (`issues_closed`, `cost_usd`, `runs_count`, `active_missions`, `success_rate`, `p95_duration_ms`) instead of the mission summary. Routes to `/api/v1/metrics/timeseries`. |
+| `--window <window>` | `24h` | Window for `--series`: `24h`, `7d` or `30d`. |
+| `--bucket <size>` | server default `1h` | Bucket for `--series`: `15m`, `1h` or `1d`. A window and bucket that make more than 200 buckets are refused. |
+| `--range <window>` | | Deprecated name of `--window`. |
+| `--filter <jq-expr>` | `""` | Pipe JSON output through `jq <expr>` (requires `jq` in `$PATH`). |
+
+The global `--format` flag (`table` / `json` / `yaml` / `ndjson` / `quiet`) is honoured. The default is indented JSON because the data here is structured records without a single canonical "table" shape.
+
+## Endpoints
+
+| Mode | Endpoint |
+| --- | --- |
+| Default | `GET /api/v1/mission-metrics` |
+| `--series <name>` | `GET /api/v1/metrics/timeseries?metric=<name>&window=<window>&bucket=<size>` |
+
+## Examples
+
+### Mission summary
+
+```bash
+crewship metrics
+# {
+#   "total_missions": 45,
+#   "active_missions": 3,
+#   "completed_24h": 8,
+#   "failed_24h": 1,
+#   "total_tokens_24h": 125000,
+#   "total_cost_24h": 3.75,
+#   "avg_completion_time_ms": 180000,
+#   "tasks_completed_24h": 24,
+#   "tasks_failed_24h": 2
+# }
+```
+
+`total_tokens_24h` / `total_cost_24h` cover mission tasks only — see the warning above.
+
+### Active-runs timeseries over the last hour
+
+```bash
+crewship metrics --series runs_count --window 24h --bucket 1h
+```
+
+### Week-long window
+
+```bash
+crewship metrics --series success_rate --window 7d --bucket 1d
+```
+
+### Pull a single field via jq
+
+```bash
+crewship metrics --filter '.completed_24h'
+```
+
+### YAML output
+
+```bash
+crewship metrics --format yaml
+```
+
+### Pipe to a chart
+
+```bash
+crewship metrics --series active_runs --range 24h --format json \
+  | jq -r '.points[] | "\(.ts) \(.value)"' \
+  | gnuplot -p -e "plot '<cat' using 1:2 with lines"
+```
+
+## See also
+
+- [`crewship cost`](/cli/cost) — workspace-wide spend from the cost ledger. This is where the money is when `total_cost_24h` reads 0.
+- [`crewship paymaster`](/cli/paymaster) — the same ledger rolled up per crew, agent, or mission.
+- [`crewship telemetry`](/cli/telemetry) — distributed-trace observability across crews.
+- [`crewship journal`](/cli/journal) — per-agent execution events behind the metrics aggregation.
+- [`crewship history`](/cli/history) — individual run records that feed the success-rate and duration percentiles.

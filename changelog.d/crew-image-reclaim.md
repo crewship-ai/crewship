@@ -1,0 +1,1 @@
+- **A crew image build no longer fails when the image store is full of images no crew uses.** Before refusing a build for lack of disk space, Crewship removes crew images and build cache it no longer needs and measures again. Docker's containerd image store is now measured through the filesystem it lives on, so the check works when its directory is private to root.

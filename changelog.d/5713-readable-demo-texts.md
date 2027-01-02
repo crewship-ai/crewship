@@ -1,0 +1,1 @@
+- Keeper behavior reviews now describe their intent as "Behavior check on <tool>", without an internal feature code. Inbox items from the demo dataset use readable English titles and tell one story about a single shop.

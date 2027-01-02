@@ -1,0 +1,2 @@
+# The PDF cross-reference table has fixed-width entries, including trailing spaces.
+*.pdf binary

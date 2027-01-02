@@ -1,0 +1,1 @@
+- **The CLI could approve an App release without showing what clients would see.** Use `page artifact clients preview` to check the selected data before approval. `chat content-request` also shows an agent's request to add content and the current permission.

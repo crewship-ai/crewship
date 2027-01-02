@@ -1,0 +1,60 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "s1",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "time": "3:00 PM",
+        "step": "Start on schedule",
+        "who": "Routine",
+        "result": "Started"
+      }
+    },
+    {
+      "id": "s2",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "time": "3:01 PM",
+        "step": "Read the orders of the week",
+        "who": "Jordan",
+        "result": "Done"
+      }
+    },
+    {
+      "id": "s3",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "time": "3:04 PM",
+        "step": "Write one page with a chart",
+        "who": "Casey",
+        "result": "Done"
+      }
+    },
+    {
+      "id": "s4",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "time": "3:12 PM",
+        "step": "Approve before it goes out",
+        "who": "Eva",
+        "result": "Waiting"
+      }
+    },
+    {
+      "id": "s5",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "time": "After that",
+        "step": "Send it to sales",
+        "who": "Routine",
+        "result": "Not started"
+      }
+    }
+  ]
+}

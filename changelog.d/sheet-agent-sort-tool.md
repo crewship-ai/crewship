@@ -1,0 +1,1 @@
+- **An agent asked to sort a list in an attached Sheet rewrote the rows itself and put Czech names in the wrong order.** The tool that writes cells did not say that sorting has a tool of its own, and the guides sent the agent to writing. They now send it to the sort of `edit_workbook`, which moves whole rows and knows the order of Czech and Slovak letters.

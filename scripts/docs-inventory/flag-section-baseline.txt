@@ -1,0 +1,16 @@
+# Section-scoped flag baseline — read by `go run ./scripts/docs-inventory`
+# (flagsections.go).
+#
+# Each line is `<command> --<flag>`: a flag that the command's docs/cli page
+# mentions, but not in the section headed by the command (`## crewship <cmd>
+# <sub>`, `### <sub> …` under it) nor on a line that invokes the command. The
+# flag string is on the page because a sibling command documents the same
+# name; the reader looking under this command's heading does not find it.
+#
+# -strict fails on a miss that is NOT listed here, so this list can only get
+# shorter. Fix one by moving the flag row under the command's heading, or by
+# giving the command a heading of its own, then delete the line — the tool
+# prints a notice for every line whose miss is gone. Never add a line to make a
+# new command pass; give it a section instead.
+#
+# All previously misplaced flags have a command section or invocation.
