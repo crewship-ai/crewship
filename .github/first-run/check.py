@@ -24,7 +24,10 @@ def js(*a):
     except Exception: return {'rc': rc, 'out': out[-300:]}
 def new_chat(agent): d = js('chat', 'create', agent); return d.get('id') or d.get('chat_id')
 def send(agent, chat, text, t=600): return cli('run', agent, '--chat', chat, '--no-stream', '-q', '-p', text, t=t, js=False)
-def turns(chat): d = js('chat', chat); return d if isinstance(d, list) else []
+def turns(chat):
+    """The raw response, because `crewship chat` reads 10 MB at most."""
+    d = js('api', 'request', 'GET', '/api/v1/chats/%s/messages' % chat, '--query', 'limit=500', '--max-response-bytes', '300000000', '--timeout', '120s')
+    return d['messages'] if isinstance(d.get('messages'), list) else []
 def alive(mark): return sh("pgrep -fc '^sleep %s$'" % mark) not in ('0', '')
 def wait(f, t, step=.5):
     end = time.time() + t; s = time.time()
@@ -281,8 +284,8 @@ def lines(n, limit=400):
     t = bg(lambda: send('one', c, 'RUN<<' + find + 'yes "$(printf %%099d 0)" | head -n %d | tee /proc/$t/fd/1 > /dev/null; sleep 8; echo LINES-DONE>>' % n, t=limit))
     if wait(lambda: alive(8), 120, .2) is None: result('%d lines' % n, False, 'work never reached its second half: %s' % last_run(c).get('status')); t.join(); return
     wait(lambda: not alive(8), 30, .2); s0 = time.time(); said = lambda: [x['content'][-200:] for x in turns(c) if x['role'] != 'user']
-    reply = wait(lambda: any('LINES-DONE' in x for x in said()), limit - 60, .3); over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 60, .5)
-    if reply is None: log('chat as the CLI gives it', cli('chat', c)[0], repr(cli('chat', c)[1][-300:]))
+    reply = wait(lambda: any('LINES-DONE' in x for x in said()), limit - 60, .3 if n <= 20000 else 3); over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 60, .5)
+    rc, out = cli('chat', c); log('the same chat in the CLI', rc, len(out), repr(out[-200:]) if rc else 'readable')
     result('%d lines without a restart' % n, reply is not None and last_run(c).get('status') == 'COMPLETED', 'reply %ss after the work ended, run over %s, status=%s messages=%r' % (reply, over, last_run(c).get('status'), said())); t.join()
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
