@@ -558,3 +558,38 @@ func TestLedgerAdmission_AgedWorkDoesNotRefuseASendThatCannotWait(t *testing.T) 
 		t.Fatalf("verdict = %v, want ledgerOpen for a send that cannot wait", v)
 	}
 }
+
+type fullCrewLedger struct{}
+
+func (fullCrewLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+	return work.ChatAdmission{CrewFull: true}, nil
+}
+
+// A full crew used to be reported as a full server, so nobody knew that more
+// memory for the crew, or waiting for a colleague of the agent, would help.
+func TestLedgerAdmission_AFullCrewIsNamed(t *testing.T) {
+	b, store, _, _, conv := queueBridge(t, queueChatInfo())
+	b.SetChatLedger(fullCrewLedger{})
+	ctx := context.Background()
+	err := b.HandleChatMessage(ctx, "user-1", queueChat, "crew is full", func(ws.ChatEvent) {})
+	var kept *ws.MessageNotRun
+	if !errors.As(err, &kept) || kept.Code != ws.ServerCapacityCode || !errors.Is(err, ws.ErrCrewCapacity) || !errors.Is(err, ws.ErrServerCapacity) || !errors.Is(err, ws.ErrAgentBusy) {
+		t.Fatalf("send to a full crew: %v", err)
+	}
+	if note := notRunNote(t, conv, queueChat); note != notRunCrewCapacityReason {
+		t.Errorf("not-run note = %q", note)
+	}
+	err = b.HandleChatMessage(ctx, "user-1", queueChat, "please wait", func(ws.ChatEvent) {}, ledgerQueueOptIn)
+	var queued *ws.MessageQueued
+	if items, _ := store.List(ctx, queueChat); !errors.As(err, &queued) || len(items) != 1 {
+		t.Fatalf("opted-in send: %v, %d queued", err, len(items))
+	}
+	if state, err := b.ChatQueue(ctx, queueChat); err != nil || state.HeldReason != heldCrewCapacity {
+		t.Errorf("queue held_reason = %q, %v", state.HeldReason, err)
+	}
+	b.SetChatLedger(&fakeLedger{})
+	b.ledgerAdmitsChat(ctx, "agent-1", queueChat)
+	if state, _ := b.ChatQueue(ctx, queueChat); state.HeldReason != ws.ServerCapacityCode {
+		t.Errorf("full server: held_reason = %q", state.HeldReason)
+	}
+}

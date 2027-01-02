@@ -210,6 +210,8 @@ type chatQueueState struct {
 // chatQueueHeldText explains a queue held_reason.
 var chatQueueHeldText = map[string]string{
 	"model_credential_missing": "they run after the chat's message that waits for a model credential",
+	"crew_capacity":            "the crew already runs as many agents as it can at once; they start when one of them finishes",
+	"server_capacity":          "the server has no free place to run agents; they start when one frees",
 }
 
 // chatQueueNotRunText explains why a paused item did not start

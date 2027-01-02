@@ -289,8 +289,8 @@ Examples:
 		maxTurns, _ := cmd.Flags().GetInt("max-turns")
 		setRunQueueIfBusy(queueIfBusy, timeoutSecs)
 		defer setRunQueueIfBusy(false, 0)
-		runClientMessageID = clientMessageID
-		defer func() { runClientMessageID = "" }()
+		runClientMessageID, runExistingChat = clientMessageID, existingChat != ""
+		defer func() { runClientMessageID, runExistingChat = "", false }()
 
 		if interactive {
 			return runInteractive(server, wsToken, agentID, agentSlug, chatID, prompt, quiet, md, saveFile, maxTurns)
@@ -359,7 +359,7 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 	}
 
 	defer func() { activeRunStop = nil }()
-	if runQueueIfBusy || runClientMessageID != "" {
+	if runQueueIfBusy || runClientMessageID != "" || runExistingChat {
 		// A queued message is not this command's run until its turn
 		// starts, so the stop handler is installed only then (run_queue.go).
 		// A send with a client message id may be answered as already
@@ -415,7 +415,7 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 
 	var src chatEventSource = ws
 	var stop *runStop
-	if runQueueIfBusy || runClientMessageID != "" {
+	if runQueueIfBusy || runClientMessageID != "" || runExistingChat {
 		// The stop handler waits for the queued message's own turn
 		// (run_queue.go).
 		qw := newQueueWait(ws, chatID, runQueueTimeout, quiet)
@@ -544,9 +544,12 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	// `crewship run x "y" || alert` notices, and worded as a wait rather
 	// than a failure because the remedy is to retry once the agent frees up.
 	if res.Busy {
-		label, notice, err := busyRefusal(res.BusyNotice, res.ServerFull)
+		label, notice, err := busyRefusal(res.BusyNotice, res.ServerFull, res.CrewFull)
 		fmt.Fprintf(os.Stderr, "%s%s%s %s\n", cli.Yellow, label, cli.Reset, notice)
 		return err
+	}
+	if res.Refused != nil {
+		return res.Refused
 	}
 	if streamErr != "" {
 		fmt.Fprintf(os.Stderr, "%s[error]%s %s\n", cli.Red, cli.Reset, streamErr)
@@ -729,6 +732,11 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 			return joinErrs(fmt.Errorf("ws read: %w", err))
 		}
 
+		if refused, ok := sendRefused(msg); ok {
+			flush()
+			return joinErrs(refused)
+		}
+
 		// #1386: the server writes one error/session_revoked frame before
 		// closing a refused connection. Capture its reason so the EOF above
 		// can report it (x/net/websocket drops the WS close reason itself).
@@ -855,7 +863,7 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 			// Same as the error case: leave save uncommitted so the caller's
 			// deferred Close discards the tempfile rather than truncating a
 			// previous artefact over a run that never produced output.
-			label, notice, busyErr := busyRefusal(sanitizeTerminal(event.Content), isServerCapacity(event.Metadata))
+			label, notice, busyErr := busyRefusal(sanitizeTerminal(event.Content), isServerCapacity(event.Metadata), isCrewCapacity(event.Metadata))
 			fmt.Fprintf(os.Stderr, "%s%s%s %s\n", cli.Yellow, label, cli.Reset, notice)
 			return joinErrs(busyErr)
 		case "error":
