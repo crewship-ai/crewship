@@ -227,7 +227,10 @@ func (r *Router) chatProposalMutate(w http.ResponseWriter, req *http.Request) {
 }
 
 func proposalError(w http.ResponseWriter, err error) {
+	var refErr *issueRefError
 	switch {
+	case errors.As(err, &refErr):
+		replyError(w, 400, refErr.msg)
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errEntityAudienceDenied):
 		replyError(w, 404, "Card not found")
 	case errors.Is(err, runauthority.ErrUnavailable), errors.Is(err, runauthority.ErrIdentityMismatch), errors.Is(err, runauthority.ErrRequesterStale), errors.Is(err, errProposalForbidden):

@@ -201,8 +201,9 @@ describe("ArtifactPane — saving", () => {
     await screen.findByTestId("editor-code")
     fireEvent.click(screen.getByRole("button", { name: "stub-save" }))
 
-    await waitFor(() => expect(apiFetch.mock.calls.length).toBe(2))
-    const [saveUrl, init] = apiFetch.mock.calls[1] as [string, RequestInit]
+    // The second read makes sure nobody changed the file meanwhile.
+    await waitFor(() => expect(apiFetch.mock.calls.length).toBe(3))
+    const [saveUrl, init] = apiFetch.mock.calls[2] as [string, RequestInit]
     expect(saveUrl).toContain("/api/v1/agents/agent-1/files/save")
     expect(saveUrl).toContain("path=workspace%2Fnotes.md")
     expect(init.method).toBe("PUT")
