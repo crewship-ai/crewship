@@ -1372,6 +1372,10 @@ func (h *ProvisioningHandler) resumeWaiting(w waitingMessage, buildErr error) {
 	case ws.EndedByStop(err) || ws.StopRequested(ctx) && !errors.Is(err, ws.ErrAgentBusy):
 		// As for every other run: a stop ends the stream without an error.
 		emit(ws.ChatEvent{Type: "done", Content: ""})
+	case errors.Is(err, ws.ErrWaitsForPlace):
+		// The crew or the server is full: the message starts on its own once it
+		// has a place, and the bridge has said so.
+		emit(ws.ChatEvent{Type: "done", Content: ""})
 	case errors.Is(err, chatbridge.ErrAgentBusyElsewhere):
 		// Since #2269 the run holding the agent's slot may be an assignment
 		// on an issue or a turn in another chat — not the user's own resend

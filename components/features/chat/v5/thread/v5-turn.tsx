@@ -13,7 +13,7 @@ import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
 import type { ChatAttachment } from "@/lib/crew-files/origins"
-import { isEnvironmentMissing, notRunMessage, savedBehindRun } from "@/lib/chat-not-run"
+import { isEnvironmentMissing, notRunMessage, savedBehindRun, waitsForPlace } from "@/lib/chat-not-run"
 import { cn } from "@/lib/utils"
 import { CrewProvisioningCard } from "../../crew-provisioning-card"
 import { groupTurnParts } from "../../turn-grouping"
@@ -412,13 +412,15 @@ function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceI
   if (isEvent && isEnvironmentMissing(part.metadata) && notRunMessage(part.metadata)) return null
   const facts = isEvent ? part.metadata : sendAgain && turn.metadata
   const missing = facts && isEnvironmentMissing(facts) ? facts : undefined
+  // A message that waits for a free place has not failed: it runs on its own.
+  const failed = part.type === "error" && !waitsForPlace(turn.metadata)
   return (
     <div data-turn-id={turn.id} data-role="system" className="flex flex-col items-start gap-1">
       {missing ? <div className="w-full">
         <CrewProvisioningCard crewId={textOf(missing.crew_id)} crewSlug={textOf(missing.crew_slug)} message={part.content}
           enqueueStatus="failed" enqueueReason="environment_missing" refusedAt={part.timestamp?.getTime()} missingImage={textOf(missing.missing_image)} />
-      </div> : <p role={part.type === "error" ? "alert" : undefined}
-        className={cn("flex items-start gap-2 text-body", part.type === "error" ? "text-destructive" : "text-muted-foreground")}>
+      </div> : <p role={failed ? "alert" : undefined}
+        className={cn("flex items-start gap-2 text-body", failed ? "text-destructive" : "text-muted-foreground")}>
         <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>{part.content}</span>
       </p>}
@@ -428,7 +430,7 @@ function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceI
         </button>
       )}
       {/* The saved error of a failed run, last in the thread (V7): Answer again runs the question again. */}
-      {!sendAgain && !missing && part.type === "error" && onAnswerAgain && (
+      {!sendAgain && !missing && failed && onAnswerAgain && (
         <V5TurnActions turn={turn} text="" onCopy={onCopy} onAnswerAgain={onAnswerAgain} chatId={chatId} workspaceId={workspaceId} failed />
       )}
     </div>

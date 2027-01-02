@@ -237,6 +237,9 @@ type chatQueueState struct {
 	Items           []chatQueueItem `json:"items" yaml:"items"`
 	Paused          bool            `json:"paused" yaml:"paused"`
 	CredentialWaits []chatQueueWait `json:"credential_waits" yaml:"credential_waits"`
+	// PlaceWaits are saved messages that run once the crew or the server has
+	// a free run place.
+	PlaceWaits []chatQueueWait `json:"place_waits,omitempty" yaml:"place_waits,omitempty"`
 	// HeldReason says why queued items do not start although nothing runs
 	// in the chat ("model_credential_missing"); empty otherwise.
 	HeldReason string `json:"held_reason,omitempty" yaml:"held_reason,omitempty"`
@@ -288,6 +291,9 @@ func chatQueueNotes(q chatQueueState) []string {
 			what = "a credential for " + sanitizeTerminal(w.Provider)
 		}
 		notes = append(notes, fmt.Sprintf("Message %s waits for %s (%s); it runs once one is added.", sanitizeTerminal(w.MessageID), what, sanitizeTerminal(w.State)))
+	}
+	for _, w := range q.PlaceWaits {
+		notes = append(notes, fmt.Sprintf("Message %s waits for a free run place (%s); it runs once one is free.", sanitizeTerminal(w.MessageID), sanitizeTerminal(w.State)))
 	}
 	return notes
 }
@@ -441,7 +447,7 @@ var chatQueueListCmd = &cobra.Command{
 		if !f.RoutesToHuman() {
 			return f.Machine(q)
 		}
-		if len(q.Items) == 0 && len(q.CredentialWaits) == 0 {
+		if len(q.Items) == 0 && len(q.CredentialWaits) == 0 && len(q.PlaceWaits) == 0 {
 			fmt.Printf("Nothing is queued in chat %s.\n", chatID)
 			return nil
 		}

@@ -212,6 +212,9 @@ func TestListChats_HeldRunIsNotRunning(t *testing.T) {
 		VALUES ('r-held-start', ?, 'agent-st', '2026-12-03T10:00:00.000Z', 'run.started', 'info', 'system', 's', '{}', 'r-held')`, wsID)
 	chatStateExec(t, db, `INSERT INTO chat_credential_waits (chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at, authority)
 		VALUES ('c-wait', 'm-1', ?, 'agent-st', 'ANTHROPIC', 'waiting', '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', '')`, userID)
+	// It waits for a run place, not for a model login.
+	chatStateExec(t, db, `INSERT INTO chat_credential_waits (chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at, authority, reason)
+		VALUES ('c-idle', 'm-2', ?, 'agent-st', '', 'waiting', '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', '', 'place')`, userID)
 
 	got := listChatsAs(t, db, wsID, userID, "MANAGER", "states=1")
 	for _, id := range []string{"c-held", "c-wait"} {

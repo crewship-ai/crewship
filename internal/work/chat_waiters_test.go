@@ -45,6 +45,8 @@ func (d fixedDemand) ChatsStarting(agentID string) (int, bool) {
 	return len(d.starting), slices.Contains(d.starting, agentID)
 }
 
+func (d fixedDemand) StartingAgents() []string { return d.starting }
+
 func claimBackground(t *testing.T, s *Store, agent string) *Claimed {
 	t.Helper()
 	c, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), AgentID: agent})
@@ -256,6 +258,8 @@ func (d agentBusyDemand) ChatsWaiting(agentID string) (int, bool) {
 
 func (d agentBusyDemand) ChatsStarting(string) (int, bool) { return 0, false }
 
+func (d agentBusyDemand) StartingAgents() []string { return nil }
+
 // Aging (§6) between chat and background work: a steady stream of chats on
 // one agent keeps its webhook item waiting only until the item is older than
 // AgingThreshold. Before that every free slot goes to the next chat; after
@@ -466,5 +470,58 @@ func TestHostChatAdmission_CountsChatsThatAreStarting(t *testing.T) {
 	t.Cleanup(func() { ConfigureServerTotal(0) })
 	if got := probe("b1", "a2"); got.Open || got.CrewFull || got.AgentBusy {
 		t.Errorf("the server's only place = %+v, want a full server", got)
+	}
+}
+
+// A starting chat's place in its crew is taken for background work too, aged or
+// not, while the server still has room. Another crew's work is not held back,
+// and the place counts once after the chat's run is recorded.
+func TestClaim_BackgroundLeavesTheCrewPlaceOfAStartingChat(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	t.Cleanup(func() { SetChatDemand(nil) })
+	for _, q := range []string{
+		`INSERT INTO workspaces(id,name,slug) VALUES('ws1','test','test')`,
+		`INSERT INTO users(id,email) VALUES('u1','u1@example.test')`,
+		`INSERT INTO crews(id,workspace_id,name,slug,container_memory_mb) VALUES('pair','ws1','Pair','pair',4096),('other','ws1','Other','other',4096)`,
+		`INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('a1','ws1','pair','One','one'),('a2','ws1','pair','Two','two'),('a3','ws1','pair','Three','three'),('b1','ws1','other','Else','else')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue := func(agent, crew string) {
+		t.Helper()
+		req := backgroundReq(agent)
+		req.CrewID = crew
+		accept(t, s, db, req)
+	}
+	claim := func(agent string) (*Claimed, error) {
+		return s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), AgentID: agent})
+	}
+	queue("a1", "pair")
+	queue("a3", "pair")
+	queue("b1", "other")
+	clock.Advance(AgingThreshold / 2) // a3's item ages within a1's lease
+	first := claimBackground(t, s, "a1")
+
+	SetChatDemand(fixedDemand{starting: []string{"a2"}})
+	for _, age := range []time.Duration{0, AgingThreshold/2 + time.Second} {
+		clock.Advance(age)
+		if got, err := claim("a3"); !errors.Is(err, ErrNoWork) {
+			t.Fatalf("background took the crew place of a starting chat (age %v): %+v, %v", age, got, err)
+		}
+	}
+	if _, err := claim("b1"); err != nil {
+		t.Errorf("another crew's background work: %v, want it to run", err)
+	}
+
+	if _, _, err := s.BeginHostChat(t.Context(), HostChatRequest{RunID: "run-1", WorkspaceID: "ws1", AgentID: "a2", CrewID: "pair", ChatID: "chat-a2", UserID: "u1", TriggerMessageID: "m1"}); err != nil {
+		t.Fatalf("the promised place is gone: %v", err)
+	}
+	if err := s.Transition(t.Context(), TransitionRequest{WorkID: first.Item.ID, RunID: first.RunID, Generation: first.Generation, To: StateSucceeded, Reason: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claim("a3"); err != nil {
+		t.Errorf("one of two places is free although the chat is still named as starting: %v", err)
 	}
 }

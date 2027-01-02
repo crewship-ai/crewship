@@ -5,14 +5,23 @@ export const NOT_RUN_PREFIX = "notrun-"
 
 /**
  * The saved message that Send again can run: the last not-run note, while no agent reply follows it.
+ * A message that waits for a free run place starts on its own, until a later note ends its wait.
  */
-export function resendableNotRun(turns: readonly { id: string; role: string }[]): string | undefined {
+export function resendableNotRun(turns: readonly { id: string; role: string; metadata?: Record<string, unknown> }[]): string | undefined {
+  let waitEnded = false
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]
     if (turn.role === "assistant") return undefined
+    if (turn.role === "system" && turn.id.startsWith("credwait-")) waitEnded = true
+    if (turn.id.startsWith(NOT_RUN_PREFIX) && waitsForPlace(turn.metadata) && !waitEnded) return undefined
     if (turn.role === "system" && turn.id.startsWith(NOT_RUN_PREFIX) && turn.id.length > NOT_RUN_PREFIX.length) return turn.id.slice(NOT_RUN_PREFIX.length)
   }
   return undefined
+}
+
+/** The server starts this saved message itself once the crew or the server has a free place. */
+export function waitsForPlace(metadata: Record<string, unknown> | undefined): boolean {
+  return metadata?.waiting_for_place === true
 }
 
 /** Shown when the server's not-run event came without words of its own. */
