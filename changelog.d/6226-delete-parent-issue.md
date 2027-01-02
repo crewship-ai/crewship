@@ -1,0 +1,1 @@
+- **Issues with sub-issues can be deleted (#6226).** Deleting an issue that has sub-issues, or a crew whose issue has a sub-issue in another crew, no longer fails. The sub-issues stay as issues of their own.
