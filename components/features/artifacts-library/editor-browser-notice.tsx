@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
@@ -31,7 +31,8 @@ export function EditorBrowserNotice({ workspaceId, pageId, application, mayDownl
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ text: string; alert: boolean }>()
   const lifetime = useRef<AbortController | null>(null)
-  useEffect(() => {
+  // Before the button can be pressed: an effect that runs after the paint would let a quick press do nothing.
+  useLayoutEffect(() => {
     const controller = lifetime.current = new AbortController()
     return () => controller.abort()
   }, [])
