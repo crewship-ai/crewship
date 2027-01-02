@@ -146,6 +146,10 @@ const containerStopAnswerWithin = 170 * time.Second
 
 func (s *Server) stopContainer(w http.ResponseWriter, r *http.Request, persistStop bool) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(containerStopAnswerWithin))
+	// A caller who leaves does not end the stop half way, with the crew's
+	// services still running.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), containerStopAnswerWithin)
+	defer cancel()
 	id := r.PathValue("id")
 	s.logger.Info("container stop request", "crew_id", id)
 
@@ -156,15 +160,15 @@ func (s *Server) stopContainer(w http.ResponseWriter, r *http.Request, persistSt
 
 	// Resolve crew slug from DB so we can build the container name via
 	// provider; falls back to the raw id (works for Docker container hashes).
-	containerName, slug, _ := s.resolveCrewContainer(r.Context(), id, true)
+	containerName, slug, _ := s.resolveCrewContainer(ctx, id, true)
 	if persistStop {
-		if err := servicelifecycle.StopCrew(r.Context(), s.db, id); err != nil {
+		if err := servicelifecycle.StopCrew(ctx, s.db, id); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not persist service stop"})
 			return
 		}
 	}
 
-	if err := s.container.StopCrewRuntime(r.Context(), containerName); err != nil {
+	if err := s.container.StopCrewRuntime(ctx, containerName); err != nil {
 		// "There is no container" is the state the caller asked for, not a
 		// failure. Docker's stop is idempotent for an EXITED container but
 		// 404s when the container object is gone entirely — a crew that was
@@ -190,7 +194,7 @@ func (s *Server) stopContainer(w http.ResponseWriter, r *http.Request, persistSt
 	// response, since the agent is already down and the only
 	// remaining work is releasing some MB of Postgres memory.
 	if sp, ok := s.container.(provider.SidecarProvider); ok && slug != "" {
-		if err := sp.StopCrewServices(r.Context(), id, slug); err != nil {
+		if err := sp.StopCrewServices(ctx, id, slug); err != nil {
 			s.logger.Warn("sidecar stop failed", "crew_id", id, "error", err)
 		}
 	}

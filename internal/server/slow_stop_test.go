@@ -13,10 +13,14 @@ import (
 // and gives up, like the Docker client, when the request's context ends.
 type slowStopContainer struct {
 	covSidecarContainer
-	takes time.Duration
+	takes   time.Duration
+	started chan struct{}
 }
 
 func (c *slowStopContainer) StopCrewRuntime(ctx context.Context, id string) error {
+	if c.started != nil {
+		close(c.started)
+	}
 	select {
 	case <-time.After(c.takes):
 		return c.covSidecarContainer.StopCrewRuntime(ctx, id)
@@ -57,5 +61,44 @@ func TestContainerStop_AnswersAStopSlowerThanTheServersDeadlines(t *testing.T) {
 				t.Errorf("stopped runtime %q, services %q: the stop ended half way", ctr.stoppedRuntime, ctr.stoppedSidecar)
 			}
 		})
+	}
+}
+
+// A person who presses Ctrl+C, or whose connection breaks, does not leave the
+// crew half stopped: the container and its services still go.
+func TestContainerStop_FinishesWhenTheCallerLeaves(t *testing.T) {
+	s := newTestServerWithDeps(t)
+	ctr := &slowStopContainer{takes: 300 * time.Millisecond, started: make(chan struct{})}
+	s.container = ctr
+	mustExec(t, s.db, `INSERT INTO workspaces (id, name, slug) VALUES ('ws_left','L','ws-left')`)
+	mustExec(t, s.db, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew_left','ws_left','L','left')`)
+	handled := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handled)
+		s.ipcMux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	go func() {
+		<-ctr.started
+		leave()
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/crews/crew_left/container/stop", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("the stop was answered before the caller left: this proves nothing")
+	}
+	select {
+	case <-handled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stop did not end")
+	}
+	if ctr.stoppedRuntime == "" || ctr.stoppedSidecar != "left" {
+		t.Errorf("stopped runtime %q, services %q: the stop ended half way", ctr.stoppedRuntime, ctr.stoppedSidecar)
 	}
 }
