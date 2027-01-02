@@ -9,17 +9,20 @@ DROP TRIGGER mooring_relevant_crew_member_delete;
 DROP TRIGGER mooring_relevant_crew_member_old;
 DROP TRIGGER mooring_relevant_crew_member_new;
 
--- BEFORE: the crew's own grants still name the person.
+-- BEFORE: the crew's own grants still name the person. The workspace comes from
+-- the Page, not from the crew, whose row may already be gone in a cascade.
 CREATE TRIGGER mooring_relevant_crew_member_delete BEFORE DELETE ON crew_members
 BEGIN
  UPDATE mooring_page_grant_generations SET revision=revision+1
-  WHERE principal_kind='user' AND principal_id=OLD.user_id AND page_id IN (
-   SELECT id FROM pages WHERE owner_crew_id=OLD.crew_id
-    OR folder_id IN (SELECT id FROM page_folders WHERE owner_crew_id=OLD.crew_id
+  WHERE (workspace_id,page_id,principal_kind,principal_id) IN (
+   SELECT p.workspace_id,p.id,'user',OLD.user_id FROM pages p WHERE p.id IN (
+    SELECT id FROM pages WHERE owner_crew_id=OLD.crew_id
+    UNION SELECT id FROM pages WHERE folder_id IN (
+     SELECT id FROM page_folders WHERE owner_crew_id=OLD.crew_id
      UNION SELECT folder_id FROM page_folder_acl WHERE subject_type='crew' AND subject_id=OLD.crew_id)
-   UNION SELECT page_id FROM page_grants WHERE subject_type='crew' AND subject_id=OLD.crew_id
-   UNION SELECT page_id FROM page_panels WHERE owner_crew_id=OLD.crew_id
-   UNION SELECT page_id FROM crew_shared_documents WHERE crew_id=OLD.crew_id);
+    UNION SELECT page_id FROM page_grants WHERE subject_type='crew' AND subject_id=OLD.crew_id
+    UNION SELECT page_id FROM page_panels WHERE owner_crew_id=OLD.crew_id
+    UNION SELECT page_id FROM crew_shared_documents WHERE crew_id=OLD.crew_id));
  UPDATE mooring_page_grant_generations SET revision=revision+1
   WHERE (workspace_id,page_id,principal_kind,principal_id) IN (
    SELECT r.workspace_id,r.page_id,r.principal_kind,r.principal_id
@@ -31,13 +34,15 @@ CREATE TRIGGER mooring_relevant_crew_member_old BEFORE UPDATE OF id,crew_id,user
 WHEN OLD.id IS NOT NEW.id OR OLD.crew_id IS NOT NEW.crew_id OR OLD.user_id IS NOT NEW.user_id
 BEGIN
  UPDATE mooring_page_grant_generations SET revision=revision+1
-  WHERE principal_kind='user' AND principal_id=OLD.user_id AND page_id IN (
-   SELECT id FROM pages WHERE owner_crew_id=OLD.crew_id
-    OR folder_id IN (SELECT id FROM page_folders WHERE owner_crew_id=OLD.crew_id
+  WHERE (workspace_id,page_id,principal_kind,principal_id) IN (
+   SELECT p.workspace_id,p.id,'user',OLD.user_id FROM pages p WHERE p.id IN (
+    SELECT id FROM pages WHERE owner_crew_id=OLD.crew_id
+    UNION SELECT id FROM pages WHERE folder_id IN (
+     SELECT id FROM page_folders WHERE owner_crew_id=OLD.crew_id
      UNION SELECT folder_id FROM page_folder_acl WHERE subject_type='crew' AND subject_id=OLD.crew_id)
-   UNION SELECT page_id FROM page_grants WHERE subject_type='crew' AND subject_id=OLD.crew_id
-   UNION SELECT page_id FROM page_panels WHERE owner_crew_id=OLD.crew_id
-   UNION SELECT page_id FROM crew_shared_documents WHERE crew_id=OLD.crew_id);
+    UNION SELECT page_id FROM page_grants WHERE subject_type='crew' AND subject_id=OLD.crew_id
+    UNION SELECT page_id FROM page_panels WHERE owner_crew_id=OLD.crew_id
+    UNION SELECT page_id FROM crew_shared_documents WHERE crew_id=OLD.crew_id));
  UPDATE mooring_page_grant_generations SET revision=revision+1
   WHERE (workspace_id,page_id,principal_kind,principal_id) IN (
    SELECT r.workspace_id,r.page_id,r.principal_kind,r.principal_id
