@@ -15,6 +15,9 @@ func TestOriginalUserFenceSurvivesSerializedOriginAndRevokesQueuedRun(t *testing
 	// Origin storage carries provenance verbatim; credential liveness belongs
 	// to the protected admission's exact-row check, not to JSON persistence.
 	source := auth.OriginalCredential{UserID: "human", Kind: "cli_token", ID: "original-token", Binding: "sha256:" + strings.Repeat("a", 64)}
+	if _, err := db.Exec(`INSERT INTO cli_tokens(id,user_id,name,token_hash) VALUES('original-token','human','original','original-hash')`); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.QueryRow(`SELECT CAST(authority_revision AS TEXT) FROM users WHERE id='human'`).Scan(&source.UserAuthorityRevision); err != nil {
 		t.Fatal(err)
 	}

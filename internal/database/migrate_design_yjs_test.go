@@ -120,6 +120,13 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 		t.Fatalf("no %s before the upgrade", dropped)
 	}
 	objects[dropped] = ""
+	// Signing out one device ends only its own work: 20270102120000 replaces these.
+	for _, name := range []string{"mooring_epoch_user_sessions_update_old", "mooring_epoch_cli_tokens_update_old"} {
+		if objects[name] == "" {
+			t.Fatalf("no %s before the upgrade", name)
+		}
+		delete(objects, name)
+	}
 	for pass := 1; pass <= 2; pass++ {
 		if err = Migrate(t.Context(), db.DB, logger); err != nil {
 			t.Fatalf("migration pass %d: %v", pass, err)

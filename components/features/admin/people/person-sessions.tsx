@@ -117,6 +117,7 @@ export function UserSessions({ user, workspaceId, isMe, onChanged }: { user: Adm
             })}
           </ul>
         )}
+        {groups.length > 0 && <p className="mt-1.5 text-label text-muted-foreground">Signing them out of any device affects all their work. Agents answering in their chats can finish their reply, but can no longer save or hand on work. Routines they scheduled stop. Issues already handed to agents continue.</p>}
       </DrawerSection>
       <DrawerSection label="CLI tokens">
         {data.cli_tokens.length === 0 ? <p className="text-label text-muted-foreground">No CLI tokens.</p> : (
@@ -147,6 +148,7 @@ export function UserSessions({ user, workspaceId, isMe, onChanged }: { user: Adm
         title={`Sign ${user.full_name ?? user.email} out of every device?`}
         consequences={[
           { tone: "lost", text: "Every browser session ends now; they sign in again" },
+          { tone: "lost", text: "Agents answering in their chats can finish their reply, but can no longer save or hand on work. Routines they scheduled stop. Issues already handed to agents continue." },
           { tone: "kept", text: "Their password stays the same" },
           { tone: "kept", text: "CLI tokens keep working until revoked" },
         ]}
