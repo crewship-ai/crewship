@@ -591,6 +591,13 @@ func (c *Client) stopRegisteredRun(chatID string, originOnly bool) (done *cancel
 	return done, true, true
 }
 
+// WaitingMessageStopper is a chat handler with saved messages that start by
+// themselves later. StopWaiting takes back userID's own ones in chatID and
+// reports whether there were any.
+type WaitingMessageStopper interface {
+	StopWaiting(ctx context.Context, userID, chatID string) (stopped bool, err error)
+}
+
 func (c *Client) handleCancelMessage(msg ClientMessage) {
 	var payload struct {
 		ChatID     string `json:"session_id"`
@@ -621,14 +628,28 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		}
 		return
 	}
-	if !ok && !payload.OriginOnly && c.hub.detachedChatStopper != nil {
+	waiting, _ := c.hub.chatHandler.(WaitingMessageStopper)
+	if !ok && !payload.OriginOnly && (c.hub.detachedChatStopper != nil || waiting != nil) {
 		// No run of this process answers for the chat. A turn left behind by
 		// a server restart still holds it; stopping it is the user's way out.
 		// The probe and stop run off the read loop.
 		go func() {
 			ctx, cancelStop := context.WithTimeout(context.Background(), detachedChatStopTimeout)
 			defer cancelStop()
-			stopped, reason := c.hub.detachedChatStopper(ctx, c.userID, payload.ChatID)
+			stopped, reason := false, ""
+			if c.hub.detachedChatStopper != nil {
+				stopped, reason = c.hub.detachedChatStopper(ctx, c.userID, payload.ChatID)
+			}
+			if !stopped && reason == "" && waiting != nil {
+				// Nothing runs in the chat: what waits there must not start.
+				var err error
+				if stopped, err = waiting.StopWaiting(ctx, c.userID, payload.ChatID); err != nil {
+					c.hub.logger.Error("cannot take back waiting messages", "session_id", payload.ChatID, "user_id", c.userID, "error", err)
+					if !stopped {
+						reason = CancelReasonNotTaken
+					}
+				}
+			}
 			if payload.RequestID == "" {
 				return
 			}
@@ -1266,6 +1287,10 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			// symptoms this branch prevents. A genuine enqueue failure (the
 			// build never started) does NOT wrap this sentinel and still
 			// falls through to the ERROR path below, unchanged.
+			if errors.Is(err, ErrWaitsForPlace) {
+				streamFn(ChatEvent{Type: "done", Content: ""})
+				return
+			}
 			if errors.Is(err, ErrCrewProvisioning) {
 				c.hub.logger.Info("message deferred: crew provisioning in progress",
 					"session_id", payload.ChatID, "user_id", c.userID)

@@ -11,6 +11,8 @@ import (
 type WorkerBudget struct {
 	mu       sync.Mutex
 	managers map[*Manager]int
+	// queue holds the operations of all managers that wait for the worker.
+	queue slotQueue
 }
 
 func (b *WorkerBudget) acquire(m *Manager) (func(), error) {

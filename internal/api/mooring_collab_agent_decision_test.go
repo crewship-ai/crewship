@@ -156,3 +156,37 @@ func TestCollaborationAgentCapturedDecisionCannotUseRetiredRuntimeOrIngress(t *t
 		})
 	}
 }
+
+// In a shared document too, leaving a crew and returning ends the agent's task
+// only when the crew gave something on that document.
+func TestCollaborationAgentKeepsWritingAfterAnUnrelatedCrew(t *testing.T) {
+	for name, tc := range map[string]struct {
+		shared bool
+		want   collaborationAgentDecisionKind
+	}{
+		"unrelated":   {want: collaborationAgentAllowed},
+		"shared with": {shared: true, want: collaborationAgentCanonicalPermissionChanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newCollaborationAgentTestFixture(t)
+			db, user := x.f.rig.db, x.f.a.HumanUserID
+			mustExec(t, db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('crew-before',?,'Before','crew-before')`, x.key.WorkspaceID)
+			mustExec(t, db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('member-before','crew-before',?)`, user)
+			if tc.shared {
+				mustExec(t, db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'crew','crew-before','read',?)`, x.key.ArtifactID, user)
+			}
+			handle := x.attach(t, x.prepare(t))
+			var captured collaborationAgentPageAccess
+			x.tx(t, func(tx *sql.Tx) {
+				var err error
+				if captured, err = x.store.Check(x.request(), tx, handle, x.key, "task"); err != nil {
+					t.Fatal(err)
+				}
+			})
+			checkCollaborationAgentDecision(t, x, captured, x.key, collaborationAgentAllowed)
+			mustExec(t, db, `DELETE FROM crew_members WHERE id='member-before'`)
+			mustExec(t, db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('member-before','crew-before',?)`, user)
+			checkCollaborationAgentDecision(t, x, captured, x.key, tc.want)
+		})
+	}
+}

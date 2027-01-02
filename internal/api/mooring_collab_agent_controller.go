@@ -19,6 +19,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/work"
 )
 
+// A document task has no time limit of its own. It is served while its run and
+// the person's sign-in and rights last, which every call checks again.
+const collaborationAgentTaskLimit time.Duration = 0
+
 // Lookup DATA only: every tool still enters the original mandate's current
 // authority boundary. Neither a restored run row nor a bearer creates an entry.
 type collaborationAgentTaskController struct {
@@ -59,7 +63,7 @@ func (m *collaborationHTTPManager) startAgentTasks(h *WebhookHandler) error {
 	if m == nil || h == nil || h.db != m.pages.db || (collaborationDocumentEnvironment{h}).BeforeStart(m.ctx) != nil {
 		return orchestrator.ErrPrivateRunUnqualified
 	}
-	mandates, err := newCollaborationAgentMandateStore(m.pages, true, m.fence, m.clock, time.Hour, 100)
+	mandates, err := newCollaborationAgentMandateStore(m.pages, true, m.fence, m.clock, collaborationAgentTaskLimit, 100)
 	if err != nil {
 		return err
 	}

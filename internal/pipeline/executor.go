@@ -319,7 +319,10 @@ func (e *Executor) resumeAdmissionFailed(runID, pipelineID string, err error) (*
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	const msg = "run cancelled while resuming"
+	msg := "run cancelled while resuming"
+	if errors.Is(err, errEarlierAgentUnconfirmed) {
+		msg = earlierAgentCancelledMessage
+	}
 	applied, markErr := e.runStore.markTerminal(ctx, MarkTerminalInput{RunID: runID, Status: RunStatusCancelled, ErrorMessage: msg})
 	if markErr != nil {
 		return nil, fmt.Errorf("executor: record cancelled resume: %w", markErr)
@@ -1089,6 +1092,17 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	// before hooks, downstream steps or retry backoff can run indefinitely.
 	if in.resumeAdmitted != nil {
 		in.resumeAdmitted()
+	}
+	if in.resume && e.runStore != nil {
+		// Before hooks and steps, and with the run's slot: the earlier agent
+		// still uses it.
+		waited, err := e.awaitEarlierAgent(ctx, in, preallocRunID)
+		if err == nil && waited {
+			err = e.checkRunVersion(ctx, in, p, dsl)
+		}
+		if err != nil {
+			return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, err)
+		}
 	}
 
 	hookSlug := ""

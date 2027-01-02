@@ -562,16 +562,20 @@ Under the table the command explains what holds the queue:
 - A paused queue: run `chat queue send-now` to continue.
 - Messages saved while the agent had no usable model credential; they run
   once one is added.
+- Messages saved while the crew or the server had no free run place; they run
+  once one is free.
 
 `--format json` prints the snapshot (`chat_id`, `items` with
 `client_message_id` when the sender gave one and `not_run_reason` on an item
 that paused because it could not run as its author, `paused`, `held_reason`
-only while the queue is held, `credential_waits`). A restricted member's chat has no queue. See
+only while the queue is held, `credential_waits`, and `place_waits` when there are any). A restricted member's chat has no queue. See
 [Several people, one agent](/guides/multi-user-chat).
 
 ### `chat queue remove <chat-id> <item-id>`
 
-Alias: `chat queue cancel`.
+Alias: `chat queue cancel`. Also takes the ID of a message that waits for a free
+run place or a model credential (see `chat queue list`); it stays in the chat and
+no longer runs on its own.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
@@ -745,6 +749,11 @@ unique request ID; the server acknowledges it (`cancel_accepted`) and answers
 with a private `cancel_result` once that exact run has ended (see the [WebSocket
 reference](/api-reference/websocket)). Another member's `done`, a naturally
 completed run, a server shutdown or a missing run cannot confirm a stop.
+
+**Messages that wait.** When nothing runs in the chat, `chat stop` takes back your
+messages that wait there for a free run place or a model credential. They stay in
+the chat and no longer run on their own; messages queued behind them are paused.
+A restricted member's chat is not covered.
 
 **A reply left behind by a server restart.** If a restart interrupted a reply
 and no live run answers for the chat, `chat stop` stops that reply. The person

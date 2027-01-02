@@ -3,6 +3,8 @@ package chatbridge
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,18 +43,26 @@ import (
 // store implements it; nil (tests, no database) admits every turn and leaves
 // BeginHostChat as the only check.
 type ChatLedger interface {
-	HostChatAdmission(ctx context.Context, agentID, chatID string) (work.ChatAdmission, error)
+	HostChatAdmission(ctx context.Context, agentID, chatID string, starting []string) (work.ChatAdmission, error)
 }
 
 // ledgerProbeTimeout bounds the read-only admission check.
 const ledgerProbeTimeout = 5 * time.Second
 
 // ledgerGate tracks chats that wait for ledger capacity, by agent.
+//
+// starting holds the agents whose chat turn was told there is a place and has
+// not taken it in the ledger yet: saving the message and starting the crew's
+// container can take long, and until then every other chat counts the place as
+// taken. admit makes the check and the promise one step; it is taken before mu
+// and never by a background claim.
 type ledgerGate struct {
-	mu      sync.Mutex
-	ledger  ChatLedger
-	waiting map[string]map[string]ledgerWait
-	seq     uint64 // last ledgerWait.seq handed out
+	admit    sync.Mutex
+	mu       sync.Mutex
+	ledger   ChatLedger
+	waiting  map[string]map[string]ledgerWait
+	starting map[string]bool
+	seq      uint64 // last ledgerWait.seq handed out
 }
 
 // ledgerWait is one waiting chat. server: it waits for a server or crew
@@ -66,6 +76,7 @@ type ledgerWait struct {
 	server     bool
 	crew       bool // the place it waits for is the crew's
 	starting   bool
+	session    bool // the chat's own previous turn is in the way now, not capacity
 	agedPassed bool
 	seq        uint64
 }
@@ -125,15 +136,24 @@ const (
 // does not yield to aged work at all; refusing it would only make the
 // person retry against the same backlog.
 func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string, canWait bool) ledgerVerdict {
+	b.ledger.admit.Lock()
+	defer b.ledger.admit.Unlock()
+	return b.ledgerAdmissionLocked(ctx, agentID, chatID, canWait)
+}
+
+// ledgerAdmissionLocked is ledgerAdmission for a caller that holds admit, so it
+// can take the place it is told of (holdPlaceLocked) before anyone else asks.
+func (b *Bridge) ledgerAdmissionLocked(ctx context.Context, agentID, chatID string, canWait bool) ledgerVerdict {
 	b.ledger.mu.Lock()
 	l := b.ledger.ledger
+	starting := slices.Collect(maps.Keys(b.ledger.starting))
 	b.ledger.mu.Unlock()
 	if l == nil || agentID == "" {
 		return ledgerOpen
 	}
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerProbeTimeout)
 	defer cancel()
-	got, err := l.HostChatAdmission(probeCtx, agentID, chatID)
+	got, err := l.HostChatAdmission(probeCtx, agentID, chatID, starting)
 	if err != nil {
 		b.logger.Warn("chat ledger admission check failed; trying the start", "agent_id", agentID, "chat_id", chatID, "error", err)
 		return ledgerOpen
@@ -146,14 +166,14 @@ func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string, ca
 	}
 	if got.Open {
 		if noted {
-			w.starting = true
+			w.starting, w.session = true, false
 			b.ledger.waiting[agentID][chatID] = w
 		}
 		return ledgerOpen
 	}
 	if got.SessionBusy {
 		if noted {
-			w.starting = false
+			w.starting, w.session = false, true
 			b.ledger.waiting[agentID][chatID] = w
 		}
 		return ledgerSessionBusy
@@ -180,13 +200,42 @@ func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string, ca
 	return ledgerServerFull
 }
 
+// holdPlaceLocked keeps the place agentID's turn was admitted to until the turn
+// takes it in the ledger or ends (releasePlace). The caller holds admit and the
+// agent's run lock, so an agent has at most one.
+func (b *Bridge) holdPlaceLocked(agentID string) {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	if b.ledger.starting == nil {
+		b.ledger.starting = map[string]bool{}
+	}
+	b.ledger.starting[agentID] = true
+}
+
+// releasePlace ends holdPlaceLocked: the turn's run is in the ledger, or the
+// turn ended without one. Chats that were told to wait meanwhile look again,
+// since no run of this turn may ever end to wake them.
+func (b *Bridge) releasePlace(agentID string) {
+	// After any check that still counted the place has noted its wait.
+	b.ledger.admit.Lock()
+	b.ledger.mu.Lock()
+	held := b.ledger.starting[agentID]
+	delete(b.ledger.starting, agentID)
+	waiting := len(b.ledger.waiting) > 0
+	b.ledger.mu.Unlock()
+	b.ledger.admit.Unlock()
+	if held && waiting {
+		b.LedgerWaker().WakeAgentMailbox("")
+	}
+}
+
 // capacityWait names the place chatID's queue waits for: "crew_capacity",
 // "server_capacity", or "" when it does not wait for one.
 func (b *Bridge) capacityWait(chatID string) string {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
 	for _, chats := range b.ledger.waiting {
-		if w, ok := chats[chatID]; ok && w.server && !w.starting {
+		if w, ok := chats[chatID]; ok && w.server && !w.starting && !w.session {
 			if w.crew {
 				return heldCrewCapacity
 			}
@@ -249,7 +298,11 @@ func (b *Bridge) pruneLedgerWaits(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, ledgerProbeTimeout)
 		defer cancel()
 		for _, p := range snap {
-			if waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID); err == nil && !waits {
+			waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID)
+			if err == nil && !waits {
+				waits, err = b.queue.WaitsForPlace(ctx, p.chatID, "")
+			}
+			if err == nil && !waits {
 				gone = append(gone, p)
 			}
 		}
@@ -315,6 +368,28 @@ func (b *Bridge) ChatsStarting(agentID string) (serverAgents int, forAgent bool)
 	return b.countLedgerWaits(agentID, true)
 }
 
+// StartingAgents implements work.ChatDemand.
+func (b *Bridge) StartingAgents() []string {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	agents := make([]string, 0, len(b.ledger.starting))
+	for a := range b.ledger.starting {
+		agents = append(agents, a)
+	}
+	for a, chats := range b.ledger.waiting {
+		if b.ledger.starting[a] {
+			continue
+		}
+		for _, w := range chats {
+			if w.starting {
+				agents = append(agents, a)
+				break
+			}
+		}
+	}
+	return agents
+}
+
 func (b *Bridge) countLedgerWaits(agentID string, startingOnly bool) (serverAgents int, forAgent bool) {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
@@ -332,6 +407,16 @@ func (b *Bridge) countLedgerWaits(agentID string, startingOnly bool) (serverAgen
 				counted = true
 			}
 		}
+		if !counted && b.ledger.starting[a] {
+			serverAgents++
+		}
+	}
+	// A turn that did not have to wait still needs the place it was promised.
+	for a := range b.ledger.starting {
+		if _, noted := b.ledger.waiting[a]; !noted {
+			serverAgents++
+		}
+		forAgent = forAgent || a == agentID
 	}
 	return serverAgents, forAgent
 }
@@ -353,6 +438,7 @@ func (w ledgerWaker) WakeAgentMailbox(agentID string) {
 
 func (w ledgerWaker) wake(agentID string) {
 	w.b.pruneLedgerWaits(context.Background())
+	w.b.pokePlaceWaits()
 	agents := append([]string{agentID}, w.b.ledgerWaitingAgents()...)
 	seen := make(map[string]bool, len(agents))
 	for _, a := range agents {

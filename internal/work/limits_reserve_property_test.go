@@ -111,6 +111,8 @@ func (d countingDemand) ChatsWaiting(agentID string) (int, bool) {
 // ChatsStarting: none of the waiting chats has been admitted yet.
 func (d countingDemand) ChatsStarting(string) (int, bool) { return 0, false }
 
+func (d countingDemand) StartingAgents() []string { return nil }
+
 // backgroundYieldsToChat, table driven: chat work never yields; background
 // yields to a chat of its own agent, or when taking the place would leave the
 // server short of one place per agent with a waiting chat.

@@ -153,7 +153,7 @@ func (rt *collaborationAgentTaskRuntime) Run(ctx context.Context, a dispatch.Ass
 	if json.Unmarshal([]byte(a.Item.InputJSON), &input) != nil || input.Instruction == "" {
 		return errCollaborationAgentAccess
 	}
-	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{ChatID: w.chatID, ContainerID: use.ContainerID(), UserMessage: input.Instruction, LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs, MemoryMB: info.MemoryMB, CPUs: info.CPUs, MaxTurns: orchestrator.RoutineMaxTurns}).WithStrictContentPrivacy()
+	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{ChatID: w.chatID, ContainerID: use.ContainerID(), UserMessage: input.Instruction, LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs, MemoryMB: info.MemoryMB, CPUs: info.CPUs}).WithStrictContentPrivacy()
 	req.RunID = a.RunID
 	req.RuntimeUse = use
 	if rt.documentTools {
@@ -327,7 +327,8 @@ func (rt *collaborationAgentTaskRuntime) capturePrincipalTx(ctx context.Context,
 	}
 	w := entry.task.work
 	receipt := entry.task.originalHuman
-	if err = captureOriginalUserArtifactPrincipalContextQuery(ctx, tx, a.RunID, w.workspaceID, w.agentID, w.crewID, w.chatID, entry.task.messageID, &receipt); err != nil {
+	// The task may have waited for its agent longer than an access token lasts.
+	if err = captureOriginalUserArtifactPrincipalContextQuery(withSessionSignIn(ctx, entry.task.originalCredential), tx, a.RunID, w.workspaceID, w.agentID, w.crewID, w.chatID, entry.task.messageID, &receipt); err != nil {
 		return err
 	}
 	return nil

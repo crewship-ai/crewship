@@ -18,6 +18,9 @@ func originalUserAudienceContext(t *testing.T, db *sql.DB, user string) context.
 	if err := db.QueryRow(`SELECT CAST(authority_revision AS TEXT) FROM users WHERE id=?`, user).Scan(&source.UserAuthorityRevision); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO cli_tokens(id,user_id,name,token_hash) VALUES(?,?,'original','original-hash')`, source.ID, source.UserID); err != nil {
+		t.Fatal(err)
+	}
 	return auth.WithOriginalCredential(t.Context(), source)
 }
 

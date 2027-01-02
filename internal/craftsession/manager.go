@@ -17,7 +17,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
-// ErrBusy means every session slot is in use and none can be given up.
+// ErrBusy means every session slot is in use and none can be given up. An
+// operation that waits for one (WaitForSlot) gets it only after its wait.
 var ErrBusy = errors.New("craftsession: all sessions are busy")
 
 // Launcher starts an engine worker that sees dir as its working directory and
@@ -61,6 +62,7 @@ type Config struct {
 type Manager struct {
 	cfg        Config
 	hostedGate sync.RWMutex
+	queue      slotQueue // see slots
 	mu         sync.Mutex
 	open       map[string]*entry
 	closed     bool
@@ -114,7 +116,16 @@ func (m *Manager) Acquire(ctx context.Context, key string, load func() ([]byte, 
 	if m.cfg.HostedGridcraft {
 		return nil, nil, ErrRefused
 	}
-	return m.acquireManaged(ctx, key, load)
+	var session *Session
+	var release func()
+	err := m.inTurn(ctx, func(ctx context.Context) (err error) {
+		session, release, err = m.acquireManaged(ctx, key, load)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return session, release, nil
 }
 
 func (m *Manager) acquireManaged(ctx context.Context, key string, load func() ([]byte, error)) (*Session, func(), error) {
@@ -144,11 +155,13 @@ func (m *Manager) acquireManaged(ctx context.Context, key string, load func() ([
 	session, release, err := m.acquire(ctx, key, load)
 	if err != nil {
 		admitRelease()
+		m.slots().freedUnlessBusy(err)
 		return nil, nil, err
 	}
 	return session, sync.OnceFunc(func() {
 		release()
 		admitRelease()
+		m.slots().freed()
 	}), nil
 }
 
@@ -166,7 +179,12 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 				if e.err == nil && e.sess.Alive() {
 					e.refs++
 					m.mu.Unlock()
-					return e.sess, m.releaser(e), nil
+					release := m.releaser(e)
+					if err := slotTurnOf(ctx).admitted(ctx); err != nil {
+						release()
+						return nil, nil, err
+					}
+					return e.sess, release, nil
 				}
 				delete(m.open, key)
 				if m.cfg.WorkerBudget != nil {
@@ -177,6 +195,10 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 			default:
 				// somebody else is opening it: wait, then re-check
 				m.mu.Unlock()
+				if turn := slotTurnOf(ctx); turn != nil {
+					turn.waited = true
+					turn.leave()
+				}
 				select {
 				case <-e.ready:
 					continue
@@ -203,7 +225,11 @@ func (m *Manager) acquire(ctx context.Context, key string, load func() ([]byte, 
 			}
 		}
 
-		sess, openErr := m.openSession(ctx, key, load)
+		var sess *Session
+		openErr := slotTurnOf(ctx).admitted(ctx)
+		if openErr == nil {
+			sess, openErr = m.openSession(ctx, key, load)
+		}
 		m.mu.Lock()
 		e.sess, e.err = sess, openErr
 		if openErr != nil {

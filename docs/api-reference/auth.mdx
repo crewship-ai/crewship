@@ -108,7 +108,7 @@ The web app sends the header with requests to its own address. It does not send 
 - Sign-out answers `503` and keeps the cookies when the session could not be ended. Send the request again.
 - A refresh without the header ends both sessions when the two cookies name different sessions that are still valid. The answer is `401`, and the person signs in again.
 
-Signing in ends the session the same browser had before, also when it is the same account. Sessions in other browsers and devices continue.
+Signing in ends the session the same browser had before, also when it is the same account. Agents that the same person started from it keep their permissions until the new session is signed out. Sessions in other browsers and devices continue.
 
 ### `GET /api/auth/error`
 
@@ -392,6 +392,8 @@ Lists the caller's active (non-revoked) sessions, newest-active first.
 ### `POST /api/v1/auth/sessions/{id}/revoke`
 
 Flips `revoked_at` on a single session owned by the caller. The 404 path covers both "doesn't exist" and "doesn't belong to you" so callers can't enumerate other users' session ids by guessing.
+
+Agents started from a chat on that device can finish their reply, but can no longer save or hand on work. Agents started from other devices or with a CLI token keep working. An administrator who signs a person out, even of one device, affects [all of that person's work](/api-reference/admin#post-/api/v1/admin/users/userid/sessions/sessionid/revoke).
 
 **Auth:** required.
 

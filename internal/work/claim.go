@@ -249,6 +249,15 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 			// yields only to a chat that is already starting.
 			continue
 		}
+		if ok {
+			free, err := s.leavesPromisedPlacesTx(ctx, tx, it, opts.Limits, live)
+			if err != nil {
+				return nil, err
+			}
+			if !free {
+				continue
+			}
+		}
 		if !ok {
 			// The scan already filtered on every per-row rule, so this branch
 			// means the SQL and the Go rules disagree. Keep going — but see the
@@ -455,27 +464,31 @@ func (s *Store) scanCandidatesTx(ctx context.Context, tx *sql.Tx, opts ClaimOpti
 // this is where it can be read. TestClaimSQLAndGoAgree pins that they do not
 // drift apart.
 func (s *Store) admitsTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts) (bool, error) {
-	return s.admitsBesideTx(ctx, tx, it, lim, live, nil)
+	return s.admitsBesideTx(ctx, tx, it, lim, live)
 }
 
-// admitsBesideTx is admitsTx as if beside, a turn that has not started yet,
-// already held its slot. The chat probe uses it to ask whether starting a
-// chat would take the place an aged background item needs. beside is never
-// in its session (a background item has none to share with a chat).
-func (s *Store) admitsBesideTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts, beside *Item) (bool, error) {
-	var sameAgent, sameCrew int
-	if beside != nil {
+// admitsBesideTx is admitsTx as if every turn of beside, which have not
+// started yet, already held its slot. The chat probe uses it to count chats
+// that are starting, and to ask whether starting a chat would take the place an
+// aged background item needs. None of beside is in the item's session.
+func (s *Store) admitsBesideTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts, beside ...*Item) (bool, error) {
+	var sameAgentChat, sameAgentBackground, sameCrew int
+	for _, other := range beside {
+		sameAgent := other.AgentID != "" && other.AgentID == it.AgentID
 		live.total++
-		if beside.Class == ClassChat {
+		if other.Class == ClassChat {
 			live.chat++
+			if sameAgent {
+				sameAgentChat++
+			}
 		} else {
 			live.background++
+			if sameAgent {
+				sameAgentBackground++
+			}
 		}
-		if beside.AgentID != "" && beside.AgentID == it.AgentID {
-			sameAgent = 1
-		}
-		if beside.CrewID != "" && beside.CrewID == it.CrewID {
-			sameCrew = 1
+		if other.CrewID != "" && other.CrewID == it.CrewID {
+			sameCrew++
 		}
 	}
 	if live.total >= lim.ServerTotal {
@@ -520,14 +533,9 @@ func (s *Store) admitsBesideTx(ctx context.Context, tx rowQuerier, it *Item, lim
 			it.AgentID).Scan(&agentTotal, &agentChat, &agentBackground); err != nil {
 			return false, fmt.Errorf("work: count agent runs: %w", err)
 		}
-		if sameAgent == 1 {
-			agentTotal++
-			if beside.Class == ClassChat {
-				agentChat++
-			} else {
-				agentBackground++
-			}
-		}
+		agentTotal += sameAgentChat + sameAgentBackground
+		agentChat += sameAgentChat
+		agentBackground += sameAgentBackground
 		if agentTotal >= lim.AgentTotal {
 			return false, nil
 		}

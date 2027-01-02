@@ -45,7 +45,7 @@ func loadOriginalCredential(ctx context.Context, q pageAuthQueryer, user, kind, 
 	if err != nil {
 		return result, err
 	}
-	if revoked.Valid || created == "" || (kind == AuthKindSession && !expires.Valid) || (kind == AuthKindCLIToken && (result.tokenHash == "" || (result.tier != "STANDARD" && result.tier != "ADMIN"))) {
+	if (revoked.Valid && !replacedSessionServes(ctx, q, result.reference)) || created == "" || (kind == AuthKindSession && !expires.Valid) || (kind == AuthKindCLIToken && (result.tokenHash == "" || (result.tier != "STANDARD" && result.tier != "ADMIN"))) {
 		return result, errContentCredentialNotCurrent
 	}
 	if expires.Valid {
@@ -215,6 +215,22 @@ func artifactRunOutlivesSession(ctx context.Context, q pageAuthQueryer, user, se
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_run_principals WHERE run_id=? AND human_user_id=? AND source_credential_kind=? AND source_credential_id=?)`,
 		run.runID, user, AuthKindSession, session).Scan(&started)
 	return err == nil && started
+}
+
+// replacedSessionServes reports whether a revoked session still carries the work
+// this context is marked for: the run or the waiting message it started, while
+// the sign-in that replaced it in the same browser stands. Everywhere else a
+// replaced session is as good as signed out.
+func replacedSessionServes(ctx context.Context, q pageAuthQueryer, source auth.OriginalCredential) bool {
+	if source.Kind != AuthKindSession {
+		return false
+	}
+	waiting, ok := ctx.Value(sessionSignInKey{}).(auth.OriginalCredential)
+	if (!ok || waiting.Kind != source.Kind || waiting.ID != source.ID || waiting.UserID != source.UserID) && !artifactRunOutlivesSession(ctx, q, source.UserID, source.ID) {
+		return false
+	}
+	stands, err := chataudience.SourceStands(ctx, q, source)
+	return err == nil && stands
 }
 
 // sessionStartsRun refuses a new run for a message whose session has ended,

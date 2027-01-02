@@ -330,6 +330,27 @@ func TestResumedMessageRefusedForCapacityStaysRefused(t *testing.T) {
 	}
 }
 
+// The same refusal from the check before the start also names what is full.
+func TestResumedMessageRefusedBeforeItsStartNamesTheFullCrew(t *testing.T) {
+	h, hub, job, _ := resumeStopRig(t)
+	obs := hub.AddObserver("session:"+resumeStopChat, "user-1", 16)
+	defer hub.RemoveObserver("session:"+resumeStopChat, obs)
+	r := &recordingResumer{fakeChatResumer: newFakeChatResumer()}
+	var attempts atomic.Int32
+	h.chatResumer = refusingResumer{r, &attempts, fmt.Errorf("agent a: %w: %w: %w", errors.Join(ws.ErrCrewCapacity, ws.ErrServerCapacity), chatbridge.ErrAgentBusyElsewhere, ws.ErrAgentBusy)}
+	job.Status = "completed"
+	msg := deferredMessage("user-1", "first")
+	msg.Opts.UserMessagePersisted, msg.Opts.OriginalTriggerMessageID = true, "m-1"
+	h.AttachPendingMessage(job.CrewID, msg)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(r.reasonList()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := r.reasonList(); len(got) != 1 || !strings.Contains(got[0], "this crew already runs as many agents") {
+		t.Fatalf("reasons = %q, want the full crew named", got)
+	}
+}
+
 type refusingResumer struct {
 	*recordingResumer
 	attempts *atomic.Int32
@@ -339,4 +360,24 @@ type refusingResumer struct {
 func (r refusingResumer) HandleChatMessage(context.Context, string, string, string, func(ws.ChatEvent), ...ws.ChatMessageOption) error {
 	r.attempts.Add(1)
 	return r.err
+}
+
+// A message the bridge keeps waiting for a place is no refusal: nothing tells
+// the person to send it again.
+func TestResumedMessageThatWaitsForAPlaceIsNotRefused(t *testing.T) {
+	h, hub, job, _ := resumeStopRig(t)
+	obs := hub.AddObserver("session:"+resumeStopChat, "user-1", 16)
+	defer hub.RemoveObserver("session:"+resumeStopChat, obs)
+	h.resumeSleep = func(context.Context, time.Duration) bool { return true }
+	r := &recordingResumer{fakeChatResumer: newFakeChatResumer()}
+	var attempts atomic.Int32
+	h.chatResumer = refusingResumer{r, &attempts, fmt.Errorf("create durable run: %w: %w: %w", chatbridge.ErrChatCapacityUnavailable, ws.ErrWaitsForPlace, ws.ErrServerCapacity)}
+	job.Status = "completed"
+	msg := deferredMessage("user-1", "first")
+	msg.Opts.UserMessagePersisted, msg.Opts.OriginalTriggerMessageID = true, "m-1"
+	h.AttachPendingMessage(job.CrewID, msg)
+	wantStreamEnd(t, hub, obs)
+	if got := r.reasonList(); attempts.Load() != 1 || len(got) != 0 {
+		t.Fatalf("%d attempts, reasons %q; want one attempt and no refusal", attempts.Load(), got)
+	}
 }

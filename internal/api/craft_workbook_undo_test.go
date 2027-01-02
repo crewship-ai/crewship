@@ -130,9 +130,13 @@ func TestUndoOfAnAgentChangeIsANewVersionOfThePerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	var applied []string
+	var readBusy, writeBusy bool
 	rig.d.profiles = map[string]CraftNativeDocumentProfile{"gridcraft": {Application: "gridcraft"}}
 	rig.d.human.agents = &craftNativeAgentManager{config: CraftNativeHTTPConfig{
 		AgentInspect: func(_ context.Context, _ CraftNativeDocumentProfile, raw []byte, query json.RawMessage) (json.RawMessage, error) {
+			if readBusy {
+				return nil, ErrCraftNativeSheetBusy
+			}
 			if !bytes.Equal(raw, agentFile) || !strings.Contains(string(query), `"formulas":true`) {
 				return nil, errors.New("read of another document")
 			}
@@ -142,6 +146,9 @@ func TestUndoOfAnAgentChangeIsANewVersionOfThePerson(t *testing.T) {
 			if !craftNativeUndo(ctx) {
 				return nil, errors.New("an undo applied as an agent change (no formulas)")
 			}
+			if writeBusy {
+				return nil, ErrCraftNativeSheetBusy
+			}
 			applied = append(applied, string(commands))
 			return undone, nil
 		},
@@ -149,6 +156,14 @@ func TestUndoOfAnAgentChangeIsANewVersionOfThePerson(t *testing.T) {
 	craftNativeEnableVersionHistory(t, rig.db, true)
 	if before := craftUndoReceiptCall(rig.d, rig.ctx, "native-page", "run-1:r1"); before.Code != 404 {
 		t.Fatalf("receipt before undo: %d %s", before.Code, before.Body)
+	}
+	// A busy engine is no broken one: nothing changed and the person may retry.
+	for _, busy := range []*bool{&readBusy, &writeBusy} {
+		*busy = true
+		if w := rig.undo("run-1:r1"); w.Code != 503 || !strings.Contains(w.Body.String(), CraftSheetReasonBusy) || len(applied) != 0 {
+			t.Fatalf("undo while the engine is busy: %d %s", w.Code, w.Body)
+		}
+		*busy = false
 	}
 	w := rig.undo("run-1:r1")
 	if w.Code != 201 || !strings.Contains(w.Body.String(), `"version":"3"`) || !strings.Contains(w.Body.String(), `"skipped":0`) {

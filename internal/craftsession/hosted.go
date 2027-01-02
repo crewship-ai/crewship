@@ -77,12 +77,26 @@ func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey
 	if !m.cfg.HostedGridcraft || !ok {
 		return nil, nil, ErrInvalid
 	}
+	var reader *HostedReader
+	var release func()
+	err := m.inTurn(ctx, func(ctx context.Context) (err error) {
+		reader, release, err = m.acquireHostedReader(ctx, sessionKey, load)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return reader, release, nil
+}
+
+func (m *Manager) acquireHostedReader(ctx context.Context, sessionKey string, load func() ([]byte, error)) (*HostedReader, func(), error) {
 	if !m.hostedGate.TryRLock() {
 		return nil, nil, ErrBusy
 	}
 	session, release, err := m.acquireManaged(ctx, "reader:"+sessionKey, load)
 	if err != nil {
 		m.hostedGate.RUnlock()
+		m.slots().freedUnlessBusy(err)
 		return nil, nil, err
 	}
 	reader := &HostedReader{borrow: &hostedReadBorrow{session: session}}
@@ -92,13 +106,28 @@ func (m *Manager) AcquireHostedReader(ctx context.Context, key HostedWorkbookKey
 		reader.borrow.mu.Unlock()
 		release()
 		m.hostedGate.RUnlock()
+		m.slots().freed()
 	}), nil
 }
 
 // ReserveHostedExclusive drains idle hosted workers and excludes new hosted
 // operations until release. It refuses an active operation without closing it.
 func (m *Manager) ReserveHostedExclusive() (release func(), err error) {
-	release, err = m.takeHostedGate()
+	return m.ReserveHostedExclusiveWithin(context.Background())
+}
+
+// ReserveHostedExclusiveWithin waits for the active operation to end as
+// WaitForSlot(ctx) asks. What the holder runs next takes WithReservation.
+func (m *Manager) ReserveHostedExclusiveWithin(ctx context.Context) (release func(), err error) {
+	err = m.inTurn(ctx, func(ctx context.Context) (err error) {
+		if release, err = m.takeHostedGate(); err != nil {
+			return err
+		}
+		if err = slotTurnOf(ctx).admitted(ctx); err != nil {
+			release()
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -106,14 +135,24 @@ func (m *Manager) ReserveHostedExclusive() (release func(), err error) {
 	return release, nil
 }
 
-func (m *Manager) takeHostedGate() (func(), error) {
+func (m *Manager) lockHostedGate() error {
 	if !m.cfg.HostedGridcraft {
-		return nil, ErrInvalid
+		return ErrInvalid
 	}
 	if !m.hostedGate.TryLock() {
-		return nil, ErrBusy
+		return ErrBusy
 	}
-	return sync.OnceFunc(m.hostedGate.Unlock), nil
+	return nil
+}
+
+func (m *Manager) takeHostedGate() (func(), error) {
+	if err := m.lockHostedGate(); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() {
+		m.hostedGate.Unlock()
+		m.slots().freed()
+	}), nil
 }
 
 func (m *Manager) drainHostedIdle(keepKey string, digest [sha256.Size]byte) {
@@ -153,18 +192,33 @@ func (m *Manager) openHostedWrite(ctx context.Context, key HostedWorkbookKey, lo
 	if !ok {
 		return nil, nil, ErrInvalid
 	}
-	releaseExclusive, err := m.takeHostedGate()
+	var writer *HostedWriter
+	var release func()
+	err := m.inTurn(ctx, func(ctx context.Context) (err error) {
+		writer, release, err = m.tryHostedWrite(ctx, sessionKey, load, reuseRead)
+		return err
+	})
 	if err != nil {
+		return nil, nil, err
+	}
+	return writer, release, nil
+}
+
+func (m *Manager) tryHostedWrite(ctx context.Context, sessionKey string, load func() ([]byte, error), reuseRead bool) (*HostedWriter, func(), error) {
+	if err := m.lockHostedGate(); err != nil {
+		return nil, nil, err
+	}
+	refused := func(err error) (*HostedWriter, func(), error) {
+		m.hostedGate.Unlock()
+		m.slots().freedUnlessBusy(err)
 		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		releaseExclusive()
-		return nil, nil, err
+		return refused(err)
 	}
 	base, err := load()
 	if err != nil {
-		releaseExclusive()
-		return nil, nil, err
+		return refused(err)
 	}
 	keepKey, openKey := "", "writer:"+sessionKey
 	if reuseRead && m.cfg.WorkerBudget != nil {
@@ -174,14 +228,14 @@ func (m *Manager) openHostedWrite(ctx context.Context, key HostedWorkbookKey, lo
 	m.drainHostedIdle(keepKey, sha256.Sum256(base))
 	session, release, err := m.acquireManaged(ctx, openKey, func() ([]byte, error) { return base, nil })
 	if err != nil {
-		releaseExclusive()
-		return nil, nil, err
+		return refused(err)
 	}
 	return &HostedWriter{Session: session}, sync.OnceFunc(func() {
 		// The worker exits before releasing the cap, even after partial mutation.
 		session.Close()
 		release()
-		releaseExclusive()
+		m.hostedGate.Unlock()
+		m.slots().freed()
 	}), nil
 }
 

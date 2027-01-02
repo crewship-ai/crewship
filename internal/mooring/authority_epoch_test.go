@@ -1,6 +1,9 @@
 package mooring
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The callback remains synthetic like deliveryFixture. This proves unavoidable
 // same-writer invalidation from a real canonical SQL mutation, not live RBAC.
@@ -48,12 +51,14 @@ func TestAuthorityEpochCanonicalMutationsPreserveIssuedEvidence(t *testing.T) {
 	}{
 		{"grant removal", `DELETE FROM page_grants WHERE page_id='p'`, false},
 		{"grant readdition", `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('p','user','u','write','u')`, false},
-		{"session revoke", `UPDATE user_sessions SET revoked_at='2026-10-23T00:00:00Z' WHERE id='session'`, true},
+		// Revoking ends what this sign-in or token started, and nothing of the others:
+		// it closes every gate, but moves the person's counter only when it is taken back.
+		{"session revoke", `UPDATE user_sessions SET revoked_at='2026-10-23T00:00:00Z' WHERE id='session'`, false},
 		{"session restore", `UPDATE user_sessions SET revoked_at=NULL WHERE id='session'`, true},
 		{"session creation identity", `UPDATE user_sessions SET created_at='2026-01-01T00:00:00Z' WHERE id='session'`, true},
 		{"session creation restoration", `UPDATE user_sessions SET created_at='2026-01-02T00:00:00Z' WHERE id='session'`, true},
 		{"session horizon", `UPDATE user_sessions SET expires_at='2098-01-01T00:00:00Z' WHERE id='session'`, true},
-		{"token revoke", `UPDATE cli_tokens SET revoked_at='2026-10-23T00:00:00Z' WHERE id='token'`, true},
+		{"token revoke", `UPDATE cli_tokens SET revoked_at='2026-10-23T00:00:00Z' WHERE id='token'`, false},
 		{"token restore", `UPDATE cli_tokens SET revoked_at=NULL WHERE id='token'`, true},
 		{"token creation identity", `UPDATE cli_tokens SET created_at='2026-01-01T00:00:00Z' WHERE id='token'`, true},
 		{"token creation restoration", `UPDATE cli_tokens SET created_at='2026-01-02T00:00:00Z' WHERE id='token'`, true},
@@ -81,6 +86,9 @@ func TestAuthorityEpochCanonicalMutationsPreserveIssuedEvidence(t *testing.T) {
 			}
 			if tc.user && epoch("users", "u") <= oldU {
 				t.Fatal("original-user fence survived authority ABA")
+			}
+			if strings.HasSuffix(tc.name, " revoke") && epoch("users", "u") != oldU {
+				t.Fatal("one sign-in ended the work of the others")
 			}
 			var closed, blocked bool
 			var after int64
@@ -162,15 +170,25 @@ func TestAuthorityEpochUserExhaustionRollsBackCredentialMutation(t *testing.T) {
 		}
 	}
 	g := deliveryOpen(t, s, owner, "human-a", "user-limit")
-	if _, err := db.Exec(`UPDATE user_sessions SET revoked_at='2026-10-23T00:00:00Z' WHERE id='session'`); err == nil {
+	if _, err := db.Exec(`UPDATE user_sessions SET expires_at='2098-01-01T00:00:00Z' WHERE id='session'`); err == nil {
 		t.Fatal("exhausted user fence allowed credential mutation")
 	}
 	var clean, closed bool
-	if err := db.QueryRow(`SELECT revoked_at IS NULL FROM user_sessions WHERE id='session'`).Scan(&clean); err != nil || !clean {
-		t.Fatal("failed mutation partially revoked credential", clean, err)
+	if err := db.QueryRow(`SELECT expires_at='2099-01-01T00:00:00Z' FROM user_sessions WHERE id='session'`).Scan(&clean); err != nil || !clean {
+		t.Fatal("failed mutation partially changed credential", clean, err)
 	}
 	if err := db.QueryRow(`SELECT closed FROM mooring_delivery_gates WHERE id=?`, g.GateID).Scan(&closed); err != nil || closed {
 		t.Fatal("failed mutation partially closed gate", closed, err)
+	}
+	// A sign-in can always be revoked, but then not given back.
+	if _, err := db.Exec(`UPDATE user_sessions SET revoked_at='2026-10-23T00:00:00Z' WHERE id='session'`); err != nil {
+		t.Fatal("exhausted user fence kept a sign-in alive", err)
+	}
+	if err := db.QueryRow(`SELECT closed FROM mooring_delivery_gates WHERE id=?`, g.GateID).Scan(&closed); err != nil || !closed {
+		t.Fatal("revoking left the gate open", closed, err)
+	}
+	if _, err := db.Exec(`UPDATE user_sessions SET revoked_at=NULL WHERE id='session'`); err == nil {
+		t.Fatal("exhausted user fence gave a revoked sign-in back")
 	}
 	if _, err := db.Exec(`UPDATE users SET authority_revision=1 WHERE id='u'`); err == nil {
 		t.Fatal("user authority generation rollback allowed")

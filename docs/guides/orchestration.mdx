@@ -115,6 +115,10 @@ What waits and what is refused:
   as the agent's current run ends. A queued message that is woken while the
   agent is still busy simply goes back to waiting; the chat's queue is not
   paused.
+- **A chat that is starting keeps its place, in its crew too.** From the moment
+  the chat is let in until its run is recorded, background work does not take
+  the last place of its crew or of the server. Work of other crews is not held
+  back by the crew's limit.
 - **While a chat waits for a place, background work yields to it.** New
   webhooks or schedules for that agent do not start, and on a full server they
   do not take the place the waiting chat needs, so a stream of webhooks cannot

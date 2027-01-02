@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/admission"
@@ -223,6 +224,9 @@ type PendingChatMessage struct {
 	// received on the original send, so the resumed run honours the same
 	// MaxTurns / Metadata the deferred message carried.
 	Opts ws.ChatMessageOption
+	// Notice is what its sender was told about the build. A page that opens
+	// the chat later is told the same.
+	Notice ws.EnvironmentWait
 }
 
 // ProvisioningEnqueuer kicks off an asynchronous provisioning job for a crew
@@ -391,6 +395,8 @@ type Bridge struct {
 	keyRetries           map[string]int
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
+	placeSweeps          atomic.Int64 // pokePlaceWaits calls not answered yet
+	placeHeld            sync.Map     // message id -> since when its chat's previous turn is parked (time.Time), or heldNoted
 
 	// ledger: the work ledger's admission check for chat turns and the
 	// chats waiting for its capacity (ledger_admission.go).
@@ -1256,7 +1262,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Error("failed to end a kept message", "error", err, "chat_id", chatID)
 			}
 		}
-		if noted {
+		if noted || resend && errors.Is(refusal, ws.ErrAgentBusy) {
 			// Its first note is there already, written by this process or an earlier one.
 		} else if noteMeta == nil {
 			if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
@@ -1637,6 +1643,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				ChatID:  chatID,
 				Content: originalContent,
 				Opts:    msgOpt,
+				Notice:  ws.EnvironmentWait{CrewID: info.CrewID, CrewSlug: info.CrewSlug, Status: status, Content: evtContent},
 			}) {
 				b.logger.Warn("could not attach deferred message to provisioning job",
 					"crew_id", info.CrewID, "chat_id", chatID)
@@ -1736,32 +1743,50 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// the agent or a run place, and joins the queue behind them: a place can
 	// come free before the mailbox wakes, and the send would run first.
 	if msgOpt.QueuedItemID == "" && msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
-		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID)
+		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID) || b.placeWaitHolds(ctx, chatID)
 	}
+	// So does a message that was saved while the crew's environment was being
+	// built: an older one of this chat already waits for a place.
+	waitsBehind := userTurnSaved && !resend && msgOpt.QueuedItemID == "" && canWaitForPlace(info, msgOpt) && b.placeWaitHolds(ctx, chatID)
+	mailboxOwed = mailboxOwed || waitsBehind
 	admitted, full := !mailboxOwed, ledgerOpen
-	if admitted && usesHostChatAdmission(ctx, info) {
-		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
-		switch verdict := b.ledgerAdmission(ctx, info.AgentID, chatID, canWait); verdict {
-		case ledgerOpen:
-		case ledgerSessionBusy:
-			// The chat's own previous turn still holds its session
-			// (finishing, or waiting for reconciliation): not a capacity
-			// wait the ledger would wake. A queued item waits in the
-			// mailbox; a direct send goes on, and BeginHostChat refuses it
-			// with the explicit session message below (create durable run).
-			admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
-		case ledgerServerFull, ledgerCrewFull:
-			admitted, full = false, verdict
-		default:
-			admitted = false
-		}
-	}
 	// A release while chats wait in the agent's mailbox is reserved for
 	// the mailbox (AgentRunLock.SetMailboxWaiting): only the item it picked
 	// takes it, so a direct send cannot overtake the chat that has waited
 	// longest (F6).
 	mailboxPick := msgOpt.QueuedItemID != "" && b.mailbox.isPicked(msgOpt.QueuedItemID)
-	if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
+	// The check and the claim are one step: the place found free stays this
+	// turn's while it saves the message and starts the container, and a send
+	// that comes meanwhile waits instead of being refused at CreateRun.
+	started := func() bool {
+		b.ledger.admit.Lock()
+		defer b.ledger.admit.Unlock()
+		if admitted && usesHostChatAdmission(ctx, info) {
+			canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
+			switch verdict := b.ledgerAdmissionLocked(ctx, info.AgentID, chatID, canWait); verdict {
+			case ledgerOpen:
+			case ledgerSessionBusy:
+				// The chat's own previous turn still holds its session
+				// (finishing, or waiting for reconciliation): not a capacity
+				// wait the ledger would wake. A queued item waits in the
+				// mailbox; a direct send goes on, and BeginHostChat refuses it
+				// with the explicit session message below (create durable run).
+				admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
+			case ledgerServerFull, ledgerCrewFull:
+				admitted, full = false, verdict
+			default:
+				admitted = false
+			}
+		}
+		if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
+			return false
+		}
+		if usesHostChatAdmission(ctx, info) {
+			b.holdPlaceLocked(info.AgentID)
+		}
+		return true
+	}()
+	if !started {
 		if ws.StopRequested(ctx) {
 			return stopBeforeStart()
 		}
@@ -1805,7 +1830,17 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// The agent is free but the server or its crew has no run place
 		// (F11): say so, since waiting for the agent would not help. The
 		// refusal still matches ErrAgentBusy for callers that only retry.
+		if waitsBehind {
+			if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, ledgerOpen, streamFn, msgOpt, resend, stopBeforeStart, nil); waits {
+				return err
+			}
+		}
 		if full != ledgerOpen {
+			if userTurnSaved || resend {
+				if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, full, streamFn, msgOpt, resend, stopBeforeStart, nil); waits {
+					return err
+				}
+			}
 			cause, reason := capacityRefusal(full)
 			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, cause, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 			return refusal
@@ -1832,6 +1867,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// agent, so the release below hands the agent to the oldest waiting
 		// message of any of its chats, this chat's next one included.
 		b.settleQueueBeforeRelease(chatID, info.AgentID, turnErr)
+		b.releasePlace(info.AgentID)
 		b.agentRunLock.End(info.AgentID)
 		if b.assignmentPumper != nil {
 			b.assignmentPumper.PumpForAgent(context.Background(), info.AgentID)
@@ -2492,6 +2528,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			b.waitInMailbox(info.AgentID, chatID)
 			turn.mailboxAgent = info.AgentID
 			if verdict == ledgerServerFull || verdict == ledgerCrewFull {
+				if userTurnSaved || resend {
+					if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, verdict, streamFn, msgOpt, resend, stopBeforeStart, err); waits {
+						return err
+					}
+				}
 				cause, reason := capacityRefusal(verdict)
 				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, cause, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 				if errors.Is(refusal, ErrArtifactConsentStale) {
@@ -2525,6 +2566,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to start a durable run"})
 		return fmt.Errorf("create durable run: %w", err)
 	}
+	b.releasePlace(info.AgentID)
 	b.ledgerTurnStarted(info.AgentID, chatID)
 	if host, ok := b.queueHost.(interface{ AnnounceRun(chatID, runID string) }); ok {
 		host.AnnounceRun(chatID, runID)

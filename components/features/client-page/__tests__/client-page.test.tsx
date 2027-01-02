@@ -76,8 +76,10 @@ describe("the page of a client link", () => {
     await screen.findByText("Garden Novak")
     expect(screen.queryByRole("banner")).toBeNull()
     expect(screen.queryByRole("button")).toBeNull()
-    const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
-    expect(new Set(asked)).toEqual(new Set(["/api/v1/client/c1/app", "/api/v1/client/c1/data"]))
+    await waitFor(() => {
+      const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+      expect(new Set(asked)).toEqual(new Set(["/api/v1/client/c1/app", "/api/v1/client/c1/data"]))
+    })
   })
 
   it("asks for the access code only when the server wants one", async () => {

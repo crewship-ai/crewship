@@ -93,7 +93,11 @@ func (r *collaborationRuntimeResolver) CreateRun(ctx context.Context, id, agent,
 
 func collaborationRuntimeFixture(t *testing.T) (*collaborationAgentTestFixture, *collaborationAgentTaskDispatcher, *WebhookHandler, *collaborationRuntimeRunner, *collaborationRuntimeContainer, dispatch.Assignment) {
 	t.Helper()
-	x := newCollaborationAgentTestFixture(t)
+	return collaborationRuntimeFixtureFor(t, newCollaborationAgentTestFixture(t))
+}
+
+func collaborationRuntimeFixtureFor(t *testing.T, x *collaborationAgentTestFixture) (*collaborationAgentTestFixture, *collaborationAgentTaskDispatcher, *WebhookHandler, *collaborationRuntimeRunner, *collaborationRuntimeContainer, dispatch.Assignment) {
+	t.Helper()
 	// This private creation boundary promises a durable request before provider
 	// start; keep the isolated fixture on one FULL synchronous connection.
 	x.f.rig.db.SetMaxOpenConns(1)
@@ -170,6 +174,9 @@ func TestCollaborationAgentRuntimeActualConfirmedSQLPublishesOriginalMandate(t *
 	}
 	if captured.location.RunID != a.RunID || captured.location.ContainerID != "synthetic-private-container" || captured.location.AgentSlug != "principal-agent" || captured.execID != "synthetic-exec" {
 		t.Fatal("provider identity not bound in host callback")
+	}
+	if runner.request.MaxTurns != 0 {
+		t.Errorf("the task ends after %d steps", runner.request.MaxTurns)
 	}
 	if !runner.request.SuppressSessionStream || !runner.request.SkipConvHistory || runner.request.MemoryEnabled {
 		t.Fatal("private runtime output configuration absent")

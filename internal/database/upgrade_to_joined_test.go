@@ -97,7 +97,8 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 				require.Equal(t, []int{
 					20261225021448, 20261225102642, 20261227040000, 20261227124119, 20261227183937,
 					20261227193000, 20261227200000, 20261227210000, 20261228094048, 20261228222625,
-					20270101223707, 20270101225500, 20270102095400, 20270102102300,
+					20270101223707, 20270101225500, 20270102095400, 20270102102300, 20270102113000,
+					20270102120000, 20270102125500, 20270102130800, 20270102140000,
 				}, afterMain)
 
 				require.NoError(t, Migrate(t.Context(), db.DB, log))
@@ -135,4 +136,85 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 			})
 		}
 	}
+}
+
+// rc6Version is the newest migration of v0.1.0-rc.6.
+const rc6Version = 20261228222625
+
+// A database of rc.6 that is in use goes straight to this version: it ends with
+// the schema of a new server, keeps its rows, and nobody is signed out or loses
+// an access by the upgrade itself.
+func TestUpgradeFromRC6(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	fresh := joinedSchema(t, openMigratedTestDB(t).DB)
+	db, _ := upgradeFixture(t)
+	require.NoError(t, MigrateBefore(t.Context(), db.DB, log, "assignment_request_key"))
+	require.Equal(t, rc6Version, upgradeInt(t, db.DB, `SELECT max(version) FROM _migrations`))
+	mustExec(t, db.DB, accessSeed)
+	mustExec(t, db.DB, `INSERT INTO agents(id,workspace_id,crew_id,name,slug,timeout_seconds) VALUES('half','w1','c1','Half','half',1800),('hour','w1','c1','Hour','hour',3600),('short','w1','c1','Short','short',1799);
+INSERT INTO access_grants(id,member_id,resource_kind,crew_id,operation,created_by,created_at) VALUES('g2','m2','crew','c1','manage','u1','2026-12-01T00:00:00Z');
+INSERT INTO chats(id,workspace_id,agent_id) VALUES('ch2','w1','half');
+INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task) VALUES('as1','w1','ch2','a1','half','Old work'),('as2','w1','ch2','a1','half','Old work');
+INSERT INTO user_sessions(id,user_id,expires_at) VALUES('us1','u2','2099-01-01T00:00:00Z');
+INSERT INTO mooring_authority_generations(workspace_id,scope_kind,scope_id,revision) VALUES('w1','user','u2',3),('w1','agent','a1',2)`)
+
+	tables := []string{}
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'_migrations' ORDER BY name`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		tables = append(tables, name)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	before := map[string]int{}
+	for _, table := range tables {
+		before[table] = upgradeInt(t, db.DB, `SELECT count(*) FROM "`+table+`"`)
+	}
+	authority := func() (out []int) {
+		for _, query := range []string{
+			`SELECT authority_revision FROM users WHERE id='u1'`, `SELECT authority_revision FROM users WHERE id='u2'`,
+			`SELECT access_revision FROM workspace_members WHERE id='m1'`, `SELECT access_revision FROM workspace_members WHERE id='m2'`,
+			`SELECT count(*) FROM live_access_grants`, `SELECT count(*) FROM user_sessions WHERE revoked_at IS NULL`,
+			`SELECT COALESCE(sum(revision),0) FROM mooring_authority_generations`,
+		} {
+			out = append(out, upgradeInt(t, db.DB, query))
+		}
+		return out
+	}
+	rights := authority()
+
+	require.NoError(t, Migrate(t.Context(), db.DB, log))
+
+	rows, err = db.Query(`SELECT version FROM _migrations WHERE version>? ORDER BY version`, rc6Version)
+	require.NoError(t, err)
+	var applied []int
+	for rows.Next() {
+		var version int
+		require.NoError(t, rows.Scan(&version))
+		applied = append(applied, version)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Equal(t, []int{
+		20270101223707, 20270101225500, 20270102095400, 20270102102300, 20270102113000,
+		20270102120000, 20270102125500, 20270102130800, 20270102140000,
+	}, applied)
+	require.Equal(t, fresh, joinedSchema(t, db.DB))
+	for _, table := range tables {
+		require.Equal(t, before[table], upgradeInt(t, db.DB, `SELECT count(*) FROM "`+table+`"`), table)
+	}
+	require.Equal(t, rights, authority(), "the upgrade itself ends nobody's work")
+	for agent, limit := range map[string]int{"half": 0, "hour": 3600, "short": 1799} {
+		require.Equal(t, limit, upgradeInt(t, db.DB, `SELECT timeout_seconds FROM agents WHERE id='`+agent+`'`), agent)
+	}
+	require.Zero(t, upgradeInt(t, db.DB, `SELECT count(*) FROM pragma_foreign_key_check`))
+
+	// A limit of half an hour that somebody chooses later survives the next start.
+	mustExec(t, db.DB, `UPDATE agents SET timeout_seconds=1800 WHERE id='half'`)
+	ledger := upgradeInt(t, db.DB, `SELECT count(*) FROM _migrations`)
+	require.NoError(t, Migrate(t.Context(), db.DB, log))
+	require.Equal(t, ledger, upgradeInt(t, db.DB, `SELECT count(*) FROM _migrations`))
+	require.Equal(t, 1800, upgradeInt(t, db.DB, `SELECT timeout_seconds FROM agents WHERE id='half'`))
 }

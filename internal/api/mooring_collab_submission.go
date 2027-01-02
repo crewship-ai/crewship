@@ -167,6 +167,9 @@ func (s *collaborationSubmissionRegistry) admitAgent(ctx context.Context, r *htt
 		}
 		var err error
 		captured, err = store.Check(r.WithContext(ctx), tx, handle, s.humans.scope, intent)
+		// The participant stays for the whole run. Every decision about it reads
+		// the lease as it is then.
+		captured.credentialExpiry = captured.admittedUntil
 		return err
 	})
 	if err != nil {
@@ -400,5 +403,13 @@ func collaborationHumanCapturedFenceChanged(ctx context.Context, tx *sql.Tx, key
 	if !chataudience.ValidUserAuthorityRevision(workspaceRevision) || (userRevision.Valid && !chataudience.ValidUserAuthorityRevision(userRevision.String)) || (memberID.Valid && memberID.String == "") || (memberRevision.Valid && memberRevision.Int64 < 1) {
 		return false, errCollaborationSubmission
 	}
-	return changed || workspaceDeleted.Valid || userSuspended.Valid || !userRevision.Valid || !memberID.Valid || !memberRevision.Valid || userRevision.String != admission.source.UserAuthorityRevision || memberID.String != admission.member || memberRevision.Int64 != admission.memberRevision, nil
+	stands, err := chataudience.SourceStands(ctx, tx, admission.source)
+	if err == nil && stands && admission.source.Kind == AuthKindSession {
+		// Only work already handed to an agent outlives a new sign-in.
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL)`, admission.source.ID, admission.source.UserID).Scan(&stands)
+	}
+	if err != nil {
+		return false, err
+	}
+	return changed || !stands || workspaceDeleted.Valid || userSuspended.Valid || !userRevision.Valid || !memberID.Valid || !memberRevision.Valid || userRevision.String != admission.source.UserAuthorityRevision || memberID.String != admission.member || memberRevision.Int64 != admission.memberRevision, nil
 }

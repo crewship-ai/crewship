@@ -907,6 +907,26 @@ func (h *ProvisioningHandler) stopDeferredMessages(userID, chatID string) bool {
 	return found || len(withdrawn) > 0
 }
 
+// environmentWait is the notice of userID's newest message in the chat that
+// stopDeferredMessages would still find.
+func (h *ProvisioningHandler) environmentWait(userID, chatID string) (ws.EnvironmentWait, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, job := range h.jobs {
+		for i := len(job.Pending) - 1; i >= 0; i-- {
+			if msg := job.Pending[i]; msg.UserID == userID && msg.ChatID == chatID && msg.Notice.Content != "" {
+				return msg.Notice, true
+			}
+		}
+	}
+	for stop, msg := range h.resumeWaits {
+		if msg.UserID == userID && msg.ChatID == chatID && msg.Notice.Content != "" && !stop.Requested() {
+			return msg.Notice, true
+		}
+	}
+	return ws.EnvironmentWait{}, false
+}
+
 // setResumeWait says whether a resumed message waits. It is unset only while the
 // hub has the run registered.
 func (h *ProvisioningHandler) setResumeWait(stop *ws.RunStop, msg chatbridge.PendingChatMessage, waits bool) {
@@ -1372,6 +1392,10 @@ func (h *ProvisioningHandler) resumeWaiting(w waitingMessage, buildErr error) {
 	case ws.EndedByStop(err) || ws.StopRequested(ctx) && !errors.Is(err, ws.ErrAgentBusy):
 		// As for every other run: a stop ends the stream without an error.
 		emit(ws.ChatEvent{Type: "done", Content: ""})
+	case errors.Is(err, ws.ErrWaitsForPlace):
+		// The crew or the server is full: the message starts on its own once it
+		// has a place, and the bridge has said so.
+		emit(ws.ChatEvent{Type: "done", Content: ""})
 	case errors.Is(err, chatbridge.ErrAgentBusyElsewhere):
 		// Since #2269 the run holding the agent's slot may be an assignment
 		// on an issue or a turn in another chat — not the user's own resend
@@ -1381,11 +1405,18 @@ func (h *ProvisioningHandler) resumeWaiting(w waitingMessage, buildErr error) {
 		// agent is free. The turn is already saved, so the reason is also
 		// written to the transcript. The plain ErrAgentBusy case below (the
 		// same chat's live run) waits and retries first.
-		h.recordNotRun(msg, "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free.")
+		reason, notice, code := "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free.",
+			"Your message was not delivered: the agent is busy with another run. Send it again once the agent is free.", "agent_busy"
+		if errors.Is(err, ws.ErrServerCapacity) {
+			// The agent is free; its crew or the server has no place.
+			reason = chatbridge.NotRunCapacityReason(err)
+			notice, code = reason, ws.ServerCapacityCode
+		}
+		h.recordNotRun(msg, reason)
 		emit(ws.ChatEvent{
 			Type:     "error",
-			Content:  "Your message was not delivered: the agent is busy with another run. Send it again once the agent is free.",
-			Metadata: map[string]any{"reason": "agent_busy"},
+			Content:  notice,
+			Metadata: map[string]any{"reason": code},
 		})
 		emit(ws.ChatEvent{Type: "done", Content: ""})
 	case errors.Is(err, chatbridge.ErrChatCapacityUnavailable) && errors.Is(err, ws.ErrAgentBusy):

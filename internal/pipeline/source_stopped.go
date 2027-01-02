@@ -155,10 +155,11 @@ func anyStepMayGoOn(steps []Step) bool {
 }
 
 // SourceLeftStep reports whether a routine of the stopped agent run was
-// cancelled while nobody could say that its step had ended.
+// cancelled while nobody could say that its step, or the agent an earlier server
+// had started for it, had ended.
 func SourceLeftStep(ctx context.Context, db *sql.DB, sourceRunID string) (left bool, err error) {
 	err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pipeline_runs
- WHERE invocation_source_run_id=? AND status='cancelled' AND error_message=?)`, sourceRunID, sourceStoppedScriptMessage).Scan(&left)
+ WHERE invocation_source_run_id=? AND status='cancelled' AND error_message IN (?,?))`, sourceRunID, sourceStoppedScriptMessage, earlierAgentCancelledMessage).Scan(&left)
 	return left, err
 }
 

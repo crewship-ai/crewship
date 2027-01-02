@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +18,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
-// mock state provider
+// mock state provider. Like the real store, it may be used from several
+// goroutines and hands out copies.
 type mockState struct {
+	mu   sync.Mutex
 	data map[string]map[string][]byte
 }
 
@@ -24,21 +29,31 @@ func newMockState() *mockState {
 	return &mockState{data: make(map[string]map[string][]byte)}
 }
 func (m *mockState) Get(_ context.Context, bucket, key string) ([]byte, error) {
-	if b, ok := m.data[bucket]; ok {
-		return b[key], nil
-	}
-	return nil, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bytes.Clone(m.data[bucket][key]), nil
 }
 func (m *mockState) Set(_ context.Context, bucket, key string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.set(bucket, key, value)
+	return nil
+}
+func (m *mockState) set(bucket, key string, value []byte) {
 	if m.data[bucket] == nil {
 		m.data[bucket] = make(map[string][]byte)
 	}
-	m.data[bucket][key] = value
-	return nil
+	m.data[bucket][key] = bytes.Clone(value)
 }
 func (m *mockState) Delete(_ context.Context, _, _ string) error { return nil }
 func (m *mockState) List(_ context.Context, bucket string) (map[string][]byte, error) {
-	return m.data[bucket], nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := maps.Clone(m.data[bucket])
+	for key, value := range out {
+		out[key] = bytes.Clone(value)
+	}
+	return out, nil
 }
 func (m *mockState) ListByPrefix(_ context.Context, _, _ string) (map[string][]byte, error) {
 	return nil, nil
@@ -357,13 +372,12 @@ func (m *mockState) Update(ctx context.Context, bucket, key string, update func(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := m.Get(ctx, bucket, key)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	raw, err := update(bytes.Clone(m.data[bucket][key]))
 	if err != nil {
 		return err
 	}
-	raw, err = update(raw)
-	if err != nil {
-		return err
-	}
-	return m.Set(ctx, bucket, key, raw)
+	m.set(bucket, key, raw)
+	return nil
 }

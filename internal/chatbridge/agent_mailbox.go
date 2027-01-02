@@ -148,6 +148,7 @@ func (b *Bridge) WakeAgentMailbox(agentID string) {
 // time, oldest first, until the agent is busy or nothing waits. It runs the
 // started item on the calling goroutine (AgentRunLock calls it on its own).
 func (b *Bridge) wakeAgentMailbox(agentID string) {
+	b.pokePlaceWaits() // the agent is free, maybe with a place
 	if b.queue == nil || agentID == "" || !b.mailbox.begin(agentID) {
 		return
 	}

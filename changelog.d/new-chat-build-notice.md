@@ -1,0 +1,1 @@
+- **A new chat says that its first message waits for the crew's environment.** When the message opened a new chat while the environment was being built, the chat showed neither the notice nor Stop until the agent started. It now shows both, and keeps them after a page reload.

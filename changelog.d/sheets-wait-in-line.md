@@ -1,0 +1,1 @@
+- **Several people can work with Sheets at the same moment.** Agents working with different Sheets now wait in line for the Sheet engine, in the order they asked, instead of being told at once that it is busy. An agent that was stopped or lost access while it waited is turned away before the Sheet is opened.

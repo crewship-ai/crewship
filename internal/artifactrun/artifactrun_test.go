@@ -209,3 +209,37 @@ func TestRecord_HowLongTheAccessLasts(t *testing.T) {
 		})
 	}
 }
+
+// What an earlier server left ends at the next boot. A run with a work item
+// keeps its access: its lease ends that.
+func TestEndLeft_EndsRunsWithoutAWorkItem(t *testing.T) {
+	db := openDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO work_items VALUES('work',1); INSERT INTO work_attempts VALUES('work',1,'leased',NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"step", "leased"} {
+		if _, err := Record(ctx, db, Run{WorkspaceID: "ws", CrewID: "crew", AgentID: "agent", RunID: run, Trigger: TriggerRoutine}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []int64{1, 0} {
+		if n, err := EndLeft(ctx, db); err != nil || n != want {
+			t.Fatalf("ended %d, %v; want %d", n, err, want)
+		}
+	}
+	var open string
+	if err := db.QueryRow(`SELECT group_concat(run_id) FROM artifact_unattended_runs WHERE ended_at IS NULL`).Scan(&open); err != nil || open != "leased" {
+		t.Fatalf("still open: %q %v", open, err)
+	}
+}
+
+func TestIssuedHere_ForgetsWhatHasExpired(t *testing.T) {
+	now := time.Now()
+	i := issuedDigests{until: map[string]time.Time{}}
+	i.add("old", now.Add(-time.Hour), now.Add(-time.Minute))
+	i.add("new", now, now.Add(time.Minute))
+	if _, kept := i.until["old"]; kept || len(i.until) != 1 {
+		t.Fatalf("kept %v", i.until)
+	}
+}

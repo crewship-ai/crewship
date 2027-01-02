@@ -40,7 +40,9 @@ equivalent of the chat's Stop button. This targets ordinary human chat sends;
 native Craft and Mooring tasks use their separate task cancellation controls.
 
 The cancel is scoped to you: it stops a run you started on this chat, from any
-terminal or browser tab, and is ignored for a run another member started.
+terminal or browser tab, and is ignored for a run another member started. When
+nothing runs, your messages that wait for a free place or a model credential in
+this chat are taken back: they stay in the chat and do not start on their own.
 
 Without --wait the command returns as soon as the server has taken the stop,
 or says that nothing was running. It exits non-zero when the server did not take

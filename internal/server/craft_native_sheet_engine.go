@@ -231,20 +231,13 @@ func contentKey(b []byte) string {
 }
 
 func (e sheetEngine) Open(ctx context.Context, base []byte) (goapi.CraftNativeSheetSession, func(), error) {
-	var (
-		s       *craftsession.Session
-		release func()
-	)
 	// Agent operations can wait. Interactive saves retry before their
 	// transport deadline with the same capture rather than reconciling.
-	wait := sheetSlotWait
+	wait := goapi.CraftNativeSheetSlotWait
 	if goapi.CraftNativeSheetRealtimeSave(ctx) {
 		wait = 0
 	}
-	err := waitForSlot(ctx, wait, 250*time.Millisecond, func(err error) bool { return errors.Is(err, craftsession.ErrBusy) }, func() (err error) {
-		s, release, err = e.m.Acquire(ctx, contentKey(base), func() ([]byte, error) { return base, nil })
-		return err
-	})
+	s, release, err := e.m.Acquire(craftsession.WaitForSlot(ctx, wait, nil), contentKey(base), func() ([]byte, error) { return base, nil })
 	if errors.Is(err, craftsession.ErrBusy) {
 		return nil, nil, goapi.ErrCraftNativeSheetBusy
 	}

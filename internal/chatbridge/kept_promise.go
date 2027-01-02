@@ -82,10 +82,10 @@ func (b *Bridge) endKeptPromise(ctx context.Context, chatID, messageID, reason s
 }
 
 // promisesAnswer reports that a not-run note said the message "will be
-// answered after that".
+// answered after that", or that it runs once a place is free.
 func promisesAnswer(note conversation.Message) bool {
 	meta, _ := note.Metadata.(map[string]any)
-	return meta["waiting_for_credential"] == true
+	return meta["waiting_for_credential"] == true || meta[waitsForPlaceKey] == true
 }
 
 // answeredMessage looks for the answer to messageID in later turns. An answer
