@@ -1,0 +1,1 @@
+- **Crewship controls and system messages now use English across agent languages.** Onboarding defaults to English and still lets you select Czech or another language for agent replies.

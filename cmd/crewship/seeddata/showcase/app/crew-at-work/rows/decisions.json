@@ -1,0 +1,38 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "report",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Send the Friday report to sales",
+        "crew": "Finance & Marketing",
+        "who": "Eva",
+        "since": "Friday 3:12 PM"
+      }
+    },
+    {
+      "id": "claim",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "File a claim for a late delivery",
+        "crew": "Sales & Shipping",
+        "who": "Martin",
+        "since": "Friday 11:40 AM"
+      }
+    },
+    {
+      "id": "backup",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "what": "Move backups to the new disk",
+        "crew": "Operations",
+        "who": "Jana",
+        "since": "Thursday 4:05 PM"
+      }
+    }
+  ]
+}

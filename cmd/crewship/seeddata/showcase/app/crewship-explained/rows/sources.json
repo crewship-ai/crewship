@@ -1,0 +1,49 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "Routine",
+        "when": "On a schedule or by a button",
+        "text": "A saved list of steps collects the data and writes it to the page. Every run leaves a record.",
+        "good_for": "Every hour, every morning"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Script",
+        "when": "As often as you need",
+        "text": "A small program sends numbers by itself, without a model and without a run for each number.",
+        "good_for": "Every few seconds"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "Agent",
+        "when": "When you ask",
+        "text": "An agent reads something, thinks about it and writes the result. It is the slowest way and the only one that understands text.",
+        "good_for": "Summaries and advice"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "name": "Webhook",
+        "when": "When another service calls",
+        "text": "A shop, a form or a machine sends data to an address that belongs to one part of one page.",
+        "good_for": "Orders and events"
+      }
+    }
+  ]
+}

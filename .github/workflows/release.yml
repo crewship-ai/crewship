@@ -1,0 +1,480 @@
+name: Release
+'on':
+  push:
+    tags:
+      - v*
+permissions:
+  contents: read
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '10'
+  GO_VERSION: 1.27.5
+jobs:
+  verified:
+    name: Verify release commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require verified main ancestry and checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [ "${#GITHUB_REF_NAME}" -le 128 ]
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/ci/verified_commit.py "$REPO" "$(git rev-parse HEAD)"
+  craft-components:
+    name: Build the Word and Sheet packages
+    runs-on: ubuntu-latest
+    # The configured Craft applications share one catalog.
+    timeout-minutes: 165
+    needs:
+      - verified
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and both WASM targets
+        timeout-minutes: 5
+        run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
+      # Pinned public sources, fonts and tools. Each package's manifest pins
+      # every file; the binaries carry the manifest digests (#5315).
+      - name: Build packages
+        run: python3 scripts/build-craft-components.py --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      # The pins are not a job output: GitHub drops one that contains a
+      # secret's value, and a version may carry a hyphen. The later jobs read
+      # the committed catalog at this same commit, so the build must match it.
+      - name: Require the committed catalog
+        run: |
+          set -euo pipefail
+          bash scripts/ci/craft-catalog-pins.sh build/craft-components/dist/catalog.txt
+          cmp build/craft-components/dist/catalog.txt tools/craft-components/catalog.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-packages
+          path: build/craft-components/dist/*.craftpkg
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craft-qualification
+          path: build/craft-components/dist/qualification.json
+          if-no-files-found: error
+          retention-days: 2
+  release:
+    name: Build and verify signed release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the offline Craft catalog for signing
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craft-qualification
+          path: build/craft-qualification
+      - name: Fetch the Word and Sheet packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craft-packages
+          # Under the ignored build/ so goreleaser still sees a clean tree.
+          path: build/craft-packages
+      # The signed binaries carry each package's manifest digest; nothing is
+      # built unless the packages are exactly the pinned ones.
+      - name: Read the pinned catalog
+        id: catalog
+        run: bash scripts/ci/craft-catalog-pins.sh tools/craft-components/catalog.txt >> "$GITHUB_OUTPUT"
+      - name: Verify the Word and Sheet packages against their pins
+        env:
+          PINS: ${{ steps.catalog.outputs.pins }}
+        run: bash scripts/check-craft-packages.sh "$PINS" build/craft-packages
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      # Keep this restore in the publishing workflow. A checked-out release
+      # revision can carry an older local action with automatic cache writes.
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        env:
+          LOCK_HASH: ${{ hashFiles('pnpm-lock.yaml') }}
+        run: |
+          set -euo pipefail
+          [[ -f pnpm-lock.yaml && -s pnpm-lock.yaml && "$LOCK_HASH" =~ ^[0-9a-f]{64}$ && ! "$LOCK_HASH" =~ ^0+$ ]] || {
+            echo "::error::Missing root pnpm lockfile or invalid lockfile digest"
+            exit 1
+          }
+          store="$(pnpm store path --silent)"
+          arch="$(node -p 'require("node:os").arch()')"
+          [[ "$store" == /?* && "$store" != *[$'\r\n']* ]]
+          [[ "$RUNNER_OS" =~ ^[A-Za-z0-9]+$ && "$arch" =~ ^[a-z0-9_]+$ ]]
+          printf 'path=%s\nkey=node-cache-%s-%s-pnpm-%s\n' "$store" "$RUNNER_OS" "$arch" "$LOCK_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.pnpm-store.outputs.key }}
+      - run: pnpm install --frozen-lockfile
+      - name: Generate Prisma Client
+        run: pnpm db:generate
+        env:
+          DATABASE_URL: file:./dev.db
+      - name: Resolve release tag
+        id: meta
+        run: echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+      - name: Build Next.js static export
+        run: pnpm build
+        env:
+          NEXTAUTH_SECRET: build-time-placeholder
+          NEXT_PUBLIC_CREWSHIP_VERSION: ${{ steps.meta.outputs.version }}
+      - name: Copy static export for embedding
+        run: ./scripts/embed-web-out.sh sync
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        id: go-setup
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Resolve Go cache key
+        id: go-platform
+        shell: bash
+        env:
+          VERSION: ${{ steps.go-setup.outputs.go-version }}
+          MOD_HASH: ${{ hashFiles('go.mod') }}
+        run: |
+          [[ -n "$VERSION" && -n "$MOD_HASH" ]] || exit 0
+          arch=$(node -p process.arch) || exit 0
+          image=
+          if [[ "$RUNNER_OS" == Linux ]]; then image="${ImageOS-undefined}-"; fi
+          echo "key=setup-go-$RUNNER_OS-$arch-${image}go-$VERSION-$MOD_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module and build caches
+        id: go-restore
+        if: steps.go-platform.outputs.key && steps.go-setup.outputs.GOMODCACHE && steps.go-setup.outputs.GOCACHE
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-platform.outputs.key }}
+          path: |
+            ${{ steps.go-setup.outputs.GOMODCACHE }}
+            ${{ steps.go-setup.outputs.GOCACHE }}
+      - name: Generate distribution license bundle
+        run: make licenses
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.38.0
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - name: Require package signing key
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$GPG_SIGNING_KEY" ] || { echo '::error::GPG_SIGNING_KEY is required for published packages'; exit 1; }
+          printf '%s' "$GPG_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/crewship-signing.asc"
+          chmod 600 "$RUNNER_TEMP/crewship-signing.asc"
+          echo "GPG_KEY_PATH=$RUNNER_TEMP/crewship-signing.asc" >> "$GITHUB_ENV"
+      - name: Grype CVE scan — source (go.mod + pnpm lockfile)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          path: .
+          fail-build: true
+          severity-cutoff: critical
+          output-format: table
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
+        with:
+          version: v2.6.1
+          args: release --parallelism 2 --clean --skip=publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CRAFT_COMPONENT_PINS: ${{ steps.catalog.outputs.pins }}
+          CRAFT_OFFLINE_CATALOG: "1"
+          NFPM_PACKAGES_PASSPHRASE: ${{ secrets.GPG_SIGNING_PASSPHRASE }}
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        name: Build and sign final release assets without publishing
+      # checksums.txt (signed above) already lists the packages; publish them
+      # next to the archives after checking them once more.
+      - name: Publish the Word and Sheet packages with the archives
+        env:
+          PINS: ${{ steps.catalog.outputs.pins }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-craft-packages.sh "$PINS" build/craft-packages
+          cp build/craft-packages/crewship-craft-*.craftpkg dist/
+          cp build/craft-qualification/qualification.json dist/
+      - name: Verify legal contents of built artifacts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y rpm rpm2cpio cpio
+          bash scripts/check-release-artifacts.sh --strict --dist dist
+      - name: Reject binaries built with the test barrier tag
+        run: bash scripts/check-no-test-barrier.sh dist
+      - name: Scan final release artifacts
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          path: dist
+          fail-build: true
+          severity-cutoff: critical
+          output-format: table
+      - name: Boot the final archive before publication
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test -s dist/checksums.txt.sig
+          test -s dist/checksums.txt.pem
+          archives=(dist/crewship_*_linux_amd64.tar.gz)
+          [ "${#archives[@]}" -eq 1 ] && [ -f "${archives[0]}" ]
+          (cd dist && sha256sum -c checksums.txt)
+          # Every published Word and Sheet package has its signed checksum.
+          for pkg in dist/crewship-craft-*.craftpkg dist/qualification.json; do
+            grep -Eq "^[0-9a-f]{64}  $(basename "$pkg")\$" dist/checksums.txt || { echo "::error::$pkg has no checksum"; exit 1; }
+          done
+          python3 scripts/ci/smoke-archive.py "${archives[0]}" "$SHA"
+      - name: Retain generated Homebrew formulas
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-homebrew-${{ github.sha }}
+          path: dist/homebrew/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Share verified release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-assets-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.spdx.json
+            dist/*.cdx.json
+            dist/*.sig
+            dist/*.pem
+            dist/*.craftpkg
+            dist/qualification.json
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+    needs:
+      - verified
+      - craft-components
+    permissions:
+      contents: read
+      id-token: write
+  docker:
+    name: Build & push Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set image metadata
+        id: meta
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+
+          # Commit timestamp of the tagged commit — not
+          # `github.event.repository.updated_at`, which reflects ANY recent
+          # repo push (docs, branches) and can drift between re-runs of the
+          # same tag. ISO-8601 with timezone keeps it sortable + cosign-friendly.
+          BUILD_DATE=$(git log -1 --format=%cI "$GITHUB_SHA")
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
+      # Fail before building when the tag cannot be promoted. promote computes
+      # the same list itself: a job output carrying it is dropped by GitHub
+      # whenever it contains a secret's value (v0.1.0-rc.2, see the script).
+      - name: Check the promotion tag list
+        env:
+          BASE: ghcr.io/${{ github.repository_owner }}/crewship
+        run: bash scripts/ci/release-image-tags.sh "$GITHUB_REF_NAME" "$BASE"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - name: Read the pinned catalog
+        id: catalog
+        run: bash scripts/ci/craft-catalog-pins.sh tools/craft-components/catalog.txt >> "$GITHUB_OUTPUT"
+      - name: Require the pinned catalog before building
+        env:
+          PINS: ${{ steps.catalog.outputs.pins }}
+        run: |
+          set -euo pipefail
+          [[ "$PINS" =~ ^[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}(,[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64})*$ ]] || {
+            echo "::error::empty or malformed craft pins"; exit 1; }
+      - name: Build immutable release image candidate
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          pull: true
+          # Refresh OS security fixes on retries without rebuilding compiler stages.
+          no-cache-filters: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/crewship:candidate-release-${{ github.run_id }}-${{ github.run_attempt
+            }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ steps.meta.outputs.build_date }}
+            CRAFT_COMPONENT_PINS=${{ steps.catalog.outputs.pins }}
+            CRAFT_COMPONENT_URL=https://github.com/crewship-ai/crewship/releases/download/${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=server-image
+          cache-to: type=gha,mode=max,scope=server-image
+          provenance: mode=max
+          sbom: true
+      - name: Scan the built image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+          fail-build: true
+          severity-cutoff: critical
+          output-format: table
+      - name: Smoke both image platforms before promotion
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+          SHA: ${{ github.sha }}
+        run: |
+          bash scripts/ci/smoke-image.sh "$IMAGE" "$SHA" linux/amd64
+          bash scripts/ci/smoke-image.sh "$IMAGE" "$SHA" linux/arm64
+      - name: Verify legal contents of the built image
+        run: bash scripts/check-release-artifacts.sh --strict --image "$IMAGE"
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+      - name: Sign verified image digest
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+    needs:
+      - verified
+      - craft-components
+    outputs:
+      # Only the sha256 digest crosses jobs; it cannot contain a hyphen.
+      digest: ${{ steps.build.outputs.digest }}
+  promote:
+    name: Promote verified release image
+    needs:
+      - docker
+      - publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote the tested digest after binary publication
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::malformed image digest: '$DIGEST'"; exit 1; }
+          TAGS="$(bash scripts/ci/release-image-tags.sh "$GITHUB_REF_NAME" "$IMAGE")"
+          args=()
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || args+=(--tag "$tag")
+          done <<< "$TAGS"
+          [ "${#args[@]}" -gt 0 ]
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+  homebrew:
+    name: Publish stable Homebrew formulas
+    needs:
+      - publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-homebrew-${{ github.sha }}
+          path: dist/homebrew
+      - name: Update stable Homebrew formulas atomically
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: python3 scripts/ci/publish-homebrew.py "$GITHUB_REF_NAME"
+  publish:
+    name: Publish verified release
+    needs:
+      - verified
+      - docker
+      - release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-assets-${{ github.sha }}
+          path: dist
+      - name: Publish the verified signed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          jq -n --arg sha "$GITHUB_SHA" --arg digest "$DIGEST" --arg image "ghcr.io/${REPO%/*}/crewship" --arg release "$TAG" '{sha:$sha,digest:$digest,image:$image,release:$release}' > dist/image-manifest.json
+          mapfile -d '' assets < <(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.spdx.json' -o -name '*.cdx.json' -o -name '*.sig' -o -name '*.pem' -o -name '*.craftpkg' -o -name 'qualification.json' -o -name 'checksums.txt' -o -name 'image-manifest.json' \) -print0)
+          [ "${#assets[@]}" -gt 0 ]
+          flags=()
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --repo "$REPO" --verify-tag --draft --title "Crewship $TAG" --generate-notes "${flags[@]}" "${assets[@]}"
+          gh release edit "$TAG" --repo "$REPO" --draft=false

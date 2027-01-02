@@ -1,0 +1,367 @@
+---
+title: "CLI Adapters"
+description: "Set up Claude Code, OpenCode or Codex CLI and compare adapter commands, login modes and tool controls."
+icon: "terminal"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
+# CLI Adapters
+
+## Overview
+
+Crewship runs each agent as a subprocess of a vendor coding CLI inside the crew container. The agent record's `cli_adapter` column picks which binary and which command line; the orchestrator's `BuildCLICommand` (`internal/orchestrator/exec.go`) is the one place that knows the per-vendor flag conventions. Everything else in the orchestrator — prompt assembly, memory injection, journal writing, tool routing — is adapter-agnostic; the adapter layer is only responsible for translating Crewship's uniform internal representation into whatever flags / files / stdio shape a given vendor CLI expects.
+
+The first-run web wizard requires **Claude Code** to finish setup. You can
+also configure **OpenCode** or **Codex CLI** per agent with
+`crewship agent create` and `--cli-adapter OPENCODE` or `--cli-adapter CODEX_CLI`.
+The [adapter registry](https://github.com/crewship-ai/crewship/blob/main/lib/cli-adapters.ts)
+marks both as experimental. The tables below also document other adapters
+for compatibility, including differences in credential access and tool limits.
+
+Adding another vendor is intentionally small: one new `case` in `BuildCLICommand` for the command-line translation, plus a normalisation rule in `agents_create.go` for the default tool profile and any vendor-specific defaults. The `adapter_hint` field on the [CLI pairing](/guides/cli-pairing) request is *telemetry only* — the backend never routes on it, and the frontend list of adapters lives in `lib/cli-adapters.ts` rather than in Go, so a new adapter is a TypeScript file plus a Go switch arm, not a schema migration.
+
+## Supported adapters
+
+Claude Code tool results preserve the tool-use ID and error flag in chat and run
+traces. Results may contain a string or an array of text blocks; both pass through
+the tool-return scanner. Image data and unknown result shapes are not rendered as
+text. A visible tool result is execution evidence, not a document save receipt by
+itself: saved state still requires the document service's confirmed response.
+
+| Adapter | Binary | Turn-1 system prompt | Turn-2+ persistence | Output | Notes |
+|---|---|---|---|---|---|
+| `CLAUDE_CODE` | `claude --print --output-format stream-json --include-partial-messages --dangerously-skip-permissions --verbose` | `--system-prompt` flag | `AGENTS.md` + canonical memory file set written to CWD | stream-JSON on stdout | Supports `--model`, `--mcp-config <path>`. `--tools` is **always** passed with the per-profile built-in allowlist (see below). Default. |
+| `CODEX_CLI` | `codex exec --json --sandbox <mode> --config approval_policy=never` | `[SYSTEM]/[USER]` prepend in the prompt body (Codex has no system-prompt flag) | `AGENTS.md` written into CWD before exec | NDJSON | `--sandbox` is always passed: `read-only` for `tool_profile=MINIMAL`, `danger-full-access` otherwise. Like Claude Code, Codex uses the crew container as its isolation boundary. |
+| `GEMINI_CLI` | `gemini -p <message> --output-format stream-json` | `[SYSTEM]/[USER]` prepend (no documented `--system-instruction` flag in headless mode) | `GEMINI.md` + canonical memory file set | NDJSON | Uses `-p` for the user message. `tool_profile=MINIMAL` adds `--approval-mode plan` (read-only); `--allowed-tools` is deprecated upstream. |
+| `OPENCODE` | `opencode run --format json` | `[SYSTEM]/[USER]` prepend | `AGENTS.md` written into CWD before exec | JSONL (one event per line: `step_start`, `text`, `tool_use`, `step_finish`, `error`) | BYOK CLI (now maintained under `anomalyco/opencode`); select a compatible provider. Run cost + tokens are read from `step_finish` and the resolved model is surfaced to run records. |
+| `CURSOR_CLI` | `cursor-agent -p --output-format stream-json` | `[SYSTEM]/[USER]` prepend (no `--system-prompt` flag in headless mode) | `.cursor/rules/`, `AGENTS.md`, `CLAUDE.md` written into CWD | stream-JSON on stdout (same shape as Claude Code) | Added 2026-04. `-m <model>` for model override. |
+| `FACTORY_DROID` | `droid exec --auto {low\|medium\|high} -o stream-json` | `[SYSTEM]/[USER]` prepend | `AGENTS.md` + `.factory/AGENTS.md` written into CWD | stream-JSON (NDJSON) | Added 2026-04. Tiered autonomy — see below. |
+
+The default fallback when `cli_adapter` is empty or unknown is `claude --print <message>` — minimal flags, no streaming, lowest-risk degradation.
+
+## The adapter's CLI is installed for you
+
+Each adapter execs one binary in the crew container (`claude`, `codex`, `gemini`, `opencode`, `cursor-agent`, `droid`). The crew image build derives the set from the crew's agents, installs what no feature already provides, and verifies every binary resolves for the agent user before the image is called ready; an agent created on, or moved to, an adapter the image was not verified for triggers a rebuild. See [Devcontainers → Adapter CLIs are installed and verified](/guides/devcontainers#adapter-clis-are-installed-and-verified).
+
+## Tool profiles & the built-in tool allowlist
+
+An agent's `tool_profile` (`FULL` | `CODING` | `MINIMAL`, default `CODING`) curates which of the CLI's **built-in** tools the agent may use. This is an **allowlist**, not a denylist: tools not on the list are removed from the model's context entirely.
+
+Why an allowlist matters: a headless Claude Code agent otherwise inherits the CLI's *entire* default tool catalog — including harness-internal tools (`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`/`TaskStop`, `ToolSearch`, `Agent`, `Workflow`, `Cron*`, `ScheduleWakeup`, `RemoteTrigger`, `EnterPlanMode`, `AskUserQuestion`, …) that have **no Crewship backing**. An agent that calls one (e.g. `TaskCreate` to "create a task") writes to ephemeral in-process CLI state that persists nowhere the user can see, then can't explain where the data went. A denylist would let any newly-added builtin leak back in on the next CLI upgrade; the allowlist is closed by default.
+
+The per-profile built-in sets (single source of truth: `builtinToolAllowlist` in `internal/orchestrator/tool_profiles.go`):
+
+| Profile | Built-in tools | Posture |
+|---|---|---|
+| `MINIMAL` | `Read, Glob, Grep, ToolSearch` | Read-only — inspection, review, grading. |
+| `CODING` (default) | `+ Write, Edit, Bash, WebFetch, WebSearch` and the plan tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`) | Write + execute + network, and a visible plan. The workhorse. |
+| `FULL` | `+ NotebookEdit` | Everything useful. |
+
+The plan tools are in `CODING` and `FULL` (not `MINIMAL`) because Crewship backs them: the chat shows the run's plan as the plan card in the thread and in the Work tab. Older CLI versions plan with `TodoWrite`; newer ones replaced it with `TaskCreate`/`TaskUpdate` (and `TaskList`/`TaskGet` to read the list), so both are listed and the CLI ignores names it does not have. The task tools are on only for some models by default, so runs set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (not for `MINIMAL` or document runs). The plan is rebuilt from the calls' inputs and the create results kept with the run's tool events and the saved reply, so the person sees it and it survives a reload. Other adapters (Codex, OpenCode, …) have no such tools and are unaffected.
+
+`ToolSearch` is in **every** profile on purpose. Claude Code defers MCP tools by default (tool search enabled) and the model discovers them via the built-in `ToolSearch` tool — drop it and the agent can no longer see or call **any** MCP tool (`crewship-memory`, Composio/YouTube, everything). Verified: with `ToolSearch` allowed, MCP tools load on demand while a builtin that's *not* in the allowlist (e.g. `TaskCreate`) stays unreachable even via `ToolSearch`. Keeping deferral also scales to large MCP catalogs (e.g. GitHub's ~846 tools) without bloating context.
+
+This governs **only built-in tools**. MCP tools (`crewship-memory`, Composio apps, …) come from the agent's `.mcp.json` via `--mcp-config` and are unaffected by `--tools`, so they always resolve (discovered through `ToolSearch`). The real Crewship capabilities (missions, issues, pipelines, keeper, peer messaging) are sidecar HTTP endpoints advertised in the system prompt — not CLI tools — and are gated by the agent's role capabilities.
+
+Per-adapter enforcement (each CLI exposes a different lever):
+
+| Adapter | Mechanism |
+|---|---|
+| `CLAUDE_CODE` | `--tools <allowlist>` (named built-ins). |
+| `CODEX_CLI` | `--sandbox read-only` (MINIMAL) vs `danger-full-access` — capability gate, no named-tool list. The crew container is the boundary. |
+| `GEMINI_CLI` | `--approval-mode plan` (MINIMAL, read-only); `--allowed-tools` is deprecated upstream. |
+| `FACTORY_DROID` | `--auto low\|medium\|high` autonomy tier. |
+| `OPENCODE` / `CURSOR_CLI` | Profile-based built-in curation not yet wired (these CLIs lack the harness-internal tool surface that motivated the allowlist). |
+
+## Cursor (`CURSOR_CLI`)
+
+`cursor-agent -p` is Cursor's headless mode. `-p` (print) prevents the interactive TUI from spawning; `--output-format stream-json` aligns the JSONL stream with the format the chat-bridge already parses for Claude Code, so the same reader handles both.
+
+Cursor reads its system instructions from files in the working directory: `.cursor/rules/`, `AGENTS.md`, and `CLAUDE.md`. `SetupSystemPrompt` writes those before exec, so there is no `--system-prompt` flag on the command line. The very first turn, however, has no file-discovery yet, so the orchestrator also prepends the preamble inline with `[SYSTEM]/[USER]` delimiters — turn-2+ then falls back to file-discovery so persona edits land without burning a re-prepend.
+
+`--mode=plan` and `--mode=ask` are valid Cursor flags (added 2026-01-16) but are not exposed today; the default `agent` mode is what `BuildCLICommand` emits. If a tool profile needs read-only browsing, extend the `CURSOR_CLI` case to map `tool_profile=CONSULTATIVE` to `--mode=ask`.
+
+## Factory Droid (`FACTORY_DROID`)
+
+`droid exec` is Factory's headless single-shot mode. The `--auto` flag picks the autonomy tier:
+
+| `--auto` value | Behaviour | When |
+|---|---|---|
+| `low` | Read-only — agent inspects but does not mutate files. | `tool_profile` is `MINIMAL`. |
+| `medium` | Can edit files within scope. | Default — `tool_profile` is `CODING` or unset. |
+| `high` | Fully autonomous. | `tool_profile` is `FULL`. Factory's docs warn it can perform destructive operations without further confirmation. |
+
+The mapping lives in `internal/orchestrator/adapter_droid.go` (`BuildCommand`): `MINIMAL → low`, `FULL → high`, and everything else (`CODING` or an unset profile) → `medium`.
+
+The default is `medium` because the API normalises an empty `ToolProfile` to `CODING` (see `internal/api/agents_create.go`), and `CODING` agents are expected to write code. The previous "default = low" choice was theoretical; in production almost every agent would be told to write code anyway. The current inversion (default-medium, explicit-low) is honest about production behaviour.
+
+<Warning>
+  `--auto high` is reachable by setting an agent's `tool_profile` to `FULL`. Factory's docs warn this tier can perform destructive operations without further confirmation, so gate `FULL` agents behind a Harbormaster approval rather than making it the default.
+</Warning>
+
+## OpenCode (`OPENCODE`)
+
+Crewship renders the run's API-key grants into
+`~/.local/share/opencode/auth.json` (mode `0600`) and pins `XDG_DATA_HOME` to
+the agent's own home. The file is replaced on each run, so unassigned keys do
+not survive there. For providers routed through the sidecar it contains a
+dummy, not the real key. Subscription tokens are not converted into API keys.
+Revocation removes the file; the next run rebuilds it from remaining grants.
+
+`opencode run --format json` is OpenCode's non-interactive mode. Output is JSONL — one flat event envelope per line. The adapter maps them as follows:
+
+- `text` / `reasoning` events carry the part's **accumulated** text so far (not deltas); the parser emits only the new suffix per part, so chat output never double-appends.
+- `tool_use` events surface tool lifecycle (`pending`/`running` → tool call, `completed`/`error` → tool result).
+- `step_finish` carries the run's cost (USD) and token counts (`input`, `output`, `reasoning`, `cache`); Paymaster reads both, and the resolved `provider/model` is surfaced onto the run record.
+- If the process exits before its final `step_finish` (a known upstream bug, `anomalyco/opencode#26855`), the orchestrator synthesizes a terminal result so the run finalizes cleanly — cost records zero for that run.
+
+Model selection uses OpenCode's `provider/model` form (e.g. `anthropic/claude-sonnet-5`) passed via `--model`. OpenCode is BYOK: the selected provider's API key must be available to the agent (see the [credentials guide](/guides/credentials)). Note that Anthropic **subscription** OAuth (Claude Pro/Max) is not usable through OpenCode — Anthropic's terms restrict subscription tokens to Claude Code, so Anthropic models via OpenCode require an API key.
+
+In **restricted** network mode the sidecar's default allowlist covers every provider the model picker offers (Anthropic, OpenAI, Google, OpenRouter, xAI, Groq, DeepSeek, Moonshot, Z.ai, MiniMax) — no manual `allowed_domains` entry needed for them.
+
+### Local models — no API key (Ollama)
+
+OpenCode can route to a local, OpenAI-compatible model server instead of a cloud provider. An unauthenticated local endpoint needs no provider key. Tools, integrations and crash reporting can still contact external services.
+
+1. **Run a model server the containers can reach.** With [Ollama](https://ollama.com) on the same host as `crewship`: `ollama pull qwen3-coder:30b && ollama serve`.
+2. **Store the endpoint as a credential** — configured the same way as any API key, so it scopes per workspace (default) and per agent (override):
+
+   ```bash
+   crewship credential create --name ollama-local --provider OLLAMA \
+       --type ENDPOINT_URL --value http://host.docker.internal:11434/v1
+   ```
+
+   Leave it as a workspace credential to make it the default for every agent, or assign it to one agent to override: `crewship credential assign ollama-local <agent>`. Because it's an `ENDPOINT_URL` (a destination, not a secret), the URL is shown by `crewship credential list/get`.
+
+   <Note>
+   **The URL shape no longer matters.** `http://host:11434`, `.../v1`,
+   `.../v1/chat/completions` and `.../api/chat` are all reduced to the same mount
+   root, and each consumer appends the path its protocol needs. Previously the
+   three consumers disagreed about which shape was correct, so a value that worked
+   for an agent could 404 for the Keeper judge. A reverse-proxy mount prefix
+   (`https://gw.example.com/ollama`) is preserved.
+
+   **Azure is addressed on two levels, and both are handled.** Store the
+   deployment URL you were given
+   (`https://acme.openai.azure.com/openai/deployments/gpt4o/chat/completions?api-version=…`)
+   — completions go to that deployment, while model discovery goes to the
+   resource's own list at `.../openai/models`, because Azure serves no model
+   list under a deployment. The `?api-version=` query rides along on both.
+
+   **The host is not.** `host.docker.internal` is right for an *agent*, which
+   dials from inside its crew container. Anything dialling from the daemon — the
+   Keeper judge, `crewship doctor`, model discovery — needs `localhost` or the
+   host's LAN address instead. If one credential has to serve both, put the
+   endpoint on an address that resolves from both sides.
+   </Note>
+
+   The URL is resolved **from inside crew containers** — `host.docker.internal` reaches the Docker host (Crewship maps it via `host-gateway` on Linux too). Don't use `localhost`; that's the container itself.
+3. **Pick a local model** on an OpenCode agent: `ollama/qwen2.5-coder:7b` (macOS-friendly), `ollama/qwen3-coder:30b`, or `ollama/devstral:24b`. Use the agent form or CLI for OpenCode. The web wizard requires Claude Code. At run time the orchestrator resolves the endpoint (per-agent `ENDPOINT_URL` credential → workspace default) and injects the generated provider block via `OPENCODE_CONFIG_CONTENT`; in restricted network mode the endpoint's host is auto-allowlisted for that run only.
+
+**Verify it before you run.** `crewship credential test-stored ollama-local` actually probes the endpoint (`/v1/models`, falling back to Ollama's `/api/tags`) and reports how many models it advertises — a real reachability check, not a stub. `crewship doctor` also probes the workspace's `ENDPOINT_URL` credential and warns if it's unreachable, so a stopped server surfaces up front instead of as an opaque mid-run failure. Set-time model validation (`crewship agent update <slug> --llm-model ollama/…`) lists against that same endpoint, so a typo'd model name is caught where the endpoint is reachable. Local runs record their token counts (at $0 cost) to the ledger, so `crewship paymaster by-agent` shows local usage too.
+
+<Note>
+The server-global `CREWSHIP_LOCAL_MODEL_BASE_URL` env var still works as a **deprecated fallback** — used only when no `ENDPOINT_URL` credential is configured. Prefer the credential: it's per-workspace/per-agent and doesn't require a server restart to change.
+</Note>
+
+#### Try it on macOS with a seeded demo
+
+On a Mac (Docker Desktop + a local Ollama), one env var seeds a ready-to-run
+local-model crew — the `local-ai` crew with an `ollie` OpenCode agent on
+`ollama/qwen2.5-coder:7b` and a workspace `OLLAMA_ENDPOINT` credential pointing
+at `host.docker.internal:11434`:
+
+```bash
+ollama pull qwen2.5-coder:7b && ollama serve          # host model, any terminal
+
+# Seed the demo crew/agent/credential (default seed is unchanged without this):
+CREWSHIP_SEED_OLLAMA=1 crewship seed --nuke --yes
+
+# The endpoint is a PRIVATE address, blocked by the SSRF fence by default.
+# Opt in at the instance level, then start the server:
+CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=1 crewship start
+
+crewship ask --agent ollie "In one sentence, what is 2 + 2?"
+```
+
+<Warning>
+`host.docker.internal` resolves to a **private** IP, which the SSRF fence blocks
+by default. The demo needs **both** `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=1` on the
+server (operator-controlled, tenant-inaccessible) **and** the crew's
+`allow_private_endpoints` flag (set on the seeded `local-ai` crew). Cloud
+metadata addresses (`169.254.169.254`) stay hard-blocked even with the opt-in.
+</Warning>
+
+The `scripts/test-harness/test-ollama-local.sh` scenario drives this end-to-end
+and self-skips when it isn't macOS or Ollama isn't reachable.
+
+#### Authenticated endpoints (production)
+
+A raw Ollama has no auth, so **never expose it directly** — front it with a reverse proxy (Caddy/nginx) or [LiteLLM](https://docs.litellm.ai/docs/proxy/virtual_keys) that terminates TLS and requires a bearer token. Attach that token to the same `ENDPOINT_URL` credential — endpoint + key stay one object:
+
+```bash
+# Bearer token → sent as `Authorization: Bearer <token>`
+crewship credential create --name ollama-prod --provider OLLAMA --type ENDPOINT_URL \
+    --value https://llm.internal.example.com/v1 --auth-token sk-tenant-key
+
+# Non-bearer / custom header (Basic auth, API-gateway keys, tenant routing)
+crewship credential create --name ollama-prod --provider OLLAMA --type ENDPOINT_URL \
+    --value https://llm.internal.example.com/v1 \
+    --header "Authorization=Basic $(printf user:pass | base64)" \
+    --header "X-Tenant=acme"
+```
+
+For a sidecar-routed endpoint, the generated configuration uses a dummy key
+and omits the provider headers. A direct route can include the token or
+headers in `OPENCODE_CONFIG_CONTENT`, an environment variable that processes
+in the crew may read. Check the actual route before granting access.
+
+A token or custom headers require an `https://` base URL, including for a loopback or LAN address: a create, update or rotate that pairs them with `http://` is refused with `400`, and the sidecar refuses (`502`) to send a stored credential of that shape to a plaintext upstream. An endpoint without a token or headers may still use `http://`.
+
+#### Private endpoints & the SSRF fence
+
+A workspace-configured endpoint URL is a destination the sandbox will dial, so it's guarded against pointing an agent at internal infrastructure (an SSRF vector, acute in multi-tenant/cloud). By default the fence **blocks** any endpoint whose host resolves into a private range — RFC1918 (`10/8`, `172.16/12`, `192.168/16`), loopback (`127/8`, `::1`), IPv6 ULA (`fc00::/7`) — checked at credential-create time (literal IPs) **and** at dial time (the sidecar re-resolves the host and connects to the exact validated IP, defeating DNS-rebinding).
+
+A legitimate on-prem / LAN Ollama (or `host.docker.internal`, whose Docker gateway is a private IP) lives in those ranges, so enable it **per crew**:
+
+```bash
+crewship crew update <crew> --allow-private-endpoints
+```
+
+This narrowly permits RFC1918/loopback for that crew's agents. **Cloud-metadata and link-local addresses (`169.254.169.254`, `fe80::/10`, and their IPv4-mapped forms) stay hard-blocked even with the opt-in** — there is no legitimate model endpoint there. A crew in `free` network mode is unaffected (it already opted out of egress limits).
+
+**Which models actually work:** we ship a curated shortlist — Qwen3 Coder 30B (A3B; runs on a single 24 GB GPU at 4-bit) and Devstral Small 24B (built for agent workflows). This is deliberate: below roughly this tier, community reports and upstream issues (`anomalyco/opencode#1034`, `#4428`) show local models "think about" tool calls but emit them as text instead of executing — the agent looks alive but nothing happens. Generic chat models under ~14B will frustrate you; frontier cloud models remain meaningfully stronger for hard tasks. Expect local models to handle routine, well-scoped work.
+
+## In-band failures: when exit 0 still means the run failed
+
+Every supported CLI can end a turn with a refusal, an internal error, or an exhausted quota **and still exit 0**, saying so only inside its own event stream. Crewship treats that as a failed run: the run is recorded as `error` (journal `run.failed`), `RunAgent` returns an error, and the chat shows the CLI's own message instead of an empty assistant bubble.
+
+<Warning>
+  This is a change in observable behaviour introduced with the in-band gate. Runs that previously showed as **completed** — an agent that refused the task, hit its usage limit, or crashed inside the CLI while exiting 0 — now show as **failed**. That is the point: a mission or routine step must not continue on an empty answer, and the run must not be billed as a success. If your success-rate metric drops after upgrading, it is reporting failures that were always happening.
+</Warning>
+
+Only two signals count as **run-level**:
+
+| Adapter | Run-level failure signal | Shape |
+|---|---|---|
+| `CLAUDE_CODE` | `result` event with `is_error: true` | `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"…"}` |
+| `CURSOR_CLI` | `result` event with `is_error: true` **or** `subtype: "error"` | `{"type":"result","subtype":"error","is_error":true,"result":"…"}` |
+| `FACTORY_DROID` | `result` event with `is_error` / `isError` true (Droid mixes conventions per event, so both spellings count on this envelope), or an `error` event | `{"type":"result","is_error":true,…}` / `{"type":"error","error":"…"}` |
+| `CODEX_CLI` | `turn.failed` envelope, or an `error` event | `{"type":"turn.failed","error":"…"}` |
+| `GEMINI_CLI` | `result` event with `status:"error"` or a non-empty `error`, or an `error` event at `severity != "warning"` | `{"type":"result","status":"error","error":"429 quota exceeded",…}` |
+| `OPENCODE` | `error` event **only** — its `step_finish` result envelopes never report an error | `{"type":"error","error":{"name":"…","data":{"message":"…"}}}` |
+
+A Gemini `error` event with `severity: "warning"` is a soft block / advisory, not a failure; the parser demotes it to a `system` event and the run stays successful.
+
+The reason shown to you is the CLI's **cause**, never its answer. Gemini in particular reports both on the same event — `error` is why the turn failed, `response` is whatever the model had produced — and only the former is quoted. Same for a turn cap, where `result` holds unfinished work rather than an explanation.
+
+### What does *not* fail a run
+
+A failed **tool call** is normal agent work and keeps the run `completed`. A grep that matched nothing, a build that failed and then got fixed, a 404 from a fetch — the agent sees the failure and works around it, and reddening the run for those would mark nearly every real run as failed. So none of these are run-level:
+
+- `is_error` on a Claude Code `tool_result` content block
+- `isError` on a Factory Droid `tool_result` event
+- `status: "error"` on a Gemini `tool_result` or on an OpenCode `tool_use` part state
+- a non-zero `exit_code` on a Codex `command_execution` item
+
+Tool failures still surface: the tool result carries `is_error` in its journal metadata and the run trace marks that sub-span errored. A tool call whose success Crewship cannot confirm is not counted as a success either: its span is errored with `outcome: unknown`, or `outcome: incomplete` when no result arrived. A background shell handoff stays `running`. Failed, cancelled and unconfirmed runs keep partial text out of projected assignment results and checkpoints.
+
+### Ordering
+
+The check is **sticky**, not last-one-wins: once a CLI has reported a failed turn, a later successful envelope does not clear it. Adapters emit several terminal envelopes per run (Droid emits both `completion` and `result`, OpenCode one `step_finish` per step, Codex one `turn.completed` per turn) and their ordering is not guaranteed across CLI versions.
+
+### What a failed run does downstream
+
+- **Chat** — the turn is still persisted. The agent's own text (a refusal is the agent speaking) is kept as the assistant turn, with an error part carrying the reason; when the agent produced nothing at all, the turn is a system notice whose body *is* the reason. A reload shows the failure either way — the same treatment a run that produced no output at all gets.
+- **Delegation / missions** — the assignment is `FAILED` and the mission task fails, instead of the mission advancing on an empty answer. The sub-agent's output is still written to the assignment's `result_summary`, so the delegating agent and the mission timeline can read what it managed to say before failing.
+- **Routines / pipelines** — the step fails and, under the default `on_fail: escalate_tier`, walks to the next fallback tier. It is deliberately **not** retried on the same tier: an in-band failure is the agent's verdict on its own work, not a transport fault, so a retry repeats a deterministic failure and bills for it. The classifier keys off the error's identity, not its prose — a refusal reading "I cannot process a list of 500 items" does not become "transient" because it contains `500`. See [Retry transient failures](/guides/routines#retry-transient-failures).
+- **Memory** — the post-run consolidator does not fire. We don't learn from a run the agent called a failure.
+
+On the two paths that carry the agent's words — chat and delegation — the correct `error` status never costs you text you could otherwise read. Other callers of the run API surface the error only.
+
+### Turn cap (`error_max_turns`)
+
+For interactive Claude Code chat, Crewship passes `--max-turns` only for an explicit positive cap. Scheduled routines use 20 turns and other non-interactive runs default to 50. Claude Code can report `error_max_turns` even with exit code 0. Crewship reports the cap and turn count so you can raise the limit or split the work into smaller steps.
+
+<Note>
+  A turn-cap failure currently walks the fallback-tier chain like any other step failure, which means a task that flails for 20 turns on a cheap model can replay all 20 on a more expensive one. Whether the turn cap *should* escalate — a smarter model may need fewer turns, but the cap itself does not change — is under review; if you hit this, set an explicit `max_turns` or `on_fail: abort` on the step.
+</Note>
+
+### Where to look when a run fails this way
+
+- The chat / API error message quotes the CLI's own text (truncated at 300 characters).
+- The journal `exec.command` end entry is raised to severity `warn` and carries `in_band_error: true` alongside `exit_code: 0` — that pair is the fingerprint of an in-band failure.
+- The full terminal event, with usage and cost, is in the `result` event's journal metadata.
+
+## Adapters that are deliberately NOT supported
+
+`BuildCLICommand` only ships adapters for CLI agents that meet four criteria. CLI agents that don't meet all four are skipped today. Adding a new adapter is a one-line change once the upstream surface stabilises; open a GitHub issue to discuss before opening a PR.
+
+<Accordion title="The four inclusion criteria">
+- **Stable headless / `--exec` surface** — single-shot invocation
+  with deterministic stdout, no interactive REPL requirement
+- **Settled flag set** — no recent breaking changes to the
+  command-line API
+- **Self-contained binary** — no IDE extension or browser harness
+  required at runtime
+- **Documented function-calling or MCP support** — necessary for
+  the memory + skill primitives to wire in
+</Accordion>
+
+## How the adapter signals the sidecar
+
+The orchestrator stamps two environment variables on the **container env** (visible to every process running inside that crew container — both the agent CLI and the sidecar process). The sidecar reads them once at startup and tags every `POST /api/v1/internal/cost/record` it sends to the server:
+
+- `CREWSHIP_BILLING_MODE` — `metered` for API-key credentials, `flat_rate` for subscription credentials (Claude Max, ChatGPT Plus, Cursor, Copilot).
+- `CREWSHIP_SUBSCRIPTION_PLAN` — display label: `"Anthropic Max"` for the OAuth Claude Code path, the plan read from the token for a ChatGPT login (`"ChatGPT Plus"`), `"Google AI Pro"` / `"Google AI Ultra"` / `"Google AI"` for a Google login. Only set when `CREWSHIP_BILLING_MODE=flat_rate`. Google stopped serving Gemini CLI for Google AI Pro, Ultra and free personal use on 18 June 2026, so a Google login works today only with a Code Assist license and a Google Cloud project, which Crewship does not pass; see [Gemini CLI](/guides/cli/gemini#google-account-login).
+
+## How a login reaches each CLI
+
+Every adapter declares where its binary reads the account that pays for the
+model — an environment variable, a file under the agent's HOME, or both
+(`AuthDelivery` in `internal/orchestrator/auth_delivery.go`). The delivery
+code reads the declaration; nothing switches on the adapter name.
+
+| Adapter | Environment variable | File under HOME | Subscription login |
+|---|---|---|---|
+| `CLAUDE_CODE` | `CLAUDE_CODE_OAUTH_TOKEN` | — | Claude setup-token (`AI_CLI_TOKEN` · `ANTHROPIC`) |
+| `CODEX_CLI` | — (API key goes through the sidecar route) | `.codex/auth.json` | ChatGPT `auth.json` (`AI_CLI_TOKEN` · `OPENAI`) |
+| `GEMINI_CLI` | `GEMINI_API_KEY` (API key) | `.gemini/oauth_creds.json` | Google `oauth_creds.json` (`AI_CLI_TOKEN` · `GOOGLE`) |
+| `CURSOR_CLI` | `CURSOR_API_KEY` | — | — |
+| `FACTORY_DROID` | `FACTORY_API_KEY` | — | — |
+| `OPENCODE` | provider env vars | — | — |
+
+A file is rendered — never copied — with a **placeholder refresh token**, so
+no container can rotate (and thereby invalidate) a login shared with other
+containers. It is written 0600 before the CLI starts, removed at the next run
+start when the login is no longer assigned, removed from running containers on
+revoke, and withheld from the Files API. See [Codex CLI](/guides/cli/codex#auth)
+and [Gemini CLI](/guides/cli/gemini#auth) for what each file holds.
+
+The agent CLI process technically inherits the same env (containers don't isolate env vars between sibling exec sessions), but the agent has no reason to read them — the variables are interpreted by the sidecar, which is the one code path that knows what to do with billing mode.
+
+See [Environment Variables](/configuration/environment#paymaster-billing-modes) for the operator-facing reference and [Paymaster billing modes](/guides/paymaster#billing-modes) for the full rationale.
+
+## Picking an adapter for an agent
+
+Set `cli_adapter` on the agent (UI: agent canvas → "Runtime" panel; CLI: `crewship agent update <slug> --cli-adapter CURSOR_CLI`; API: `PUT /api/v1/agents/{id}` with `cli_adapter` in the body). The string must match one of the constants above exactly.
+
+Pick by what the credential supports:
+
+- **Anthropic API key or Claude Max OAuth** → `CLAUDE_CODE`.
+- **OpenAI API key or ChatGPT Plus** → `CODEX_CLI`.
+- **Google AI key or Pro/Ultra** → `GEMINI_CLI`.
+- **Cursor subscription** → `CURSOR_CLI`.
+- **Factory account** → `FACTORY_DROID`.
+- **Anything else (BYOK)** → `OPENCODE`.
+
+Switching adapters is hot — the next exec uses the new value. The container does not need to be rebuilt unless the new adapter's binary is missing from the image (verify with `crewship runtimes info <runtime>`).
+
+## Related
+
+- [Paymaster](/guides/paymaster) — billing modes, quota enforcement, sidecar usage parsing.
+- [Environment Variables](/configuration/environment#paymaster-billing-modes) — `CREWSHIP_BILLING_MODE`, `CREWSHIP_SUBSCRIPTION_PLAN`.
+- [Architecture — CLI Adapters](/architecture#cli-adapters) — output processing and stream-JSON shape.
+- [Orchestration](/guides/orchestration) — agent lifecycle around the CLI exec.

@@ -1,0 +1,91 @@
+name: Setup Node + pnpm
+description: >
+  Install pinned pnpm and Node, restore the store, run a frozen install
+  and generate the Prisma TS client unless only packaging is needed.
+
+inputs:
+  node-version:
+    description: Node.js version
+    required: true
+  pnpm-version:
+    description: >
+      pnpm version. Deprecated and ignored — pnpm/action-setup reads the
+      `packageManager` field from package.json, and passing `version:`
+      alongside it errors out with ERR_PNPM_BAD_PM_VERSION. Kept as an
+      input so existing call sites that still pass it do not break;
+      remove from callers and then from here.
+    required: false
+  generate-prisma:
+    description: Set to false for packaging checks that only need license texts.
+    required: false
+    default: 'true'
+
+outputs:
+  store-path:
+    description: Path used to restore the pnpm store.
+    value: ${{ steps.pnpm-store.outputs.path }}
+  cache-miss-key:
+    description: Primary key for a missing cache, empty after any restore.
+    value: ${{ steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key == '' && steps.cache.outputs.cache-primary-key || '' }}
+
+runs:
+  using: composite
+  steps:
+    # Version-less invocation: pnpm/action-setup picks up
+    # `packageManager: pnpm@X.Y.Z` from package.json so CI, the
+    # Dockerfile (via corepack), and dev laptops all install the
+    # exact same pnpm.
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+
+    # Match the pinned setup-node store and key, including Node's lowercase
+    # architecture. Only the pages-apps job can save these downloads.
+    - name: Locate the pnpm store
+      id: pnpm-store
+      shell: bash
+      env:
+        LOCK_HASH: ${{ hashFiles('pnpm-lock.yaml') }}
+      run: |
+        set -euo pipefail
+        [[ -f pnpm-lock.yaml && -s pnpm-lock.yaml && "$LOCK_HASH" =~ ^[0-9a-f]{64}$ && ! "$LOCK_HASH" =~ ^0+$ ]] || {
+          echo "::error::Missing root pnpm lockfile or invalid lockfile digest"
+          exit 1
+        }
+        store="$(pnpm store path --silent)"
+        arch="$(node -p 'require("node:os").arch()')"
+        [[ "$store" == /?* && "$store" != *[$'\r\n']* ]]
+        [[ "$RUNNER_OS" =~ ^[A-Za-z0-9]+$ && "$arch" =~ ^[a-z0-9_]+$ ]]
+        printf 'path=%s\nkey=node-cache-%s-%s-pnpm-%s\n' "$store" "$RUNNER_OS" "$arch" "$LOCK_HASH" >> "$GITHUB_OUTPUT"
+    - name: Restore the pnpm store
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ steps.pnpm-store.outputs.key }}
+
+    # Bounded, because this is a third-party registry and #1998 is what a
+    # third-party registry hanging inside an unbounded step costs: the job
+    # budget is spent in silence and GitHub reports the result as `cancelled`.
+    # Composite-action steps cannot carry `timeout-minutes`, so the deadline is
+    # `timeout(1)` — which is the innermost one anyway, and therefore the one
+    # that should fire first. ~40 s warm; 8 minutes is "the registry is gone",
+    # not a budget.
+    - shell: bash
+      run: |
+        set -uo pipefail
+        rc=0
+        timeout --kill-after=30s 8m pnpm install --frozen-lockfile || rc=$?
+        if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+          echo "::error::'pnpm install --frozen-lockfile' exceeded 8 minutes and was killed. That is a registry/network stall, not a lockfile problem."
+        fi
+        exit "$rc"
+
+    - shell: bash
+      if: inputs.generate-prisma != 'false'
+      env:
+        DATABASE_URL: "file:./dev.db"
+      run: pnpm db:generate

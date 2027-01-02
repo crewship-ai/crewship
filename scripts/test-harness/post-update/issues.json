@@ -1,0 +1,7 @@
+{
+  "id": "issues",
+  "tests": [
+    {"package": "./cmd/crewship", "name": "TestAcceptance_IssueReview_PinnedRevisionIsCheckedByTheServer"},
+    {"package": "./cmd/crewship", "name": "TestAcceptance_IssueResult_ThroughTheCLI"}
+  ]
+}

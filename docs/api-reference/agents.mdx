@@ -1,0 +1,2727 @@
+---
+title: "Agents"
+description: "Manage agents — AI coding agents with configurable roles, CLI adapters, skills, and credentials. Agents in a crew share one Linux container."
+icon: "bot"
+stability: stable
+tag: Stable
+---
+
+An **agent** is an AI coding agent with a configurable role, CLI adapter, skills, and credentials. Agents belonging to the same crew share one Linux container. These endpoints cover the full agent lifecycle: creating and configuring permanent agents, hiring short-lived ephemeral "contractors", managing their skills and credentials, driving chats and runs, inspecting workspace files, and tuning the persona and self-learning layers that shape each agent's behavior.
+
+<Note>
+  Cost fields on this page are `OWNER` / `ADMIN` only. Other roles receive the same response with them left out — see [Who sees cost figures](/api-reference/paymaster#who-sees-cost-figures).
+</Note>
+
+<Note>
+  All `/api/v1/agents/*` endpoints require authentication and workspace context. Workspace context may be supplied as `workspace_id`, a `{workspaceId}` path value, or the `X-Workspace-ID` header; the chat-message proxy (`/api/v1/chats/{chatId}/messages`) is the exception — it resolves the workspace from the chat row and takes no workspace context parameter.
+</Note>
+
+## Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | [/api/v1/agents/crews-status](#crews-status) | Lightweight agent counts by status for toolbar/dashboard widgets |
+| GET | [/api/v1/agent-load](#agent-load) | Agent load metrics across the workspace |
+| GET | [/api/v1/models](#model-discovery) | Enumerate the models a provider can serve (live or curated) |
+| GET | [/api/v1/agents](#list-agents) | List agents (optionally filtered by crew) |
+| POST | [/api/v1/agents](#create-agent) | Create a new agent |
+| GET | [/api/v1/agents/{agentId}](#get-agent) | Get a single agent |
+| PATCH | [/api/v1/agents/{agentId}](#update-agent) | Partially update an agent |
+| DELETE | [/api/v1/agents/{agentId}](#delete-agent) | Soft-delete an agent |
+| POST | [/api/v1/agents/{agentId}/webhook-secret/rotate](#rotate-webhook-secret) | Rotate and return an agent webhook secret once |
+| POST | [/api/v1/agents/{agentId}/webhook-secret/confirm](#rotate-webhook-secret) | Vouch for the current secret without a new one |
+| DELETE | [/api/v1/agents/{agentId}/webhook-secret/previous](#rotate-webhook-secret) | End a rotation overlap now |
+| POST | [/api/v1/agents/hire](#hire-agent) | Spawn a new ephemeral agent under a crew |
+| POST | [/api/v1/agents/{agentId}/rehire](#rehire-agent) | Resurrect or extend an ephemeral agent |
+| POST | [/api/v1/agents/{agentId}/release](#release-agent) | End a temporary hire now |
+| POST | [/api/v1/agents/{agentId}/approve-hire](#approve-hire) | Approve a guided-autonomy pending hire |
+| GET | [/api/v1/agents/{agentId}/persona](#get-persona) | Get the resolved persona |
+| PUT | [/api/v1/agents/{agentId}/persona](#set-persona) | Operator-only direct persona write |
+| DELETE | [/api/v1/agents/{agentId}/persona](#reset-persona) | Remove the agent persona layer |
+| GET | [/api/v1/agents/{agentId}/persona/history](#get-persona-history) | List persona version history |
+| POST | [/api/v1/agents/{agentId}/persona/suggest](#suggest-persona) | Agent-initiated persona proposal |
+| GET | [/api/v1/agents/{agentId}/learning](#get-self-learning) | Get the self-learning flag and audit triple |
+| PATCH | [/api/v1/agents/{agentId}/learning](#set-self-learning) | Flip the self-learning flag |
+| GET | [/api/v1/agents/{agentId}/approval-owner](#get-approval-owner) | Who is responsible for the agent's approvals |
+| PUT | [/api/v1/agents/{agentId}/approval-owner](#set-approval-owner) | Set the person responsible for approvals |
+| DELETE | [/api/v1/agents/{agentId}/approval-owner](#remove-approval-owner) | Remove the person responsible for approvals |
+| GET | [/api/v1/agents/{agentId}/inbox](#agent-inbox-summary) | Consolidated "what's waiting on this agent" payload |
+| GET | [/api/v1/agents/{agentId}/peers](#list-agent-peers) | List the agent's peer-card index |
+| GET | [/api/v1/agents/{agentId}/peers/{userId}](#get-agent-peer-card) | Get one peer card's full content |
+| DELETE | [/api/v1/agents/{agentId}/peers/{userId}](#delete-agent-peer-card) | Delete one peer card |
+| GET | [/api/v1/agents/{agentId}/skills](#list-skills) | List skill assignments |
+| POST | [/api/v1/agents/{agentId}/skills](#add-skill) | Assign a skill |
+| DELETE | [/api/v1/agents/{agentId}/skills/{skillId}](#remove-skill) | Remove a skill |
+| GET | [/api/v1/agents/{agentId}/credentials](#list-credentials) | List credential assignments |
+| POST | [/api/v1/agents/{agentId}/credentials](#assign-credential) | Assign a credential |
+| DELETE | [/api/v1/agents/{agentId}/credentials/{assignmentId}](#remove-credential) | Remove a credential |
+| GET | [/api/v1/agents/{agentId}/credential-readiness](#credential-readiness) | Report whether a delivered credential authenticates the agent's model |
+| GET | [/api/v1/agents/{agentId}/chats](#list-chats) | List chat sessions |
+| POST | [/api/v1/agents/{agentId}/chats](#create-chat) | Create a new chat session |
+| POST | [/api/v1/agents/{agentId}/chats/start](#start-chat) | Create a chat, store its files and send its first message in one idempotent step |
+| PUT | [/api/v1/agents/{agentId}/chats/{chatId}/read](#mark-chat-read) | Mark a chat read |
+| PATCH | [/api/v1/agents/{agentId}/chats/{chatId}](#rename-chat) | Rename a chat session |
+| DELETE | [/api/v1/agents/{agentId}/chats/{chatId}](#delete-chat) | Delete a chat session |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#chat-attachments) | Upload a chat attachment |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#list-chat-attachments) | List a chat's attachments |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/files](#list-chat-files) | List the files the agent made in a chat |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#download-chat-attachment) | Download one chat attachment |
+| DELETE | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#delete-chat-attachment) | Delete one chat attachment |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document](#open-a-chat-file-in-its-craft-application) | Open a chat file in its Craft application |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share](#share-a-chat-files-document-as-an-artifact) | Share a chat file's document as an artifact |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}](#craft-agent-confirmation) | Read an agent's request to change a document's original content |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}](#craft-agent-confirmation) | Confirm or cancel it |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}](#content-request) | Read an agent's request to add content to one of your Apps |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}](#content-request) | Allow it for one App, or decline |
+| GET | [/api/v1/agents/{agentId}/card](#agent-card) | The agent card: runtime, version, tools, memory summary, skills |
+| GET | [/api/v1/agents/{agentId}/runs](#agent-runs) | List execution history |
+| GET | [/api/v1/agents/{agentId}/credential-bindings](#credential-bindings) | List MCP credential bindings |
+| GET, POST, PATCH, DELETE | [/api/v1/agents/{agentId}/integrations](#agent-integrations) | Manage agent MCP integrations |
+| GET | [/api/v1/agents/{agentId}/integrations/resolved](#agent-integrations) | Resolve effective MCP integrations |
+| GET | [/api/v1/agents/{agentId}/notification-channels](#agent-notification-channels) | List notification channels available to an agent |
+| GET | [/api/v1/agents/{agentId}/debug](#agent-proxy-endpoints) | Debug information for a running agent |
+| GET | [/api/v1/agents/{agentId}/files](#agent-proxy-endpoints) | List files in agent workspace |
+| GET | [/api/v1/agents/{agentId}/files/download](#agent-proxy-endpoints) | Download a file |
+| PUT | [/api/v1/agents/{agentId}/files/save](#agent-proxy-endpoints) | Save/upload a file |
+| GET | [/api/v1/agents/{agentId}/container-files](#container-files) | List files inside the running container |
+| GET | [/api/v1/agents/{agentId}/git-log](#git-log) | Recent git commits from the container workspace |
+| GET | [/api/v1/agents/{agentId}/logs](#agent-proxy-endpoints) | Get agent logs |
+| POST | [/api/v1/agents/{agentId}/stop](#agent-proxy-endpoints) | Stop a running agent |
+| GET | [/api/v1/chats/{chatId}/messages](#chat-messages) | Get messages for a chat session |
+| GET | [/api/v1/chats/{chatId}/runs/{runId}/audit](#chat-run-audit) | Read one private agent run audit |
+
+## Status & Metrics
+
+Lightweight, read-only aggregates that power toolbar and dashboard widgets.
+
+### Crews Status
+
+```
+GET /api/v1/agents/crews-status?workspace_id={workspaceId}
+
+# Response is a per-workspace aggregate counting agents by status
+# (IDLE/RUNNING/ERROR — no STOPPED bucket). Drives the 'Crews idle/online'
+# badge in the top toolbar.
+```
+
+Returns lightweight agent counts by status for toolbar/dashboard widgets.
+
+**Auth:** Authenticated session or CLI token with resolved workspace context;
+the router applies the workspace-scoped authenticated middleware.
+
+**Request:** No body. Supply workspace context with `X-Workspace-ID` (or the
+equivalent workspace context accepted by the API).
+
+**Response:** `200 OK`
+
+```json
+{
+  "total": 12,
+  "running": 3,
+  "error": 1,
+  "idle": 8,
+  "queued": 0
+}
+```
+
+**Status:** `400` for invalid workspace context, `401` when unauthenticated,
+`403` when the caller cannot access the workspace, and `500` when the status
+query fails.
+
+#### Contract: `GET /api/v1/agents/crews-status`
+
+**Auth:** Authenticated request with workspace context. **Request:** no body;
+the workspace is supplied through the workspace context/header. **Response:**
+`200 OK` with the status-count object above. **Status:** `400`, `401`, `403`,
+or `500` as described above.
+
+The agent status buckets (`total`, `running`, `error`, `idle`) are always present — zero counts are not omitted. Any status that is not `RUNNING` or `ERROR` (including `IDLE` and `PENDING_REVIEW`) folds into the `idle` bucket; there is no `stopped` bucket. The `queued` field counts admission-queue *assignments* (not agents) currently in the `QUEUED` state — independent of the agent buckets, and `0` on servers that pre-date the queue migration (`internal/api/agents.go:111-151`).
+
+---
+
+### Agent Load
+
+```
+GET /api/v1/agent-load?workspace_id={workspaceId}
+```
+
+Returns agent load metrics across the workspace.
+
+**Auth:** Authenticated session or CLI token with resolved workspace context.
+
+**Request:** No body. Supply workspace context with `X-Workspace-ID` (or the
+equivalent workspace context accepted by the API).
+
+**Response:** `200 OK` — an array (never `null`) of entries with `agent_id`,
+`agent_name`, `agent_slug`, `agent_status`, `active_tasks`, `pending_tasks`,
+`completed_today`, `tokens_used_today`, and `token_budget`. Active tasks include
+`IN_PROGRESS`; pending tasks include `PENDING` and `BLOCKED`; token usage and
+completed counts are calculated over the current UTC day/24-hour reporting
+window used by the handler.
+
+**Status:** `400` for invalid workspace context, `401` when unauthenticated,
+and `403` when the caller cannot access the workspace.
+
+---
+
+## Model Discovery
+
+Enumerate the models an LLM provider can serve, so an operator (or an agent building a `POST`/`PATCH /api/v1/agents` request) doesn't have to guess a model identifier. Discovery is **live when possible, curated when not** (`internal/api/models.go:84`): if the workspace has an active `API_KEY` credential for the provider, Crewship queries the provider's own models API; otherwise it returns a hand-maintained curated fallback. The `source` field reports which path was taken. See the [Model discovery guide](/guides/model-discovery) for the CLI equivalent (`crewship model list`) and the `llm_model` validation this same resolver drives on [agent update](#update-agent).
+
+### List Models
+
+```
+GET /api/v1/models?provider={PROVIDER}&workspace_id={workspaceId}
+```
+
+**Auth:** Any authenticated workspace member (`authed` + workspace context; the active provider credential is read from the resolved workspace) (`internal/api/router_crews.go:230`).
+
+**Query Parameters:**
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `provider` | string | Yes | Provider to enumerate. Case-insensitive; upper-cased server-side. One of `ANTHROPIC`, `OPENAI`, `GOOGLE`, `OLLAMA`, `OPENCODE`, `OPENCODE_GO`, `ZAI_CODING_PLAN` (`internal/api/models.go:66-74`; the three gateway providers answer from a curated list and never reject custom ids). |
+| `workspace_id` | string | Yes | Workspace whose provider credential is used for live listing. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "provider": "ANTHROPIC",
+  "source": "live",
+  "models": [
+    { "id": "claude-opus-4-8", "display_name": "Claude Opus 4.8", "provider": "anthropic" },
+    { "id": "claude-sonnet-4-6", "display_name": "Claude Sonnet 4.6", "provider": "anthropic" }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `provider` | string | Echo of the resolved (upper-cased) provider (`internal/api/models.go:36`). |
+| `source` | string | `"live"` when the provider's own API answered, `"curated"` when the static fallback was used (`internal/api/models.go:37`). |
+| `models` | array | Always a JSON array (never `null`), even when empty (`internal/api/models.go:120`). |
+| `models[].id` | string | Model identifier to pass as `llm_model` (`internal/llm/provider.go:100`). |
+| `models[].display_name` | string | Human-readable name; omitted when the provider gives none (`internal/llm/provider.go:101`). |
+| `models[].provider` | string | Lower-case provider tag on the model (`internal/llm/provider.go:102`). |
+
+<Note>
+  **`OLLAMA` has no curated fallback.** Its model set is whatever the local daemon has pulled, so there is no sensible static list. When the daemon can't be reached the endpoint returns **`502`** rather than an empty list, so "daemon unreachable" is never mistaken for "no models installed" (`internal/api/models.go:151-157`). `GOOGLE` has no live lister yet and always resolves to its curated set (`internal/api/models.go:119`).
+</Note>
+
+| Status | Condition |
+|---|---|
+| `200` | Model set returned (`source` reports live vs curated). |
+| `400` | `provider` missing, or not one of the supported providers (`internal/api/models.go:129-137`). |
+| `502` | `OLLAMA` daemon unreachable and no curated fallback exists (`internal/api/models.go:155`). |
+
+### Model Catalog
+
+```
+GET /api/v1/models/catalog
+```
+
+**Auth:** Any authenticated workspace member (`authed` + workspace context, like List Models; the catalog itself is the same for every workspace) (`internal/api/router_crews.go`).
+
+The runtime model catalog the server validated, with its version: every curated provider with its models, roles and default, and the model contract of every CLI adapter. It holds no credential-specific availability; [List Models](#list-models) answers what a workspace's credential can reach. The CLI equivalent is `crewship model catalog`.
+
+**Response:** `200 OK`
+
+```json
+{
+  "version": "baseline-3f9c2a71d04b8e65",
+  "source": "baseline",
+  "catalog": {
+    "version": 1,
+    "providers": { "anthropic": { "label": "Anthropic", "default": "claude-sonnet-5-5", "models": [ { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "category": "frontier", "role": "top" } ] } },
+    "adapters": { "CLAUDE_CODE": { "provider": "anthropic", "default": "claude-sonnet-5-5", "models": ["claude-opus-5-5"] } }
+  }
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `version` | string | Identifies the model catalog; it changes whenever the catalog does, so a client can tell whether its cached copy is current (`internal/api/models_catalog.go`). |
+| `source` | string | Where the catalog came from. `"baseline"`: compiled into this binary (`internal/componentcatalog/catalog.go`). |
+| `catalog` | object | The validated catalog in the `config/models.json` format: `providers` (label, `default`, `live_only`, `models[]` with `id`, `label`, `category`, optional `role`) and `adapters` (`provider`, `default`, the adapter's model ids). |
+
+| Status | Condition |
+|---|---|
+| `200` | Catalog returned. |
+| `400` | No workspace could be resolved for the request. |
+| `401` | Not authenticated. |
+| `403` | Not a member of the resolved workspace. |
+
+---
+
+## Lifecycle & CRUD
+
+Create, read, update, and soft-delete permanent agents.
+
+### List Agents
+
+```
+GET /api/v1/agents?workspace_id={workspaceId}
+```
+
+**Query Parameters:**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `workspace_id` | string | Required. Workspace ID |
+| `crew_id` | string | Optional. Filter by crew |
+| `limit` | integer | Optional. Page size, default `100`, maximum `500` |
+| `offset` | integer | Optional. Rows to skip |
+| `q` | string | Optional. Server-side search on name, slug and role title |
+| `include_setup` | `1` | Optional. Also return agents of the onboarding Guide's crew (`kind=setup`). Hidden by default from every roster and every total, the way `GET /crews` hides the crew itself. |
+
+**Paging (every windowed list on this API):** the body stays a bare array; the
+window is described in three response headers so no consumer breaks:
+
+| Header | Meaning |
+|---|---|
+| `X-Total-Count` | rows matching the filter, before `limit`/`offset` |
+| `X-Limit` | the limit actually applied (after clamping) |
+| `X-Offset` | the offset actually applied |
+
+`q` is a case-insensitive substring search on the server (name and slug and role title);
+it narrows the total as well as the page. The web app and the CLI read the
+headers to say "showing 1–100 of 103" instead of calling a page the whole.
+| `include_setup` | `1` | Optional. Also return agents of the onboarding Guide's crew (`kind=setup`). Hidden by default from every roster, the way `GET /crews` hides the crew itself. |
+| `limit`, `offset` | int | Optional. Page (default 100, max 500). |
+
+**Response:** `200 OK`
+
+```json
+[
+  {
+    "id": "agent_abc",
+    "crew_id": "crew_123",
+    "workspace_id": "ws_456",
+    "name": "Backend Dev",
+    "slug": "backend-dev",
+    "description": "Go backend developer",
+    "role_title": "Senior Developer",
+    "agent_role": "AGENT",
+    "lead_mode": null,
+    "status": "IDLE",
+    "cli_adapter": "CLAUDE_CODE",
+    "llm_provider": "ANTHROPIC",
+    "llm_model": "claude-sonnet-5",
+    "system_prompt": "You are a Go backend developer...",
+    "avatar_seed": "backend-dev",
+    "avatar_style": "bottts",
+    "timeout_seconds": 1800,
+    "tool_profile": "CODING",
+    "memory_enabled": true,
+    "cli_tools": null,
+    "schedule_cron": null,
+    "schedule_prompt": null,
+    "schedule_enabled": false,
+    "schedule_last_run": null,
+    "schedule_next_run": null,
+    "mcp_config_json": null,
+    "created_at": "2024-01-15T10:00:00Z",
+    "updated_at": "2024-01-15T10:00:00Z",
+    "crew": {
+      "name": "Engineering",
+      "slug": "engineering",
+      "color": "blue",
+      "avatar_style": "bottts"
+    },
+    "_count": {
+      "skills": 2,
+      "credentials": 1,
+      "chats": 5
+    },
+    "created_by_user_id": "user_789",
+    "ephemeral": false,
+    "expires_at": null,
+    "expired_at": null,
+    "parent_lead_id": null,
+    "hire_reason": null
+  }
+]
+```
+
+`mcp_config_json` and `created_by_user_id` carry `omitempty` — they are dropped from the JSON entirely when null/empty rather than serialized as `null`.
+
+#### Response Fields
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Agent ID |
+| `crew_id` | string | Parent crew ID |
+| `workspace_id` | string | Workspace ID |
+| `name` | string | Display name |
+| `slug` | string | URL-safe identifier |
+| `description` | string? | Agent description |
+| `role_title` | string? | Human-readable role title |
+| `agent_role` | string | `AGENT` or `LEAD` |
+| `lead_mode` | string? | `"active"` or `"passive"` (LEAD agents only) |
+| `status` | string | `IDLE`, `RUNNING`, or `ERROR` |
+| `cli_adapter` | string | CLI tool used to run the agent |
+| `llm_provider` | string? | LLM provider name |
+| `llm_model` | string? | LLM model identifier |
+| `system_prompt` | string? | System prompt for the agent |
+| `avatar_seed` | string? | Seed for avatar generation |
+| `avatar_style` | string? | Avatar style slug (e.g., `"voxel-bot"`, `"pixel-art"`); `null` follows the crew's style, else the default. See [Avatar styles](#avatar-styles). |
+| `avatar_url` | string? | Serve URL for the agent's **stored** avatar, or `null` when it has none and is still generated from the seed. See [Agent avatars](#agent-avatars). |
+| `timeout_seconds` | integer | Maximum execution time |
+| `tool_profile` | string | Tool access profile |
+| `memory_enabled` | boolean | Whether agent memory is enabled |
+| `suggested_prompts` | string? | Chat suggestions offered under an empty conversation, one per line (max 8, max 120 chars each). `null` when unconfigured -- the chat then shows the built-in defaults |
+| `ask_forms` | string? | The agent's questionnaires: a JSON array of form definitions, canonical as stored (max 4 forms, max 6 fields each). `null` when unconfigured -- see **Ask forms** under [Update Agent](#update-agent) |
+| `cli_tools` | string? | Comma-separated list of allowed CLI tools |
+| `schedule_cron` | string? | Cron expression for scheduled runs |
+| `schedule_prompt` | string? | Prompt used for scheduled runs |
+| `schedule_enabled` | boolean | Whether schedule is active |
+| `schedule_last_run` | string? | ISO 8601 timestamp of last scheduled run |
+| `schedule_next_run` | string? | ISO 8601 timestamp of next scheduled run |
+| `mcp_config_json` | string? | Agent-level MCP server config (omitted when empty) |
+| `crew` | object? | Embedded crew info (name, slug, color, avatar_style) |
+| `_count` | object | Counts: skills, credentials, chats |
+| `current_user_can_share_files` | boolean | Whether the caller may share a chat file with this agent's crew: the role allows uploading and the caller is an `OWNER`, an `ADMIN` or a member of the crew. `false` for an agent without a crew. Returned by the list and by [Get Agent](#get-agent) |
+| `created_by_user_id` | string | Creator user ID; omitted for legacy rows with no creator |
+| `ephemeral` | boolean | `true` for hired contractor agents, `false` for permanent agents |
+| `expires_at` | string? | RFC3339 TTL deadline (ephemeral agents only) |
+| `expired_at` | string? | RFC3339 ghost timestamp once the TTL elapses |
+| `parent_lead_id` | string? | LEAD agent that parented this ephemeral |
+| `hire_reason` | string? | Timestamped hire/rehire reason log |
+
+---
+
+### Create Agent
+
+```
+POST /api/v1/agents?workspace_id={workspaceId}
+```
+
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role
+
+**Request Body:**
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `name` | string | Yes | -- | Display name (2-100 characters) |
+| `slug` | string | Yes | -- | URL-safe identifier (2-50 chars, lowercase letters/digits/hyphens) |
+| `crew_id` | string | Conditional | `null` | Parent crew ID. Required when `agent_role` is `LEAD`; optional for `AGENT` (`internal/api/agents_create.go:73`). Must belong to the caller's own workspace — a crew from another workspace is rejected with `400`. |
+| `description` | string | No | `null` | Agent description |
+| `role_title` | string | No | `null` | Human-readable role title |
+| `agent_role` | string | No | `"AGENT"` | `AGENT` or `LEAD` |
+| `lead_mode` | string | No | `"active"` | `"active"` or `"passive"` (LEAD agents only) |
+| `cli_adapter` | string | No | `"CLAUDE_CODE"` | CLI adapter |
+| `llm_provider` | string | No | `null` | LLM provider |
+| `llm_model` | string | No | `null` | LLM model |
+| `system_prompt` | string | No | `null` | System prompt |
+| `avatar_seed` | string | No | `null` | Avatar seed |
+| `avatar_style` | string | No | `null` | Avatar style slug ([Avatar styles](#avatar-styles)); `null` follows the crew, else Voxel Bot. An unknown slug is a `400`. |
+| `timeout_seconds` | integer | No | `1800` | Max execution time in seconds |
+| `tool_profile` | string | No | `"CODING"` | Tool profile |
+| `memory_enabled` | boolean | No | `false` | Enable agent memory |
+
+```json
+{
+  "name": "Backend Dev",
+  "slug": "backend-dev",
+  "crew_id": "crew_123",
+  "agent_role": "AGENT",
+  "cli_adapter": "CLAUDE_CODE",
+  "system_prompt": "You are a Go backend developer...",
+  "memory_enabled": true,
+  "tool_profile": "CODING"
+}
+```
+
+**Agent Roles:**
+
+| Role | Description | Crew Required |
+|---|---|---|
+| `AGENT` | Worker that executes tasks | Yes |
+| `LEAD` | Crew leader that plans and delegates | Yes (max 1 per crew) |
+
+**CLI Adapters:** `CLAUDE_CODE`, `CODEX_CLI`, `GEMINI_CLI`, `OPENCODE`, `CURSOR_CLI`, `FACTORY_DROID`
+
+**Tool Profiles:** `MINIMAL`, `CODING`, `FULL`
+
+**Response:** `201 Created` -- returns the created agent object.
+
+| Status | Condition |
+|---|---|
+| `400` | Invalid name, slug, role, missing required crew_id, or crew_id belongs to another workspace |
+| `402` | Reserved for future license limits; currently unlimited |
+| `403` | Insufficient role |
+| `409` | Slug already taken (`code: agent_slug_taken`), slug reserved by a former agent of the crew (`agent_slug_reserved`), or crew already has a LEAD agent (`crew_lead_exists`). See [Error Format](/api-reference/overview#error-format). |
+
+---
+
+### Get Agent
+
+```
+GET /api/v1/agents/{agentId}?workspace_id={workspaceId}
+```
+
+Provider-account metadata is permission-dependent. Callers without account
+access receive `pays_with: { "provider": "OPENAI", "restricted": true }`
+(with the applicable provider), not an unfunded-agent verdict. Account name,
+credential id, owner, plan and refresh details are withheld.
+
+**Response:** `200 OK` -- full agent object, plus `pays_with`: the provider login paying for this agent's model — `{ "credential_id", "name", "login" }` with the same `login` object the credentials API returns (see [Credentials → Response Fields](/api-reference/credentials#response-fields)), or `null` when nothing in the agent's resolved delivery is a login of its adapter's provider (`CLAUDE_CODE` → `ANTHROPIC`, `CODEX_CLI` → `OPENAI`, `GEMINI_CLI` → `GOOGLE`, `CURSOR_CLI` → `CURSOR`, `FACTORY_DROID` → `FACTORY`, `OPENCODE` → the agent's `llm_provider`). Derived on this route only; list rows carry `null`.
+
+| Status | Condition |
+|---|---|
+| `404` | Agent not found |
+
+---
+
+### Update Agent
+
+```
+PATCH /api/v1/agents/{agentId}?workspace_id={workspaceId}
+```
+
+Partial update -- only provided fields are changed.
+
+**Auth:** Per-agent edit gate (`canEditAgent` in `internal/api/agents_update.go:27`, defined at `internal/api/rbac.go:151`). `OWNER` / `ADMIN` may edit any agent; `MANAGER` may edit only agents they created or agents in crews where they hold per-crew `ADMIN`/`OWNER`; `MEMBER` / `VIEWER` are refused.
+
+**Request Body:** Same fields as Create, all optional. `status` is not mutable through this endpoint. Additionally supports:
+
+| Field | Type | Description |
+|---|---|---|
+| `cli_tools` | string | Comma-separated CLI tools |
+| `schedule_cron` | string | Cron expression |
+| `schedule_prompt` | string | Schedule prompt |
+| `schedule_enabled` | boolean | Enable/disable schedule |
+| `mcp_config_json` | string | Agent MCP config JSON (must contain an `mcpServers` object) |
+| `suggested_prompts` | string | Chat suggestions, one per line (see below) |
+| `ask_forms` | string | Ask forms as a JSON array, given as a **string** (see below) |
+
+**Suggested prompts.** `suggested_prompts` holds the questions this agent
+offers as buttons under an empty conversation, one per line -- at most 8 lines,
+at most 120 characters each. The server normalises on write: CRLF becomes LF,
+each line is trimmed, blank lines are dropped, and a value that ends up empty
+is stored as `null`. An agent with `null` here is not misconfigured; it simply
+shows the built-in defaults, which is what every agent did before the field
+existed. Rejections name the offending line -- `"at most 8 prompts are allowed
+(got 9)"`, `"prompt 3 exceeds 120 characters (it has 154)"` -- so a caller can
+fix the entry rather than the whole list. Set it from the console under an
+agent's **Config -> Chat suggestions**, or with
+`crewship agent update <agent> --suggested-prompts @questions.txt`.
+
+**Ask forms.** `ask_forms` holds the questionnaires this agent offers: a chip
+that opens a short form, whose answers are rendered into an **ordinary user
+message** and sent. The value is a JSON array given as a *string* -- the column
+is TEXT, the console edits it in a textarea and the CLI reads it from a file,
+and accepting a nested array as well would put two encodings of one value on
+one endpoint.
+
+```json
+[{
+  "id": "receipt",
+  "label": "Add a receipt",
+  "template": "Please file this receipt.\n\nSupplier: {{supplier}}\nAmount: {{amount}} {{amount_currency}}\nPeriod: {{month}}\nCategory: {{category}}\nDocument: {{document}}",
+  "attachment": "required",
+  "fields": [
+    {"name": "supplier", "label": "Supplier", "type": "text", "required": true, "placeholder": "Vodafone"},
+    {"name": "amount", "label": "Amount", "type": "money", "required": true, "currency": ["CZK", "EUR", "USD"]},
+    {"name": "month", "label": "Period", "type": "month", "default": "2026-08"},
+    {"name": "category", "label": "Category", "type": "select", "options": ["Telco", "Hosting"]},
+    {"name": "document", "label": "Document", "type": "file"}
+  ]
+}]
+```
+
+`id` is a slug and must be unique; `label` is the chip's text (max 48
+characters); `attachment` is `none` | `optional` | `required` and defaults to
+`none`; `template` is at most 2000 characters. Field types are `text`,
+`textarea`, `number`, `money`, `date`, `month`, `select`, `multiselect`,
+`checkbox`, `file` and `photo` -- **an unrecognised type is accepted and falls
+back to a text input**, which is what lets a new type ship without a
+coordinated frontend release. `select` and `multiselect` must carry `options`.
+A JSON Schema for authoring lives at `schemas/ask-form.v1.json`.
+
+**Money fields answer to two placeholders.** A `money` field named `amount`
+renders as `{{amount}}` for the number and `{{amount_currency}}` for the
+chosen currency. The second name is derived so that two money fields on one
+form cannot fight over a single `{{currency}}`.
+
+**Template rendering.** `{{field}}` substitution only -- no conditionals, no
+loops, no expressions. Three rules decide what gets sent:
+
+1. Every placeholder must name a field on **its own form**, and this is
+   checked when the form is **saved**, not when it is rendered. The author
+   finds out while authoring; the person talking to the agent never meets a
+   broken template.
+2. An empty optional value **drops the whole line it sits on**, static label
+   and all, unless another placeholder on that line produced something. So a
+   receipt with no category sends no `Category:` line rather than a dangling
+   one. This is the only rule that is not obvious from reading a template.
+3. Values are inserted verbatim -- the result is a user message, so nothing is
+   markdown-escaped -- but control characters are stripped, each value is
+   capped at 2000 characters and the finished message at 32000. `file` and
+   `photo` values render as the agent-visible path
+   `attachments/<chatId>/<name>`, one per line when there are several.
+
+**Rejections name the form and the placeholder**, because the caller is
+mid-edit: `form "receipt": template names {{suplier}}, which is not a field on
+that form`, `form "receipt": has no fields`, `two forms share the id
+"receipt"`, `at most 4 forms are allowed per agent (got 5)`. Nothing is
+written when a definition is refused. A value that normalises to nothing --
+`""`, whitespace, `[]`, or `null` -- clears the column.
+
+The stored value is **canonical**: parsed, validated and re-encoded with
+defaults spelled out and a stable key order, so what a caller reads back is
+stable rather than showing a diff nobody made. Set it from the console under
+an agent's **Config -> Ask forms**, or with `crewship agent update <agent>
+--ask-forms @forms.json`, and render one without a browser with `crewship
+agent ask-preview <agent> <form-id> --var k=v`.
+
+**Response:** `200 OK` -- updated agent object.
+
+| Status | Condition |
+|---|---|
+| `409` | Renaming onto a slug another live agent of the workspace holds (`code: agent_slug_taken`, `field: slug`), or onto a slug a former agent of the target crew still owns (`agent_slug_reserved`). A slug held only by a deleted agent of another crew is free. |
+
+---
+
+### Delete Agent
+
+```
+DELETE /api/v1/agents/{agentId}?workspace_id={workspaceId}
+```
+
+Soft-deletes the agent (sets `deleted_at`).
+
+**Request:** No body; `agentId` is a required path parameter and workspace
+context scopes the lookup.
+
+<Warning>
+  This is a destructive operation. Same per-agent edit gate as Update (`canEditAgent` in `internal/api/agents_query.go:266`, defined at `internal/api/rbac.go:151`). `OWNER` / `ADMIN` delete any agent; `MANAGER` deletes only agents they created or agents in crews where they hold per-crew `ADMIN`/`OWNER`.
+</Warning>
+
+**Response:** `200 OK`
+
+```json
+{ "success": true }
+```
+
+### Rotate Webhook Secret
+
+```
+POST /api/v1/agents/{agentId}/webhook-secret/rotate
+```
+
+Uses the same per-agent edit gate as Update. The new signing secret is
+returned exactly once; Crewship stores only its protected form and does not
+provide a read endpoint.
+
+Optional body `{"previous_secret_ttl_seconds": N}` keeps the replaced secret
+valid for N seconds (`0`, the default, or `60` to `604800`); the response then
+also carries `previous_secret_expires_at`. Rotating again during an overlap
+replaces the remembered secret. `DELETE
+/api/v1/agents/{agentId}/webhook-secret/previous` ends an overlap now
+(idempotent, same edit gate, `204`). Each delivery verified
+with the previous secret is audited as `agent.webhook_previous_secret.used`.
+
+`POST /api/v1/agents/{agentId}/webhook-secret/confirm` (same edit gate, a signed-in
+person only, `204`, `404` without a secret) makes the caller the person who vouches
+for the current secret and the agent's current setup, without a new secret. `GET
+/api/v1/agents/{agentId}` reports `webhook_artifact_access` (`active` or `stopped`)
+and `webhook_stopped_reason` where the workspace turned agent access modes on.
+
+**Response:** `200 OK`
+
+```json
+{
+  "webhook_secret": "whsec_…",
+  "rotated_at": "2026-06-04T12:00:00Z"
+}
+```
+
+| Status | Condition |
+|---|---|
+| `403` | Caller lacks edit rights for this agent. |
+| `404` | Agent not found in this workspace. |
+| `500` | Secret storage is not configured or failed. |
+
+---
+
+## Hire / Rehire / Approve
+
+Ephemeral agents ("contractors") are short-lived agents spawned against a
+crew with a TTL. When the TTL elapses the agent becomes a **ghost** (the
+row is preserved for audit but no longer counts against the crew's quota).
+The hire flow is gated by the crew's **autonomy policy** (`strict` /
+`guided` / `trusted` / `full`) and bounded by the crew's
+`max_ephemeral_agents` quota (ghosts excluded).
+
+<Note>
+  All three endpoints require `OWNER`, `ADMIN`, or `MANAGER` role (`canRole(role, "create")`).
+</Note>
+
+### Hire Agent
+
+```
+POST /api/v1/agents/hire?workspace_id={workspaceId}
+```
+
+Spawns a new ephemeral agent under a crew. The crew's autonomy policy
+decides the outcome:
+
+| Autonomy | Outcome |
+|---|---|
+| `strict` | `403` — the hire is rejected with a structured reason. |
+| `guided` | `202` — the agent row is created in `PENDING_REVIEW`, a **blocking** inbox waitpoint is dropped, and the agent will not start until [approved](#approve-hire). |
+| `trusted` | `201` — the agent goes live immediately; a non-blocking inbox visibility item is recorded. |
+| `full` | `201` — the agent goes live immediately; journal-only, no inbox row. |
+
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role
+
+**Request Body:**
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `crew_id` | string | Conditional | Target crew by id. Provide exactly one of `crew_id` / `crew_slug`. |
+| `crew_slug` | string | Conditional | Target crew by slug. Mutually exclusive with `crew_id`. |
+| `template_slug` | string | Yes | Crew template the ephemeral is built from (built-in or workspace-owned). |
+| `ttl_minutes` | integer | No | Lifetime in minutes. Clamped to `1–1440`; a value of `0`/negative falls back to the server floor of **30**. |
+| `reason` | string | Yes | Audit/history trail for the hire. |
+| `model` | string | No | LLM model override. Empty falls back to the template default at provisioning time. |
+| `parent_lead_id` | string | No | A `LEAD` agent in the **same crew + workspace** that parents this ephemeral. |
+
+```json
+{
+  "crew_slug": "engineering",
+  "template_slug": "backend-dev",
+  "ttl_minutes": 60,
+  "reason": "Spike: investigate the flaky deploy script",
+  "model": "claude-sonnet-5"
+}
+```
+
+**Response:** `201 Created` (live) or `202 Accepted` (pending review).
+
+```json
+{
+  "id": "agent_abc",
+  "crew_id": "crew_123",
+  "workspace_id": "ws_456",
+  "slug": "backend-dev-eph-1a2b3c",
+  "name": "Backend Dev",
+  "status": "IDLE",
+  "ephemeral": true,
+  "expires_at": "2026-06-04T13:00:00Z",
+  "expired_at": null,
+  "parent_lead_id": null,
+  "hire_reason": "[2026-06-04T12:00:00Z] hire: Spike: investigate the flaky deploy script",
+  "pending_review": false,
+  "inbox_item_id": "ib-cuid",
+  "decision": "auto_log_journal"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | New agent id. |
+| `crew_id` | string? | Resolved crew id. |
+| `workspace_id` | string | Workspace id. |
+| `slug` | string | Generated ephemeral slug (`<template>-eph-<hex>`). |
+| `name` | string | Template name. |
+| `status` | string | `IDLE` on a live hire, `PENDING_REVIEW` when the policy is `guided`. |
+| `ephemeral` | boolean | Always `true`. |
+| `expires_at` | string? | RFC3339 TTL deadline. |
+| `expired_at` | string? | RFC3339 ghost timestamp (always `null` on a fresh hire). |
+| `parent_lead_id` | string? | Echo of the parenting LEAD, when supplied. |
+| `hire_reason` | string? | Timestamped reason log (rehires append to this). |
+| `pending_review` | boolean | `true` only on the `guided` → `202` path. |
+| `inbox_item_id` | string | Inbox row id (blocking waitpoint on `guided`, visibility item on `trusted`). Omitted when empty (`full`). |
+| `decision` | string | The policy decision that produced this outcome. |
+
+| Status | Condition |
+|---|---|
+| `201` | Live ephemeral (`trusted` / `full`). |
+| `202` | `PENDING_REVIEW` + blocking inbox item (`guided`). |
+| `400` | Missing/invalid `template_slug`, `reason`, or `crew_id`/`crew_slug` (neither, or both). |
+| `403` | `strict` autonomy rejected the hire, or caller lacks MANAGER+. |
+| `404` | Crew or template not found in this workspace. |
+| `429` | Crew quota (`max_ephemeral_agents`) reached — rehire a ghost or raise the quota. |
+
+#### Credential assignment
+
+On a successful hire (`201`/`202`), Crewship auto-assigns the available
+workspace Anthropic credentials (`API_KEY` / `AI_CLI_TOKEN`, first-created
+wins) to the new agent so it can authenticate on first run. This is
+best-effort and runs after the agent row is committed: assignment failures are
+journaled as `credential.auto_assign_failed` and never fail the hire, and a
+workspace with no Anthropic credential journals `credential.auto_assign_empty`.
+Assign manually later via `POST /api/v1/agents/{agentId}/credentials` if needed.
+
+### Rehire Agent
+
+```
+POST /api/v1/agents/{agentId}/rehire?workspace_id={workspaceId}
+```
+
+Resurrects an expired ephemeral ("ghost"): clears `expired_at`, pushes
+`expires_at` forward by the new TTL, and **appends** a new reason line to
+the `hire_reason` history. The container is not rebuilt here — the
+chatbridge auto-provisions a fresh one on the next message. Rehiring a
+still-live ephemeral (extending its TTL before it ghosts) is free and does
+not consume an extra quota slot.
+
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role
+
+**Request Body:**
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ttl_minutes` | integer | No | New lifetime in minutes. Same `1–1440` clamp / 30-minute floor as Hire. |
+| `reason` | string | Yes | Appended to the `hire_reason` history trail. |
+
+```json
+{
+  "ttl_minutes": 90,
+  "reason": "Deploy script needs another pass"
+}
+```
+
+**Response:** `200 OK` — same shape as the Hire response, echoing the
+agent's persisted `status` (rehire does not change it) and the updated
+`expires_at` / `hire_reason`.
+
+| Status | Condition |
+|---|---|
+| `200` | Rehire succeeded; agent is live again. |
+| `400` | Missing `reason`, or invalid JSON. |
+| `403` | Caller lacks MANAGER+, or `strict` autonomy rejected the rehire. |
+| `404` | Agent not found in this workspace, or the agent is **not ephemeral**. |
+| `429` | Crew quota reached (only when rehiring a ghost). |
+
+### Release Agent
+
+```
+POST /api/v1/agents/{agentId}/release?workspace_id={workspaceId}
+```
+
+Ends a temporary hire before its TTL: the agent becomes an expired hire (`expired_at` and `expires_at` set to now, a `release` line appended to `hire_reason`) exactly as the expiry sweeper would make it. Runs, chats and memory stay, and Rehire brings it back. Releasing a hire that has already expired changes nothing.
+
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role. No request body.
+
+**Response:** `200 OK`, `{ "id": "...", "expired_at": "...", "released": true }`; `released` is `false` when the hire had already expired.
+
+| Status | Condition |
+|---|---|
+| `403` | Caller below MANAGER. |
+| `404` | Agent not found in this workspace, or the agent is **not ephemeral**. |
+| `409` | The hire is running (stop its run first) or still waits for approval (deny it instead). |
+
+### Approve Hire
+
+```
+POST /api/v1/agents/{agentId}/approve-hire?workspace_id={workspaceId}
+```
+
+The guided-autonomy approval step. Flips a `PENDING_REVIEW` ephemeral to
+`IDLE` (an atomic conditional UPDATE, so two concurrent approvals can't
+both win), resolves the blocking inbox waitpoint addressed to the agent,
+and writes an `agent.hire_approved` audit entry. The chatbridge refuses to
+start a `PENDING_REVIEW` agent, so this is what actually releases the gate.
+
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role
+
+**Request Body:** empty.
+
+**Response:** `200 OK`
+
+```json
+{
+  "id": "agent_abc",
+  "status": "IDLE",
+  "crew_id": "crew_123"
+}
+```
+
+| Status | Condition |
+|---|---|
+| `200` | Agent flipped to `IDLE`; chatbridge will now serve messages. |
+| `403` | Caller lacks MANAGER+. |
+| `404` | Agent not found in this workspace. |
+| `409` | Agent is not in `PENDING_REVIEW` (already approved, hired under non-guided autonomy, or a permanent agent). |
+
+---
+
+## Agent Persona
+
+The persona layer is per-agent `PERSONA.md` markdown that the
+orchestrator injects into every system prompt. Resolution is layered:
+the agent layer (if a file exists on disk) wins; otherwise the crew
+default layer; otherwise the synthesized default built from the
+agent's role + role title. Direct writes are operator-only; agents
+edit only via the **suggest** endpoint, which the policy resolver
+gates per crew-autonomy level (see [Autonomy & self-learning](/guides/autonomy-and-self-learning)).
+
+### Get Persona
+
+```
+GET /api/v1/agents/{agentId}/persona
+```
+
+Returns the resolved persona — agent layer if a file is present,
+crew default otherwise, synthesised default if neither layer is
+configured.
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body; `agentId` is required and workspace context scopes the
+agent lookup.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "layer": "agent",
+  "from_default": false,
+  "content": "# PERSONA.md...\n",
+  "bytes": 1842,
+  "cap_bytes": 1500
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `layer` | `string` | `agent` or `crew` — which layer the response came from. The synthesised default is reported as `crew` with `from_default = true`. |
+| `from_default` | `bool` | `true` when no file exists on either layer and the synthesised "You are the {role}…" stub was returned |
+| `cap_bytes` | `integer` | Max accepted size on `PUT` / `POST suggest` (`memory.PersonaCapBytes` = 1500 bytes) |
+
+**Status:** `400` for invalid request/workspace context, `401` when
+unauthenticated, `403` when access is denied, and `500` when persona storage
+cannot be read.
+
+### Set Persona
+
+```
+PUT /api/v1/agents/{agentId}/persona
+Content-Type: application/json
+```
+
+Operator-only direct write of the agent layer. Records a row in
+`memory_versions` so [Get Persona History](#get-persona-history) can
+replay the chain.
+
+**Request:**
+
+```json
+{ "content": "# Engineer\n\nFocus on backend services...\n" }
+```
+
+**Response:** `200 OK`
+
+```json
+{ "layer": "agent", "bytes": 1842, "updated": "2026-05-27T18:42:11Z" }
+```
+
+| Status | Condition |
+|--------|-----------|
+| `413` | `content` exceeds `cap_bytes` |
+| `400` | Invalid JSON or missing storage configuration |
+| `500` | Storage write/fsync failure |
+
+<Note>
+  Agents cannot use this endpoint to mutate their own persona — `ActionPersonaDirectWrite` is `DecisionRejected` across every autonomy level in Phase 1. Agent edits flow exclusively through [Suggest Persona](#suggest-persona).
+</Note>
+
+### Reset Persona
+
+```
+DELETE /api/v1/agents/{agentId}/persona
+```
+
+<Warning>
+  Removes the agent layer file. The next `GET` falls through to the crew layer (or the synthesised default).
+</Warning>
+
+**Auth:** Authenticated caller with the operator edit permission used by the
+persona mutation routes.
+
+**Request:** No body; `agentId` is required.
+
+**Response:** `204 No Content`
+
+**Status:** `401` unauthenticated, `403` when the caller lacks the mutation
+permission, and `500` when the persona cannot be reset.
+
+### Get Persona History
+
+```
+GET /api/v1/agents/{agentId}/persona/history?limit=20
+```
+
+Lists rows from `memory_versions` filtered to this agent's
+`PERSONA.md` path. Pairs with [`GET /api/v1/admin/memory/versions/{id}/content`](/api-reference/admin#get-/api/v1/admin/memory/versions/id/content) for content drill-down — the history endpoint deliberately omits content to keep responses small.
+
+**Query Parameters:**
+
+| Param | Default | Max | Description |
+|-------|---------|-----|-------------|
+| `limit` | `20` | `100` | Page size, clamped server-side. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "entries": [
+    {
+      "id": "mv-cuid",
+      "sha256": "deadbeef…",
+      "bytes": 1842,
+      "written_at": "2026-05-27T18:42:11Z",
+      "written_by": "user-uuid",
+      "parent_sha": "cafef00d…"
+    }
+  ]
+}
+```
+
+`parent_sha` is omitted on the first version (when the chain starts).
+
+### Suggest Persona
+
+```
+POST /api/v1/agents/{agentId}/persona/suggest
+Content-Type: application/json
+```
+
+Agent-initiated persona proposal. The crew's autonomy policy decides
+the outcome:
+
+| Crew autonomy | Outcome |
+|---------------|---------|
+| `strict` / `guided` / `trusted` | Inbox approval item created. Agent learns `pending` so it can reference the proposal in subsequent runs. |
+| `full` | Auto-apply + journal entry — unless the agent's `self_learning_enabled = 0`, which demotes auto-apply back to inbox approval. |
+
+`ActionPersonaDirectWrite` is rejected across every autonomy level —
+this endpoint is the **only** path an agent can use to write a
+persona.
+
+**Request:**
+
+```json
+{
+  "content": "# Engineer\n\nFocus on backend services...\n",
+  "rationale": "Operator briefly emphasised the on-call rotation; reflecting that in the persona."
+}
+```
+
+**Response:** `200 OK` (proposal queued or applied) / `403` (policy rejected)
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "decision": "inbox_approve",
+  "bytes": 1842,
+  "rationale": "...",
+  "timestamp": "2026-05-27T18:42:11Z",
+  "applied": false,
+  "pending": true
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `decision` | `string` | Policy decision that drove the outcome (e.g. `inbox_approve`, `auto_journal`, `rejected`). |
+| `applied` | `bool` | `true` only when the suggestion was auto-applied to disk (`full` autonomy + `self_learning_enabled = 1`). |
+| `pending` | `bool` | `true` when the proposal was queued for operator approval (present on the inbox path). |
+| `self_learning_gate` | `string?` | `"off"` only when a per-agent `self_learning_enabled = 0` demoted an auto-apply decision back to inbox approval. |
+
+There is no `inbox_id` in this response — the proposal is recorded as an `audit_logs` row (`persona.suggest_pending`), not returned to the caller.
+
+| Status | Condition |
+|--------|-----------|
+| `400` | Missing / empty `content` field |
+| `403` | Policy rejected the suggestion (autonomy floor) |
+| `413` | `content` exceeds `cap_bytes` |
+| `503` | Server built without storage configuration (`outputBasePath` empty) |
+
+---
+
+## Agent Self-Learning Posture
+
+Per-agent flag controlling whether `ALLOW` decisions from the Keeper
+evaluators **auto-apply** (`enabled = true`) or **queue for operator
+approval** in the inbox (`enabled = false`). Orthogonal to the crew's
+`autonomy_level`: the per-action policy gate (`policy.DecideAction`)
+is the upstream authority — this flag only decides what happens to
+already-ALLOWed decisions. See [Autonomy & self-learning](/guides/autonomy-and-self-learning).
+
+### Get Approval Owner
+
+```
+GET /api/v1/agents/{agentId}/approval-owner
+```
+
+Returns who is responsible for the agent's approvals. That person cannot approve the
+credentials the agent asks for, and has no other right to the agent. See [Segregation of
+duties](/guides/credentials#the-person-responsible-for-approvals).
+
+**Auth:** `OWNER` or `ADMIN`. **Status:** `401` when unauthenticated, `403` for another
+role, `404` for an unknown agent.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "creator_known": false,
+  "user_id": "user-uuid",
+  "user_name": "Alex Novak",
+  "user_email": "alex@example.com",
+  "set_by_user_id": "admin-uuid",
+  "set_at": "2026-12-27T19:14:22Z"
+}
+```
+
+`creator_known` is `true` for an agent with a recorded creator. The creator answers for it,
+and nobody else can be set. The other fields are `null` when nobody is set.
+
+### Set Approval Owner
+
+```
+PUT /api/v1/agents/{agentId}/approval-owner
+Content-Type: application/json
+```
+
+```json
+{ "user_id": "user-uuid" }
+```
+
+Sets or replaces the person. It counts for requests made from then on. Setting the same
+person again changes nothing.
+
+**Auth:** `OWNER` or `ADMIN`. **Response:** `200 OK` with the body of
+[Get Approval Owner](#get-approval-owner). **Status:** `400` when the person is not an
+active member of the workspace, `409` when the agent has a recorded creator, and `401`,
+`403` and `404` as above.
+
+### Remove Approval Owner
+
+```
+DELETE /api/v1/agents/{agentId}/approval-owner
+```
+
+Removes the person. New requests of the agent can then only be rejected where a second
+approver is required. **Auth**, **Response** and **Status** are as above.
+
+### Get Self-Learning
+
+```
+GET /api/v1/agents/{agentId}/learning
+```
+
+Returns the current flag plus the audit triple (who flipped it, when,
+why). Any authenticated workspace member can read — the value is
+non-secret diagnostic state.
+
+**Auth:** Authenticated workspace member. **Request:** no body; `agentId` is a
+required path parameter. **Status:** `400` for invalid request context, `401`
+when unauthenticated, `403` when access is denied, and `500` for a read
+failure.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "enabled": true,
+  "set_by_user_id": "user-uuid",
+  "set_at": "2026-05-26T09:14:22Z",
+  "reason": "Trusted crew, agent has cleared 50+ approvals without an override"
+}
+```
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `enabled` | `bool` | Persisted as `0` / `1` on `agents.self_learning_enabled`. |
+| `set_by_user_id` | `string?` | Omitted on agents that have never had the flag flipped. |
+| `set_at` | `string?` | RFC3339; omitted when never set. |
+| `reason` | `string?` | Operator-supplied rationale from the most recent `PATCH`; omitted when never set. |
+
+### Set Self-Learning
+
+```
+PATCH /api/v1/agents/{agentId}/learning
+Content-Type: application/json
+```
+
+Flip the flag. Requires `OWNER` / `ADMIN` (`canRole(role, "manage")`)
+— self-learning weakens the inbox-approval invariant, so the operator
+who turns it on must be senior enough to own the consequences.
+
+**Request:**
+
+```json
+{
+  "enabled": true,
+  "reason": "Trusted crew, agent has cleared 50+ approvals without an override"
+}
+```
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `enabled` | `bool` | yes | Decoded as `*bool` server-side — a missing or `null` field returns `400`, **not** a silent flip to `false`. Be explicit about direction. |
+| `reason` | `string` | yes | Non-empty after trim. Persisted on the row so a later audit can answer "who turned this on, when, and why". |
+
+**Response:** `200 OK` — same shape as `GET`, reflecting the new state and the freshly-recorded audit triple.
+
+| Status | Condition |
+|--------|-----------|
+| `400` | `enabled` field missing / null, or `reason` empty |
+| `403` | Caller is not OWNER / ADMIN |
+| `404` | Agent not found in the current workspace |
+
+---
+
+## Agent Inbox Summary
+
+```
+GET /api/v1/agents/{agentId}/inbox
+```
+
+Consolidated "what's waiting on this agent" payload used by the
+Crews preview panel — one round-trip instead of four parallel fetches
+across approvals, assignments, escalations, and peer messages. UI is
+the primary consumer; operators can poll the endpoint for an at-a-glance
+load check.
+
+**Auth:** Authenticated workspace member. **Request:** no body; `agentId` is a
+required path parameter and workspace context scopes the lookup.
+
+**Response:** `200 OK`
+
+```json
+{
+  "approvals_pending": 2,
+  "assignments_open": 5,
+  "escalations_open": 0,
+  "peer_messages": [
+    {
+      "id": "pm-uuid",
+      "from_agent_name": "Martin",
+      "from_agent_slug": "martin",
+      "question": "What's the latest on the deploy script?",
+      "response": null,
+      "escalated": false,
+      "status": "open",
+      "created_at": "2026-05-27T12:30:00Z",
+      "direction": "incoming"
+    }
+  ],
+  "cost_usd_this_month": 4.21,
+  "llm_calls_this_month": 312,
+  "tokens_used_this_month": 184221
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `approvals_pending` | `int` | Inbox waitpoint items awaiting this agent's decision. |
+| `assignments_open` | `int` | Assignments routed to this agent in PENDING, QUEUED, or RUNNING state. Legacy casing is accepted. |
+| `escalations_open` | `int` | Peer conversations escalated up the lead chain that still target this agent. |
+| `unavailable` | `string[]`, optional | Component reads that failed (`approvals`, `assignments`, `escalations`, `peers`, `cost`). Do not present their default values as measured zero. |
+| `peer_messages` | `array` | Last N peer messages (both directions). `direction` is `"incoming"` or `"outgoing"`; `response` and `duration_ms` are populated only for resolved exchanges. |
+| `cost_usd_this_month` | `float` | Sum of `cost_ledger.cost_usd` for this agent in the current calendar month. `0` when the `cost_ledger` table is absent (older workspaces). |
+| `llm_calls_this_month` | `int` | Count of `cost_ledger` rows for this agent in the current month. |
+| `tokens_used_this_month` | `int64` | Sum of `input_tokens + output_tokens` from `cost_ledger` in the current month. |
+
+| Status | Condition |
+|--------|-----------|
+| `401` | Workspace context missing |
+| `404` | Agent not found in the current workspace |
+
+---
+
+## Agent Human Inbox
+
+`GET /api/v1/agents/{agentId}/human-inbox` lists the requesting user's
+authorized human messages and delegated issue sources for one agent. The
+workspace must enable `agent_human_inbox`. The response contains `items`
+and `read_semantics`. An item's `read_at` is null until the agent makes a
+source-bound authenticated read. Reading this endpoint makes no changes.
+
+## Agent Peer Cards
+
+Per-`(agent, user)` markdown notes — the agent's own "what I know about this person" file.
+Automatic `PeerCardSync` generation is currently unavailable; existing notes
+remain readable. These endpoints are **self-only**: the cards live on disk
+under `{outputBase}/crews/{crewID}/agents/{slug}/.memory/peers/`,
+and every read/write/delete writes a `peer_card_audit` row for GDPR
+SAR coverage.
+
+The user-facing surface (view-mine / opt-out / delete-mine) lives
+under `/api/v1/users/me/peer-cards` and shares the same disk + DB
+primitives. The agent-specific list returns only the signed-in user's row.
+Read and delete require `{userId}` to equal that user's ID, including for
+workspace owners and administrators; another subject returns `403`.
+Administrator compliance operations use their explicit admin endpoints.
+
+The `{userId}` path parameter is the raw `user_id`; the server
+derives the `user_slug` via `memory.UserSlug` so the URL stays
+debuggable.
+
+### List Agent Peers
+
+```
+GET /api/v1/agents/{agentId}/peers
+```
+
+Returns the agent's peer-card index (no card content — fetch via the
+single-card endpoint below). Workspace-scoped; agents in other
+workspaces return `404`.
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body; `agentId` is required and workspace context scopes the
+lookup.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "peers": [
+    {
+      "id": "pc-uuid",
+      "user_id": "user-uuid",
+      "user_slug": "alice",
+      "bytes": 412,
+      "created_at": "2026-05-10T...",
+      "updated_at": "2026-05-26T..."
+    }
+  ]
+}
+```
+
+| Status | Condition |
+|--------|-----------|
+| `404` | Agent not found in the current workspace |
+| `409` | Agent has no `crew_id` — peer cards require a crew-scoped path |
+
+### Get Agent Peer Card
+
+```
+GET /api/v1/agents/{agentId}/peers/{userId}
+```
+
+Returns one card's full content (markdown). Writes a `read` row to
+`peer_card_audit`.
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body; `agentId` and `userId` are required path parameters and
+workspace context scopes the lookup.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "agent-uuid",
+  "user_id": "user-uuid",
+  "user_slug": "alice",
+  "content": "# Alice Chen\n\n- Prefers async over sync...\n",
+  "bytes": 412
+}
+```
+
+| Status | Condition |
+|--------|-----------|
+| `404` | Agent not found, or no card exists for this `(agent, user)` |
+| `409` | Agent has no `crew_id` |
+| `503` | `outputBasePath` not configured server-side |
+
+### Delete Agent Peer Card
+
+```
+DELETE /api/v1/agents/{agentId}/peers/{userId}
+```
+
+<Warning>
+  Removes the card from disk and the `peer_cards` row, then writes a `delete` audit row. Idempotent — deleting a non-existent card returns `204` rather than `404` so an operator script can retry safely.
+</Warning>
+
+**Auth:** Authenticated caller with the self/mutation permission used by this
+route.
+
+**Request:** No body; `agentId` and `userId` are required path parameters.
+
+**Response:** `204 No Content`
+
+<Note>
+  The GDPR cascade endpoint [`DELETE /api/v1/admin/users/{userId}/data`](/api-reference/admin#delete-/api/v1/admin/users/userid/data) deletes peer cards across **all** agents in the workspace for a single user — that's the right path for a full SAR. This per-agent endpoint is for the narrower "clean up just this agent's notes about this user" case.
+</Note>
+
+### Related admin user routes
+
+These workspace-admin routes are listed here because the GDPR cross-reference
+above uses the same admin-user path prefix.
+
+#### List workspace users
+
+```
+GET /api/v1/admin/users
+```
+
+**Auth:** Authenticated workspace `OWNER` or `ADMIN` (`manage` role).
+
+**Request / parameters:** No request body. Workspace context is supplied by the
+authenticated request; there are no path or query parameters.
+
+**Response:** `200 OK` with a JSON array of workspace members and their user,
+workspace, and role fields.
+
+| Status | Condition |
+|---|---|
+| `401` | Missing authentication or workspace context |
+| `403` | Caller is not an `OWNER` or `ADMIN` |
+| `500` | User query failed |
+
+#### Export one user's data
+
+```
+GET /api/v1/admin/users/{userId}/data
+```
+
+**Auth:** Authenticated workspace `OWNER` or `ADMIN` (`manage` role).
+
+**Request / parameters:** No request body. `userId` is the required path
+parameter for the data subject; the request is scoped to the authenticated
+workspace.
+
+**Response:** `200 OK` with the GDPR export bundle for that user, including
+peer cards, memory versions, inbox items, user models, and an audit `action_id`.
+
+| Status | Condition |
+|---|---|
+| `400` | Missing workspace context or `userId` |
+| `401` | Missing authentication |
+| `403` | Caller is not an `OWNER` or `ADMIN` |
+| `500` | Export audit, query, or data-read failure |
+
+---
+
+## Agent avatars
+
+An agent's avatar is drawn from its `avatar_seed` and `avatar_style` by a
+generator that runs **in the browser**. That makes the rendered face a
+function of the installed generator version: upgrading the avatar library
+redraws every existing agent, and the roster your team recognises changes
+overnight.
+
+To stop that, an agent can carry a **stored render**. Once stored, that
+exact image is served instead of being redrawn, so the agent's face
+survives generator upgrades.
+
+Both states are normal:
+
+| `avatar_url` | Meaning |
+|---|---|
+| a URL | The agent has a stored render; fetch it from that URL **as given**. |
+| `null` | No stored render — generate from `avatar_seed` + `avatar_style`, as before. |
+
+Use the string verbatim. It already carries both `?v=` and `workspace_id`,
+the latter because this route resolves its workspace the same way every
+other endpoint does, and an `<img>` tag cannot send the `X-Workspace-ID`
+header. Rebuilding the URL by hand and dropping that parameter yields a
+`400`.
+
+<Note>
+  The server never draws an avatar (the generator is JavaScript-only). The
+  dashboard renders the image and stores it when someone **creates or edits**
+  an agent there: the agent editor, the avatar picker, a crew's avatar style
+  and a crew created from a template. Viewing an agent never stores anything —
+  a render is a write, and a read must not cause one.
+
+  Agents created elsewhere (the CLI, the API, onboarding, Captain) store their
+  slug as `avatar_seed` and follow the crew's avatar style, but get a stored
+  render only after someone edits them in the dashboard (the agent editor or
+  avatar picker) or runs **Store missing avatars**; merely viewing an agent
+  stores nothing. This is intended: the server cannot draw one. Until then,
+  and for agents that predate this, `avatar_url` is `null`. Store theirs with the explicit backfill:
+  **Settings › General › Agent avatars › Store missing avatars** for the whole
+  workspace (admins), or the same button beside **Avatar style** in a crew's
+  **Settings** tab for that crew (managers and up). It calls the `PUT` below
+  once per agent without a render and reports how many it stored, and how many
+  it skipped because you cannot edit them. To store an SVG of your own instead,
+  use [`crewship agent avatar set`](/cli/agent#crewship-agent-avatar-set).
+</Note>
+
+### Avatar styles
+
+`avatar_style` (on agents and crews) is one of these slugs; anything else is
+refused with `400 unknown avatar style "…" (one of: …)` by `POST /agents`,
+`PATCH /agents/{id}`, `PATCH /crews/{id}` and `POST /crews/{id}/apply-avatar-style`,
+and by the CLI before it sends anything:
+
+`voxel-bot`, `voxel-art`, `bottts-neutral`, `bottts`, `adventurer`, `adventurer-neutral`, `avataaars`, `avataaars-neutral`, `big-ears`, `big-ears-neutral`, `big-smile`, `croodles`, `croodles-neutral`, `dylan`, `fun-emoji`, `lorelei`, `lorelei-neutral`, `micah`, `miniavs`, `notionists`, `notionists-neutral`, `open-peeps`, `personas`, `pixel-art`, `pixel-art-neutral`, `thumbs`, `toon-head`.
+
+- **Default: Voxel Bot.** An agent with no style of its own, in a crew with no
+  style (or in no crew), is drawn as `voxel-bot`. That includes every agent
+  created after #3789 without a style, from the dashboard, the CLI, the API or
+  a template.
+- **Existing agents keep their face.** The default used to be `bottts-neutral`.
+  Upgrading runs a migration that writes `bottts-neutral` into every agent that
+  was drawn with the old default (no style of its own, and no crew style).
+  Agents with their own style, agents that follow a crew with a style, and all
+  crews are left as they were. Restoring a backup taken before the upgrade
+  applies the same pin to the restored agents. Those agents now show
+  **Bottts Neutral** in the picker instead of "Follow the crew".
+- **All 27 styles use DiceBear 11.2.0.** Generated faces may differ from
+  earlier releases. Existing stored SVGs remain unchanged. For static styles
+  the client inlines local component references before uploading the SVG,
+  and drops SVG filters, which the allowlist refuses: a stored Bottts with a
+  glowing bulb keeps the bulb without its glow. A render that cannot be
+  converted within the storage cap is not uploaded and stays drawn live.
+- **Voxel Bot and Voxel Art move.** Drawn at 32 px or larger, they
+  blink about every 6 seconds and stretch about every 9; smaller, they are
+  still. They are still too
+  when the viewer's Reduce motion is On, when their **Animated avatars** switch
+  is off ([Settings → Appearance](/guides/account-and-top-bar)),
+  or when the operating system asks for reduced motion and Reduce motion is
+  System — the app checks the OS setting and draws the still render, and the
+  SVG's own animation also sits inside
+  `@media (prefers-reduced-motion: no-preference)`.
+  Motion never stands for anything: an agent's state always has its own
+  label or badge.
+- **Voxel avatars are never stored.** A stored avatar is a static image, so a
+  stored render would freeze the motion. They are always drawn live (`avatar_url`
+  stays `null`), and the backfill counts them as drawn live rather than
+  missing. Their faces are pinned by the exact package versions and by golden
+  hashes in the test suite.
+
+### Get stored avatar
+
+```
+GET /api/v1/agents/{agentId}/avatar?v={hash}&workspace_id={workspaceId}
+```
+
+Returns `image/svg+xml`. Readable by any workspace member. `workspace_id`
+is required — it scopes the lookup to your workspace, so one workspace can
+never read another's avatars. Returns `404`
+when the agent has no stored render — which is not an error, it just means
+the client should generate from the seed.
+
+The `?v=` parameter carries a content hash and is ignored by the server; it
+exists so the response can be cached immutably and still refresh when the
+image actually changes.
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body. `agentId` is required; `v` is an optional cache-busting
+query value and workspace context is required.
+
+**Response:** `200 OK` with an SVG body (`image/svg+xml`).
+
+**Status:** `400` for invalid request/workspace context, `401` when
+unauthenticated, `403` when the caller cannot access the workspace, and `404`
+when the agent or stored avatar is not found.
+
+Responses are served with `Content-Security-Policy: default-src 'none';
+sandbox` and `X-Content-Type-Options: nosniff`, so the SVG cannot load
+subresources or execute script even if opened directly.
+
+### Store an avatar
+
+```
+PUT /api/v1/agents/{agentId}/avatar?workspace_id={workspaceId}
+```
+
+```json
+{ "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\">…</svg>" }
+```
+
+Requires the same per-agent edit rights as `PATCH /api/v1/agents/{agentId}`.
+
+Workspace context is **required**, exactly as it is on the `GET`. The path has
+no workspace segment, so supply it as the `workspace_id` query parameter or
+the `X-Workspace-ID` header; a request carrying neither is rejected with
+`400 workspace_id is required` before the handler runs — the avatar is never
+stored and the caller keeps generating from the seed forever (#2196).
+
+**Auth:** Authenticated caller with the same per-agent edit rights as
+`PATCH /api/v1/agents/{agentId}`.
+
+**Request:** JSON object with required string field `svg`. Workspace context
+is required.
+
+**Response:** `200 OK` with the stored avatar representation.
+
+The SVG is validated against an allowlist of inert drawing, gradient and
+metadata elements. Anything capable of loading or executing something —
+`<script>`, `<foreignObject>`, `<use>`, `<image>`, any `href`, any `on*`
+handler, any external `url(…)` — is rejected with `400`. Maximum 64 KiB.
+
+**Storing is write-once.** An agent that already has a stored avatar
+returns `409`; clear it first to replace it. Without that rule, an endpoint
+that fires automatically on page view would double as a way to silently
+swap a teammate's agent portrait.
+
+| Status | Meaning |
+|---|---|
+| `200` | Stored. Returns `{ "avatar_url": "…" }`. |
+| `400` | Missing workspace context, or the SVG failed validation or exceeded the size cap. |
+| `403` | Caller lacks edit rights on this agent. |
+| `404` | No such agent in this workspace. |
+| `409` | The agent already has a stored avatar. |
+
+### Clear a stored avatar
+
+```
+DELETE /api/v1/agents/{agentId}/avatar?workspace_id={workspaceId}
+```
+
+Returns `204`. The agent reverts to generate-from-seed — which also means
+the next generator upgrade will change its face again. Returns `404` for an
+agent that does not exist in this workspace, and `403` without edit rights.
+
+**Auth:** Authenticated caller with per-agent edit rights.
+
+**Request:** No body; `agentId` is required. Workspace context is required and
+resolved the same way as on the `PUT` — `workspace_id` query parameter or
+`X-Workspace-ID` header.
+
+**Response:** `204 No Content` on success.
+
+**Status:** `401` unauthenticated, `403` insufficient edit rights, and `404`
+when the agent is not found.
+
+### When a stored render is dropped automatically
+
+A stored render depicts one specific `(avatar_seed, avatar_style)` pair, so
+it is discarded whenever something changes what the agent is supposed to
+look like:
+
+| Change | Effect |
+|---|---|
+| `PATCH /api/v1/agents/{agentId}` that **changes** `avatar_seed` or `avatar_style` | that agent's render is dropped |
+| `PATCH /api/v1/agents/{agentId}` that resubmits them **unchanged** | render kept |
+| Any unrelated field (rename, model swap) | render kept |
+| [`POST /api/v1/crews/{crewId}/apply-avatar-style`](/api-reference/crews) | every agent in the crew |
+| [`PATCH /api/v1/crews/{crewId}`](/api-reference/crews) changing `avatar_style` | only agents that **inherit** the crew style (`avatar_style` is null); agents with their own style keep theirs |
+
+<Note>
+  The comparison is on values, not on which keys the request contains.
+  Clients that resubmit the whole agent on every save — the dashboard's
+  settings page does — would otherwise discard the stored render on every
+  unrelated edit.
+</Note>
+
+---
+
+## Agent Skills
+
+Assign, list, and remove the skills available to an agent.
+
+### List Skills
+
+```
+GET /api/v1/agents/{agentId}/skills?workspace_id={workspaceId}
+```
+
+**Response:** `200 OK` -- array of skill assignment objects.
+
+### Add Skill
+
+```
+POST /api/v1/agents/{agentId}/skills?workspace_id={workspaceId}
+```
+
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role (`canRole(role, "create")`)
+
+**Request Body:**
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `skill_id` | string | Yes | Skill to assign |
+| `config` | string | No | Per-assignment config blob (stored as-is) |
+
+```json
+{
+  "skill_id": "skill_abc"
+}
+```
+
+**Response:** `201 Created` -- `{ "id": "<assignment_id>" }` on a fresh assign.
+
+The assign is idempotent: re-assigning an already-installed skill returns `200 OK` with `{ "id": "<existing_id>", "already_assigned": true }` rather than a `409`.
+
+### Remove Skill
+
+```
+DELETE /api/v1/agents/{agentId}/skills/{skillId}?workspace_id={workspaceId}
+```
+
+**Response:** `204 No Content`
+
+---
+
+## Agent Credentials
+
+Assign, list, and remove the credentials injected into an agent's container.
+
+### List Credentials
+
+```
+GET /api/v1/agents/{agentId}/credentials?workspace_id={workspaceId}
+```
+
+**Response:** `200 OK` -- array of the credentials this agent receives.
+
+This answers "what does this agent get?", not "what rows exist in the assignment table". A credential linked to the agent's **crew** is delivered to that agent and therefore appears here, even though no assignment row exists for it.
+
+| Field | Type | Description |
+|---|---|---|
+| `grant_source` | string | `explicit` — assigned to this agent, revocable by `id`. `crew` — inherited from a crew the credential is linked to; `id` is empty because there is nothing to revoke, and it is removed by unlinking the credential from the crew. |
+
+An explicit assignment always wins over a crew link for the same credential: it appears once, as `explicit`, carrying the env var name, priority and lease that were chosen for it.
+
+Each object also carries the grant's **lease** state (see
+[Short-lived leases](/guides/credentials#short-lived-leases-ttl)). Note that `lease_source` and `grant_source` answer different questions — the first says why a grant *expires*, the second says where it *came from*:
+
+| Field | Type | Description |
+|---|---|---|
+| `expires_at` | string | Lease expiry (RFC3339 UTC). Omitted for a **standing** grant. |
+| `expired` | boolean | Whether that lease has already lapsed. An expired grant is refused at every injection point, so `true` means the credential no longer works. |
+| `lease_source` | string | What minted the lease: `manual` (an explicit `ttl_seconds`), `keeper_allow` (auto-issued on a Keeper ALLOW), `escalation_approve` (auto-issued when a human approved an agent-proposed credential). Omitted for a standing grant and for leases predating migration v165. |
+| `lease_issued_at` | string | When the lease was minted (RFC3339 UTC). Omitted when unset. |
+
+### Assign Credential
+
+```
+POST /api/v1/agents/{agentId}/credentials?workspace_id={workspaceId}
+```
+
+**Auth:** `OWNER` or `ADMIN` role (`canRole(role, "manage")` in `internal/api/agent_credentials.go:89`)
+
+**Request Body:**
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `credential_id` | string | Yes | Credential to assign (must exist in this workspace) |
+| `env_var_name` | string | Yes | Environment variable name to inject into the agent container |
+| `priority` | integer | No | Resolution priority when multiple credentials share an `env_var_name` |
+| `ttl_seconds` | integer | No | Issue the grant as a short-lived **lease** expiring this many seconds from now, instead of a standing grant. Capped at 30 days (`2592000`). Recorded with `lease_source: "manual"`. Omit or `0` for a standing grant. |
+
+```json
+{
+  "credential_id": "cred_abc",
+  "env_var_name": "ANTHROPIC_API_KEY",
+  "priority": 0,
+  "ttl_seconds": 1800
+}
+```
+
+**Response:** `201 Created`
+
+```json
+{ "id": "<assignment_id>" }
+```
+
+| Status | Condition |
+|---|---|
+| `400` | Missing `credential_id` or `env_var_name`; negative `ttl_seconds`; `ttl_seconds` over 30 days |
+| `403` | Insufficient role |
+| `404` | Agent or credential not found |
+| `409` | Credential already assigned to this agent |
+
+### Remove Credential
+
+```
+DELETE /api/v1/agents/{agentId}/credentials/{assignmentId}?workspace_id={workspaceId}
+```
+
+The path segment is the **assignment ID** (`agent_credentials.id`), not the credential id.
+
+**Auth:** `OWNER` or `ADMIN` role (`canRole(role, "manage")` in `internal/api/agent_credentials.go:146`)
+
+**Response:** `200 OK`
+
+```json
+{ "success": true }
+```
+
+### Credential Readiness
+
+```
+GET /api/v1/agents/{agentId}/credential-readiness?workspace_id={workspaceId}
+```
+
+Reports whether a credential the runtime will actually deliver to this agent
+authenticates its adapter's model provider. The agent-scoped member of the
+readiness family ([Crew Credential Readiness](/api-reference/crews#credential-readiness)
+is the other).
+
+It exists because [List Credentials](#list-credentials) answers a different
+question. That listing is the union of everything that reaches the agent, so one
+crew-scoped `GH_TOKEN` binding makes it non-empty for every agent in the crew —
+including an agent with no model credential, whose first run then fails at the
+first model call. Nor is "the model variable in the env is unfilled" the right
+test: for `CLAUDE_CODE`, `CODEX_CLI` and `GEMINI_CLI` the sidecar reverse proxy
+injects the key mid-flight and the env deliberately holds a dummy.
+
+The verdict is computed by the runtime's own delivery rules — the same
+classification that decides what the sidecar CredStore holds, which login is
+written to `CLAUDE_CODE_OAUTH_TOKEN` or rendered to a login file, and which key
+an OpenCode or Cursor run gets in its env — over the same resolved delivery set
+the run boots with (explicit grants, bindings by scope, crew links; lease-gated).
+No credential value is decrypted to answer.
+
+The endpoint is **read-only and advisory**. It grants nothing. A provider or
+adapter the runtime has no opinion about reports `unknown` rather than guessing,
+for the same reason the crew report does: a false "missing" on a healthy agent
+teaches the operator to ignore the report.
+
+**Request:** `agentId` is a required path parameter and `workspace_id` selects the workspace. No request body.
+
+**Auth:** any workspace member. Below the `manage` role the matched credential's
+`credential_name` is withheld — the same rule that hides provider accounts from
+[List Credentials](#list-credentials) — while the verdict itself is not.
+
+**Response:** `200 OK`
+
+```json
+{
+  "agent_id": "cagent0123456789abcdefghi",
+  "agent_slug": "parity-probe",
+  "adapter": "CLAUDE_CODE",
+  "model_credential": {
+    "state": "missing",
+    "provider": "ANTHROPIC"
+  },
+  "notes": ["no credential in this agent's delivery authenticates ANTHROPIC for CLAUDE_CODE"]
+}
+```
+
+```json
+{
+  "agent_id": "cagent0123456789abcdefghj",
+  "agent_slug": "casey",
+  "adapter": "CLAUDE_CODE",
+  "model_credential": {
+    "state": "ready",
+    "credential_name": "CLAUDE_CODE_OAUTH_TOKEN",
+    "credential_id": "ccred0123456789abcdefghij",
+    "source": "agent_grant",
+    "delivery": "login_env",
+    "provider": "ANTHROPIC"
+  },
+  "notes": []
+}
+```
+
+**Response Fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `agent_id` | string | The agent's ID |
+| `agent_slug` | string | The agent's slug |
+| `adapter` | string | The agent's `cli_adapter` |
+| `model_credential.state` | string | `ready` — a delivered credential authenticates the provider. `missing` — the provider is known and nothing delivered authenticates it. `unknown` — no opinion: an unrecognised adapter, an `OPENCODE` agent naming no provider, or a model on the operator's local endpoint |
+| `model_credential.provider` | string | The LLM provider the adapter pays through (`CLAUDE_CODE` → `ANTHROPIC`, `CODEX_CLI` → `OPENAI`, `GEMINI_CLI` → `GOOGLE`, `CURSOR_CLI` → `CURSOR`, `FACTORY_DROID` → `FACTORY`, `OPENCODE` → the model's provider prefix, else `llm_provider`). Omitted when unknown for want of one |
+| `model_credential.credential_name` | string | The matched credential's name. Only when `ready`; withheld below the `manage` role |
+| `model_credential.credential_id` | string | The matched credential's ID. Only when `ready` |
+| `model_credential.source` | string | Where the match comes from, in the vocabulary of `crewship credential resolve`: `agent_grant`, `agent_binding`, `crew_binding`, `workspace_binding`, `crew_link`. Only when `ready` |
+| `model_credential.delivery` | string | The channel the runtime uses: `sidecar` (the proxy injects it; the env holds a dummy), `login_env` (`CLAUDE_CODE_OAUTH_TOKEN`), `login_file` (Codex `auth.json`, Gemini `oauth_creds.json`), `env` (the real key in the env, for a CLI the proxy cannot inject into). Only when `ready` |
+| `notes` | string[] | Operator-facing reasons: why an unknown is unknown, what a missing is missing. Never `null` |
+| `host_bound_withheld` | object[] | Credentials withheld because the crew's egress allowlist cannot satisfy their approved hosts. Never `null` |
+| `not_delivered` | object[] | Credentials granted or shared with the agent that delivery drops: `credential_id`, `credential_name` and `requested_env_var_name` (the variable asked for; both withheld below the `manage` role), `source` (`agent_grant`, `crew_link`, …), `provider`, and `reason` (not a legal variable and nothing to derive, or the variable is taken by another credential). Never `null` |
+| `shared_env_vars` | object[] | Variables more than one delivered credential asks for: `env_var_name`, `used` (the credential the run reads, first in delivery order: priority, then source, then id) and `unused`. Never `null` |
+
+| Status | Condition |
+|---|---|
+| `400` | `agentId` missing |
+| `404` | Agent not found in this workspace |
+
+**CLI:**
+
+```
+crewship agent credential-readiness <slug-or-id>
+```
+
+---
+
+## Agent Chats & Runs
+
+List and create interactive chat sessions, and review execution history.
+
+### List Chats
+
+```
+GET /api/v1/agents/{agentId}/chats?workspace_id={workspaceId}
+```
+
+**Query Parameters:**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `workspace_id` | string | Required. |
+| `kind` | string | Optional. `all` (must be supplied alone), `direct`, `routine`, `issue`, `agent` — comma-separated; filters before the page is cut. |
+| `q` | string | Optional. Server-side substring search on the session title, Unicode case-folded, applied before pagination — so it matches sessions beyond the page a caller holds. Composes with `kind`, `limit` and `offset`. |
+| `chat_id` | string | Optional. Restricts the list to that one chat id. |
+| `routine_id` | string | Optional. Only chats whose persisted pipeline run resolves to that routine (pipeline) in the workspace. |
+| `source` | `1` | Optional. Attaches a `source` object to each row naming the chat's persisted issue/routine provenance (see below). |
+| `limit`, `offset` | int | Optional. Page size 1–100 (default 100) and offset. The response carries `X-Total-Count` (chats in the same `kind` partition), `X-Limit` and `X-Offset`. |
+| `counts` | `1` | Optional. Adds `X-Chat-Kind-Counts: direct=3,routine=182,…` for every kind the agent has. |
+
+**Response:** `200 OK` -- array of chat session objects, ordered by
+`last_activity_at` descending:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id`, `agent_id`, `workspace_id` | string | Identity of the session and where it lives. |
+| `title` | string or null | The session's name, if it was given one (see [Rename Chat](#rename-chat)). |
+| `mode` | string | `CHAT` for a conversation, `MISSION` for the synthetic chat an issue runs its work in. |
+| `status` | string | Session status (`ACTIVE` until ended). |
+| `origin` | string or null | Raw provenance token as stored: `UI`, `CLI`, `WEBHOOK`, `CRON`, `AGENT` or `ROUTINE`; `null` when the writer sent none or an unknown value. |
+| `kind` | string | The partition the row falls in, decided from `mode` and `origin` on the server: `direct` (a person talking to the agent — the catch-all), `routine` (a routine step, cron or webhook dispatch), `issue` (mode `MISSION`), `agent` (agent-to-agent delegation). Never null; always the same rule the `kind` filter uses. |
+| `message_count` | int | Messages in the session. |
+| `unread_count` | int | Messages the caller has not seen and did not write. |
+| `visibility` | string | `private` or `group`. |
+| `created_by_caller` | bool | The caller created this chat. |
+| `caller_participates` | bool | The caller created this chat or was added to it. `false` for a chat an OWNER, ADMIN or MANAGER can read only through their role; the chat page never opens such a chat by itself. |
+| `caller_can_write` | bool | The caller may send messages in this chat. `false` for a MANAGER reading somebody else's chat. |
+| `source` | object or null | Only with `source=1`: the chat's persisted provenance, never guessed from the title. `{kind, id, name, slug?, run_id?, step_id?}` — `kind` is `routine` (with the pipeline's id/name/slug and, when known, the `run_id` and `step_id` the chat was minted for) or `issue` (with the issue's id, title and identifier). `null` when the chat has no persisted source; the object is omitted entirely without `source=1`. |
+| `started_at`, `ended_at`, `created_at`, `last_activity_at` | string | Timestamps; `ended_at` is null while the session is open. |
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body; `agentId` is required and workspace context scopes the
+list.
+
+**Status:** `400` for invalid request/workspace context, or for a `kind`
+value that names no kind (`?kind=,`, `?kind=chat`) or combines `all` with
+another kind — the filter fails closed rather than silently listing
+everything; `401` when unauthenticated; `403` when the caller cannot access
+the workspace.
+
+### Create Chat
+
+```
+POST /api/v1/agents/{agentId}/chats?workspace_id={workspaceId}
+```
+
+Creates a new interactive chat session with the agent.
+
+**Response:** `201 Created`
+
+The optional request body is `{ "session_id": "…", "origin": "UI" }`.
+`origin` may be `UI`, `CLI`, `WEBHOOK`, `CRON`, `AGENT` or `ROUTINE`. It is
+provenance, not input the caller is entitled to invent: any other value is
+**stored as null, not rejected** — the chat is created and lists with
+`origin: null` and `kind: direct`. The response is `{ "id": "<chatId>" }`.
+
+**Auth:** Authenticated caller permitted to create a chat for the agent.
+
+**Request:** Optional JSON object with `session_id` and `origin`. `origin` is
+one of `UI`, `CLI`, `WEBHOOK`, `CRON`, `AGENT` or `ROUTINE`.
+
+**Status:** `201` with the created chat id; `400` invalid JSON,
+`401` unauthenticated, `403` denied, `404` agent not found, and `409`
+when the requested session conflicts. An unknown `origin` is not a `400`.
+
+### Start Chat
+
+```
+POST /api/v1/agents/{agentId}/chats/start?workspace_id={workspaceId}
+```
+
+The first send of a new chat. Nothing exists until the person sends; this one
+request then creates the chat, stores the files picked before it existed and
+sends the first message. Every request carries the caller's
+`client_request_id` (8–128 letters, digits, `-` or `_`). The first request with
+a key creates the chat; every later request with the same key continues that
+chat, so a double click or a retry after a timeout never creates a second chat
+or a second message.
+
+The step can be split, and the web client does: `send=false` with one `file`
+per request stores the files (a repeat stores nothing twice), the client may
+then import a workbook into a Sheet tied to the chat, and `send=true` with the
+`content` sends the message once. After the message is saved its id is
+recorded, and a repeat answers it instead of sending again.
+
+**Auth:** Authenticated trusted member permitted to chat with the agent. Files
+need the `create` role, like a chat attachment. A restricted member gets `403`
+with code `restricted_member` and keeps the standard chat flow.
+A token limited to some scopes gets `403` `scoped_token_chat_unavailable`, as on
+the chat socket: the send runs with the person's authority, not the token's scopes.
+
+**Request:** `multipart/form-data` with `client_request_id`, `content`, `send`
+(`true` or `false`), optional `queue_if_busy` (`true` or `false`), optional
+`metadata` (a JSON object, validated like a socket send's) and zero or more
+`file` fields; or a JSON object with `client_request_id`, `content`, `send`,
+`queue_if_busy`, `client_message_id` and `metadata` when there are no files.
+
+`client_message_id` (1–128 ASCII letters, digits or `.` `_` `:` `-`; the key
+itself when omitted) is the message's own id, as on the socket. The server
+accepts it at most once per chat and sender and remembers it for at least 30 days:
+a repeat whose send was already accepted answers the original with
+`"duplicate": true` (`200 sent` with its `message_id`, `202 queued` with its
+`item_id`, or `409 queued_removed`) and sends nothing; one whose original is
+still being admitted answers `409 in_progress`.
+
+`queue_if_busy: true` is for a client that can show a queued message (the Chat
+v5 page sends it). When the agent is busy with another run, the message is not
+saved yet but accepted into the new chat's queue, and the request answers
+`202` with `state: "queued"` and the queue `item_id`. The item is recorded
+against the key: a repeat answers the same item and never queues a second
+copy, and once the queue has run the message a repeat answers it as `sent`.
+Without the field a busy agent is answered as before (`not_run` or
+`409 agent_busy`). When the agent is free but the server or its crew has no
+run place left (`max_concurrent_runs` or the crew limit), the request is
+refused with `429 server_capacity` instead, or, when the message was kept,
+answered `not_run` with a transcript note that names what is full. A `429` for a
+full crew also carries `capacity_scope: "crew"`. With
+`queue_if_busy: true` such a message is queued like one for a busy agent.
+
+**Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "duplicate", "attachments" }`
+(`duplicate` only when true).
+`state` is `prepared` (chat and files ready, no message), `sent`, `not_run`
+(saved, but the agent was busy), `queued` (waiting in the chat's queue as
+`item_id`; only with `queue_if_busy`) or `sending` (still being saved; repeat
+the request). `attachments` lists `{ filename, size, path, agent_path }` for the
+files of this request.
+
+**Status:** `201` created now; `200` an earlier request with the key already
+did it; `202` still sending, or queued; `400` invalid key, content or form; `403` denied;
+`404` agent not found; `409` the key belongs to another agent, the first
+message is still being sent (`in_progress`) or the agent is busy
+(`agent_busy`); `429` the agent is free but the server has no run place
+(`server_capacity`); `413` content or metadata too large; `502` an attachment or
+the message could not be saved; `503` chat unavailable or the agent's
+workspace is being prepared (`provisioning`). Every failure after the chat
+exists carries `chat_id`, and a retry with the same key resumes it.
+
+### Mark Chat Read
+
+```
+PUT /api/v1/agents/{agentId}/chats/{chatId}/read
+```
+
+Advances the caller's read cursor and clears the paired agent-replied inbox
+notification. Returns `200 OK` with `{ "success": true }`; a chat that is
+not nested under the supplied agent or workspace returns `404`.
+
+**Auth:** Authenticated chat participant/caller with access to the chat.
+
+**Request:** Empty JSON object (`{}`); `agentId` and `chatId` are required
+path parameters.
+
+**Response:** `200 OK` with the chat read-cursor payload (`chat_id` and
+`last_read_at`).
+
+**Status:** `401` unauthenticated, `403` denied, and `404` when the chat is
+not nested under the supplied agent and workspace.
+
+### Rename Chat
+
+```
+PATCH /api/v1/agents/{agentId}/chats/{chatId}
+```
+
+Sets `chats.title` -- the name the session list, the chat sidebar and the
+agent-replied notification display. A session with no title reads "Untitled
+session" everywhere, so this is what makes a list of conversations navigable.
+
+**Auth:** The chat creator may rename their own chat; an agent editor may rename
+any chat for that agent -- the same gate as Delete Chat.
+
+**Request:** `{ "title": "Refactor the queue worker" }`. `title` is required and
+must be a string; an absent key, `null`, a non-string and a title that is empty
+after normalisation are all `400`.
+
+**Normalisation (server-side, before storage):** whitespace runs -- including
+newlines and tabs -- collapse to a single space, because a title is one line by
+definition; control characters and invisible formatting characters (zero-width
+padding, the right-to-left override used for label spoofing) are stripped, with
+the ZERO WIDTH JOINER exempted so emoji sequences survive; the result is trimmed
+and capped at **200 characters**. The cap counts characters, not bytes, so a
+Czech or Japanese title gets the same length as an English one. Over the cap is
+`400`, never a silent truncation.
+
+The stored title is **text, not HTML**: markup is preserved verbatim (`<Draft>
+plan` stays `<Draft> plan`), and every consumer is responsible for escaping it
+when rendering.
+
+**Response:** `200 OK` with the updated chat row -- the same object shape one
+element of [List Chats](#list-chats) has, including `unread_count`, so a client
+can replace the row it already holds without refetching the list. Renaming does
+not touch `last_activity_at`: fixing a name must not reorder the list.
+
+**Status:** `400` invalid or empty/over-long title, `401` unauthenticated, `403`
+when the caller is neither the creator nor an agent editor, `404` when the chat
+is not nested under the supplied agent and workspace (cross-tenant included),
+and `500` on a storage failure.
+
+### Delete Chat
+
+```
+DELETE /api/v1/agents/{agentId}/chats/{chatId}
+```
+
+The chat creator may delete their own chat; an agent editor may delete any
+chat for that agent. Chats with assignments cannot be deleted (`409`), and
+neither can a chat that was used to make a private artifact: it is needed to
+check who may read the saved copies. A successful deletion returns `204 No Content`.
+
+**Auth:** The chat creator may delete their own chat; an agent editor may
+delete any chat for that agent.
+
+**Request:** No body; `agentId` and `chatId` are required path parameters.
+
+**Response:** `204 No Content` on deletion (the handler may also return the
+documented JSON deletion result).
+
+**Status:** `401` unauthenticated, `403` denied, `404` for an unknown or
+mis-nested chat, `409` when assignments or a private artifact prevent deletion,
+and `500` for cleanup failure.
+
+### Chat Attachments
+
+```
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments
+```
+
+Uploads an attachment for the chat through the sidecar. The multipart/form
+data field is `file`; the agent and chat must belong to the caller's
+workspace. The endpoint returns the sidecar's attachment metadata and uses
+`400` for an invalid upload, `404` for an unknown or mis-nested chat, and
+`502` when the sidecar cannot be reached.
+
+The blob is written to
+`<crewID>/<agentSlug>/attachments/<chatId>/<attachmentId>/<filename>`, which
+the agent sees at
+`/output/<agentSlug>/attachments/<chatId>/<attachmentId>/<filename>`. A
+provisioned crew owns that tree as uid 1001, so the server cannot create the
+directory host-side; the write is replayed through the running crew container
+as that uid. **A stopped crew therefore returns `409`**, with the remedy in the
+message.
+
+**One upload is one identity at one location.** The attachment id segment is
+what makes that true. Uploading two different files under the same name — say
+`evidence.pdf` twice — produces two attachments, two directories and two
+blobs, each resolving to its own recorded checksum; neither overwrites the
+other. Re-uploading the *same* bytes under the *same* name in the same chat is
+a retry, not a second attachment: it resolves to the attachment that already
+exists and returns its path.
+
+Chat attachment blobs are deliberately not content-addressed, because the path
+is what the agent is told to open. They therefore live outside
+`<root>/attachments/` and outside the content-addressed reclaim sweep; the
+delete endpoint below is how their bytes are recovered.
+
+**Metadata is written before the bytes, not after.** The row is inserted first
+in an unpublished state, the blob is written second, and the row is promoted
+last, so `201` means both exist: a success response can never mean "the bytes
+landed and nobody recorded it". Every failure leaves an unpublished row, which
+is never listed and never returned, and which a background collector removes
+along with any bytes it names once it is more than an hour old (the sweep runs hourly, so within about two hours).
+
+Attachments uploaded before this scheme keep their original two-segment path
+(`attachments/<chatId>/<filename>`) and keep working unchanged — the stored key
+is the authority on where an attachment lives, so they list, resolve and delete
+exactly like new ones.
+
+Errors from the storage layer are forwarded as a single sentence prefixed with
+`failed to save attachment: `, not as a nested JSON document.
+
+**Auth:** Authenticated caller with create/write access to the agent chat.
+
+**Request:** `multipart/form-data` with required binary `file` field; no JSON
+body. Optional `share` is `chat` (default) or `crew`, which shares the file with
+the agent's crew. Optional `share_crew_id` names the crew the uploader was shown:
+if the agent is in another crew by then, a `share=crew` upload is refused with
+`403` and `code: crew_members_only`.
+
+**Response:** `201 Created` with `{filename, size, path, agent_path}`. `path`
+is the agent-relative
+`attachments/<chatId>/<attachmentId>/<filename>`; `agent_path` is the same
+location as an absolute in-container path.
+
+**Status:** `400` invalid upload, `401` unauthenticated, `403` denied or the
+chat is not this agent's (`code: crew_members_only` when the file was to be
+shared with a crew the caller is not in, or one the agent has left), `404` unknown agent/chat, `409` with
+`code: agent_without_crew` when the agent is not in a crew and so cannot run or
+read files, `409` the crew container is not running (start the crew and retry), `413` too large to write through the
+crew container, `503` no container runtime is configured, and `502` sidecar
+failure.
+
+### List Chat Attachments
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/attachments?workspace_id={workspaceId}
+```
+
+Every published attachment on one chat, newest first. Unpublished
+reservations (an upload that did not finish) are never included.
+
+**Auth:** Any authenticated member of the workspace that owns the chat.
+
+**Response:** `200 OK` with an array. Each element carries `id`,
+`workspace_id`, `owner_type` (`chat`), `owner_id` (the chat id), `filename`,
+`content_type`, `size_bytes`, `sha256`, `uploaded_by_user_id`,
+`uploaded_by_agent_id`, `uploaded_by_name`, `created_at`, `path` and
+`agent_path`. `id` is the durable identity — it is what the delete below
+takes, and it is the segment inside `path`.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `404` for
+an unknown, mis-nested or cross-tenant chat (the three are indistinguishable
+by design), `500` on a read failure.
+
+### List Chat Files
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/files?workspace_id={workspaceId}
+```
+
+The files the agent made in one chat, as one folder. Every message runs the
+agent in an output directory of its own; this route merges those directories by
+the file's path inside them. The newest file is the item and the older ones are
+its `versions`, newest first. Files people attached are listed by
+[List Chat Attachments](#list-chat-attachments).
+
+**Auth:** Any member who can open the chat and the crew's files.
+
+**Query:** `hidden=true` also returns dot-files, `node_modules`, `__pycache__`
+and the instruction files Crewship writes into every run.
+
+**Response:** `200 OK` with `files` and `truncated`. Each file carries `id`,
+`path` (its storage path, which the crew file routes take), `rel_path` (its path
+in the chat's folder), `name`, `size`, `mod_time`, `etag`, `place`, `actions`
+and `versions`. `truncated` is `true` when the chat has more than 1,000 runs or
+2,000 files; the newest are returned.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403` when
+the caller has no access to the crew's files, `404` for an unknown, mis-nested
+or cross-tenant chat, `500` on a read failure, `502` when a run's directory
+could not be listed.
+
+### Delete Chat Attachment
+
+```
+DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}?workspace_id={workspaceId}
+```
+
+Removes the attachment: the stored file first, then the metadata row.
+
+**Idempotent.** Deleting an attachment that is already gone answers `204` —
+what the caller asked for is already true. Cross-tenant access is refused one
+step earlier: an attachment in another workspace is reachable only through a
+chat in that workspace, and that chat is a `404` here.
+
+If the unlink fails (most often a stopped crew, which owns the tree) the row is
+kept and the error is forwarded as `failed to delete attachment: …`; retrying
+the same call completes the deletion. The order is deliberate — a row that
+outlives its bytes is visible and repairable, whereas bytes that outlive their
+row are unreachable for ever, since no sweep walks this tree.
+
+**Auth:** Authenticated caller with create/write access to the agent chat.
+
+**Request:** No body.
+
+**Response:** `204 No Content`.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403`
+denied, `404` for an unknown, mis-nested or cross-tenant chat, `409`/`5xx`
+forwarded from the storage layer when the bytes cannot be removed, `502`
+sidecar failure.
+
+### Download Chat Attachment
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}?workspace_id={workspaceId}
+```
+
+Streams one stored attachment of the chat (Chat v5 file preview). The chat's
+audience check runs before the read and again before the first byte is sent,
+so access revoked during the download is still refused.
+
+**Auth:** Authenticated workspace member with read access who can open the
+chat.
+
+**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+
+**Response:** `200` with the raw bytes. PNG, JPEG, GIF, WebP and PDF are sent
+with their own `Content-Type` and `Content-Disposition: inline`; every other
+type as `application/octet-stream` with `Content-Disposition: attachment`.
+`filename` carries the stored name. Always `X-Content-Type-Options: nosniff`,
+`Content-Security-Policy: sandbox; default-src 'none'` and
+`Cache-Control: private, no-store`. For a workbook opened as a Sheet,
+`X-Craft-Calculation` says whether its formula results can be used: `current`,
+`unchecked`, `pending`, `incomplete` or `failed`. It is absent for other files,
+and for an upload whose results are not in doubt.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403`
+without read access, `404` for an unknown, mis-nested, cross-tenant or not yet
+stored attachment, errors from the storage layer forwarded as-is.
+
+CLI: `crewship chat attachments get <chat-id> <attachment-id> [--out <path>]`.
+
+### Open a Chat File in Its Craft Application
+
+```
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document?workspace_id={workspaceId}
+```
+
+Makes, or returns, the chat's own document for a file attached in the chat:
+an Excel workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`,
+`.doc`) in Word, a `.dxf` drawing in CAD, a `.figcraft` file in FigCraft and a
+`.pptx` file in Presentation.
+Word keeps its own document model: the server converts a Word file with the
+Word engine of the installed package (the same engine that validates every
+Word save) before anything is made. The server creates a Page owned by the
+person who started the chat, reads the stored file, checks it against the
+digest recorded at upload and publishes it as version 1, named to the chat:
+private to that person when the chat is private, referenced by the chat and
+kept with the chat's agent. The same attachment always answers with the same
+document. The document is not listed in the Artifacts library until it is
+shared as an artifact.
+
+**Auth:** Authenticated workspace member who can open the chat, with an
+interactive session or CLI token (not an agent). Only the person who started
+the chat may make the document.
+
+**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+
+**Response:** `201 Created` with the editor session (`token`, `session_id`,
+`page_id`, `version`) when this request made the document; `200 OK` with
+`page_id`, `slug`, `application`, `state` and `shared` when it exists.
+
+**Statuses:** `403` `chat_owner_only` (someone else started the chat) or
+`cannot_create` (the role may not create Pages); `404` chat or attachment not
+found, also for anyone outside the chat's audience; `409` `app_off` (the
+application is not turned on), `preparing` (being made; retry) or
+`source_changed`; `413` larger than 32 MiB; `422` `unsupported` (no Craft
+application opens the file), `chat_documents_limit` (the workspace holds ten
+times its [page limit](/configuration/artifacts#page-limit) in documents opened
+from chats) or `conversion_failed` (Word could not read the
+file: damaged, protected by a password or not a Word document; nothing is
+made); `502` the file could not be read; `503` documents
+unavailable.
+
+### Share a Chat File's Document as an Artifact
+
+```
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share?workspace_id={workspaceId}
+```
+
+Puts the chat's document for this file into the Artifacts library. From then
+on it follows the library's own sharing like any Page. Nothing else lists a
+chat's document in the library.
+
+**Auth:** Authenticated workspace member who can open the chat and who made
+the document.
+
+**Request:** Path parameters `agentId`, `chatId`, `attachmentId`. The body is
+optional: `{"share_anyway": "<version>"}` shares that version of a Sheet with
+formulas Crewship cannot calculate. The decision is recorded in the audit log.
+
+**Response:** `200 OK` with `page_id`, `slug`, `application`, `state` and
+`shared: true`.
+
+**Statuses:** `403` `chat_owner_only`; `404` chat, attachment or document not
+found; `409` for a Sheet: `calculating`, `not_calculated` or
+`share_unconfirmed` (repeat with the `version` of the answer to share it
+anyway); `422` `pages_limit` (a shared document counts as a page and the
+workspace is at its page limit; the document stays in the chat); `503`
+documents unavailable.
+
+### Craft Agent Confirmation
+
+```
+GET  /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}?workspace_id={workspaceId}
+POST /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}?workspace_id={workspaceId}
+```
+
+An agent's Craft tool call that changes a document's original content
+(deleting PDF pages, replacing or redacting text; the tool's catalog entry
+says `confirm: true`) does not run at once. The same goes for a file attached
+to the chat that would go into the person's own private document, or into a copy
+made with `copy_as`, when workspace owners and administrators can open the document but not
+the chat; the summary then names the files and the document and says whether it is the original or a new copy. It answers
+`{"status":"needs_confirmation","confirmation":{id, summary, tool, page_id, base_version, expires_at}}`
+and the chat shows the summary with Confirm / Cancel. On Confirm Crewship
+makes that exact call itself, once, also when the agent's run has ended, and
+the response waits for the result. Everything else is checked at that moment
+as for the agent's own call: the person's and the agent's rights, **Allow agent
+edits**, the document's lock and its version. A confirmation covers that tool,
+parameters, copy name, base version, document, run and person only, and expires after ten
+minutes. The parameters are deleted once the change is made, cancelled or
+expired.
+
+**Auth:** The person whose message started the run, while they can open the
+chat. Anyone else gets `404`.
+
+**Request:** `GET` has no body. `POST` takes `{"decision":"confirm"}` or
+`{"decision":"cancel"}`.
+
+**Response:** `200 OK` with `id`, `page_id`, `app`, `tool`, `base_version`,
+`summary`, `state` (`pending`, `confirmed`, `declined`, `used`, `expired`)
+and `expires_at`. After Confirm, `used` with `version` is the saved version;
+`used` with `reason` and `message` says why nothing was changed; `confirmed`
+with `reason` and `message` is not finished yet, and confirming again
+continues it. Repeating an answer never makes the change twice.
+
+**Statuses:** `400` invalid decision; `404` not found; `409`
+`confirmation_expired` or `confirmation_answered` (the other answer was given).
+
+### Content Request
+
+```
+GET  /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}?workspace_id={workspaceId}
+POST /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}?workspace_id={workspaceId}
+```
+
+The card an agent's `artifact_content_request` puts in a private chat. It asks
+the person to let the agent [add content](/guides/artifacts/sharing-and-access#let-an-agent-add-content)
+to one of their Apps. The server writes the texts and the list of Apps; the
+agent supplies neither.
+
+**Auth:** The person it asks, in their own private chat with that agent.
+Anyone else gets `404`. `POST` needs a signed-in session.
+
+**Request:** `GET` has no body. `POST` takes
+`{"decision":"allow","page_id":"…","collections":["…"]}` with one of `pages`
+and the `collection` of each of its lists, in the same order, or
+`{"decision":"decline"}`.
+
+**Response:** `200 OK` with `id`, `state` (`pending`, `allowed`, `declined`),
+`agent_name`, `title`, `text`, `blocked` (why it cannot be allowed, or empty),
+`pages[]` (`id`, `name`, `collections[]` with `collection` and `label`), `page`
+(the chosen one, or null), `active` (the agent may add to it now) and
+`continues`. After `allow` the server starts the agent's next turn, once per
+request, also when it restarts in between. `continues` is false when that turn
+cannot start by itself.
+Repeating the same answer changes nothing.
+
+**Statuses:** `400` invalid decision; `403` `content_needs_session` or
+`content_policy`; `404` not found; `409` `content_request_answered` (another
+answer was given) or `content_request_choice` (the App is no longer in the
+list, or shows other lists than the answer names).
+
+### Agent Card
+
+```
+GET /api/v1/agents/{agentId}/card?workspace_id={workspaceId}
+```
+
+What the chat's agent card shows, in one read: the runtime, the CLI version
+that last answered, the tools, a memory summary and the skills. Each part is
+readable on its own route already; this only puts them together and leaves
+out contents (no memory text, no tool configuration, no credential names).
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body. Path parameter `agentId`.
+
+**Response:** `200` with `AgentCard`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent_id`, `adapter`, `model`, `provider` | string | The agent's runtime |
+| `runtime_version`, `runtime_version_at` | string or null | CLI version the last finished run reported, and when; null before any run reported one |
+| `tool_profile` | string or null | The agent's tool profile |
+| `tools[]` | `{ name, display_name, scope }` | Resolved integrations, sorted by name |
+| `memory` | `{ state, count, last_updated_at }` | `state` is `available`, `empty` or `unavailable` |
+| `skills[]` | `{ name, display_name, slug, enabled }` | Attached skills |
+
+**Status:** `401` unauthenticated, `404` unknown agent or another workspace's,
+`500` on a read failure.
+
+CLI: `crewship agent card <agent>`.
+
+### Credential Bindings
+
+```
+GET /api/v1/agents/{agentId}/credential-bindings?workspace_id={workspaceId}
+```
+
+Lists the agent's MCP server bindings. Each item includes `id`, `agent_id`,
+`mcp_server_id`, `mcp_server_scope` (`workspace` or `crew`), optional
+credential/type/header fields, `enabled`, optional `config_override_json`,
+timestamps, server names, and optional `credential_name`. Returns `404` when
+the agent is not in the workspace.
+
+### Agent Integrations
+
+```
+GET    /api/v1/agents/{agentId}/integrations?workspace_id={workspaceId}
+POST   /api/v1/agents/{agentId}/integrations?workspace_id={workspaceId}
+PATCH  /api/v1/agents/{agentId}/integrations/{integrationId}?workspace_id={workspaceId}
+DELETE /api/v1/agents/{agentId}/integrations/{integrationId}?workspace_id={workspaceId}
+GET    /api/v1/agents/{agentId}/integrations/resolved?workspace_id={workspaceId}
+```
+
+These are the agent MCP-binding routes. `POST` requires `mcp_server_id` and
+`mcp_server_scope` (`workspace` or `crew`); writes require MANAGER+ and reads
+require workspace membership. The resolved route returns the effective
+workspace → crew → agent integration cascade.
+
+Each binding in the `GET` list says whether its credential is served to the
+MCP server, and where it would go:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `credential_approval` | string | `none` (no credential), `approved` (an OWNER or ADMIN set it, or the pre-upgrade Composio pair), `legacy` (a workspace-server binding made before approvals were recorded; served while the credential is granted to the agent or its crew), `granted` (no approval of its own; served while the credential is granted and an OWNER or ADMIN approved this host for it), `needs_admin_approval` (a SEALED credential or provider login without an OWNER/ADMIN approval: not served), `origin_not_approved` (granted, but no OWNER or ADMIN approved this host for the credential: not served), `not_granted` (no approval and no grant: not served) |
+| `credential_approved_by` | string \| null | The approving user's id, `legacy`, `legacy-composio`, or `null` |
+| `server_endpoint_origin` | string | `scheme://host[:port]` the credential is sent to; empty for a stdio server |
+
+An OWNER or ADMIN approves a binding by sending its credential again:
+`PATCH … {"credential_id": "<same id>"}`. A MANAGER may bind only an ordinary
+credential already granted to the agent or its crew, and a MANAGER's re-save
+drops an earlier approval. So does a MANAGER's change to `cred_type`,
+`cred_header` or `env_var_name`, which decide how the credential is presented;
+sending the same values again keeps it. The host approval is per origin
+(`scheme://host[:port]`), not per path: see
+[binding approvals](/api-reference/integrations) for multi-tenant hosts.
+
+**Auth:** Authenticated workspace member.
+
+**Request:** No body; `agentId` is required and workspace context scopes the
+resolution.
+
+**Response:** `200 OK` with an `integrations` array containing the effective
+workspace/crew configuration.
+
+**Status:** `400` for invalid request/workspace context, `401` when
+unauthenticated, `403` when denied, and `404` when the agent is not found.
+
+### Agent Notification Channels
+
+```
+GET /api/v1/agents/{agentId}/notification-channels?workspace_id={workspaceId}
+```
+
+Returns `{ "channels": [...] }`, where each channel contains `id`, `type`,
+optional `provider`, and `enabled`. It is readable by any workspace member;
+unknown or cross-workspace agents return `404`.
+
+**Auth:** Any authenticated workspace member.
+
+**Request:** No body; `agentId` is required and workspace context is required.
+
+**Response:** `200 OK` with `{ "channels": [...] }`.
+
+**Status:** `400` when `agentId` is missing or request context is invalid,
+`401` when workspace context is missing, `403` when access is denied, and
+`500` when the channel lookup fails.
+
+---
+
+### Agent Runs
+
+```
+GET /api/v1/agents/{agentId}/runs?workspace_id={workspaceId}
+```
+
+List execution history for an agent, newest first (up to 100 runs).
+
+| Query | Description |
+|-------|-------------|
+| `chat_id` | Only the runs this chat started. A chat of another agent, a missing chat, or one you can't read answers `404`. |
+
+**Response:** `200 OK` -- array of run objects.
+
+---
+
+## Agent Proxy Endpoints
+
+These endpoints proxy requests through the crewshipd sidecar to the agent's container.
+
+`POST /api/v1/agents/{agentId}/stop` targets the active invocations owned by
+this daemon and the durably recorded running invocations that outlived a
+restart. A `200` answers `{"id", "status": "STOPPED", "outcome"}` only once
+the agent is confirmed not running. Direct execs use an isolated process
+group; tmux runs use their per-run session.
+
+| `outcome` | Meaning |
+|---|---|
+| `stopped` | At least one invocation existed; its termination is confirmed. |
+| `stopped_command_may_finish` | The agent's end is confirmed, but a command or routine step it had started could not be stopped and may still finish, with its effects. |
+| `already_stopped` | Nothing was running. Established only when the daemon owns no invocation of the agent, its run store lists without error, every record is readable or names another agent, and none of this agent's records is non-terminal. |
+
+Otherwise the API returns `502` `{"error", "code"}` and leaves the stored
+agent status unchanged:
+
+| `code` | `error` | Meaning |
+|---|---|---|
+| `stop_refused` | `runtime stop refused` | The container's security rules refused the stop signal. The agent goes on working. |
+| `stop_unsupported` | `runtime stop refused` | So they did, and no way to stop this kind of agent on this container runtime is verified. The agent goes on working. See [Stop on rootful Podman with AppArmor](/configuration/providers). |
+| `stop_not_confirmed` | `runtime stop not confirmed` | A process of the agent exists or may exist (a live run this daemon does not own, a record without a runtime location, an unreadable record, an unrecognised non-terminal status) and its end was not confirmed within the bounded wait. |
+| `runtime_unavailable` | `runtime stop unavailable` | The daemon, its run store or the container runtime could not be reached, so nothing could be established. |
+
+The request does not disable the agent or prevent a separate new submission.
+
+Stopping an agent leaves the agents it handed work to at work.
+`GET /api/v1/chats/{chatId}/handed-work` lists that work while it is unfinished
+(`PENDING`, `QUEUED`, `RUNNING`), for anyone who may read it. Everybody else gets an empty list.
+`POST /api/v1/assignments/{assignmentId}/stop` (`MANAGER` and above) stops one
+of them and nothing else its agent does: queued work never starts, and `200`
+with `"stopping": true` means the stop was recorded, not that the agent has
+ended. Work of an issue answers `409`; stop the issue instead.
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `GET /api/v1/agents/{agentId}/debug` | GET | Debug information for a running agent |
+| `GET /api/v1/agents/{agentId}/files` | GET | List files in agent workspace |
+| `GET /api/v1/agents/{agentId}/files/download?path=...` | GET | Download a file |
+| `PUT /api/v1/agents/{agentId}/files/save` | PUT | Save/upload a file |
+| `GET /api/v1/agents/{agentId}/container-files` | GET | List files inside the running container (see below) |
+| `GET /api/v1/agents/{agentId}/git-log` | GET | Recent git commits from the container workspace (see below) |
+| `GET /api/v1/agents/{agentId}/logs` | GET | Get agent logs. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
+| `POST /api/v1/agents/{agentId}/stop` | POST | Stop a running agent |
+
+### Container Files
+
+```
+GET /api/v1/agents/{agentId}/container-files?subdir={path}
+```
+
+Lists files inside the agent's running container (as opposed to `/files`, which lists the persistent workspace mount). Proxied through crewshipd; the request is rejected before the IPC hop if the agent is not assigned to a crew. (`internal/api/proxy_files.go:350`)
+
+**Auth:** Session or CLI token + workspace membership with at least `read`-tier role (`canRole(role, "read")`)
+
+**Query Parameters:**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `subdir` | string | Optional sub-path within the container's working directory (normalized to reject `..` traversal) |
+
+**Response:** `200 OK` -- JSON array of file entries (unwrapped from the IPC layer's `{files: [...]}` envelope). Returns `[]` when the sidecar response is unparseable or empty.
+
+| Status | Condition |
+|---|---|
+| `400` | `subdir` path is invalid (traversal or absolute) |
+| `403` | Caller lacks `read`-tier role |
+| `404` | Agent not found, or agent not assigned to a crew |
+| `502` | Sidecar IPC call failed |
+
+### Git Log
+
+```
+GET /api/v1/agents/{agentId}/git-log
+```
+
+Fetches recent git commits from the agent's container workspace. Proxied through crewshipd; the agent's `slug` is forwarded as `agent_slug` so the sidecar can scope the log to that agent's directory inside the shared crew container. (`internal/api/proxy.go:312`)
+
+**Auth:** Session or CLI token + workspace membership with at least `read`-tier role (`canRole(role, "read")`)
+
+**Response:** `200 OK` -- JSON array of commit entries (unwrapped from the IPC layer's `{commits: [...]}` envelope). Returns `[]` when the sidecar response is unparseable or empty.
+
+| Status | Condition |
+|---|---|
+| `403` | Caller lacks `read`-tier role |
+| `404` | Agent not found, or agent not assigned to a crew |
+| `502` | Sidecar IPC call failed |
+
+---
+
+## Chat Messages
+
+## Related crew routes
+
+This page links the agent lifecycle to the crew that owns it. The canonical
+crew reference has the full schemas; these endpoint-local notes preserve the
+request contract for the route references used on this page.
+
+### Get Crew
+
+```
+GET /api/v1/crews/{crewId}?workspace_id={workspaceId}
+```
+
+**Auth:** Session or CLI token plus workspace membership. **Request:** no
+body; `crewId` is required and `workspace_id` supplies workspace context.
+**Response:** `200 OK` with the full crew object. **Status:** `404` when the
+crew is missing or outside the workspace.
+
+### Delete Crew
+
+```
+DELETE /api/v1/crews/{crewId}?workspace_id={workspaceId}
+```
+
+**Auth:** Session or CLI token plus `OWNER` or `ADMIN` role. **Request:** no
+body; `crewId` is required and `workspace_id` supplies workspace context.
+**Response:** `200 OK` with `{ "success": true }`. **Status:** `403` for an
+insufficient role and `404` when the crew is not found.
+
+```
+GET /api/v1/chats/{chatId}/messages
+```
+
+Get messages for a specific chat session. Proxied through crewshipd. Supports `?offset=` and `?limit=` (default `50`, max `500`).
+
+**Auth:** Session or CLI token with `read`-tier role, plus membership of the chat's workspace. The workspace is resolved from the chat row (no `workspace_id` query param needed); the caller must appear in `workspace_members` for that workspace or the call returns `403`. (`internal/api/proxy.go:258`)
+
+**Response:** `200 OK` -- proxied message payload. A chat that doesn't exist yet (new session before its first message) returns `{ "messages": [] }` rather than `404`.
+
+| Status | Condition |
+|---|---|
+| `403` | Caller lacks `read`-tier role, or is not a member of the chat's workspace |
+| `502` | Sidecar IPC call failed |
+
+### Chat run audit
+
+```
+GET /api/v1/chats/{chatId}/runs/{runId}/audit
+```
+
+**Auth:** Authenticate in the chat's workspace with a read-tier role and
+trusted access to the chat. The current chat audience is checked before
+the audit is released. A journal reference lists the IDs needed to request
+the audit. Access is checked independently of the reference.
+
+**Request:** Supply the chat ID and run ID in the path, and select the
+chat's workspace with `X-Workspace-ID` or `workspace_id`. This request
+takes no body. Use `sheet_only=1` to omit archived events and keep the status
+and any available `sheet_apply` records. The equivalent CLI command is
+`crewship chat run-audit <chat-id> <run-id> --sheet-only`.
+
+**Response:** `200 OK` with `Cache-Control: private, no-store`. The
+`status` is `archived`, `incomplete`, or `omitted`. If present, the
+`events` array contains available credential-redacted output in capture
+order. An unfinished archive can return `incomplete` without events.
+Strict privacy and adapters without verified redaction report `omitted`
+without events.
+
+| Status | Condition |
+|---|---|
+| `400` | Invalid workspace selection |
+| `401` | Authentication required |
+| `403` | Read-tier workspace role required |
+| `404` | Chat or audit unavailable to the current reader |
+| `500` | Audit read or authorization check failed |
+
+### Explicit preferences in the peer API
+
+`GET /api/v1/agents/{agentId}/peers` additionally returns `preferences`, restricted
+to the authenticated subject in the selected workspace. Each entry has `id`,
+`revision`, `feedback_id`, `source_revision`, `chat_id`, `message_id`, `reason`,
+`value`, `status` and `source_type` (`feedback_reason`). Only currently accessible
+private sources qualify. Existing `peers` records are unchanged. Solo agents also
+return this list, with an empty `peers` array because they have no crew Markdown directory.
+
+`PATCH /api/v1/agents/{agentId}/peers/{userId}` corrects one own preference:
+
+```json
+{"entry_id":"entry…","revision":1,"reason":"Next time, start with the conclusion."}
+```
+
+A valid catalogue v1 reason creates a new feedback source revision for asynchronous
+verification. Returns 204; 400 for invalid input, 404 for a missing or inaccessible
+entry, 403 for another subject and 409 for stale or withdrawn entries.
+
+`DELETE /api/v1/agents/{agentId}/peers/{userId}?entry_id=entry…&revision=2`
+withdraws one own entry with the same revision checks. Omitting `entry_id` deletes
+the legacy peer card and withdraws this subject's preferences for the agent.
+Both use existing self-service authorization. The CLI equivalents are
+`crewship feedback preferences`, `crewship feedback edit-preference` and
+`crewship feedback delete-preference`.

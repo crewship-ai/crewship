@@ -1,0 +1,1 @@
+- **Clearing a search of shared issues shows the issues again at once.** A Guest who cleared a search without a result could read for up to 15 seconds that no issues were shared with them.

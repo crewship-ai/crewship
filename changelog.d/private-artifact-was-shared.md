@@ -1,0 +1,3 @@
+- **A private artifact no longer says Shared.** After you return an artifact to private, the version you had shared reads **Was shared** in the library, the chat, the version menu and the history, until you share a version again. A card or a viewer that is already open follows the change.
+- **The library no longer says Not shared about a Word or Sheet that others can open.** Only a private one says so, and its hint names who can still open it: the owner and workspace administrators.
+- **The version filter in the library is named for what it counts.** It reads **Has a shared version** and **No shared version yet**; it finds the same artifacts as before.

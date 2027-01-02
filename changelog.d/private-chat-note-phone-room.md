@@ -1,0 +1,1 @@
+- **The newest reply stays visible on a phone.** The note about who can see a private chat no longer covers the conversation while you type or hold the phone sideways. It comes back when there is room, until you press Got it. The Private mark in the chat header opens the same explanation at any time, and that explanation now scrolls in a low window.

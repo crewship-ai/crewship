@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **A command-line token limited to some areas needs `pages:write` to change pages.** This includes sharing and deleting them, page folders and their documents. Tokens without limits work as before. If a script changes pages with a limited token, issue a new one with `pages:write`.

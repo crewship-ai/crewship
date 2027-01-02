@@ -1,0 +1,776 @@
+---
+title: "Authentication"
+description: "Email/password signup, device pairing for the CLI, active-session management, CLI tokens, password recovery, and disabled Google legacy metadata."
+icon: "lock"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api /api/v1/auth/google/redirect reason=historical-removed-route */}
+{/* docs-inventory: ignore-api /api/v1/auth/google/callback reason=historical-removed-route */}
+# Authentication
+
+Authentication surface in Crewship is split across several flows. The interactive web flow is `/api/auth/*` (NextAuth-compatible -- see [Internal API](/api-reference/internal)); everything covered on this page is the `/api/v1/auth/*` surface that wraps email/password signup, CLI pairing, active session listing/revocation, long-lived CLI tokens, and password recovery. Google sign-in is disabled; only its legacy always-false status metadata remains.
+
+All `/api/v1/auth/*` routes are mounted behind the per-IP auth rate limit (`http.auth_per_min`, 600 req/min by default). Routes marked **auth required** read the caller's identity from the session cookie issued by `/api/auth/callback/credentials`; the rest are intentionally unauthenticated because the request body (a state token, pairing code, or reset token) IS the credential.
+
+## Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | [`/api/auth/token/refresh`](#post-api-auth-token-refresh) | Rotate the browser session token |
+| GET | [`/api/auth/error`](#get-api-auth-error) | NextAuth error redirect target |
+| POST | [`/api/v1/bootstrap`](#first-admin-setup) | Create the first owner with a one-time code |
+| POST | [`/api/v1/auth/signup`](#post-api-v1-auth-signup) | Email/password signup |
+| GET | [`/api/v1/auth/google/status`](#get-api-v1-auth-google-status) | Legacy compatibility metadata; always disabled |
+| GET | [`/api/v1/auth/google/redirect`](#get-api-v1-auth-google-redirect) | Unavailable; route is not registered |
+| GET | [`/api/v1/auth/google/callback`](#get-api-v1-auth-google-callback) | Unavailable; route is not registered |
+| POST | [`/api/v1/auth/pair/start`](#post-api-v1-auth-pair-start) | Mint a device-pairing code |
+| GET | [`/api/v1/auth/pair/poll`](#get-api-v1-auth-pair-poll) | Poll a pairing code's status |
+| POST | [`/api/v1/auth/pair/redeem`](#post-api-v1-auth-pair-redeem) | Redeem a code for a CLI token |
+| GET | [`/api/v1/auth/sessions`](#get-api-v1-auth-sessions) | List the caller's active sessions |
+| POST | [`/api/v1/auth/sessions/{id}/revoke`](#post-api-v1-auth-sessions-id-revoke) | Revoke a single session |
+| POST | [`/api/v1/auth/cli-token`](#post-api-v1-auth-cli-token) | Mint a long-lived CLI token |
+| GET | [`/api/v1/auth/cli-token/validate`](#get-api-v1-auth-cli-token-validate) | Validate the current CLI token |
+| GET | [`/api/v1/auth/cli-tokens`](#get-api-v1-auth-cli-tokens) | List the caller's CLI tokens |
+| DELETE | [`/api/v1/auth/cli-tokens/{tokenId}`](#delete-api-v1-auth-cli-tokens-tokenid) | Revoke a CLI token |
+| PATCH | [`/api/v1/users/me`](#patch-api-v1-users-me) | Update your own profile (full name) |
+| POST | [`/api/v1/users/me/password`](#post-api-v1-users-me-password) | Change your own password |
+| POST | [`/api/v1/auth/forgot`](#post-api-v1-auth-forgot) | Request a password-reset email |
+| POST | [`/api/v1/auth/reset`](#post-api-v1-auth-reset) | Consume a reset token, set a new password |
+
+---
+
+## NextAuth-compatible browser session
+
+The interactive web flow lives under `/api/auth/*` (no `/v1`). These are the NextAuth-compatible routes the browser uses for the cookie-based session; the full table is in the [API overview](/api-reference/overview#nextauth-compatibility). Two of them are worth calling out here:
+
+### `POST /api/auth/token/refresh`
+
+Rotates the session token. The browser calls this when its short-lived access token nears expiry to obtain a fresh one without re-entering credentials.
+
+**Auth:** the `refresh-token` cookie IS the credential (no `Authorization` header).
+
+The endpoint accepts only `POST`, uses a path-scoped `SameSite=Lax` refresh cookie and checks the request's `Origin` or `Referer` for the same origin. Each refresh token has a unique identifier (JTI). A successful rotation atomically replaces the session's current JTI and checks that the session is still active.
+
+Two tabs can present the same cookie at once. For less than 5 seconds after rotation, the server accepts the JTI consumed by that rotation up to 4 more times if the user agent and client address match. The server uses forwarded addresses only behind a trusted proxy. Each such request receives `200` with the current JTI, leaves the rotation time and session expiry unchanged, and logs `refresh_reuse_grace`.
+
+Any other reuse on an active session revokes the entire session and returns `401`. Expired and revoked sessions remain inactive.
+
+| Status | Condition |
+|---|---|
+| `200` | New access + refresh cookies set. |
+| `401` | `{"error":"no_credentials"}` when there is no refresh cookie at all (a visitor who never signed in; the web app then sends them to sign in without saying the session expired). `{"error":"session_expired"}` / `session_revoked` / `session_invalid` for an expired or invalid refresh cookie, a session that is not found, revoked or inactive (cookies cleared). |
+| `403` | Cross-origin request (`Origin`/`Referer` check failed). |
+| `405` | Non-POST method. |
+| `409` | `{"error":"session_changed","code":"session_changed"}`: the refresh cookie belongs to a session other than the one named in `X-Crewship-Session`. Nothing is rotated and the cookies stay as they are. |
+| `500`, `503` | Sessions store unreachable or token-mint failure (cookies preserved so the client can retry). |
+
+### One sign-in at a time
+
+All tabs of a browser share its cookies. If two of them sign in at the same time, the answer that arrives last must not decide who the browser is. The web app therefore names a slot with every `POST /api/auth/callback/credentials` and `POST /api/v1/bootstrap`:
+
+```json
+{ "sign_in": { "slot": "<32 random bytes, base64url>", "n": 0, "attempt": "<32 random bytes, base64url>" } }
+```
+
+The browser makes `slot` once for each server address and keeps it in IndexedDB. It is a secret of that browser; the server stores only its SHA-256. `n` counts the browser's sign-ins. `attempt` is a new secret for each sign-in; the server stores its SHA-256 as well. A sign-in that is accepted moves the number by one and ends the session the slot named before, in one transaction with the new session.
+
+| Status | Condition |
+|---|---|
+| `409` | `{"code":"sign_in_superseded","n":3}`: another sign-in of this browser came first. No session was opened and no cookie was set. The next sign-in starts from `n`. The password was right, so this does not count as a failed attempt; the request limit still applies. |
+| `409` | `{"code":"sign_in_page_outdated"}`: a browser signed in without a slot, which a page opened before an upgrade does. Reload the page. The password was not checked. |
+| `400` | The slot or the attempt is not 32 bytes, or `n` is not a number from 0. |
+| `503` | The sign-in could not be decided. It opened no session and set no cookie. Try again. |
+
+`POST /api/auth/signin/withdraw` with `{"slot":"…","n":4,"attempt":"…"}` ends the session of exactly the attempt that moved the slot to `n`. The page uses it when the browser's data was removed before the answer came. It reads and clears no cookie, and it answers `200` also when there is nothing left to end, so it can be repeated. `503` means that it is not confirmed: the page stays covered and offers to send the same request again. If that tab is closed before, the session stays until the next sign-in or sign-out in that browser.
+
+What this does not cover:
+
+- A request without a slot and without the headers browsers send (`Origin`, `Referer`, `Sec-Fetch-Site`, `Sec-Fetch-Mode`) is accepted as before, and nothing orders it against other sign-ins. Scripts and the CLI sign in this way. The missing headers do not prove that a script sent it.
+- The order is kept in the server's database. After a restore, or on a new server at the same address, the first sign-in of a browser may be asked for again, and the order of sign-ins from before is not known.
+- A copied browser profile has the same slot. Signing in to one copy signs the other out.
+
+For `POST /api/v1/bootstrap`, a slot that moved meanwhile does not undo the new account. The answer carries `"session_pending": true`, and the owner signs in.
+
+### Which session a page is for
+
+All tabs of a browser share its cookies. When another tab signs in, a page that is still open would send its requests under the new session. To prevent that, `GET /api/auth/session` returns a `session_tag`, and the page sends it back in the `X-Crewship-Session` header.
+
+If the tag does not match the session in the cookie, the server answers `409` with `{"error":"session_changed","code":"session_changed"}` before it reads or changes anything. The answer carries `X-Crewship-Session: changed`, which tells it from any other conflict. Do not refresh or repeat the request. Read `GET /api/auth/session` again and continue as the person it names.
+
+The web app sends the header with requests to its own address. It does not send it to a server at another address, and it does not send it over WebSocket connections, which use a short-lived ticket of the page's session instead. Without the header the server checks only the cookie. A request with a bearer token names its account itself and is not affected.
+
+- The tag stays the same for the whole session, also after a token refresh and a server restart. It differs for every sign-in, also of the same account, and changes when `NEXTAUTH_SECRET` changes.
+- It is not a credential. It cannot be used to sign in and does not contain the session ID.
+- Requests without the header are not checked. API requests with an `Authorization` header are not checked either; `POST /api/auth/token/refresh` and `POST /api/auth/signout` use only the cookies and always check the header.
+- Refresh and sign-out check the access and the refresh cookie. If either names another session, the answer is `409` and nothing changes. When the cookies name no session, signing out succeeds.
+- Sign-out answers `503` and keeps the cookies when the session could not be ended. Send the request again.
+- A refresh without the header ends both sessions when the two cookies name different sessions that are still valid. The answer is `401`, and the person signs in again.
+
+Signing in ends the session the same browser had before, also when it is the same account. Sessions in other browsers and devices continue.
+
+### `GET /api/auth/error`
+
+NextAuth error redirect target. Echoes the `?error=` query value back as JSON (defaulting to `Default` when absent) so the login UI can render a human-readable message.
+
+**Auth:** none.
+
+**Response:** `200 OK`
+
+```json
+{ "error": "CredentialsSignin", "message": "Authentication error: CredentialsSignin" }
+```
+
+---
+
+## First-admin setup
+
+### `POST /api/v1/bootstrap`
+
+When the database has no users, server startup writes a fresh one-time code to `bootstrap-token` in the installation data directory. The file has mode `0600`. Use the 64 hexadecimal characters on its first line as `setup_token` in the JSON body alongside `full_name`, `email` and `password`. Use HTTPS for remote setup. Keep the code out of URLs, logs and command arguments.
+
+The code expires after 30 minutes by default. `CREWSHIP_BOOTSTRAP_WINDOW` sets a different positive duration. An operator can restart the server to replace the code on an empty installation. The server checks its lifetime again after taking the database write lock. A transaction that rolls back leaves the code usable until it expires.
+
+| Status | Condition |
+|---|---|
+| `201` | The first owner and workspace were created. The response includes `user_id`, `email`, `workspace_id` and a private `cli_token`. |
+| `200` | Setup committed but the browser session could not be issued. When `session_pending` is true, sign in with the new account. |
+| `400` | The JSON body or account details are invalid. |
+| `403` | The setup code is missing or incorrect. |
+| `410` | A user already exists or the setup code has expired. |
+| `503` | The server could not check the installation or make a private setup code available. Check the installation and restart the server. |
+
+## Email/password signup
+
+### `POST /api/v1/auth/signup`
+
+Create a new user, their starter workspace, and the OWNER workspace
+membership in a single transaction. Off by default — enable with
+`CREWSHIP_ALLOW_SIGNUP=true` at startup. On a closed instance
+(default), the endpoint returns `403` with the env-var name in the
+error message.
+
+<Warning>
+  **Contract change (2026-07):** this endpoint no longer answers `409
+  Email already registered`, no longer returns the new account's `id`,
+  and no longer sets a session cookie. All three told an
+  unauthenticated caller whether an address has an account here, which
+  made signup an email-enumeration oracle. A brand-new address and one
+  that already exists now get byte-identical responses. Clients must
+  send the user to `/login` afterwards instead of assuming a session.
+</Warning>
+
+**Request body:**
+
+```json
+{
+  "full_name": "Alice Chen",
+  "email": "alice@example.com",
+  "password": "correct-horse-battery-staple"
+}
+```
+
+| Field | Rule |
+|-------|------|
+| `full_name` | Min 2 characters. |
+| `email` | Must match the server's basic email regex. |
+| `password` | Min 8 characters. |
+
+**Response:** `202 Accepted`, with the same body whether the account was
+created or the address already had one:
+
+```json
+{
+  "ok": true,
+  "message": "If that email address isn't already registered, the account has been created. Sign in at /login to continue."
+}
+```
+
+No session cookie is set — sign in at `POST /api/auth/callback/credentials`
+(or the `/login` page) once the account exists. When the address was
+already taken, nothing is written and the owner gets an "someone tried
+to sign up with your email" notice, if a mailer is configured
+(`RESEND_API_KEY`); otherwise the attempt is only logged, with the
+address hashed.
+
+| Status | Condition |
+|--------|-----------|
+| `400` | Field fails one of the validation rules above. |
+| `403` | Signup is disabled (`CREWSHIP_ALLOW_SIGNUP` is unset/false) or first-admin setup is pending. |
+| `500` | Server-side failure (DB unreachable, bcrypt error). Not existence-dependent — a duplicate address never produces a `500`. |
+
+<Note>
+  Signup returns no account id, and there is deliberately no endpoint
+  that maps an arbitrary email to one — that would re-open this same
+  oracle behind an `OWNER`/`ADMIN` gate. To put someone in your
+  workspace when the address is all you have, create a [workspace
+  invitation](/api-reference/workspaces#create-invitation) first: signup
+  redeems only the presented matching invitation proof inside the same
+  transaction that creates the account, so the new user lands in the
+  inviting workspace at the invited role — and gets no workspace of their
+  own. Only a signup with no usable presented invitation gets a default workspace, as its OWNER. `POST
+  /api/v1/workspaces/{workspaceId}/members` takes a `user_id` and an
+  optional `role`, never an address, and only from an instance administrator.
+</Note>
+
+<Note>
+  Only [`POST /api/v1/bootstrap`](#first-admin-setup) can create the first OWNER, regardless of `CREWSHIP_ALLOW_SIGNUP`. Public signup requires an initialized installation. Most production deployments leave signup off and onboard via [device pairing](#device-pairing) or direct admin invites.
+</Note>
+
+---
+
+## Google sign-in
+
+Google sign-in is deliberately disabled. Redirect and callback routes are not
+registered, even if `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` remain set.
+Current browser login and the CLI do not support Google sign-in. The status
+endpoint remains as compatibility metadata for older clients; it cannot
+start or enable authentication.
+
+### `GET /api/v1/auth/google/status`
+
+Retained compatibility probe. It always returns a definite disabled status.
+
+**Auth:** none.
+
+**Response:** `200 OK`
+
+```json
+{ "enabled": false }
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `enabled` | boolean | Always `false`, regardless of Google client configuration. |
+
+### `GET /api/v1/auth/google/redirect`
+
+Not registered. Requests return `404`; this historical URL does not start an
+OAuth flow.
+
+### `GET /api/v1/auth/google/callback`
+
+Not registered. Requests return `404`; this historical URL does not exchange
+codes or create users or sessions.
+
+---
+
+## Device pairing
+
+A device-code flow (RFC 8628 in spirit) that hands a Crewship session to a locally-installed CLI without copy-pasting a long token. The UI calls `/pair/start` to mint a human-typeable code, polls `/pair/poll` for status, and the CLI on the operator's machine exchanges the same code at `/pair/redeem` for a long-lived CLI token. Codes are 8 chars of Crockford-ish base32 (no `0/O/1/I/L`) formatted as `XXXX-XXXX`, 10-minute TTL.
+
+### `POST /api/v1/auth/pair/start`
+
+A bearer token with limited scopes receives `403`: a pairing code must not mint a successor with wider authority. Sign in interactively to pair a CLI.
+
+Mint a new pairing code bound to the authenticated browser session. CLI-token authentication cannot start pairing.
+
+**Auth:** required.
+
+**Request body** (optional):
+
+```json
+{ "adapter_hint": "CLAUDE_CODE" }
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `adapter_hint` | string | Optional. `[A-Z_0-9]` up to 32 chars; anything else is stripped. Telemetry-only -- the backend never routes on it. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "code": "K3F9-X2NM",
+  "expires_at": "2026-05-20T08:50:00Z"
+}
+```
+
+### `GET /api/v1/auth/pair/poll`
+
+UI polls this every ~2s while showing the code to the user. The row is reported as `expired` when (a) the code doesn't exist, (b) it belongs to a different user, or (c) the TTL has passed -- the three cases are indistinguishable on purpose so `/poll` cannot enumerate other users' codes.
+
+**Auth:** required.
+
+**Query parameters:**
+
+| Param | Type | Description |
+|---|---|---|
+| `code` | string | Required. The code returned by `/pair/start`. Case- and dash-insensitive. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "status": "pending",
+  "adapter_hint": "CLAUDE_CODE",
+  "expires_at": "2026-05-20T08:50:00Z"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `status` | string | One of `pending`, `consumed`, `expired`. |
+| `adapter_hint` | string? | Echo of the hint stored on `/start`. Omitted when empty. |
+| `expires_at` | string | RFC3339. |
+
+### `POST /api/v1/auth/pair/redeem`
+
+The CLI calls this from the operator's machine to exchange the code for a fresh `cli_tokens` row. **Unauthenticated by design** -- the code IS the credential. Single-use (the UPDATE filters on `status='pending'` so two concurrent redeems can't both win), 10-min TTL, and the route sits on the per-IP auth rate limit. Wrong codes are also capped per client: after 10 invalid codes in 10 minutes from one IPv4 address or IPv6 /64, the client gets `429` until the window ends.
+
+The source session must still belong to the same active account at redemption. Logout and session revocation invalidate outstanding codes. Legacy codes without a recorded source session are rejected; request a new code in the browser. The CLI token, once issued, has its own lifecycle.
+
+**Auth:** none.
+
+**Request body:**
+
+```json
+{
+  "code": "K3F9-X2NM",
+  "adapter_hint": "CLAUDE_CODE"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `code` | string | Required. The pairing code, case- and dash-insensitive. |
+| `adapter_hint` | string | Optional. Same `[A-Z_0-9]≤32` sanitisation as `/start`. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "cli_token": "crewship_cli_3f9a4d2b8e7c1f5a0d6b9e2c4f8a1d3b5e7c9f1a2b4d6e8f0a1c3e5d7b9f0a1c",
+  "user_id": "u_01HVY...",
+  "email": "petra@example.com"
+}
+```
+
+| Status | Condition |
+|---|---|
+| `400` | Invalid JSON, missing/normalised code, unknown code, status not `pending`, TTL expired, suspended account, or missing, revoked, expired or invalid source session. |
+| `429` | Too many invalid pairing codes from this client. Wait a few minutes, then start a new pairing. |
+| `500` | DB read/write failure (token is not minted on error). |
+
+---
+
+## Active session management
+
+The Settings → Sessions UI uses these endpoints to show the user every device currently signed in, with a "revoke" button per row. Revoking the caller's own session is allowed; the frontend handles the resulting 401 by hard-redirecting to `/login`.
+
+### `GET /api/v1/auth/sessions`
+
+Lists the caller's active (non-revoked) sessions, newest-active first.
+
+**Auth:** required.
+
+**Response:** `200 OK`
+
+```json
+[
+  {
+    "id": "sess_01HVZ...",
+    "created_at": "2026-05-20T07:55:14Z",
+    "last_used_at": "2026-05-20T08:31:02Z",
+    "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)",
+    "ip": "203.0.113.42",
+    "is_current": true
+  }
+]
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | `user_sessions.id`. Pass back to `/revoke`. |
+| `created_at` | string | RFC3339. |
+| `last_used_at` | string | RFC3339, refreshed by the auth middleware on every authenticated request. |
+| `user_agent` | string | Captured at session create. Omitted when empty. |
+| `ip` | string | Client IP recorded at session create. Omitted when empty. |
+| `is_current` | boolean | `true` for the session backing this very request -- the UI uses this to add a "this device" badge and warn before revoking. |
+
+### `POST /api/v1/auth/sessions/{id}/revoke`
+
+Flips `revoked_at` on a single session owned by the caller. The 404 path covers both "doesn't exist" and "doesn't belong to you" so callers can't enumerate other users' session ids by guessing.
+
+**Auth:** required.
+
+**Path parameters:**
+
+| Param | Description |
+|---|---|
+| `id` | `user_sessions.id` from the list endpoint. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "ok": true,
+  "id": "sess_01HVZ...",
+  "is_current": false
+}
+```
+
+| Status | Condition |
+|---|---|
+| `400` | Empty `id`. |
+| `404` | Session doesn't exist or belongs to a different user. |
+| `500` | DB error during the revoke write. |
+
+---
+
+## CLI tokens
+
+Long-lived bearer tokens used by `crewship` CLI invocations and CI agents. Tokens are minted once, only the SHA-256 hash is stored, and the raw value is returned exactly once in the `create` response -- the rest of the surface returns metadata only.
+
+Token format: `crewship_cli_` + 64 hex chars (32 random bytes, 256-bit entropy). ADMIN-tier tokens carry the `crewship_admin_` prefix instead. `IsCLIToken` is the helper the auth middleware uses to detect either prefix before falling through to JWE validation.
+
+### `POST /api/v1/auth/cli-token`
+
+Mints a new token for the calling user. A bearer token with limited scopes cannot create another token or a pairing code and receives `403`; sign in to Settings to create one. Trusted full-role credentials (omitted/empty scopes or `*`) retain self-service token creation. Guest accounts require a verified interactive session.
+
+**Auth:** required.
+
+**Request body** (optional):
+
+```json
+{
+  "name": "ci-runner",
+  "tier": "STANDARD",
+  "expires_in_seconds": 86400,
+  "scopes": ["agents:write"]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | Optional. Defaults to `"CLI token"`. Free-form label rendered in the Settings list. |
+| `tier` | string | Optional. `STANDARD` (default) or `ADMIN`. `STANDARD` tokens never expire unless `expires_in_seconds` is given; `ADMIN` tokens are OWNER-only, HMAC-signed, and default to a bounded lifetime (capped server-side). |
+| `expires_in_seconds` | integer | Optional. TTL in seconds from issue time. `0`/omitted means "tier default" (STANDARD: no expiry; ADMIN: the server's default ADMIN lifetime, clamped to the 7-day ADMIN max). An explicit ADMIN TTL below 60s is **rejected with `400`**, not floored. |
+| `scopes` | string[] | Optional. Narrows the token below the caller's full workspace role. Empty list = full role (historical behaviour). Each entry must be a known `resource:action` scope (e.g. `agents:write`, `crews:write`, `workspace:admin`, or wildcards `*` / `agents:*`); an unknown scope is `400`, a scope exceeding the caller's role is `403`. A narrowed token changes pages, page folders and their documents only with `pages:write`, also those its owner owns. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "token": "crewship_cli_3f9a4d2b8e7c1f5a0d6b9e2c4f8a1d3b5e7c9f1a2b4d6e8f0a1c3e5d7b9f0a1c",
+  "id": "clt_01HVZ...",
+  "name": "ci-runner",
+  "tier": "STANDARD",
+  "created_at": "2026-05-20T08:31:02Z"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `token` | string | The raw bearer token. Returned exactly once. |
+| `id` | string | `cli_tokens.id`. |
+| `name` | string | The label (defaults to `"CLI token"`). |
+| `tier` | string | Always present — `STANDARD` or `ADMIN`, echoing the resolved tier. |
+| `created_at` | string | RFC3339 issue time. |
+| `expires_at` | string? | RFC3339 expiry. Present only when the token has one (any ADMIN token, or a STANDARD token with `expires_in_seconds` set). |
+| `scopes` | string[]? | Echo of the normalised scope list. Present only when a non-empty `scopes` was supplied. |
+
+<Warning>
+  The `token` field is the **only** time the raw value leaves the server. Store it immediately -- there is no recovery path. Lost tokens must be revoked and replaced.
+</Warning>
+
+### `GET /api/v1/auth/cli-token/validate`
+
+Confirms the current request's CLI token (the `Authorization: Bearer ...` header) is valid.
+
+**Auth:** required (call this with the token you want to verify).
+
+**Response:** `200 OK`
+
+```json
+{
+  "valid": true,
+  "user_id": "u_01HVY...",
+  "user_email": "petra@example.com"
+}
+```
+
+A revoked or unknown token never reaches this handler -- the auth middleware rejects with `401` before dispatch.
+
+### `GET /api/v1/auth/cli-tokens`
+
+Lists all CLI tokens belonging to the calling user, newest first. The plaintext is never returned.
+
+**Auth:** required.
+
+**Response:** `200 OK`
+
+```json
+{
+  "data": [
+    {
+      "id": "clt_01HVZ...",
+      "name": "ci-runner",
+      "tier": "STANDARD",
+      "created_at": "2026-05-20T08:31:02Z",
+      "last_used_at": "2026-05-20T08:42:15Z"
+    },
+    {
+      "id": "clt_01HVX...",
+      "name": "pair-claude_code",
+      "tier": "STANDARD",
+      "created_at": "2026-05-19T14:02:11Z",
+      "revoked_at": "2026-05-19T19:18:00Z"
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Token id. |
+| `name` | string | Operator-supplied label. Pairing-flow tokens are named `pair[-<adapter_hint>]`. |
+| `tier` | string | Always present — `STANDARD` or `ADMIN`. |
+| `created_at` | string | RFC3339. |
+| `expires_at` | string? | RFC3339 expiry. Present only when the token has one (any ADMIN token, or a STANDARD token created with `expires_in_seconds`). |
+| `last_used_at` | string? | RFC3339 of the last successful auth. Updated asynchronously by `ValidateCLIToken`. Omitted on tokens never used. |
+| `revoked_at` | string? | RFC3339 when `/auth/cli-tokens/{tokenId}` was called. Omitted on still-active tokens. |
+| `scopes` | string[]? | The scopes the token was narrowed to, sorted. Omitted on an unrestricted token, which carries the user's full role. |
+
+### `DELETE /api/v1/auth/cli-tokens/{tokenId}`
+
+Marks a token revoked. Subsequent uses are rejected by the auth middleware (`ValidateCLIToken` returns "CLI token revoked").
+
+**Auth:** required.
+
+**Path parameters:**
+
+| Param | Description |
+|---|---|
+| `tokenId` | `cli_tokens.id` from the list endpoint. |
+
+**Response:** `200 OK`
+
+```json
+{ "status": "revoked" }
+```
+
+| Status | Condition |
+|---|---|
+| `404` | Token doesn't exist or belongs to a different user. |
+| `500` | DB error during the revoke write. |
+
+---
+
+## User profile (self-service)
+
+Every authenticated user can edit their own identity and rotate their own
+password without any workspace role. Both routes read the caller from the
+session (or CLI token) — there is no user id in the path.
+
+### `PATCH /api/v1/users/me`
+
+Update your own profile. **Auth required.**
+
+Currently only `full_name` is editable. Email changes require a
+re-verification flow and are intentionally out of scope; an `email` field
+in the body is ignored.
+
+**Request body:**
+
+| Field | Type | Description |
+|---|---|---|
+| `full_name` | string | 1-100 characters (trimmed). |
+
+**Response:** `200 OK` — `{ "id", "email", "full_name", "avatar_url" }`.
+
+| Status | Condition |
+|---|---|
+| `400` | Missing `full_name`, or length outside 1-100 |
+| `401` | Not authenticated |
+
+### `POST /api/v1/users/me/password`
+
+Change your own password. **Auth required.**
+
+Verifies the current password, stores a fresh bcrypt hash (cost 12), then
+revokes every **other** active session for you (reason `password_change`)
+— the session you called this from stays signed in. CLI-token callers
+have no browser session to preserve, so all browser sessions are revoked.
+
+**Request body:**
+
+| Field | Type | Description |
+|---|---|---|
+| `current_password` | string | Your existing password. |
+| `new_password` | string | At least 8 characters. |
+| `revoke_cli_tokens` | boolean | Optional, default `false`. Also revoke every live CLI token of the account — including the caller's own when it authenticates with one. |
+
+**Response:** `200 OK` — `{ "success": true, "sessions_revoked": <n>, "cli_tokens_revoked": <n> }` (`cli_tokens_revoked` is `0` unless requested).
+
+| Status | Condition |
+|---|---|
+| `400` | `new_password` shorter than 8 chars, or the account has no password set (OAuth-only — use recovery) |
+| `401` | Not authenticated, or `current_password` is incorrect |
+| `423` | This address or browser is locked out of the account after too many wrong guesses |
+| `429` | Per-IP rate limit; this route sits on the strict auth bucket, not the general one |
+
+<Note>
+  **This route is treated as an auth endpoint even though its URL isn't one.**
+  Checking `current_password` answers differently for a right and a wrong
+  guess, so a stolen session could otherwise be spent recovering the password
+  itself — which buys persistence past session revocation, and whatever else
+  the person reused it on. Two controls, both shared with sign-in:
+
+  - it rides the **strict per-IP bucket** (`/api/v1/auth/*`, `/api/v1/bootstrap`)
+    rather than the general API bucket, and unlike the general bucket that one
+    does **not** exempt authenticated CLI tokens;
+  - wrong guesses count toward the **same sign-in lockout** as sign-in. After
+    `login.lockout_threshold` failures (50 by default) from one address or
+    browser, that address or browser is locked out of the account for
+    `login.lockout_duration_sec`. Each repeat doubles the time, up to a day.
+    While locked, this endpoint returns `423`, even for the correct password.
+    Failures from all addresses also fill a per-account bucket that slows
+    further guesses; browsers that signed in before skip that bucket. A
+    successful change clears the counter, and a password change or reset lifts
+    the locks. Both values are tunable (`crewship admin ratelimits`). An
+    administrator can lift a lockout with `crewship admin user unlock <email>`,
+    or on the host with `crewship admin reset-password --local`.
+</Note>
+
+Drive it from the CLI with [`crewship auth passwd`](/cli/auth).
+
+### `POST /api/v1/users/me/avatar`
+
+Upload (or replace) your own avatar. **Auth required.** `multipart/form-data`
+with a single `file` field.
+
+**Request:** multipart body with required `file`; **response:** profile object.
+
+- Max **2 MB**; the content type is sniffed from the bytes and must be
+  **PNG, JPEG, or WebP** (a mismatched or unsupported type is a `400`).
+- The image header is decoded (`image.DecodeConfig`) to reject a file that
+  isn't a real, parseable image, and each side is capped at **4096 px**
+  (decompression-bomb defense) — a corrupt or over-large image is a `400`.
+- **EXIF/metadata is preserved.** The bytes are stored verbatim, so any EXIF
+  (incl. GPS) in a JPEG survives. This is an accepted trade-off for a
+  self-uploaded avatar; stripping would require a full re-encode (and webp
+  re-encode isn't in the Go stdlib). Strip client-side first if that matters.
+- Stored server-side; `avatar_url` is set to the authenticated serve
+  endpoint below (with a `?v=` cache-buster so a replacement refreshes).
+
+**Response:** `200 OK` — the profile object `{ "id", "email", "full_name", "avatar_url" }`.
+
+| Status | Condition |
+|---|---|
+| `400` | Missing `file` field, empty file, over 2 MB, or not a PNG/JPEG/WebP |
+| `401` | Not authenticated |
+| `503` | Avatar storage is not configured on this instance |
+
+### `DELETE /api/v1/users/me/avatar`
+
+Clear your avatar back to initials. **Auth required.** Removes the stored
+file (if any) and sets `avatar_url` to `null`. **Response:** `200 OK` — the
+profile object.
+
+**Request:** no body. **Status:** `200` success; `401` not authenticated; `500`
+storage/delete failure.
+
+### `GET /api/v1/users/{id}/avatar`
+
+Stream a user's avatar bytes with the correct `Content-Type`. **Auth
+required** — any signed-in user may fetch a member's avatar (rosters render
+each other); an unauthenticated request is `401`. `404` when the user has no
+uploaded avatar. This is the URL `avatar_url` points at after an upload.
+
+**Request:** no body. **Response:** raw avatar bytes. **Status:** `200` success;
+`401` unauthenticated; `404` no avatar.
+
+Drive avatars from the CLI with [`crewship auth avatar`](/cli/auth).
+
+---
+
+## Password recovery
+
+Email-based recovery for users who don't have shell access to the box. Admins should prefer `crewship admin reset-password --local` -- it writes directly to the database file on the host and doesn't require a mailer.
+
+The mailer transport is wired at startup from `RESEND_API_KEY` + `RESEND_FROM`. The reset link is built from `CREWSHIP_PUBLIC_URL` (a validated `http(s)://host` value parsed once at boot). When the public URL is unset or malformed, `/forgot` silently no-ops -- without it there's no safe way to build a link that isn't `Host`-header-injection-controllable.
+
+### `POST /api/v1/auth/forgot`
+
+Issues a single-use, 30-min reset token if the email matches a user **and** a mailer transport is configured. Always returns `200` with the same JSON body regardless -- the endpoint cannot be used to enumerate accounts. The server answers before it looks up the account or sends the mail. It sends at most 5 reset mails per account per hour, at least one minute apart; further requests get the same answer and no mail.
+
+**Auth:** none.
+
+**Request body:**
+
+```json
+{ "email": "petra@example.com" }
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "ok": true,
+  "message": "If an account exists for that email and email is configured on this server, a reset link has been sent. Self-hosted administrators without email configured should run `crewship admin reset-password` on the server."
+}
+```
+
+The response body is byte-for-byte identical for "no such email", "mailer disabled", "public URL unset", and a successful send -- the only signal a successful send happened is the user receiving the email.
+
+### `POST /api/v1/auth/reset`
+
+Consumes the reset token and sets a new password. The token row is burned inside a transaction (race-protected: two concurrent calls with the same token serialise on the DELETE, only one wins). On success, **every** active session and **every** live CLI token of the user are revoked, so neither a stolen cookie nor a token minted under the old password outlives the reset. Password, sessions, tokens (each with an `auth.cli_token_revoked` entry) and the `auth.password_reset` audit entry (`cli_tokens_revoked` count in its metadata) commit in one transaction; open streams authenticated by those credentials close after the commit. Setting the password, by reset, password change or host-side recovery, also ends every other outstanding reset and setup link for the account. A setup link for an account that is already claimed is refused with `400` and spent.
+
+**Auth:** none -- the token IS the credential.
+
+**Request body:**
+
+```json
+{
+  "token": "EXAMPLE_64_HEX_PASSWORD_RESET_TOKEN_NOT_REAL",
+  "new_password": "correct horse battery staple"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `token` | string | Required. The raw 32-byte hex token from the email link. Server compares its SHA-256 against `verification_tokens.token`. |
+| `new_password` | string | Required. Minimum 8 characters. Hashed with bcrypt (cost 12) before storage. |
+
+**Response:** `200 OK`
+
+```json
+{ "ok": true }
+```
+
+| Status | Condition |
+|---|---|
+| `400` | Invalid JSON, missing token, password shorter than 8 chars, unknown/expired token, or token already consumed by a parallel call. |
+| `500` | bcrypt failure, DB error, **or** session revocation failed after the password write committed (the body explains the user must retry login; the password was updated). |
+
+<Note>
+  Password reset is one of the few endpoints where a 500 with a non-generic message is intentional: if the password write commits but session revocation fails, leaving the user with valid old cookies would silently undo the security purpose of the reset. The 500 forces an admin-visible log entry.
+</Note>
+
+---
+
+## See also
+
+- [Internal API](/api-reference/internal) -- the NextAuth-compatible `/api/auth/*` surface used by the browser session cookie flow.
+- [Security overview](/security/rbac) -- how the session token feeds into RBAC.
+- [`crewship login`](/cli/login) -- CLI commands that consume `/pair/start` + `/pair/redeem` and store the resulting token in `~/.crewship/cli-config.yaml`.
+
+## Invitation handoff
+
+`POST /api/v1/auth/signup` accepts optional `invitation_token` alongside `full_name`, `email` and `password`. A new account redeems only that matching unexpired invitation; no token means ordinary standalone signup. Existing-account signup remains a no-op with the same generic `202` response.
+
+`POST /api/v1/auth/invitation/accept` requires authentication and an unrestricted credential. Body: `{"token":"<invitation-token>"}`. It checks the inviter's live trusted issuance authority, the live account email, the invitation's email, current workspace, expiry and pending state transactionally. Returns `200 {"ok":true}` on acceptance or same-account no-op retry; `401` unauthenticated, `403` narrowed credential, `400` malformed request, `404` unavailable invitation, `409` existing membership with a different role or a lost claim. Without a token, `{"invitation_id":"<id>"}` accepts an invitation that an instance administrator approved, or one for a verified address. `GET /api/v1/auth/invitations` lists those. Every other invitation answers `404`, so the reply never tells whether one exists. Membership and token consumption commit together. This endpoint never changes an existing member's role. A pending Guest invitation first returns `400` with `code: guest_confirmation_required`; accepting its account-wide restriction requires an explicit retry body `{"token":"<invitation-token>","confirm_account_restriction":true}`. No membership or grants are installed before that confirmation. Confirmation does not override administrator protection: an account with OWNER or ADMIN membership anywhere returns `409` with `code: guest_administrator_conflict`; use a separate account. A matching Guest proof whose resources or issuer authority changed returns `409` with `code: invitation_changed`. Signup rolls back the new account in that case and displays the server's request-for-a-new-invitation message. Invitation creation, reissue, withdrawal and first acceptance append workspace-scoped journal entries in the same transaction as the state change. Entries identify the acting user and invitation, and acceptance identifies its subject user; they never contain the proof, stored digest or email. A same-account no-op retry does not append another acceptance entry. An audit write failure rolls back the invitation and membership changes. After acceptance, same-account retries are no-op success even if the invitation later expires; removed membership, suspended account, changed email or deleted workspace cannot be restored by retrying.
+
+
+Guest accounts can create their own normal CLI token from a verified browser or
+password-login session. The token retains the account-wide Guest ceiling and
+current object grants. The Guest token-creation entrypoint refuses CLI bearer
+authentication, so a narrower bearer cannot mint a wider successor. A Guest's
+CLI token stops working 24 hours after it was issued, whatever expiry was asked
+for, and a Guest cannot use the ADMIN tier. When a Guest's last membership is
+removed, the account is suspended and every session and CLI token ends. Only an
+instance administrator can reactivate it. Existing
+OWNER-tier and explicit-scope checks remain in force.

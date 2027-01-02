@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Shop this morning",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#C93A62"
+  },
+  "screens": [
+    {
+      "id": "today",
+      "title": "Today",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Good morning. The lamp is almost gone.",
+          "subtitle": "Orders, stock and questions from yesterday, ready before you open."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "orders",
+                  "type": "metric",
+                  "label": "Orders yesterday",
+                  "source": {
+                    "collection": "day",
+                    "document": "yesterday"
+                  },
+                  "fields": {
+                    "value": "orders",
+                    "delta": "change"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "revenue",
+                  "type": "metric",
+                  "label": "Revenue",
+                  "source": {
+                    "collection": "day",
+                    "document": "yesterday"
+                  },
+                  "fields": {
+                    "value": "revenue"
+                  },
+                  "unit": "€"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "returns",
+                  "type": "metric",
+                  "label": "Returns",
+                  "source": {
+                    "collection": "day",
+                    "document": "yesterday"
+                  },
+                  "fields": {
+                    "value": "returns",
+                    "delta": "returns_change"
+                  },
+                  "good": "down"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "attention",
+          "type": "cards",
+          "title": "Needs you",
+          "source": {
+            "collection": "attention",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "what",
+            "subtitle": "why",
+            "text": "next",
+            "status": "status",
+            "state": "state"
+          }
+        },
+        {
+          "id": "week",
+          "type": "chart",
+          "kind": "bar",
+          "title": "Orders in the last seven days",
+          "source": {
+            "collection": "week",
+            "sort": "order"
+          },
+          "label": "day",
+          "series": [
+            {
+              "field": "orders",
+              "name": "Orders"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stock",
+      "title": "Stock",
+      "blocks": [
+        {
+          "id": "stock-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What sells and what is left"
+        },
+        {
+          "id": "products",
+          "type": "table",
+          "title": "Products yesterday",
+          "source": {
+            "collection": "products",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "name",
+              "label": "Product"
+            },
+            {
+              "field": "sold",
+              "label": "Sold",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "price",
+              "label": "Price in €",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "stock",
+              "label": "In stock",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "days",
+              "label": "Days left",
+              "format": "number",
+              "align": "right"
+            }
+          ]
+        },
+        {
+          "id": "stock-note",
+          "type": "section",
+          "title": "How the crew counts",
+          "blocks": [
+            {
+              "id": "stock-note-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "Days left is the stock divided by what sold yesterday, rounded down."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "questions",
+      "title": "Questions",
+      "blocks": [
+        {
+          "id": "questions-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Answers ready to send"
+        },
+        {
+          "id": "answers",
+          "type": "table",
+          "title": "Customer questions",
+          "source": {
+            "collection": "questions",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "customer",
+              "label": "Customer"
+            },
+            {
+              "field": "question",
+              "label": "Question"
+            },
+            {
+              "field": "answer",
+              "label": "Prepared answer"
+            },
+            {
+              "field": "state",
+              "label": "State"
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The company, the people and all numbers on this page are made up. An agent writes the answers, a person sends them."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

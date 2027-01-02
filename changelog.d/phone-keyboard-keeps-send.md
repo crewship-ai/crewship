@@ -1,0 +1,1 @@
+- **On a phone, Send, Continue and Create stay above the on-screen keyboard.** The chat's message box, the forms for new things and the chat's side panel used to end behind the keyboard while you typed.

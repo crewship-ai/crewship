@@ -1,0 +1,1 @@
+- Operators can cap simultaneous environment builds and set memory and CPU limits for temporary install containers.

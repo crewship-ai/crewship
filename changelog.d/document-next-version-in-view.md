@@ -1,0 +1,2 @@
+- **An open PDF, drawing or design no longer loads twice when the agent saves a new version.** The document stays in view, and a line says what the agent changed.
+- **Share offers the version you are looking at,** not one that is still loading behind it.

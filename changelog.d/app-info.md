@@ -1,0 +1,1 @@
+- **Apps can explain themselves.** A number, chart, table, list or section of an App can carry a short note that opens from a button beside its title. The demo has a new App, "Crewship, explained", which uses it to describe every part of Crewship, where data comes from and what is not there yet.

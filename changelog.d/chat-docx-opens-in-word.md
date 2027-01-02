@@ -1,0 +1,1 @@
+- **Word files open in Word.** A `.docx` or `.doc` attached in a chat now opens in Word as the chat's own document instead of a text preview, and a Word file shared with the crew opens as the crew's Word document. Word's own engine converts the file; a file it can't read says so and nothing is made.

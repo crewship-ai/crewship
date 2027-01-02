@@ -1,0 +1,1 @@
+- **Local account recovery shows the selected email and account ID before changing the password.** Password resets, session listings, session invalidation and role changes honor the exact spelling of older addresses. If several addresses match and none matches exactly, the command explains how to select one.

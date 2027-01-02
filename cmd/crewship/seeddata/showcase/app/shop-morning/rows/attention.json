@@ -1,0 +1,41 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Desk lamp ends in five days",
+        "why": "6 sold yesterday, 34 left in stock",
+        "next": "An order for 120 more pieces is prepared.",
+        "status": "Approve",
+        "state": "critical"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "Oak shelf has a wrong price",
+        "why": "€ 64 in the shop, € 69 in the price list",
+        "next": "Say which one is right and the crew fixes the other.",
+        "status": "Decide",
+        "state": "warning"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "what": "Two reviews mention the packaging",
+        "why": "Linen cushion",
+        "next": "The summary is ready for your supplier.",
+        "status": "Take a look",
+        "state": "warning"
+      }
+    }
+  ]
+}

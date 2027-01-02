@@ -1,0 +1,535 @@
+---
+title: "Backup Commands"
+description: "Admin-only backup and restore — create, inspect, verify, restore, rotate, and unlock encrypted workspace / crew bundles."
+icon: "database-backup"
+stability: stable
+tag: Stable
+---
+
+# crewship backup
+
+Create, list, inspect and restore workspace / crew backups. This page is
+the flat flag reference; for the conceptual overview (bundle layout, lock
+semantics, encryption chain, admin UI, instance-scope details) see the
+[Backup & Restore guide](/guides/backup).
+
+```bash
+crewship backup <subcommand> [flags]
+```
+
+<Note>
+  Every subcommand that talks to the server requires the **OWNER** or
+  **ADMIN** role on the target workspace, or an instance administrator —
+  other roles are refused. The commands name the workspace explicitly
+  (`--workspace`, or the configured one), so an instance administrator works
+  on any workspace without being a member of it:
+  `crewship backup list --workspace lab`. `convert` works offline on a bundle
+  file.
+</Note>
+
+## Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `create` | Create a new backup bundle. |
+| `list` | List bundles in the server's default backups directory (`$CREWSHIP_DATA_DIR/backups`, or `~/.crewship/backups` if unset). |
+| `download` | Stream a backup bundle from the server to disk. |
+| `inspect` | Show the manifest of a bundle without decrypting the payload. |
+| `verify` | Check the bundle SHA-256 and, for an unencrypted bundle, that the payload's per-table row counts match the manifest — without restoring. |
+| `restore` | Restore a workspace or crew from a bundle. |
+| `rotate` | Apply retention with `--keep-last` as a minimum and `--keep-days` for older bundles. |
+| `delete` | Remove a single bundle from disk. |
+| `status` | Show the active advisory lock for this workspace. |
+| `unlock` | Force-release a stale advisory lock (emergency only). |
+| `self-test` | Run the backup canary round-trip on a crew (admin diagnostic). |
+| `metrics` | Show process-lifetime backup counters (instance administrators only). |
+| `convert` | Convert an older bundle to the current format (offline, no server or role needed; the original is never modified). |
+| `drill` | Test-restore an instance bundle in a throwaway directory and check it (offline); `--post` records the result. |
+
+---
+
+## `crewship backup create`
+
+Produce a new AGE-encrypted `.tar.zst` bundle for a workspace or crew.
+
+Exit code `10` means the file was written with gaps. Read `incomplete` in the
+receipt. This applies to every reported gap, including missing files. Older servers
+that omit this field cannot report these gaps. The command `crewship admin instance backups check` also exits `10`
+when verification succeeds with gaps listed in `absent`. A failed check
+takes precedence. For `service_volume_missing`, keep a
+[separate consistent export](/guides/backup#ordinary-service-volumes) for
+each named service volume. The `--recover-services` option retries maintenance
+and cannot supply those files.
+
+```bash
+crewship backup create --scope=workspace
+crewship backup create --scope=crew --crew dev-team
+crewship backup create --scope=workspace --recipient age1ql3z7hjy54...
+crewship backup create --scope=workspace --use-keyring
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--scope` | `string` | `workspace` | Backup scope: `workspace` or `crew`. |
+| `--crew` | `string` | | Crew slug or ID (required when `--scope=crew`). |
+| `--no-encrypt` | `bool` | `false` | Refused: every new backup is encrypted. Kept so an old script gets a clear error. |
+| `--passphrase-file` | `string` | | Read the passphrase from a file instead of prompting. |
+| `--use-keyring` | `bool` | `false` | Cache and reuse the passphrase via `~/.crewship/backup-keyring.enc`. |
+| `--recipient` | `string` | | age public key for asymmetric encryption: classic (`age1…`) or post-quantum (`age1pq1…`, the `age-keygen` default from age v1.4). |
+| `--output` | `string` | `<data dir>/backups` | Override the output directory on the server. |
+| `--recover-services` | `bool` | `false` | Retry selected interrupted quota service maintenance after prior producer and writer leases expire. |
+
+`--recipient` is mutually exclusive with `--passphrase-file`. Recipient mode
+keeps the bundle confidential, but it does not prove who made it: anyone with
+the public key can seal a bundle to it. See
+[Asymmetric encryption](/guides/backup#asymmetric-encryption). `--no-encrypt`
+is refused before anything reaches the server: vault secrets stay sealed, but
+agent home folders inside a bundle can hold credentials the vault never sealed (`~/.aws`, `~/.ssh`, tool logins), so a plaintext bundle would be a plaintext copy of them.
+
+A workspace bundle also carries the sources, artifacts and Git checkpoints
+behind any [custom Page applications](/guides/pages#custom-applications) as a
+`page-projects/` section, and a restore refuses the bundle as incomplete when
+the rows reference one it does not hold — see the
+[bundle layout](/guides/backup#bundle-layout).
+
+The CLI prompts twice for a passphrase to guard against typos. In a
+non-interactive session without `--passphrase-file` / `--use-keyring`,
+a single line is read from stdin.
+
+---
+
+## `crewship backup list`
+
+List bundles on disk for the current workspace's default backup
+directory.
+
+```bash
+crewship backup list
+```
+
+**Output columns:** FILE, SCOPE, SIZE, ENCRYPTED, FORMAT, CREATED_AT.
+
+---
+
+## `crewship backup download`
+
+Stream a backup bundle from the server's backup directory to a local
+file. The argument is the bundle's full path as returned by
+[`backup list`](#crewship-backup-list). Used when the bundle lives on
+the server (e.g. nightly create on a remote instance) and you need a
+local copy before [`restore`](#crewship-backup-restore).
+
+```bash
+crewship backup download /var/crewship/backups/crewship-workspace-acme-2026-05-27.tar.zst
+crewship backup download /var/crewship/backups/bundle.tar.zst --out ~/restores/bundle.tar.zst
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--out` | `string` | basename of source | Output file path. |
+| `--force` | `bool` | `false` | Overwrite the output file if it already exists. Without this flag the command refuses to clobber, since a bundle is the only authoritative copy of a workspace at that point in time. |
+
+The endpoint sends `no-store`/`no-cache` headers. The CLI writes to a temporary
+file in the destination directory. Even with `--force`, an interrupted
+transfer leaves an existing backup in place. Reserve space for both files.
+With `--format json`, a successful download reports `path` and `bytes`.
+
+An **instance bundle** (from `crewship admin instance backups run --scope
+instance`, or a Complete recovery plan) belongs to no workspace, so the
+per-workspace route answers 404 for it. `download`, `inspect` and `verify`
+then ask the instance route (`GET /api/v1/admin/instance/backups/bundles/download`,
+`…/inspect`, `…/verify`), which serves any bundle in the catalog to an
+instance administrator — use the path `crewship admin instance backups
+bundles` or `runs` shows.
+
+---
+
+## `crewship backup inspect`
+
+Print the plaintext MANIFEST of a bundle — `format_version`, `scope`,
+timestamps, source instance, SHA-256 of the sealed payload. Never
+touches the encrypted payload, so no passphrase is needed.
+
+```bash
+crewship backup inspect ~/.crewship/backups/crewship-workspace-acme-...tar.zst
+crewship backup inspect /var/lib/crewship/backups/crewship-instance-20260930T020000Z.tar.zst   # an instance bundle
+```
+
+An instance bundle is read through the instance route (see
+[`download`](#crewship-backup-download)); the manifest is plaintext there too.
+
+---
+
+## `crewship backup verify`
+
+Recompute the SHA-256 of the sealed payload and check it against the
+manifest — confirms the bundle was not truncated or damaged. It detects
+corruption, not deliberate tampering: the manifest and its checksum are
+plaintext and unsigned, so whoever can rewrite the file can rewrite both. For an
+**unencrypted** bundle it also checks completeness: the payload's actual
+per-table row counts against the counts the manifest recorded when the
+bundle was written. A table whose counts diverge (a create-side scoping
+bug, or corruption that kept the checksum) makes the bundle `INVALID`,
+and each mismatch is listed as `table: manifest recorded N row(s),
+payload carries M`. Never restores anything.
+
+```bash
+crewship backup verify ~/.crewship/backups/crewship-workspace-acme-...tar.zst
+```
+
+Three outcomes, and the difference matters:
+
+```text
+✓ VALID — …tar.zst (12.4 MB) — payload row counts match the manifest
+✓ VALID — …tar.zst (12.4 MB) — checksum only
+⚠ Completeness NOT verified: bundle is encrypted; verify does not decrypt the payload, so row counts cannot be inspected — run `crewship backup restore <file> --dry-run` with the passphrase for a completeness check
+✗ INVALID — …tar.zst: backup: payload row counts do not match the manifest: 1 table(s)
+  issues: manifest recorded 312 row(s), payload carries 0
+```
+
+`checksum only` is printed whenever the row-count comparison could not run —
+an encrypted bundle (verify never decrypts), or a bundle written before the
+manifest carried `table_row_counts` — and the warning names why. It means
+**not evaluated**, never "complete". [`backup restore --dry-run`](#crewship-backup-restore)
+decrypts and makes the same comparison. `--format json` writes the raw
+fields to stdout: `valid`, `size_bytes`, `error`, `completeness_checked`,
+`completeness_skip_reason`, `table_row_count_mismatches`, `scope_shortfalls`
+(see the [API reference](/api-reference/backup#inspect-verify-and-self-test)),
+for an invalid bundle too.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | `VALID`, including checksum-only |
+| `1` | `INVALID` |
+
+A workspace bundle also records, at create time, whether every row the
+schema ties to the workspace was exported (`manifest.contents.scope_reconciliation`).
+`verify` fails a bundle that recorded a shortfall, **encrypted or not**,
+and lists each as `table: N of M workspace row(s) in the source were not
+exported`. That is a scope bug in the backup code, not damage to the file.
+See [What verify checks](/guides/backup#list-inspect-verify).
+
+---
+
+## `crewship backup convert`
+
+Convert a bundle written by an older Crewship to the current format
+version so the current `restore` can read it. Runs locally on the bundle
+file: no server, login or workspace role is involved. `restore`, `verify`
+and `inspect` print this exact command when they meet a bundle older than
+they read directly.
+
+```bash
+crewship backup convert --bundle old.tar.zst --identity ~/.crewship/backup.key
+crewship backup convert --bundle old.tar.zst --out new.tar.zst --passphrase-file pass.txt
+```
+
+The original is only read. A **new** bundle is written to `--out` and
+sealed to the passphrase or the age identity that opened the original,
+unless `--recipient` names the keys to use. The recipients listed in the
+original's manifest are not trusted on their own, because the manifest is
+not authenticated: if it lists a key your `--identity` file does not hold,
+convert stops and asks for `--recipient`. Pass `--recipient` once for every
+key that should open the converted bundle. An unencrypted (legacy) original
+is refused unless you pass `--allow-plaintext-source`, and then needs
+`--recipient`. The report
+lists each version step, what it changed, and what the older format never
+carried and so cannot be recovered; the converted manifest keeps that list
+under `conversion`. A bundle already at the current version is reported
+and nothing is written. Use the global `-f json` for the report as JSON.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--bundle` | `string` | | Bundle to convert (required). Only read, never modified. |
+| `--out` | `string` | next to `--bundle` with a `.v<N>` infix (the current format version, `.v4` today) | Where to write the converted bundle. Refuses to overwrite an existing file. |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…` or post-quantum `AGE-SECRET-KEY-PQ-1…`) that opens the bundle. |
+| `--passphrase-file` | `string` | | Read the passphrase that opens the bundle from a file. |
+| `--recipient` | `stringArray` | | Seal the converted bundle to this age public key (`age1…` or `age1pq1…`) instead of the key that opened the original. Repeatable; all keys must be of one kind. |
+| `--allow-plaintext-source` | `bool` | `false` | Accept an unencrypted legacy bundle as the source. Its contents are not authenticated by any key, so use it only for a bundle you know you made. |
+
+See [Compatibility](/guides/backup#compatibility) for what each version
+step converts and what it reports.
+
+---
+
+## `crewship backup drill`
+
+Test-restore an **instance** bundle in isolation and check it. Runs locally:
+the same restore [`crewship recover`](/cli/recover) performs, into a throwaway
+directory that is deleted afterwards. No server, scheduler, container or
+network client is started, so no message is sent, no webhook called and no
+model run paid for.
+
+```bash
+crewship backup drill --bundle crewship-instance-all-20260930T030000Z.tar.zst --identity ops.key
+crewship backup drill --bundle b.tar.zst --identity ops.key --post
+crewship backup drill --bundle b.tar.zst --passphrase-file pass.txt --env-keys
+```
+
+It then checks what a real recovery is judged on:
+
+| Check | Passes when |
+|-------|-------------|
+| `database_integrity` | SQLite's integrity and foreign-key checks find nothing in the restored database |
+| `attachments_open` | every attachment row's file exists with the right content, in the attachment store or, for older chat attachments, in the output store |
+| `chats_open` | every chat with messages has its transcript, every line of it is readable, and every message in the search index is there, including ones later replaced by an edit. Chats older than the search index are only checked for being there and readable; the detail says how many |
+| `memory_loads` | every memory version's content is readable (agent persona history references, which have no stored content, do not fail it) |
+| `credentials_unlock` | every sealed value decrypts with the recovery kit's keys (or, with `--env-keys`, this machine's `ENCRYPTION_KEY` / `ENCRYPTION_KEY_V2`…) |
+| `journal_verifies` | every workspace's journal hash chain verifies |
+| `routines_held` | routines, webhooks and queued work are held after the restore |
+| `service_data_staged` | quota-service disk images are verified and staged (only when the bundle has them) |
+| `environments_staged` | every complete container environment has its archive and every layer it needs (only when the bundle has environments) |
+
+When `attachments_open` fails, its detail names the affected attachment ids,
+and `-f json` adds `missing_attachments` (up to 20 `{id, workspace_id,
+chat_id}`) and `missing_attachments_more` (how many more). File names are
+never included. When `chats_open` fails, its detail names up to five affected
+chat ids.
+
+The result is `ok`, `partial` (every check that did not pass is listed; a
+bundle without a recovery kit is partial unless `--env-keys` unlocks it, and
+so is a bundle that itself recorded gaps) or `failed` (the restore itself did
+not complete). The drill refuses the same bundles as
+[`crewship recover`](/cli/recover): an unencrypted one, and one whose schema
+has a migration this build does not know.
+
+| Exit code | Result |
+|---|---|
+| `0` | `ok` |
+| `10` | `partial` |
+| `1` | `failed`, or the bundle was refused |
+`--post` records the result on the server this CLI is logged in to: the bundle
+becomes proof level 3 (test restore) and the drill lands in the restore
+history. The bundle must be catalogued there under the same path. `--post` never
+sends the stored token to a server other than the one it belongs to.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--bundle` | `string` | | The instance bundle (required). |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…` or `AGE-SECRET-KEY-PQ-1…`) that opens the bundle. |
+| `--passphrase-file` | `string` | | Read the passphrase that opens the bundle from a file. |
+| `--env-keys` | `bool` | `false` | Without a recovery kit in the bundle, unlock credentials with this machine's vault keys. |
+| `--post` | `string` | | Record the result on the server this CLI is logged in to; `--post=<url>` also checks that it is that server. |
+| `--server-path` | `string` | absolute `--bundle` | With `--post`: the bundle's path as the server catalogued it. |
+
+---
+
+## `crewship backup restore`
+
+The Pages category includes saved Document content and its creation history.
+Live permission to create a document is excluded; a restored
+run cannot reuse an old human consent.
+
+Restore a workspace or crew backup into the workspace it was made of. The restore
+adds what is missing there, also what was deleted since the backup, and keeps
+everything that is there as it is today: rows, crew files and agent memory. See
+[What a restore changes](/guides/backup#what-a-restore-changes).
+
+This version refuses to make a copy, to replace a workspace, to bring back a
+deleted one and to restore on another server. Restore a backup of the whole
+instance with [`crewship recover`](/cli/recover) instead.
+
+```bash
+crewship backup restore ~/.crewship/backups/bundle.tar.zst
+crewship backup restore bundle.tar.zst --dry-run
+crewship backup restore bundle.tar.zst --files-only
+crewship backup restore bundle.tar.zst --use-keyring
+crewship backup restore bundle.tar.zst --identity ops.key   # a --recipient bundle
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--as-workspace` | `string` | | Refused in this version. |
+| `--as-crew` | `string` | | Refused in this version. |
+| `--files-only` | `bool` | `false` | Add only the missing crew files (workspace, memory, tools, home) and change no database rows. Only for the workspace the backup was made of. |
+| `--passphrase-file` | `string` | | Read the passphrase from a file instead of prompting. |
+| `--use-keyring` | `bool` | `false` | Read the passphrase from `~/.crewship/backup-keyring.enc` before prompting. |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`, or post-quantum `AGE-SECRET-KEY-PQ-1…`) for a bundle sealed with `backup create --recipient`. The file must hold exactly one identity. The key is sent to the server, which decrypts with it, so the same transport check as a passphrase applies. Mutually exclusive with `--passphrase-file` and `--use-keyring`. |
+| `--allow-plaintext-legacy` | `bool` | `false` | Accept a bundle whose manifest says it is not encrypted. No Crewship release writes such a bundle, so it is refused without this flag: set it only for a legacy development bundle written before encryption was required. API: `allow_plaintext_legacy`. |
+| `--replace` | `bool` | `false` | Refused in this version. |
+| `--confirm-people` | `string` | | Confirm that the listed people in the bundle are the listed accounts on this server. The dry run and the refused restore print the list and the code. Instance administrators only. See [People and rights](/guides/backup#people-and-rights-after-a-restore). API: `confirm_people`. |
+| `--discard-workbooks` | `bool` | `false` | Applies only to `--replace`, which this version refuses. |
+| `--dry-run` | `bool` | `false` | Verify format / checksum / decrypt, replay the restore tx, then roll back. Writes a `backup.restore.dry_run` audit row. Exits `10` when the real restore would be partial. |
+| `--recover-services` | `bool` | `false` | Recover selected interrupted quota service maintenance after prior producer and writer leases expire. |
+
+Quota service restores also support `--recover-services`. Ordinary retries keep
+unknown maintenance fenced. Inspect `backup status` first: a live producer or
+writer lease rejects recovery. Recovery stops exactly owned writers before
+verified image import; a failure never resumes desired service state. The flag
+does not unlock an unrelated live backup.
+
+### Output and exit codes
+
+The human output ends with `Result: <ok|partial> (report <id>)`. A partial
+restore starts with "Restore finished with gaps" instead of "Restore
+complete" and lists attachment counts, what was **Not restored**, and one line
+per environment, including settings not carried over for safety. With
+`-f json`, `-f yaml` or `-f ndjson` the server's whole response goes to stdout
+(`result`, `report_id`, `crew_files`, `rows_here`, `incomplete`, `attachments_restored`,
+`attachments_already_present`, `attachments_missing`, `attachments_conflicts`,
+`environments` and the rest).
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The restore is `ok` (or the server is too old to classify it). |
+| `10` | The restore is `partial`: it finished, and something in the bundle did not come back. Rows and files that are here already are not a loss. |
+| `1` | The restore `failed`. |
+| `2`–`8` | The request failed before a result: validation (`2`), not found (`3`), permission (`4`), conflict (`5`), rate limit (`6`), server error (`7`), connection (`8`). |
+
+A restore is refused before any write, dry run included, when the bundle
+comes from a newer Crewship (format or schema), when its manifest says it is
+unencrypted although you gave a key, or when its payload belongs to a
+different workspace than its manifest names. See
+[What a restore refuses](/guides/backup#what-a-restore-refuses).
+
+### Files of a crew that was not here
+
+Files go into the running container of a crew. When a restore brings back a
+crew that was deleted, it names it, and its files are added afterwards:
+
+```bash
+crewship crew start <crew>
+crewship backup restore bundle.tar.zst --files-only
+```
+
+A dry-run leaves only the audit row — no DB rows, no docker changes.
+Use it to prove a bundle is restorable before cutover.
+
+Restore also warns when the bundle carries columns this instance's schema
+does not have — they are dropped, and any row that needed one of them to
+satisfy a `NOT NULL` or a primary key is dropped with them, silently, by
+`INSERT OR IGNORE`. The warning names each `table.column` and how many
+rows carried it; `--dry-run` reports the same thing before anything is
+written. See [Backup & restore](/guides/backup#columns-your-schema-does-not-have-are-reported-not-just-dropped).
+
+---
+
+## `crewship backup rotate`
+
+Retention sweep. Either flag on its own is valid. `--keep-last` is a floor:
+the N newest bundles are always kept, however old. `--keep-days` applies only
+beyond that floor; on its own the floor is one bundle, so a rotation never
+deletes the last copy. More than N can remain: the newest bundle recorded as
+complete, the N newest without recorded gaps whose contents were checked and the
+newest complete one whose test restore succeeded are kept as well. Pinned bundles
+are never deleted.
+
+```bash
+crewship backup rotate --keep-last 10
+crewship backup rotate --keep-days 30
+crewship backup rotate --keep-last 10 --keep-days 30 --dry-run
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--keep-last` | `int` | `0` | Keep at least the N newest bundles (at least one even at 0). Without `--keep-days`, drop the remaining unpinned bundles. |
+| `--keep-days` | `int` | `0` | Beyond the kept newest, keep bundles younger than N days (0 disables). |
+| `--dry-run` | `bool` | `false` | List bundles that would be deleted without touching disk. |
+
+Rotation applies per workspace — it never touches another workspace's
+bundles, and counts crew bundles separately from workspace bundles.
+
+---
+
+## `crewship backup delete`
+
+Remove a single bundle from disk.
+
+<Warning>
+  A bundle may be the only authoritative copy of a workspace at that point
+  in time. Interactive confirmation is required unless `--force` is passed.
+</Warning>
+
+```bash
+crewship backup delete ~/.crewship/backups/old.tar.zst
+crewship backup delete old.tar.zst --force
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--force` | `bool` | `false` | Delete without interactive confirmation. Required in non-TTY sessions. |
+| `--yes` | `bool` | `false` | Alias for `--force` — the CLI-wide pre-confirmation convention. |
+
+---
+
+## `crewship backup status`
+
+Show the advisory lock state for the current workspace — who holds it,
+when it was acquired, and when the 1-hour TTL expires.
+
+```bash
+crewship backup status
+```
+
+**Output columns:** WORKSPACE, ACQUIRED_BY, ACQUIRED_AT, EXPIRES_AT.
+
+---
+
+## `crewship backup unlock`
+
+Force-release a stale backup lock. Emergency only — use when the
+previous CLI session crashed and the 1-hour TTL has not yet fired.
+
+```bash
+crewship backup unlock --force
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--force` | `bool` | `false` | Skip interactive confirmation. Required in non-TTY sessions. |
+| `--yes` | `bool` | `false` | Alias for `--force` — the CLI-wide pre-confirmation convention. |
+
+<Warning>
+  Forcibly releasing a live backup's lock lets a second backup start
+  alongside it; the two will race on the Docker pause / unpause
+  sequence. Confirm no backup is actually running before invoking this.
+</Warning>
+
+---
+
+## `crewship backup self-test`
+
+Run the server-side canary round-trip (collect → destroy → restore →
+verify → cleanup) on a crew's container without producing a bundle on
+disk. Quick way to validate the backup pipeline end-to-end after
+upgrading the agent runtime image or after restoring an instance.
+
+```bash
+crewship backup self-test --crew dev-team
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--crew` | `string` | — | Crew slug or ID to run the canary against. **Required.** |
+
+Output is the server's raw JSON: an `"ok"` boolean and per-stage
+timings. Non-zero exit if any stage of the round-trip fails.
+
+---
+
+## `crewship backup metrics`
+
+Dump the in-memory backup counters — created / failed totals, duration
+quantiles, lock-held gauge. These are **process-lifetime** values that
+reset on a restart of `crewshipd`, so they're useful for a quick health
+read after a long-running run, not for historical reporting (use the
+journal for that).
+
+```bash
+crewship backup metrics
+```
+
+Output is pretty-printed JSON.
+
+<Note>
+  Instance administrators only, server-side.
+</Note>
+
+## See also
+
+- [Backup & Restore guide](/guides/backup) — concepts, lock semantics, keyring, webhooks, metrics, instance scope.
+- [Backup API reference](/api-reference/backup) — REST endpoint shapes.
+- [Security → Instance-Scope Backup Security](/security/backup-instance-security) — threat model for instance backups.
+
+
+Bundle downloads stop before the next chunk after credential, account or required role loss. An interrupted transfer is incomplete and must not be treated as a usable backup.

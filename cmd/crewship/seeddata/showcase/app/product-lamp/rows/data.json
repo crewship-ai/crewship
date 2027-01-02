@@ -1,0 +1,50 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Material",
+        "value": "Steel, painted"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "Size",
+        "value": "Height 58 cm, base 21 cm"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "what": "Weight",
+        "value": "2.4 kg"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "what": "Bulb",
+        "value": "E27, up to 9 W, not included"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "what": "Cable",
+        "value": "2 m, textile"
+      }
+    }
+  ]
+}

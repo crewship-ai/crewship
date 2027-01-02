@@ -1,0 +1,1 @@
+- **A Word or Sheet document that goes out of sight no longer goes on taking what you type.** That happened when its panel closed while the keyboard was in the document. What you typed before is saved as usual.

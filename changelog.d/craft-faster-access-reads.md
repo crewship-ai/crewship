@@ -1,0 +1,1 @@
+- **Craft agents can list documents and insert pictures faster.** Each request still checks current access rights.

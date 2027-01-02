@@ -1,0 +1,1 @@
+- **Starting a crew could take up to two extra seconds after its image finished building.** Crewship now wakes waiting starts as soon as the build succeeds or fails.

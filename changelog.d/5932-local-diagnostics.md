@@ -1,0 +1,1 @@
+- **Diagnostics stay local by default.** Instance administrators can preview and export support data without uploading it. Exports never replace an existing file. Optional server panic reporting requires a configured destination and administrator consent.

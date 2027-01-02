@@ -1,0 +1,1 @@
+- **`crewship mooring`, `crewship workbook` and `crewship craft` commands say what they do.** Several of them were listed in the help without any description. Each has one now.

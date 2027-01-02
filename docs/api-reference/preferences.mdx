@@ -1,0 +1,262 @@
+---
+title: "User Preferences"
+description: "Per-user JSON-blob key-value store backing UI settings (panel sizes, last-opened tabs, density, …). Each key is opaque to the server; the frontend owns the schema."
+icon: "sliders-horizontal"
+stability: stable
+tag: Stable
+---
+
+User preferences are a per-user, string-keyed store of raw JSON values backing UI settings — panel sizes, last-opened tabs, density, and the like. They follow the user across browsers, devices, and workspaces (preferences are never workspace-scoped), and the endpoints below let the frontend list, upsert, and delete individual keys.
+
+The handler is **deliberately schemaless on the value side**. The frontend writes whatever JSON shape it wants under a key; the server stores the bytes and hands them back unchanged on read. This keeps UI iteration fast — adding a new preference doesn't need a migration or a backend release.
+
+The web app keeps a copy of each preference in the browser for the first paint (`hooks/use-user-preference.ts`), under a key that names the signed-in user (`crewship.pref.u.<user id>.<key>`). Two accounts in one browser never see or upload each other's values: nothing is read from that copy until the session is known, a change made for one user is never sent after the session changed to another, and on sign-in the server's value wins over the copy unless the copy holds a change the server never confirmed.
+
+Implementation: `internal/api/user_preferences.go`. Persisted in `user_preferences` (migration v58) as `(user_id, pref_key, pref_value, updated_at)` with a `UNIQUE(user_id, pref_key)` constraint.
+
+## Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | [`/api/v1/me/preferences`](#list-preferences) | List all preferences for the user |
+| PUT | [`/api/v1/me/preferences/{key}`](#set-one-preference) | Upsert one preference key |
+| DELETE | [`/api/v1/me/preferences/{key}`](#delete-one-preference) | Delete one preference key |
+| GET | [`/api/v1/me/notification-prefs`](#notification-preferences) | Get your category × channel notification matrix |
+| PUT | [`/api/v1/me/notification-prefs`](#notification-preferences) | Upsert cells in your notification matrix |
+
+## Auth and limits
+
+<Note>
+  - All endpoints require an authenticated session.
+  - The `user_id` is taken from the session — never from request bodies or query parameters.
+  - **Key constraint**: `[a-zA-Z0-9._-]{1,64}`. Anything else returns `400`. Keys land in URL paths, so this is a defensive parse before they reach the SQL layer.
+  - **Value cap**: 16 KB per key. Larger payloads return `413 Request Entity Too Large`.
+  - There is no admin endpoint to read another user's preferences.
+</Note>
+
+---
+
+## List preferences
+
+```
+GET /api/v1/me/preferences
+```
+
+Returns every preference row for the authenticated user as a flat map of `key → JSON value`. Missing keys are simply absent from the map; the frontend falls back to its compiled-in defaults.
+
+**Response:** `200 OK`
+
+```json
+{
+  "ui.density": "comfortable",
+  "ui.theme": "system",
+  "crews.bottom_panel_height": 220,
+  "chat.composer.send_on_enter": true,
+  "chat.last_session_per_agent": {
+    "agt_viktor": "cht_a1b2",
+    "agt_eva": "cht_c3d4"
+  }
+}
+```
+
+Values are **parsed JSON** — a number stays a number, an object stays an object. The handler round-trips through `json.RawMessage` so the FE doesn't have to JSON-decode each value separately.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 401 | Not authenticated. |
+| 500 | DB error or invalid JSON in a stored row (corruption — should not happen). |
+
+---
+
+## Set one preference
+
+```
+PUT /api/v1/me/preferences/{key}
+Content-Type: application/json
+```
+
+Upserts one key. The request body is the **raw JSON value** to store — not a `{value: …}` wrapper. So setting `ui.theme` to `"dark"` is:
+
+```http
+PUT /api/v1/me/preferences/ui.theme
+Content-Type: application/json
+
+"dark"
+```
+
+And setting `crews.bottom_panel_height`:
+
+```http
+PUT /api/v1/me/preferences/crews.bottom_panel_height
+Content-Type: application/json
+
+220
+```
+
+**Response:** `204 No Content` on success.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Invalid key (regex), or empty body. |
+| 401 | Not authenticated. |
+| 413 | Body exceeds the 16 KB cap. |
+| 500 | DB error. |
+
+The PUT is atomic via SQLite UPSERT (`INSERT … ON CONFLICT(user_id, pref_key) DO UPDATE`), so concurrent writes from two devices don't lose data — last write wins.
+
+---
+
+## Delete one preference
+
+```
+DELETE /api/v1/me/preferences/{key}
+```
+
+**Request:** No request body. The `{key}` path parameter identifies the preference to delete for the authenticated user.
+
+Removes the row for `(user_id, key)`. Idempotent — deleting a non-existent key returns 204, not 404. The frontend's "reset to default" action just deletes the key.
+
+**Response:** `204 No Content`.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Invalid key. |
+| 401 | Not authenticated. |
+| 500 | DB error. |
+
+---
+
+## Conventional keys
+
+The server does not enforce these names, but the frontend uses them consistently. Listing them here so integrators know what to read/write:
+
+| Key | Type | Purpose |
+|---|---|---|
+| `ui.theme` | string | `"light"`, `"dark"`, or `"system"`. |
+| `ui.density` | string | `"compact"`, `"comfortable"`, or `"spacious"`. |
+| `crews.bottom_panel_height` | number | Pixel height of the bottom panel in `/crews`. First consumer of this table — the schema is intentionally generic so further preferences land without another migration. |
+| `chat.composer.send_on_enter` | bool | If false, Enter inserts newline and Cmd-Enter sends. |
+| `chat.last_session_per_agent` | object | Map `agentId → chatId` so the chat surface re-opens the last session per agent. |
+
+Adding a new key is purely a frontend change — no API or migration work needed. Use the dotted-namespace convention (`<surface>.<setting>`) so a future grep stays scannable.
+
+---
+
+## Notification preferences
+
+```
+GET  /api/v1/me/notification-prefs
+PUT  /api/v1/me/notification-prefs
+```
+
+Not the same store as the section above. `/me/preferences` is a schemaless,
+never-workspace-scoped UI blob; `/me/notification-prefs` is a **workspace-scoped**
+category × channel matrix — which of your notification channels (email,
+webhook, Slack, Discord, Telegram, …) get pinged for which category of event
+(approvals, escalations, failed routines, chat replies, …). See the
+[Outbound notifications guide](/guides/notifications) for the full category
+list, channel setup, and the two-layer (admin allowlist + user preference)
+model. CLI parity: [`crewship notify prefs`](/cli/notify#crewship-notify-prefs-—-server-side-notification-preferences).
+
+Implementation: `internal/api/notification_prefs.go`, backed by
+`internal/notifyroute.PrefStore` over the `user_notification_prefs` table
+(migration v154).
+
+**Auth:** authenticated session with workspace context (`GET`/`PUT` both
+require `workspace_id` + the caller's own user id from context — there is no
+path or body parameter naming a different user).
+
+### Get your matrix
+
+```
+GET /api/v1/me/notification-prefs
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "cells": [
+    { "category": "agents.approval", "channel_id": "nch_abc123", "state": "immediate" },
+    { "category": "*", "channel_id": "nch_def456", "state": "off" }
+  ]
+}
+```
+
+`cells` is `[]` (never `null`) when nothing has been set. Each cell's `state`
+is `off` or `immediate` (`digest` is schema-reserved for a v2 digest window;
+this MVP never reads or writes it).
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 401 | Not authenticated, or no workspace context. |
+| 500 | DB error. |
+
+### Set cells in your matrix
+
+```
+PUT /api/v1/me/notification-prefs
+Content-Type: application/json
+```
+
+**Request body:** `{ "cells": [{ "category", "channel_id", "state" }] }` — one
+or more cells to upsert.
+
+```json
+{ "cells": [
+  { "category": "agents.approval", "channel_id": "nch_abc123", "state": "immediate" },
+  { "category": "*", "channel_id": "nch_def456", "state": "immediate" }
+] }
+```
+
+`PUT` **upserts** the cells you send — it is not a full-matrix replace, so a
+single-cell edit never needs to resend every other cell (unsent cells keep
+whatever state they already had).
+
+`category` is one of the values in [Conventional categories](#conventional-categories)
+below, or `*` — the per-channel "mute everything" sentinel cell. `channel_id`
+must name a channel the workspace already has (`crewship notifychannel add`).
+`state` is `off` or `immediate`.
+
+**Response:** `200 OK` — `{ "ok": true }`.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Invalid JSON body, `cells` empty, or a cell fails validation (unknown category, empty `channel_id`, or a `state` outside `off`/`immediate`). |
+| 401 | Not authenticated, or no workspace context. |
+
+### Conventional categories
+
+The fixed vocabulary — shared by this matrix, the admin per-channel
+allowlist, and the delivery log. `internal/notify.AllCategories`, grouped
+the same way the settings UI and `crewship notify prefs` render them:
+
+| Group | Categories |
+|---|---|
+| Routines | `routines.completed`, `routines.failed`, `routines.skipped`, `routines.missed` |
+| Issues | `issues.created`, `issues.state`, `issues.assigned`, `issues.comment` |
+| Agents | `agents.approval`, `agents.escalation`, `agents.error`, `agents.budget` |
+| System | `system.health`, `system.migration`, `security`, `pages.stale` |
+| Chat & memory | `chat.replies`, `memory` |
+
+`*` is a sentinel, not a real category — legal as a cell's `category` (mutes
+every category on that channel) but never appears in the allowlist or a
+delivery log row. `agents.message` (an agent's own `notify_send` tool call)
+is deliberately **not** in this matrix at all — it is routed by the
+[agent-channel pairing](/api-reference/internal#agent-notifications) that
+authorized it, not by a user's mute state.
+
+## Related
+
+- [Chat & Sessions guide](/guides/chat-sessions) — uses `chat.*` keys.
+- [Migrations — v58](/guides/migrations) — `user_preferences` schema.

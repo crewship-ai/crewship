@@ -1,0 +1,1 @@
+- **A bundle changed while a routine is being imported is no longer lost.** The dialog stays open with it, and saving again changes the same draft instead of adding another.

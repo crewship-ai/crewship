@@ -1,0 +1,345 @@
+pages:
+- slug: demo-sales
+  name: Missed inquiries
+  description: Ava asked for a quote for 50 storage boxes. Her inquiry has been waiting
+    for 26 hours.
+  owner: crew/engineering
+  panels:
+  - id: about
+    schema: status.v1
+    title: The story
+    icon: people
+    owner: crew/engineering
+    producer: script/demo-fixture
+    sla: 168h
+    span: 12
+    actions:
+    - id: check
+      kind: call
+      label: Check inquiries
+      routine: demo-sales-check
+    - id: resolve
+      kind: call
+      label: Review reply
+      routine: demo-sales-resolve
+    - id: draft
+      kind: call
+      label: Draft with AI
+      routine: demo-sales-draft
+    demo:
+      items:
+      - name: Local sample data
+        state: ok
+        label: Ready to check
+  - id: records
+    schema: table.v1
+    title: Sample records
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-sales-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: finding
+    schema: narrative.v1
+    title: What the check found
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-sales-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: draft
+    schema: narrative.v1
+    title: Agent draft
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-sales-draft
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: outcome
+    schema: narrative.v1
+    title: Decision and result
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-sales-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: resolved-records
+    schema: table.v1
+    title: Records after the decision
+    icon: database
+    owner: crew/engineering
+    producer: routine/demo-sales-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: proposal
+    schema: narrative.v1
+    title: Prepared proposal
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-sales-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+- slug: demo-finance
+  name: Unpaid invoices
+  description: Three invoices and two bank payments arrived. One invoice is overdue
+    and needs a reminder.
+  owner: crew/quality
+  panels:
+  - id: about
+    schema: status.v1
+    title: The story
+    icon: people
+    owner: crew/quality
+    producer: script/demo-fixture
+    sla: 168h
+    span: 12
+    actions:
+    - id: check
+      kind: call
+      label: Match payments
+      routine: demo-finance-check
+    - id: resolve
+      kind: call
+      label: Review reminder
+      routine: demo-finance-resolve
+    - id: draft
+      kind: call
+      label: Draft with AI
+      routine: demo-finance-draft
+    demo:
+      items:
+      - name: Local sample data
+        state: ok
+        label: Ready to check
+  - id: records
+    schema: table.v1
+    title: Sample records
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-finance-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: finding
+    schema: narrative.v1
+    title: What the check found
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-finance-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: draft
+    schema: narrative.v1
+    title: Agent draft
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-finance-draft
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: outcome
+    schema: narrative.v1
+    title: Decision and result
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-finance-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: resolved-records
+    schema: table.v1
+    title: Records after the decision
+    icon: database
+    owner: crew/quality
+    producer: routine/demo-finance-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: proposal
+    schema: narrative.v1
+    title: Prepared proposal
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-finance-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+- slug: demo-marketing
+  name: Form delivery
+  description: A customer submitted the contact form. The form accepted it, but the
+    delivery log has no matching entry.
+  owner: crew/quality
+  panels:
+  - id: about
+    schema: status.v1
+    title: The story
+    icon: people
+    owner: crew/quality
+    producer: script/demo-fixture
+    sla: 168h
+    span: 12
+    actions:
+    - id: check
+      kind: call
+      label: Check form delivery
+      routine: demo-marketing-check
+    - id: resolve
+      kind: call
+      label: Repair demo delivery
+      routine: demo-marketing-resolve
+    - id: draft
+      kind: call
+      label: Draft with AI
+      routine: demo-marketing-draft
+    demo:
+      items:
+      - name: Local sample data
+        state: ok
+        label: Ready to check
+  - id: records
+    schema: table.v1
+    title: Sample records
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-marketing-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: finding
+    schema: narrative.v1
+    title: What the check found
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-marketing-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: draft
+    schema: narrative.v1
+    title: Agent draft
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-marketing-draft
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: outcome
+    schema: narrative.v1
+    title: Decision and result
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-marketing-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: resolved-records
+    schema: table.v1
+    title: Records after the decision
+    icon: database
+    owner: crew/quality
+    producer: routine/demo-marketing-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: proposal
+    schema: narrative.v1
+    title: Prepared proposal
+    icon: clock
+    owner: crew/quality
+    producer: routine/demo-marketing-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+- slug: demo-shipping
+  name: Refund opportunities
+  description: Five parcels were delivered. One arrived two days late and its demo
+    claim window closes in three days.
+  owner: crew/engineering
+  panels:
+  - id: about
+    schema: status.v1
+    title: The story
+    icon: people
+    owner: crew/engineering
+    producer: script/demo-fixture
+    sla: 168h
+    span: 12
+    actions:
+    - id: check
+      kind: call
+      label: Check deliveries
+      routine: demo-shipping-check
+    - id: resolve
+      kind: call
+      label: Review claim
+      routine: demo-shipping-resolve
+    - id: draft
+      kind: call
+      label: Draft with AI
+      routine: demo-shipping-draft
+    demo:
+      items:
+      - name: Local sample data
+        state: ok
+        label: Ready to check
+  - id: records
+    schema: table.v1
+    title: Sample records
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-shipping-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: finding
+    schema: narrative.v1
+    title: What the check found
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-shipping-check
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: draft
+    schema: narrative.v1
+    title: Agent draft
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-shipping-draft
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: outcome
+    schema: narrative.v1
+    title: Decision and result
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-shipping-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: resolved-records
+    schema: table.v1
+    title: Records after the decision
+    icon: database
+    owner: crew/engineering
+    producer: routine/demo-shipping-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true
+  - id: proposal
+    schema: narrative.v1
+    title: Prepared proposal
+    icon: clock
+    owner: crew/engineering
+    producer: routine/demo-shipping-resolve
+    sla: 168h
+    span: 12
+    skip_seed_run: true

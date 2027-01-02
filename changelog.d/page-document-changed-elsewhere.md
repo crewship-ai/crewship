@@ -1,0 +1,1 @@
+- **An open Page document keeps your unsaved text when the Page changes in another window.** The editor says so and lets you keep your text or load the new version; saving sends only what you changed.

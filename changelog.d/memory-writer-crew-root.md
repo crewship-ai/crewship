@@ -1,0 +1,1 @@
+- **A memory write is anchored in the crew's directory.** The shared memory writer opens the target directory once, before its lock, and does the whole write there, as the other memory writers do.

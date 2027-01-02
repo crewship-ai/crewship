@@ -1,0 +1,1 @@
+- **A page with an unsaved edit is hidden once your session has ended.** If you choose to stay when the browser asks about leaving, the page says that you are signed out, and offers signing in. After you do, what you typed in the page's name, description, icon or colour is given back. A lost connection still leaves the page as it is.

@@ -1,0 +1,1 @@
+- **An agent keeps its access to a Craft document while others work.** Creating or moving any page in the workspace ended a running agent's access to the Word, Sheet, CAD, PDF or FigCraft document it was working on, until its run ended. The access is now checked again on every call instead; taking a right away still ends it at once.
