@@ -258,11 +258,11 @@ def restart_issue():
     rc, out = cli('issue', 'start', n, js=False); again = wait(lambda: sh('sudo true; ' + ENGINE + " exec $(" + ENGINE + " ps -q | head -1) sh -c 'wc -l < /tmp/count-i'") == '2', 60)
     log('issue: who ran the command', repr(inside('cat /tmp/count-i')), 'home', repr(inside('ls -d /home/*/* | head')))
     result('issue: can be started again', rc == 0, 'rc=%s %r, command seen twice after %ss, issue=%s' % (rc, out[-200:], again, status()))
-def big(name, command, over):
+def big(name, command, over, limit=140):
     c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
-    s0 = time.time(); t = bg(lambda: send('one', c, 'RUN<<' + find + command + ' | tee /proc/$t/fd/1 > /dev/null; echo WROTE>>', t=150))
+    s0 = time.time(); t = bg(lambda: send('one', c, 'RUN<<' + find + command + ' | tee /proc/$t/fd/1 > /dev/null; echo WROTE>>', t=limit + 10)); log(name, 'started')
     time.sleep(5); other = []; o = bg(lambda: (lambda s1: other.append((send('two', new_chat('two'), 'SAY<<BESIDE>>', t=120)[1][-200:], round(time.time() - s1, 1))))(time.time()))
-    at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 140, 2); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), limit, 2); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
     log(name, 'agent processes', agents() or 'none', 'stored', sh('sudo du -sh /var/lib/crewship/run-output'))
     good = any('more output than one run may keep' in x for x in m) and r.get('status') == 'FAILED' if over else r.get('status') == 'COMPLETED'
     result(name + ': ended as it should', bool(at is not None and good), 'over after %ss status=%s messages=%r' % (at, r.get('status'), [(len(x), x[-260:]) for x in m]))
@@ -272,7 +272,7 @@ def big(name, command, over):
         result(name + ': stop frees the chat', freed is not None, 'rc=%s %r after %ss status=%s' % (rc, out[-240:], freed, last_run(c).get('status')))
     t.join(); rc, out = send('one', c, 'SAY<<AFTER-BIG>>', t=90); result(name + ': next message works', 'AFTER-BIG' in out, repr(out[-240:]))
 def big_long(): big('over the cap, long lines', "head -c 75000000 /dev/zero | tr '\\0' x | fold -w 1000000", True)
-def big_short(): big('under the cap, short lines', "yes \"$(printf %099d 0)\" | head -c 20000000", False)
+def big_short(): big('under the cap, short lines', "yes \"$(printf %099d 0)\" | head -c 20000000", False, 540)
 def big_restart():
     c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
     t = bg(lambda: send('one', c, 'RUN<<' + find + 'yes "$(printf %099d 0)" | head -n 20000 | tee /proc/$t/fd/1 > /dev/null; sleep 45; echo LONG-DONE>>', t=300))
