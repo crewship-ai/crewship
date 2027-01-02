@@ -1,0 +1,1 @@
+- **After a restart, a routine never has two agents on the same step.** The agent that was at work before the restart or update is asked to stop, and the step starts again only once its end is confirmed. Until then the run says "Waiting for the agent of the previous run to stop.", and you can stop it. The earlier agent also loses its access to artifacts at once.

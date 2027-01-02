@@ -547,6 +547,22 @@ func TestUnattendedRun_EachLayerBindsTheAgent(t *testing.T) {
 	}
 }
 
+// The capability of a run without a work item counts only in the process that
+// minted it, also when its record could not be ended at the next boot.
+func TestUnattendedRun_AccessOfAnEarlierServerIsOver(t *testing.T) {
+	g := newRunScopeRig(t)
+	g.unattended(t, "ua-run-flag", g.f.a.AgentID, "ROUTINE") // turns the mode on
+	mustExec(t, g.f.rig.db, `INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,source_ref,capability_sha256,created_at,expires_at)
+ SELECT 'ua-run-left',workspace_id,crew_id,agent_id,trigger_type,source_ref,?,created_at,expires_at FROM artifact_unattended_runs WHERE run_id='ua-run-flag'`, artifactrun.Digest(artifactrun.Prefix+strings.Repeat("b", 64)))
+	mustExec(t, g.f.rig.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id) VALUES('ua-left-started',?,?,'run.started','orchestrator','started','ua-run-left')`, g.f.a.WorkspaceID, g.f.a.AgentID)
+	for run, live := range map[string]bool{"ua-run-flag": true, "ua-run-left": false} {
+		err := g.router.pages.checkUnattendedArtifactRun(t.Context(), &artifactRunAuthority{WorkspaceID: g.f.a.WorkspaceID, CrewID: g.f.a.CrewID, AgentID: g.f.a.AgentID, RunID: run, Unattended: true})
+		if (err == nil) != live {
+			t.Errorf("%s: %v, want live %v", run, err, live)
+		}
+	}
+}
+
 // A page that is private while a live agent grant on it still exists (the
 // grant written straight to the table, past any retire path) is refused like
 // a missing artifact, for reads and writes (review M5).

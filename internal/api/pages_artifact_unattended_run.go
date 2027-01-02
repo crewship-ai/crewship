@@ -152,12 +152,12 @@ func (h *PageHandler) checkUnattendedArtifactRun(ctx context.Context, a *artifac
 		return errUnattendedRun
 	}
 	q := h.pageAuthReader(ctx)
-	var expiry string
-	err := q.QueryRowContext(ctx, `SELECT u.expires_at FROM artifact_unattended_runs u
+	var expiry, digest string
+	err := q.QueryRowContext(ctx, `SELECT u.expires_at,u.capability_sha256 FROM artifact_unattended_runs u
 JOIN workspaces w ON w.id=u.workspace_id AND w.deleted_at IS NULL
 JOIN crews c ON c.id=u.crew_id AND c.workspace_id=u.workspace_id AND c.deleted_at IS NULL
 JOIN agents ag ON ag.id=u.agent_id AND ag.workspace_id=u.workspace_id AND ag.crew_id=u.crew_id AND ag.deleted_at IS NULL AND ag.expired_at IS NULL
-WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.ended_at IS NULL`, a.RunID, a.WorkspaceID, a.CrewID, a.AgentID).Scan(&expiry)
+WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.ended_at IS NULL`, a.RunID, a.WorkspaceID, a.CrewID, a.AgentID).Scan(&expiry, &digest)
 	if err != nil {
 		return errUnattendedRun
 	}
@@ -176,8 +176,9 @@ WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.end
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err != nil && limit.Equal(artifactrun.NoEnd) {
-		// Nothing would end this access after a crash: no time and no lease.
+	if err != nil && (limit.Equal(artifactrun.NoEnd) || !artifactrun.IssuedHere(digest)) {
+		// Nothing would end this access after a crash: no time and no lease. And
+		// what an earlier server left is over with that server.
 		return errUnattendedRun
 	}
 	if err == nil {

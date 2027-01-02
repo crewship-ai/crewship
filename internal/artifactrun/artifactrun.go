@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/featureflags"
@@ -151,7 +152,54 @@ func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string,
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return "", ErrInvalid
 	}
+	if !end.Equal(NoEnd) {
+		issued.add(Digest(capability), now, end)
+	}
 	return capability, nil
+}
+
+// issued holds the digests of the capabilities this process minted. A run
+// without a work item has no lease: once its server is gone nobody reports its
+// end, and the agent can outlive it. So its capability counts only in the
+// process that minted it, whatever the table says.
+var issued = issuedDigests{until: map[string]time.Time{}}
+
+type issuedDigests struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (i *issuedDigests) add(digest string, now, end time.Time) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for d, until := range i.until {
+		if !now.Before(until) {
+			delete(i.until, d)
+		}
+	}
+	i.until[digest] = end
+}
+
+// IssuedHere reports whether this process minted the capability with that
+// stored digest.
+func IssuedHere(digest string) bool {
+	issued.mu.Lock()
+	defer issued.mu.Unlock()
+	_, ok := issued.until[digest]
+	return ok
+}
+
+// EndLeft ends every open capability of a run without a work item. Only the
+// process that owns the database may call it, at boot and before it starts a run
+// or serves a request: each of them then belongs to a server that is gone. A run
+// with a work item keeps its access, which its lease ends.
+func EndLeft(ctx context.Context, db Execer) (int64, error) {
+	res, err := db.ExecContext(ctx, `UPDATE artifact_unattended_runs SET ended_at=? WHERE ended_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM work_attempts a WHERE a.run_id=artifact_unattended_runs.run_id)`, tsformat.Format(time.Now().UTC()))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // End ends the run's capability. Idempotent; a run never recorded is a no-op.

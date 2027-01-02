@@ -1303,7 +1303,7 @@ GET /api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}
 
 Returns the persisted state of a single run from `pipeline_runs`, joined to `pipelines` and `missions` for human-readable enrichment. `step_outputs_json` is parsed server-side into an object so the UI does not have to `JSON.parse` twice.
 
-**Response:** `200 OK` -- single row. Includes `id`, `workspace_id`, `pipeline_id`, `pipeline_slug`, `pipeline_name`, `status`, `mode`, `current_step_id`, `step_outputs` (parsed), `output`, `started_at`, `ended_at`, `error_message`, `failed_at_step`, `cost_usd`, `duration_ms`, `triggered_via`, `triggered_by_id`, `idempotency_key`, `inputs` (parsed), and `issue_identifier`. Unlike the workspace-runs feed, this view does **not** carry the `invoking_crew_id` / `invoking_agent_id` / `invoking_user_id` attribution fields.
+**Response:** `200 OK` -- single row. Includes `id`, `workspace_id`, `pipeline_id`, `pipeline_slug`, `pipeline_name`, `status`, `mode`, `current_step_id`, `step_outputs` (parsed), `output`, `started_at`, `ended_at`, `error_message`, `failed_at_step`, `cost_usd`, `duration_ms`, `triggered_via`, `triggered_by_id`, `idempotency_key`, `inputs` (parsed), and `issue_identifier`. A `running` run that waits after a server restart for its earlier agent to stop also has `waiting_reason`, a sentence to show. Unlike the workspace-runs feed, this view does **not** carry the `invoking_crew_id` / `invoking_agent_id` / `invoking_user_id` attribution fields.
 
 | Status | Condition |
 |---|---|

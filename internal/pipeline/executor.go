@@ -1090,6 +1090,17 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	if in.resumeAdmitted != nil {
 		in.resumeAdmitted()
 	}
+	if in.resume && e.runStore != nil {
+		// Before hooks and steps, and with the run's slot: the earlier agent
+		// still uses it.
+		waited, err := e.awaitEarlierAgent(ctx, in, preallocRunID)
+		if err == nil && waited {
+			err = e.checkRunVersion(ctx, in, p, dsl)
+		}
+		if err != nil {
+			return e.resumeAdmissionFailed(preallocRunID, in.PipelineID, err)
+		}
+	}
 
 	hookSlug := ""
 	if in.pipeline != nil {
