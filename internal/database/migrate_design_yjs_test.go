@@ -114,12 +114,14 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 		before[table] = snapshot(table)
 	}
 	objects := schemaObjects()
-	// Joining a crew no longer ends open documents, so 20270102102300 drops this one.
-	const dropped = "mooring_relevant_crew_member_insert"
-	if objects[dropped] == "" {
-		t.Fatalf("no %s before the upgrade", dropped)
+	// Joining a crew no longer ends open documents (20270102102300), and an agent
+	// that joins one no longer ends anybody's work (20270102130800).
+	for _, dropped := range []string{"mooring_relevant_crew_member_insert", "access_crew_agent_insert"} {
+		if objects[dropped] == "" {
+			t.Fatalf("no %s before the upgrade", dropped)
+		}
+		objects[dropped] = ""
 	}
-	objects[dropped] = ""
 	for pass := 1; pass <= 2; pass++ {
 		if err = Migrate(t.Context(), db.DB, logger); err != nil {
 			t.Fatalf("migration pass %d: %v", pass, err)
