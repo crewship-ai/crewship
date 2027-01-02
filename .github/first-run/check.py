@@ -256,7 +256,7 @@ def upgrade():
     if pid == before: sh('sudo systemctl restart crewship', 200)
     log('after the upgrade', sh('crewship version | head -1'), 'pid', sh('systemctl show -p MainPID --value crewship'), 'restarted by the package', pid != before, 'took %.0fs' % (time.time() - s), out[-300:])
 def restart_live(orphan=False, act=None, mark=150):
-    name = 'agent gone before the start' if act is gone_at_start else 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
+    name = 'agent gone before the start' if act is gone_at_start else 'chat, crash' if act is crash else 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
     if wait(lambda: alive(mark), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
     time.sleep(3); log('record before restart', *captured(c)); helpers('before the restart'); processes('before', mark); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'run', last_run(c).get('status')); processes('after', mark); helpers('after the restart'); own_group()
@@ -315,6 +315,20 @@ def settle(what, act, mark=97):
     free = wait(lambda: not busy(), 240, 2); result(what + ': the agent is free', free is not None, 'work ended after %ss, free %ss later, issue %s' % (gone, free, js('issue', 'get', n).get('status') if n else '-'))
     hosts(what + ' after', 'after.example.com'); rc, out = send('one', new_chat('one'), 'SAY<<AGAIN>>'); result(what + ': the agent works again', 'AGAIN' in out, repr(out[-160:])); hosts(what + ' after the next reply', 'later.example.com')
     if t: t.join()
+def chat_crash():
+    """A crash while an agent answers in a chat: does the chat hold, and free itself?"""
+    first_reply(); hosts('chat, crash before', 'before.example.com'); restart_live(False, crash); hosts('chat, crash after', 'after.example.com')
+def chat_crash_stop():
+    """The same, then a second crash where the crew is stopped while the command still works."""
+    chat_crash(); name = 'chat, second crash'; mark = 2400; c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
+    if wait(lambda: alive(mark), 90) is None: result(name + ': work started', False); t.join(); return
+    time.sleep(3); crash(); log(name + ': ready', ready(300), 'work alive', alive(mark), 'run', last_run(c).get('status')); time.sleep(60)
+    log(name + ': a minute later, run', last_run(c).get('status'), 'open work', works(), 'work alive', alive(mark)); result(name + ': still held while the command works', last_run(c).get('status') in ('RUNNING', 'PENDING') and alive(mark), 'run=%s' % last_run(c).get('status'))
+    s = time.time(); rc, out = cli('crew', 'stop', 'first', js=False, t=240); log(name + ': crew stop rc', rc, '%.1fs' % (time.time() - s), out[-200:])
+    closed = lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None) and 'needs_reconciliation' not in works().values()
+    at = wait(closed, 420, 1); result(name + ': the work is closed while the crew is stopped', at is not None, 'after %ss run=%s open=%s messages=%r' % (at, last_run(c).get('status'), works(), [m['content'][:240] for m in turns(c) if m['role'] != 'user']))
+    rc, out = cli('crew', 'start', 'first', js=False, t=300); log(name + ': crew start rc', rc, out[-120:]); t.join()
+    s = time.time(); rc, out = send('one', c, 'SAY<<AGAIN>>', t=240); result(name + ': the same chat answers', 'AGAIN' in out, '%.1fs %r' % (time.time() - s, out[-200:])); hosts(name + ' after', 'later.example.com')
 def works():
     """Every open work item as {id: state}, whatever the list is wrapped in."""
     d = js('work', 'list', '--open'); rows = d if isinstance(d, list) else next((v for v in d.values() if isinstance(v, list)), [])
@@ -443,5 +457,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
