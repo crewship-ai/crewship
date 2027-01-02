@@ -1117,8 +1117,8 @@ export default function OnboardingPage() {
                   : // Two different failures with two different fixes, so
                     // they must not share a sentence.
                     runtimeReady
-                    ? "Docker is running, but this Crewship server isn't using it — it was started without a container runtime. Restart the server so it picks Docker up."
-                    : "Docker isn't reachable, so agents can't start. Install or start Docker, then check again."}
+                    ? "Docker is running, but this Crewship server isn't using it — it was started without a container runtime. Start it again without --no-docker, then check again."
+                    : "Docker isn't reachable, so agents can't start. Install or start Docker, start Crewship again without --no-docker, then check again."}
               </SetupBanner>
             )}
 
