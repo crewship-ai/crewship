@@ -510,9 +510,9 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 	var prepared *craftHostedUndo
 	if hosted != nil && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
 		key := craftsession.HostedWorkbookKey{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: agentVersion, EnginePin: s.EnginePin()}
-		prepared, err = prepareHostedWorkbookUndo(ctx, hosted, key, profile, f.Content, rawOps, rawInverse)
+		prepared, err = prepareHostedWorkbookUndo(craftsession.WaitForSlot(ctx, craftUndoSlotWait, nil), hosted, key, profile, f.Content, rawOps, rawInverse)
 		if errors.Is(err, craftsession.ErrBusy) {
-			replyCode(w, 503, CraftSheetReasonBusy, "the Sheet engine is busy")
+			replyCode(w, 503, CraftSheetReasonBusy, "The Sheet engine is busy with other Sheets, so nothing was changed. Try again in a moment.")
 			return
 		}
 		if err != nil {
@@ -527,9 +527,9 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		candidate, commands, restored, skipped = prepared.candidate, prepared.commands, prepared.restored, prepared.skipped
 	} else {
 		if hosted != nil {
-			release, err := hosted.ReserveHostedExclusive()
+			release, err := hosted.ReserveHostedExclusiveWithin(craftsession.WaitForSlot(ctx, craftUndoSlotWait, nil))
 			if errors.Is(err, craftsession.ErrBusy) {
-				replyCode(w, 503, CraftSheetReasonBusy, "the Sheet engine is busy")
+				replyCode(w, 503, CraftSheetReasonBusy, "The Sheet engine is busy with other Sheets, so nothing was changed. Try again in a moment.")
 				return
 			}
 			if err != nil {
@@ -537,6 +537,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 				return
 			}
 			defer release()
+			ctx = craftsession.WithReservation(ctx)
 		}
 		if legacyInverse {
 			// The legacy inverse did not preserve the difference between a formula

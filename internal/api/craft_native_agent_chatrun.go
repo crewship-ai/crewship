@@ -132,6 +132,14 @@ const craftNativeChatRunCheckAge = 10 * time.Minute
 // cold open of a large Sheet included (measured 27 to 105 s under load).
 const craftNativeChatRunEngineWindow = 170 * time.Second
 
+// CraftNativeSheetSlotWait is how long an agent's Sheet operation waits in line
+// for the engine before it is answered "busy": long enough for the operations of
+// a few others to finish, well inside craftNativeChatRunEngineWindow.
+const CraftNativeSheetSlotWait = 45 * time.Second
+
+// craftUndoSlotWait is the same for a person, who watches the button.
+const craftUndoSlotWait = 15 * time.Second
+
 // craftNativeChatRunWriteWindow is how long the host keeps the connection open
 // for the answer: the engine window plus the save.
 const craftNativeChatRunWriteWindow = craftNativeChatRunEngineWindow + 20*time.Second
