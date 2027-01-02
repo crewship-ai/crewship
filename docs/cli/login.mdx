@@ -1,0 +1,177 @@
+---
+title: "Login, Logout, Whoami"
+description: "Authenticate the CLI against a Crewship server — interactive credentials, API token, or device-code pairing — then check who you are."
+icon: "log-in"
+stability: stable
+tag: Stable
+---
+
+# Login, Logout, Whoami
+
+Three commands defined in `cmd/crewship/cmd_login.go` cover every way the CLI authenticates against a Crewship server. The token lands in `~/.crewship/cli-config.yaml` (or the selected profile); subsequent commands pick it up from there. Login and the other top-level commands respect the global `--server` and `--profile` flags. `--workspace` is a global context flag for workspace-scoped commands; login does not select a workspace.
+
+## `crewship login`
+
+Three supported modes — interactive credentials, token, or device-code pairing. Interactive is the default when no mode flag is set. The legacy `--google` flag is unavailable and exits locally with an error.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--token <api-token>` | string | (unset) | Non-interactive: validates the token via `GET /api/v1/auth/cli-token/validate` and saves it. Use this in CI. |
+| `--google` | bool | `false` | Unavailable compatibility flag. Returns a local error without contacting the server, opening a browser, prompting for credentials, or changing the CLI profile. |
+| `--pair` | bool | `false` | Device-code pairing — use with `--code XXXX-XXXX` from the browser's onboarding wizard or **user menu → Connect CLI…**. The code's TTL is 10 minutes. |
+| `--code <code>` | string | (unset) | Pairing code from the browser. Required when `--pair` is set. |
+| `--adapter <name>` | string | (unset) | Optional telemetry hint, one of `CLAUDE_CODE`, `GEMINI_CLI`, `CODEX_CLI`, `OPENCODE`, `CURSOR_CLI`, `FACTORY_DROID`. Server never routes on this — it's adapter-blind. |
+| `--email <email>` | string | (unset) | Skips the interactive `Email:` prompt for the default email+password flow. Combine with `--password-stdin` or `CREWSHIP_PASSWORD` for a fully non-interactive login. |
+| `--password-stdin` | bool | `false` | Reads one line from stdin and removes only the line ending. Leading and trailing spaces count as part of the password. Mutually exclusive with `CREWSHIP_PASSWORD`. |
+
+### Interactive
+
+```bash
+crewship login
+# Crewship server: https://crewship.example.com
+# Email: petra@example.com
+# Password: <hidden>
+# ✓ Login successful! Token saved to ~/.crewship/cli-config.yaml
+```
+
+The interactive flow uses NextAuth's credentials provider under the hood (CSRF → `/api/auth/callback/credentials` → session cookie → `POST /api/v1/auth/cli-token` to mint a permanent CLI token; falls back to the session token if the CLI-token endpoint isn't available on an older server).
+
+Guest accounts use the same password login or browser token flow. Their CLI
+token retains current Guest grants. Creating another token requires an
+interactive session; a Guest bearer cannot remint a wider successor.
+
+
+### Token
+
+```bash
+crewship login --token crewship_cli_abc123…
+```
+
+Useful for CI: provision the token once in the web UI under **Settings → CLI tokens**, drop it into your CI secret store, point env at it.
+
+### Google sign-in is unavailable
+
+Google OAuth redirect and callback routes are deliberately disabled in the
+Crewship server, even when Google client credentials remain configured.
+`crewship login --google` therefore fails locally. Use the email/password,
+token, or pairing modes documented here instead; this flag does not open a
+browser or exchange credentials.
+
+### Device-code pairing
+
+```bash
+# Browser onboarding wizard shows: K3F9-X2NM (expires in 10:00)
+crewship login --pair --code K3F9-X2NM
+# ✓ Paired as petra@example.com. Token saved to ~/.crewship/cli-config.yaml
+#
+# Next steps:
+#   • Back in the browser the onboarding wizard will unlock automatically.
+#   • Or finish from the terminal:
+#       crewship setup
+#     (interactive prompts for crew template, adapter, API key, language)
+```
+
+Pairing is what the **First-run wizard → Pair CLI** card hands out. The browser polls the server every few seconds; once the code is redeemed, the wizard's "Launch Crew" button unlocks.
+
+### Non-interactive (systemd / CI / test harnesses)
+
+The default email+password flow prompts for the password via `term.ReadPassword`,
+which requires a real TTY and fails outright over a pipe:
+
+```bash
+$ printf 'demo@crewship.ai\npassword123\n' | crewship login
+Email: Password: read password: inappropriate ioctl for device
+```
+
+`--email` plus one of two password sources removes the TTY dependency entirely
+— useful for a systemd timer re-authenticating after a dev-slot reseed, a CI
+job, or a headless test harness:
+
+```bash
+# stdin (docker-login style) — preferred:
+crewship login --server https://crewship.example.com \
+  --email demo@crewship.ai --password-stdin <<< "$PASSWORD"
+
+# env var — no stdin involved at all:
+CREWSHIP_PASSWORD="$PASSWORD" \
+  crewship login --server https://crewship.example.com --email demo@crewship.ai
+```
+
+Prefer `--password-stdin` when both work (preferred for CI / scripts — avoids
+argv leak): an environment variable is readable from `/proc/<pid>/environ` by
+anything running as the same user and is inherited by every child process, so
+on shared machines `CREWSHIP_PASSWORD` exposes the password more broadly than
+a stdin pipe does. Reserve the env var for runners that can only inject
+secrets through the environment.
+
+Both go through the same CSRF+credentials exchange and CLI-token mint as
+interactive login, so the persisted token behaves identically. Passing both
+`--password-stdin` and `CREWSHIP_PASSWORD` is refused (`mutually exclusive`)
+rather than silently picking one.
+
+### Targeting a profile
+
+Pass `--profile <name>` (or set `CREWSHIP_PROFILE`) to authenticate a named
+[server profile](/cli/server) instead of the top-level config. The minted token
+is stored **inside that profile**. If no default profile is set yet, that
+profile also becomes `current` (logging into another profile later does **not**
+re-point an existing default):
+
+```bash
+crewship server add dev2 --server https://crewship-dev2.example
+crewship login --profile dev2          # token saved to profile "dev2"
+crewship --profile dev2 whoami
+```
+
+With no `--profile`/`CREWSHIP_PROFILE`, login writes the legacy top-level
+`server`/`token` fields exactly as before. `logout` is profile-aware too: it
+clears the active profile's token and leaves sibling profiles signed in.
+
+### Common errors
+
+- **`pair: the pair code didn't work — codes expire after 10 minutes`** — codes have a 10-min TTL. The server intentionally folds *wrong code / expired / already consumed* into one message to avoid being an enumeration oracle; the most likely cause is the TTL.
+- **`Google sign-in is unavailable`** — Google sign-in is disabled. Use email/password, `--token`, or `--pair`; setting Google client credentials does not enable the removed flow.
+- **`refusing to overwrite a malformed file — fix or remove ~/.crewship/cli-config.yaml and retry`** — the config file exists but isn't valid YAML. Surfaced explicitly so the CLI doesn't silently wipe your saved server/workspace.
+- **`--password-stdin and CREWSHIP_PASSWORD are mutually exclusive`** — both non-interactive password sources were set; drop one.
+- **`--password-stdin: no password on stdin`** — `--password-stdin` was passed but the first line was empty or stdin had no content.
+
+## `crewship logout`
+
+```bash
+crewship logout
+# ✓ Logged out successfully.
+```
+
+Clears the `token` field in `~/.crewship/cli-config.yaml`. Leaves `server` and `workspace` alone so the next `crewship login` re-uses the same profile without retyping the URL. The token is **not** revoked on the server — to do that, delete it from **Settings → CLI tokens** in the web UI (`DELETE /api/v1/auth/cli-tokens/{tokenId}`).
+
+## `crewship whoami`
+
+```bash
+crewship whoami
+# User:      petra@example.com
+# Server:    https://crewship.example.com
+# Workspace: ACME Engineering (acme-engineering)
+# Role:      OWNER
+```
+
+Hits `GET /api/v1/workspaces` plus `GET /api/v1/auth/cli-token/validate` to print the email, server URL, currently selected workspace (if any), and your role in it. The `Server:` line shows the *effective* server the command actually dialed — it honours the active profile (`--profile` / `CREWSHIP_PROFILE`) with the usual precedence (`--server` → profile → `CREWSHIP_SERVER` env → config), so it is the authoritative answer to "which instance am I talking to?". Useful as a CI smoke check (`crewship whoami || exit 1`) before running a real mutation.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--json` | bool | `false` | Deprecated alias for `--format json`; emit machine-readable JSON to stdout. |
+
+```bash
+crewship whoami --json
+```
+
+When no workspace is selected, prints how many are available and how to pick one:
+
+```
+Workspaces: 3 available (none selected, use 'crewship workspace use <slug>')
+```
+
+## See also
+
+- [`crewship setup`](/cli/setup) — interactive crew bootstrap right after pairing.
+- [Authentication guide](/guides/auth) — the full identity / session / pairing story.
+- [Admin CLI](/guides/admin-cli) — `crewship admin reset-password` for the locked-out-of-UI case.

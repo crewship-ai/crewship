@@ -1,0 +1,4 @@
+- ⚠️ **Behaviour change:** **What comes from a person's chat is shown to the people who can read that chat.** This covers replies, commands, output, errors, verdicts, work agents hand to each other and questions they ask, in the journal, search, live updates, chains, crew lists and the standup. Everyone else sees that something ran and how it ended. Owners, admins and managers still see and answer an agent's questions.
+  - Agents do not recall this text in their memory search, and it is not used for crew memory.
+  - After a chat is deleted, or when an older chat names no author, owners and admins read it.
+  - Work on issues and work started by routines, missions, schedules and webhooks is unchanged.

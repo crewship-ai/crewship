@@ -1,0 +1,3 @@
+- **Sharing a private workbook from the command line shows who gets in first.** `crewship workbook share --publish` prints who can open the workbook, the new editor included, and asks before it ends the privacy. If the list changes meanwhile, nothing is shared.
+- ⚠️ **Behaviour change: sharing a private workbook turns off its earlier public and client links for good.** Before it asks, the command lists the links that still work.
+- ⚠️ **Behaviour change: `crewship workbook share --publish` asks when the workbook is still private.** Scripts need `--yes` then. The API answers `409 review_required` until the list is confirmed with its `review_token`. Naming another editor of a workbook that is shared already works as before.

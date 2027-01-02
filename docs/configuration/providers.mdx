@@ -1,0 +1,564 @@
+---
+title: "Providers"
+description: "Container, storage, and state provider options including Docker, Apple Containers, and BoltDB."
+icon: "server"
+stability: stable
+tag: Stable
+---
+
+# Providers
+
+Crewship uses a provider abstraction for containers, storage, and state management. Each provider implements a Go interface and can be swapped via configuration.
+
+<Note>
+  **These are not LLM providers.** "Provider" on this page means the
+  `internal/provider/` abstraction over container runtimes, object storage and
+  state — Docker, Apple Containers, BoltDB. If you came looking for Anthropic /
+  OpenAI / Ollama, model endpoints, API keys or what a token costs, that is
+  [Multi-provider LLM configuration](/guides/multi-provider-llm). The two
+  vocabularies share a word and nothing else.
+</Note>
+
+## Container Providers
+
+The `ContainerProvider` interface (`internal/provider/`) defines the contract for container lifecycle management.
+
+### Docker Provider
+
+**Config key:** `container.provider: "docker"`
+
+The Docker provider (`internal/provider/docker/docker.go`) is the primary container backend. It auto-detects Docker-compatible runtimes and manages crew containers.
+
+#### Auto-Detection
+
+The provider probes multiple socket paths in priority order:
+
+| Priority | Socket Path | Runtime |
+|----------|-------------|---------|
+| 1 | `DOCKER_HOST` env var | Explicit |
+| 2 | `/var/run/docker.sock` | Docker Engine |
+| 3 | `~/.colima/default/docker.sock` | Colima (macOS) |
+| 4 | `~/.orbstack/run/docker.sock` | OrbStack (macOS) |
+| 5 | `~/.rd/docker.sock` | Rancher Desktop |
+| 6 | `~/.docker/run/docker.sock` | Docker Desktop (macOS) |
+| 7 | `/run/user/{uid}/podman/podman.sock` | Podman (rootless) |
+| 8 | `~/.local/share/containers/podman/machine/podman.sock` | Podman machine (macOS) |
+| 9 | `/run/podman/podman.sock` | Podman (root) |
+
+Each socket gets a **1.5-second ping timeout** (`socketPingTimeout`) to prevent hung daemons from blocking detection.
+
+<Note>
+  Podman masquerades as Docker. The provider checks server components for "Podman Engine" to correctly identify it, even through Docker-compatible sockets.
+</Note>
+
+### Stop on rootful Podman with AppArmor
+
+Some Linux distributions ship an AppArmor profile for rootful Podman that
+refuses signals between processes of one container when the container also runs
+with `no-new-privileges`, as every crew does. It was seen on Debian 13 with
+Podman 5.4.2, on Ubuntu 24.04 with Podman 4.9.3 and on Ubuntu 26.04 with Podman
+5.7.0. Moving to Podman 5 therefore does not remove the limit. Docker and
+rootless Podman are not known to be affected.
+
+The kernel then stacks the container's profile on the profile of `crun`, so the
+processes carry a label such as `containers-default-0.62.2//&crun`. The rules of
+the profile name only `containers-default-0.62.2` and do not match. To see the
+label in a running crew container:
+
+```bash
+sudo podman exec <container> cat /proc/self/attr/current
+```
+
+If it contains `//&crun` and the profile lacks a rule for it:
+
+- **Stop** ends a Claude Code, OpenCode or Codex agent through Podman, from outside
+  the container. A command the agent had already started may still finish, with its
+  effects, and Stop says so.
+- For an agent with another CLI, or one that runs in a terminal session because
+  the crew's image contains `tmux`, Stop reports that it is not verified there.
+  The agent goes on working until it finishes.
+- An agent that goes on working stays busy, and is free again as soon as its own
+  process ends. A change of the crew's container waits until the agent and any
+  command left behind have ended. Both then go on by themselves.
+- The script of a routine's running step may finish too. The routine is cancelled
+  and starts no further step; its page and the chat say that the script may
+  still finish.
+- The time limits of an agent's own commands and of a routine's script steps may
+  not end the command either.
+- Stop can say that a command may still finish although it has already ended.
+- A time limit and a cancelled routine do not end a command the agent had started
+  either. The chat or the routine says that it may still finish.
+- The helper on the host that keeps an agent's output through a restart of the
+  server is not used, because it could not stop the agent. When the Crewship
+  service restarts or is upgraded while an agent is at work, the reply is lost,
+  the agent's process goes on, and the agent stays busy. Let agents finish, or
+  stop them, before you restart or upgrade Crewship. If a chat keeps its agent
+  busy afterwards, run `crewship chat stop` with the ID of that chat; the agent is
+  then free, also when the command reports that the run had already ended. This
+  does not help for work that v0.1.0-rc.6 or older started, or for work from an
+  issue. See [Free an agent after a restart](#free-an-agent-after-a-restart).
+
+Use Docker on these systems when you can. It is not affected.
+
+Agents still cannot read the credentials Crewship holds in the same container.
+Those belong to another user, which separates them with or without the profile.
+
+The fix belongs to Podman: [containers/container-libs#919](https://github.com/containers/container-libs/pull/919)
+adds the missing rule. It was merged in November 2026 and is not in Podman
+6.2.1 or older.
+
+Crewship never weakens the profile to work around this.
+
+#### Free an agent after a restart
+
+For an administrator, when an agent on Podman stays busy after a restart or an
+upgrade that interrupted its work:
+
+1. Run `crewship doctor`. It names the work that holds the agent, as
+   `crewship work get <id>`.
+2. Stop the crew: `crewship crew stop <crew>`. This also ends the other agents of
+   the crew. Go on only when the command succeeds: then no process of the lost
+   work is left.
+3. Check what the work has already done, such as changed files, sent messages or
+   a deployment.
+4. Run `crewship work get <id>` and note the `Generation`. If the work has
+   already ended, skip to step 5. Otherwise close it:
+
+   ```bash
+   crewship work resolve <id> --generation <n> --state failed \
+     --runtime-stopped --reason "Crew stopped after the restart"
+   ```
+
+5. Start the crew: `crewship crew start <crew>`.
+
+An issue then gets a comment that its agent failed, and in a crew with a lead the
+lead reviews it. Crewship does not run the interrupted work again by itself.
+
+<Note>
+  **A runtime that takes over `/var/run/docker.sock` is still named correctly.** OrbStack (from its privileged helper), Rancher Desktop (with administrative access on) and Docker Desktop all offer to point `/var/run/docker.sock` at their own socket. That path is priority 2 and matches on the path alone, so the runtime behind it would otherwise be reported as a plain `docker` — the same product landing under two different labels depending only on whether its helper is installed. Detection resolves the symlink and prefers the label of the specific socket it points at. A link to an unrecognised target, or no link at all, keeps `docker`.
+
+  This is not cosmetic: `knownRuntimeGaps` switches on the detected runtime, so a misnamed runtime is one whose known gaps would never be applied.
+</Note>
+
+<Warning>
+  **containerd and nerdctl are not supported runtimes.** `/run/containerd/containerd.sock` was probed as priority 10 until it was measured: containerd serves its own gRPC API over HTTP/2, while Crewship's client speaks the Docker REST API over HTTP/1.1. A ping to it comes back as an HTTP/2 SETTINGS frame, so the probe could never have succeeded on any version. nerdctl is a client for that same gRPC API, not a Docker-API server, so installing it changes nothing.
+
+  The candidate is gone. In its place, when no runtime answers **and** a containerd socket exists, the detection error names the socket and explains why it is not usable, instead of reporting that nothing was found on a machine that visibly has a container runtime.
+
+  **Rancher Desktop** is supported in **dockerd (moby)** mode only. In containerd mode it still creates `~/.rd/docker.sock`, but that socket accepts a connection and immediately closes it — detection correctly moves on, and Crewship cannot use the instance. Switch the container engine to dockerd in Rancher Desktop's preferences.
+</Warning>
+
+#### VM-backed runtimes and host bind mounts
+
+Colima, Rancher Desktop, Docker Desktop and `podman machine` run the daemon
+inside a **VM that only sees the host directories it was configured to share**;
+OrbStack shares the whole filesystem. A crew container's bind sources are
+resolved *inside* that VM, so a path outside the share set does not exist as far
+as the daemon is concerned — and the daemon reports it as
+`bind source path does not exist`, for a file that is plainly on your disk.
+
+Two mechanisms keep this from being the operator's problem:
+
+- **The mandatory binds are staged into the data dir.** `crewship-sidecar` and
+  `entrypoint.sh` are resolved next to the `crewship` executable
+  (`/opt/homebrew/…` for Homebrew, `/usr/local/bin` for `install.sh`) — outside
+  every default share set. At startup the provider copies them to
+  `<OutputBasePath>/.runtime/` and bind-mounts the copies, so the daemon only
+  has to see the one host subtree it already needed for `/workspace`, `/output`
+  and `/crew`. The copy preserves the source's mtime, so the startup
+  stale-sidecar check keeps working. **The Apple provider stages the same two
+  artefacts the same way** — each Apple container is its own VM, so it has the
+  same host-path-resolved-elsewhere problem and shares the implementation
+  (`internal/provider/runtimestage`).
+- **Anything still unreachable is named.** The provider probes the mandatory
+  binds at construction and, on any bind failure, rewrites the daemon's error
+  into one that says which runtime, which path, that the path *does* exist on
+  this host, and the exact command that adds it to the VM's share set.
+
+#### Which daemon builds the image
+
+Devcontainer provisioning builds with the `docker` CLI but creates and
+cache-checks through the provider's own socket. The build is pinned to the
+provider's endpoint (`DOCKER_HOST` set on the build subprocess, `DOCKER_CONTEXT`
+stripped), so the operator's `docker context` cannot send the image to a
+different daemon than the one the container is created on.
+
+#### Crew containers stranded by a runtime switch
+
+Changing runtime under a running instance does not stop the previous daemon's
+crew containers, and they stay bind-mounted to the same live host crew
+directories. At startup the provider enumerates every other reachable
+Docker-API daemon, finds crew containers carrying **this instance's** container
+prefix, logs them with both runtimes named, and stops them — stopped, not
+removed, so they remain inspectable. Set `CREWSHIP_STRANDED_CREWS=report` to
+report without stopping.
+
+#### Runtime Selection
+
+| Runtime | Config Value | Security Profile |
+|---------|-------------|-----------------|
+| **runc** | `runc` | Standard Linux namespaces/cgroups. Default Docker runtime. |
+| **gVisor** | `runsc` | Intercepts syscalls at the kernel level. Prevents container escapes. |
+| **Kata Containers** | `kata-runtime` | Each container runs in a lightweight VM. Strongest isolation. |
+| **Sysbox** | `sysbox-runc` | Enhanced container isolation for running nested containers. |
+
+```yaml
+container:
+  default_runtime: "runsc"  # Use gVisor for production
+```
+
+#### Network Management
+
+The provider auto-creates a Docker bridge network (default: `crewship-agents`) for inter-container communication:
+
+```go
+func (p *Provider) ensureNetwork(ctx context.Context, name string) error {
+    // Check if network exists, create if not
+    _, err = p.client.NetworkCreate(ctx, name, network.CreateOptions{
+        Driver: "bridge",
+    })
+}
+```
+
+For a native server with a local Docker daemon, use `container.crew_network_crews`
+to pilot separate bridges for selected crews. Set `container.crew_network_all`
+to `true` to extend this to every crew. See [Roll out per-crew networks](/security/container-isolation#roll-out-per-crew-networks)
+for prerequisites, migration and rollback. The Apple provider has one network
+for all crews: with either setting it refuses to start the crews it covers.
+
+#### Image Management
+
+The runtime image is pulled automatically if not present locally. The provider lists all local images and checks manually (Docker Desktop can block on filtered queries to remote registries).
+
+#### Container Naming
+
+Containers follow the naming convention `{prefix}-team-{crew-slug}-{crew-id}`, built by `crewResourceName` in `internal/provider/docker/docker.go`. The prefix defaults to `crewship` when `container.container_prefix` is empty. The crew id (a globally-unique UUID) is appended to prevent cross-tenant container-name collisions (audit C1).
+
+| Scenario | Container Name |
+|----------|---------------|
+| Default | `crewship-team-engineering-{crewID}` |
+| With prefix `prod` | `prod-team-engineering-{crewID}` |
+| Multi-instance | `crewship_1-team-engineering-{crewID}` |
+
+#### Provider Interfaces
+
+The Docker provider implements three interfaces:
+
+```go
+var _ provider.ContainerProvider = (*Provider)(nil)
+var _ provider.InteractiveExecProvider = (*Provider)(nil)
+var _ provider.VolumeManager = (*Provider)(nil)
+```
+
+| Interface | Methods |
+|-----------|---------|
+| `ContainerProvider` | `EnsureCrewRuntime`, `Exec`, `ExecInspect`, `StopCrewRuntime`, `RemoveCrewRuntime`, `ContainerStatus`, `ContainerStats`, `CrewContainerName` |
+| `InteractiveExecProvider` | `ExecInteractive` (bidirectional TTY sessions), `ExecResize` (change terminal dimensions) |
+| `VolumeManager` | `RemoveCrewVolumes` (remove persistent home/tools volumes for a crew) |
+
+#### CrewConfig Fields
+
+The `CrewConfig` struct is passed to `EnsureCrewRuntime` when creating or ensuring a crew container:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `ID` | `string` | Crew UUID |
+| `Slug` | `string` | Crew slug (used in container naming) |
+| `MemoryMB` | `int` | Memory limit in megabytes |
+| `CPUs` | `float64` | CPU limit (fractional for Docker, integer-only for Apple) |
+| `NetworkMode` | `string` | `"restricted"` (default for new crews) or `"free"` |
+| `AllowedDomains` | `[]string` | Domains allowed when NetworkMode is `"restricted"` |
+| `TTLHours` | `int` | Auto-stop after idle period; 0 = no TTL |
+| `Image` | `string` | Custom runtime image; empty = provider default |
+| `CachedImage` | `string` | Provisioned Docker image tag; empty = use `Image` or default |
+| `ContainerEnv` | `map[string]string` | Extra env vars from `devcontainer.json` `containerEnv` (`CREWSHIP_*` keys reserved and skipped) |
+
+<Note>
+  `CrewConfig` (`internal/provider/container.go`) carries additional
+  devcontainer-derived fields applied to the container's `HostConfig` at
+  create time — `Privileged`, `Init`, `CapAdd`, `SecurityOpt`,
+  `ExtraMounts`, `PostStartCommands`, `InitHookEnabled`, and `Services`
+  (sidecar service containers). The table above lists the fields most
+  operators set directly; the rest are populated from the crew's
+  devcontainer feature resolution.
+</Note>
+
+### Apple Container Provider
+
+**Config key:** `container.provider: "apple"`
+
+The Apple provider (`internal/provider/apple/apple.go`) uses Apple Containers on macOS Tahoe+. Since there is no Go SDK, all operations shell out to the `container` CLI.
+
+<Note>
+  For the operator's view of this runtime — prerequisites, how provisioning
+  builds the image instead of committing one, build performance, and the limits
+  in one place — see [Apple Containers on macOS](/configuration/apple-containers).
+  This section is the provider's internals.
+</Note>
+
+```go
+// Apple Containers run each container as a lightweight VM on macOS (Tahoe+).
+// Since there is no Go SDK, all operations shell out to the `container` CLI.
+```
+
+#### Apple Container Features
+
+- Lightweight VM isolation (stronger than Docker namespaces)
+- Native macOS integration
+- IPv4 networking with gateway
+- JSON output from `container inspect` and `container list`
+
+#### Container Inspection
+
+Apple Containers use a different JSON structure:
+
+```go
+type containerJSON struct {
+    Status        string
+    Configuration struct {
+        ID    string
+        Image struct {
+            Reference string
+        }
+    }
+    Networks []struct {
+        IPv4Address string  // e.g. "192.168.67.4/24"
+        IPv4Gateway string  // e.g. "192.168.67.1"
+    }
+}
+```
+
+#### Apple Containers Limitations
+
+| Feature | Docker | Apple Containers |
+|---------|--------|-----------------|
+| `ContainerStats` | Full CPU/memory/network metrics | Not supported (returns error) |
+| `ExecResize` | Resizes running exec TTY | No-op (CLI does not support resize) |
+| CPU allocation | Fractional (e.g., 1.5 CPUs) | Integer only (rounded) |
+| Stop timeout | 30 seconds | 10 seconds |
+| Crew isolation controls | `CapDrop: ALL`, `no-new-privileges`, `noexec` mounts, `MemorySwap`/`ShmSize` limits, restart policy | Not applied |
+| `/secrets` credential tmpfs | Applied, owned by the agent UID at mode `0700` | Applied, mode `1777` — Apple's CLI has no `uid`/`gid` mount directive |
+| Process rlimits | `core=0`, `nofile`, `nproc`, `fsize` | Same four, via `--ulimit`; inherited by every `container exec`, so they bind the agent and not just the init process |
+| Process count cap | `PidsLimit` (200 per container) | No equivalent — `nproc` is the only fork backstop, though each crew is its own VM so a fork bomb cannot reach a sibling or the host |
+| `network_mode: "restricted"` egress | Enforced by the sidecar proxy; in the Compose deployment the crew network is also internal, with no route out | Only for tools that use the sidecar proxy. The container network has a direct route out, so a process that ignores `HTTP_PROXY`/`HTTPS_PROXY` is not stopped. The crew reports `network_mode_enforced: false` with this reason, and the agent is told the same |
+
+<Warning>
+  `auto` still prefers Docker. A crew on the Apple provider gets the credential
+  tmpfs, the egress fence, an init process and the rlimits, but not
+  `CapDrop: ALL`, `no-new-privileges`, `noexec` mounts or the memory-swap and
+  restart-policy controls — several of which the Apple CLI has no flag for at
+  all. `crewship start` logs a warning naming exactly what is and is not
+  applied whenever it wires the Apple provider; treat that line as a deployment
+  decision, not noise.
+</Warning>
+
+#### Crew delivery mounts
+
+Crew containers get the same three delivery mounts on both providers: an
+in-memory `/secrets` for file-delivered credentials, the `crewship-sidecar`
+binary that enforces `restricted` network mode, and `entrypoint.sh` forced as
+the container entrypoint with an init process to reap orphans. Both host
+artefacts are mandatory — the Apple provider refuses to create a crew container
+without them rather than starting one whose egress mode nothing enforces.
+
+Both providers also **stage those two artefacts into the data dir** at startup:
+they are resolved next to the `crewship` executable (`/opt/homebrew/…`,
+`/usr/local/bin`), and every Apple container is its own lightweight VM, so the
+bind source is a path the *runtime* resolves rather than this process. Copying
+them to `<OutputBasePath>/.runtime/` and binding the copies means the only host
+subtree the runtime has to reach is the one `/workspace`, `/output` and `/crew`
+already needed. Nothing to configure. See
+[VM-backed runtimes and host bind mounts](#vm-backed-runtimes-and-host-bind-mounts).
+
+The one difference worth knowing is `/secrets` ownership. Docker mounts it
+owned by the agent UID with mode `0700`; Apple's `container create --mount`
+accepts only `type`, `size`, `mode`, `source`, `destination` and `readonly`, so
+the mount root is root-owned and has to be world-writable for the agent to use
+it at all. The credentials themselves keep the same protection on both — the
+per-agent directory is created `0700` and each file `0400`/`0600`, owned by the
+agent — but on Apple another UID inside the container can list `/secrets` and
+see agent slugs.
+
+#### Crew settings the Apple provider does not apply
+
+Starting a crew hands the provider the crew's full runtime configuration. The
+Apple Containers provider acts on the crew id, slug, memory, CPU count, network
+mode and init; the remaining settings below are not applied. None of them
+blocks the crew — it starts either way — but none of them is dropped in silence
+any more.
+
+| Crew setting | Behaviour on Apple Containers |
+|---|---|
+| `container_ttl_hours` | No idle auto-stop; the container runs until stopped. |
+| Captured login `PATH` | Not set, so feature/pipx tool directories are off `PATH` for a non-login exec. |
+| Feature `privileged`, `capAdd`, `securityOpt` | Not applied; features that need them (e.g. docker-in-docker) will not work. |
+| Feature mounts | Not attached; only `/workspace`, `/output`, `/crew` and the delivery mounts above are bound. |
+| `postStartCommand` hooks | Not executed on create or restart. |
+| `/crew/init.sh` init hook | Not executed on container start. |
+| Sidecar `services:` | Not started; the agent cannot reach them by name. |
+
+Each of these is logged at `WARN` by the daemon when the crew starts, naming
+the setting and what was lost, and is streamed into the chat as a status line.
+A crew that sets none of them sees nothing.
+
+Two entries came out of this table when the gaps behind them closed, and the
+direction matters: an entry that outlives its gap is not a harmless
+over-report, because it feeds the crew read paths and the agent's own system
+prompt. The container is created from the crew's provisioned image
+(`CachedImage` > `Image` > the provider default, the same chain the Docker
+provider uses), and devcontainer `containerEnv` is passed to `container create`
+as `--env`.
+
+<Note>
+**`network_mode: restricted` is enforced here.** It reaches the container the
+same way it does under Docker: the `crewship-sidecar` proxy binary is
+bind-mounted read-only into the crew container, the orchestrator starts it, and
+every exec carries `HTTP_PROXY`/`HTTPS_PROXY` pointing at it.
+
+Because the binary is a hard requirement of container creation, there is no
+state in which a crew starts on this provider with `restricted` configured and
+nothing enforcing it: either the mount is there, or the container is not
+created. If a container created before the mount existed is still running, the
+sidecar cannot launch inside it and the run fails with `sidecar health check
+failed` rather than proceeding unfenced — recreate the crew's container to
+clear it.
+
+The reporting built for the unenforced case remains and still fires for the
+settings in the table above: `GET /api/v1/crews` carries `network_mode_enforced`
+next to `network_mode`, `crewship crew list` marks an unenforced fence
+`restricted (NOT ENFORCED)`, and an agent whose fence is not real is told so in
+its system prompt. On this provider those now report enforced.
+</Note>
+
+### Auto Provider
+
+**Config key:** `container.provider: "auto"`
+
+Auto-detection tries Docker first, then falls back to Apple Containers. Useful for development environments where the runtime may vary.
+
+The order is deliberate and not merely a preference: several crew isolation
+controls exist on the Docker path only — `CapDrop: ALL`, `no-new-privileges`,
+`noexec` mounts, the memory-swap and restart-policy limits — and the Apple CLI
+has no flag for some of them at all (see the limitations table above). The
+`restricted` egress fence, the credential tmpfs, the init process and the
+rlimits are on both. On a host with both runtimes installed, `auto` therefore
+still selects the more hardened one; Apple Containers are the fallback for
+hosts that have nothing else. Set `container.provider: "apple"` explicitly if
+you want that path regardless of what else is installed.
+
+Apple Containers additionally require macOS 26 (Tahoe) or newer. On an older
+host the `container` CLI can be installed and its system service can answer
+while providing none of the per-container networking this provider assumes, so
+detection rejects it and `auto` falls through as though the runtime were
+absent.
+
+### Kubernetes Provider — v0.2 roadmap
+
+A Kubernetes provider that runs each crew as a pod (or job) is on the v0.2 roadmap for distributed deployments. Until it lands, production-at-scale runs use Docker on a dedicated host or a small fleet of VMs with the `prefix` field set to keep container names from colliding.
+
+## Storage Providers
+
+| Provider | Config Value | Description |
+|----------|-------------|-------------|
+| **Local filesystem** | `localfs` | Stores files on the local disk. The only implemented provider. |
+| **S3** | — | Object storage for distributed deployments. **Not implemented.** `s3` was accepted by config validation until it was found to leave the storage provider unwired at runtime; it is now refused at startup. It will become a valid value again in the commit that implements it. |
+
+```yaml
+storage:
+  provider: "localfs"
+  base_path: "/var/lib/crewship"  # Where crew files are stored
+  log_path: "/var/log/crewship"    # Agent execution logs
+```
+
+## State Providers
+
+The state provider stores ephemeral agent run states (running, completed, failed):
+
+| Provider | Config Value | Best For |
+|----------|-------------|----------|
+| **BoltDB** | `bbolt` | All v0.1 deployments |
+
+```yaml
+state:
+  provider: "bbolt"
+  bolt_path: "/var/lib/crewship/state.db"
+```
+
+BoltDB is an embedded key-value store that requires no external dependencies. It stores state in a single file.
+
+<Note>
+  A PostgreSQL state provider is on the v0.2 roadmap for multi-server, high-throughput deployments.
+</Note>
+
+## Provider Validation
+
+At startup, the config validates all provider selections:
+
+```go
+var (
+    validContainerProviders = map[string]bool{
+        "docker": true, "apple": true, "auto": true,
+    }
+    validStorageProviders = map[string]bool{
+        "localfs": true,
+    }
+    validStateProviders = map[string]bool{
+        "bbolt": true,
+    }
+    validContainerRuntimes = map[string]bool{
+        "runc": true, "runsc": true, "kata-runtime": true, "sysbox-runc": true,
+    }
+)
+```
+
+Invalid provider values cause a startup error with a descriptive message.
+
+## Choosing a Provider Combination
+
+<Tabs>
+  <Tab title="Development">
+    ```yaml
+    container:
+      provider: "docker"    # or "auto" for macOS
+      default_runtime: "runc"
+    storage:
+      provider: "localfs"
+    state:
+      provider: "bbolt"
+    ```
+    Simplest setup. No external dependencies beyond Docker.
+  </Tab>
+
+  <Tab title="Production (Single Server)">
+    ```yaml
+    container:
+      provider: "docker"
+      default_runtime: "runsc"  # gVisor for security
+      sidecar_enabled: true
+    storage:
+      provider: "localfs"
+    state:
+      provider: "bbolt"
+    ```
+    Enhanced security with gVisor. Sidecar enabled for credential injection.
+  </Tab>
+
+  <Tab title="Production (Distributed) — v0.2 roadmap">
+    ```yaml
+    # Distributed deployment is on the v0.2 roadmap. The pattern is
+    # Docker-on-multiple-VMs with a unique container.container_prefix per
+    # host, plus S3 storage and a PostgreSQL state provider — none of
+    # which ship in v0.1.
+    container:
+      provider: "docker"
+      default_runtime: "runsc"
+      container_prefix: "host-a"
+      sidecar_enabled: true
+    storage:
+      provider: "s3"      # refused at startup today — see Storage Providers
+    state:
+      provider: "postgres"
+    ```
+    Roadmap target: Docker on a fleet of VMs with per-host prefixes, S3 for shared storage, PostgreSQL for state.
+  </Tab>
+</Tabs>

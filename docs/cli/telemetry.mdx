@@ -1,0 +1,34 @@
+---
+title: "crewship telemetry"
+description: "Check or change local crash reporting consent while administering the host."
+icon: "terminal"
+stability: stable
+tag: Stable
+---
+
+# crewship telemetry
+
+For a running server use [crewship diagnostics](/cli/diagnostics) or
+**Admin → Runtime → Diagnostics**. The full binary also provides a local
+database command for host administrators. It does not call the remote API.
+
+```bash
+crewship telemetry status
+crewship telemetry off
+crewship telemetry on
+```
+
+`status` reads the local database without creating one and prints its path,
+the consent state and whether **this process** has a valid customer DSN.
+It cannot tell whether another process is sending. Stop the service before
+changing consent with this command. Writes require exclusive writer access.
+
+All three commands resolve `DATABASE_URL` first, then the default database
+under `CREWSHIP_DATA_DIR` or the user data directory. An explicit database
+must already exist. If your CLI targets a server, pass `--local` only when
+you intend to operate on the file on this host.
+
+`off` persists a refusal. `on` requires the same `CREWSHIP_SENTRY_DSN`
+as the daemon and confirms only that customer destination. There is no
+vendor default. A historical enabled bit requires fresh approval. Review
+[report contents and upgrade behavior](/guides/telemetry) first.

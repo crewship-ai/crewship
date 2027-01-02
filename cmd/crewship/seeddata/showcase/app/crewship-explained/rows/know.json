@@ -1,0 +1,55 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "part": "Skills",
+        "does": "Written instructions for one kind of job. Give them to an agent or a whole crew.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "part": "Memory",
+        "does": "What an agent learned, as plain text you can read. You turn it on.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "part": "Search in chats",
+        "does": "Find what was said months ago.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "part": "Integrations",
+        "does": "Tools of other services, connected through MCP or Composio.",
+        "state": "Early"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "part": "Choice of model",
+        "does": "Claude Code is the tested way to run an agent. Codex and OpenCode work too and are marked experimental.",
+        "state": "Early"
+      }
+    }
+  ]
+}

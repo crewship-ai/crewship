@@ -1,0 +1,2 @@
+- **More room for messages on a phone held sideways and while typing.** The chat's header, message box and the line about who sees attached files take less height when there is little of it. The line still says, before you attach a file, whether it is shared with the crew and that the crew's agents can open it.
+- **"Keep in this chat" takes the first tap while you type on a phone.** The page moved under the finger and the tap was lost.

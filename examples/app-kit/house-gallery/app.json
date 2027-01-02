@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Finished houses (sample)",
+  "theme": {
+    "style": "editorial",
+    "accent": "#8A4B2A"
+  },
+  "screens": [
+    {
+      "id": "houses",
+      "title": "Houses",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Houses that are good to live in",
+          "subtitle": "Sample. The pictures are drawn and the houses are made up.",
+          "image": {
+            "file": "photos/lake.png",
+            "alt": "Drawing of a house by a lake at dusk"
+          }
+        },
+        {
+          "id": "intro",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "intro-head",
+                  "type": "heading",
+                  "level": 1,
+                  "text": "Timber, light and quiet"
+                }
+              ]
+            },
+            {
+              "width": 2,
+              "blocks": [
+                {
+                  "id": "intro-text",
+                  "type": "text",
+                  "content": [
+                    {
+                      "paragraph": "We build small houses in places people like to return to. Each one starts with a walk around the plot and ends with handing over the keys."
+                    },
+                    {
+                      "paragraph": "Below is a choice from recent years, from a cabin in the woods to a terraced house in town."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "photos",
+          "type": "gallery",
+          "title": "Selected houses",
+          "images": [
+            {
+              "file": "photos/forest.png",
+              "alt": "Drawing of a cabin among trees",
+              "caption": "Forest cabin, 2025"
+            },
+            {
+              "file": "photos/hill.png",
+              "alt": "Drawing of a house on a green hill",
+              "caption": "House on the hill, 2025"
+            },
+            {
+              "file": "photos/street.png",
+              "alt": "Drawing of three terraced houses",
+              "caption": "Terraced house, 2024"
+            }
+          ]
+        },
+        {
+          "id": "current",
+          "type": "cards",
+          "title": "Under construction",
+          "source": {
+            "collection": "projects",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "subtitle": "place",
+            "text": "note",
+            "image": "photo",
+            "image_alt": "alt",
+            "status": "phase",
+            "state": "health"
+          }
+        }
+      ]
+    },
+    {
+      "id": "how",
+      "title": "How we work",
+      "blocks": [
+        {
+          "id": "steps",
+          "type": "tabs",
+          "tabs": [
+            {
+              "id": "design",
+              "title": "Design",
+              "blocks": [
+                {
+                  "id": "design-text",
+                  "type": "text",
+                  "content": [
+                    {
+                      "paragraph": "Two to three months."
+                    },
+                    {
+                      "list": [
+                        "A visit to the plot",
+                        "Two versions of the design",
+                        "An itemised budget"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "build",
+              "title": "Construction",
+              "blocks": [
+                {
+                  "id": "build-text",
+                  "type": "text",
+                  "content": [
+                    {
+                      "paragraph": "Six to nine months, with a short report every Friday."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "catalogue",
+          "type": "file",
+          "file": "docs/catalogue.pdf",
+          "title": "Catalogue of houses (sample)",
+          "description": "Floor plans and prices"
+        }
+      ]
+    }
+  ]
+}

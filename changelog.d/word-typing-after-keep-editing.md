@@ -1,0 +1,1 @@
+- **Typing in Word works at once after "Keep editing".** After the question about leaving a document closed, the keys went nowhere until you clicked into the page. The change comes with the next Word editor package.

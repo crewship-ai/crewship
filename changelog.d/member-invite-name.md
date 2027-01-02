@@ -1,0 +1,1 @@
+- **Instance administrators can name a new account with `crewship workspace member invite <email> --full-name <name>`.** A successful direct addition returns `user_id` in JSON. Other workspace owners and admins send an invitation instead. Wait for acceptance before setting member permissions.

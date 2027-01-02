@@ -1,0 +1,1 @@
+- **The Slides S0 test tool uses parse5 8.1.1.** It is not part of the shipped app.

@@ -1,0 +1,2748 @@
+{
+  "sheets": [
+    {
+      "name": "Cloud costs",
+      "cells": {
+        "bands": {
+          "0": {
+            "rows": {
+              "0": {
+                "1": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "2": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "3": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "4": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "5": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "6": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                }
+              },
+              "1": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Cloud costs"
+                  },
+                  "formula": null,
+                  "style": 2
+                },
+                "2": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "3": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "4": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "5": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "6": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                }
+              },
+              "2": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Change the yellow cells, the rest is calculated. All numbers are samples."
+                  },
+                  "formula": null,
+                  "style": 3
+                },
+                "2": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "3": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "4": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "5": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "6": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                }
+              },
+              "3": {
+                "1": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "2": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "3": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "4": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "5": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                },
+                "6": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 1
+                }
+              },
+              "5": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Service"
+                  },
+                  "formula": null,
+                  "style": 4
+                },
+                "2": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Pieces"
+                  },
+                  "formula": null,
+                  "style": 5
+                },
+                "3": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Price a month"
+                  },
+                  "formula": null,
+                  "style": 5
+                },
+                "4": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Per month"
+                  },
+                  "formula": null,
+                  "style": 5
+                },
+                "5": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Per year"
+                  },
+                  "formula": null,
+                  "style": 5
+                },
+                "6": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Share"
+                  },
+                  "formula": null,
+                  "style": 5
+                }
+              },
+              "6": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Server for the web shop"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 2.0
+                  },
+                  "formula": null,
+                  "style": 7
+                },
+                "3": {
+                  "value": {
+                    "t": "Number",
+                    "v": 46.0
+                  },
+                  "formula": null,
+                  "style": 8
+                },
+                "4": {
+                  "value": {
+                    "t": "Number",
+                    "v": 92.0
+                  },
+                  "formula": {
+                    "text": "C7*D7",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "5": {
+                  "value": {
+                    "t": "Number",
+                    "v": 1104.0
+                  },
+                  "formula": {
+                    "text": "E7*12",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "6": {
+                  "value": {
+                    "t": "Number",
+                    "v": 0.2876797998749218
+                  },
+                  "formula": {
+                    "text": "E7/$E$12",
+                    "array": null
+                  },
+                  "style": 10
+                }
+              },
+              "7": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Server for accounting"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 1.0
+                  },
+                  "formula": null,
+                  "style": 7
+                },
+                "3": {
+                  "value": {
+                    "t": "Number",
+                    "v": 58.0
+                  },
+                  "formula": null,
+                  "style": 8
+                },
+                "4": {
+                  "value": {
+                    "t": "Number",
+                    "v": 58.0
+                  },
+                  "formula": {
+                    "text": "C8*D8",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "5": {
+                  "value": {
+                    "t": "Number",
+                    "v": 696.0
+                  },
+                  "formula": {
+                    "text": "E8*12",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "6": {
+                  "value": {
+                    "t": "Number",
+                    "v": 0.1813633520950594
+                  },
+                  "formula": {
+                    "text": "E8/$E$12",
+                    "array": null
+                  },
+                  "style": 10
+                }
+              },
+              "8": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "File storage, 1 TB"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 2.0
+                  },
+                  "formula": null,
+                  "style": 7
+                },
+                "3": {
+                  "value": {
+                    "t": "Number",
+                    "v": 21.0
+                  },
+                  "formula": null,
+                  "style": 8
+                },
+                "4": {
+                  "value": {
+                    "t": "Number",
+                    "v": 42.0
+                  },
+                  "formula": {
+                    "text": "C9*D9",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "5": {
+                  "value": {
+                    "t": "Number",
+                    "v": 504.0
+                  },
+                  "formula": {
+                    "text": "E9*12",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "6": {
+                  "value": {
+                    "t": "Number",
+                    "v": 0.13133208255159473
+                  },
+                  "formula": {
+                    "text": "E9/$E$12",
+                    "array": null
+                  },
+                  "style": 10
+                }
+              },
+              "9": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Backup storage, 1 TB"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 3.0
+                  },
+                  "formula": null,
+                  "style": 7
+                },
+                "3": {
+                  "value": {
+                    "t": "Number",
+                    "v": 9.0
+                  },
+                  "formula": null,
+                  "style": 8
+                },
+                "4": {
+                  "value": {
+                    "t": "Number",
+                    "v": 27.0
+                  },
+                  "formula": {
+                    "text": "C10*D10",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "5": {
+                  "value": {
+                    "t": "Number",
+                    "v": 324.0
+                  },
+                  "formula": {
+                    "text": "E10*12",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "6": {
+                  "value": {
+                    "t": "Number",
+                    "v": 0.08442776735459662
+                  },
+                  "formula": {
+                    "text": "E10/$E$12",
+                    "array": null
+                  },
+                  "style": 10
+                }
+              },
+              "10": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Mailboxes"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 24.0
+                  },
+                  "formula": null,
+                  "style": 7
+                },
+                "3": {
+                  "value": {
+                    "t": "Number",
+                    "v": 4.2
+                  },
+                  "formula": null,
+                  "style": 8
+                },
+                "4": {
+                  "value": {
+                    "t": "Number",
+                    "v": 100.80000000000001
+                  },
+                  "formula": {
+                    "text": "C11*D11",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "5": {
+                  "value": {
+                    "t": "Number",
+                    "v": 1209.6000000000001
+                  },
+                  "formula": {
+                    "text": "E11*12",
+                    "array": null
+                  },
+                  "style": 9
+                },
+                "6": {
+                  "value": {
+                    "t": "Number",
+                    "v": 0.3151969981238274
+                  },
+                  "formula": {
+                    "text": "E11/$E$12",
+                    "array": null
+                  },
+                  "style": 10
+                }
+              },
+              "11": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "All services"
+                  },
+                  "formula": null,
+                  "style": 11
+                },
+                "2": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 11
+                },
+                "3": {
+                  "value": {
+                    "t": "Empty"
+                  },
+                  "formula": null,
+                  "style": 11
+                },
+                "4": {
+                  "value": {
+                    "t": "Number",
+                    "v": 319.8
+                  },
+                  "formula": {
+                    "text": "SUM(E7:E11)",
+                    "array": null
+                  },
+                  "style": 12
+                },
+                "5": {
+                  "value": {
+                    "t": "Number",
+                    "v": 3837.6000000000004
+                  },
+                  "formula": {
+                    "text": "SUM(F7:F11)",
+                    "array": null
+                  },
+                  "style": 12
+                },
+                "6": {
+                  "value": {
+                    "t": "Number",
+                    "v": 1.0
+                  },
+                  "formula": {
+                    "text": "SUM(G7:G11)",
+                    "array": null
+                  },
+                  "style": 13
+                }
+              },
+              "13": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Larger backup disk"
+                  },
+                  "formula": null,
+                  "style": 14
+                }
+              },
+              "14": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "One more TB of backup"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 1.0
+                  },
+                  "formula": null,
+                  "style": 7
+                }
+              },
+              "15": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Per month after the change"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 328.8
+                  },
+                  "formula": {
+                    "text": "E12+C15*D10",
+                    "array": null
+                  },
+                  "style": 9
+                }
+              },
+              "16": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "More per year"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 108.0
+                  },
+                  "formula": {
+                    "text": "(C16-E12)*12",
+                    "array": null
+                  },
+                  "style": 9
+                }
+              },
+              "17": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Limit for one month"
+                  },
+                  "formula": null,
+                  "style": 6
+                },
+                "2": {
+                  "value": {
+                    "t": "Number",
+                    "v": 400.0
+                  },
+                  "formula": null,
+                  "style": 8
+                }
+              },
+              "18": {
+                "1": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Does it fit?"
+                  },
+                  "formula": null,
+                  "style": 15
+                },
+                "2": {
+                  "value": {
+                    "t": "Text",
+                    "v": "Yes"
+                  },
+                  "formula": {
+                    "text": "IF(C16<=C18,\"Yes\",\"No, over the limit\")",
+                    "array": null
+                  },
+                  "style": 16
+                }
+              }
+            }
+          }
+        },
+        "len": 77
+      },
+      "cols": {
+        "0": {
+          "size": 21.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "1": {
+          "size": 210.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "2": {
+          "size": 98.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "3": {
+          "size": 119.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "4": {
+          "size": 119.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "5": {
+          "size": 119.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "6": {
+          "size": 119.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        }
+      },
+      "rows": {
+        "0": {
+          "size": 16.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "1": {
+          "size": 48.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "2": {
+          "size": 29.333334,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "3": {
+          "size": 16.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "4": {
+          "size": 18.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "5": {
+          "size": 32.0,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "6": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "7": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "8": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "9": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "10": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "11": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "13": {
+          "size": 37.333332,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "14": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "15": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "16": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "17": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        },
+        "18": {
+          "size": 30.666666,
+          "hidden": false,
+          "outline": 0,
+          "collapsed": false,
+          "style": null,
+          "custom": true
+        }
+      },
+      "default_col_width": 64.0,
+      "default_row_height": 20.0,
+      "merges": [],
+      "freeze": null,
+      "tab_color": null,
+      "visibility": "Visible",
+      "show_gridlines": false,
+      "show_headings": true,
+      "show_formulas": false,
+      "show_zeros": true,
+      "show_outline_symbols": true,
+      "summary_below": true,
+      "summary_right": true,
+      "right_to_left": false,
+      "zoom": 100,
+      "cond_formats": [],
+      "validations": [
+        {
+          "ranges": [
+            {
+              "start": {
+                "row": 6,
+                "col": 2
+              },
+              "end": {
+                "row": 6,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 7,
+                "col": 2
+              },
+              "end": {
+                "row": 7,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 8,
+                "col": 2
+              },
+              "end": {
+                "row": 8,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 9,
+                "col": 2
+              },
+              "end": {
+                "row": 9,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 10,
+                "col": 2
+              },
+              "end": {
+                "row": 10,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 14,
+                "col": 2
+              },
+              "end": {
+                "row": 14,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 17,
+                "col": 2
+              },
+              "end": {
+                "row": 17,
+                "col": 2
+              }
+            },
+            {
+              "start": {
+                "row": 6,
+                "col": 3
+              },
+              "end": {
+                "row": 6,
+                "col": 3
+              }
+            },
+            {
+              "start": {
+                "row": 7,
+                "col": 3
+              },
+              "end": {
+                "row": 7,
+                "col": 3
+              }
+            },
+            {
+              "start": {
+                "row": 8,
+                "col": 3
+              },
+              "end": {
+                "row": 8,
+                "col": 3
+              }
+            },
+            {
+              "start": {
+                "row": 9,
+                "col": 3
+              },
+              "end": {
+                "row": 9,
+                "col": 3
+              }
+            },
+            {
+              "start": {
+                "row": 10,
+                "col": 3
+              },
+              "end": {
+                "row": 10,
+                "col": 3
+              }
+            }
+          ],
+          "kind": "Decimal",
+          "op": "GreaterOrEqual",
+          "f1": "0",
+          "f2": null,
+          "allow_blank": false,
+          "in_cell_dropdown": true,
+          "input_title": "",
+          "input_message": "",
+          "show_input": false,
+          "error_title": "Not a number",
+          "error_message": "Write zero or a positive number.",
+          "error_style": "Stop",
+          "show_error": true
+        }
+      ],
+      "tables": [],
+      "autofilter": null,
+      "comments": {},
+      "hyperlinks": {},
+      "charts": [],
+      "images": [
+        {
+          "id": 1,
+          "anchor": {
+            "cell": {
+              "row": 1,
+              "col": 6
+            },
+            "dx": 0.0,
+            "dy": 0.0,
+            "width": 115.645775,
+            "height": 26.0,
+            "mode": "MoveOnly"
+          },
+          "data": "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",
+          "mime": "image/png",
+          "alt": "Picture"
+        }
+      ],
+      "shapes": [],
+      "sparklines": [],
+      "slicers": [],
+      "pivots": [],
+      "protection": null,
+      "print": {
+        "orientation": "Landscape",
+        "paper": "Letter",
+        "margins": [
+          0.75,
+          0.75,
+          1.0,
+          1.0,
+          0.5,
+          0.5
+        ],
+        "print_area": {
+          "start": {
+            "row": 0,
+            "col": 0
+          },
+          "end": {
+            "row": 18,
+            "col": 6
+          }
+        },
+        "title_rows": null,
+        "title_cols": null,
+        "scale": 100,
+        "fit_to": [
+          1,
+          0
+        ],
+        "gridlines": false,
+        "headings": false,
+        "center_h": false,
+        "center_v": false,
+        "header": "",
+        "footer": "",
+        "row_breaks": [],
+        "col_breaks": [],
+        "different_first": false,
+        "different_odd_even": false,
+        "first_header": "",
+        "first_footer": "",
+        "even_header": "",
+        "even_footer": "",
+        "hf_scale_with_doc": true,
+        "hf_align_with_margins": true,
+        "page_order": "downThenOver"
+      },
+      "view_active": {
+        "row": 0,
+        "col": 0
+      },
+      "view_top_left": {
+        "row": 0,
+        "col": 0
+      },
+      "view": "normal"
+    }
+  ],
+  "names": [],
+  "styles": {
+    "styles": [
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": "Auto",
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": true,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "General",
+          "v": "Bottom",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": "Auto",
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": true,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 14348016
+          },
+          "bg": {
+            "Rgb": 14348016
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "General",
+          "v": "Bottom",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 22.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 14348016
+          },
+          "bg": {
+            "Rgb": 14348016
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 5854287
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 14348016
+          },
+          "bg": {
+            "Rgb": 14348016
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 10.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 5854287
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 15987441
+          },
+          "bg": {
+            "Rgb": 15987441
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 10.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 5854287
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 15987441
+          },
+          "bg": {
+            "Rgb": 15987441
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 16774079
+          },
+          "bg": {
+            "Rgb": 16774079
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "#,##0",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 16774079
+          },
+          "bg": {
+            "Rgb": 16774079
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "#,##0.00\" EUR\"",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "#,##0.00\" EUR\"",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "0.0%",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 14348016
+          },
+          "bg": {
+            "Rgb": 14348016
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "Medium",
+            "color": {
+              "Rgb": 1015696
+            }
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 14348016
+          },
+          "bg": {
+            "Rgb": 14348016
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "Medium",
+            "color": {
+              "Rgb": 1015696
+            }
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "#,##0.00\" EUR\"",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "Solid",
+          "fg": {
+            "Rgb": 14348016
+          },
+          "bg": {
+            "Rgb": 14348016
+          }
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "Medium",
+            "color": {
+              "Rgb": 1015696
+            }
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "0.0%",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 14.0,
+          "bold": false,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Left",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 1,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      },
+      {
+        "font": {
+          "name": "Calibri",
+          "size": 11.0,
+          "bold": true,
+          "italic": false,
+          "underline": "None",
+          "strike": false,
+          "color": {
+            "Rgb": 789517
+          },
+          "vert": "Baseline",
+          "charset": null,
+          "family": null,
+          "minor": false,
+          "outline": false
+        },
+        "fill": {
+          "pattern": "None",
+          "fg": "Auto",
+          "bg": "Auto"
+        },
+        "borders": {
+          "left": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "right": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "top": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "bottom": {
+            "style": "Thin",
+            "color": {
+              "Rgb": 15197409
+            }
+          },
+          "diag_down": {
+            "style": "None",
+            "color": "Auto"
+          },
+          "diag_up": {
+            "style": "None",
+            "color": "Auto"
+          }
+        },
+        "align": {
+          "h": "Right",
+          "v": "Center",
+          "wrap": false,
+          "shrink": false,
+          "indent": 0,
+          "rotation": 0,
+          "reading_order": null
+        },
+        "num_fmt": "General",
+        "protection": {
+          "locked": true,
+          "hidden": false
+        },
+        "dxf_stated": {
+          "bold": false,
+          "italic": false,
+          "strike": false,
+          "outline": false,
+          "underline": false,
+          "size": false,
+          "name": false,
+          "scheme": null,
+          "protection": false
+        }
+      }
+    ]
+  },
+  "theme": {
+    "name": "Office Theme",
+    "colors": [
+      16777215,
+      0,
+      15658209,
+      2050429,
+      5210557,
+      12603469,
+      10206041,
+      8414370,
+      4959430,
+      16225862,
+      255,
+      8388736
+    ],
+    "major_font": "Cambria",
+    "minor_font": "Calibri",
+    "major_font_ea": "",
+    "minor_font_ea": "",
+    "major_font_cs": "",
+    "minor_font_cs": "",
+    "major_font_scripts": [
+      [
+        "Jpan",
+        "ＭＳ Ｐゴシック"
+      ],
+      [
+        "Hang",
+        "맑은 고딕"
+      ],
+      [
+        "Hans",
+        "宋体"
+      ],
+      [
+        "Hant",
+        "新細明體"
+      ],
+      [
+        "Arab",
+        "Times New Roman"
+      ],
+      [
+        "Hebr",
+        "Times New Roman"
+      ],
+      [
+        "Thai",
+        "Tahoma"
+      ],
+      [
+        "Ethi",
+        "Nyala"
+      ],
+      [
+        "Beng",
+        "Vrinda"
+      ],
+      [
+        "Gujr",
+        "Shruti"
+      ],
+      [
+        "Khmr",
+        "MoolBoran"
+      ],
+      [
+        "Knda",
+        "Tunga"
+      ],
+      [
+        "Guru",
+        "Raavi"
+      ],
+      [
+        "Cans",
+        "Euphemia"
+      ],
+      [
+        "Cher",
+        "Plantagenet Cherokee"
+      ],
+      [
+        "Yiii",
+        "Microsoft Yi Baiti"
+      ],
+      [
+        "Tibt",
+        "Microsoft Himalaya"
+      ],
+      [
+        "Thaa",
+        "MV Boli"
+      ],
+      [
+        "Deva",
+        "Mangal"
+      ],
+      [
+        "Telu",
+        "Gautami"
+      ],
+      [
+        "Taml",
+        "Latha"
+      ],
+      [
+        "Syrc",
+        "Estrangelo Edessa"
+      ],
+      [
+        "Orya",
+        "Kalinga"
+      ],
+      [
+        "Mlym",
+        "Kartika"
+      ],
+      [
+        "Laoo",
+        "DokChampa"
+      ],
+      [
+        "Sinh",
+        "Iskoola Pota"
+      ],
+      [
+        "Mong",
+        "Mongolian Baiti"
+      ],
+      [
+        "Viet",
+        "Times New Roman"
+      ],
+      [
+        "Uigh",
+        "Microsoft Uighur"
+      ]
+    ],
+    "minor_font_scripts": [
+      [
+        "Jpan",
+        "ＭＳ Ｐゴシック"
+      ],
+      [
+        "Hang",
+        "맑은 고딕"
+      ],
+      [
+        "Hans",
+        "宋体"
+      ],
+      [
+        "Hant",
+        "新細明體"
+      ],
+      [
+        "Arab",
+        "Arial"
+      ],
+      [
+        "Hebr",
+        "Arial"
+      ],
+      [
+        "Thai",
+        "Tahoma"
+      ],
+      [
+        "Ethi",
+        "Nyala"
+      ],
+      [
+        "Beng",
+        "Vrinda"
+      ],
+      [
+        "Gujr",
+        "Shruti"
+      ],
+      [
+        "Khmr",
+        "DaunPenh"
+      ],
+      [
+        "Knda",
+        "Tunga"
+      ],
+      [
+        "Guru",
+        "Raavi"
+      ],
+      [
+        "Cans",
+        "Euphemia"
+      ],
+      [
+        "Cher",
+        "Plantagenet Cherokee"
+      ],
+      [
+        "Yiii",
+        "Microsoft Yi Baiti"
+      ],
+      [
+        "Tibt",
+        "Microsoft Himalaya"
+      ],
+      [
+        "Thaa",
+        "MV Boli"
+      ],
+      [
+        "Deva",
+        "Mangal"
+      ],
+      [
+        "Telu",
+        "Gautami"
+      ],
+      [
+        "Taml",
+        "Latha"
+      ],
+      [
+        "Syrc",
+        "Estrangelo Edessa"
+      ],
+      [
+        "Orya",
+        "Kalinga"
+      ],
+      [
+        "Mlym",
+        "Kartika"
+      ],
+      [
+        "Laoo",
+        "DokChampa"
+      ],
+      [
+        "Sinh",
+        "Iskoola Pota"
+      ],
+      [
+        "Mong",
+        "Mongolian Baiti"
+      ],
+      [
+        "Viet",
+        "Arial"
+      ],
+      [
+        "Uigh",
+        "Microsoft Uighur"
+      ]
+    ]
+  },
+  "date_system": "D1900",
+  "calc": {
+    "mode": "Automatic",
+    "iterative": false,
+    "max_iterations": 100,
+    "max_change": 0.001,
+    "precision_as_displayed": false,
+    "r1c1": false
+  },
+  "active_sheet": 0,
+  "props": {
+    "title": "Cloud costs",
+    "subject": "",
+    "author": "Crewship sample",
+    "company": "",
+    "keywords": "",
+    "description": ""
+  },
+  "protected_structure": false,
+  "custom_lists": [],
+  "cell_styles": [],
+  "vba_project": null
+}

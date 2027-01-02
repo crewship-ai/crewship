@@ -1,0 +1,1 @@
+- **Leaving a document says truthfully what happens to the last change.** A save the server refused is no longer called one that may still finish, and a saved change is not called unsaved. When this browser has no copy of a change either, the document says that leaving loses it.

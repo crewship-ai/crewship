@@ -1,0 +1,1 @@
+- **An agent is not freed on the word of an unrecognized container runtime.** When Podman did not give its version at server startup, it could be taken for Docker, and an agent process that had never started looked like one that had ended. The server now asks for the version again and keeps the agent held until it knows.

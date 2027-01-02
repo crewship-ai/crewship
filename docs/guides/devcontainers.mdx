@@ -1,0 +1,1335 @@
+---
+title: "Devcontainers & Runtime Images"
+description: "Bring your own Linux base image, declare devcontainer features and mise tools, get a cached per-crew image. Sidecar bind-mounts from the host."
+icon: "container"
+stability: stable
+tag: Stable
+---
+
+# Devcontainers & Runtime Images
+
+Crewship used to ship a single monolithic `ghcr.io/crewship-ai/agent-runtime` image with every CLI, tool, and the sidecar baked in. That image has been retired (commit [`dd86356`](https://github.com/crewship-ai/crewship/commit/dd86356)). **Any glibc-based Linux base image now works** — Crewship provisions the crew-specific tooling on top via [devcontainer features](https://containers.dev/implementors/features/) and bind-mounts the sidecar from the host.
+
+This guide explains the whole pipeline end-to-end, from setting a base image on a crew to running agents inside the cached per-crew image.
+
+## What you get
+
+<CardGroup cols={2}>
+  <Card title="Bring Your Own Image (BYOI)" icon="box">
+    Use `debian:bookworm-slim`, `ubuntu:24.04`, `mcr.microsoft.com/devcontainers/base:bookworm`, or any other glibc Linux image. Musl/Alpine is unsupported (the Go sidecar binary is CGO-free but still glibc-linked).
+  </Card>
+  <Card title="Community Features" icon="puzzle-piece">
+    Declarative tooling via the open [devcontainer Features spec](https://containers.dev/implementors/features/). Hard dependencies use `dependsOn`; `installsAfter` supplies ordering hints.
+  </Card>
+  <Card title="mise Runtime Tools" icon="layer-group">
+    Pin exact language versions (Node 22, Python 3.12, Terraform 1.9) via a `mise.json` block — no Dockerfile required.
+  </Card>
+  <Card title="Per-Crew Cached Image" icon="database">
+    Provisioning commits the container as `crewship-cache:{hash[:12]}`. Re-running agents skips the install phase entirely.
+  </Card>
+</CardGroup>
+
+## Mental model
+
+```
++----------------------------------------------------------------+
+|  Host (your Mac / VM / server)                                 |
+|                                                                |
+|  crewshipd    <---- HTTP/WS ----   crewship CLI & UI           |
+|    |                                                           |
+|    | provisioner.Provision()                                   |
+|    v                                                           |
+|  +----------------------------------+                          |
+|  | 1. Pull base image               |  debian:bookworm-slim    |
+|  | 2. Create temp container         |                          |
+|  | 3. Install devcontainer features |  common-utils, claude... |
+|  | 4. Install mise tools            |  node@22, python@3.12    |
+|  | 5. Run postCreateCommand         |                          |
+|  | 6. docker commit -> cache image  |  crewship-cache:a1b2c3…  |
+|  +----------------------------------+                          |
+|                                                                |
+|  Per-crew runtime (EnsureCrewRuntime):                         |
+|  +----------------------------------+                          |
+|  | image = CachedImage || RuntimeImg|                          |
+|  | Bind mounts (read-only):         |                          |
+|  |   crewship-sidecar -> /usr/local/bin/crewship-sidecar       |
+|  |   entrypoint.sh    -> /usr/local/bin/entrypoint.sh          |
+|  | Bind mounts (rw):                |                          |
+|  |   /workspace /output /crew /secrets                         |
+|  | Volumes: /home/agent, /opt/crew-tools                       |
+|  +----------------------------------+                          |
++----------------------------------------------------------------+
+```
+
+### Phase 1: Dockerfile + BuildKit provisioning
+
+With Docker and BuildKit, Crewship generates a Dockerfile for the declared
+features and builds an intermediate image. It starts a temporary container
+from that image, applies the remaining configuration (including
+`postCreateCommand`), and commits the finished crew image.
+
+- **Per-feature layer caching** — BuildKit can reuse the layers before the
+  first changed feature. For example, adding Ansible after Git can reuse
+  Git's layer when the base, Git inputs and earlier layers are unchanged.
+  A change earlier in the install order also rebuilds the layers after it.
+  A tool installed by `postCreateCommand` runs through that hook on each
+  fresh build. An ordinary provision of the already-built, unchanged
+  configuration can reuse the entire finished image.
+- **Package-manager cache mounts** — apt / npm / pip caches persist across
+  builds, so re-provisions don't re-download the world.
+- **Deterministic ordering** — features install in dependency order
+  (topological sort with `common-utils` first).
+
+The build shells out to the `docker` CLI (that is how BuildKit's cache mounts
+and the dockerfile frontend behave identically everywhere), and the CLI is
+**pinned to the daemon the container provider resolved** — not to whatever
+`docker context` happens to be current. This matters on any machine with more
+than one runtime installed: `colima start` and a Rancher Desktop launch both
+make themselves the current context without touching `/var/run/docker.sock`, so
+an unpinned build would land the image on one daemon while the container create
+looked for it on another. Your `docker context` is yours; it has no effect on
+where Crewship builds.
+
+Intermediate per-feature layers are tagged `crewship-feat:{hash}` (regenerable,
+never referenced directly); the final per-crew image is still tagged
+`crewship-cache:{hash[:12]}`. An installation with a settled identity inserts
+its namespace before the hash in both tags and labels the images with their
+origin; see [Image ownership](/configuration/devcontainers#image-ownership).
+The transition is transparent: if BuildKit is
+unavailable on the host, provisioning falls back to the container-commit path
+shown above. That path installs the features in sequence on the configured base
+when the finished image is absent. Either way you trigger it
+with the same `crewship crew provision` / `crewship crew rebuild` commands.
+
+---
+
+## Prerequisites
+
+<Steps>
+  <Step title="Build the sidecar on the host">
+    The sidecar is a CGO-free Go binary that Crewship bind-mounts into every crew container. It is **mandatory** — there is no baked-in fallback anymore.
+
+    ```bash
+    make build:sidecar
+    # Produces:
+    #   ./crewship-sidecar        (the Go binary)
+    #   ./crewship-agent-cli      (matching static Linux native client)
+    #   ./entrypoint.sh           (init script, copied from scripts/entrypoint.sh)
+    ```
+
+    Autodetect in `internal/config/config.go` searches:
+    - `{binDir}/crewship-sidecar` (next to the `crewship` binary)
+    - `/usr/local/bin/crewship-sidecar`
+
+    And for the entrypoint:
+    - `{binDir}/entrypoint.sh`
+    - `{cwd}/scripts/entrypoint.sh`
+    - `{cwd}/entrypoint.sh`
+    - `/usr/local/share/crewship/entrypoint.sh`
+
+    Override explicitly with `CREWSHIP_SIDECAR_PATH` / `CREWSHIP_ENTRYPOINT_PATH`.
+
+    The packaged native client is discovered beside the server or in the
+    installation's libexec directory. `CREWSHIP_AGENT_CLI_PATH` selects an
+    explicit trusted copy. The Docker runtime binds a digest-named generation
+    read-only at `/usr/local/bin/crewship`; a different build or missing native
+    command refuses readiness. Existing runtimes wait for their active crew
+    uses to finish before recreation, preserving named home/tools volumes.
+    Read-only SDK delivery does not isolate agents that share UID 1001, nor
+    hide credential values from a process that can read their env or files.
+
+  </Step>
+
+  <Step title="Verify fail-fast is in effect">
+    If neither file can be located, `crewship start` exits with:
+
+    ```
+    sidecar binary not found (tried [/opt/crewship/crewship-sidecar /usr/local/bin/crewship-sidecar]);
+    run 'make build:sidecar' or set CREWSHIP_SIDECAR_PATH
+    (or CREWSHIP_SKIP_SIDECAR=1 to bypass in tests)
+    ```
+
+    This replaces the old silent-fallback behaviour that would launch containers without a sidecar.
+  </Step>
+
+  <Step title="Confirm Docker can pull images">
+    Provisioning runs `docker pull` against the base image you declare. On air-gapped hosts, pre-pull:
+
+    ```bash
+    docker pull mcr.microsoft.com/devcontainers/base:bookworm
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Configuration shape
+
+Every crew stores three optional fields in the `crews` table:
+
+| Field | Type | Purpose |
+|---|---|---|
+| `runtime_image` | string | Base OCI reference; default `debian:bookworm-slim`. Seed demos use `mcr.microsoft.com/devcontainers/base:bookworm`. |
+| `devcontainer_config` | JSON string | Subset of the [devcontainer.json spec](https://containers.dev/implementors/json_reference/): `image`, `features`, `postCreateCommand`, `containerEnv`, `remoteUser`, plus Crewship’s `githubMCPServer` option. |
+| `mise_config` | JSON string | mise `config.toml` in JSON form: `{"tools":{"node":"22","python":"3.12"}}`. |
+
+### Supported `devcontainer.json` fields
+
+Parser lives in `internal/devcontainer/config.go`:
+
+```json
+{
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "username": "agent",
+      "userUid": "1001",
+      "userGid": "1001",
+      "installZsh": false
+    },
+    "ghcr.io/devcontainers-extra/features/claude-code:2": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "postCreateCommand": "echo ready",
+  "containerEnv": {
+    "TZ": "UTC"
+  },
+  "remoteUser": "agent"
+}
+```
+
+<Note>
+  `containerEnv` may not set a loader variable: any `LD_*` name, `GLIBC_TUNABLES`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `MALLOC_TRACE`, `MALLOC_CHECK_`, `MALLOC_PERTURB_`, `HOSTALIASES`, `RES_OPTIONS` or `LOCALDOMAIN`. Creating or updating a crew with one is refused with `400`, on every runtime. These variables act in the `env -i` wrapper of every privileged step (sidecar launch, root preflight) before it clears the environment. On the macOS Apple container runtime with a `container` CLI older than 1.0.0 the wrapper cannot override them, so a privileged step into a container whose image sets one is refused; one that sets `LD_TRACE_LOADED_OBJECTS`, `LD_SHOW_AUXV` or `LD_DYNAMIC_WEAK` is refused on every CLI version, as on Docker and Podman.
+</Note>
+
+<Note>
+  `postCreateCommand` accepts the polymorphic forms from the spec: a single string, an array of strings (run sequentially), or an object of named commands (keys ignored, values executed). See `parsePolymorphicCommand` in `internal/devcontainer/config.go`.
+</Note>
+
+### GitHub MCP server in the crew image
+
+Set `"githubMCPServer": true` in the devcontainer config and provision the
+crew to install GitHub's v2.3.0 stdio MCP server. The installer supports
+Linux amd64 and arm64 and requires `curl`, `tar`, `sha256sum`, and `install`
+in the base image. The install path under `/opt/crewship/mcp` must be on the
+image filesystem, with root-owned directories that agents cannot modify. The
+installer checks both the release archive and executable against
+pinned SHA-256 digests before adding the binary to the image. The official
+[release assets](https://github.com/github/github-mcp-server/releases/tag/v2.3.0)
+were verified against the upstream
+[release workflow provenance](https://github.com/github/github-mcp-server/actions/runs/45423938637).
+
+Configure the existing GitHub credential as an environment reference in the
+crew or agent MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "/opt/crewship/mcp/github-mcp-server",
+      "args": ["stdio"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}" }
+    }
+  }
+}
+```
+
+Crews with restricted outbound access must allow `api.github.com` for the
+GitHub.com API. Existing MCP configurations keep their configured launchers.
+For a stdio server that downloads an executable through `npx`, the run might
+report that the default npm cache is on a `noexec` mount. Use an executable
+installed in the crew image for that server.
+
+### Experimental Podman feature layer cache
+
+Operators testing an existing local Podman socket can set
+`CREWSHIP_EXPERIMENTAL_PODMAN_FEATURE_BUILDER=1` in the Crewship server process
+environment and restart Crewship. The setting is off by default. Crewship uses
+the configured container API client for both the feature build and subsequent
+container creation.
+
+Set `CREWSHIP_EXPERIMENTAL_PODMAN_BASE_CONFIG_DIR` to an absolute, operator-managed
+directory readable by Crewship. Place the original OCI or Docker config blob
+for each supported base in `<config-id-without-sha256-prefix>.json`. Use the
+config blob from the selected platform's registry manifest and keep its bytes
+unchanged. With Skopeo, use `skopeo inspect --raw --config` on that platform's
+digest-pinned registry reference. A reserialized `podman image inspect` response cannot supply this
+proof. Keep the directory read-only to Crewship and private if the configs
+contain environment values.
+
+Crewship hashes the blob and compares it with the immutable config ID that the
+configured daemon resolves after refreshing the base. Missing, mismatched and
+unsupported configs use the usual in-container installer. The experimental
+builder requires Linux bases without inherited `ONBUILD`, custom `SHELL`,
+`ENTRYPOINT` or `VOLUME` settings.
+
+An ordinary provisioning run can reuse earlier image layers when the new
+feature follows an unchanged ordered prefix. Changing feature inputs or
+dependency order can require rebuilding the affected layers. An explicit
+rebuild bypasses the Podman feature-layer cache. Crewship still runs mise and
+lifecycle hooks in the scratch container and verifies the requested adapter
+CLIs before publishing the crew image.
+
+The experimental build context is limited to 64 MiB after tar framing.
+Feature install scripts run as root in the builder. A build stage has no
+Crewship scratch-container ID, and independently running feature scripts can
+observe different process lifetimes than installs in the same container.
+Check feature behavior on the intended Podman installation before relying on
+the setting. Podman retains intermediate build layers in its image storage,
+which needs its own disk headroom in addition to the final crew image.
+The builder accepts standard Crewship common-utils options and the reviewed
+Terraform 1.5.1 and GitHub CLI 1.1.3 feature manifests with their exact
+supported options. For Terraform the supported options are `version: 1.11.4`,
+`tflint: none` and `terragrunt: none`. The trusted Terraform manifest requires
+GitHub CLI with `version: latest`. The GitHub CLI executable version therefore
+still follows that upstream installer. Other explicit options, explicit
+catalog options paired with different manifest digests, and multiline defaults
+use in-container provisioning to keep caller-controlled values out of the
+build instructions.
+
+To fall back to the existing installer, unset the variable and restart
+Crewship. Existing selected image IDs remain valid. Trigger an explicit
+rebuild if a crew needs a fresh image from the existing installer after
+switching back.
+
+### Feature dependencies
+
+A feature's `dependsOn` declares required OCI features and their options.
+Crewship resolves required features before their dependents and includes the
+resolved manifest digests and options in the image cache key.
+
+An implicit dependency must come from the parent feature's OCI collection.
+Declare a dependency from a different collection explicitly in the crew config
+with the same reference and options. A feature can have one reference and
+option set per build. Provisioning stops on conflicting selections, hard
+dependency cycles, or missing manifest proof. Refresh a legacy feature cache
+that lacks recorded digests before provisioning its dependency graph.
+
+### mise config
+
+```json
+{
+  "tools": {
+    "node": "22",
+    "python": "3.12",
+    "terraform": "1.9"
+  }
+}
+```
+
+mise tools are installed as the `agent` user (UID 1001) under `/opt/mise` — data and shims in `/opt/mise/data`, the global config in `/opt/mise/config/config.toml` — and the runtime container carries the matching `MISE_*` variables (cache and state, the two mise writes to on every call, point under `/home/agent`, the writable volume: the container's root filesystem is read-only). Not under `/home/agent` for the tools themselves: that directory is a per-crew named volume at runtime, and a volume hides whatever the image has at its mount point, so tools installed into the home inside the image were absent from the running container. `/opt/mise` is image-resident and survives cache rebuilds.
+
+Mise's build cache at `/opt/mise/cache` is emptied before committing a new image.
+A runtime `containerEnv.MISE_CACHE_DIR` pointing there or below it preserves the
+cache. Cleanup skips symlink roots. Build-only provisioning also cleans this
+cache in the installation RUN; deleting it in a later RUN would leave the
+downloaded bytes in the earlier layer. Existing cached images are unchanged,
+and the saving depends on what a fresh build downloads.
+
+
+### The agent's PATH
+
+Provisioning, Docker runtime creation, explicit Apple runtime PATH and the
+interactive terminal use `devcontainer.NativeToolPath` and the single
+`AgentToolPathDirs` list. The list covers, in this order, Crewship bin, mise
+shims, user-local bin, persistent crew-tools, pipx and npm-global feature bins.
+Provisioning and runtime creation additionally migrate Crewship's own earlier
+generated order (see declared pin precedence below). The generated
+POSIX login hook follows the same policy and is checked against that function.
+
+The policy preserves the relative order of existing PATH entries, removes
+duplicates and prepends only missing shared directories. For example, an
+operator PATH with `/opt/mise/data/shims` before `/home/agent/.local/bin` keeps
+that precedence. The listed fallback order applies only to missing entries;
+it does not move existing entries into a fixed order. Docker merges the
+aggregated container PATH with captured login contributions before applying
+this policy. Provisioned Apple images carry the same image ENV; an explicit
+runtime PATH is completed by the same function. An already completed runtime
+PATH is unchanged when a terminal opens, so inherited agent exec and terminal
+exec select the same executable for that PATH.
+
+At Docker container creation, sources containing only shared tool directories
+also receive the image PATH as the final source (or the standard system PATH
+when image metadata is unavailable). This preserves recovery of system/image
+utilities when a captured login PATH contains only tool shims. The check uses
+the shared list, so crew-tools is now included in this native-only recovery.
+A source containing a genuinely custom directory keeps its explicit PATH
+restriction instead of acquiring image directories. Existing source order is
+preserved in either case.
+
+⚠️ **Behaviour change for agent and routine runs, not only terminals:** Docker
+no longer prepends pipx/npm-global unconditionally ahead of image and declared
+PATH entries. Newly provisioned image defaults can select the mise version of
+a command that previously resolved to an npm/pipx feature installation. This
+takes effect when the changed image/runtime is activated through normal
+rebuild/recreation. A crew intentionally using a feature-installed version
+must explicitly retain its preferred order in `containerEnv.PATH`; preserving
+existing entries does not preserve Docker's former unconditional prefix.
+
+The matching-selection guarantee is limited to containers created by the new
+server with the completed runtime PATH, inherited by non-login exec and the
+terminal before any shell startup customization. Existing containers keep
+their immutable environment: the terminal can add a missing crew-tools path
+while an agent exec still inherits an old PATH without it. Recreating from a
+legacy image also retains that image's inputs; a missing npm-global entry can
+be prepended ahead of existing mise shims. Its order can therefore differ from
+a newly provisioned image. Server restart alone does not migrate these
+environments, and no same-binary guarantee is made across image generations.
+For Apple, normalization happens only for an explicitly supplied runtime PATH;
+otherwise the image environment is inherited.
+
+The default-off [managed-launch pilot](/specs/managed-cli-launch) intentionally uses a restricted PATH policy outside this general tool-availability contract.
+
+The interactive terminal opens non-login Bash and reads only PATH from
+container inspect metadata. No probe process runs inside the container and no
+agent-run environment is copied. If inspection fails or the provider does not
+support it, the terminal logs a warning and supplies only TERM and HOME,
+**omitting PATH** so exec inherits the complete container PATH, including
+system sbin and feature paths. This degraded path cannot repair missing
+entries in a legacy container, but it does not replace a usable inherited PATH.
+
+New images install `/etc/profile.d/zz-crewship-tools.sh` from the same directory
+list for POSIX login shells. Adding stable mise shims does not remove inherited
+installation directories or prove how a production runtime constructed PATH.
+A command started through a mise shim (an agent CLI, for example) also passes
+mise's versioned `/opt/mise/data/installs/<tool>/<version>/bin` directories to
+its children, in the shims' position; they select the same declared versions.
+
+**Declared mise pins precede the persistent home bin.** The shared order is
+`/opt/crewship/bin`, `/opt/mise/data/shims`, `/home/agent/.local/bin`,
+`/opt/crew-tools/bin`, then the pipx and npm-global feature directories. The
+home volume survives image rebuilds, so an older self-installed or
+self-updated CLI in `~/.local/bin` (a native Claude Code install writes
+`~/.local/bin/claude`) no longer shadows the version the crew declares. A tool
+mise does not declare has no shim and still resolves from `~/.local/bin`.
+The default devcontainer and the seeded crews still store the earlier literal
+`/home/agent/.local/bin:/opt/crewship/bin:/opt/mise/data/shims:…`; provisioning
+and runtime creation migrate that Crewship-generated contiguous run of three
+directories wherever it occurs (after removing duplicates), including in a
+copied or edited variant of the default. A PATH without that run keeps its
+order, including a deliberate home-first order such as
+`/home/agent/.local/bin:/usr/bin:/opt/mise/data/shims`. The change applies to an image built or a runtime
+created by the updated server; a running container keeps its environment, and
+its terminal keeps matching its agent exec until the container is recreated.
+
+This covers every environment Crewship assembles: non-login agent exec,
+routines, the terminal, child processes, non-login zsh and the PATH the login
+hook restores. Agent invocations use a temporary `$HOME` under `/crew/runs/<agent-slug>/<run-id>`.
+Commands that pick a configuration or install directory from `$HOME` therefore
+use the run's directory. The explicit tool search path can still include the
+crew's persistent `/home/agent/.local/bin` and `/opt/crew-tools/bin`. A lifecycle hook started as a login shell with `HOME=/home/agent` can
+source the persistent home's profile. A login shell inside an agent invocation
+inherits that run's home unless its launcher explicitly changes it. A new home
+is seeded from the image: Docker fills an empty home volume from the image's
+`/home/agent`, and the container entrypoint copies `/etc/skel/.profile` into a
+home that has no `~/.bashrc` (the Apple runtime's home). From then on it is
+the user's file.
+The Debian and Ubuntu default contains `PATH="$HOME/.local/bin:$PATH"`, which
+would put `~/.local/bin` back ahead of the declared pins in every login shell.
+Provisioning therefore rewrites exactly that line in the image's
+`/etc/skel/.profile` and `/home/agent/.profile` (the seeds of a new home) so
+that it adds the directory only when PATH lacks it:
+
+```sh
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
+```
+
+Any other profile content stays byte-identical. Crewship never rewrites a file
+in an existing home volume: a home seeded before this change keeps its own
+`~/.profile`, and a login shell there still selects a binary in `~/.local/bin`
+first. Replace that line with the one above, or remove the stale binary, when
+a login shell must select the declared version.
+
+Changing the generated hook invalidates crew image cache keys. The next provision
+builds a new crew image even with unchanged declarations; underlying feature
+and Docker/BuildKit layers may be reused. Restarting the server does not rebuild
+every running container. Existing images need reprovisioning for the hook.
+Global mise installation readiness excludes project WORKDIR/config discovery.
+
+**The terminal shell is interactive non-login Bash**, the same startup an IDE
+devcontainer terminal uses. Devcontainer features initialize interactive shells
+through `/etc/bash.bashrc` and `containerEnv` (for example, the Node feature's
+`nvm` function and completion), and both of those apply. Measured on the
+default `javascript-node` image with common-utils, login and non-login
+interactive Bash differ only in PATH: the same exports, functions (including
+`nvm`), 139 completions and aliases, while the non-login PATH additionally
+keeps the system `sbin` directories that `/etc/profile` drops. The live
+terminal acceptance gate checks this parity. A script that only a login
+profile sources is not applied; declare its variables in `containerEnv`, which
+reaches agents, routines and the terminal alike.
+
+A container from an image built before the login hook existed still loses the
+mise shims in a login shell (`bash -lc`, postStart hooks run that way), because
+`/etc/profile` resets PATH and nothing restores it. The terminal and non-login
+agent exec are unaffected. Reprovision such a crew once with
+`crewship crew provision <slug>`; the changed cache key means the next
+provision builds the image with the hook.
+
+### Adapter CLIs are installed and verified
+
+Provisioning also records the required agent CLIs' observed versions and paths
+inside the image. `crewship crew provision status <slug>` shows the built
+versions; JSON output separates `toolchain.requested` selectors from
+`toolchain.built` evidence and its immutable image ID. An old image, an
+unsupported version response, or an unavailable inspector is reported as unknown.
+This describes the built image, not a running agent's writable files or a
+compatibility qualification for a particular model/account. Native Apple
+Containers currently bakes the inventory but cannot read it back through this
+inspector; Docker-backed installations can.
+
+When Crewship selects a release for Claude Code, Codex, Gemini, OpenCode or
+Cursor, the observed version must match the catalog selection before publication.
+This also applies to Docker cache hits. Native Apple builds compare the captured
+version during the build; the check is part of the image's cache key, so an
+existing image for the same inputs was built with it and is reused.
+Customer pins, locks and feature choices keep their existing rules. A customer
+selection does not establish catalog qualification. Droid uses its vendor installer.
+
+If a version check fails, check the installer and the agent's PATH, then rebuild
+without cache (`crewship crew rebuild <crew>`, or **Rebuild** in the crew's
+environment). The failed candidate does not become the selected revision, and
+the build reports the expected and observed versions. Crewship records the
+rejection for those inputs: until the environment definition or the catalog
+selection changes, chat keeps running on the selected revision instead of
+requesting the same build again. This applies only when the selected image
+already has the agent's CLI and its release is still inside the supported
+range; otherwise chat requests a build. On a crew's first build there is no
+earlier revision to keep, so the next message tries the build again. The optional required offline startup check still applies.
+
+Crewship disables Claude Code's background updater with `DISABLE_AUTOUPDATER=1`
+and Codex's startup update check with `check_for_update_on_startup=false`.
+OpenCode receives `OPENCODE_DISABLE_AUTOUPDATE=1`. Gemini receives per-run system
+settings that disable automatic updates and update notifications, including the
+older inverted setting names. Failure to write those settings stops preflight.
+The Gemini and OpenCode controls were checked against
+[Gemini v0.62.0](https://github.com/google-gemini/gemini-cli/blob/v0.62.0/packages/cli/src/utils/handleAutoUpdate.ts)
+and [OpenCode v1.18.34](https://github.com/anomalyco/opencode/blob/v1.18.34/packages/opencode/src/cli/upgrade.ts).
+Their current automatic updater call sites are interactive; these settings also
+cover interactive descendants inheriting the run environment. They do not stop
+an agent with a shell from deliberately installing or running another binary.
+Equivalent controls for Cursor and Droid have not been qualified.
+Updates belong to environment provisioning.
+
+An agent on `CLAUDE_CODE` needs `claude` in the image; `CODEX_CLI` needs `codex`, `GEMINI_CLI` `gemini`, `OPENCODE` `opencode`, `CURSOR_CLI` `cursor-agent`, `FACTORY_DROID` `droid`. Nobody has to remember that: every build reads the crew's agents and adds what is missing — a mise tool for each CLI no declared feature already provides (`claude`, `codex`, `gemini-cli`, `opencode`, `cursor-agent`), an install command for `droid`. Your own choices are kept: a pinned `claude` version in the mise config, or the `claude-code` feature, is used as-is.
+
+After the install steps the build runs `command -v` for every required binary as the agent user, with the agent's PATH. A binary that did not land fails the build with its name — `adapter CLI not installed in this image: claude` — instead of the first chat message failing with "No such file or directory".
+
+The verified binaries are recorded with the image, and the dispatch gate reads them: before an agent runs — from chat, an issue, a routine, a container start — the crew's image must be present and verified for the adapter of every live agent, or a rebuild is enqueued and the message waits for it. So an agent added by any path (the wizard, a hire, a template, onboarding, a manifest) is covered before it first runs, and a plain base image with no features still gets the build its agents need. A crew whose image was built before this verification existed rebuilds once. Creating or moving an agent onto an uncovered adapter enqueues the rebuild right away rather than at the first message.
+
+Binaries the build installs on the agent's behalf that mise does not carry (the Factory `droid` CLI) land in `/opt/crewship/bin`, an image-resident directory owned by the agent user and on its PATH.
+
+---
+
+## Managing a crew's runtime config
+
+<Tabs>
+  <Tab title="UI (Crew Wizard)">
+    The crew creation / edit wizard has a **Runtime Configuration** step with:
+
+    - Base image dropdown (populated from `/api/v1/runtimes/catalog`)
+    - Feature picker (searchable, powered by `/api/v1/features/catalog`)
+    - mise tool picker (searchable, same `/api/v1/runtimes/catalog` payload)
+    - A side-by-side preview of the generated `devcontainer.json` and `mise.json` blobs
+
+    Catalogs are refreshed on a 3-tier cache: in-memory → BoltDB → `containers.dev` scrape, TTL 24 h.
+  </Tab>
+
+  <Tab title="CLI">
+    ```bash
+    # Show current config
+    crewship crew config engineering --show
+
+    # Set devcontainer.json from file
+    crewship crew config engineering --devcontainer ./devcontainer.json
+
+    # Set mise.json from file
+    crewship crew config engineering --mise ./mise.json
+
+    # Change the base image
+    crewship crew config engineering --runtime-image debian:bookworm-slim
+
+    # Export full config (prints JSON)
+    crewship crew config engineering --export
+
+    # Clear all runtime config (back to default base, no features/mise)
+    crewship crew config engineering --clear
+    ```
+
+    These flags are mutually exclusive — pick exactly one action per invocation.
+  </Tab>
+
+  <Tab title="REST API">
+    ```http
+    PATCH /api/v1/crews/{crewId}
+    Content-Type: application/json
+
+    {
+      "runtime_image": "debian:bookworm-slim",
+      "devcontainer_config": "{\"image\":\"debian:bookworm-slim\",...}",
+      "mise_config": "{\"tools\":{\"node\":\"22\"}}"
+    }
+    ```
+
+    Server-side validation rejects blobs with whitespace/control chars in the image ref or non-allowlisted feature IDs. JSON config has per-field size limits enforced by the API:
+
+    - `devcontainer_config`: 100 KB max
+    - `mise_config`: 10 KiB for configuration; an optional native lock has its own 512 KiB decoded-file budget and 4 MiB JSON envelope limit
+
+    Configs larger than these limits are rejected at the API layer with HTTP 400. This prevents accidentally storing huge configs (often a sign of pasted-in log output or wrong field).
+  </Tab>
+</Tabs>
+
+---
+
+## Triggering provisioning
+
+Provisioning is **asynchronous**. The CLI command returns immediately after the backend enqueues a job; you then poll for status. Five triggers can put a crew into provisioning state:
+
+Before a cache-miss build, the server checks for at least 1 GiB free on the
+Crewship database filesystem and 4 GiB on measurable local Docker image storage
+(`CREWSHIP_BUILD_MIN_FREE_GB`, `0` disables only the Docker floor). This samples
+free space; it does not reserve space against concurrent builds. Cache reuse
+skips the check. Non-Unix endpoints (including TCP socket proxies), Docker Desktop,
+unsupported snapshotters, pool/quota storage drivers and failed probes report
+unknown measurements in server logs and continue. If the default rootful Podman
+socket reports an overlay store at `/var/lib/containers/storage` and the server
+lacks access, the warning can include free space on the covering mount visible
+to the server. The graph root capacity remains unknown. This diagnostic cannot
+trigger cleanup or enforce the image storage floor. The database floor still
+applies. Even a visible local
+path is a mount-namespace heuristic; filesystem free space does not account for
+all per-container quotas. Docker's
+[containerd storage documentation](https://docs.docker.com/engine/storage/containerd/)
+explains why its image storage can be separate from `DockerRootDir`.
+
+0. **Proactive auto-provision on config save** — when a crew is **created** (`POST /api/v1/crews`, `crewship apply`, `crewship crew create`) or its **devcontainer / mise / runtime-image config changes** (`PATCH /api/v1/crews/{crewId}`), the handler immediately kicks off the build in the background (`CrewHandler.maybeAutoProvision`). This is the primary path: by the time anyone dispatches an issue the image is usually already cached, so operators never touch a "Build now" button. A crew without agents waits: its image has to hold the tools its agents use, so the first agent added starts the build, or the first message does. An edit during a build that changes what the crew needs stops that build and starts the current one. Editing the config invalidates the old cache selection and prepares an updated image. Managed Docker starts wait for current reservations and replace the container only after confirming it is idle. Unresolved occupancy leaves the update pending; an explicit stop/restart remains available after finishing existing work.
+   Crews created by onboarding are prepared the same way as soon as they exist, and the Crewship Guide while onboarding is not completed. A new installation that has never had a crew also builds the stock environment (Node with Claude Code) in the background while you set it up, and the first crew that needs it reuses it. That build stops when a crew needs a different environment. This preparation needs twice the free space of an ordinary build (`CREWSHIP_BUILD_MIN_FREE_GB`) and never removes images or build cache to get it, also when space runs short while it waits for its turn. If it is skipped or fails, the first message builds the environment as before. After a server start, for example after an upgrade, the server also looks at crews used in the last 14 days and rebuilds those whose environment the new version can no longer use. Crews whose agents all await approval or have expired are left out. It builds at most 10 of them, one at a time, latest used first, and gives way as soon as anyone starts or builds another crew. It carries on after a quiet while, and leaves the rest to the next message if the server stays busy. A crew whose image is gone from the server is not rebuilt automatically, neither after a start nor by a message: restore the image from a backup, or rebuild the crew with `crewship crew rebuild <slug>`. Set `container.prepare_crews_ahead: false` or `CREWSHIP_PREPARE_CREWS_AHEAD=false` to turn it off.
+1. **Explicit CLI/API trigger** — `crewship crew provision <slug>` or `POST /api/v1/crews/{crewId}/provision`.
+2. **Crew rebuild** — `crewship crew rebuild <slug>` bypasses the provisioned-image cache and installation-layer caches. It re-runs provisioning, so floating tool selectors can resolve newer versions; explicit versions in the configuration are retained. A rejected request (already provisioning or rate limited) leaves the current cache marker intact. This builds an image; it does not itself replace an already running container.
+3. **Auto-provision on first chat** *(PR #230)* — when an operator opens a chat with an agent in a crew that has a config but no image selected yet, the chat handler calls `ProvisioningHandler.EnqueueForCrew` directly. The chat surface renders an inline `CrewProvisioningCard` with the live progress checklist; once provisioning succeeds, the agent's first message starts on the freshly cached image. The message itself is saved to the conversation as soon as the build is queued, so it is still there after a reload, on another device or after a server restart during the build. The agent answers it once the build succeeds. Several messages sent during one build all run, one after the other in the order you sent them. A message that cannot run leaves the reason under it in the transcript: the build failed, the chat stayed busy for about a minute, the server was stopped, or more than 20 messages were already waiting in that chat. The queue is held in server memory only: after a crash or kill of the server during the build the message stays saved but is not answered, so send it again. A normal stop of the server records the reason for the messages still waiting. Ask-form submissions, Page-context sends and document or artifact-project requests are saved when they run instead, because they are checked again at that point.
+4. **Auto-provision on dispatch** — when an **issue, mission, or routine** is dispatched to an agent in a crew that needs provisioning but has no usable cached image (never built, or the cache tag was pruned from the daemon), the dispatch path (`AssignmentHandler.runAssignment` → `ProvisioningHandler.EnsureProvisioned`) **blocks until the image is built**, then starts the agent on it. The same `provision.*` workspace events fire, so the top-right toolbar provisioning popover lights up ("preparing container") with no extra wiring. If the build fails or times out, the run finishes with a clear *"preparing the crew container failed: …"* message instead of the cryptic `exit 127` you'd get from launching the agent on a bare base image with no `claude` CLI. This guarantee means a crew is runnable the moment it's created — operators don't have to remember to `crewship crew provision` first.
+
+The `EnqueueForCrew` API is idempotent: if a job is already running for the crew, the second call returns the existing job's ID rather than starting a duplicate. Rate limiting is enforced — `ErrRateLimited` is returned as RFC 7807 Problem Details if a workspace is enqueueing more than the per-minute cap.
+
+<Steps>
+  <Step title="Trigger">
+    ```bash
+    crewship crew provision engineering
+    # ✓ Provisioning started for crew "engineering".
+    ```
+
+    Under the hood: `POST /api/v1/crews/{crewId}/provision` → `ProvisioningHandler.ProvisionTrigger` → spawns a background goroutine that calls `provisioner.Provision(ctx, baseImage, cfg, miseConfig)`.
+  </Step>
+
+  <Step title="Poll status">
+    ```bash
+    crewship crew provision status engineering
+    # Status        running        # pending | running | success | failed | idle
+    # Has Config    yes
+    # Cached Image  crewship-cache:a1b2c3d4e5f6
+    # Config Hash   a1b2c3d4e5f6…
+    ```
+
+    The hash is a deterministic SHA-256 of `(baseImage, devcontainer_config, mise_config)` plus the generated-build fingerprint, the crew's required adapter CLIs and the provisioner schema version — see `configHash` in `internal/devcontainer/provisioner_cache.go`. Any change to those invalidates the cache.
+  </Step>
+
+  <Step title="Re-build on demand">
+    ```bash
+    crewship crew rebuild engineering
+    ```
+
+    Bypasses the provisioned-image and installation-layer caches and re-runs the build. The previously selected image stays in place until the new build succeeds — a failed rebuild leaves it selected. Use this when upstream features publish breaking updates under the same tag.
+  </Step>
+</Steps>
+
+### What `Provision` does, step by step
+
+The entire pipeline is in `internal/devcontainer/provisioner.go:Provision`:
+
+<AccordionGroup>
+  <Accordion title="1. Compute config hash, check cache">
+    ```
+    hash := configHash(baseImage, cfg, miseConfig)
+    tag  := "crewship-cache:" + hash[:12]
+    if p.IsCached(ctx, hash) {
+        return &ProvisionResult{CachedImage: tag}, nil
+    }
+    ```
+
+    If the image tag already exists in the local registry, skip straight to the "already provisioned" return.
+  </Accordion>
+
+  <Accordion title="2. Skip if nothing to do">
+    When the config has no features, no `postCreateCommand`, no `containerEnv`, no mise tools, and no managed GitHub MCP server, `Provision` returns `CachedImage=""` — the runtime launcher uses the bare `RuntimeImage` as-is.
+  </Accordion>
+
+  <Accordion title="3. Pull base image if missing">
+    `ensureImage` runs `ImageList` then `ImagePull` if absent. The stream is drained to completion before proceeding — otherwise the next `ContainerCreate` fails with `No such image`.
+  </Accordion>
+
+  <Accordion title="4. Create a temporary container">
+    Named `crewship-provision-{hash[:8]}-{unixnano}`, entrypoint `["sleep", "infinity"]`, runs as root so `install.sh` scripts can write everywhere.
+  </Accordion>
+
+  <Accordion title="5. Install devcontainer features">
+    For each `feature: {}` entry:
+
+    1. Resolve feature ID → OCI artifact (`ghcr.io/devcontainers/features/common-utils:2`).
+    2. Fetch manifest, pull the single layer (media type `application/vnd.devcontainers.layer.v1+tar`, raw tar — not gzipped).
+    3. Write the tar stream into `/tmp/devcontainer-features/{featureId}/` inside the container via `CopyToContainer`.
+    4. Exec `install.sh` with the feature options injected as env vars (e.g. `USERNAME=agent USERUID=1001 /tmp/devcontainer-features/common-utils/install.sh`).
+
+    The installer resolves hard `dependsOn` edges before applying compatible `installsAfter` hints. Legacy wild-form `[{id: string}]` metadata is accepted alongside the spec-compliant `[]string`.
+  </Accordion>
+
+  <Accordion title="6. Install mise tools (if declared)">
+    Runs `curl -fsSL https://mise.run | sh` as the `agent` user, then `mise install` for each `{tool: version}` entry. Fails the provisioning job if any tool download 404s or the version is invalid.
+
+    <Warning>
+      **Supply-chain risk:** `curl | sh` from `mise.run` executes whatever that endpoint serves at provision time — no signature, checksum, or version pin. Provisioning also requires outbound HTTPS to `mise.run` from the build container. For high-security environments, vendor a known-good `mise` release into the base image (or a custom feature), pin by SHA256, and drop the `mise` section from `devcontainer_config` so this step is skipped.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="7. Run postCreateCommand">
+    Each command executes as UID 1001 (`agent`) via `docker exec`, with stdout/stderr streamed to the server log. Non-zero exit aborts the whole provision.
+  </Accordion>
+
+  <Accordion title="8. Clean up, commit, tag">
+    Removes apt/pip/npm caches to shrink the committed image, then:
+
+    ```go
+    _, err := p.docker.ContainerCommit(ctx, containerID, container.CommitOptions{
+        Reference: "crewship-cache:" + hash[:12],
+    })
+    ```
+
+    The temp container is force-removed after commit (deferred).
+  </Accordion>
+</AccordionGroup>
+
+---
+
+### Build resource limits
+
+Operators on shared hosts can set a server-wide limit for simultaneous
+environment builds and separate resources for the temporary install container.
+A cache hit for an already built image can still complete while another image
+builds. A request waiting for a build slot reports its wait in provisioning
+progress. Waiting counts toward the asynchronous job's 30-minute deadline.
+
+The following example allows one build at once and gives the
+Docker or Podman scratch container 2048 MiB of memory with swap disabled and a
+quota of two CPUs. The crew's configured runtime limits still apply when its
+agents run. All three build settings default to zero, which preserves the
+existing engine behavior until an operator chooses limits.
+
+```yaml
+container:
+  build:
+    max_concurrent: 1
+    scratch_memory_mb: 2048
+    scratch_cpus: 2
+```
+
+The corresponding environment overrides are
+`CREWSHIP_BUILD_MAX_CONCURRENT`, `CREWSHIP_BUILD_SCRATCH_MEMORY_MB` and
+`CREWSHIP_BUILD_SCRATCH_CPUS`. A value of zero disables the corresponding
+limit. Size the memory and CPU settings for the host and the most demanding
+supported build.
+
+Docker BuildKit, experimental Podman feature layers and build-only workers
+run outside the scratch container. Those builds still use a server build
+slot, and their worker memory and CPU are controlled by the engine settings.
+
+## Running agents on the cached image
+
+Every path that starts a crew — chat, `crewship issue start`, a scheduled
+agent, a webhook, a routine's agent or script step, the **web terminal**, the
+dashboard's start button — resolves the crew's runtime config through the same
+crew-start contract (`internal/crewstart`) and therefore boots the cached
+image. The terminal is worth calling out: it is the surface an operator opens
+specifically to inspect a crew's environment, and it used to pass only the
+crew's id and slug, so it started `debian:bookworm-slim` with none of the
+crew's provisioned toolchain — `gh`, `node` and the agent CLI all missing —
+while `crewship crew provision` reported success (#1717). If you are debugging
+a crew through the terminal on an older build, check
+`docker inspect <container> --format '{{.Config.Image}}'` before trusting what
+the shell tells you about the toolchain.
+
+Underneath, `container.EnsureCrewRuntime(ctx, team, ...)` in `internal/provider/docker/docker.go`:
+
+1. Resolve which image to boot:
+   - If `team.CachedImage != ""` → use the cached image.
+   - Else → use `team.RuntimeImage` or config default (`debian:bookworm-slim`).
+2. Ensure Docker network `crewship-agents` exists (`Internal: false` — containers need outbound HTTPS for LLM providers).
+3. `ContainerCreate` with:
+   - Entrypoint forced to `/usr/local/bin/entrypoint.sh` (bind-mounted).
+   - HostConfig:
+     - `CapDrop: ALL, CapAdd: NET_RAW, no-new-privileges, ReadonlyRootfs: true`.
+     - Memory / CPU / `PidsLimit: 200`.
+     - `ExtraHosts: ["host.docker.internal:host-gateway"]` — lets the sidecar reach `crewshipd` on Linux too.
+     - `Mounts`: `/workspace`, `/output`, `/crew` (rw binds), `/secrets` (in-memory tmpfs — 16 MiB, mode `0700`, uid/gid 1001, never host-backed), `/home/agent` + `/opt/crew-tools` (named volumes), plus the two read-only bind mounts for the sidecar binary + entrypoint.
+4. `ContainerStart`.
+5. **Sanity-check** the sidecar bind mount for BYOI images:
+
+   ```go
+   if team.Image != "" && team.CachedImage == "" {
+       // exec `ls /usr/local/bin/crewship-sidecar`; exit != 0 -> fail loudly
+   }
+   ```
+
+   Catches Alpine/musl base images that silently can't run the glibc-linked sidecar.
+
+6. From then on, agent execution uses `docker exec` (never `docker run`).
+
+---
+
+## Seed data: end-to-end demo
+
+The `crewship seed` command seeds demo crews with sensible devcontainer + mise configs, then provisions all of them in parallel:
+
+```bash
+crewship seed                     # populate crews + credentials + agents
+crewship seed --smoke-test        # also run `crewship run <slug> "hello"` on every agent
+crewship seed --smoke-test --smoke-timeout 90   # per-agent timeout in seconds
+```
+
+| Crew | Base image | Features | mise |
+|---|---|---|---|
+| Engineering | `mcr.microsoft.com/devcontainers/base:bookworm` | `common-utils`, `claude-code`, `github-cli` | `node:22`, `python:3.12` |
+| Quality | same | `common-utils`, `claude-code`, `python:1` | — |
+| DevOps | same | `common-utils`, `claude-code`, `docker-in-docker`, `kubectl-helm-minikube` | `terraform:1.9` |
+| Research | same | `common-utils`, `claude-code`, `python:1` | `python:3.12` |
+
+The parallel provisioning has a 5-minute timeout per crew and a 3-second poll interval. Failed crews are logged as warnings but do not abort the rest — a partial demo is better than none.
+
+<Tip>
+  The `--smoke-test` flag is the fastest way to prove the whole stack works after a fresh checkout: CLI → API → orchestrator → container → agent → LLM. If it passes, you can ship.
+</Tip>
+
+---
+
+## Container actuals
+
+`devcontainer.json` declares **what the container should look like**. After agents have run a session — installing packages with `apt-get`, `pip`, or `npm` — the container's actual state usually drifts from the declared intent. PR #231 closes that gap with the `container.snapshot` journal entry.
+
+After every successful agent exec, `internal/containerstate.Snapshot` runs four short probes inside the crew container:
+
+| Probe | What it captures |
+|---|---|
+| `dpkg-query -W -f='${Package} ${Version}\n'` | All apt-installed packages with versions |
+| `pip freeze` | Python packages globally and in venvs on `$PATH` |
+| `npm ls -g --json` | Globally installed Node packages |
+| `cat /etc/os-release` | OS family, version, and `PRETTY_NAME` |
+
+Every probe is **soft-fail**: missing binaries (no `pip` in a Node-only image, no `npm` in a Python-only one) yield empty lists rather than errors. The snapshot is hashed (`SHA-256` over the canonical-sorted package set + os details). The orchestrator emits a `container.snapshot` journal entry **only when the hash changes** — so quiet sessions that don't mutate the container produce no churn at all.
+
+A typical session that adds one Python dependency emits exactly one `container.snapshot` entry (the new `pip` line), which then survives compaction the same way other observability entries do — see [Crew Journal — `container.snapshot`](/guides/crew-journal) for the payload schema.
+
+Operators can use these entries to diff intent vs reality:
+
+- "What did this agent install last week?" — query `entry_type=container.snapshot` on the crew, sort by `ts`.
+- "What's drift between today's container and the cached image?" — compare the latest snapshot against the manifest baked at provision time.
+
+The probes always execute as the agent UID (1001), so they reflect what the agent could see — not what root could see. This is the right boundary for "what does the agent's environment actually look like".
+
+## Variable expansion in mounts and env
+
+PR #225 extends the devcontainer expansion vocabulary the spec defines:
+
+- `${devcontainerId}` — resolves to a stable, Docker-volume-safe identifier derived from the crew ID (SHA-256 of the crew ID, first 16 hex chars). Useful for naming per-crew persistent volumes.
+- `${VAR}` / `${containerEnv:VAR}` — resolved against the **base image's environment** (everything in the image's `ENV` directives), not the host's. So referencing `${HOME}` resolves to whatever the image set it to (e.g. `/home/agent`), not the operator's home directory. Only the curly-brace form is expanded — bare `$VAR` is left untouched.
+
+`${devcontainerId}` is expanded in mount `source`/`target` strings; `${VAR}` / `${containerEnv:VAR}` is expanded in `containerEnv` values (against the image's default `ENV`). Unknown variables are **left in place verbatim** (e.g. `${TYPO}` stays as the literal token) so an operator can spot and debug them in the rendered config — they are not treated as a hard provisioning error.
+
+### Extra mounts
+
+A crew's `mounts` (and those a feature declares) accept two kinds of source:
+
+- `/dev/fuse`, at the target `/dev/fuse`. Other host paths, including the Docker socket, are refused.
+- A crew volume: a Docker named volume whose source ends with `${devcontainerId}`, for example `{"source": "cache-${devcontainerId}", "target": "/mnt/cache", "type": "volume"}`. The variable makes the volume the crew's own, so two crews never share one, even in the same workspace, and a crew cannot attach a volume that another program on the host created.
+
+A bare volume name such as `"cache"` is refused: Docker would attach whatever volume of that name exists on the host. The target must be a clean absolute path that does not cover, shadow or sit inside a path the runtime manages: `/`, `/workspace`, `/output`, `/crew`, `/secrets`, `/home/agent`, `/opt/crew-tools`, `/opt/crewship`, `/opt/mise`, `/tmp`, `/root`, the system directories (`/bin`, `/sbin`, `/lib*`, `/usr`, `/etc`, `/boot`) and `/proc`, `/sys`, `/dev`, `/run` and `/var/run`. `/var/lib/docker` and `/mnt/...` are fine.
+
+The type follows the source: a path is a `bind`, a name a `volume`. Leave `type` out or set it to match; a contradicting type is refused. `"readonly": true` mounts the source read-only.
+
+A mount a feature declares that breaks these rules (an older docker-in-docker release's bare `dind-var-lib-docker`, or the Docker socket) is not mounted: the crew starts without it and the server logs a warning once.
+
+The save is refused with `400` when a mount breaks these rules. A crew whose stored config predates them does not start: the error names the mount, the source to write instead and the crew volume it becomes.
+
+A container is created with its mounts. When the configured mounts change (source, target, type or read-only), or the container still has a volume an older config attached, the container is replaced on its own:
+
+- a stopped crew container is recreated at the crew's next start;
+- a running one keeps serving its current run and is replaced once idle.
+
+Named volumes are never removed with the container, so their data is kept; a volume the new config no longer asks for is only detached. The engine's anonymous volumes (an image's `VOLUME`) are not counted as a change; when the container is replaced for any reason (an upgrade, an image or mount change, `crewship crew restart-agents`), each is mounted again by name in the new container, so its data stays with the crew.
+
+Only when Crewship cannot read the crew's config at start does it not compare the mounts. It then refuses to reuse a container that mounts a volume of another owner, or that mounts anything (the crew's own volume included) on a path the rules now protect, and an administrator removes that container by hand (see below).
+
+#### Moving data from an older volume mount
+
+Nothing is deleted when an older mount is refused: the old volume stays as it was. To keep its data, an administrator copies it into the crew's volume (the name is in the error message) before changing the config:
+
+```bash
+docker volume create <crew-volume>
+docker run --rm -v <old-volume>:/from:ro -v <crew-volume>:/to debian:bookworm-slim cp -a /from/. /to/
+```
+
+(`podman` takes the same arguments.) Then change the mount source to `<name>-${devcontainerId}`. The crew container that still mounts the old volume is replaced on its own (recreated when stopped, replaced once idle when running). Only when the error says the crew's config could not be read does the administrator remove that container (`docker rm <container>`; named volumes stay) so the next start recreates it. Remove the old volume only once nothing needs it.
+
+## Runtime bind-mount semantics
+
+<Warning>
+**`crewship-sidecar` + `entrypoint.sh`** are bind-mounted **read-only** from the host into every crew container. Host-side edits do **not** take effect in already-running containers — the mount is snapshotted at `docker create` time.
+</Warning>
+
+- A new sidecar reaches existing crews on its own: each crew container is stamped with the hash of the sidecar it mounts (`crewship.sidecar-hash`), and at a crew's next start a container with a different or missing stamp is recreated when it is stopped or idle (journal: `sidecar.recreated`). A container with an active run is never interrupted; it is replaced at its next idle start. An entrypoint change still needs the crew's container removed by hand (`crewship crew restart-agents <crew>`).
+- Containers still serving an old sidecar are flagged on the next agent run as a `sidecar.stale` severity-error journal entry. Servers built with `make build` / `make build:go` carry the expected sidecar hash baked in at build time, so a deploy that ships a new server but forgets to rebuild/recopy `crewship-sidecar` is also flagged (plus a `stale sidecar ARTIFACT detected` server log) — that variant needs the sidecar binary redeployed first; recreating containers alone remounts the same old file.
+- **`postStartCommand`** runs when Crewship creates a Docker or Podman crew container. A warm restart of the same stopped container skips this hook. A service that needs to restart on every launch needs its own lifecycle management.
+- Cached images (`crewship-cache:{hash}`) live on the Docker host indefinitely. Run `crewship crew cache prune --older-than 30d` as part of your maintenance rotation; cached images referenced by live crews are protected automatically.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="environment setup failed at step … — what does it tell me?">
+    The error names the step, the devcontainer feature when there is one, the
+    number of the command within the step, its exit code and the kind of failure:
+
+    ```
+    environment setup failed at step install.sh (feature python), exit code 100: something it needs was not found
+    environment setup failed at step postCreateCommand, command 2 of 3, exit code 1: a download or a network connection failed
+    environment setup failed at step image_build, exit code 1: the server does not have enough free disk space
+    ```
+
+    Setup commands and their output can hold a token or a password. They are not
+    stored, logged or shown to any role, and entries recorded by an earlier
+    version are shown without them. Find the command by its number in the crew's
+    configuration.
+
+    **"a downloaded file does not match its expected checksum"** means that the
+    file was not used. A broken download can cause it, and so can a file someone
+    replaced. If a new build ends the same way, find out where the download comes
+    from, for example a proxy, before you try again.
+
+    **"the build tool ended without any output"** almost always means that the
+    `docker` CLI never reached a daemon. Check `crewship doctor`.
+  </Accordion>
+
+  <Accordion title="sidecar binary not found; run 'make build:sidecar'">
+    `autodetectSidecarPaths` in `internal/config/config.go` failed. Run `make build:sidecar` on the host, or set `CREWSHIP_SIDECAR_PATH=/absolute/path/to/crewship-sidecar` and `CREWSHIP_ENTRYPOINT_PATH=/absolute/path/to/entrypoint.sh`. For tests that never launch containers, set `CREWSHIP_SKIP_SIDECAR=1`.
+  </Accordion>
+
+  <Accordion title="pull access denied for crewship-feat… / crewship-cache… may require 'docker login'">
+    Nothing is wrong with your registry credentials — `crewship-feat:*` and
+    `crewship-cache:*` are **local-only** tags that exist on exactly one daemon.
+    This message means the create went looking for a locally-built image on a
+    daemon that never built it, so it fell back to pulling.
+
+    Historically that happened when the build (docker CLI, `docker context`) and
+    the create (the provider's probed socket) landed on different daemons — the
+    default state on a machine where `colima start` or Rancher Desktop took the
+    current context. The builder is now pinned to the provider's endpoint, so
+    the split cannot occur.
+
+    If you still see it, the image really was removed from the provider's
+    daemon (a `docker system prune` on that daemon, most often). Re-provision:
+
+    ```bash
+    crewship crew rebuild my-crew
+    ```
+
+    Check which daemon Crewship is on with `crewship doctor` or
+    `GET /api/v1/system/runtime`, and list the tags there with
+    `DOCKER_HOST=<that socket> docker images | grep crewship-`.
+  </Accordion>
+
+  <Accordion title="sidecar bind mount sanity check failed (exit 126)">
+    The user-provided base image is musl-based (Alpine) or missing glibc. Switch to a glibc image:
+
+    ```bash
+    crewship crew config my-crew --runtime-image debian:bookworm-slim
+    crewship crew rebuild my-crew
+    ```
+  </Accordion>
+
+  <Accordion title="feature 'xyz' install.sh exits non-zero">
+    Most common cause: base image lacks prerequisites (`curl`, `git`, `ca-certificates`). `debian:bookworm-slim` is intentionally minimal. Either:
+
+    - Switch to `mcr.microsoft.com/devcontainers/base:bookworm` (pre-installed), or
+    - Declare `ghcr.io/devcontainers/features/common-utils:2` as the *first* feature — it installs prerequisites.
+  </Accordion>
+
+  <Accordion title="base/runtime image freshness unknown; keeping the local copy without pulling">
+    Before pulling, Crewship asks the registry for the current manifest digest (a `HEAD`) and compares it against the local image's `RepoDigests`. If that lookup fails, the pull is skipped and the local copy is used as-is — the right call when you're offline, but it means a *permanently* failing lookup pins you to a stale image indefinitely. That case now logs at `WARN`:
+
+    ```
+    WARN runtime image freshness unknown; keeping the local copy without pulling — it may be stale.
+         Check registry reachability and your Docker credential helper (~/.docker/config.json credsStore)
+         ref=debian:bookworm-slim
+    ```
+
+    Two usual causes:
+
+    - **No route to the registry** (air-gapped host, egress firewall). Pre-pull images on the host and ignore the warning.
+    - **A broken or wedged Docker credential helper.** `~/.docker/config.json` names a `credsStore`, and Docker execs `docker-credential-<store>` for every registry. If that binary is missing, hangs, or prompts for an unlocked keychain, the digest lookup times out (5s). Verify with:
+
+      ```bash
+      echo "ghcr.io" | docker-credential-$(jq -r .credsStore ~/.docker/config.json) get
+      ```
+
+      Digest lookups for registries that need no credentials — loopback/`localhost` registries — skip the helper entirely, and a helper that errors falls back to anonymous access rather than giving up, so public images keep resolving.
+  </Accordion>
+
+  <Accordion title="cache image never refreshes">
+    `configHash` is deterministic over `(baseImage, devcontainer_config, mise_config)` plus the generated-build fingerprint, required adapter CLIs and the provisioner schema version. Upstream feature releases that re-use the same tag don't change the hash. Force a rebuild:
+
+    ```bash
+    crewship crew rebuild my-crew
+    ```
+  </Accordion>
+
+  <Accordion title="tmux: not found (noisy log on startup)">
+    Fixed in commit [`44da863`](https://github.com/crewship-ai/crewship/commit/44da863): `setupTmuxExec` now pre-checks `command -v tmux` and falls back to `stdbuf -oL <cmd>` when absent. `debian:bookworm-slim` doesn't ship tmux — this is expected.
+  </Accordion>
+
+  <Accordion title="claude: not found inside agent container">
+    The Claude Code CLI is installed via the `ghcr.io/devcontainers-extra/features/claude-code:2` feature (replaces our former Go `EnsureClaudeCode` helper). Make sure it's in the crew's `devcontainer_config.features`. Seed crews include it automatically.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Migrating from the legacy `agent-runtime` image
+
+If you have a long-running deployment that still references `ghcr.io/crewship-ai/agent-runtime:latest`:
+
+<Steps>
+  <Step title="Update Crewship to the current release">
+    Post-[`dd86356`](https://github.com/crewship-ai/crewship/commit/dd86356).
+  </Step>
+  <Step title="Build the sidecar on the host">
+    ```bash
+    make build:sidecar
+    ```
+  </Step>
+  <Step title="Reconfigure each existing crew">
+    ```bash
+    crewship crew config <slug> --runtime-image debian:bookworm-slim
+    crewship crew config <slug> --devcontainer ./devcontainer.json   # with common-utils + claude-code
+    crewship crew rebuild <slug>
+    ```
+  </Step>
+  <Step title="Restart crewshipd">
+    The fail-fast check will confirm your sidecar is discoverable.
+  </Step>
+</Steps>
+
+The legacy image is no longer published by CI (`agent-runtime.yml` workflow deleted). Pulling its old tag still works but sits frozen; nothing in Crewship itself assumes it anymore.
+
+---
+
+## Reference
+
+- [Configuration → Devcontainers](/configuration/devcontainers) — config fields + environment variables reference.
+- [Configuration → Environment Variables](/configuration/environment) — `CREWSHIP_SIDECAR_PATH`, `CREWSHIP_ENTRYPOINT_PATH`, `CREWSHIP_SKIP_SIDECAR`.
+- [Security → Container Isolation](/security/container-isolation) — UID boundaries, capability drops, network policy.
+- Code of record: `internal/devcontainer/`, `internal/provider/docker/docker.go`, `cmd/crewship/seeddata/crews.go`, `cmd/crewship/cmd_crew_config.go`, `cmd/crewship/cmd_crew_provision.go`.
+
+### Built environment history
+
+`crewship crew provision revisions <crew>` lists the latest 100 immutable build
+records for a crew. The API is `GET /api/v1/crews/{crewId}/provision/revisions`.
+Each record identifies the definition hash, build hash, immutable image ID,
+observed CLI inventory and build time. Records are scoped to the crew's
+workspace; raw configuration and environment variable values are not copied
+into history. Reusing the same image for the same definition reuses its record.
+Offline qualification is included in that immutable build evidence; it is not
+a current provider-authentication claim. The version probe receives a fresh
+writable `HOME` separate from the image's read-only `/home/agent`, so
+home-installed CLI binaries and symlink targets remain available. Runtime
+credentials are not mounted or forwarded to qualification.
+
+By default, offline AI CLI checks record evidence without preventing publication.
+To require them for a crew, set `spec.mise.ai_cli_check: required` in its Crew
+manifest, or `"ai_cli_check":"required"` alongside `tools` in the managed
+`mise_config` JSON. `record` explicitly selects the compatibility default;
+other values are rejected. This is Crewship metadata and is not emitted into
+native mise TOML.
+
+The crew creation wizard preserves this policy when importing Crew YAML, even
+when the mise section has no explicit tools. A nonempty typed `ai_cli_check`
+overrides the value in `spec.mise.raw`; unsupported typed values are rejected.
+
+A required check accepts only successful evidence bound to the built immutable
+image, with a passing startup/version probe for every recorded and required
+agent CLI. Missing inventory, an unavailable runtime, mismatched evidence or
+failed probes fail the provisioning job before a new revision/current image is
+published. The previous image and requirements stay selected. Native providers
+without the necessary inspection and offline sandbox capability cannot satisfy
+this opt-in requirement. These checks do not prove account/model compatibility,
+real provider authentication or safe automatic activation.
+
+Workspace and crew backups include these records; restoring them preserves
+provenance and does not restore the referenced image or activate an instance.
+
+A cache hit whose feature requirements cannot be resolved fails provisioning
+and leaves the previous selection intact. A successful empty build clears the
+previous artifact's runtime requirements and feature evidence.
+
+A completed build verifies that the crew definition and required agent adapters
+still match the inputs it built. If they changed, Crewship refuses to publish the stale result and retries the
+current definition within the same job, retaining pending messages. Retries share
+the original 30-minute budget and stop after eight superseded attempts; ongoing
+edits or a deleted crew produce a terminal failure without replacing the previous
+selection.
+The check and publication are one database transaction.
+
+This history is provenance metadata. It neither preserves Docker images from
+pruning nor changes a running container, and it does not provide rollback or
+RAM snapshots. Builds without recorded immutable image identity do not invent
+a revision. Owned image collection protects the current and previous immutable selections
+separately from this history; older records do not retain image bytes.
+
+### Immutable Docker build references
+
+Docker provisioning records a full local image ID in `cached_image`. A shared
+`crewship-cache:*` tag is only a cache lookup alias; moving it during a later
+build does not change what a previously provisioned crew selected. A failed
+explicit rebuild leaves the previous reference and requirements intact. Builds
+still in progress do not replace the running container.
+
+The build cache key changed once for this transition: new builds use new aliases
+so they do not move tags retained by older crew records. Existing records are not
+rewritten. Native Apple builds still return tags because that provider does not
+yet expose equivalent image inspection through this interface.
+
+The provisioning API's cache inventory, deletion and orphan sweeper recognize
+crew references by image ID. The [owned image collector](/specs/container-cleanup#owned-image-collection)
+protects current and previous selections and every container source image. Revision history does not retain image bytes or guarantee rollback. External
+`docker image prune`, forced admin deletion and disk loss also remain outside
+this protection. A bare provider start requesting a different image returns
+`image update pending` while the current container is running, paused or its
+state is unknown. Managed starts reserve the runtime through preparation and
+execution; an image change waits for existing reservations, then verifies
+installation ownership and controller/runtime occupancy before stopping the
+old instance. A freshly inspected stopped container can be removed without
+force and recreated. Selecting the same immutable artifact by ID does not
+require a restart even if the container was created using a tag. A runtime
+confirmed to be in restart backoff retains the separate crash-recovery path.
+
+The orphan sweeper also recognizes published image IDs recorded in revision
+history after a rebuild removes their last tag. With cache auto-deletion enabled,
+the existing age floor and live-crew reference checks apply to those artifacts
+too; removal remains non-force. Unrecognized images without tags are left alone.
+An unpublished build, or an artifact whose history was removed with its crew,
+cannot be identified this way. Revision history is not a promise to retain an
+old image for rollback.
+
+Legacy agent runs inspect their actual container at admission and retain its
+immutable source image ID as `runtime_image_id` in run state and `exec.command`
+events. The lookup has a two-second timeout; unavailable evidence is omitted,
+never inferred from the crew's currently selected image. This identifies the
+container's source, not subsequent filesystem changes, the executed CLI's
+version, or a unique environment definition revision. Restricted attempts have
+their own frozen-input evidence; this field does not change their contract.
+
+Automatic activation requires no local holds, local or unresolved recovered
+invocations, external exposures, or additional workload processes. A bounded
+kernel process census recognizes the standard sleep/init entrypoint and the
+trusted sidecar UID. Missing state, incomplete observations and custom resident
+process trees keep the update pending. Idle expiry uses the same reservation
+exclusion. Terminal sessions retain the existing runtime rather than selecting
+a pending image, and prevent its replacement while connected.
+
+This is controller-local coordination for managed runtime users, not a guarantee
+against an operator concurrently using Docker directly or replacing the daemon.
+Providers without managed admission do not gain automatic activation. Explicit
+operator restart remains disruptive; finish existing work before using it to
+resolve a pending update. No scheduled updater or crash-safe output replay is
+implied by this activation path.
+
+### Supplying a native mise lock
+
+The managed build can consume a complete native mise lock bundle. Generate
+`mise.lock` with mise for the **container's** target platform, then run:
+
+```bash
+crewship crew provision lock-pack /path/to/mise-config-directory > lock-bundle.json
+```
+
+This local command reads only `mise.lock` and its auxiliary files, rejects
+symlinks, limits file sizes, and does not contact Crewship or change the
+environment. Keep auxiliary files: npm-backed tools use an aube lock beside
+`mise.lock`. Lockfile v3 keeps them under `.mise/locks/`; lockfile v4 writes
+them under `locks/` and names that path in `mise.lock`, so from `locks/` only
+the directories `mise.lock` references are packed.
+The bundle supports up to 128 UTF-8 files, 128 KiB per file and 512 KiB total.
+
+Put the resulting JSON object in `spec.mise.lock` in a `kind: Crew` manifest,
+alongside `spec.mise.tools`. JSON configuration stored in `mise_config` accepts
+that same `lock` object. Manifest export/import and the visual tools editor
+preserve it. Raw TOML input still supports the existing `[tools]`/`[env]` subset;
+the lock bundle is a Crewship JSON/YAML field, not a new TOML section.
+
+With a bundle, builds install using `mise install --locked --force --yes`.
+An absent version/platform, invalid lock or checksum mismatch fails the build;
+it does not fall back to a floating install. Force reinstalls tools so an
+already-installed version in the base image cannot bypass this check. Added AI
+adapters still need matching entries in the supplied lock. Changing a selector
+in the visual editor preserves the lock and may therefore require regenerating
+it before the next build. Remove the lock explicitly to return to ordinary
+unlocked installation.
+
+Mise owns resolution and backend semantics. A native lock without an upstream
+checksum does not gain one from Crewship, and support varies by backend. The
+bundle does not lock the base image, OS packages, features, build hooks or the
+mise executable itself. It is dependency input, separate from observed CLI
+versions and from qualification of real model/auth combinations. This slice
+adds no scheduled updates; runtime activation is governed separately above.
+
+### Offline CLI qualification
+
+On Docker, provisioning also checks the recorded CLI binaries in a disposable
+instance pinned to the built image ID. The instance runs as UID 1001 with no
+external network, no persistent mounts, a read-only root filesystem and bounded
+CPU, memory, process count, output and execution time. Its temporary home is
+removed after the check. Crewship supplies no provider credentials. The
+qualification requests a 90-second lifetime; the initial backend accepts at
+most two minutes and uses a separate UID 1002 for its lifetime keeper. This
+temporary profile disables inherited image healthchecks and is not a durable
+agent-run backend.
+
+`toolchain.built.qualification` reports the image ID, per-tool result and overall
+status. `passed` means that the recorded binaries started and reported the same
+versions in this offline profile. It does **not** verify provider login, model
+compatibility, streaming, or isolation of ordinary crew runs. A failed or
+unavailable check is reported without replacing an active environment or
+silently relaxing the qualification profile. Older images and unsupported
+backends can report `unavailable`. The initial runtime port refuses persistent
+mounts and RAM suspension explicitly.
+
+
+### Resolving or updating a lock with Crewship
+
+`crewship crew provision lock-resolve mise.json --image sha256:<local-image-id>`
+can also use `--crew <slug>` instead of `--image` for a remote server. This
+requires an OWNER/ADMIN human session or CLI credential and an already
+provisioned immutable environment owned by that installation. The server selects
+the crew image; the request cannot select arbitrary host images. Only tools and
+the optional existing lock are sent from the local mise file. Environment values
+and tasks are excluded. The result remains a proposal: review it with
+`crewship crew provision lock-apply`, then explicitly update and provision the
+crew through the normal CLI flow. No local Docker access is needed in remote
+mode, and no agent runtime or qualification gate is bypassed.
+
+The local command resolves a mise JSON/TOML tool configuration in a disposable Docker builder.
+Supply a trusted, already-present Linux image containing `/usr/local/bin/mise`,
+`/usr/bin/env`, `/bin/sleep` and `/bin/tar`. No image is pulled automatically.
+The resolver selects `linux-x64` or `linux-arm64` from that image's architecture;
+it does not infer the target from the CLI host's operating system.
+
+The JSON result contains `lock`, `resolver_image_id`, `platform`, `mise_version`
+and `tools` with native previous/resolved version lists and `version_changed`.
+`selectors_sha256` binds the requested tool selectors; `previous_lock_sha256`
+(when supplied) and `lock_sha256` cover every file in the complete bundle.
+`lock_changed` includes source, checksum, auxiliary-file and formatting changes,
+so it can be true even when no tool version changes. These hashes identify the
+proposal's inputs and output; they are not signed approval or authorization.
+Apply its `lock` through `spec.mise.lock` and the ordinary build
+path. For an update, include the previous `lock` alongside `tools` in the input
+JSON and pass `--bump`. Mise updates within each selector; an exact version
+remains exact. The result is a proposal, with no running-crew or server changes.
+
+This is trusted build work with Docker bridge networking for registries. It
+uses a read-only root, no persistent or host mounts, UID 1001 for resolution,
+dropped capabilities, bounded memory/CPU/processes, a private 256 MiB temporary
+filesystem and a five-minute operation deadline. A separate UID-1002 keeper
+exits after six minutes if the client disappears; stopped-container cleanup
+still depends on the client or provisioning cleanup. The image, its tool
+backends and the Docker host remain trusted. This is not the restricted agent
+network policy or hostile-image execution.
+
+Configuration environment values are excluded; private registry credentials
+and host mise configuration are not inherited. Input is limited to 4 MiB;
+native bundles retain the limits above, and resolver diagnostics are bounded.
+Resolution does not install the resulting toolchain, prove a real provider
+login, schedule an update or activate a revision.
+
+The required check also compares explicit exact mise CLI selectors with the
+observed version. An overlapping devcontainer feature does not hide an explicit
+mise pin. Floating selectors remain the responsibility of native locked install;
+this check does not implement another dependency resolver.
+
+### Python tools need a prepared resolver and builder
+
+The resolver image must contain the native backend's prerequisites as well as
+mise. For Python package graphs, prepare a compatible Python interpreter and
+`uv` in that trusted image; the build image must also provide the interpreter
+mise selects. Crewship's resolver does not install these prerequisites or
+silently relax a locked installation. See the upstream
+[PyPI backend requirements](https://mise.jdx.dev/dev-tools/backends/pypi.html).
+
+In a live Ansible check, an image without uv produced only a top-level version
+record; the subsequent `mise install --locked` correctly rejected its missing
+Python graph. Adding uv without a sufficiently recent interpreter also failed.
+Treat resolution as a proposal, then verify installation and the actual tool
+before selecting the resulting environment. The Ansible distribution version
+and the `ansible-core` version printed by `ansible --version` are different
+identities.
+
+An explicit `--bump` can refresh dependency metadata even when an exact
+package version stays unchanged. Review `lock_changed` and the complete bundle,
+not only the top-level version diff. A normal resolution without `--bump`
+reuses the existing native lock; no update scheduler is introduced here.
+
+### Applying a reviewed native lock proposal
+
+`crewship crew provision lock-apply mise.json proposal.json` prints updated mise
+JSON only if the current selectors and previous complete lock match the plan,
+and the proposed lock still matches its digest. Redirect to a **new** output
+file, then review and apply that configuration through your ordinary manifest
+or crew API workflow. The command is local and offline; it does not install
+software, start a build or replace a running environment.
+
+Environment and policy fields come from the current configuration, not from
+the resolver. Unknown JSON fields are preserved. A changed selector or old
+lock requires a new plan. Hashes prevent accidentally applying a stale or
+corrupted proposal; they do not authenticate its author or independently prove
+native resolution. The normal locked build remains responsible for checking
+that lock against the selectors. Provisioning can also require the separate
+image-bound offline AI CLI checks described above.
+
+### Viewing built CLI versions
+
+Crew settings → Runtime shows requested AI CLI selectors alongside versions
+recorded in the selected build. Startup-check status belongs to that same image;
+older or unavailable evidence remains unknown. These observations do not claim
+that an already-running environment has switched image or that its writable
+files are unchanged. Provider sign-in is a separate check.
+
+The panel refreshes after this crew's build completes or fails and after a
+realtime reconnect. Use its refresh button if live updates are unavailable.
+Viewers can inspect versions without permission to modify the environment.
+
+### Preserving configuration the visual editor cannot represent
+
+The visual tool picker edits JSON with string tool selectors. Existing TOML,
+structured tool values, or malformed input remain unchanged when you edit
+another runtime setting. The picker shows the preserved source instead of
+offering controls that would discard it. Edit that configuration through your
+Crew manifest or CLI; the raw runtime editor keeps unsupported source read-only.
+Supported JSON edits preserve other fields, including environment, lock and
+CLI-check policy. A rejected raw edit applies neither configuration document.
+
+Full-server self-update requires the archive to include `crewship-agent-cli`.
+It rejects incomplete archives and older full archives without this companion
+before changing installed files. Rollback restores the previous server and the
+previous absence of a newly introduced companion. CLI-only updates keep their
+existing archive contract.
+
+The native client runtime qualification currently covers Linux hosts with the
+Docker provider. It supplies the canonical `/usr/local/bin/crewship` executable
+needed by native Keeper commands; agents do not install or update their own
+copy. Windows host ACL custody, Docker Desktop host path qualification and the
+Apple container provider require separate platform qualification. Packaging a
+Linux companion in an archive does not establish those runtime guarantees.

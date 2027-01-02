@@ -1,0 +1,266 @@
+---
+title: "Inbox"
+description: "Triage waitpoints, escalations, failed runs, and human-targeted messages from the terminal."
+icon: "inbox"
+stability: stable
+tag: Stable
+---
+
+# crewship inbox
+
+The inbox is the unified "things needing a human" feed — waitpoints awaiting approval, escalations from agents, failed runs, and direct messages. The CLI is the scriptable mirror of the `/inbox` web page; cron + jq + `inbox list` is the canonical "ping Slack when unread piles up" recipe. Defined in `cmd/crewship/cmd_inbox.go`.
+
+```bash
+crewship inbox <subcommand> [flags]
+```
+
+Auth: every subcommand requires `crewship login` plus an active workspace. The inbox is backed by the `inbox_items` table (migration v85), written-through by waitpoint creation, escalation creation, and run-failure handlers.
+
+## Subcommands
+
+| Command | Purpose |
+| --- | --- |
+| `inbox list` | List inbox items (default: unread only). |
+| `inbox get <id>` | Show a single item with its full body + structured payload. |
+| `inbox count` | Print the bell-badge unread count (cheaper than `list` for polling). |
+| `inbox counts` | Print totals per space (to handle / updates / history) and per kind, in one request. |
+| `inbox read <id>` | Mark an item as read **for you** — read state is per user, so another recipient of a role-targeted item still sees it unread. |
+| `inbox unread <id>` | Flip an item back to unread for you (clears only your own read marker; restores an archived item for everyone). |
+| `inbox resolve <id>` | Mark resolved, optionally recording the action taken. Resolved is workspace-shared. Refused (`409`) on a live waitpoint or escalation — see [`inbox resolve`](#inbox-resolve). |
+| `inbox act <id> <action>` | Act on a `run_needs_human` card: `answer` delivers `--input` to the agent's session and resumes the run, `take_over` holds the issue for you (agent work is stopped and paused, the issue returns to `TODO` in your hands), `dismiss` settles the session. Writes a receipt, resolves the card in place. |
+| `inbox archive <id>` | Resolve with `resolved_action=archived` (Gmail-style clear without a decision). |
+| `inbox bulk read` | Bulk-mark items as read. |
+| `inbox bulk resolve` | Bulk-mark items as resolved. |
+| `inbox scenario <key>` | Run one versioned demo scenario in an explicitly enabled development installation. See [`inbox scenario`](#inbox-scenario). |
+
+## Flags
+
+### `inbox list`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--state <enum>` | `unread` | Filter by state. One of `unread`, `read`, `resolved`, `all`. |
+| `--kind <enum>` | (unset) | Filter by kind. One of `waitpoint`, `escalation`, `failed_run`, `message`, `memory_consolidation`, `schedule_missed`, `schedule_circuit_breaker_tripped`, `webhook_fire_failed`, `automation_enqueue_failed`, `run_needs_human` (a run's [outcome](/api-reference/issues#outcome) resolved to `NEEDS_HUMAN`, work package B6). |
+| `--limit <n>` | `50` | Max rows. Server caps at 500. |
+| `--offset <n>` | `0` | Skip this many rows (server-side offset pagination; not stable on a changing feed, prefer `--cursor`). |
+| `--cursor <c>` | (unset) | Resume after a page. A page that has more prints `more items: resume with --cursor <c>` on stderr (so `--format json` stays the rows alone). Cannot be combined with `--offset`. |
+| `--all` | `false` | Keep requesting pages, following the server's `next_cursor`, until `has_more` is false. Keyset paging, so a row added or resolved mid-walk does not shift the window. |
+| `-q, --query <text>` | (unset) | Search title, body, sender, kind and the crew/agent names, on the server. |
+| `--space <enum>` | (unset) | `action`, `updates` or `history`. |
+| `--unread` | `false` | Only items unread for you. |
+| `--attention <enum>` | (unset) | Active items of one class: `decision`, `input`, `review`, `repair`. |
+| `--deadline <enum>` | (unset) | `hour`, `today`, `soon` or `none`. `today` ends at the end of your local day, which the CLI sends as `day_end`. |
+| `--day-end <time>` | end of your local day | RFC 3339 end of "today" for `--deadline today`, e.g. `2026-10-29T23:59:59+01:00`. |
+| `--crew <ref>` | (unset) | Items about one crew (slug or id; a slug is resolved to the id the server filters on). |
+| `--agent <ref>` | (unset) | Items about one agent (id, slug or name). |
+
+### `inbox counts`
+
+Print totals per space and kind for the authenticated workspace. Filters select
+the same rows as `inbox list`; this command does not mark items read.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--agent` | (unset) | Agent ID, slug or name. |
+| `--attention` | (unset) | Active attention class: `decision`, `input`, `review` or `repair`. |
+| `--crew` | (unset) | Crew slug or ID. |
+| `--day-end` | end of your local day | RFC 3339 end of "today" for the `today` deadline bucket (always sent, since `by_deadline` counts it). |
+| `--deadline` | (unset) | `hour`, `today`, `soon` or `none`. |
+| `--kind` | (unset) | One inbox item kind. |
+| `-q, --query` | (unset) | Search title, body, sender, kind and crew/agent names. |
+| `--space` | (unset) | `action`, `updates` or `history`. |
+| `--unread` | `false` | Only items unread for you. |
+
+### `inbox resolve`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--action <enum>` | (unset) | Record what was done: `approved`, `denied`, `retried`, `cancelled`, `acknowledged`, `dismissed`. Stored in `resolved_action` for the audit trail. |
+
+Which kinds it applies to:
+
+- `message`, `failed_run` and the other inbox-owned kinds — always.
+- `waitpoint`, `escalation` — **only when the backing record is already gone** (a token the sweep pruned, a staged hire already swept, a keeper-synthetic escalation that never had an `escalations` row). A **live** one is refused with `409`: this is the inbox-side resolve only, it does not call the source endpoint, and closing the row here would leave the run parked forever waiting for a decision that never reached it.
+
+On the refusal the CLI exits non-zero and prints the command that decides it at the source, with the real token filled in:
+
+```text
+API error (409): use the source endpoint for this kind … — inbox PATCH only supports 'read' for source-managed items
+This is a live waitpoint: the decision has to reach the run, so it is made at the source.
+  approve: crewship routine waitpoints approve wp_tok_abc --comment "LGTM"
+  reject:  crewship routine waitpoints reject wp_tok_abc
+  mark it read here instead: crewship inbox read ibx_01HVZ...
+```
+
+An escalation gets the same shape with `crewship escalation resolve <id> --action approve|reject`. To know in advance which case a row is, read `source_missing` on [`inbox get`](#mark-an-item).
+
+### `inbox act`
+
+```bash
+crewship inbox act <id> answer --input "Use the staging bucket, not prod."
+crewship inbox act <id> take_over
+crewship inbox act <id> dismiss
+```
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--input <text>` | (unset) | The answer to deliver to the agent. Required for `answer`, ignored for the other two. |
+
+`answer` posts the text as your comment on the issue and delivers it to the same agent session that raised the card; the run resumes from its checkpoint with the answer as its next delivery (one delivery, one run — if the session is mid-run the delivery queues until that run ends). `take_over` is the same operation as `crewship issue work <id> --action take_over` (#2448): it transfers the issue to you — live runs get a cooperative cancel and a hard stop, waiting assignments, open plan tasks and parked routine runs are cancelled, pending mentions are superseded, `work_mode` becomes `human` with you as the worker, `work_revision` is bumped and the issue moves to `TODO` — and settles the session from `awaiting_input` to `idle`. `dismiss` only settles the session. Every action leaves an `inbox_acted` receipt on the issue's event log (`crewship issue events <id>`) naming who acted, the action, the session's `agent_version` and, for an answer, the delivery and run it produced, and resolves the card in place with the same receipt under `payload.receipt`. Acting twice is refused (`409 already acted on`); waitpoints and escalations are decided through their own commands, not here.
+
+### `inbox bulk read`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--ids <csv>` | (unset) | Comma-separated inbox item IDs. |
+| `--all-unread` | `false` | Target every currently-unread item (server cap: 500 per call). |
+
+### `inbox bulk resolve`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--ids <csv>` | (unset) | Comma-separated inbox item IDs. |
+| `--all-unread` | `false` | Target every currently-unread item. |
+| `--action <enum>` | (unset) | `approved|denied|retried|cancelled|acknowledged|dismissed`. |
+
+`--ids` and `--all-unread` are mutually exclusive on both bulk subcommands.
+
+### `inbox scenario`
+
+Run one versioned demo scenario through `POST /api/v1/demo/scenarios`. The server chooses the affected actors and resources; the command sends only the scenario key and version. The route exists only when the server starts with `CREWSHIP_ENV` set to `dev` or `development`, `CREWSHIP_DEMO_SCENARIOS=1` and `CREWSHIP_DEMO_WORKSPACE_ID` set to the active workspace. Elsewhere the command fails with HTTP 404.
+
+Workspace owners with workspace administration scope can run it. `backup_incident`, `provider_login` and `system_notice` also require instance administration. The [scenario API](/api-reference/inbox) lists the supported keys.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--version <n>` | `1` | Scenario version. `custom` also accepts `2`. |
+
+The command prints the key, the status (`CREATED`, `EXISTING` or `MISSING`) and the resource ID. A model-backed scenario can print `PENDING` while its assignment runs. Repeat the same command to read its result.
+
+```bash
+crewship inbox scenario missed_schedule
+crewship inbox scenario custom --version 2
+```
+
+## Examples
+
+### Triage
+
+```bash
+crewship inbox list                       # unread only (default)
+crewship inbox list --state all           # include read + resolved
+crewship inbox list --kind waitpoint      # narrow by kind
+crewship inbox list --limit 200
+crewship inbox list --all          # the whole feed, not just the first page
+crewship inbox list --format json | jq '.[] | {id, kind, title}'
+```
+
+Output is coloured by state (yellow=unread, cyan=read, green=resolved) and kind (yellow=waitpoint, red=escalation/failed_run, cyan=message), so a 50-row feed scans at a glance.
+
+### Polling the badge
+
+```bash
+while true; do
+  if [ "$(crewship inbox count)" -gt 0 ]; then
+    notify-send "Crewship: inbox needs attention"
+  fi
+  sleep 60
+done
+```
+
+`inbox count` hits `GET /api/v1/inbox/count` (the bell-badge endpoint) — much cheaper than `inbox list` when you only need the integer.
+
+### Totals per space and kind
+
+```bash
+crewship inbox counts
+crewship inbox counts --format json
+```
+
+`inbox counts` hits `GET /api/v1/inbox/counts`: items you can see, split into *to handle* (a real action behind it), *updates* and *history* (resolved), overall and per kind, plus `by_attention` and `by_deadline` facet counts. It counts inbox items only; approvals-queue rows and issue tasks that the web page merges in are not included.
+
+### Mark an item
+
+```bash
+crewship inbox get inbox_abc123           # full body + payload for one item
+crewship inbox read inbox_abc123
+crewship inbox unread inbox_abc123        # flip back (also restores an archived item)
+crewship inbox resolve inbox_abc123 --action approved
+crewship inbox resolve inbox_abc123 --action retried
+crewship inbox resolve inbox_abc123       # generic, no action
+crewship inbox archive inbox_abc123       # resolve with action=archived, no decision
+```
+
+`inbox get <id>` (backed by `GET /api/v1/inbox/{id}`) is the detail counterpart of `list` — it returns the markdown body and the structured `payload` that the list view omits. `inbox archive <id>` maps to a `resolved` PATCH with `resolved_action=archived`; only non-decision kinds (messages, failed-run notices, advisories) archive — the server `409`s an archive on a source-managed waitpoint/escalation whose source is still live.
+
+`read` and `unread` are **per user**: the server computes `state` for the caller from `inbox_item_reads`, so marking a role-targeted item read clears it from your feed and nobody else's, and `unread` only drops your own marker. `resolve` and `archive` are workspace-shared — one decision closes the row for everyone. `inbox list` and `inbox get` print the state the server computed for you; the CLI never assumes it locally.
+
+On a `waitpoint` or `escalation`, `inbox get` also reports whether the record that would decide it still exists — `source_missing` in `--format json`, and one line in the human view before the body:
+
+```text
+source live · decide it at the source (`crewship inbox resolve` answers 409 and prints the command)
+source gone · nothing left to decide this — `crewship inbox resolve ibx_01HVZ...` dismisses it
+```
+
+`false` means a pending waitpoint token, a `PENDING_REVIEW` hire or a pending approval still backs the row, and `inbox resolve` will be refused; `true` means the source was pruned and the row may be dismissed from the inbox. The field is present only on `get` (never on `list`) and only for those two kinds; absent means the server did not probe, not that the source is live.
+
+`--format json` on either `list` or `get` also carries the §12 attention contract where a producer has adopted it (work package B10): `thread_key` (the server-side merge key — two producers describing the same recurring condition collapse onto one row instead of the client stitching them together), `attention_class` (`decision` \| `input` \| `review` \| `repair`), and `actions` (`[{"id", "label", "effect", "irreversible"}, ...]`, unioned across every producer that merged into the row). All three are omitted for a kind that has not adopted the contract yet — script against `payload` for those, same as before.
+
+On a `CREDENTIAL` escalation, `inbox get` also prints whether approving it needs a **second approver**, and which of the two controls demands it:
+
+```text
+2nd approver required · workspace policy + L4 · critical credentials
+whoever started the run, set up what started it or answers for nela cannot approve it, only reject it: someone else has to approve
+```
+
+The same answer rides the JSON as `second_approver_required` / `second_approver_by_workspace` / `second_approver_by_tier` / `second_approver_owner_unknown` / `second_approver_requester_unknown` / `security_level_label`, the fields the crew escalations list carries. It is computed **when you read the row**, not when the escalation was raised: the workspace toggle and the credential's tier both change afterwards. Absent means the server said nothing, not that a single approver will do — see [Keeper → The switch is a floor, not a master switch](/guides/keeper#the-switch-is-a-floor-not-a-master-switch).
+
+`resolve` is the inbox-side only — it does **not** call the source endpoint. To actually approve a waitpoint through to the executor, use `crewship routine waitpoints approve <token>` (`crewship approvals approve` is a different queue — approval requests, `apr_…` ids — and does not decide waitpoints). To resolve an escalation lifecycle, use `crewship escalation resolve <id>`. The inbox row tracks the decision; the source endpoint enacts it.
+
+### Bulk operations
+
+```bash
+# Mark a known set
+crewship inbox bulk read --ids inbox_abc,inbox_def,inbox_ghi
+
+# Wipe the unread queue (capped at 500 per call)
+crewship inbox bulk read --all-unread
+
+# Bulk-resolve with an action tag
+crewship inbox bulk resolve --ids inbox_abc,inbox_def --action acknowledged
+```
+
+Bulk operations submit the whole id set to the server-side [`POST /api/v1/inbox/bulk`](/api-reference/inbox#post-/api/v1/inbox/bulk) endpoint (one request flips many rows), chunked at 500 ids per call — the endpoint's id cap. On a `resolve` the server **skips** decision items (source-managed waitpoints/escalations and blocking rows) rather than closing them. The final line summarises the aggregated counts:
+
+```
+N updated · M skipped · K not found
+```
+
+A stale or already-resolved id lands in `not found` / `skipped`; it does not fail the command (the process exits `0`). Only a transport error or a non-2xx bulk response exits non-zero.
+
+If `--all-unread` returns exactly the page cap (500), the CLI refuses to proceed and changes nothing, telling you to re-run after the batch or narrow with `--ids`, so the tail isn't lost.
+
+## Sources
+
+| Kind | Created by |
+| --- | --- |
+| `waitpoint` | Waitpoint creation (mission step paused for human input). |
+| `escalation` | Agent escalation (agent asked for help). |
+| `failed_run` | Run-failure handler when a run exits non-zero. |
+| `message` | A routine's `notify` step, or an agent addressing a human directly (e.g. a hire request). |
+
+The inbox is *human-attention-scoped*: it holds the things somebody has to look at, not every event that happened. Where those items are delivered outward — email, webhook, chat, push — is `crewship notifychannel`.
+
+## Common errors
+
+- **`either --ids <csv> or --all-unread is required`** — bulk command needs one of them.
+- **`--ids and --all-unread are mutually exclusive`** — pick one.
+- **`--ids parsed to empty list (got "")`** — comma-string was blank after trimming.
+- **`hit the 500 unread-item page cap; no items were changed …  pass --ids to target a specific subset`** — `--all-unread` returned a full page and can't tell whether more remain, so it changes nothing. Re-run after clearing this batch, or target explicit `--ids`.
+
+## See also
+
+- [`crewship routine waitpoints`](/cli/routine#crewship-routine-waitpoints) — approve/reject the waitpoint itself (the source side of `resolve --action approved`).
+- [`crewship approvals`](/cli/approvals) — the approval-request queue, a different item kind with its own `apr_…` ids.
+- [`crewship notifychannel`](/cli/notifychannel) — where inbox items are delivered outward (email, webhook, chat, push).
+- [Inbox API](/api-reference/inbox) — `GET /api/v1/inbox`.

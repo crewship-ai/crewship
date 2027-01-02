@@ -1,0 +1,55 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "time": "3:05 AM",
+        "event": "The backup of Files stopped",
+        "who": "Routine"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "time": "3:06 AM",
+        "event": "Read the log: the disk is full",
+        "who": "Agent Riley"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "time": "3:09 AM",
+        "event": "Listed copies older than 90 days, 380 GB",
+        "who": "Agent Riley"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "time": "3:10 AM",
+        "event": "Asked for approval to remove them",
+        "who": "Agent Riley"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "time": "Now",
+        "event": "Waiting for a person",
+        "who": "Inbox"
+      }
+    }
+  ]
+}

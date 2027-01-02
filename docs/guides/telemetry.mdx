@@ -1,0 +1,103 @@
+---
+title: "Local diagnostics and optional Sentry"
+description: "Preview a support file, decide what to share and manage server panic reports."
+icon: "stethoscope"
+stability: stable
+tag: Stable
+---
+
+# Local diagnostics
+
+Crewship sends no usage analytics or crash reports to the maintainer. On **every**
+build, including development, nightly, beta, RC and stable, reporting starts
+off. Neither wizard nor CLI setup can enable it. Instance administrators can
+use **Admin → Runtime → Diagnostics** or [crewship diagnostics](/cli/diagnostics).
+A workspace administrator alone cannot access these controls.
+
+## Get help with a product problem
+
+1. Reproduce the problem with synthetic data if possible. Note the expected
+   result, the steps and the actual behavior. Avoid restarting before the
+   preview because restarting clears the in-memory counters.
+2. Select **Preview JSON**, or run `crewship diagnostics preview`. Read the
+   entire file. Even coarse details such as platform and version may reveal
+   something about your deployment.
+3. Choose **Download preview** to save those exact bytes. Alternatively,
+   `crewship diagnostics export support.json` displays a fresh snapshot and
+   asks you to confirm that snapshot before writing. Neither workflow stores
+   an archive on the server or uploads it.
+4. Send just the reviewed file and reproduction steps through a private
+   channel you trust. Avoid sharing raw logs, database backups or the output
+   of `crewship doctor`. Delete the file when no longer needed.
+
+The schema 1 JSON records the server build version (unrecognized labels become
+`custom`), OS and architecture, HTTP response and database ping status, active
+container provider, diagnostic codes, recovered HTTP panic counts by product
+area since startup, and a list of exclusions. `NO_ACTIVE_RUNTIME` can be normal
+on a server started without containers. `DATABASE_PING_FAILED` is a failed
+connection check. `HTTP_HANDLER_PANIC` means the HTTP recovery middleware
+caught a panic. Counts do not cover every application error, browser failure
+or process exit. The preview needs a working sign-in and instance gate.
+
+## Optional reports to your own Sentry
+
+Configure `CREWSHIP_SENTRY_DSN` in the **server** environment with your
+project's HTTPS DSN. Use a public project key, host and numeric project ID
+(`https://PUBLIC_KEY@sentry.example.org/42`). Passwords, query strings and
+fragments are unsupported. Verify the destination with your host operator.
+Restart the service after changing the environment.
+
+Check `crewship diagnostics status`. `configured` means the server recognizes
+the DSN syntax. `consent` can be `off`, `reconfirm` or `confirmed`. `active`
+means the running process can attempt delivery. It does not confirm network
+reachability or acceptance by Sentry. Credentials and destination URLs are
+never returned by the diagnostics API.
+
+Choose **Enable server reports** or run `crewship diagnostics on` to approve
+that destination. **Disable server reports** or `crewship diagnostics off`
+stops new reports immediately and cancels an outstanding request. A request
+already received cannot be recalled. The server allows one request at a time,
+drops overlapping events, refuses redirects and keeps no retry queue.
+
+| Surface | Included | Excluded |
+| --- | --- | --- |
+| Local file, only on request | The schema 1 fields above | Log lines, exception text, stacks, prompts, chats, secrets, names, IDs, IP addresses, paths, environment, files and database contents |
+| Optional server event | Fixed `HTTP_HANDLER_PANIC` code, coarse area, sanitized release, level, Go platform, time and a new random event reference | Support file, counts, HTTP request, panic value, stack, user, workspace, installation ID and host name |
+| Browser | No Sentry client or outbound crash events | All browser exceptions and interaction history |
+
+The Sentry endpoint receives its project authentication header and can see the
+server's source IP and request timing. No incoming headers are copied, including
+`Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Auth-Token`,
+`X-CSRF-Token`, `X-Amz-Security-Token`, `Proxy-Authorization` and
+`X-Crewship-Internal-Token`. Review retention, access and IP handling with
+your Sentry operator. As an additional safeguard for projects receiving
+other events, test scrubbing rules for strings matching `Bearer\s+\S+`
+and `sk-[A-Za-z0-9]{20,}` using synthetic examples.
+
+## Upgrading from older builds
+
+A historical `telemetry_opt_in=1` could have been written automatically.
+It cannot activate reporting. A missing choice or explicit off remains off.
+A new approval stores a versioned digest of the destination in local settings.
+A different destination needs its own approval. An absent or invalid DSN
+disables reporting. Use **Disable** to forget a previous approval even while
+its destination is unavailable. An old installation identifier may remain in
+an upgraded database or backup. Diagnostics neither reads it nor sends it.
+There is no replay of earlier failures.
+
+## Verify the boundary
+
+- In a test instance, leave the destination unset. Refresh the browser from
+  sign-in through onboarding and inspect Network in developer tools. Expect
+  no Sentry requests. Confirm reporting is inactive in the admin panel.
+- Compare the preview with the downloaded JSON. Check the exclusions and
+  verify no known synthetic names, tokens or paths appear.
+- From the source tree run `go test ./internal/crashreport -count=1`.
+  The wire test uses a local TLS receiver and inspects the actual
+  [Sentry envelope](https://develop.sentry.dev/sdk/foundations/envelopes/).
+  It needs no external project. Also run
+  `go test ./internal/api -run '^TestDiagnosticsInstanceGateAndPreview$'`
+  to exercise authorization and export filtering.
+
+[Local chat events](/guides/chat-telemetry), [tracing](/guides/tracing),
+audit records and provider integrations have separate settings and purposes.

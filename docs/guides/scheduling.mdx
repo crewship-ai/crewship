@@ -1,0 +1,387 @@
+---
+title: "Scheduling"
+description: "Cron-based automated agent runs with custom prompts, timeout management, and execution tracking."
+icon: "clock"
+stability: stable
+tag: Stable
+---
+
+# Agent Scheduling
+
+Crewship includes a built-in scheduler that triggers agent runs on a cron schedule. Scheduled runs are fully autonomous -- the agent receives a prompt, executes inside its crew container, and the result is recorded as a run with the `SCHEDULED` trigger type.
+
+## How It Works
+
+The scheduler is a background goroutine that manages a pool of cron jobs, one per enabled agent schedule. On startup it loads all agents with `schedule_enabled = 1` from the database and registers their cron expressions. A cron tick does **not** execute the agent: it accepts the due occurrence into the **durable work queue** — the cursor advance and the immutable occurrence commit in one database transaction — and the shared dispatcher owns every execution attempt, including on a later process.
+
+```
+Scheduler goroutine (leader only)
+    |
+    v
+cron library fires at scheduled time
+    |
+    v
+AcceptDue: atomically reserve the occurrence + advance the cursor
+    |        (a duplicate tick resolves to the existing work item)
+    v
+durable work queue (work item, immutable input snapshot)
+    |
+    v
+dispatcher re-checks authority before execution
+    |        (schedule still enabled; agent, crew, workspace unchanged)
+    v
+ScheduledRuntime executes the agent run
+    +--> Create chat session ("scheduled-{run_id}")
+    +--> Resolve chat (credentials, system prompt, skills)
+    +--> Ensure crew container is running
+    +--> Create run record (trigger: SCHEDULED); run.started journalled durably
+    +--> Execute agent via orchestrator.RunAgent
+    +--> Update run record (COMPLETED or FAILED)
+```
+
+A boot-time sweep (repeated every 30 s) accepts occurrences whose due instant already passed — downtime or a leadership change cannot silently skip a daily occurrence until tomorrow's tick. Only the **single persisted** overdue instant (`schedule_next_run`) is accepted: the cursor then jumps to the next occurrence after *now*, so several missed intervals collapse into one run, not one run per missed interval.
+
+## Enabling a Schedule
+
+Schedules attach to a saved routine (pipeline) and fire it on a cron expression. Manage them via `crewship routine schedules`:
+
+| Subcommand | Purpose |
+|------------|---------|
+| `list [--slug <routine>]` | List schedules in this workspace, optionally filtered by target routine. Shows a **MISSED** column when a schedule's most recent tick dropped or collapsed overdue occurrences (see `--catchup` below). |
+| `create --slug <routine> (--cron '<expr>' \| --when '<phrase>') [--name ...] [--timezone <IANA>] [--inputs <json>] [--enabled=false] [--catchup skip\|once\|all]` | Create a schedule. `--slug` and one of `--cron`/`--when` are required; defaults to UTC, enabled, `--catchup once`. `--when` accepts a small set of natural-language phrases (`"every weekday at 9"`, `"every day at 9am"`, `"every monday at 14:00"`, `"every hour"`, `"every 15 minutes"`) — it's parsed to a cron expression, previewed with its next 3 fire times, and confirmed before saving (`--yes` skips the prompt). |
+| `update <id> [--cron ...] [--timezone ...] [--name ...] [--enabled / --enabled=false] [--inputs <json>] [--catchup skip\|once\|all]` | Patch one or more fields. |
+| `enable <id>` | Enable a paused schedule (fires on next 30 s tick). |
+| `disable <id>` | Pause a schedule without deleting it. |
+| `now <id>` | Force-fire out of cycle (useful for smoke tests). |
+| `delete <id> [--yes]` | Permanently delete; prompts for confirmation unless `--yes`. |
+
+```bash
+crewship routine schedules create --slug summarize-text \
+  --name "daily-summary" --cron "0 9 * * *" --inputs '{"text":"..."}'
+crewship routine schedules list --slug summarize-text
+crewship routine schedules now <schedule_id>
+```
+
+The same operations are also available on the REST API under `/api/v1/workspaces/{ws}/pipeline-schedules` -- the CLI is a thin wrapper around those endpoints, so server-side behavior (cron parsing, 30 s tick resolution, timezone handling) is identical.
+
+**Who can do what.** Any workspace member can `list` schedules. `create` needs the MANAGER role or higher, or a MEMBER who holds the explicit `routine.create` capability. `now` needs MANAGER or higher. `update`, `enable` and `disable` change the stored schedule through `PATCH .../pipeline-schedules/{id}` and need ADMIN or higher. A refused call prints `API error (403): Forbidden` and exits with code `4`. With `--format json`, the error is printed as a JSON envelope on stderr that carries `status` and `exit_code`.
+
+**Errors you may see.** An invalid cron expression is refused by the server with `400`, and the message names the expression (for example `invalid cron expression "not a cron": expected exactly 5 fields, found 3`). The CLI exits with code `2`. A routine slug that does not exist is `400 target_pipeline_slug not found`. A schedule ID that is not in this workspace is `404 schedule not found` and exits with code `3`. Missing or conflicting flags (`--slug`, `--cron`/`--when`, malformed `--inputs` JSON, or `update` with no field to change) are caught before any request is sent, and the CLI exits with code `1`.
+
+### Pinning a schedule to a routine version
+
+By default a schedule fires the routine's **head** (latest) version -- an edit to the routine immediately changes what the next tick runs. For production schedules that must not drift when an agent (or teammate) edits the routine, pin the schedule to an immutable version:
+
+```bash
+crewship routine versions daily-digest          # see the version history
+crewship routine schedules create --slug daily-digest \
+  --cron "0 8 * * *" --pin-version 3            # every fire executes v3
+crewship routine schedules update <schedule_id> --pin-version 4   # re-pin
+crewship routine schedules update <schedule_id> --unpin           # track head again
+```
+
+Pinning semantics:
+
+- A pinned schedule executes exactly the pinned version's definition on every fire, no matter how far head has moved. The run record stores the executed version (`pipeline_version`) and that version's `definition_hash`, so the Runs view always shows what actually ran.
+- The pin survives unrelated updates: patching the cron, timezone, name, inputs, or enabled state keeps the existing pin. Only an explicit `--pin-version N` / `--unpin` (API: `target_pipeline_version: N` / `: null`) changes it.
+- **If the pinned version no longer exists**, the fire **fails** with a legible error and raises the standard scheduled-run-failed inbox alert (MANAGER-targeted). It deliberately does **not** fall back to head -- silently running an unexpected definition is the exact hazard pinning exists to prevent. Fix by re-pinning to an existing version or unpinning.
+- Governance still reads the live routine: a `disabled` or `proposed` routine refuses to fire even when pinned, and per-step operator overrides apply on top of the pinned definition just as they do on head.
+- A pinned run that parks on an approval gate resumes against the same pinned version, even if head moved while it waited.
+- Webhooks support the identical pin (`target_pipeline_version` on the webhook; `crewship routine webhooks create --pin-version N`). A webhook whose pinned version is missing answers `409` instead of dispatching.
+
+The schedules list shows the pin in the ROUTINE column as `slug@vN`.
+
+### Schedules and agents
+
+An agent plans only the routines of its own crew, and the same goes for a wake routine. An agent without a crew plans only routines without one. It can change the schedule it made for a routine, by saving the routine with a `trigger`, until a person steps in. From then on the schedule stays as the person left it:
+
+- a schedule a person made or changed, even if they put the old value back, is never changed by an agent. The same goes for one whose creator is not known, for example after a restore.
+- a schedule that is switched off stays off, and the agent cannot add another one for the same routine.
+- after a person deletes a schedule the agent cannot plan that routine again, until a person makes a schedule for it.
+
+In a crew with the `strict` autonomy level a schedule an agent makes is created switched off, and one inbox card asks a MANAGER to activate it. Once it is on, only a person changes it, and an agent cannot plan a single start (`needs_person`). In the other levels the schedule follows the routine: it runs once the routine is active.
+
+The routine itself is still saved. The answer to the agent carries `trigger.not_changed` with the reason (`changed_by_person`, `switched_off`, `deleted_by_person`, `other_crew` or `needs_person`) and a `message` in words. The direct way to add a schedule answers `409` or `403` with the same reason as `code`.
+
+An unpinned schedule runs the latest version, so a version an agent saves runs at the next time when it needs no review. Pin the version if that is not what you want.
+
+In a `strict` crew this happens by itself. When an agent saves a new version, the schedules of the routine are pinned to the version they ran, the agent's answer carries `pinned_schedules`, and MANAGERs get an inbox item. To use the new version, edit the schedule and choose the latest one. A routine that serves as the check before a start, or that either of them calls with `call_pipeline`, directly or through another routine, cannot be pinned. There an agent's save is refused with `routine_needs_review`, whichever crew the agent is in, and a person publishes its draft. The same goes for creating such a routine again after a person deleted it, and for a save that would make a scheduled routine act for another agent. The crew of the scheduled routine decides, and a schedule that is only paused counts too.
+
+Activating a waiting schedule switches on what the inbox item showed. If the schedule, its routine, the check before the start or a routine they call changed in the meantime, nothing is switched on and the item shows the present state.
+
+### Fire outcomes (`last_status`)
+
+Each fire records one of:
+
+| Status | Meaning |
+|--------|---------|
+| `COMPLETED` | The run finished successfully. |
+| `FAILED` | The run errored (or the pinned version was missing). A `failed_run` inbox alert is raised for MANAGERs. |
+| `QUEUED` | The routine was at full capacity (`max_concurrent`), so this occurrence waits in the queue and starts when a slot frees. This is an admission result, not a failure: no alert is raised and the circuit breaker does not count it. The routine's Triggers tab shows **queued for capacity** after the last fire. The schedule records the outcome of the fire only, so it still says so after the queued start runs, expires or is cancelled; the start itself is under *One-time starts*. |
+| `SKIPPED` | Nothing started. The recorded `last_skip_reason` identifies capacity, catch-up, an inactive routine, or a busy previous run. Older rows with no reason, and unknown future reasons, show **skipped: reason unavailable**; neither the missed count nor today's routine state supplies a historical cause. A skip does not count toward the circuit breaker. Capacity and busy skips raise no alert; catch-up after downtime posts a *Schedule missed N occurrence(s)* inbox card for MANAGERs. The routine detail and `crewship routine pending list` show whether a run is actually waiting. |
+| `NEEDS_APPROVAL` | A routine version needs a person's approval. Either the schedule's own version does, and nothing started, or a routine it calls does, and the run failed at that call; the steps before it did run. The schedule stays on, the circuit breaker does not count it, and one inbox card for MANAGERs names the routine and the version. Approve it with `crewship routine approve <slug> --version <n>`. The refused occurrence is not repeated; the schedule runs again at its next time. ADMINs also see one card for the whole workspace that lists every enabled schedule and webhook in this state. It is refreshed every minute and closes by itself. |
+| `CHECK_FAILED` | Nothing started: Crewship could not read whether the routine may start. While the database is busy the same occurrence is tried again a few times first, without repeating a wake check that has already answered. If the schedule or the wake routine's version changed since that answer, this start is skipped. A different wake routine is asked for the first time, and one that was deleted counts as a broken check. The schedule stays on, the circuit breaker does not count it, and MANAGERs get an inbox card. |
+| `WAITING` | The run parked on a human approval gate (`wait` step). This is a **healthy, non-terminal** outcome -- the run resumes when the approval lands. No failure alert is raised; the waitpoint itself creates the approval inbox card. |
+
+The schedule stores `last_skip_reason` with that fire's timestamp: `capacity`
+means an earlier occurrence already occupied this schedule's capacity queue;
+`catchup` means catch-up policy `skip` dropped missed occurrences; `inactive`
+means the routine was inactive then; `busy` means concurrency policy `skip`
+refused the occupied slot. The Plan and Triggers views show this recorded
+cause. A later non-skipped outcome clears it; renaming or enabling a schedule
+does not alter it. Catch-up skips record when the scheduler observed the skip.
+See the [schedule representation](/api-reference/schedules#schedule-representation).
+
+At most one occurrence per schedule waits for capacity at a time. The queue holds it for 1 hour; if no slot frees by then, it expires and its record stays visible with `crewship routine pending list --status expired` (or `--status all`). While it waits, later occurrences are recorded as `SKIPPED` instead of piling up behind it.
+
+<Note>
+  Per-agent `schedule_cron` fields described elsewhere in this guide are a separate legacy path. New work should go through `crewship routine schedules` against a saved routine.
+
+  For a quick single-agent cron, the per-agent path is now settable straight from the CLI (previously API-only):
+
+  ```bash
+  crewship agent update <agent> --schedule-cron '*/5 * * * *' \
+    --schedule-prompt "check the queue" --schedule-enabled
+  ```
+
+  Read it back with `crewship agent get <agent>` — when a cron is set the
+  detail view surfaces a **Schedule** row (`cron (enabled|disabled)`), the
+  **Schedule Prompt**, and the resolved **Next Run** / **Last Run**, so you can
+  confirm the cron is live without hitting the raw API. Clear it with
+  `--schedule-cron ''` (or pause with `--schedule-enabled=false`).
+
+  Runs that the scheduler dispatches this way get the tighter routine turn cap automatically — the internal `orchestrator.RoutineMaxTurns` (20), applied to scheduled dispatches (not a CLI flag you pass).
+</Note>
+
+## Cron Expression Format
+
+The scheduler uses standard 5-field cron expressions:
+
+```
+┌───────────── minute (0-59)
+│ ┌───────────── hour (0-23)
+│ │ ┌───────────── day of month (1-31)
+│ │ │ ┌───────────── month (1-12)
+│ │ │ │ ┌───────────── day of week (0-6, Sun=0)
+│ │ │ │ │
+* * * * *
+```
+
+Examples:
+
+| Expression | Schedule |
+|-----------|----------|
+| `0 9 * * 1-5` | Every weekday at 9:00 AM |
+| `*/15 * * * *` | Every 15 minutes |
+| `0 0 * * *` | Daily at midnight |
+| `30 8 1 * *` | 8:30 AM on the 1st of every month |
+| `0 */2 * * *` | Every 2 hours |
+
+<Warning>
+  Invalid cron expressions are rejected at registration time. The API call will return an error if the expression cannot be parsed.
+</Warning>
+
+## Execution Flow
+
+After the dispatcher claims the accepted work item (and re-checks its authority), the scheduled runtime follows this sequence:
+
+<Steps>
+  <Step title="Chat Session Creation">
+    A new chat session is created with the ID `scheduled-{run_id}` and the title "Scheduled agent run".
+  </Step>
+
+  <Step title="Chat Resolution">
+    The `ResolveChat` call loads the full agent context: credentials, system prompt, skills, MCP servers, network policy, and crew membership. This ensures the scheduled run has the same capabilities as an interactive run.
+  </Step>
+
+  <Step title="Container Management">
+    If a container provider is configured, the runtime ensures the crew container is running before execution. Default resource limits:
+
+    | Resource | Default |
+    |----------|---------|
+    | Memory | 4096 MB |
+    | CPUs | 2.0 |
+  </Step>
+
+  <Step title="Run Record">
+    A run record is created with trigger type `SCHEDULED` before execution begins — and is acknowledged only after its `run.started` entry is durably journalled; an unavailable journal fails closed rather than letting the agent start unrecorded. Metadata includes the CLI adapter, crew info, and a `scheduled` tag.
+  </Step>
+
+  <Step title="Agent Execution">
+    The agent runs through `orchestrator.RunAgent` with the same pipeline as interactive runs: sidecar proxy, credential injection, memory, and conversation history.
+  </Step>
+
+  <Step title="Result Recording">
+    After execution completes, the run record is updated with:
+    - Status: `COMPLETED` or `FAILED`
+    - Duration in milliseconds
+    - Cost and usage metadata (if available from the LLM provider)
+
+    The assistant response is persisted to the conversation store and the message count is incremented. `schedule_last_run` is written when the run settles, carrying the run's **start** time, and only if the agent exec was actually requested; a failed write is logged, not retried or surfaced.
+  </Step>
+</Steps>
+
+### At-most-once firing
+
+**Agent schedules.** Each scheduled *occurrence* becomes **at most one** work item. The cursor
+advance and the occurrence reservation commit together: a duplicate tick
+within the same minute — a second replica, or a tick racing the overdue sweep
+— resolves to the **existing** work item and reports it as a duplicate; it is
+never accepted twice. The next occurrence is a distinct work item with its
+own identity and fires normally.
+
+Because acceptance *is* the durable commit, a crash after acceptance does
+not drop the occurrence: the work item is already in the queue, and the
+dispatcher — including on a later process, once the overdue sweep has run —
+executes it. If acceptance itself fails (database unavailable, disk guard),
+the occurrence **remains due** and is retried on the next tick or sweep; the
+fire fails closed, never double-runs. Duplicate protection and delivery are
+both durable.
+
+**Routine schedules, wake-check probes, deferred runs and recurring issues**
+do not go through the durable work queue. They keep the older
+reserve-then-run discipline: before any side effect, the firing path reserves
+a deterministic per-occurrence key (`ScheduledFireIdempotencyKey`) in the
+shared `pipeline_run_idempotency` table, and a duplicate tick resolves to the
+existing reservation and is skipped. This is **at-most-once, not
+exactly-once**: the key is reserved *before* the run, so a crash between the
+reservation and the run **drops** that occurrence rather than running it
+twice, and an unreachable idempotency store fails closed (the occurrence is
+skipped).
+
+<Note>
+  This is **single-leader** protection per occurrence. Running multiple
+  replicas is safe with leader election enabled (see below); the per-item
+  atomic claim remains as a second line of defence.
+</Note>
+
+### Missed-run catch-up (routine schedules)
+
+At-most-once firing says a re-fire of the SAME occurrence never runs twice.
+It doesn't say what happens when a **routine** (pipeline) schedule fell
+behind by more than one occurrence — downtime, a long disable/re-enable gap,
+etc. That is `catchup_policy` on `crewship routine schedules create/update
+--catchup`: `skip` drops the whole backlog, `once` (default, unchanged
+pre-existing behaviour) fires exactly once for it, `all` fires once per
+missed occurrence (capped at 20 fires/tick). See [Missed-run
+catch-up](/guides/routines#missed-run-catch-up) in the Routines
+guide for the full semantics and the inbox notice it raises.
+
+## Timeout
+
+Each scheduled run has a **45-minute hard cap** applied by the scheduled runtime, preserved even when an agent has no per-run timeout configured. If the agent does not complete within this window, the context is cancelled and the dispatcher owns the stop and reconciliation from there.
+
+<Info>
+  This is separate from the per-agent `timeout_secs` setting, which controls the LLM execution timeout within the container. The 45-minute limit is the outer boundary for the entire scheduled run cycle including container startup and chat resolution.
+</Info>
+
+## Monitoring
+
+### Timestamp Fields
+
+The scheduler maintains two fields on each agent:
+
+| Field | Updated | Description |
+|-------|---------|-------------|
+| `schedule_next_run` | At acceptance (same transaction as the occurrence), on schedule create/update, and on cursor (re-)initialisation | ISO 8601 timestamp of the next scheduled occurrence |
+| `schedule_last_run` | When the run settles, and only if the agent exec was requested (a failed write is only logged) | ISO 8601 **start** time of the most recent run that reached the agent |
+
+Because the cursor advances at acceptance, `schedule_next_run` never moves as
+a side effect of execution latency — a slow or retried run cannot make the
+schedule fall behind or double-fire.
+
+### Run Records
+
+Scheduled runs appear in the standard agent runs list with `trigger = "SCHEDULED"`:
+
+```bash
+# List scheduled runs for an agent
+curl http://localhost:8080/api/v1/agents/{id}/runs?trigger=SCHEDULED
+```
+
+Each run record contains:
+- `trigger`: `"SCHEDULED"`
+- `tags`: `["scheduled", "{cli_adapter}"]`
+- `duration_ms`: execution time
+- `total_cost_usd`: LLM cost (if reported)
+- `num_turns`: conversation turns
+- `status`: `COMPLETED` or `FAILED`
+
+### Dynamic Updates
+
+When an agent's schedule is modified via the API, the scheduler hot-reloads the cron entry without restart. The `UpdateSchedule` method:
+
+1. Removes the old cron entry (if any)
+2. Registers the new cron expression
+3. Immediately calculates and persists the next run time
+
+Disabling a schedule (`schedule_enabled: false`) removes the cron entry and stops future triggers. The `schedule_last_run` timestamp is preserved for audit purposes.
+
+## Error Handling
+
+Failures split by where they happen:
+
+- **At acceptance** (database unavailable, disk guard refusal): the occurrence
+  stays due and the next tick or the 30 s overdue sweep retries it — logged,
+  never dropped, never doubled.
+- **At dispatch** (authority re-check): if the schedule was disabled, or the
+  agent, its crew or the workspace changed or was deleted after acceptance,
+  the item is refused with the reason — an accepted occurrence is not a
+  licence to run against a world that changed. An agent staged for review is
+  re-checked after 30 s rather than refused outright.
+- **Before the agent starts** (chat creation or resolution, crew container
+  start, a run-record write that provably did not land, a refused exec):
+  nothing left the machine, so the
+  **same work item** is retried with exponential backoff and full jitter —
+  up to 5 attempts in total, 2 s base, 300 s cap (`internal/work/work.go`).
+  After the fifth attempt the item fails.
+- **Once the agent may have acted** (an agent-side failure, or the 45-minute
+  deadline firing): the outcome is unclear — the agent could already have
+  pushed, posted or called something — so the item goes to reconciliation
+  and is **not** retried.
+- **Unreadable input** (a work item whose immutable input snapshot does not
+  decode or no longer matches its agent): final failure, no retry — a retry
+  would read the same bytes.
+
+In every case the cursor advanced at acceptance, so a failure never re-fires
+the accepted occurrence — the next cron tick is the next run.
+
+## Scheduler leader lease
+
+<Warning>
+Release 1.0 supports exactly one writing server per persistent local database.
+An exclusive process-lifetime writer lease refuses a second writing server.
+Enabling scheduler leader election does not permit active replicas or make
+whole-instance backups safe on shared storage. Distributed replicas require a
+separate fencing and backup contract; see the
+[single-writer decision](../prd/BACKUP-SINGLE-WRITER-DECISION-2026-10-01.md).
+Stop all old daemons before upgrading to the enforcing version.
+</Warning>
+
+Crewship runs three scheduling loops: the **agent cron scheduler** (this guide),
+the **pipeline/routine cron scheduler**, and the **recurring-issue dispatcher**.
+They share a database-backed leader lease in `scheduler_leader`. A holder
+renews its lease and fires only while it owns the non-expired row.
+Per-occurrence idempotency remains a second line of defence against duplicate
+acceptance.
+
+- **Enabled by default.** A lone server wins a free lease immediately, so
+  ordinary single-server startup requires no configuration.
+- **No extra infrastructure.** The lease lives in the same SQLite database.
+- **Recovery.** The TTL is **60 seconds** and renewal occurs every **20 seconds**.
+  After a crash, the next exclusive writer waits for the old lease to expire
+  unless it has the same configured holder identity. Clean shutdown releases
+  the scheduler lease immediately. This logical scheduler lease is separate
+  from the process-lifetime database writer lease.
+
+### Configuration
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `CREWSHIP_SCHEDULER_LEADER_ELECTION` | `1` (on) | Set to `0`/`false`/`off` to disable scheduler leader election. The exclusive database writer requirement remains enforced. |
+| `CREWSHIP_REPLICA_ID` | random per process | Stable scheduler-holder identity in the lease row; useful for recovery and debugging. It does not authorize another writing process. |
+
+## What's Next
+
+- [Orchestration](/guides/orchestration) -- multi-agent missions with task dependencies
+- [Agent memory](/guides/agent-memory) -- persistent agent memory across runs

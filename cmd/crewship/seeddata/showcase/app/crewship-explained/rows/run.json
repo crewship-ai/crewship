@@ -1,0 +1,55 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "part": "One program",
+        "does": "The server and the web in one file, next to Docker or Podman.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "part": "Command line",
+        "does": "The things you do in the web, as commands for scripts and agents.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "part": "Settings as files",
+        "does": "Describe crews, agents and routines in a file and apply it.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "part": "Backups",
+        "does": "Encrypted copies of a crew or a whole workspace.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "part": "Admin",
+        "does": "State and security of the server in one place.",
+        "state": "Ready"
+      }
+    }
+  ]
+}

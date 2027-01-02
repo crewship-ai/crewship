@@ -1,0 +1,1 @@
+- **Share says what clients don't see.** While you choose what to approve for clients, and in **Preview as client**, Crewship lists the blocks that are left out, with their screen and the reason, and the files the App names but clients can't open. The API returns the same list as `not_seen` in the client preview.

@@ -1,0 +1,1 @@
+- Agent memory writes on rootless Podman no longer fail with "memory mutation failed": a write the server is refused is published atomically from inside the crew container, under the same mutation lock and ledger.
