@@ -403,5 +403,9 @@ func collaborationHumanCapturedFenceChanged(ctx context.Context, tx *sql.Tx, key
 	if !chataudience.ValidUserAuthorityRevision(workspaceRevision) || (userRevision.Valid && !chataudience.ValidUserAuthorityRevision(userRevision.String)) || (memberID.Valid && memberID.String == "") || (memberRevision.Valid && memberRevision.Int64 < 1) {
 		return false, errCollaborationSubmission
 	}
-	return changed || workspaceDeleted.Valid || userSuspended.Valid || !userRevision.Valid || !memberID.Valid || !memberRevision.Valid || userRevision.String != admission.source.UserAuthorityRevision || memberID.String != admission.member || memberRevision.Int64 != admission.memberRevision, nil
+	stands, err := chataudience.SourceStands(ctx, tx, admission.source)
+	if err != nil {
+		return false, err
+	}
+	return changed || !stands || workspaceDeleted.Valid || userSuspended.Valid || !userRevision.Valid || !memberID.Valid || !memberRevision.Valid || userRevision.String != admission.source.UserAuthorityRevision || memberID.String != admission.member || memberRevision.Int64 != admission.memberRevision, nil
 }

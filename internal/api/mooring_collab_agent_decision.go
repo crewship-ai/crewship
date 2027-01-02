@@ -178,5 +178,9 @@ func collaborationAgentCapturedFenceChanged(ctx context.Context, tx *sql.Tx, tas
 	if !chataudience.ValidUserAuthorityRevision(workspaceRevision) || (userRevision.Valid && !chataudience.ValidUserAuthorityRevision(userRevision.String)) || (memberID.Valid && memberID.String == "") || (memberRevision.Valid && memberRevision.Int64 < 1) {
 		return false, errCollaborationAgentAccess
 	}
-	return changed || workspaceDeleted.Valid || userSuspended.Valid || !userRevision.Valid || !memberID.Valid || !memberRevision.Valid || userRevision.String != task.originalCredential.UserAuthorityRevision || memberID.String != task.memberID || memberRevision.Int64 != task.memberRevision, nil
+	stands, err := chataudience.SourceStands(ctx, tx, task.originalCredential)
+	if err != nil {
+		return false, err
+	}
+	return changed || !stands || workspaceDeleted.Valid || userSuspended.Valid || !userRevision.Valid || !memberID.Valid || !memberRevision.Valid || userRevision.String != task.originalCredential.UserAuthorityRevision || memberID.String != task.memberID || memberRevision.Int64 != task.memberRevision, nil
 }

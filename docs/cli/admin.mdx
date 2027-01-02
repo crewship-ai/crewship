@@ -568,8 +568,8 @@ crewship admin user unlock jana@example.com
 | Command | Endpoint | What it does |
 |---|---|---|
 | `user sessions <email>` | `GET /api/v1/admin/users/{userId}/sessions` | Lists signed-in devices (device, IP, last use; `*` marks your own) and live CLI tokens (name, scopes, last use — never the secret). `--format json` returns the endpoint's body. |
-| `user revoke-session <email> <session-id>` | `POST /api/v1/admin/users/{userId}/sessions/{sessionId}/revoke` | Signs the person out of one device. |
-| `user sign-out <email>` | `POST /api/v1/admin/users/{userId}/sessions/revoke-all` | Signs the person out of every device. The password and CLI tokens are untouched. |
+| `user revoke-session <email> <session-id>` | `POST /api/v1/admin/users/{userId}/sessions/{sessionId}/revoke` | Signs the person out of one device. Affects their work like `sign-out`. |
+| `user sign-out <email>` | `POST /api/v1/admin/users/{userId}/sessions/revoke-all` | Signs the person out of every device. The password and CLI tokens are untouched. Agents answering in their chats can finish their reply, but can no longer save or hand on work. Routines they scheduled stop. Issues already handed to agents continue. |
 | `user unlock <email>` | `POST /api/v1/admin/users/{userId}/unlock` | Lifts a sign-in lockout and resets the failed-attempt counter. |
 
 The host-side `invalidate-sessions` and `sessions list` stay for when the
