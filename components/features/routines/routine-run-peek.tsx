@@ -42,8 +42,8 @@ export function runSentence(r: { status: string; outcome?: string; mode?: string
   const { tone } = runBarTone(r)
   if (r.status === "cancelled") return "The run stopped. Completed steps may still have taken effect."
   if (tone === "bad") return "Could not finish. Nothing after the failed step ran."
-  if (tone === "warn") return "Waits for a person to decide."
-  if (tone === "info") return "Running now."
+  if (tone === "warn") return r.status === "completed" && r.outcome === "PARTIAL" ? "Finished only part of its work." : "Waits for a person to decide."
+  if (tone === "info") return r.status === "queued" ? "Waiting to start." : "Running now."
   if (r.outcome === "NO_CHANGE") return "Ran and found nothing new, so nothing was sent."
   return "Ran and finished."
 }

@@ -441,12 +441,21 @@ export function RoutinesDetailPanel({
         throw new Error(`${res.status}: ${rawBody || res.statusText}`)
       }
       const data = await res.json()
-      if (typeof data.run_id !== "string" || !data.run_id)
+      const started = typeof data.run_id === "string" && data.run_id !== ""
+      const waits = !started && typeof data.pending_id === "string" && data.pending_id !== "" && data.status !== "UNKNOWN"
+      if (!started && !waits)
         throw new Error(
           "The start could not be confirmed. Retry to recover the same run.",
         )
       accepted = true
-      {
+      if (waits) {
+        // Accepted, and it has no run yet.
+        toast.success("Waiting to start", {
+          description: data.queued
+            ? "Another run is in progress. This one starts by itself when there is room. You find it under Triggers."
+            : "The start is accepted. You find it under Triggers.",
+        })
+      } else {
         // Surface the just-started run's live activity rail inline.
         if (typeof data.run_id === "string" && data.run_id) {
           setLastRunId(data.run_id)

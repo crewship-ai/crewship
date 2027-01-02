@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { copyToFolder } from "./copy-to-folder"
 import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath } from "@/lib/crew-files/paths"
-import { uploadCrewFile, UploadConflict, type UploadOutcome } from "@/lib/crew-files/upload"
+import { uploadCrewFile, UploadConflict, type UploadOutcome, type UploadResult } from "@/lib/crew-files/upload"
 import {
   createGrant, fileActivity, keepBothName, listFolder, listGrants, listTrash, makeFolder, moveItem,
   parentKey, purgeItem, restoreItem, revokeGrant, trashItem,
@@ -26,7 +26,7 @@ import { AuthenticatedDownload } from "@/components/features/chat/files/authenti
 import { fileKindIcon } from "./file-kind"
 import { PlaceFace } from "./place-face"
 import { buildPlaces, crumbs, isRunPlatformFile, placeOf, type CrewFilesPeople, type Place, type PlaceId } from "./places"
-import { uploadStatus } from "./status"
+import { stagedNote, uploadStatus } from "./status"
 
 /** A file handed to the chat composer or the chat's preview pane. */
 export interface CrewFileRef {
@@ -444,18 +444,21 @@ export function CrewFiles(props: CrewFilesProps) {
     if (choice === "skip") { say(`Skipped ${batch.map(c => c.file.name).join(", ")}.`); return }
     const taken = new Set(rows.map(r => r.name))
     const done: string[] = []
+    const staged: File[] = []
     const notReplaced: Conflict[] = []
     let failed = false
     for (const c of batch) {
       // Replace needs the version that was seen; a name held by a folder has none.
       if (choice === "replace" && !c.etag) { notReplaced.push(c); continue }
       try {
-        if (choice === "replace") await uploadCrewFile({ workspaceId, crewId, folderKey: c.folder, file: c.file, onConflict: "replace", etag: c.etag })
+        let result: UploadResult
+        if (choice === "replace") result = await uploadCrewFile({ workspaceId, crewId, folderKey: c.folder, file: c.file, onConflict: "replace", etag: c.etag })
         else {
           const name = keepBothName(c.file.name, taken)
           taken.add(name)
-          await uploadCrewFile({ workspaceId, crewId, folderKey: c.folder, file: c.file, name, onConflict: "ask" })
+          result = await uploadCrewFile({ workspaceId, crewId, folderKey: c.folder, file: c.file, name, onConflict: "ask" })
         }
+        if (result === "staged") staged.push(c.file)
         done.push(c.file.name)
       } catch (error) {
         failed = true
@@ -468,7 +471,7 @@ export function CrewFiles(props: CrewFilesProps) {
       // Back in the queue: the person still chooses Keep both or Skip for these.
       setConflicts(c => [...notReplaced, ...c])
       setStatus({ kind: "failed", text: `${notReplaced.map(c => c.file.name).join(", ")} not replaced: something other than a file has ${notReplaced.length === 1 ? "that name" : "those names"}. Keep both or skip.` })
-    } else if (done.length && !failed) say(choice === "replace" ? `Replaced ${done.join(", ")}.` : `Kept both: ${done.join(", ")} saved under a new name.`)
+    } else if (done.length && !failed) say((choice === "replace" ? `Replaced ${done.join(", ")}.` : `Kept both: ${done.join(", ")} saved under a new name.`) + stagedNote(staged, done.length, props.agentName || "the agent"))
     setApplyAll(false)
     refresh()
   }

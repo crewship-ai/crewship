@@ -17,6 +17,13 @@ export function dropStatus(names: string[], failed: number, cause?: string, plac
   return { kind: "failed", text: `${failed} of ${total} files weren’t uploaded.` + why }
 }
 
+/** Files the server holds because the crew is idle; the agent sees them only when the crew starts. */
+export function stagedNote(staged: File[], accepted: number, agent = "the agent"): string {
+  if (!staged.length) return ""
+  const which = staged.length === 1 && accepted === 1 ? "it" : staged.length === accepted ? "them" : staged.map(f => f.name).join(", ")
+  return ` The crew is idle, so ${agent} sees ${which} when the crew next starts.`
+}
+
 /**
  * The status after an upload, per file: which landed and which did not, with
  * each refusal's reason when they differ, so a retry resends only the failures.
@@ -25,9 +32,7 @@ export function uploadStatus(outcome: UploadOutcome, place: string, agent = "the
   const names = [...outcome.succeeded, ...outcome.failed.map(f => f.file)].map(f => f.name)
   const causes = [...new Set(outcome.failed.map(f => f.message))]
   const base = dropStatus(names, outcome.failed.length, causes.length === 1 ? causes[0] : undefined, place)
-  const waiting = outcome.staged.length
-    ? ` The crew is idle, so ${agent} sees ${outcome.staged.length === 1 && outcome.succeeded.length === 1 ? "it" : outcome.staged.length === outcome.succeeded.length ? "them" : outcome.staged.map(f => f.name).join(", ")} when the crew next starts.`
-    : ""
+  const waiting = stagedNote(outcome.staged, outcome.succeeded.length, agent)
   if (base?.kind === "done") return { kind: "done", text: base.text + waiting }
   if (base?.kind !== "failed") return base
   const landed = outcome.succeeded.length ? ` In ${place}: ${outcome.succeeded.map(f => f.name).join(", ")}.` : ""
