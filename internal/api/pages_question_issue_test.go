@@ -160,16 +160,18 @@ func TestQuestionIssue_ResultOfWork(t *testing.T) {
 	}
 }
 
-// A handed off issue that nobody started, but an agent moved to In progress,
-// starts when the server does.
+// A handed off issue that nobody started, but that an agent of an earlier
+// version moved to In progress, starts when the server does. An agent can no
+// longer leave an issue like that.
 func TestQuestionIssue_HandoffStartedByTheServer(t *testing.T) {
 	f := newQuestionIssue(t, true)
 	if w := f.handOff("a"); w.Code != http.StatusOK {
 		t.Fatalf("handoff: %d %s", w.Code, w.Body)
 	}
-	if w := f.send(f.issues.UpdateStatus, map[string]any{"status": "IN_PROGRESS", "author_run_id": "a", "operation_key": "k"}); w.Code != http.StatusOK {
-		t.Fatalf("start: %d %s", w.Code, w.Body)
+	if w := f.send(f.issues.UpdateStatus, map[string]any{"status": "IN_PROGRESS", "author_run_id": "a", "operation_key": "k"}); w.Code != http.StatusConflict {
+		t.Fatalf("a move that starts no work: %d %s", w.Code, w.Body)
 	}
+	mustExec(t, f.h.db, `UPDATE missions SET status='IN_PROGRESS' WHERE id='m1'`)
 	_, task, origin := f.reattached(t)
 	if !strings.Contains(task, "WRITE-THE-PAGE") {
 		t.Fatalf("the brief has no note: %s", task)
