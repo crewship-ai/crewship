@@ -111,6 +111,54 @@ func TestRecoveryChecksPersistedRuntimeLiveness(t *testing.T) {
 	}
 }
 
+// The CLI of an agent may end with the server while a command it had started
+// works on in a session of its own. The run is over when that has ended too.
+func TestRecoveryWaitsForTheCommandOfAnEndedAgent(t *testing.T) {
+	for _, settled := range []string{"", "a person had stopped it", "a person had closed its work"} {
+		t.Run("restart "+settled, func(t *testing.T) {
+			s := newTestServerWithDeps(t)
+			c := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: "ABSENT", left: "LEFT"}
+			s.container = c
+			s.orchestrator = orchestrator.New(c, s.state, s.logger)
+			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
+			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)
+			seedRecoveryTrace(t, s, "recovered-run", "a")
+			run := orchestrator.RunState{ID: "recovered-run", AgentID: "a", AgentSlug: "a", ContainerID: "runtime", Status: "running"}
+			switch settled {
+			case "a person had stopped it":
+				run.StopRequest = &orchestrator.RunStopRequest{Origin: "user"}
+			case "a person had closed its work":
+				mustExec(t, s.db, `INSERT INTO work_items(id,workspace_id,source,state,eligible_at,created_at,updated_at) VALUES('w','rw','manual','failed','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`)
+				mustExec(t, s.db, `INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,run_status) VALUES('recovered-run','w',1,1,'x','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','FAILED')`)
+			}
+			raw, err := json.Marshal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.state.Set(t.Context(), "agent_runs", run.ID, raw); err != nil {
+				t.Fatal(err)
+			}
+			if settled != "" { // it needs only the end of the agent
+				if !s.recoveredRuntimeAbsent(t.Context(), run) {
+					t.Fatal("it waits for the command")
+				}
+				return
+			}
+			s.recoverOrphanedRuns(t.Context())
+			for _, left := range []string{"LEFT", "UNKNOWN", "NOTHING"} {
+				c.left = left
+				s.reconcileRecoveredRuntimes(t.Context())
+				if err := s.flushRecoveredStops(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if n := recoveryTerminalCount(t, s, run.ID); (n == 1) != (left == "NOTHING") {
+					t.Fatalf("%s: %d ends", left, n)
+				}
+			}
+		})
+	}
+}
+
 func TestRecoveryRetainsCompletedResultBeforeOutputReplay(t *testing.T) {
 	s := newTestServerWithDeps(t)
 	c := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: `{"version":1,"sequence":3,"complete":true,"result":{"exit_code":7,"reason":"exited"}}`}

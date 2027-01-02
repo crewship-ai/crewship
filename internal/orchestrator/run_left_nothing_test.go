@@ -313,3 +313,35 @@ func TestLookDoesNotSkipWhatItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+// Podman shows the look, the agent's exec and every other one in session 0. That
+// makes none of them part of the look.
+func TestLookTellsItsOwnProcessesWithoutASession(t *testing.T) {
+	const run = "run_left_1"
+	for name, tc := range map[string]struct{ env, want string }{
+		"the agent":            {"HOME=/crew/runs/eva/" + run + "\x00", "LEFT"},
+		"one nobody can judge": {"A=1\x00", "UNKNOWN"},
+		"only the look":        {"", "NOTHING"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			stat := func(pid, parent string) string {
+				return pid + " (sh) S " + parent + " 0 0" + strings.Repeat(" 0", 15) + " 500 0 0"
+			}
+			writeLookProc(t, root, 1, lookProc{env: "PATH=/bin\x00", start: 10})
+			if tc.env != "" {
+				writeLookProc(t, root, 100, lookProc{env: tc.env})
+				if err := os.WriteFile(filepath.Join(root, "100", "stat"), []byte(stat("100", "0")+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The look itself and a helper of it, which is nobody's business.
+			own := "for crewship_t in \"$$ 0\" \"999 $$\"; do set -- $crewship_t; mkdir " + root + "/$1; echo \"" + stat("$1", "$2") + "\" >" + root + "/$1/stat; " +
+				"printf 'Uid:\\t%s\\n' \"$(id -u)\" >" + root + "/$1/status; printf 'A=1\\000' >" + root + "/$1/environ; done\n"
+			out, err := exec.Command("sh", "-c", own+lookAtExecs+LeftProcessProbe(run, root)).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("%q, %v; want %s", out, err, tc.want)
+			}
+		})
+	}
+}

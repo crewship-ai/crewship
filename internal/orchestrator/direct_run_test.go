@@ -178,6 +178,11 @@ func TestDirectRun_ProbeProvesTheEndWhereSignalsAreRefused(t *testing.T) {
 	if err := os.WriteFile(utility, []byte("#!/bin/sh\n/bin/kill \"$@\" || exit 1\necho 'kill: Permission denied' >&2\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Podman leaves the probe in a group outside the container, shown as 0.
+	outside := filepath.Join(t.TempDir(), "stat")
+	if err := os.WriteFile(outside, []byte("7 (sh) S 0 0 0 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for name, argv := range map[string][]string{
 		"ended":               {"true"},
 		"at work":             {"sleep", "60"},
@@ -211,11 +216,15 @@ func TestDirectRun_ProbeProvesTheEndWhereSignalsAreRefused(t *testing.T) {
 				<-done
 				_ = os.Remove(directRunPIDFile(id))
 			})
-			probe := strings.ReplaceAll(directRunProbe(id, false), "/bin/kill", utility)
-			out, err := exec.Command("sh", "-c", probe).CombinedOutput()
 			ended := strings.HasPrefix(name, "ended")
-			if got := strings.TrimSpace(string(out)); err != nil || (got == "ABSENT") != ended {
-				t.Fatalf("%q %v", got, err)
+			for _, kill := range []string{"/bin/kill", utility} {
+				for _, stat := range []string{"/proc/$$/stat", outside} {
+					probe := strings.NewReplacer("/bin/kill", kill, "/proc/$$/stat", stat).Replace(directRunProbe(id, false))
+					out, err := exec.Command("sh", "-c", probe).CombinedOutput()
+					if got := strings.TrimSpace(string(out)); err != nil || (got == "ABSENT") != ended {
+						t.Errorf("%s, %s: %q %v", kill, stat, got, err)
+					}
+				}
 			}
 		})
 	}
