@@ -199,6 +199,12 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 			internalError(w, r, h.logger, "update mission status", err)
 			return
 		}
+		if endsIssueWork(newStatus) {
+			if _, err = stopIssueWorkTx(r.Context(), tx, missionID, "", now); err != nil {
+				internalError(w, r, h.logger, "stop the work of a cancelled mission", err)
+				return
+			}
+		}
 		if _, terminal := terminalStatusToLessonKindLocal(newStatus); terminal {
 			committedTerminalStatus = newStatus
 		}
@@ -276,6 +282,21 @@ func (h *MissionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
+	var known bool
+	if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM missions WHERE id=? AND crew_id=? AND workspace_id=?)`, missionID, crewID, wsID).Scan(&known); err != nil {
+		internalError(w, r, h.logger, "delete mission: find", err)
+		return
+	}
+	if known {
+		if err := stopDeletedIssueWorkTx(r.Context(), tx, missionID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			if errors.Is(err, errIssueWorkUnstoppable) {
+				writeProblem(w, r, http.StatusConflict, issueWorkUnstoppable)
+				return
+			}
+			internalError(w, r, h.logger, "delete mission: stop its work", err)
+			return
+		}
+	}
 	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
 		`SELECT id FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ? AND status IN ('PLANNING', 'CANCELLED')`,
 		missionID, crewID, wsID); err != nil {

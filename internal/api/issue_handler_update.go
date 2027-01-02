@@ -348,6 +348,13 @@ func (h *IssueHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var stopped []cancelTarget
+	if req.Status != nil && endsIssueWork(*req.Status) {
+		if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+			internalError(w, r, h.logger, "stop the work of a cancelled issue", err)
+			return
+		}
+	}
 	if req.Labels != nil {
 		if err = replaceIssueLabelsTx(r.Context(), tx, missionID, *req.Labels); err != nil {
 			internalError(w, r, h.logger, "replace issue labels", err)
@@ -433,6 +440,7 @@ func (h *IssueHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.drainCommittedIssueMutation(wsID)
+	h.hardStopTargets(r.Context(), wsID, ident, stopped)
 	h.broadcastIssueEvent(wsID, "issue.updated", map[string]string{"id": missionID})
 
 	// A distinct, second broadcast for a status transition specifically
@@ -522,6 +530,18 @@ func (h *IssueHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := tx.QueryRowContext(r.Context(), `SELECT id,revision,aggregate_revision FROM missions WHERE identifier=? AND crew_id=? AND workspace_id=?`, ident, crewID, wsID).Scan(&deletedID, &deletedRevision, &deletedAggregate); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		internalError(w, r, h.logger, "delete issue: read receipt identity", err)
 		return
+	}
+	// Once the issue is gone, nothing leads to its work any more. A refusal
+	// below rolls this back with the rest.
+	if deletedID != "" {
+		if err := stopDeletedIssueWorkTx(r.Context(), tx, deletedID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			if errors.Is(err, errIssueWorkUnstoppable) {
+				writeProblem(w, r, http.StatusConflict, issueWorkUnstoppable)
+				return
+			}
+			internalError(w, r, h.logger, "delete issue: stop its work", err)
+			return
+		}
 	}
 	// Scoped by the same status filter as the DELETE below, so an issue this
 	// call is not allowed to delete keeps its execution pointers intact.

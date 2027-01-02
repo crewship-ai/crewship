@@ -956,6 +956,12 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 				internalError(w, r, h.logger, "update issue", err)
 				return
 			}
+			if statusChanged && endsIssueWork(effectiveStatus) {
+				if _, err := stopIssueWorkTx(r.Context(), tx, missionID, req.AuthorRunID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+					internalError(w, r, h.logger, "stop the work of a cancelled issue", err)
+					return
+				}
+			}
 			// After the write, so a new assignee counts; a refusal rolls back.
 			// A routine step keeps its own meaning of the status.
 			if statusChanged && effectiveStatus == "IN_PROGRESS" && req.AgentID != "" && hostPipelineRunID(r.Context()) == "" {
