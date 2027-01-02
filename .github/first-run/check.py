@@ -206,5 +206,40 @@ def stop_lost_run():
         for m in [x['chat_id'], new_chat('one')]:
             t = time.time(); rc, out = send('one', m, 'SAY<<FREED>>'); result('agent answers after the advised stop', 'FREED' in out, '%.1fs %r' % (time.time() - t, out[-260:]))
         log('held run now', last_run(x['chat_id']).get('status'), [m['content'][:200] for m in turns(x['chat_id']) if m['role'] != 'user'])
-GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'held': (first_reply, restart_in_work, stop_lost_run)}
+def watch(over, mark, limit):
+    """Until the run is over: when that was, and whether its work was still alive."""
+    s = time.time(); ended = None
+    while time.time() - s < limit:
+        live = alive(mark)
+        if ended is None and not live: ended = round(time.time() - s, 1)
+        if over(): return round(time.time() - s, 1), ended, live and alive(mark)
+        time.sleep(1)
+    return None, ended, alive(mark)
+def restart_live(orphan=False):
+    name = 'command outlives its agent' if orphan else 'live agent'
+    c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep 150; echo LATE>>'))
+    if wait(lambda: alive(150), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
+    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(150), 'agent', agents())
+    if not alive(150): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
+    if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(150), 'agent', agents() or 'none')
+    other = []; o = bg(lambda: (time.sleep(20), other.append((alive(150), send('one', new_chat('one'), 'SAY<<OTHER>>')[1][-260:]))))
+    at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 150, 330)
+    result(name + ': not released while it works', not (at is not None and live), 'run over after %ss, work ended after %ss, work alive when released: %s' % (at, ended, live))
+    result(name + ': released after the work ended', at is not None, 'status=%s messages=%r' % (last_run(c).get('status'), [m['content'][:260] for m in turns(c) if m['role'] != 'user']))
+    o.join(); log('message to the same agent meanwhile (work alive, answer):', other); t.join()
+    rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
+def restart_orphan(): restart_live(True)
+def restart_issue():
+    out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<echo x | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
+    status = lambda: js('issue', 'get', n).get('status'); runs = lambda: cli('issue', 'runs', n, js=False)[1][-700:]
+    if wait(lambda: alive(97), 90) is None: result('issue: work started', False, '%s %s' % (status(), runs())); return
+    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97)
+    running = lambda: [x for x in (js('run', 'list') if isinstance(js('run', 'list'), list) else []) if x.get('status') in ('RUNNING', 'PENDING')]
+    at, ended, live = watch(lambda: not running(), 97, 300)
+    result('issue: not released while it works', not (at is not None and live), 'work survived the restart: %s, runs over after %ss, work ended after %ss' % (was, at, ended)); time.sleep(5)
+    result('issue: run over after restart', at is not None, 'issue=%s runs=%r comments=%r' % (status(), runs(), cli('issue', 'comments', n, js=False)[1][-500:]))
+    rc, out = send('one', new_chat('one'), 'SAY<<AFTER-ISSUE>>'); result('issue: agent free', 'AFTER-ISSUE' in out, repr(out[-260:]))
+    rc, out = cli('issue', 'start', n, js=False); again = wait(lambda: sh('sudo true; ' + ENGINE + " exec $(" + ENGINE + " ps -q | head -1) sh -c 'wc -l < /tmp/count-i'") == '2', 60)
+    result('issue: can be started again', again is not None, 'rc=%s %r, after %ss, issue=%s' % (rc, out[-200:], again, status()))
+GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
