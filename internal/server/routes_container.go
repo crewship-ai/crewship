@@ -136,7 +136,16 @@ func (s *Server) handleContainerRecycle(w http.ResponseWriter, r *http.Request) 
 	s.stopContainer(w, r, false)
 }
 
+// containerStopAnswerWithin is how long a stop may take and still be answered.
+// The IPC server's own 30 seconds are exactly the grace period a crew container
+// gets, so a container that ignores the first signal (every one on rootful
+// Podman whose AppArmor profile refuses it) was stopped, and the caller got EOF
+// instead of the answer. Longer than the caller waits (crewStopIPCTimeout in
+// internal/api), so the caller's limit is the one that decides.
+const containerStopAnswerWithin = 170 * time.Second
+
 func (s *Server) stopContainer(w http.ResponseWriter, r *http.Request, persistStop bool) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(containerStopAnswerWithin))
 	id := r.PathValue("id")
 	s.logger.Info("container stop request", "crew_id", id)
 

@@ -1,0 +1,1 @@
+- **`crewship crew stop` no longer reports an error for a crew it did stop.** When a container needed the full 30 seconds to stop, which is every time on rootful Podman with AppArmor, the command ended with `API error (502) … EOF` although the crew had stopped. It now waits for the answer.
