@@ -28,6 +28,12 @@ const (
 	// little longer for a pass that holds the lock.
 	retainedSweepTimeout = 5 * time.Second
 	retainedSweepWait    = retainedSweepTimeout + time.Second
+	// retainedRunSlice is how long one pass copies the lines of one run to the
+	// journal, retainedRunTimeout how long it may spend on that run in all.
+	// The end of a run does not wait for its lines beyond the slice.
+	retainedRunSlice   = time.Second
+	retainedRunTimeout = time.Minute
+	retainedBatch      = 256
 	// finishedCaptureTimeout bounds how long a stop then takes to settle a
 	// finished reply.
 	finishedCaptureTimeout = 4 * time.Second
@@ -223,6 +229,9 @@ func (s *Server) saveRetainedChatReply(ctx context.Context, chatID string, run o
 		err = s.convStore.Append(ctx, chatID, message)
 		if errors.Is(err, conversation.ErrMessageTooLarge) {
 			text := orchestrator.ErrRunOutputIncomplete.Error()
+			if why := failureText(message); why != "" {
+				text = why + " " + text
+			}
 			message.Role, message.Content, message.RunResults, message.ToolSummary = conversation.RoleSystem, text, nil, ""
 			message.Parts = []conversation.Part{{Type: "error", Content: text}}
 			err = s.convStore.Append(ctx, chatID, message)

@@ -373,6 +373,15 @@ func (o *Orchestrator) ReplayRetainedRun(ctx context.Context, run RunState, proj
 	return runoutput.ReplayHost(ctx, directory, 16*1024*1024, project, complete)
 }
 
+// ReplayRetainedRunBatches is ReplayRetainedRun with up to batch lines at once.
+func (o *Orchestrator) ReplayRetainedRunBatches(ctx context.Context, run RunState, batch int, project func([]runoutput.Line) error, complete func(runoutput.Snapshot) error) (runoutput.Snapshot, error) {
+	directory, err := o.validatedHostRunDirectory(run)
+	if err != nil {
+		return runoutput.Snapshot{}, err
+	}
+	return runoutput.ReplayHostBatches(ctx, directory, 16*1024*1024, batch, project, complete)
+}
+
 // AcknowledgeRetainedRunResult is called only after downstream history and the
 // work ledger have committed. It never races a locally owned RunAgent or uses
 // leader-only forced exit as permission to release runtime occupancy.

@@ -27,6 +27,7 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 		return nil
 	}
 	defer s.retainedOutputMu.Unlock()
+	server := ctx // ends with the server, not with this pass
 	ctx, cancel := context.WithTimeout(ctx, retainedSweepTimeout)
 	defer cancel()
 	states, err := s.state.List(ctx, "agent_runs")
@@ -60,6 +61,7 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 		}
 	}
 	var failures []error
+	var unfinished []orchestrator.RunState
 	for offset := 0; offset < len(keys) && offset < 100 && ctx.Err() == nil; offset++ {
 		key := keys[(start+offset)%len(keys)]
 		s.retainedOutputCursor = key
@@ -92,7 +94,10 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 		if run.Output.Unprojected != "" {
 			continue
 		}
-		err := s.projectRetainedOutput(ctx, run)
+		more, err := s.projectRetainedRun(server, run, retainedRunSlice)
+		if more {
+			unfinished = append(unfinished, run)
+		}
 		var refusal *retainedOwnershipRefusal
 		if errors.As(err, &refusal) {
 			// Retrying cannot change unverifiable ownership. Settle the ended
@@ -109,6 +114,19 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 		if err != nil {
 			failures = append(failures, fmt.Errorf("retained run %s: %w", key, err))
 		}
+	}
+	// Every run had its turn. What is left of the pass goes to the long ones.
+	deadline, _ := ctx.Deadline()
+	for i, run := range unfinished {
+		left := time.Until(deadline) / time.Duration(len(unfinished)-i)
+		if left < retainedRunSlice || ctx.Err() != nil {
+			break
+		}
+		lines, cancel := context.WithTimeout(server, retainedRunTimeout)
+		if err := s.projectRetainedLines(lines, run, time.Now().Add(left)); err != nil && !errors.Is(err, errRetainedSlice) {
+			failures = append(failures, fmt.Errorf("retained run %s: %w", run.ID, err))
+		}
+		cancel()
 	}
 	return errors.Join(failures...)
 }
@@ -226,21 +244,66 @@ func (s *Server) checkRetainedOwnership(ctx context.Context, run orchestrator.Ru
 }
 
 func (s *Server) projectRetainedOutput(ctx context.Context, run orchestrator.RunState) error {
+	return s.projectRetainedLines(ctx, run, time.Time{})
+}
+
+// errRetainedSlice says that the lines of a run need another pass.
+var errRetainedSlice = errors.New("retained output needs another pass")
+
+// projectRetainedRun gives the lines of one run a slice of the pass. When they
+// need more, the end of the run is settled at once and the next passes go on
+// with the lines: every batch is acknowledged, so none is written twice. more
+// says that lines are left.
+func (s *Server) projectRetainedRun(ctx context.Context, run orchestrator.RunState, slice time.Duration) (more bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, retainedRunTimeout)
+	defer cancel()
+	err = s.projectRetainedLines(ctx, run, time.Now().Add(slice))
+	if !errors.Is(err, errRetainedSlice) {
+		return false, err
+	}
+	if run.Status != "running" || s.orchestrator.RunLocallyOwned(run.ID) {
+		return true, nil
+	}
+	snapshot, err := s.orchestrator.ReadRetainedRunResult(ctx, run)
+	if err != nil || !snapshot.Complete {
+		return true, err
+	}
+	if err := s.settleRetainedEnd(ctx, run, snapshot, true); err != nil {
+		return true, err
+	}
+	if s.logger != nil {
+		s.logger.Info("the end of a run with a long output is settled; its output is still being added to the history", "run_id", run.ID)
+	}
+	return true, nil
+}
+
+// projectRetainedLines stops with errRetainedSlice once until has passed. It
+// records at least one batch.
+func (s *Server) projectRetainedLines(ctx context.Context, run orchestrator.RunState, until time.Time) error {
 	workspace, err := s.checkRetainedOwnership(ctx, run)
 	if err != nil {
 		return err
 	}
-	snapshot, err := s.orchestrator.ReplayRetainedRun(ctx, run, func(line runoutput.Line) error {
-		id := fmt.Sprintf("retained:%s:%d:%d", run.ID, line.Sequence, line.Index)
-		_, _, err := s.journalWriter.EmitReplaySync(ctx, journal.Entry{
-			ID: id, WorkspaceID: workspace, CrewID: run.CrewID, AgentID: run.AgentID, MissionID: run.MissionID,
-			TS: run.StartedAt, Type: journal.EntryExecOutputChunk, Severity: journal.SeverityInfo,
-			ActorType: journal.ActorSidecar, ActorID: run.AgentID, Summary: "retained execution output",
-			TraceID: run.ID, SpanID: id,
-			Payload: map[string]any{"output": string(line.Data), "stream": line.Stream, "sequence": line.Sequence, "index": line.Index, "retained": true},
-			Refs:    map[string]any{"chat_id": run.ChatID},
-		})
-		return err
+	recorded := false
+	snapshot, err := s.orchestrator.ReplayRetainedRunBatches(ctx, run, retainedBatch, func(lines []runoutput.Line) error {
+		if recorded && !until.IsZero() && !time.Now().Before(until) {
+			return errRetainedSlice
+		}
+		recorded = true
+		entries := make([]journal.Entry, len(lines))
+		for i, line := range lines {
+			id := fmt.Sprintf("retained:%s:%d:%d", run.ID, line.Sequence, line.Index)
+			entry := journal.Entry{
+				ID: id, WorkspaceID: workspace, CrewID: run.CrewID, AgentID: run.AgentID, MissionID: run.MissionID,
+				TS: run.StartedAt, Type: journal.EntryExecOutputChunk, Severity: journal.SeverityInfo,
+				ActorType: journal.ActorSidecar, ActorID: run.AgentID, Summary: "retained execution output",
+				TraceID: run.ID, SpanID: id,
+				Payload: map[string]any{"output": string(line.Data), "stream": line.Stream, "sequence": line.Sequence, "index": line.Index, "retained": true},
+				Refs:    map[string]any{"chat_id": run.ChatID},
+			}
+			entries[i] = entry
+		}
+		return s.journalWriter.EmitReplayBatchSync(ctx, entries)
 	}, func(snapshot runoutput.Snapshot) error { return s.completeRetainedOutput(ctx, run, snapshot) })
 	if err == nil && snapshot.Complete {
 		return s.orchestrator.MarkRetainedOutputProjected(ctx, run)
@@ -273,6 +336,16 @@ func endedAtLimit(run orchestrator.RunState, snapshot runoutput.Snapshot) bool {
 }
 
 func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot) error {
+	return s.settleRetainedEnd(ctx, run, snapshot, false)
+}
+
+// outputFollowsKey marks the recorded end of a run whose lines reached the
+// journal only after it.
+const outputFollowsKey = "output_recorded_after_end"
+
+// settleRetainedEnd records the end of a run, its reply and its outcome, once.
+// outputFollows says that its lines are not all in the journal yet.
+func (s *Server) settleRetainedEnd(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot, outputFollows bool) error {
 	if err := snapshot.Validate(); err != nil || !snapshot.Complete {
 		return errors.New("retained completion lacks terminal evidence")
 	}
@@ -299,6 +372,9 @@ func (s *Server) completeRetainedOutput(ctx context.Context, run orchestrator.Ru
 		if ended {
 			analysis.ErrorMessage = unknownResultChatMessage
 		}
+	}
+	if outputFollows {
+		analysis.Metadata[outputFollowsKey] = true
 	}
 	success := snapshot.Result.Reason == "exited" && code == 0 && !analysis.Failed && !analysis.Unknown
 	// An end during a stop is that stop's. A stop that failed ended nothing.
