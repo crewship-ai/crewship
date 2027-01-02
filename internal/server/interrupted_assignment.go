@@ -67,6 +67,14 @@ func (s *Server) settleInterruptedAssignments(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+// closeInterruptedWork also ends the records of the runs whose work it closed. A
+// person may start the crew again right then, and before the next round.
+func (s *Server) closeInterruptedWork(ctx context.Context) error {
+	err := s.settleInterruptedAssignments(ctx)
+	s.reconcileRecoveredRuntimes(ctx)
+	return err
+}
+
 // interruptedRunEnded reports whether no process of the run is left and no
 // result of it is coming any more. since is when the run was first looked at.
 // why tells what the run is still held by, except for a short wait.

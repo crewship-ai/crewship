@@ -335,7 +335,7 @@ func (s *Server) Start(ctx context.Context) error {
 				if text := pending.changed(s.flushRetainedOutput(ctx)); text != "" {
 					s.logger.Warn("retained output pending projection", "error", text)
 				}
-				if text := interrupted.changed(s.settleInterruptedAssignments(ctx)); text != "" {
+				if text := interrupted.changed(s.closeInterruptedWork(ctx)); text != "" {
 					s.logger.Warn("close interrupted assignments", "error", text)
 				}
 				s.retryRecoveredStops(ctx, &stopWarnings, tick)
