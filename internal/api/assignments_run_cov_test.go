@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"github.com/crewship-ai/crewship/internal/work"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -522,6 +523,11 @@ func TestUserFacingAssignmentError(t *testing.T) {
 			name: "unanchored timed-out substring is NOT a run timeout",
 			raw:  "container error: operation timed out after 30s",
 			want: "The run failed. Details in the run journal.",
+		},
+		{
+			name: "interrupted work passes verbatim",
+			raw:  work.ReasonAssignmentInterrupted,
+			want: work.ReasonAssignmentInterrupted,
 		},
 		{
 			// Curated reason produced by fix/assignments-running-recovery's
