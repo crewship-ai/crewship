@@ -1,0 +1,65 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "Bright Bakery",
+        "papers": "61 of 64 papers",
+        "next": "Three receipts are missing",
+        "status": "Waiting for client",
+        "state": "warning"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Corner Cycles",
+        "papers": "38 of 38 papers",
+        "next": "Return is ready to file",
+        "status": "Closed",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "Fern Studio",
+        "papers": "25 of 27 papers",
+        "next": "Two invoices have no payment",
+        "status": "Waiting for client",
+        "state": "warning"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "name": "North Dental",
+        "papers": "52 of 52 papers",
+        "next": "Return is ready to file",
+        "status": "Closed",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "name": "Old Mill Cafe",
+        "papers": "66 of 71 papers",
+        "next": "Five receipts, cash does not add up",
+        "status": "Accountant decides",
+        "state": "critical"
+      }
+    }
+  ]
+}

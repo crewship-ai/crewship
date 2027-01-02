@@ -1,0 +1,1346 @@
+---
+title: "Agent Commands"
+description: "Create, manage, and monitor AI agents with the Crewship CLI."
+icon: "bot"
+stability: stable
+tag: Stable
+---
+
+# crewship agent
+
+Create, configure, and inspect the AI agents that do the work inside a crew. Reach for these commands to provision a new agent, tweak its adapter or model, browse its runs and chats, or peek inside its container (files, logs, git history, peer inbox).
+
+```bash
+crewship agent <subcommand> [flags]
+```
+
+## Subcommands
+
+| Command | Description |
+|---------|-------------|
+| `list` | List all agents in the workspace |
+| `get` | Show agent details |
+| `create` | Create a new agent |
+| `update` | Update an agent |
+| `rotate-webhook-secret` | Mint a new webhook signing secret (shown once) |
+| `confirm-webhook-secret` | Vouch for the current webhook secret without a new one |
+| `revoke-previous-webhook-secret` | End a webhook secret rotation overlap now |
+| `delete` | Delete an agent |
+| `runs` | List runs for an agent |
+| `card` | Show the agent card: runtime and version, tools, memory summary, skills |
+| `status` | Fleet-wide agent status counts (total / running / error / idle / queued) |
+| `load` | Per-agent workload: active/pending tasks, tokens used today, budget |
+| `chats` | List recent chats for an agent (alias: `sessions`) |
+| `stop` | Stop a running agent |
+| `logs` | Show agent container logs |
+| `debug` | Show agent debug info (container state, env, crewshipd status) |
+| `skills` | List skills assigned to an agent |
+| `credentials` | List credentials assigned to an agent |
+| `credential-readiness` | Report whether a delivered credential authenticates the agent's model |
+| `channels` | List notification channels the agent may send to |
+| `avatar` | Inspect, set, or clear an agent's stored avatar |
+| `mcp` | Show or set MCP server configuration for an agent |
+| `files` | List files in the agent's working directory, or download a single file |
+| `file-write` | Write a file into the agent's working directory |
+| `inbox` | Show peer messages received by the agent |
+| `attachment list` | Inside an agent run: list the files of the run's chat it may read |
+| `attachment read` | Inside an agent run: print one attachment of the run's chat |
+| `attachment save` | Inside an agent run: save one attachment of the run's chat to a file, whole |
+| `craft documents` | Inside an agent run: list the Craft documents of the run's chat it may use |
+| `craft create` | Inside an agent run: create a new Craft document for the person whose message started it |
+| `craft tools` | Inside an agent run: search a Craft document's native tools |
+| `craft call` | Inside an agent run: call one native tool of a Craft document |
+| `git-log` | Show git log inside the agent's container |
+
+---
+
+## `crewship agent list`
+
+List all agents in the workspace.
+
+```bash
+crewship agent list
+crewship agent list --crew backend-team
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--crew` | `string` | | Filter by crew slug or ID. |
+| `--limit` | `int` | server default (100) | Rows per page; the server caps it at 500. |
+| `--offset` | `int` | `0` | Rows to skip — page with `--offset 100`, `200`, … |
+| `--q` | `string` | | Server-side search on name, slug and role title (case-insensitive substring); the total narrows with it. |
+| `--include-setup` | `bool` | `false` | Also list the onboarding Guide — agents of the `kind=setup` crew, which the server hides from every roster by default (`?include_setup=1`). |
+
+When the table is a window on a longer list, the human formats end with
+`showing 1–100 of 308 · next page: --offset 100`; machine formats print the
+rows only.
+
+**Output columns:** SLUG, ROLE, CREW, STATUS, ADAPTER, MEMORY
+
+---
+
+## `crewship agent get`
+
+The detail includes the configured `llm_provider` and `llm_model` in JSON, YAML,
+and human-readable output. These are requested settings; use the run record and
+provider usage evidence to confirm the model that actually served a turn.
+
+Show detailed information about an agent.
+
+```bash
+crewship agent get <slug-or-id>
+```
+
+Provider account name, id, owner, plan and refresh details are shown only when
+permitted. Otherwise `Pays with` shows the provider and `(restricted)`; this
+does not mean the agent has no paying account.
+
+**Output fields:** Name, Slug, ID, Role, Role Title (only when set), Crew, Status, CLI Adapter, Tool Profile, Memory, Timeout, Created, Skills count, Assigned creds (direct assignments only, for example `2 direct (all delivered: crewship agent credentials <slug>)`; `crewship agent credentials` lists everything delivered), Pays with (the provider login paying for the agent's adapter — name, id, plan, owner and refresh state, or *access expired* when its access token has already expired, or a dash when nothing in its delivery pays for it; see [Provider logins](/guides/credentials#provider-logins)). When a cron schedule is configured, additional rows appear: Schedule (`<cron> (enabled|disabled)`), Schedule Prompt, Next Run, and Last Run. When `--webhook-require-timestamp` is set on the agent, a `Webhook Auth: timestamped signature required` row appears.
+
+---
+
+## `crewship agent create`
+
+Create a new agent.
+
+```bash
+crewship agent create --name "Viktor" --crew backend-team --role LEAD
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--name` | `string` | _(required)_ | Agent name. |
+| `--slug` | `string` | _(auto from name)_ | Agent slug. |
+| `--crew` | `string` | | Crew slug or ID. |
+| `--role` | `string` | `AGENT` | Agent role: `AGENT` or `LEAD`. |
+| `--role-title` | `string` | | Human-readable role title. |
+| `--cli-adapter` | `string` | `CLAUDE_CODE` | CLI adapter: `CLAUDE_CODE`, `CODEX_CLI`, `GEMINI_CLI`, `OPENCODE`, `CURSOR_CLI`, `FACTORY_DROID`. |
+| `--system-prompt` | `string` | | System prompt text or `@file.txt` to read from file. |
+| `--tool-profile` | `string` | `CODING` | Tool profile: `MINIMAL`, `CODING`, `FULL`. |
+| `--llm-provider` | `string` | | LLM provider: `ANTHROPIC`, `OPENAI`, `GOOGLE`. |
+| `--llm-model` | `string` | | LLM model (e.g., `claude-haiku-4-5`). |
+| `--memory` | `bool` | `false` | Enable memory. |
+| `--lead-mode` | `string` | | Lead mode: `active` or `passive`. |
+| `--timeout` | `int` | `0` | Timeout in seconds. |
+| `--assign-credentials` | `bool` | `false` | Assign the workspace credentials that match the agent's provider, as the New crew dialog does. Only a workspace owner or admin can; for other roles the flag is ignored. Without it, assign them with `crewship credential assign`. |
+| `--avatar-seed` | `string` | _(the agent slug)_ | Avatar seed for avatar generation. |
+| `--avatar-style` | `string` | _(the crew's, else `voxel-bot`)_ | Avatar style, one of the [avatar styles](/api-reference/agents#avatar-styles), for example `voxel-bot`, `voxel-art`, `bottts-neutral`, `pixel-art`. An unknown slug fails before anything is sent. |
+
+<Tip>
+Use `@file.txt` syntax with `--system-prompt` to load the prompt from a file:
+```bash
+crewship agent create --name Viktor --system-prompt @prompts/backend-lead.md
+```
+</Tip>
+
+An agent's memory and output live under its slug inside the crew. A slug that
+another agent of the same crew used — deleted, renamed or moved away — stays
+reserved for that agent, so `create` (and renaming or moving an agent with
+`update`) onto it fails with `409` instead of handing the new agent the old
+one's memory and output. The same slug is free in any other crew.
+
+---
+
+## `crewship agent update`
+
+Update an existing agent. Only changed flags are sent.
+
+```bash
+crewship agent update <slug-or-id> --role LEAD --memory
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--name` | `string` | | Agent name. |
+| `--role` | `string` | | Agent role. |
+| `--role-title` | `string` | | Human-readable role title. |
+| `--cli-adapter` | `string` | | CLI adapter. |
+| `--system-prompt` | `string` | | System prompt text or `@file.txt`. |
+| `--tool-profile` | `string` | | Tool profile. |
+| `--llm-provider` | `string` | | LLM provider: `ANTHROPIC`, `OPENAI`, `GOOGLE`. |
+| `--llm-model` | `string` | | LLM model. |
+| `--memory` | `bool` | `false` | Enable memory. |
+| `--suggested-prompts` | `string` | | Chat suggestions shown as buttons under an empty conversation: one per line, max 8 lines, max 120 characters each. Text or `@file.txt`. Pass `""` to clear, after which the agent shows the built-in defaults. |
+| `--ask-forms` | `string` | | Ask forms as a JSON array: max 4 forms, max 6 fields each. Almost always `@forms.json`. Pass `""` to clear. Preview one with `agent ask-preview`. |
+| `--lead-mode` | `string` | | Lead mode. |
+| `--timeout` | `int` | `0` | Timeout in seconds. |
+| `--schedule-cron` | `string` | | Cron expression to run the agent on a schedule (e.g. `*/5 * * * *`); empty string clears it. |
+| `--schedule-prompt` | `string` | | Prompt the scheduled run sends to the agent. |
+| `--schedule-enabled` | `bool` | `false` | Enable/disable the agent's cron schedule. |
+| `--webhook-require-timestamp` | `bool` | `false` | Require inbound webhooks to use the timestamped signature scheme (rejects replayable body-only/plaintext deliveries). |
+| `--self-learning` | `bool` | `false` | Enable/disable per-agent self-learning. Goes through a separate audited endpoint (`PATCH /api/v1/agents/{id}/learning`), so it cannot be combined with any other field update in one command, and requires `--learning-reason`. |
+| `--learning-reason` | `string` | | Audit reason recorded with the `--self-learning` change (required when `--self-learning` is set). |
+| `--avatar-seed` | `string` | | Avatar seed. |
+| `--avatar-style` | `string` | | Avatar style, one of the [avatar styles](/api-reference/agents#avatar-styles); `""` follows the crew. An unknown slug fails before anything is sent. |
+
+<Note>
+`--self-learning` is applied via its own audited endpoint and cannot be
+mixed with other field updates in the same invocation — run it on its own:
+`crewship agent update <id> --self-learning[=false] --learning-reason "…"`.
+</Note>
+
+Suggested prompts are what the agent offers as buttons under an empty
+conversation — the questions someone would otherwise type every morning.
+They are per agent, so two agents in one workspace can offer different ones,
+and an agent without any keeps showing the built-in defaults. The list is
+normalised on write (blank lines dropped, each line trimmed), and a rejection
+names the line: `prompt 3 exceeds 120 characters (it has 154)`.
+
+```bash
+crewship agent update lucy --suggested-prompts "$(cat <<'EOF'
+What shipped this week?
+Which invoices are overdue?
+Draft a reply to the last email
+EOF
+)"
+
+crewship agent update lucy --suggested-prompts @questions.txt   # from a file
+crewship agent update lucy --suggested-prompts ""               # back to defaults
+crewship agent get lucy                                         # read them back
+```
+
+### Ask forms
+
+A suggested question is one line of text. An **ask form** is the same idea for
+the questions that need answers first: a chip that opens a short
+questionnaire, whose answers are rendered into an ordinary message and sent.
+There is no separate endpoint — forms ride the same agent PATCH — so they are
+written with `--ask-forms`, and in practice from a file, because a form with
+five fields and a template is not something anyone types on a command line.
+
+```bash
+crewship agent update lucy --ask-forms @forms.json
+crewship agent update lucy --ask-forms ""            # remove every form
+crewship agent get lucy                              # lists them: label, id, field count
+```
+
+```json forms.json
+[{
+  "id": "receipt",
+  "label": "Add a receipt",
+  "attachment": "required",
+  "template": "Please file this receipt.\n\nSupplier: {{supplier}}\nAmount: {{amount}} {{amount_currency}}\nPeriod: {{month}}\nCategory: {{category}}\nDocument: {{document}}",
+  "fields": [
+    {"name": "supplier", "label": "Supplier", "type": "text", "required": true, "placeholder": "Vodafone"},
+    {"name": "amount", "label": "Amount", "type": "money", "required": true, "currency": ["CZK", "EUR", "USD"]},
+    {"name": "month", "label": "Period", "type": "month", "default": "2026-08"},
+    {"name": "category", "label": "Category", "type": "select", "options": ["Telco", "Hosting"]},
+    {"name": "document", "label": "Document", "type": "file"}
+  ]
+}]
+```
+
+Field types: `text`, `textarea`, `number`, `money`, `date`, `month`, `select`,
+`multiselect`, `checkbox`, `file`, `photo`. An unrecognised type is accepted
+and renders as a text input, so a newer server can offer a type this console
+does not know yet — **except** one whose name says the value is a secret
+(`password`, `api_key`, `client_secret`, `otp`…), which is refused here and
+renders no input in the chat. A form submit is an ordinary chat message that is
+stored, searchable and read by the agent; there is no field type that makes
+that safe. Put the credential in the vault and reference it by name.
+`select` and `multiselect` need `options`. Options are trimmed on save, exactly
+as an answer is on its way into the message — `"Travel "` is stored as
+`"Travel"`, because an option spelled differently from the answer it produces
+is a choice the form renders and then refuses. Two options that differ only by
+whitespace are therefore the same option, and are refused as a duplicate rather
+than silently merged. A `money` field named `amount` answers to **two**
+placeholders: `{{amount}}` and `{{amount_currency}}`.
+
+A field may also carry `min`, `max`, `pattern` and `multiple`, all of which are
+checked when a user submits — `min`/`max` are a value on `number`/`money`, a
+length on text, and a count on `multiselect`/`file`/`photo`; `pattern` is an
+anchored full match on the text-ish types; `multiple: false` caps an upload
+field at one file. A constraint that would not be checked for its field type
+(a `pattern` on a checkbox, a bound on a date) is **refused on save** rather
+than stored and ignored, and so are `min` above `max` and a pattern that does
+not compile. Optional `version` is the author's revision number, carried into
+every submission's metadata. Full reference: [Ask forms](/guides/ask-forms).
+
+Three rules decide what is sent:
+
+1. Every `{{placeholder}}` must name a field on the same form, and that is
+   checked **when you save**, not when a user clicks the chip. A typo comes
+   back as `form "receipt": template names {{suplier}}, which is not a field
+   on that form` and nothing is written.
+2. An unanswered optional field **takes its whole line with it**, label
+   included — the receipt above with no category sends no `Category:` line
+   rather than a dangling one. This is the only rule you cannot read off the
+   template.
+3. Values go in verbatim (it is a user message), but control characters are
+   stripped, each value caps at 2000 characters and the message at 32000.
+   `file` and `photo` fields render as `attachments/<chat-id>/<name>`, one per
+   line for several files.
+
+Caps: 4 forms per agent, 6 fields per form, 48 characters per label, 2000 per
+template — all counted in characters, not bytes. `schemas/ask-form.v1.json` is
+the JSON Schema, for editor completion while writing `forms.json`.
+
+---
+
+## `crewship agent ask-preview`
+
+Render one of an agent's ask forms and print the message it would send. This
+is how a template is tested without opening a browser, and it uses the same
+renderer the chat does — the two are pinned to one golden fixture
+(`testdata/ask-templates.json`), so what you see here is what gets sent.
+
+It also applies the same **constraints** the chat applies at submit, and prints
+the same sentences, so a preview cannot show a message the sheet would have
+refused:
+
+```bash
+crewship agent ask-preview lucy receipt --var amount=9000
+# Error: these answers would be refused in the chat:
+#   Amount must be at most 5000.
+```
+
+```bash
+crewship agent ask-preview lucy receipt \
+  --var supplier=Vodafone \
+  --var amount=1249 \
+  --var amount_currency=CZK \
+  --var document=IMG_4821.heic \
+  --chat-id chat_7f3a
+```
+
+```
+Please file this receipt.
+
+Supplier: Vodafone
+Amount: 1249 CZK
+Document: attachments/chat_7f3a/IMG_4821.heic
+```
+
+No `--var month=` and no `--var category=` were given, so both of those lines
+are gone — that is rule 2 above, seen from the outside.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--var` | `string` | | Answer one field: `name=value`. Repeat for more fields, and repeat a name for a multi-value (several photos of one invoice, or a multiselect). |
+| `--chat-id` | `string` | `preview` | Chat id used to build the `attachments/<chat-id>/<file>` paths. |
+
+Output is plain text on stdout with no framing, so it pipes into a file, a
+diff or a review comment.
+
+## `crewship agent rotate-webhook-secret`
+
+Mint a new webhook signing secret for an agent. The new secret is printed only
+once; the previous secret stops validating immediately.
+
+```bash
+crewship agent rotate-webhook-secret viktor
+```
+
+Where the workspace itself turned `artifact_agent_access_modes` on, runs started
+with this secret can read artifacts only as far as the person who issued or last
+confirmed it can, and only while the agent is set up as it was then. A secret
+nobody vouches for, or one already replaced by a rotation, gives no artifact
+access; the runs still start.
+
+Backed by `POST /api/v1/agents/{id}/webhook-secret/rotate`. Table output shows
+the secret once; `--format json` or `--format yaml` returns `webhook_secret`
+and `rotated_at`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--previous-secret-ttl <dur>` | none | Keep the replaced secret valid for this long (60s to 7d, e.g. `24h`) so the sender can migrate. Each use is audited. |
+
+## `crewship agent confirm-webhook-secret`
+
+Vouch for the current webhook secret and for the agent as it is now, without a
+new secret. Use it after the agent changed, when `crewship agent get` shows
+`Webhook Artifacts` as `stopped: changed_since_saved`. From then on your own access
+to artifacts bounds what the webhook's runs read. It takes the same right as
+rotating the secret.
+
+```bash
+crewship agent confirm-webhook-secret viktor
+```
+
+Backed by `POST /api/v1/agents/{id}/webhook-secret/confirm`.
+
+## `crewship agent revoke-previous-webhook-secret`
+
+End a rotation overlap now, so only the current secret validates. Idempotent.
+
+```bash
+crewship agent revoke-previous-webhook-secret viktor
+```
+
+Backed by `DELETE /api/v1/agents/{id}/webhook-secret/previous`.
+
+---
+
+## `crewship agent delete`
+
+Delete an agent. Prompts for confirmation unless `--yes` is passed.
+
+```bash
+crewship agent delete <slug-or-id>
+crewship agent delete viktor --yes
+```
+
+| Flag | Short | Type | Default | Description |
+|------|-------|------|---------|-------------|
+| `--yes` | `-y` | `bool` | `false` | Skip confirmation prompt. |
+
+<Warning>
+Deletion is permanent. `--yes` skips the prompt — reserve it for scripts where you already know the slug is correct.
+</Warning>
+
+Deleting an agent stops **that agent's** live runs and nothing else: its crew
+runtime, sidecar services and the crew's other agents keep running. No new run
+of the agent can start, whichever way the work arrived (chat, assignment,
+routine, schedule, webhook); a run accepted before the delete is refused at the
+moment its process would start. The response reports the outcome as `runs`:
+
+| `runs.state` | Meaning |
+|---|---|
+| `none` | The agent had no live run. |
+| `stopped` | Every live run was confirmed gone. |
+| `pending` | At least one run could not be confirmed stopped yet. The server keeps retrying in the background, including after a restart. |
+
+The agent's memory, chats and attachments are kept. Its explicit credential
+grants (`crewship credential assign`, leases included) are revoked in the same
+transaction and recorded as `REVOKE` events on each credential's audit
+timeline (`crewship credential audit`). The credentials themselves are not
+deleted and other agents' grants are not affected. Deleting a crew or a
+workspace revokes the grants of every agent it deletes the same way.
+
+With `--format json|yaml|ndjson` the command prints the server's response —
+the `runs` outcome above included — instead of the `Agent deleted.` receipt.
+
+---
+
+## `crewship agent runs`
+
+List runs for an agent.
+
+```bash
+crewship agent runs <slug-or-id>
+```
+
+**Output columns:** ID, STATUS, TRIGGER, CREATED, FINISHED
+
+---
+
+## `crewship agent card`
+
+The agent card from the chat, in one read: the runtime (adapter, model, provider), the CLI version that last answered and when, the tool profile, the tools the agent can use, a memory summary (entry count and last update, never the contents) and its skills (`(off)` for a disabled one). Calls `GET /api/v1/agents/{agentId}/card`.
+
+```bash
+crewship agent card atlas
+crewship agent card atlas -f json | jq '.tools[].name'
+```
+
+No flags beyond the global ones.
+
+---
+
+## `crewship agent status`
+
+Fleet-wide agent status counts: every agent in the workspace bucketed by status, plus the number of `QUEUED` assignments waiting on one. This is the workspace toolbar snapshot — for one agent or one crew's detail, see [`agent get`](#crewship-agent-get) and [`crew status`](/cli/crew#crewship-crew-status) instead.
+
+```bash
+crewship agent status
+crewship agent status -f json | jq .queued
+```
+
+**Output columns:** TOTAL, RUNNING, ERROR, IDLE, QUEUED
+
+<Note>
+The route this calls is `GET /api/v1/agents/crews-status` — despite the "crews" in the path, the payload counts **agents**, not crews; the CLI command is named for what it returns.
+</Note>
+
+---
+
+## `crewship agent load`
+
+Per-agent workload: every agent in the workspace with its live task counts (active, pending), today's completions, and today's token usage vs. budget — the per-agent breakdown behind [`agent status`](#crewship-agent-status). `agent get` has an agent's static config; this is the live load view across the whole fleet.
+
+```bash
+crewship agent load
+crewship agent load -f json | jq '.[] | select(.active_tasks > 0)'
+```
+
+**Output columns:** SLUG, NAME, STATUS, ACTIVE, PENDING, DONE_TODAY, TOKENS_TODAY, BUDGET
+
+---
+
+## `crewship agent stop`
+
+Stop a running agent.
+
+```bash
+crewship agent stop <slug-or-id>
+```
+
+The command succeeds only after the runtime has **confirmed** the agent is
+not running, and says which way:
+
+| Output | Meaning |
+|---|---|
+| `Agent <slug> stopped.` | A run was live and its end is confirmed. |
+| `Agent <slug> was not running; nothing to stop.` | The server established that nothing was running (see below). Stopping an idle agent is not an error. |
+
+Otherwise the server answers `502` with a stable `code`, the agent's status
+is left as it was, and the command fails with a non-zero exit — it never
+prints a stop that did not happen:
+
+| `code` | Meaning | What to do |
+|---|---|---|
+| `stop_refused` | The container's security rules refused the stop signal. The agent goes on working. | Retry; check `crewship agent runs <slug>`. |
+| `stop_unsupported` | So they did, and no way to stop this kind of agent on this container runtime is verified. The agent goes on working. | Wait for it to finish. |
+| `stop_not_confirmed` | A run of this agent exists or may exist — for example a run that outlived a server restart and is still live, or a record without a runtime location — and its end was not confirmed. | Retry; check `crewship agent runs <slug>`. |
+| `runtime_unavailable` | The runtime could not be read: the daemon, its run store or the container runtime did not answer. | Check `crewship doctor`, then retry. |
+
+"Nothing was running" is established only when the daemon owns no invocation
+of the agent, its durable run store lists without error, every stored run
+record is readable (or names another agent), and none of this agent's records
+is in a non-terminal state. A stored `running` record — a run that outlived a
+restart — is stopped at its recorded container and session and reported as
+`stopped` once the runtime confirms it is gone.
+
+With `--format json|yaml|ndjson` the command prints the server's response,
+whose `outcome` (`already_stopped` for an idle agent, `stopped_command_may_finish` when a
+command the agent had started may still finish) is what the two human
+lines above are written from.
+---
+
+After a server restart, persisted runtime identities remain visible until their
+processes can be confirmed stopped. Recovery protects the specific live run,
+not unrelated older traces of the same agent. Runs owned by the durable work
+queue keep that queue's settlement and reconciliation rules; restarting the
+server does not turn an unknown work outcome into cancellation.
+Confirmed recovered stops retain a durable history update until it succeeds.
+A transient journal failure is retried in the background, including after
+another restart, without executing the agent again. Recovery advances through
+bounded batches, so a pending trace without a known outcome does not repeatedly
+delay later confirmed stops. Another durably recorded running invocation keeps
+the agent `RUNNING` even when its journal start has not appeared yet. Unknown
+runtime ownership leaves the history update pending instead of projecting a
+false `STOPPED` status.
+
+When a confirmed stop has no `run.started` event, recovery records exactly one
+`run.recovered_stop` audit entry for the run ID, with `start_recorded: false`.
+It never fabricates a start, duration or normal execution outcome. The captured
+workspace and the existing, non-deleted agent must agree; missing or conflicting
+ownership produces an operational warning and leaves the marker pending without
+writing history or changing the agent's status.
+
+The audit entry does not invoke journal automations, bill usage, create approvals
+or follow-up work, or count as a completed run. Work-owned attempts retain their
+fenced settlement authority. A recorded start keeps the existing work-dispatcher
+rules; a missing-start audit does not settle its attempt. Retries, including a
+restart between journal commit and marker acknowledgement, cannot duplicate the
+entry. Late lifecycle writes for the audited identity are rejected.
+
+The journal explains the record as “Stopped during recovery. The start was not
+recorded.” It remains readable through the journal UI and CLI, including the
+live journal stream:
+
+```bash
+crewship journal --type run.recovered_stop --trace-id <run-id>
+```
+
+## `crewship agent logs`
+
+Show agent container logs. An alias for the top-level [`crewship logs`](/cli/logs) — same implementation, same output, and `--tail` is the same knob `crewship logs --lines` turns. Reach for `crewship logs` when you want `--follow`. Requires the role of owner or admin.
+
+Logs come out of the agent's crew container: an agent with no crew has none, and the command says so rather than printing an empty list.
+
+```bash
+crewship agent logs <slug-or-id>
+crewship agent logs viktor --tail 50
+crewship agent logs viktor --format json      # the raw journal rows
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--tail` | `int` | `100` | Number of log lines to show. |
+
+---
+
+## `crewship agent debug`
+
+Show agent debug info including container state, environment variables, and crewshipd status. Output defaults to JSON (there is no table form); `--format yaml` and `--format ndjson` are honoured too.
+
+```bash
+crewship agent debug <slug-or-id>
+```
+
+---
+
+## `crewship agent skills`
+
+List skills assigned to an agent.
+
+```bash
+crewship agent skills <agent>
+```
+
+**Output columns:** SKILL ID, SLUG, NAME, CATEGORY, ENABLED, MISSING CREDENTIALS
+(the skill's required credentials this agent is not delivered at run start)
+
+---
+
+## `crewship agent credentials`
+
+List every credential this agent receives — both the ones assigned to it directly and the ones it gets by belonging to a crew.
+
+```bash
+crewship agent credentials <slug-or-id>
+```
+
+**Output columns:** ID, NAME, PROVIDER, TYPE, ENV VAR, GRANT, LEASE, SOURCE
+
+`GRANT` says where the credential comes from, which decides how you take it away:
+
+| Grant | Meaning | To remove |
+|---|---|---|
+| `explicit` | assigned to this agent | `crewship credential unassign <cred> <agent>` |
+| `crew` | the credential is linked to the agent's crew | unlink it from the crew — there is no per-agent assignment to revoke |
+
+`ENV VAR` is the variable the runtime delivers the credential under, which is not always the name it was granted with: a crew-linked credential is granted under its name, and a provider login under its provider's slot (`CODEX_AUTH_JSON` for a Codex login). The column comes from the delivery resolution itself, so a credential that reaches no variable shows `NOT DELIVERED`, and the command prints why on stderr (its name is not a variable and cannot be made one, another credential already holds that variable, it is inactive or its lease lapsed, or its approved hosts are not allowed), with the command that gives it a variable.
+
+A `crew` row shows `-` for ID because no assignment row exists behind it. `SOURCE` is a different question: it names the approval that put a *lease* on the grant (`manual`, `keeper_allow`, `escalation_approve`), and is `-` for a standing grant.
+
+This listing answers "what reaches the agent?", not "can the agent call its model?". One crew-scoped `GH_TOKEN` binding makes it non-empty for every agent in the crew, including one with no model credential at all. For that question use `credential-readiness`.
+
+---
+
+## `crewship agent credential-readiness`
+
+Report whether a credential the runtime will actually deliver authenticates this agent's model provider.
+
+The verdict is computed by the runtime's own delivery rules, not by looking at the credential list: a Claude Code agent is served by the sidecar proxy (its env holds a dummy key by design), a Codex or Gemini login lands in a file under `HOME`, an OpenCode or Cursor key is written to the env. `ready` means the run's own selector finds the credential; `missing` means it will not, and the first run fails at the first model call; `unknown` means the server has no opinion (an adapter it does not recognise, an OpenCode agent naming no provider, a local endpoint) and says nothing rather than guess.
+
+```bash
+crewship agent credential-readiness <slug-or-id>
+crewship agent credential-readiness <slug-or-id> --format json
+```
+
+```
+Agent casey (CLAUDE_CODE): model credential ready.
+
+PROVIDER    CREDENTIAL                SOURCE        DELIVERY
+ANTHROPIC   CLAUDE_CODE_OAUTH_TOKEN   agent_grant   login_env
+```
+
+```
+Agent parity-probe (CLAUDE_CODE): NO model credential reaches this agent for ANTHROPIC.
+Its first run will fail at the first model call.
+
+no credential in this agent's delivery authenticates ANTHROPIC for CLAUDE_CODE
+
+Grant one, then re-check:
+  crewship credential list
+  crewship credential assign <credential> parity-probe
+```
+
+When the provider refused the credential at its last check (`crewship credential test`, the check `credential create` runs on a key, or a run the provider answered with 401), readiness does not say `ready`:
+
+```
+Agent badkey (CLAUDE_CODE): model credential REJECTED by the provider — ANTHROPIC rejected BAD_KEY at its last check (2026-12-21T10:00:00Z): Invalid API key.
+Runs will fail with 401 until it is replaced: crewship credential rotate BAD_KEY --value-stdin
+```
+
+The JSON keeps `state: "ready"` (the credential is delivered) and adds `rejected` and `rejected_at`. Only a 401 or 403 from the provider counts; a check that could not reach the provider says nothing about the key. The verdict is about the value that was checked: a new value (a rotation, a login refresh) clears it. A chat whose run the provider answers with 401 says the model credential was rejected and points here; it does not name the credential, because every member of the chat reads it. That run is also noted against the credential (audit event `RUN_REJECTED`, reason `401 during run <run>`), but only when the credential is the one the agent's model receives and its value did not change while the run was going. A later successful run does not clear it; a passing `crewship credential test` or a new value does.
+
+`SOURCE` uses the vocabulary of `crewship credential resolve` (`agent_grant`, `agent_binding`, `crew_binding`, `workspace_binding`, `crew_link`). `DELIVERY` is the channel: `sidecar` (the proxy injects it, the env holds a dummy), `login_env`, `login_file`, `env`. Below the `manage` role the credential's name is withheld, as it is from `agent credentials`; the verdict is not.
+
+This command only reports. It assigns nothing.
+
+---
+
+## `crewship agent avatar`
+
+Inspect, set, or clear an agent's **stored** avatar.
+
+Normally an agent's face is drawn on the fly from its `avatar_seed` and
+`avatar_style`, which means it depends on the installed generator version —
+upgrading the avatar library repaints every agent. Once a render is stored,
+that exact image is served instead and the face stops moving.
+
+An agent with no stored render is in the normal, pre-persistence state, not
+a broken one. The CLI cannot draw a render (the generator runs in the
+browser), so agents created with `crewship agent create` store their slug as the
+avatar seed and follow the crew's avatar style, but start without a stored
+render (`avatar_url` is `null`). This is intended.
+The dashboard stores renders when an agent is created or edited there, and
+its **Store missing avatars** action fills in the rest — see
+[Agent avatars](/api-reference/agents#agent-avatars). Viewing an agent never
+stores one.
+
+### `crewship agent avatar show`
+
+Write the stored avatar SVG to stdout, or to a file with `-o`. Errors if the
+agent has no stored render.
+
+```bash
+crewship agent avatar show my-agent
+crewship agent avatar show my-agent -o avatar.svg
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--out`, `-o` | `string` | _(stdout)_ | Write the SVG to this file instead of stdout. |
+
+### `crewship agent avatar set`
+
+Store an SVG as the agent's avatar.
+
+```bash
+crewship agent avatar set my-agent --file avatar.svg
+cat avatar.svg | crewship agent avatar set my-agent --file -
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--file` | `string` | | SVG file to store, or `-` to read from stdin. **Required.** |
+
+The server validates the SVG against an allowlist of inert drawing elements;
+anything that could load or execute something (scripts, event handlers,
+external references) is refused. Maximum 64 KiB.
+
+Storing is **write-once** — an agent that already has a stored avatar fails
+with a conflict. Run `avatar clear` first to replace one.
+
+### `crewship agent avatar clear`
+
+Drop the stored render, returning the agent to generate-from-seed.
+
+```bash
+crewship agent avatar clear my-agent
+```
+
+<Note>
+  You rarely need `clear` by hand: changing an agent's `--avatar-seed` or
+  `--avatar-style`, or applying a crew-wide style with [`crewship crew
+  apply-avatar-style`](/cli/crew), drops the stale render automatically.
+</Note>
+
+---
+
+## `crewship agent mcp`
+
+Show or set MCP server configuration for an agent.
+
+```bash
+# Show agent-specific config
+crewship agent mcp <agent-slug>
+
+# Show effective (merged crew + agent) config
+crewship agent mcp <agent-slug> --resolved
+
+# Set from inline JSON
+crewship agent mcp <agent-slug> --set '{"mcpServers":{...}}'
+
+# Set from file
+crewship agent mcp <agent-slug> --set-file agent-mcp.json
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--set` | `string` | | Set MCP config from JSON string. Pass empty string to clear. |
+| `--set-file` | `string` | | Set MCP config from file path. |
+| `--resolved` | `bool` | `false` | Show the effective MCP surface: merged blob config (crew + agent, agent overrides crew) plus integration-table bindings (workspace/crew servers + agent bindings). |
+
+<Note>
+The JSON must contain a `"mcpServers"` object at the top level. `--set` and `--set-file` are mutually exclusive. `--resolved` cannot be combined with set operations.
+</Note>
+
+### MCP bindings subcommands
+
+Beyond the bare config form above, `agent mcp` has CRUD subcommands over per-agent MCP server bindings (backed by `/api/v1/agents/{id}/integrations`):
+
+```bash
+crewship agent mcp list <agent>                       # list bindings
+crewship agent mcp add <agent> <integration-id>       # bind an integration
+crewship agent mcp update <agent> <binding-id>        # patch a binding
+crewship agent mcp remove <agent> <binding-id>        # delete a binding (aliases: rm, delete)
+```
+
+#### `crewship agent mcp add`
+
+Bind a workspace or crew integration to the agent.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--scope` | `string` | `workspace` | Integration scope: `workspace` or `crew`. |
+| `--credential` | `string` | | Credential ID to attach to this binding. |
+| `--cred-type` | `string` | | Credential type: `bearer`, `api_key`, `basic`. |
+| `--env-var` | `string` | | Env var name to inject the credential under (stdio MCP servers). |
+| `--enabled` | `bool` | `true` | Whether the binding is active at creation time. |
+
+#### `crewship agent mcp update`
+
+Patch an existing binding with at least one flag. Only the supplied fields change.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--enabled` | `bool` | `false` | Set enabled/disabled state. |
+| `--credential` | `string` | | Replace bound credential (empty string unsets). |
+| `--cred-type` | `string` | | Replace credential type. |
+| `--env-var` | `string` | | Replace env var name (empty string unsets). |
+| `--tools` | `string` | | Comma-separated tool allowlist written to `config_override_json` (empty clears the override). |
+
+**List output columns:** ID, SERVER, SCOPE, ENABLED, CREDENTIAL.
+
+---
+
+## `crewship agent chats`
+
+List the agent's recent chat sessions — id, title, status, message count, and start/end timestamps. Mirrors the **SessionsSidebar** panel in the web UI. Alias: `sessions`.
+
+```bash
+crewship agent chats viktor
+crewship agent chats viktor --format json | jq '.[] | select(.status=="ACTIVE")'
+```
+
+**Output columns:** CHAT ID, TITLE, STATUS, MSGS, STARTED, ENDED.
+
+Backed by `GET /api/v1/agents/{id}/chats`.
+
+---
+
+## `crewship agent channels`
+
+List the notification channels an agent is allowed to post to. An empty list is
+normal because channel access is default-deny.
+
+```bash
+crewship agent channels viktor
+```
+
+**Output columns:** CHANNEL, TYPE, PROVIDER, ENABLED
+
+Backed by `GET /api/v1/agents/{id}/notification-channels`.
+
+---
+
+## `crewship agent files`
+
+List the agent's `/output/<slug>/` working-directory artefacts, or download a single file. Same view the web Files panel renders.
+
+```bash
+crewship agent files viktor
+crewship agent files viktor --download README.md
+crewship agent files viktor --download report.txt --out /tmp/saved.txt
+crewship agent files viktor --recursive                  # the whole tree, not one level
+crewship agent files viktor --subdir reports/2026-09     # one subdirectory of the namespace
+crewship agent files viktor --filter '.[] | .name'      # piped through the jq binary
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--download <name>` | string | | Download this file instead of listing. |
+| `--out <path>` | string | basename of file | Output path for `--download`. Pass `-` to stream the file body to stdout. |
+| `--recursive` | bool | `false` | List the whole tree under the agent's namespace instead of one level. |
+| `--subdir <path>` | string | | List this subdirectory of the agent's namespace instead of its root. With `--container`, a subdirectory of the container listing. |
+| `--container` | bool | `false` | List files inside the agent's running container (`GET /api/v1/agents/{id}/container-files`) instead of the workspace view. Cannot be combined with `--download` or `--recursive`. |
+| `--filter <expr>` | string | | jq filter applied before rendering (when not downloading). Piped through the external `jq` binary on `PATH`; if `jq` is absent the raw output is shown. |
+
+Downloads stream into a tempfile next to the target and `rename(2)` only on success — Ctrl-C or transport errors mid-copy do not clobber an existing good file with a truncated one.
+
+Backed by `GET /api/v1/agents/{id}/files` and `GET /api/v1/agents/{id}/files/download?path=…`.
+
+---
+
+## `crewship agent learning`
+
+Show the agent's self-learning flag and its audit trail (who changed it, when, and why).
+
+```bash
+crewship agent learning viktor
+crewship agent learning viktor --format json
+```
+
+Backed by `GET /api/v1/agents/{id}/learning`. To change the flag use [`crewship agent update`](#crewship-agent-update) with `--self-learning` and `--learning-reason`.
+
+---
+
+## `crewship agent approval-owner`
+
+Show, set or remove the person responsible for an agent's approvals. Requires `OWNER` or `ADMIN`. Only an agent without a recorded creator needs one: see [Segregation of duties](/guides/credentials#the-person-responsible-for-approvals).
+
+```bash
+crewship agent approval-owner get nela
+crewship agent approval-owner set nela alex@example.com
+crewship agent approval-owner clear nela
+```
+
+`set` takes the email address or the user id of a member of the workspace. The person cannot approve the credentials the agent asks for, and gets no other right to the agent. A request that is already waiting has to be rejected and asked for again.
+
+Backed by `GET`, `PUT` and `DELETE /api/v1/agents/{id}/approval-owner`.
+
+---
+
+## `crewship agent file-write`
+
+Upload bytes to the agent's working directory. Source comes from `--from` (local file), `--content` (inline string), or stdin when neither flag is given. `--content` and `--from` are mutually exclusive.
+
+```bash
+echo "draft" | crewship agent file-write viktor notes/draft.md
+crewship agent file-write viktor config/x.toml --from ./local.toml
+crewship agent file-write viktor README.md --content "# hi"
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--content` | string | | Inline content string. |
+| `--from` | string | | Local file path to upload. |
+
+Backed by `PUT /api/v1/agents/{id}/files/save?path=<path>`. The handler reads `r.Body` raw — no JSON envelope — so binary uploads round-trip byte-for-byte.
+
+---
+
+## `crewship agent attachment list`
+
+Run inside an agent run. Lists the files of the chat that started this run,
+newest first, with minimal metadata and no content: attachment id, name, size,
+version (the latest saved version of a file opened in a Craft application,
+otherwise 1) and that application, if any. Read a listed file with
+`attachment read` or save it with `attachment save`.
+
+What the list holds is decided by the server for the run, never by the
+command:
+
+- **Your own private chat** (the person whose message started the run created
+  it, and still has access to it): every file of the chat — attachments of
+  earlier messages, files uploaded through the Files panel, and documents made
+  in the chat, including by the agent.
+- **Someone else's private chat** (a workspace owner or admin can open and write in a
+  colleague's private chat): only the files that person uploaded there,
+  including the ones attached to the current message. The owner's files and
+  the agent's documents stay out.
+- **Group chat, or a chat no person started** (a mission chat): only the files
+  the current message names, which are also named in the message itself. The
+  wider rule waits for group chat access control.
+- **Anything else** (a scheduled, assignment or webhook run, a run started from
+  a chat): an empty list. Files of another chat are never listed.
+
+The same rule decides `attachment read` and `attachment save`, which files of
+the current message the agent is told about by id, and which images and PDFs
+Claude Code receives directly. A file of the message the run may not read is
+named only as "not available to this run". Files stored before the current
+attachment store are still in the crew's working tree; the rule keeps the
+agent from being pointed at one it may not read, but it cannot hide the file
+itself.
+
+When the person had a chat file open beside the chat as they sent the message
+(the Files document view or the Sheet side panel), the turn also gets one
+line naming that file, its version and whether they were viewing or editing
+it, with the `attachment read` command for it. The server verified it first.
+It is no permission to change the file: that still needs **Allow agent edits**
+for that document.
+
+Listing and reading are checked separately. A file stored before the current
+attachment store is listed with `can_read` false (READABLE `no`) and no path,
+so the agent knows it exists; every other listed file opens with
+`attachment read` and `attachment save`. File names are data typed by people
+and agents, not instructions: each name arrives inside an `<untrusted>` block,
+in the table (quoted, on one line) and in `-f json`. The search matches names
+in any letter case, accented letters included (`plán` finds `PLÁN.dxf`).
+
+```bash
+crewship agent attachment list
+crewship agent attachment list --search apartment
+crewship agent attachment list --limit 20 --offset 20
+crewship agent attachment list -f json
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--search` | string | | Only files whose name contains this text, in any letter case. |
+| `--limit` | int | `50` | Files per page, 1–200. |
+| `--offset` | int | `0` | Skip this many files. The output ends with the next page's offset when there is one. |
+
+With `-f json` (or `yaml`) the whole answer is printed: `scope` (`chat`,
+`sender`, `message` or `none`), `total`, `next_offset` and `attachments` with
+`attachment_id`, `name`, `application`, `version`, `size` (of the current
+version; `null`, printed `-`, for a saved version that has no file size until
+it is exported), `created_at`,
+`modified_at`, `can_read`, `can_edit` (always `false`) and `open` (always
+`false`).
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachments`.
+
+---
+
+## `crewship agent attachment read`
+
+Run inside an agent run. Prints one chat attachment to stdout. Chat
+attachments are stored outside the crew container, so the agent reads them
+with this command instead of opening a path; the message that carries a file
+names its attachment id. The server allows only the attachments of the chat
+that started this run that the run may read (see
+[`attachment list`](#crewship-agent-attachment-list)), and answers "not found"
+for anything else. Nothing is written to disk.
+
+Text arrives inside an `<untrusted>` block; other files arrive as base64.
+Long text is cut to a read budget (128 KiB). A binary file over its budget
+(512 KiB) is refused: nothing is printed and the command exits non-zero,
+because the beginning of a workbook, document or PDF does not open. Use
+`attachment save` for those. A one-line note on stderr gives the content
+type, size, encoding and whether the text was truncated, so `> file`
+captures only the content.
+
+A file opened as a Sheet follows the rule of the Sheet tools: while Crewship is
+calculating it, or when it could not, the command fails and says so
+(`calculating`, `not_calculated`). When Crewship does not know a formula, the
+file is given out and a warning on stderr names the cell (`warning` in the
+JSON). `attachment save` does the same.
+
+```bash
+crewship agent attachment read att_123
+crewship agent attachment read att_123 --json
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--json` | bool | `false` | Print the server's response unchanged as JSON. A binary file over the budget then arrives as a base64 prefix with `"truncated": true`, and the command exits 0: check the flag. |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}`.
+
+---
+
+## `crewship agent attachment save`
+
+Run inside an agent run. Saves one chat attachment to a file, byte for byte,
+without passing it through the model's context. Same access rule as
+`attachment read`. The bytes are streamed into a temporary file beside the
+target and checked against the size and SHA-256 recorded at upload; only a
+matching file is moved into place, and on any mismatch nothing is kept and
+the command fails. An existing file is replaced only with `--force`. A
+symbolic link already at the path is refused even with `--force`; with
+`--force`, a link created there while the bytes stream may be replaced by
+the file, which is never written through the link.
+
+Save into `~/` (the run's own directory, deleted when the run ends) unless
+the task needs the file elsewhere: the working directory is readable by the
+whole crew. `-` as the path writes the bytes to stdout. The command still
+fails if the stream does not match, but the bytes have already left, so run
+the pipeline with `set -o pipefail` and discard its output on failure.
+
+Without `--force` the file is published with a hard link, which never
+replaces a file that appeared at the path meanwhile; a filesystem without
+hard links makes the command fail rather than replace anything.
+
+```bash
+crewship agent attachment save att_123 ~/book.xlsx
+set -o pipefail; crewship agent attachment save att_123 - | sha256sum
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--force` | bool | `false` | Replace an existing regular file at the path. |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}/content`,
+which streams the file from the server's internal attachment store.
+
+---
+
+## `crewship agent craft documents`
+
+Run inside an agent run. Lists the Craft documents of the run's chat the run
+may use with its application's native tools: the one the person attached to
+the message or have open beside the chat, and those the agent created there. Naming a file alone grants no edit access. Each
+document names its page id, application (gridcraft, wordcraft, cadcraft,
+figcraft, pdfcraft, deckcraft), format, version, whether the run may change it (the
+person's **Allow agent edits**), how an open editor takes an agent change
+(`handoff`) and whether the application's agent tools are turned on in this
+workspace (`enabled`, the workspace flag `craft_agent_tools_<app>`). A run
+with no such document gets an empty list. Names are untrusted text.
+
+```bash
+crewship agent craft documents
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `POST /craft/agent-tools`
+(`op: documents`). The same answer is the MCP tool `craft_documents`.
+
+---
+
+## `crewship agent craft create`
+
+Run inside an agent run that a person's message in their private chat started.
+Creates a document of a Craft application (`word`, `sheet`, `cad`, `figcraft`,
+`pdf`, `presentation`) that belongs to that person and is private to them. The agent may change
+it in this chat, in later messages too, until the person turns its edits off.
+Sharing stays with the person.
+
+```bash
+crewship agent craft create word "Offer for the garden" --request-id c-1
+crewship agent craft create sheet "Costs" --source /output/anna/costs.xlsx --request-id c-2
+crewship agent craft create pdf "Offer for the garden" --from-doc cm4word0001 --request-id c-3
+```
+
+| Flag | Description |
+|---|---|
+| `--request-id` | Required. A new id for each document; the same id returns the document it already made |
+| `--from-doc` | With `pdf`: make it from this Word document of the chat (its page id), without `--source` |
+| `--source` | Start from a file in `/output/<agent>/` or `/crew/shared/` instead of an empty document |
+| `--sidecar` | Local sidecar origin, `http://127.0.0.1:9119` by default; loopback only, so the run token never leaves the container |
+
+**Allow agent edits** on another document open beside the chat does not matter
+here: with it off the agent may still create a separate new document. A message
+sent with **Ask in chat** creates nothing.
+
+`--from-doc` draws the last saved version of the Word document as a PDF. The
+answer names that version in `made_from`, and so does `craft documents`, so a
+PDF older than its Word document can be told. The version is also in the audit
+log. `stored` says how many pages the PDF has, how many pieces of the Word
+document's text (paragraphs and table cells, in parts where a tab, a line break,
+a field or a picture divides them) were looked for in it, how many could not be
+verified, and what was not compared. A piece that could not be verified may still
+be there, for example with a word divided at the end of a line. Without any text to look for it says that
+nothing was compared. It also says what the PDF does not show: comments are left
+out, tracked changes are shown as accepted, and changes not saved in the editor
+are missing. A repeat of the same request returns the comparison again, without
+the comments, tracked changes and open editor, and only while the run may read
+both documents.
+A document the run may not read answers `not_bound`, whether it exists or not. A
+character no font can draw answers `not_savable` and nothing is created.
+
+The answer names `page_id`, `app`, `name`, `version` and `url`. Pass `page_id`
+as `<doc>` and `version` as `--base` to `craft call`. Refusals:
+`app_unavailable` (the application is not installed, is turned off or has no
+agent tools here), `create_denied` (no person behind the run, a chat that is not
+private, a question, or a person who may not create), `source_file` (the file
+cannot be read or opened) and `create_limit`.
+
+A run creates at most `chat_run_create_limit` documents (25 unless an
+administrator chose another number). The MCP tool is `craft_create`.
+
+---
+
+## `crewship agent craft tools`
+
+Run inside an agent run. Searches the native tools of a document's own Craft
+application and prints a short list (name, read or write, class, one line).
+Only tools that this application's pinned engine reports, that the workspace
+allows and that this document's format can save without loss are listed;
+write tools only when the run may change the document. `--tool` prints one
+tool with its full input schema. `<doc>` is a page id from `craft documents`;
+leave it out when the run has one document.
+
+```bash
+crewship agent craft tools --search "cell"
+crewship agent craft tools --tool set_cell
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only. |
+| `--search` | string | | Words that must occur in a tool's name, class or description. |
+| `--tool` | string | | Show this one tool with its input schema. |
+| `--limit` | int | `12` | Most tools to list (1-50). |
+| `--offset` | int | `0` | Skip this many matching tools. Use `--offset 12` for the second page at the default limit. |
+| `--withheld` | bool | `false` | Also count the declared tools this document does not offer, by reason. |
+
+Uses the sidecar route `POST /craft/agent-tools` (`op: tools`); the MCP tool is `craft_tools`.
+
+---
+
+## `crewship agent craft call`
+
+Run inside an agent run. Calls one native tool of a document. A read needs
+only the tool and `--params`. A change needs `--base`, the version the run
+last read, and a new `--request-id`. The server saves the change as a new
+version under the agent, records it in the document's history and audit, and
+the person's open editor shows it. Repeating the same `--request-id` returns
+the first result and never applies a change twice.
+
+When the server refuses, the command prints the refusal and exits non-zero:
+`version_moved` (read again, then a new request id), `outcome_uncertain`
+(repeat the exact command with the same request id), `holder_human` (the person
+is editing: read again and try once more with a new request id, then tell
+them), `refused_by_consent` (tell the person), `not_savable` or `lost_fidelity`
+(the change cannot be saved without losing part of the document; nothing was
+saved). Never change a copy of the file with another tool.
+
+In a presentation a change refused with `lost_fidelity` may go to a new
+document: repeat it with `--copy-as "<name>"` and a new request id. The copy is
+private to the person, the original stays as it is, and `losses` in the answer
+says what the copy lacks. A copy refused while the person had the agent's edits
+turned off needs a new request id once they allow them again; the old one
+repeats the refusal.
+
+`slides.insert` writes several slides at once. Each takes a title, body text,
+speaker notes and one table, chart or picture. The slides become one version
+that one undo takes back. If a text does not fit its slide, the answer names
+the slide in `too_long`. `design.theme` changes the theme or its colours.
+
+A picture in a presentation (`insert.picture`, `slides.insert`) or in a Word
+document (`insert_blocks`) is `attachment:<id>`, a file attached to this chat, or
+a file in the agent's own `/output/<agent>/` or in `/crew/shared/`. `files` in
+the answer names the ones used. Another crew's or another chat's file, a link in
+the folder and a web address are refused with `source_file`. Only PNG and JPEG are taken, up to 10 MB each, and what the file
+holds is checked, not its name. Convert any other picture first. A file
+attached to the chat is refused (`document_has_more_readers`) when people who
+can't open the chat can open the document; the person can first copy it with
+**Copy to Crew shared** in Files. When only workspace owners and administrators would newly
+see it, in the person's own private document, the call answers
+`needs_confirmation` and the chat asks the person.
+JPEG photos are turned upright using EXIF orientation. Location and camera data are removed. The original file stays unchanged.
+
+```bash
+crewship agent craft call get_cell --params '{"cell":"B2"}'
+crewship agent craft call set_cell --params '{"cell":"B2","input":5}' --base 6 --request-id r-1
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only. |
+| `--params` | string | `{}` | The tool's parameters as a JSON object. |
+| `--base` | int | `0` | For a change: the version last read. |
+| `--request-id` | string | | For a change: a new id; reuse it only to retry the same change. |
+| `--confirmation` | string | | Repeat a `needs_confirmation` call with the confirmation's id. Not needed: Crewship makes the change itself once the person confirms. |
+| `--copy-as` | string | | Presentations: put the result into a new document of this name and leave this one as it is. |
+
+Uses the sidecar route `POST /craft/agent-tools` (`op: call`); the MCP tool is `craft_call`.
+
+---
+
+## `crewship agent craft undo`
+
+Undo the agent's latest Craft edit in this chat. The server saves the
+preceding document as a new version. Use the page ID and saved version from
+`crewship agent craft documents`. Omit the page ID when the run has one
+document. For Sheet cell edits, use the Sheet undo tool.
+
+```bash
+crewship agent craft undo --version 7 --request-id undo-7
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--version` | int | | Required. The saved version to undo, at least 2. |
+| `--request-id` | string | | Required. A new ID of up to 128 bytes. Reuse it only to retry the same undo. |
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin, loopback only. |
+
+The command uses `POST /craft/agent-tools` with `op: undo`. The MCP tool is `craft_undo`.
+
+---
+
+## `crewship agent inbox`
+
+List peer-to-peer messages addressed to this agent. Useful for debugging cross-agent collaboration: did the message arrive? was it read?
+
+```bash
+crewship agent inbox viktor
+crewship agent inbox viktor --filter '.[] | .from'
+```
+
+**Output columns:** WHEN, FROM (truncated to 15 chars), MESSAGE (truncated to 60 chars, newlines flattened).
+
+Backed by `GET /api/v1/agents/{id}/inbox`.
+
+---
+
+## `crewship agent inbox human`
+
+Read visible canonical human channel messages, delegated tasks you created and
+your authorized host-chat turns. Viewing this list never marks a message read
+for the agent. The argument-free agent MCP tool `inbox_read` creates the
+source-bound read receipt during an actual current run.
+
+```bash
+crewship --workspace my-workspace agent inbox human viktor --format json
+```
+
+Backed by `GET /api/v1/agents/{agentId}/human-inbox`.
+
+## `crewship agent inbox send`
+
+Send a human message through an existing workspace channel, mentioning exactly
+this agent. The agent must already be joined; this command does not widen the
+channel audience. Reuse the same client ID on retries.
+
+```bash
+crewship --workspace my-workspace agent inbox send viktor --conversation channel-id --message "Please check the build" --client-id request-1
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--conversation` | string | | Required existing channel ID. |
+| `--message` | string | | Required human message text. |
+| `--client-id` | string | | Required stable send identity; reuse for retries. |
+
+Backed by `POST /api/v1/conversations/{conversationId}/messages`.
+
+## `crewship agent inbox task`
+
+Create and start a canonical issue delegated to this agent. Existing start and
+approval gates remain in force. Creation retries reuse the same issue. If a
+start response is lost, authorized canonical readback may report existing state;
+it does not claim that the retry executed work or mark the agent read.
+
+```bash
+crewship --workspace my-workspace agent inbox task viktor --crew engineering --title "Check build" --instructions "Inspect the build output" --client-id task-1
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--crew` | string | | Required crew slug or ID. |
+| `--title` | string | | Required issue title. |
+| `--instructions` | string | | Required issue instructions. |
+| `--client-id` | string | | Required stable issue creation identity. |
+
+Backed by `POST /api/v1/crews/{crewId}/issues` and
+`POST /api/v1/crews/{crewId}/issues/{identifier}/start`.
+
+---
+
+## `crewship agent inbox read`
+
+An agent can use `crewship agent inbox read` inside its active run to read and
+acknowledge the run's host-recorded human inbox source through the local
+sidecar. It takes no source or agent selector and uses the run token already
+provided in the agent environment. The workspace must enable the
+`agent_human_inbox` feature flag.
+
+```bash
+crewship agent inbox read
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar HTTP origin. Accepts loopback addresses only. |
+
+---
+
+## `crewship agent git-log`
+
+Show the git commit log from inside the agent's container — useful for inspecting what code-writing agents have committed locally before any push.
+
+```bash
+crewship agent git-log viktor
+crewship agent git-log viktor --filter '.[] | .message'
+crewship agent git-log viktor --format json
+```
+
+Default rendering prints short hash + relative date + truncated subject line. The handler tolerates both `[...]` and `{"commits":[...]}` shapes from the server side.
+
+Backed by `GET /api/v1/agents/{id}/git-log`.
+
+### Recovery limits for incomplete runtime records
+
+Restart recovery can confirm absence when the recorded container is missing,
+stopped, or Docker reports a non-running OOM/dead container. An unavailable
+runtime or unknown provider state is not proof of absence.
+
+Legacy or incomplete run records can lack a container identity. The server
+reports that condition with the run ID and keeps the run unverified; it cannot
+safely substitute the crew's current container, which may be a replacement.
+There is currently no automatic repair or force-clear CLI for such records.
+Operators must establish the original runtime's absence before repairing its
+stored identity/state. Repeated restarts alone do not resolve missing identity.

@@ -1,0 +1,13 @@
+{
+  "id": "mcp",
+  "tests": [
+    {
+      "package": "./internal/sidecar",
+      "name": "TestMCPGateway_CallTool"
+    },
+    {
+      "package": "./internal/sidecar",
+      "name": "TestMemoryMCP_ToolsCall_WriteThenSearchIsVisible"
+    }
+  ]
+}

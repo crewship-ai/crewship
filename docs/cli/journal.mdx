@@ -1,0 +1,362 @@
+---
+title: "Journal Commands"
+description: "View the Crew Journal event stream from the command line."
+icon: "book-open"
+stability: stable
+tag: Stable
+---
+
+# crewship journal
+
+Read the [Crew Journal](/guides/crew-journal) -- the canonical append-only event stream for every observable action in the platform. Filter by crew, agent, mission, entry type, severity, actor, priority, trace, or time window.
+
+```bash
+crewship journal [flags]
+crewship journal get <entry-id>
+crewship journal count [flags]
+crewship journal priority <entry-id> --mark <marker> [--reason <text>]
+crewship journal verify
+```
+
+The top-level command is the list view. `--follow` opens an SSE connection to `/api/v1/journal/stream`, first replays recent entries, then prints new ones as they arrive (Ctrl-C exits with status 0). The CLI auto-reconnects on transient failure with bounded exponential backoff (1 s → 30 s) and threads `Last-Event-ID` so a brief disconnect resumes without dropping or duplicating entries. A refusal (401, 403 or 404 — for example a token that is not a member of the workspace) is permanent: the CLI prints the error and exits non-zero instead of reconnecting. `--follow` always prints the text line format; `--format json` does not apply to the live tail. For pretty in-browser viewing, the web UI `/journal` page is also available.
+
+A `run.recovered_stop` entry records a confirmed stop whose start was never
+recorded (`start_recorded: false`). It is audit-only: it does not represent a
+completed run, trigger automations or approvals, or add charges. Read these
+entries with `crewship journal --type run.recovered_stop`; `--follow` also
+includes them. The journal UI explains the missing start explicitly.
+
+## Flags
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--lines` | `int` | `50` | Max entries to fetch (1-500). |
+| `--crew` | `string` | | Filter by crew name, slug or ID. |
+| `--agent` | `string` | | Filter by agent name, slug or ID. |
+| `--mission` | `string` | | Filter by issue — the id or the identifier (`ENG-4`), resolved in the current workspace; an unknown reference matches nothing. |
+| `--trace-id` | `string` | | Narrow to entries whose `trace_id` column matches. Reaches ad-hoc **agent** runs only — routine runs never set it. |
+| `--run-id` | `string` | | Narrow to one run whichever engine ran it. Matches `trace_id`, `actor_id` and `payload.run_id`, so it reaches both agent runs and routine runs. Prefer this over `--trace-id`. |
+| `--type` | `string` | | Comma-separated entry types (e.g. `peer.escalation,keeper.decision`). Matched **exactly** — no prefix or glob syntax. |
+| `--exclude-type` | `string` | | Comma-separated entry types to exclude (NOT IN). Useful for hiding `container.metrics` noise. Matched exactly, same as `--type`. |
+| `--severity` | `string` | | Comma-separated severities (`info`, `notice`, `warn`, `error`). |
+| `--actor-type` | `string` | | Comma-separated actors (`agent`, `user`, `system`, `keeper`, `sidecar`, `orchestrator`). |
+| `--priority` | `string` | | Comma-separated priorities (`normal`, `high`, `pin`, `permanent`). |
+| `--query` / `-q` | `string` | | Server-side FTS5 search across `summary` + `payload`. Terms AND together in any order and the last term prefix-matches. Bounded to 200 chars. |
+| `--since` | `string` | | Time window (`1h`, `24h`, `7d`, or RFC3339). |
+| `--until` | `string` | | Inclusive upper time bound in the same formats as `--since`. Incompatible with `--follow`. |
+| `--cursor` | `string` | | Fetch older entries using the previous page’s cursor. Incompatible with `--follow`. |
+| `--follow` | `bool` | `false` | Live tail via SSE — Ctrl-C to exit, reconnects on transient failure. |
+
+Global output flags apply: `--format text|json|yaml|ndjson` (default text). Enum values for `--severity`, `--actor-type`, and `--priority` are validated client-side before the request goes out, so a typo fails fast with a list of allowed values.
+
+`--type` and `--exclude-type` are **not** validated against a list — entry types are an open set that grows with the features emitting them, and an allowlist here would reject a valid filter every time the server got ahead of the CLI. This is a deliberately different rule from `crewship automation create --event`, which IS checked against `journal.AllEntryTypes` (see the automations guide): a filter that matches nothing just returns an empty result, which is visible and cheap to notice, while a saved automation trigger that can never fire is silent — worth the risk of an allowlist trailing the server's real entry types for one surface and not the other. The one value `--type`/`--exclude-type` do refuse is a wildcard:
+
+```bash
+crewship journal --type 'approval.*'
+# invalid --type value "approval.*": wildcards are not supported — entry types are
+# matched exactly, so this filter would match nothing and return an empty result
+# that looks like 'no such events happened'.
+```
+
+Name the types instead. The catalogue below is the list. The same refusal
+applies to `crewship journal count` and to `crewship watch` — a count prints a
+bare `0` and a live tail prints nothing at all, and neither says the question
+could not be asked.
+
+### How `--query` is interpreted
+
+The query is split on whitespace and every term must be present — word order
+does not matter, so `--query 'session morgan'` and `--query 'morgan session'`
+return the same rows. The **last** term also prefix-matches, so a half-typed
+word still finds things: `--query 'morg'` reaches `morgan`. Earlier terms match
+whole words only.
+
+Every term is quoted before it reaches SQLite, so FTS5 operators typed into the
+query are literal text, not syntax. `--query 'alpha OR beta'` looks for entries
+containing all three of `alpha`, `or` and `beta` — it is not a disjunction, and
+neither `NEAR(...)`, `NOT`, `summary:x` nor a stray `"` can restructure the
+search or make it fail. Terms with no letter or digit in them (a lone `*`) are
+dropped rather than making the whole query unmatchable.
+
+The index covers `summary` and `payload` only. It never covers `entry_type`, so
+`-q` is not a way around `--type`'s exact matching.
+
+### Names, slugs and ids
+
+`--crew` and `--agent` accept whichever of the three you have: an id, the slug,
+or the display name (case-insensitive), resolved inside your workspace. A
+reference that matches nothing is left as typed and filters on the id column —
+so an id whose agent has since been deleted still reaches that agent's history,
+and a typo returns nothing rather than silently widening to the whole
+workspace. A display name shared by two agents matches both.
+
+<Note>
+  **`--run-id` or `--trace-id`?** A run id reaches the journal by three
+  doors and which one depends on the engine: agent runs stamp `trace_id`,
+  routine runs stamp `actor_id` and `payload.run_id`. `--trace-id` matches
+  only the first, so on a routine run it returns the one entry that happens
+  to carry a trace and misses the rest of the chain. `--run-id` matches all
+  three. Measured on a live routine run: 1 entry versus 19.
+</Note>
+
+## Examples
+
+```bash
+# Last 50 entries across the workspace
+crewship journal
+
+# Last 24h of a specific crew
+crewship journal --crew backend-team --since 24h
+
+# Every warn/error
+crewship journal --severity warn,error
+
+# Recent escalations and keeper decisions
+crewship journal --type peer.escalation,keeper.decision --lines 100
+
+# Mission timeline as JSON for scripting
+crewship journal --mission MIS-42 --format json
+
+# Full-text search across summary + payload
+crewship journal --query "OOMKilled" --since 24h
+crewship journal -q "ratelimit" --severity warn,error
+
+# One run's full trace, including LLM/exec/network spans
+crewship journal --trace-id <run-id>   # one AGENT run's spans
+crewship journal --run-id <run-id>     # one run, agent or routine
+
+# Hide container.metrics noise from a long timeline
+crewship journal --exclude-type container.metrics,exec.output_chunk --lines 200
+
+# Only operator-pinned entries
+crewship journal --priority pin,permanent
+
+# Live tail — print entries as they arrive (Ctrl-C to exit)
+crewship journal --follow
+crewship journal --follow --severity warn,error
+crewship journal --follow --crew backend-team
+```
+
+For free-text "did we discuss this before?" lookups across the journal, prefer `crewship recall <query>` — same backing endpoint, snippet-card rendering optimised for question-answering.
+
+## `crewship journal get`
+
+Fetch a single entry by ID. Output respects `--format` (`text`, `json`, `yaml`, `ndjson`); the text format prints the same single-line summary the list view uses, then indents the entry's `payload` and `refs` underneath so you can see the full structured detail at a glance.
+
+```bash
+crewship journal get j_a1b2c3d4
+crewship journal get j_a1b2c3d4 --format json | jq .payload
+```
+
+The endpoint is workspace-scoped — IDs from another workspace come back as `404` with the same shape as "not found" (no cross-tenant existence leak).
+
+## `crewship journal count`
+
+Count matching entries up to 10,000. The command accepts the list filters except for `--lines`, `--cursor` and `--follow`. It rejects these flags.
+
+If more than 10,000 entries match, the default output prints `10000` on stdout and warns on stderr that more entries match. With `--format json`, the result includes `"total": 10000` and `"capped": true`. Exactly 10,000 matches leave `"capped": false`.
+
+```bash
+crewship journal count
+crewship journal count --severity error --since 24h
+crewship journal count --type budget.exceeded
+crewship journal count --query "OOMKilled" --format json
+```
+
+Narrow the count by `--crew` or `--agent` (name, slug or ID), `--mission`
+(issue identifier or mission ID), `--run-id` or `--trace-id`. The `--actor-type`,
+`--priority` and `--exclude-type` filters take comma-separated values. Set
+`--until` to a relative age such as `1h` or an RFC 3339 timestamp to bound the
+other end of the window.
+
+Default text output is the bare integer for shell scripting.
+
+```bash
+if [ "$(crewship journal count --type budget.exceeded --since 1h)" -gt 0 ]; then
+  pagerduty-trigger "Budget exceeded in last hour"
+fi
+```
+
+## `crewship journal priority`
+
+Annotate one entry with a priority marker (`normal`, `high`, `pin`, `permanent`). Requires OWNER or ADMIN on the workspace. Marker affects compaction and recall — see the [Crew Journal guide](/guides/crew-journal#priority-markers) for the semantics.
+
+```bash
+crewship journal priority j_abc --mark permanent --reason "FX compliance rule"
+crewship journal priority j_abc --mark pin --reason "team playbook entry"
+crewship journal priority j_abc --mark normal
+crewship journal priority j_abc --mark high --format json
+```
+
+Text output is one line, `Entry j_abc: priority pin → high`. With `--format json` (or `yaml` / `ndjson`) the command prints the server's answer instead — `{"id": "j_abc", "priority": "high", "previous": "pin"}` — so a script can read the previous marker without parsing prose.
+
+A MEMBER is refused by the server (`API error (403): Forbidden`), and an unknown ID returns `API error (404): entry not found`; both exit non-zero.
+
+The `--mark` value is validated client-side before the request goes out. Each invocation also writes a `memory.priority_changed` audit entry to the journal carrying the previous and new priority plus the supplied reason — so the curation history is itself queryable.
+
+## `crewship journal verify`
+
+Verify the workspace's audit **hash-chain** is intact — the tamper-evidence
+check for the append-only journal. Every entry commits to its own content plus
+the hash of the preceding entry, so any after-the-fact edit, in-place reorder,
+or deletion of a middle row breaks the chain and is reported here. Requires
+OWNER or ADMIN.
+
+```bash
+crewship journal verify
+crewship journal verify --format json
+```
+
+Backed by `GET /api/v1/admin/journal/verify` (workspace-scoped, no arguments).
+On a healthy journal it prints `Journal chain OK — N entries verified, no
+tampering detected.` and exits `0`. On a broken chain it prints the first bad
+`seq`/entry and the reason, and **exits non-zero** — so you can gate a cron job
+or CI check on it:
+
+```bash
+if ! crewship journal verify; then
+  echo "AUDIT TRAIL TAMPERED — investigate immediately" >&2
+fi
+```
+
+`--format json` emits the raw result (`ok`, `count`, `broken_seq`,
+`broken_id`, `reason`, `breaks`, `repairable`) for machine consumers. See the
+[Audit Log](/security/audit#tamper-evidence-the-journal-hash-chain) page for
+the guarantee and what it does (and does not) cover.
+
+Current servers also return `continuation_verified` and `historical_status`. A valid new segment does not authenticate old history whose key
+is missing or whose integrity failed. Whole-history verification still exits
+non-zero in that case. A defect followed by authentic rows is reported with
+`continuation_verified` true and does not block new entries: as
+`historical_invalid` or `historical_unverified` when the row predates the
+keyring upgrade or the last reseal, and as `post_upgrade_invalid` when it is a
+keyring-signed row (damage since the upgrade). Audit appends check only the chain tail
+and refuse when the tail itself does not authenticate; missing keys, database contention and cancellation are
+not reported as proven tampering. After investigation, the current OWNER can
+use [`crewship audit reseal`](/cli/audit#crewship-audit-reseal) to record an
+explicit new segment without rewriting the old rows.
+
+Verification also reconciles the one committed field that is *meant* to change
+after write — entry **priority**. Setting a pin or `permanent` marker is an
+authorised action, so the chain commits to the immutable emit-time value while the
+live column is checked against its append-only change ledger. A `priority
+mismatch at seq N` reason therefore means the column was flipped **without** a
+recorded operator edit, i.e. directly in the database. Pinning an entry through
+the API or UI never breaks verification.
+
+<Note>
+Before this reconciliation existed, priority was hashed directly — so the first
+time anyone pinned an entry, `journal verify` started reporting that workspace as
+tampered forever. If you have been ignoring a persistent break, re-run after
+upgrading: a false positive from a legitimate pin is now impossible.
+</Note>
+
+### Entries with an unresolved priority
+
+Some rows come back in a separate, non-green block:
+
+```
+3 entr(y|ies) with an unresolved priority (content authentic, live priority unaccounted for):
+SEQ    ENTRY               STORED  EMITTED (proven by the keyed hash)
+86657  j_9f21…             normal  permanent
+```
+
+These are rows whose **content** the keyed hash proves authentic, but whose live
+priority the record cannot account for. The `EMITTED` column is what the entry
+was actually written with — recovered by finding the priority that reproduces
+the stored HMAC, which requires no guessing and cannot be faked without the key.
+
+There are two ways to arrive here and **the row cannot tell you which**:
+
+- the schema-v166 upgrade backfilled `priority_at_emit` on an entry that had
+  already been pinned, so a legitimate old pin now looks wrong; or
+- someone with database write access downgraded a `permanent` entry so
+  compaction would delete it, writing both columns to keep them consistent.
+
+Because the two are byte-identical, `journal verify` reports rather than
+resolves, and **exits non-zero** — the same as for a break. Compare the emitted
+value with what you expect the entry to have been marked, and treat a
+`permanent → normal` downgrade you cannot account for as an incident. Compaction
+will not delete these rows in the meantime.
+
+## `crewship keeper history`
+
+Print the append-only decision history for one Keeper request — see
+[`crewship keeper history`](/guides/keeper#api-+-cli). `crewship keeper
+requests` shows what was *decided*; `history` shows how the request got there
+(that it was `PENDING`, who caused each transition, and the exit code of any
+command an `ALLOW` ran).
+
+## `crewship journal lookup`
+
+Fetch the workspace reference table the web timeline uses to render journal cards with human-readable crew, agent, mission and people names. Useful for joining `crewship journal --format json` output against names in shell pipelines.
+
+```bash
+crewship journal lookup
+crewship journal lookup --format json
+crewship journal lookup --format json | jq '.crews[] | {id, slug, name}'
+```
+
+Backed by `GET /api/v1/journal/lookup`. The endpoint is workspace-scoped — no filter arguments. The response groups four reference lists:
+
+| Section | Fields |
+|---|---|
+| `crews` | `id`, `name`, `slug`, `icon`, `color` |
+| `agents` | `id`, `name`, `slug`, `crew_id` |
+| `missions` | `id`, `title`, `status` |
+| `people` | `id`, `name` — workspace members, so a user entry's `actor_id` reads as a name (no email) |
+
+Text mode renders each section as a short table and caps each at **50 rows** so the output stays scannable; pass `--format json` (or `yaml`) to get the full unbounded snapshot.
+
+To narrow the timeline to a single run rather than a reference table, use [`crewship journal --trace-id <run-id>`](#flags) on the list command — the two surfaces serve different jobs.
+
+## Sample output
+
+```
+2026-04-17 10:23:41  [info    ]  peer.conversation       agent       viktor → eva: "pushing hotfix"
+2026-04-17 10:24:02  [warn    ]  keeper.decision         keeper      denied production SSH (risk=8)
+2026-04-17 10:24:15  [error   ]  budget.exceeded         system      crew/day at 103.2% ($51.62 / $50.00)
+```
+
+Columns: timestamp, severity chip (color-coded — gray=info/default, cyan=notice, yellow=warn, red=error), entry type (bold), actor type, summary.
+
+## Entry type catalog
+
+See the [Crew Journal guide](/guides/crew-journal#entry-type-catalog) for the full list. Common filters:
+
+| `--type` value | When to use |
+|---|---|
+| `keeper.decision` | Every credential access decision. |
+| `peer.escalation` | Cross-agent handoffs (often tied to `approval.requested`). |
+| `budget.exceeded,budget.warning` | Cost oversight. |
+| `approval.requested,approval.granted,approval.denied,approval.timeout` | HITL audit. |
+| `approval.trust_granted,approval.trust_revoked` | Standing approvals — who disarmed which routine gate, and who took it back. |
+| `hook.fired,hook.blocked` | Lifecycle hook activity. |
+| `eval.regression_detected` | Eval surfaced regression. |
+| `run.started,run.completed,run.failed,run.cancelled,run.timeout` | Run lifecycle (`/runs` page is folded into `/journal` since PR #234). |
+
+## Parsing `--since` / `--until`
+
+Accepted formats:
+
+- Duration suffixes: `30m`, `1h`, `24h`, `7d` (the `d` suffix is handled locally; Go's `time.ParseDuration` doesn't support it).
+- RFC3339: `2026-04-17T00:00:00Z`.
+
+Both `journal` and `journal count` accept `--since` and `--until`. Use fixed
+RFC3339 timestamps for a consistent interval across pages.
+
+```bash
+crewship journal --until 2026-04-17T00:00:00Z --lines 20 --format json
+crewship journal --until 2026-04-17T00:00:00Z --lines 20 --format json --cursor "$cursor"
+```
+
+## Notes
+
+- Output is scoped to the caller's workspace automatically -- there is no way to query another workspace from the CLI.
+- When the server returns `next_cursor`, the CLI prints a quoted `--cursor` value on stderr. Copy it into the next command with the same filters, even if the current page is empty. JSON on stdout remains an array of entries.
+- For structured programmatic access prefer `--format json`.
+
+## Related
+
+- [Crew Journal guide](/guides/crew-journal).
+- [Journal API](/api-reference/journal).

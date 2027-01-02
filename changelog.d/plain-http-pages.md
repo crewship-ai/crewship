@@ -1,0 +1,1 @@
+- **Crewship works when it is opened over plain http.** On a server reached at an `http://` address other than localhost, every page failed after sign-in, because browsers leave out a function the pages relied on there.

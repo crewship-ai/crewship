@@ -1,0 +1,17 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "now",
+      "ifVersion": 0,
+      "value": {
+        "runs": 148,
+        "runs_change": 12,
+        "closed": 31,
+        "planned": 35,
+        "waiting": 3,
+        "finished": 0.939
+      }
+    }
+  ]
+}

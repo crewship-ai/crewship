@@ -1,0 +1,1 @@
+- **A queued chat message whose start is interrupted goes back to the queue.** When the server ran out of time, or the browser disconnected, right after it picked a queued message, the message could stay at Starting and hold its chat until the server restarted.

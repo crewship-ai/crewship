@@ -1,0 +1,1 @@
+- **Large uploads no longer fail on a slower connection.** Chat attachments and Files uploads may take up to 15 minutes to arrive instead of being cut off after 15 seconds, and Files hands the received file on from the server's disk.

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "title": "Site visits",
+  "lang": "en",
+  "screens": [
+    { "id": "visits", "title": "Visits", "blocks": [
+      { "id": "new-visit", "type": "form", "title": "New visit", "collection": "visits", "submit": "Save visit", "fields": [
+        { "name": "house", "label": "House", "kind": "text", "required": true },
+        { "name": "people", "label": "People", "kind": "number" }
+      ] },
+      { "id": "all-visits", "type": "table", "title": "All visits", "source": { "collection": "visits" }, "columns": [
+        { "field": "house", "label": "House" },
+        { "field": "people", "label": "People", "format": "number" }
+      ] }
+    ] }
+  ]
+}

@@ -1,0 +1,1 @@
+- **A stopped agent stays stopped (#6226).** When a person stops an agent in the middle of its work on an issue, no agent can start the issue again. A person starts it, or asks for it in a new message.

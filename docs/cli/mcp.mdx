@@ -1,0 +1,263 @@
+---
+title: "MCP"
+description: "MCP registry, audit log, and raw mcp_config_json editing for crews and agents."
+icon: "network"
+stability: stable
+tag: Stable
+---
+
+# crewship mcp
+
+`mcp` is the top-level MCP root: audit log, public registry, and the raw `mcp_config_json` blob editors that sit on crews and agents. Use `crewship integration` for the higher-level CRUD (bindings, per-tool toggles, credential plumbing); `mcp` is what you reach for when you need the raw JSON or want to inspect calls after the fact. Defined in `cmd/crewship/cmd_mcp.go`.
+
+```bash
+crewship mcp <subcommand> [flags]
+crewship crew mcp <crew-slug> [flags]
+crewship agent mcp <agent-slug> [flags]
+```
+
+<Note>
+  API management subcommands require `crewship login`. Registry browse/search don't
+  require a workspace (registry data is workspace-agnostic and the CLI strips
+  the `workspace_id` header before sending). Everything else does.
+</Note>
+
+## Local MCP server
+
+`crewship mcp serve` exposes the selected API catalog, focused workflows and guarded HTTP requests to
+AI clients over stdio. Discovery has an embedded offline fallback; execution uses the pinned CLI
+identity. See [AI clients](/cli/ai) for connection commands, all server flags, the
+bundled skill and mutation policy.
+
+## Subcommands
+
+### `mcp` root
+
+| Command | Purpose |
+| --- | --- |
+| `mcp audit list` | List recent MCP tool calls (audit log). Same data as the legacy `mcp-calls` alias. |
+| `mcp registry list` | List cached MCP registry entries (synced from the public feed). |
+| `mcp registry search <query>` | Search registry entries by name, description, or category. |
+| `mcp registry sync` | Trigger a manual sync (admin-only, 1h cooldown). |
+
+### Crew / agent JSON editing
+
+These live under `crewship crew` and `crewship agent`, registered from this file:
+
+| Command | Purpose |
+| --- | --- |
+| `crew mcp <crew-slug>` | Show, set, or clear the crew's `mcp_config_json`. |
+| `agent mcp <agent-slug>` | Show, set, or clear the agent's `mcp_config_json`. Supports `--resolved` for merged view. |
+
+Servers set this way become integrations of the crew the next time they are listed or an
+agent runs, and then show under `crewship integration`. These stay in the JSON and run
+from there; `crewship integration` does not list them:
+
+- a server with a field an integration cannot hold, such as `headers`, `httpUrl` or
+  `cwd`, or with a transport other than `stdio`, `http` or `streamable-http` (`sse`);
+- a server whose name an integration already has, or which another agent of the crew, or
+  the crew itself, uses in its JSON for a different server.
+
+An integration keeps its name. Only an OWNER or ADMIN may set a JSON server under the name
+of an existing crew or workspace integration, and that server then runs in its place.
+Anyone else gets an error for the whole JSON, even if they changed a different server in it,
+and has to ask an OWNER or ADMIN or pick another name. That includes a server they set
+themselves once it has become an integration. The other way round, only an OWNER or ADMIN
+may create an integration under the name of a server in the JSON of the crew or one of its
+agents. Names that differ only in case or in spaces around them count as the same. If the integration came later, or
+the JSON was saved before this rule, the integration runs and the run's activity names the
+JSON server that was left out. If the integration is switched off, or the agent opted out
+of it, neither of the two runs. `agent mcp --resolved` merges the JSON of the crew and the
+agent without these rules, so it can show a server the run leaves out.
+
+Values in `env` and `headers`, and the items of `args`, must be text: write
+`"PORT": "3000"`, not `"PORT": 3000`. The API refuses anything else. A server like that
+saved earlier is left out of the run, which says so and goes on with the others.
+
+<Warning>
+A value written directly into the JSON ends up in a file the agent can read. For a secret,
+write `${NAME}` and store the value as a credential of that name.
+</Warning>
+
+Only Claude Code gets the entry as written. For the other CLIs Crewship writes the command,
+arguments, `env`, URL and `headers` in their own format and leaves out everything else,
+including `cwd`.
+
+## Flags
+
+### `mcp audit list`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--limit <n>` | `50` | Max calls to return. |
+| `--since <iso>` | (unset) | Only calls newer than this ISO-8601 timestamp. |
+
+Output is the raw JSON shape — pipe through `jq` for filtering (`jq '.[] | select(.status=="error")'`).
+
+### `mcp registry list`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--limit <n>` | `50` | Max entries to return (server caps at 200). |
+| `--trust-tier <enum>` | (unset) | `anthropic`, `crewship`, or `community`. |
+| `--offset <n>` | `0` | Skip this many matches before applying the limit. |
+| `--featured` | (unset) | Only featured entries. Use `--featured=false` for non-featured entries. Omit for both. |
+
+### `mcp registry search <query>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--limit <n>` | `50` | Max results. |
+| `--trust-tier <enum>` | (unset) | `anthropic`, `crewship`, or `community`. |
+| `--offset <n>` | `0` | Skip this many matches before applying the limit. |
+| `--featured` | (unset) | Only featured entries. Use `--featured=false` for non-featured entries. Omit for both. |
+
+### `crew mcp <crew-slug>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--set <json>` | (unset) | Replace the crew's MCP config with the inline JSON. Pass `''` to clear. |
+| `--set-file <path>` | (unset) | Replace from a file. Mutually exclusive with `--set`. |
+
+With neither flag, the command runs in GET mode: it pretty-prints the current config or says `no MCP config set`.
+
+### `agent mcp <agent-slug>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--set <json>` | (unset) | Replace the agent's MCP config. Pass `''` to clear. |
+| `--set-file <path>` | (unset) | Replace from a file. Mutually exclusive with `--set`. |
+| `--resolved` | `false` | Print the full effective MCP surface: the merged blob config (crew + agent; agent keys win) plus the integration-table bindings (workspace/crew servers + agent bindings). Cannot be combined with `--set` / `--set-file`. |
+
+## JSON shape
+
+Both `crew mcp` and `agent mcp` validate the JSON before sending. It must contain an `mcpServers` object — anything else returns `JSON must contain a "mcpServers" object`. Inside, the standard MCP shape:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "/opt/crewship/mcp/github-mcp-server",
+      "args": ["stdio"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}" }
+    },
+    "jira": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/jira",
+      "headers": { "Authorization": "Bearer ${JIRA_TOKEN}" }
+    }
+  }
+}
+```
+
+For the GitHub example, set `githubMCPServer` to `true` in the devcontainer
+config and provision the crew. Configure the GitHub credential using the
+environment reference shown above. See
+[GitHub MCP server in the crew image](/guides/devcontainers#github-mcp-server-in-the-crew-image).
+
+Managed crews use a per-run home. The default npm cache for `npx` can be on a
+`noexec` mount, which prevents it from running installed commands from that
+cache. For local stdio servers, use an executable installed in the crew image.
+
+The CLI re-marshals into compact form before writing — the stored value is normalised JSON, not whatever whitespace you pasted.
+
+## Examples
+
+### Audit recent tool calls
+
+```bash
+crewship mcp audit list --limit 100
+crewship mcp audit list --since 2026-05-19T00:00:00Z | jq '.[] | select(.error != null)'
+```
+
+### Browse the registry
+
+```bash
+crewship mcp registry list --featured
+# NAME           DISPLAY            CATEGORY      TRANSPORT          TRUST       FEATURED  PACKAGE
+# github         GitHub             dev-tools     streamable-http    anthropic   yes       @modelcontextprotocol/server-github
+# linear         Linear             project-mgmt  streamable-http    crewship    yes       —
+# Total: 24
+```
+
+The `PACKAGE` column describes the registry entry. See the crew-image example
+above for the GitHub stdio launcher used in a managed crew.
+
+### Search the registry
+
+```bash
+crewship mcp registry search slack --trust-tier crewship
+crewship mcp registry search "calendar" --limit 20 --offset 20 --featured=false
+```
+
+### Trigger a manual sync (admin)
+
+```bash
+crewship mcp registry sync
+# ✓ MCP registry sync triggered.
+```
+
+<Note>
+  Admin-only, with a 1-hour cooldown. A `429` means someone synced recently.
+</Note>
+
+### Show / set a crew's config
+
+```bash
+# Show
+crewship crew mcp acme-engineering
+
+# Set inline
+crewship crew mcp acme-engineering --set '{"mcpServers":{"github":{"command":"/opt/crewship/mcp/github-mcp-server","args":["stdio"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${GITHUB_PERSONAL_ACCESS_TOKEN}"}}}}'
+
+# Set from file
+crewship crew mcp acme-engineering --set-file .mcp.json
+
+# Clear
+crewship crew mcp acme-engineering --set ''
+```
+
+The success line reports the number of servers in the updated config.
+
+### Show / set an agent's config
+
+```bash
+# Show agent-only config
+crewship agent mcp daniel
+
+# Show effective merged config (crew base + agent overrides)
+crewship agent mcp daniel --resolved
+
+# Override one server on an agent
+crewship agent mcp daniel --set-file daniel-mcp.json
+```
+
+`--resolved` prints up to two labeled sections. The first, `# Blob config
+(crews/agents.mcp_config_json):`, merges by `mcpServers.<name>` — agent keys win over
+crew keys with the same name, additive otherwise (when there are no integration
+bindings, the merged JSON prints without the section header). The second,
+`# Integration bindings (workspace/crew servers + agent bindings):`, folds in the
+integration-table cascade, one bulleted line per server, e.g.:
+
+```
+  - filesystem [crew, stdio] stdio — no credential
+  - github [agent, http] https://api.github.com/mcp — credential: gh-token
+```
+
+An agent with neither source prints
+`Agent <slug>: no MCP servers (no blob config, no integration bindings).`
+
+## Common errors
+
+- **`invalid MCP JSON: ...`** — the value didn't parse as JSON.
+- **`JSON must contain a "mcpServers" object`** — top-level key missing.
+- **`--set and --set-file are mutually exclusive`** — pick one.
+- **`--resolved cannot be combined with --set or --set-file`** — `--resolved` is a read flag.
+- **`read file <path>: ...`** — `--set-file` couldn't open the path.
+
+## See also
+
+- [`crewship integration`](/cli/integration) — higher-level bindings, credentials, per-tool toggles.
+- [`crewship crew`](/cli/crew) — full crew CRUD; `crew mcp` is registered from here.
+- [`crewship agent`](/cli/agent) — full agent CRUD; `agent mcp` is registered from here.
+- [Integrations API](/api-reference/integrations) — covers MCP registry endpoints (`GET /api/v1/mcp-registry`).

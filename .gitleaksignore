@@ -1,0 +1,226 @@
+# Crewship .gitleaksignore
+# Commit-level fingerprint allowlist for gitleaks.
+# Format: <commit-sha>:<path>:<rule-id>:<line>
+#
+# Do NOT add entries for REAL secrets — rotate the credential first.
+# Each entry below has been manually verified as a false positive.
+
+# Scrubber source contains regex patterns to DETECT private keys.
+# The regex literal itself matches gitleaks' private-key rule. Not a real key.
+11003c24d54ab4bf2bccfeff49f3f9f7c32a9916:internal/scrubber/scrubber.go:private-key:30
+
+# Wireframe HTML mockups (file already deleted on HEAD; lives only in
+# history). Both are UI mockup strings, not real credentials:
+#   - 07-agent-runs.html:128 shows the *display name* "ANTHROPIC_KEY_1"
+#     in an error row mocking a rate-limit UI.
+#   - 21-admin.html:382 hits the generic-api-key rule on the substring
+#     "APIs', 'bg-neutral-100" inside a Tailwind class concatenation.
+452b7e08804fc11d72e9a80311065c016fb5ac36:.claude/context/wireframes/07-agent-runs.html:generic-api-key:128
+452b7e08804fc11d72e9a80311065c016fb5ac36:.claude/context/wireframes/21-admin.html:generic-api-key:382
+
+# Redaction package test fixture — synthetic sk_live_ value used to
+# exercise Secret() masking on a Stripe-shaped input. The fixture was
+# already replaced with the neutral FAKEPREFIX_ prefix on HEAD (see
+# commit b6cd376a). This entry exists only because gitleaks scans
+# full branch history and still sees the original commit, which
+# would otherwise turn CI red on every PR built on top of this branch.
+# Not a real secret — Stripe key entropy is irrelevant to the test;
+# the redaction logic only looks at length.
+34996f8ccf97b62f182a8bb293c1b4ec44df2299:internal/cli/redact/redact_test.go:stripe-access-token:22
+
+# Audit notes accidentally committed in 7d57b511 (kill-seed-scripts
+# branch) and deleted in c0db46c4. The file was a captured snapshot
+# of leaked GitHub issues; the matched substrings are per-request
+# data from those issue bodies, not credentials:
+#   - line 1312: a Sec-WebSocket-Key header value. RFC 6455 requires
+#     the client to generate this per-handshake from random bytes,
+#     so the value is not a credential even before the issue was
+#     deleted.
+#   - line 1316: a /ws?token=… URL value from a session log; the
+#     underlying session was revoked when the source ended.
+# Entries here only because gitleaks scans full branch history,
+# even for files that no longer exist on HEAD.
+7d57b511af600f436f2d2a9dfb0ec12c7a546bc5:audit/leaked-issues-snapshot-2026-05-23.md:generic-api-key:1312
+7d57b511af600f436f2d2a9dfb0ec12c7a546bc5:audit/leaked-issues-snapshot-2026-05-23.md:generic-api-key:1316
+
+# Mission re-attach boot test (PR #641) — fake JWT secret in test setup,
+# same "test-secret-for-*-32ch" convention as the other server tests.
+# generic-api-key trips on entropy; manually verified not a real credential.
+1b0e41cbe8e80747f7a85f86d36da82089c107f9:internal/server/mission_reattach_boot_test.go:generic-api-key:48
+# Same finding under the pre-squash branch commit (PR #641's head before
+# squash-merge) — covers PR-branch scans and local full-history runs.
+06c261ba16f7c9683d6b2e8fb10f4df5b73cbe0d:internal/server/mission_reattach_boot_test.go:generic-api-key:48
+
+# Composio handler tests (PR #696) — a throwaway 32-byte AES key (hex) that
+# exercises credential encryption. Already removed from HEAD (built at runtime
+# via strings.Repeat in armTestEncryptionKey), but gitleaks scans full branch
+# history and still sees the literal in these two commits. Not a real secret —
+# the deterministic "0123456789abcdef"×4 test value.
+5d53262b7201743f181b7d3bc8e22a8c2cbd20a7:internal/api/composio_handler_test.go:generic-api-key:110
+5fb1efc9e308e5f1c889be57255e7fa357a3996d:internal/api/composio_handler_test.go:generic-api-key:380
+5fb1efc9e308e5f1c889be57255e7fa357a3996d:internal/api/composio_handler_test.go:generic-api-key:476
+
+# Agent-proposed credentials tests (PR #706) — a fake redaction-canary value in
+# the metadata-redaction assertion (TestCreateEscalation_CredentialProposal_RedactsAndLinks).
+# Annotated //gitleaks:allow at HEAD, but gitleaks scans full history and still
+# sees the literal in the original commit. Not a real secret — its whole purpose
+# is to assert the value gets redacted from the escalation row.
+242fdbffc9b50d36cbcfd5dd84b1e3e45a491ddf:internal/api/escalation_credential_test.go:generic-api-key:151
+
+# Package-signing key provisioning (PR #942) — the PUBLIC GPG key fingerprint
+# of the Crewship Packages signing key in SIGNING.md. A fingerprint is meant
+# to be published (users verify packages against it); generic-api-key trips
+# on the 40-hex-char entropy. HEAD reformats it in spaced GPG groups so it no
+# longer matches; this entry covers the original commit in branch history.
+c3a9bd20707c23f94fe80d40c54a4d961636a574:packaging/SIGNING.md:generic-api-key:8
+
+# PR #1387 (#1385) — token-fingerprint reap tests. `abc123def456` is a fake
+# 12-hex test fixture for a token FINGERPRINT — a one-way hash the sidecar
+# advertises on /health for orphan detection, not a secret. The lines carry
+# //gitleaks:allow at HEAD; these entries cover the original f8bbfe66 commit
+# that gitleaks still sees in a full-history scan.
+f8bbfe66789c1d410434fd40ae7e0d2d2f0e477a:internal/sidecar/proxy_health_hash_test.go:generic-api-key:51
+f8bbfe66789c1d410434fd40ae7e0d2d2f0e477a:internal/sidecar/proxy_health_hash_test.go:generic-api-key:61
+f8bbfe66789c1d410434fd40ae7e0d2d2f0e477a:internal/orchestrator/exec_sidecar_tokenfp_test.go:generic-api-key:24
+
+# PR #1401 (#1369) — journal hash-chain test derives the chain key from a FAKE
+# ENCRYPTION_KEY fixture (`test-encryption-key-…`). Not a real secret; line
+# carries //gitleaks:allow at HEAD, this covers the original commit in history.
+391253f1abf87bbfd1e8861729475be5d7c7327c:internal/journal/verify_test.go:generic-api-key:45
+
+# age's own published test vector (filippo.io/age testkit, x25519): the
+# identity of the all-0x42 scalar, used to check that keys made in the browser
+# are encoded exactly as age encodes them. Public, protects nothing.
+# Fingerprint of the squash commit that brought it to main (#3056).
+a41d725e0d02a7a806308f7fdb01af116b99d509:components/features/admin/backups/__tests__/age-key.test.ts:age-secret-key:9
+
+# Synthetic error-redaction fixture; invalid run-token format, mock transport only.
+# Pin this exception to the original historical commit, rule, path and line.
+ad01771335611d1de65a80085ee4228959998486:cmd/crewship/cmd_doc_create_test.go:generic-api-key:83
+
+# Pinned Cargo vendor checksum maps: source filenames trigger generic-api-key,
+# but matched values are SHA256 digests, not credentials. Exact staged fingerprints;
+# license-inventory.py verifies the strict manifest shape and every source digest.
+mooring/vendor/arc-swap-1.9.3/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/libc-0.2.191/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/parking_lot_core-0.9.12/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/quote-1.0.47/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/rustversion-1.0.23/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/serde_json-1.0.154/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/syn-3.0.9/.cargo-checksum.json:generic-api-key:1
+
+# Same vendored SHA256 findings in the introducing commit (history scan).
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/arc-swap-1.9.3/.cargo-checksum.json:generic-api-key:1
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/libc-0.2.191/.cargo-checksum.json:generic-api-key:1
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/parking_lot_core-0.9.12/.cargo-checksum.json:generic-api-key:1
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/quote-1.0.47/.cargo-checksum.json:generic-api-key:1
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/rustversion-1.0.23/.cargo-checksum.json:generic-api-key:1
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/serde_json-1.0.154/.cargo-checksum.json:generic-api-key:1
+a5e52eb700be14e985b892b1a87ddb6215d5e613:mooring/vendor/syn-3.0.9/.cargo-checksum.json:generic-api-key:1
+
+# Same exact checksum findings after the main-base restack.
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/arc-swap-1.9.3/.cargo-checksum.json:generic-api-key:1
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/libc-0.2.191/.cargo-checksum.json:generic-api-key:1
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/parking_lot_core-0.9.12/.cargo-checksum.json:generic-api-key:1
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/quote-1.0.47/.cargo-checksum.json:generic-api-key:1
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/rustversion-1.0.23/.cargo-checksum.json:generic-api-key:1
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/serde_json-1.0.154/.cargo-checksum.json:generic-api-key:1
+077cac2b941758220cb54b9f5b0e817f3dfc9b73:mooring/vendor/syn-3.0.9/.cargo-checksum.json:generic-api-key:1
+
+# Exact vendored-checksum fingerprints after the reviewed main restack.
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/arc-swap-1.9.3/.cargo-checksum.json:generic-api-key:1
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/libc-0.2.191/.cargo-checksum.json:generic-api-key:1
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/parking_lot_core-0.9.12/.cargo-checksum.json:generic-api-key:1
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/quote-1.0.47/.cargo-checksum.json:generic-api-key:1
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/rustversion-1.0.23/.cargo-checksum.json:generic-api-key:1
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/serde_json-1.0.154/.cargo-checksum.json:generic-api-key:1
+5eec46eb8db47efbc61dacc4e2d766ae077e17a2:mooring/vendor/syn-3.0.9/.cargo-checksum.json:generic-api-key:1
+
+# Exact historical fingerprints for owned synthetic scanner fixtures (#3995).
+# Current lines carry gitleaks:allow; no history is rewritten or path excluded.
+34e6a99b72d6b255f172124bb38897c559aeb6b3:internal/scrubber/prefilter_test.go:generic-api-key:28
+34e6a99b72d6b255f172124bb38897c559aeb6b3:internal/scrubber/prefilter_test.go:private-key:131
+# Pinned RustCrypto source checksum maps, verified by license-inventory.py.
+mooring/vendor/digest-0.10.7/.cargo-checksum.json:generic-api-key:1
+mooring/vendor/sha2-0.10.9/.cargo-checksum.json:generic-api-key:1
+
+# Exact introducing-commit fingerprints for the same source hashes.
+e40906f36fd59049a89c0bf5190c3f50b896c6ff:mooring/vendor/digest-0.10.7/.cargo-checksum.json:generic-api-key:1
+e40906f36fd59049a89c0bf5190c3f50b896c6ff:mooring/vendor/sha2-0.10.9/.cargo-checksum.json:generic-api-key:1
+
+# #5215 / #5188: exact historical redaction-fixture and replay-ID findings.
+# PAT/GCP examples have deterministic alphabet/digit construction and are used
+# only to assert scrubbing; JWT/PEM examples have malformed advertised formats.
+# The producer idempotency field is a replay ID, never authentication authority.
+# Provenance review does not assert provider issuance/revocation. Keep the
+# exceptions bound to these introducing commits, paths, rules and lines only.
+# No current-line or file-wide suppression: a future value must still fail.
+979b5096ff84fe92f28bc95775b936830902689d:internal/artifacts/data_runs_test.go:gitlab-pat:36
+979b5096ff84fe92f28bc95775b936830902689d:internal/artifacts/data_runs_test.go:gcp-api-key:37
+979b5096ff84fe92f28bc95775b936830902689d:internal/artifacts/data_runs_test.go:jwt:34
+979b5096ff84fe92f28bc95775b936830902689d:internal/artifacts/data_runs_test.go:private-key:35
+979b5096ff84fe92f28bc95775b936830902689d:internal/api/pages_artifact_data_producer_runs_test.go:generic-api-key:92
+a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:gitlab-pat:35
+a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:gcp-api-key:36
+a8fdf3bb8e16c2cad606149edeff2da498cf826a:internal/artifacts/data_runs_test.go:private-key:34
+b58556de65fe4ee6dd933b3f61563c85c11cb00d:internal/artifacts/data_runs_test.go:jwt:33
+61425160c15318d87d3fe7b91b7c603d7596c311:internal/api/pages_artifact_data_producer_runs_test.go:generic-api-key:92
+
+# Credentials v2 redaction test fixtures (internal/api/integration_secrets_v2_test.go):
+# synthetic "sk-arg-secret-…" and a hex-like URL path segment used to check that
+# args_json and MCP endpoint URLs are redacted below ADMIN. Not real secrets;
+# HEAD uses gitleaks-stopword placeholders, these entries cover the original commit.
+3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:16
+3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:19
+
+# Reply crash test (internal/server/reply_crash_recovery_test.go): a made-up JWT
+# secret of a test server; HEAD uses the value the other server tests share.
+2438eefd6f9bca4569cc623ea2e532d4fa92fcdf:internal/server/reply_crash_recovery_test.go:generic-api-key:98
+
+# K-01 canary test (internal/orchestrator/credentials_canary_k01_test.go): a
+# synthetic "K01-CANARY-…" needle the test searches for; renamed on HEAD so the
+# rule no longer matches, this pins the original commit.
+e58cce70ba92b234f6604a14b01758b1167e12e6:internal/orchestrator/credentials_canary_k01_test.go:generic-api-key:49
+
+# M-03 end-to-end login tests: synthetic "M03CANARY…" needles (a fake Codex
+# access JWT signed with the canary string, and a fake Anthropic key).
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/testdata/m03_resolve_credentials.json:jwt:24
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/credentials_m03_login_e2e_test.go:generic-api-key:30
+61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/api/credential_delivery_m03_login_test.go:generic-api-key:45
+
+# Historical synthetic CLI input, redaction example, wireframe UI labels and deployment template.
+711869127fda2d8549ec49d08cb2949c3afc58be:docs/internal/launch-audit-2026-04-29.md:aws-access-token:129
+a579b2f1faadfc91b5b4aef37bc5a0d5c129c919:.factory/context/wireframes/07-agent-runs.html:generic-api-key:128
+a579b2f1faadfc91b5b4aef37bc5a0d5c129c919:.factory/context/wireframes/21-admin.html:generic-api-key:382
+afbdad6fb551b19259d62b0654eac9f3a1fce83e:.factory/context/K8S-READINESS.md:generic-api-key:410
+cd8e54dd5a2152478eb913aa27d6a26f9af6a1e2:internal/api/integration_secrets_v2_test.go:generic-api-key:16
+f4ffa9c979c0755d260bbd7f763c1c6ba38b05d1:.factory/context/wireframes/07-agent-runs.html:generic-api-key:134
+fc537c638ed326dbfb48c5d252d751eef3fd7f1b:.factory/context/wireframes/21-admin.html:generic-api-key:382
+
+# Test fixture: a made-up heartbeat check path segment, not a credential (later commits use a plain word).
+f4016ad5d6dab61a89c5828fb7b81c5336f080c4:internal/backupplan/offsite_fetch_heartbeat_restorable_test.go:generic-api-key:124
+
+# Test fixtures of the App forms and client links: a counting request key and the word "synthetic" as a token (later commits use repeated letters).
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:cmd/crewship/cmd_page_artifact_clients_test.go:generic-api-key:23
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:cmd/crewship/cmd_page_artifact_form_test.go:generic-api-key:51
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:cmd/crewship/cmd_page_artifact_task_test.go:generic-api-key:27
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:154
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:155
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:156
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.go:generic-api-key:36
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.go:generic-api-key:40
+
+# SHA-256 digests of the GridCraft editor and engine beside a name that ended in "Key", not credentials (the next commit renames it).
+5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps.go:generic-api-key:373
+5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps_realtime_test.go:generic-api-key:58
+5f862e1d6446760a2474724ff498655d88c4f2ab:internal/server/craft_apps_realtime_test.go:generic-api-key:59
+
+# Made-up test values, not credentials: the repeated-digit ENCRYPTION_KEY, a cut-off token and a decoy token (the next commit builds them from parts).
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/api/pipeline_governance_secrets_test.go:generic-api-key:25
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/api/pipeline_governance_secrets_test.go:generic-api-key:159
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/auth/internaltoken/github_placeholder_test.go:generic-api-key:18
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/server/keeper_secrets_sec_test.go:generic-api-key:16
+1440fa93f9c3a13c8028c933729eb53545fa0911:internal/sidecar/github_broker_test.go:github-pat:22
+
+# Made-up value in a test of the memory card, which must recognise a credential.
+36f6b0b51c57cc88d80159bc6e1c51b8407328f3:components/features/chat/v5/__tests__/v5-remember-from-chat.test.tsx:generic-api-key:173

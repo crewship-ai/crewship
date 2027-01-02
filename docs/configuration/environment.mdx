@@ -1,0 +1,1089 @@
+---
+title: "Environment Variables"
+description: "Complete reference for all environment variables that configure the Crewship server, containers, auth, and integrations."
+icon: "sliders-horizontal"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
+# Environment Variables
+
+Environment variables override the corresponding YAML settings. Some settings, including `server.shutdown_timeout`, are available only in YAML. See `applyEnvOverrides` in `internal/config/config.go` for the server mappings.
+
+<Tip>
+  As of PR #446, **no env vars are required for first boot** — secrets are auto-generated and persisted. Set variables here only to override a default or hand a secret to an external manager. Jump to a group: [Server](#server) · [Container](#container) · [Storage](#storage) · [Auth](#authentication) · [Encryption](#encryption) · [Keeper](#keeper-ai-security-gatekeeper) · [CLI client](#cli-client) · [Installer](#installer).
+</Tip>
+
+## Server
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_HOST` | `0.0.0.0` | Server listen address |
+| `CREWSHIP_PORT` | `8080` | Server listen port |
+
+## Skill imports and Slides
+
+| Variable | Default | Description |
+|---|---|---|
+| `CREWSHIP_SKILLS_PRIVATE_HOSTS` | Empty | Comma-separated exact Git hosts allowed to resolve to private addresses for skill imports. An empty value clears the YAML list. |
+| `CREWSHIP_SLIDES_ENABLED` | `false` | Register the native Slides routes to initialize a presentation and read its current or earlier revisions. |
+
+## Native Craft edit lease
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CRAFT_NATIVE_ENABLED` | Unset | Without an operator profile or environment override, Admin controls each application. Applications with a package trusted by this build default to on. Explicit `false` locks all applications off. Explicit `true` locks them on. Each application still needs a compatible package. |
+| `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` | Unset | Locks agent access on or off. Otherwise Admin decides. The default is on with a trusted package or active operator profile. |
+| `CREWSHIP_CRAFT_NATIVE_EDITOR_BUNDLE_DIR` | Unset | Clean absolute directory for operator-qualified editor bundles. See [Native Craft profiles](/configuration/artifacts#native-craft-profiles). |
+| `CREWSHIP_CRAFT_NATIVE_WORD_ENGINE_REVISION` | Unset | WordCraft profile engine revision. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_CLI_PATH` | Unset | WordCraft profile absolute path to the command-line executable. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_CLI_SHA256` | Unset | WordCraft profile SHA-256 digest of the executable. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_EDITOR_BUNDLE` | Unset | WordCraft profile SHA-256 digest of the editor bundle. |
+| `CREWSHIP_CRAFT_NATIVE_WORD_EDITOR_URL` | Unset | WordCraft profile URL of the pinned editor bundle. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_ENGINE_REVISION` | Unset | GridCraft profile engine revision. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_CLI_PATH` | Unset | GridCraft profile absolute path to the command-line executable. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_CLI_SHA256` | Unset | GridCraft profile SHA-256 digest of the executable. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_EDITOR_BUNDLE` | Unset | GridCraft profile SHA-256 digest of the editor bundle. |
+| `CREWSHIP_CRAFT_NATIVE_GRID_EDITOR_URL` | Unset | GridCraft profile URL of the pinned editor bundle. |
+
+See the [native Craft lease contract](/specs/craft-native) for admission and handoff.
+
+## Word and Sheet packages
+
+A release binary carries a default package for Word and for Sheet. It may also
+trust earlier Word packages: a Word document opens only with the version that
+wrote it.
+
+The server uses the earlier packages it already has in its components
+directory. If documents need a published one that is missing there, for example
+after a container without a persistent data directory was recreated, it
+downloads that package in the background from the release that published it and
+checks it against the pin in the binary. It downloads one at a time, only
+versions a document needs, and tries again with growing delays. Until all of
+them are there, their documents do not open and no new Word document can be
+created. The server downloads no earlier package while Word is off, or when
+`CREWSHIP_CRAFT_COMPONENT_PINS`, `CREWSHIP_CRAFT_COMPONENT_URL`,
+`CREWSHIP_CRAFT_CATALOG_DIR` or `CREWSHIP_CRAFT_RETAINED_WORD_PIN` is set. Add
+it from a file then.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CRAFT_COMPONENTS_DIR` | `<data directory>/craft-components` | Where installed packages are kept (`craft_native.components_dir`). |
+| `CREWSHIP_CRAFT_COMPONENT_PINS` | the release's pins | `<application>=<version>=<manifest sha256>`, comma separated (`craft_native.component_pins`). **Replaces** the release's pins: Crewship then installs and runs the packages these pins name, including their engine and the editor code served to browsers. |
+| `CREWSHIP_CRAFT_CATALOG_DIR` | unset | Absolute directory containing `qualification.json` and the selected Craft packages (`craft_native.catalog_dir`). |
+| `CREWSHIP_CRAFT_CATALOG_SHA256` | unset | Trusted lowercase SHA-256 of that exact JSON file (`craft_native.catalog_sha256`). |
+| `CREWSHIP_CRAFT_CATALOG_APPS` | all entries | Comma-separated application IDs to take from this catalog, e.g. `gridcraft,wordcraft` (`craft_native.catalog_apps`). Other applications use their configured base pins. |
+| `CREWSHIP_CRAFT_COMPONENT_URL` | the release's download page | Where packages are downloaded from (`craft_native.component_url`), for a mirror. https, or http only to this machine. It does not change what is trusted: every package must still match a pin. |
+| `CREWSHIP_CRAFT_RETAINED_WORD_PIN` | the release's earlier Word pins | The one earlier Word package to trust, instead of the release's list, in the form `wordcraft=<version>=<manifest sha256>` (`craft_native.retained_word_pin`). Use `off` to trust none after a restart. A custom default catalog requires an explicit retained pin. |
+| `CREWSHIP_CRAFT_RETAINED_WORD_ARCHIVE` | the installed package in the component store | An absolute path to a local Word `.craftpkg` (`craft_native.retained_word_archive`). Startup verifies the archive against the retained pin before installing it. Use this for offline upgrades and restores. |
+
+Setting `CREWSHIP_CRAFT_COMPONENT_PINS` is an operator's authority, of the same
+weight as choosing which binary to run: whoever can set the server's
+environment or configuration file decides which Word and Sheet code runs. The
+server logs a warning at every start while it is set, and Admin and
+`crewship admin instance applications` show those packages as a
+**development override** instead of as installed release packages. Instance
+administrators cannot change it from Admin or the API.
+
+### Updating Craft packages independently
+
+First install a Crewship version with catalog support. For subsequent updates,
+verify the release checksums and their signature independently. Copy the
+release's `qualification.json` and selected `.craftpkg` files into an
+operator-controlled directory. Set the directory and the JSON digest from
+the verified checksums, optionally select applications, and restart Crewship.
+The digest authorizes executable code. Crewship does not check the signature
+for you. Never take the digest from an unverified download.
+
+Each package couples a browser editor with its native CLI engine. The server
+accepts catalog schema 1, protocol 1 and engine ABI 1. It checks the selected
+packages together before switching pins. On verification failure it logs the
+error and uses the configured base pins. Installed files may remain cached.
+Check the active manifests in Admin or `crewship admin instance applications`.
+Development engine overrides take precedence. Agent permissions and supported
+write operations still depend on the host version.
+
+Keep the previous directory and settings for rollback. To revert, restore
+those settings and restart. Clearing all three settings restores the base
+catalog. For Word documents tied to an earlier offline build, configure the
+retained Word pin and keep its archive before switching releases. Reverting
+packages does not revert document versions.
+
+Update Crewship itself as well when you can. A server that does not know the new
+Sheet package still opens, edits and saves Sheets with it, but the actions that
+insert or delete rows and columns are unavailable, and a Sheet next to a chat
+opens only as a preview.
+
+Crewship 0.1.0-rc.5 and earlier cannot open Sheets with a newer Sheet package.
+They can take one only through `CREWSHIP_CRAFT_COMPONENT_PINS`, and every Sheet
+then shows "The editor did not connect safely." Update Crewship first. If you
+already set the new pin, remove it and restart; the documents are unchanged.
+
+## Mooring session profile
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_MOORING_ENABLED` | `false` | Opt in to the experimental Rust-backed human session HTTP/WS profile. Disabled registers neither session route. Published releases do not include the runtime (checked in v0.1.0-rc.4 for Linux amd64), so on a server from a release this has no effect: the server starts with Mooring off, logs a warning, and Admin › Artifacts says why. Leave it off unless you built the runtime yourself. Startup also requires Linux suspend-aware timing; invalid enabled configuration, or a runtime that is present but fails verification, still stops startup. This flag does not grant Page access or qualify multiuser/agent acceptance. |
+| `CREWSHIP_MOORING_COMMANDS_ENABLED` | `false` | Enable command delivery over Mooring. Requires `CREWSHIP_MOORING_ENABLED=true`. |
+| `CREWSHIP_MOORING_DELIVERY_LEASE_MS` | `5000` | Delivery authorization lease in milliseconds. Zero selects the default; explicit nonzero values must be 1–5000. A grant is timed from sending its request, so a late reply cannot extend the horizon. This operator policy cannot grant participant authority. |
+
+See the [session transport contract](/specs/mooring-session-transport) for the
+current HTTP boundary and acceptance limitations.
+
+## IPC
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_SOCKET_PATH` | `<data dir>/crewship.sock` — `/tmp/crewship.sock` for the packaged install | Unix socket path for internal IPC. The socket follows the **resolved** data dir, which is `CREWSHIP_DATA_DIR` when set and `$HOME/.crewship` when it is not. The `/tmp/crewship.sock` literal survives for exactly one case: a data dir of `/var/lib/crewship`, which is what the deb/rpm unit pins — so a packaged install keeps the path it has always had, and two instances anywhere else get their own. If the derived path would exceed the ~100-byte `sockaddr_un` limit, the default falls back to `<tmpdir>/crewship-<hash-of-data-dir>.sock`, hashed so the fallback is still per-instance. Starting the server refuses outright if something is already listening on the socket path, rather than unlinking a running instance's socket. |
+| `CREWSHIP_MANAGED_IPC` | (unset) | Set to `1` on a containerised server (the production Compose file does) to serve the managed IPC TLS endpoint on the server's address on the internal `crewship-agents` bridge, the address Docker assigned unless `CREWSHIP_MANAGED_IPC_ADDR` pins one. Crews reach the server API and the egress relay only there. Only the exact value `1` turns it on. Startup verifies that only this server holds the address. If the setup does not fit (crews on a network other than `crewship-agents`, per-crew networks, a bridge that is not internal, another holder of the address), the server logs `managed IPC disabled` with the reason, runs without managed IPC, and `/readyz` reports `"warnings": {"managed_ipc": "disabled"}`; crews then cannot reach the server or the internet. The identity under `/data/managed-ipc` is created on first start. Read by `cmd/crewship/cmd_start.go`. |
+| `CREWSHIP_MANAGED_IPC_ADDR` | (unset — the address Docker assigned) | Optional fixed private IPv4 address for `CREWSHIP_MANAGED_IPC`. It must be the server's `ipv4_address` on `crewship-agents` and lie outside that network's `ip_range`. Read by `internal/managedipc`. |
+
+## Container
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CONTAINER_PROVIDER` | `docker` | Container provider: `docker`, `apple`, `auto` (Kubernetes provider on the v0.2 roadmap) |
+| `CREWSHIP_PREPARE_CREWS_AHEAD` | `true` | Builds the environment of crews created by onboarding, and the stock one of a new installation, before the first message. After a server start it also rebuilds, one at a time, the environments of recently used crews that the new version can no longer use. Set to `false` to turn off this preparation. Adding an agent to a crew still builds its environment. |
+| `CREWSHIP_BUILD_MAX_CONCURRENT` | `0` | Maximum simultaneous image builds across the server (1–128). Zero removes this limit. |
+| `CREWSHIP_BUILD_SCRATCH_MEMORY_MB` | `0` | Memory limit for each temporary build container in MiB (6–262144). Zero leaves it unset. |
+| `CREWSHIP_BUILD_SCRATCH_CPUS` | `0` | CPU limit for each temporary build container (0.01–512). Zero leaves it unset. |
+| `CREWSHIP_EGRESS_FENCE_CREWS` | Empty | Comma-separated crew slugs or IDs that opt into the [network egress fence](/security/container-isolation). |
+| `CREWSHIP_RUNTIME` | (unset — uses `container.default_runtime`, else `runc`) | Overrides the OCI runtime handed to Docker for crew containers (`runc`, `runsc`, `kata-runtime`, `sysbox-runc`). Wins over the YAML `container.default_runtime`. Read by `internal/provider/docker/docker_container.go`. |
+| `CREWSHIP_CONTAINER_NETWORK` | `crewship-agents` | Docker bridge network name |
+| `CREWSHIP_CONTAINER_PREFIX` | (empty) | Container name prefix for multi-instance isolation |
+| `CREWSHIP_QUOTA_HELPER_SOCKET` | (unset — quota services with volumes cannot start) | Absolute path of the root quota helper's socket, normally `/run/crewship-quota/INSTANCE/helper.sock`. Set together with `CREWSHIP_QUOTA_HELPER_NAMESPACE`; the helper installer writes both. YAML: `container.quota_helper_socket`. See [Service disk quotas](/guides/service-disk-quotas). |
+| `CREWSHIP_QUOTA_HELPER_NAMESPACE` | (unset) | Immutable identity of this Crewship database in the quota helper (letters, digits, `_`, `-`; up to 128 characters, starting with a letter or digit). Never reuse it for another database or clone. YAML: `container.quota_helper_namespace`. |
+| `CREWSHIP_RUNTIME_IMAGE` | `debian:bookworm-slim` | Default agent runtime image for crews without an explicit `runtime_image`. Any glibc-based Linux image works — Crewship bind-mounts the sidecar and entrypoint at runtime. |
+| `CREWSHIP_SIDECAR_ENABLED` | `false` | Enable sidecar proxy (`true` or `1`) |
+| `CREWSHIP_ALLOW_PRIVILEGED_CREWS` | `false` | Allow privileged crews on this server. A privileged crew can reach the host's devices, so on a rootful runtime it can gain root on the host. Without it, a crew with `"privileged": true` is refused when it is saved and when it starts, whatever its workspace allows. See [Container isolation](/security/container-isolation). |
+| `CREWSHIP_CREW_NETWORK_ALL` | (not set) | Give every crew its own Docker bridge. Not set means one shared network; `false` says so explicitly. Needs a native server with a local Docker or Podman daemon; not with the production Compose file. Turning it off restores `CREWSHIP_CREW_NETWORK_CREWS`. YAML: `container.crew_network_all`. See [Roll out per-crew networks](/security/container-isolation#roll-out-per-crew-networks). |
+| `CREWSHIP_CREW_NETWORK_CREWS` | (empty) | Comma-separated crew IDs or slugs that get their own bridge. YAML: `container.crew_network_crews`. |
+| `CREWSHIP_CREW_NETWORK_POOL` | `10.231.0.0/16` | IPv4 range crew bridges take a `/27` each from. It must not overlap a host route. YAML: `container.crew_network_pool`. |
+| `CREWSHIP_DEVCONTAINER_FEATURE_BUILDER` | (unset — automatic) | `container` keeps devcontainer feature installs in the temporary provisioning container even on a local Docker socket, for a filtering proxy exposed as a Unix socket. Read by `internal/devcontainer/imagebuilder.go`. |
+| `CREWSHIP_SIDECAR_PATH` | autodetected | Absolute host path to the `crewship-sidecar` Go binary. See [Devcontainers reference](/configuration/devcontainers#environment-variables) for autodetect order. |
+| `CREWSHIP_ENTRYPOINT_PATH` | autodetected | Absolute host path to `entrypoint.sh`. |
+| `CREWSHIP_AGENT_CLI_PATH` | autodetected | Trusted host path to the matching static Linux `crewship-agent-cli` companion. Full distributions bundle it; the runtime stages an immutable generation and verifies its actual executing digest, source commit and required commands before reporting readiness. |
+| `CREWSHIP_SKIP_SIDECAR` | (unset) | Set to `1` to bypass fail-fast autodetect (tests only — never set in production). |
+| `CREWSHIP_ALLOW_STALE_RUNTIME_IMAGE` | (unset — fail closed) | Set to `1`/`true` to let a crew container start from a **known-stale** local image — whether the registry pull failed or the pull succeeded but the local tag could not be moved onto it. See [Runtime image pinning](#runtime-image-pinning) below. |
+| `CREWSHIP_IMAGE_RECLAIM_MIN_FREE_GB` | `20` | Free space, in GiB, below which Crewship removes unused crew images and trims the build cache. The floor is the larger of this value and 20% of the volume. `0` turns reclaim off. |
+
+### Runtime image pinning
+
+Before starting a crew container, Crewship resolves the runtime image tag to an
+OCI manifest digest (a registry `HEAD`) and then pulls **that digest**, not the
+tag. A tag can be repointed between the check and the fetch; a digest cannot.
+The digest is recorded on the crew's `provisioning.step` journal entry
+(`payload.digest`, plus `payload.pinned`), stamped with the run's `trace_id`,
+so the audit trail can answer *which image produced this run*.
+
+Read it back with:
+
+```bash
+# every image a crew has started from
+crewship journal --type provisioning.step --crew <slug>
+
+# the image one specific run executed under
+crewship journal --type provisioning.step --trace-id <run-id>
+```
+
+No new endpoint or command was needed for this — the digest rides the existing
+`provisioning.step` payload, which `crewship journal` already returns.
+
+**Offline and air-gapped installs are unaffected.** When the registry cannot be
+reached at all, the digest lookup returns nothing and Crewship keeps using the
+local copy exactly as before — it just logs the local digest alongside, so even
+an offline run is attributable.
+
+**When the local image is provably stale.** This is the case that changed.
+Two different failures land a host in the same state — the registry answered
+the digest check, and the tag the container will start from resolves to a
+**different** manifest. That is provable drift, not a guess, so Crewship
+refuses to start the container rather than silently running the wrong image.
+`CREWSHIP_ALLOW_STALE_RUNTIME_IMAGE=1` is the single host-wide opt-out for
+**both** routes.
+
+*Route 1 — the pull failed.* Reaching a pull with a local copy present means the
+digest check succeeded and the local copy did not match it:
+
+```
+runtime image ghcr.io/example/runtime:latest is known-stale: the registry pull
+failed: toomanyrequests: rate limit exceeded; ghcr.io/example/runtime:latest
+resolves to sha256:bbbb… on this host while the registry names sha256:aaaa…;
+refusing to start a crew on an image the registry contradicts — re-run once the
+registry accepts the pull again (a rate limit clears on its own), or set
+CREWSHIP_ALLOW_STALE_RUNTIME_IMAGE=1 to accept the stale copy host-wide
+```
+
+The most common cause is a registry rate limit (Docker Hub answers `HEAD`
+generously and throttles blob pulls).
+
+*Route 2 — the pull succeeded but the tag could not be moved.* A digest-pinned
+pull leaves the image on disk **unnamed**, so Crewship re-creates the `repo:tag`
+alias itself. If the daemon refuses that and an older copy of the tag is still
+there, the tag keeps pointing at the old manifest and every downstream lookup —
+`ContainerCreate` included — addresses the image by tag. Crewship re-reads the
+tag before deciding, and refuses on the same terms:
+
+```
+runtime image ghcr.io/example/runtime:latest is known-stale: the pull succeeded
+but the local tag could not be moved onto the pulled manifest: conflict: cannot
+restore tag; ghcr.io/example/runtime:latest resolves to sha256:bbbb… on this
+host while the registry names sha256:aaaa…; refusing to start a crew on an
+image the registry contradicts — the pulled manifest is already on disk, name
+it with `docker tag ghcr.io/example/runtime@sha256:aaaa…
+ghcr.io/example/runtime:latest`, or re-run once the daemon accepts the re-tag,
+or set CREWSHIP_ALLOW_STALE_RUNTIME_IMAGE=1 to accept the stale copy host-wide
+```
+
+This route is the more recoverable of the two: the manifest you wanted is
+already on disk, it just has no name, which is why the error hands you the
+`docker tag` that fixes it properly. Digests are abbreviated (`sha256:aaaa…`)
+in the examples above for width — the real error prints them in full, and the
+`docker tag` line it gives you is runnable as printed.
+
+**What the opt-out does and does not relax.** With
+`CREWSHIP_ALLOW_STALE_RUNTIME_IMAGE=1` both routes proceed, log a warning naming
+both digests, and journal the **local** digest — what actually ran — with
+`payload.pinned: false`. The escape hatch relaxes *execution* only. It never
+relaxes the audit record: a `provisioning.step` row never claims a digest that
+did not run, opt-out or not.
+
+One case is deliberately left alone: if the re-tag fails and the daemon answers
+**404** for the tag afterward, there is no stale image to run and no digest to
+record. The `provisioning.step` row is still written — it just carries no
+`digest` and `pinned: false` — and the daemon's own error surfaces at container
+create, which is where it is most legible.
+
+A read-back that *fails* rather than answering 404 is not the same thing and is
+not treated as one: a timeout or a busy daemon says nothing about what the tag
+resolves to, so Crewship falls back on what it proved before the pull. If a
+local copy was present then (which is what sent it to the pull in the first
+place), the tag is still the stale one and the start is refused.
+
+Locally built devcontainer cache images (`crewship-cache:*`) exist in no
+registry and therefore have no digest. Their `provisioning.step` rows omit the
+`digest` key entirely; their provenance is the base image recorded on the
+build's own steps.
+
+### Set by Crewship inside the container
+
+These are not configuration — Crewship sets them on the crew container itself, and an agent (or a `postCreateCommand`) can read them.
+
+| Variable | Description |
+|----------|-------------|
+| `CREWSHIP_CREW_ID` | The crew's id. Set on every crew container by both providers, and the one variable the Apple provider guarantees regardless of what the devcontainer's own `containerEnv` asks for. Useful for a hook or script that needs to know which crew it is running in. |
+
+### Experimental fixed-operation broker launch environment
+
+The isolated `brokered-http-v1` prototype supplies these variables to the agent
+process through its trusted private bootstrap. They are generated for each
+attempt; operators do not configure them or create tokens themselves. Setting
+these variables in the server environment does not enable the profile. The
+prototype supports bounded, fixed HTTPS operations and remains separate from
+production dispatch and general provider/model streaming.
+
+| Variable | Supplied value | Purpose |
+|----------|----------------|---------|
+| `CREWSHIP_BROKER_URL` | `http://127.0.0.1:9121` inside the attempt's private network namespace | Base address for the attempt's local fixed-operation broker. The agent submits an authorized operation ID and bounded body. |
+| `CREWSHIP_BROKER_TOKEN` | A fresh opaque capability generated at attempt admission | Authorizes that attempt's broker calls through the `Authorization: Bearer …` request header. Retry receives a new token; current authority and lease are checked for every upstream operation. Provider credentials remain in the trusted host relay. |
+
+### Read by the sidecar inside the container
+
+These are read by the **sidecar process** in the crew container, not by `crewshipd`. They only take effect when they are present in the crew container's environment (set by whatever launches the container — nothing inside the container can change them), and none of them is set by a normal deployment.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_MEMORY_REQUIRE_GUARANTEED` | (unset — off) | `1`/`true`/`yes`/`on` makes the guaranteed memory-write profile mandatory for every agent-side write, whatever profile the caller asked for; a write the host path cannot serve is then refused (`503` / `memory_guaranteed_unavailable`) instead of being performed locally. Leave it off where agents run without a per-run capability. Read by `internal/sidecar/memory_write.go`; details in [Agent memory](/guides/agent-memory). |
+| `CREWSHIP_SIDECAR_STATE_DIR` | `/tmp/crewship-sidecar-state` | Directory of the sidecar's durable run journal (which per-run tokens are still live). The default is created `0700` under the sticky `/tmp` so the agent UID cannot unlink it; pointing it at a weaker directory drops that protection. Exists for tests. Read by `internal/sidecar/run_registry.go`; details in [Orchestration](/guides/orchestration#crewship_sidecar_state_dir). |
+| `CREWSHIP_SIDECAR_RUN_AUTHORITY` | (unset — off) | `1` makes the sidecar ask `crewshipd` whether a run is still an active attempt in the work ledger instead of trusting local evidence alone. **Must stay off** until every run producer dispatches through the ledger: today only webhook-triggered runs do, and with it on every other run is locked out of every sidecar route on its first call. Read by `internal/sidecar/run_registry.go`; details in [Orchestration](/guides/orchestration#crewship_sidecar_run_authority). |
+
+<Note>
+  `CREWSHIP_CONTAINER_PREFIX` is essential for multi-instance deployments. Without it, multiple Crewship instances will create containers with colliding names like `crewship-team-engineering`.
+</Note>
+
+## Storage
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_DATA_DIR` | `~/.crewship` | Root directory for `crewship.db`, output, chats, logs, skills, and workspace memory. Resolved by `database.DefaultDataDir` — every admin / backup / doctor / start path flows through it. |
+| `DATABASE_URL` | (unset) | Direct DSN override for `crewship admin` only. Bypasses `CREWSHIP_DATA_DIR` resolution. Use when running admin commands against a SQLite file outside the standard data-dir tree. |
+| `CREWSHIP_STORAGE_PROVIDER` | `localfs` | Storage backend. `localfs` is the only implemented provider; any other value is refused at startup rather than accepted and ignored. |
+| `CREWSHIP_STORAGE_BASE_PATH` | `/var/lib/crewship` | Base path for local file storage |
+| `CREWSHIP_STORAGE_MEMORY_ROOT` | *(unset)* | Parent directory for the workspace memory tier. Unset disables that tier and memory versioning. `crewship start` derives it from the data directory, but **only when `DATABASE_URL` is unset** — set this explicitly in any deployment that brings its own database |
+| `CREWSHIP_PAGE_PROJECTS_PATH` | *(unset)* | Protected absolute source/Git/artifact directory outside and non-overlapping with crew storage; unset disables custom Page projects. Never mount it into crews. The five `CREWSHIP_PAGE_*` variables are walked through in [Operate Pages applications](/guides/pages-apps-operations). |
+| `CREWSHIP_PAGE_BUILD_IMAGE` | *(unset: the image `crewship page enable` recorded for this release)* | Optional override of the offline Page compiler image. Unset, the server uses only the image recorded in `<CREWSHIP_PAGE_PROJECTS_PATH>/pages-build-image.json` for its own build context fingerprint, while that image keeps the recorded ID, the exact tag `crewship-pages-build:<prefix>` and the label; Pages Apps stay disabled until `crewship page enable` records one. Set, it must be a preinstalled immutable `sha256:…` image ID or `repository@sha256:…` digest and the record is not read (the Docker Compose route: `crewship page enable --image-only`). Requires the projects path; tags and automatic pulls are rejected. |
+| `CREWSHIP_PAGE_STUDIO_ORIGIN` | Falls back to `CREWSHIP_NEXTJS_URL` | Public browser origin allowed to initialize Page applications. Set explicitly behind a proxy; keep `CREWSHIP_NEXTJS_URL` on the internal API transport used by token sync and agent IPC. |
+| `CREWSHIP_PAGE_RUNTIME_ORIGIN` | *(unset: `http://127.0.0.1:<server port>` when the browser origin is `http://localhost:<port>` and the server listens on loopback or all interfaces; otherwise none)* | Dedicated HTTP(S) origin on a different site from the browser origin (`CREWSHIP_PAGE_STUDIO_ORIGIN`, falling back to `CREWSHIP_NEXTJS_URL`), e.g. `https://apps.example.net` for `https://studio.example.com`. Expose only `/api/v1/pages/runtime/bootstrap` on its proxy alias. Required to preview/publish/serve custom applications. |
+| `CREWSHIP_PAGE_RUNTIME_DEVELOPMENT_SAME_ORIGIN` | `false` | Reviewed-code development demos only. Literal `true` permits the runtime and the browser origin to be the exact same origin. Preserves sandbox/CSP/RBAC, but a stuck Page can freeze the tab the app runs in; no browser process isolation guarantee. Never enabled by a Page author. |
+| `CREWSHIP_RUN_OUTPUT_PATH` | `<data root>/run-output` at server startup | Absolute host-private directory for protected execution output on supported local Linux Docker runtimes. Never mount it into crews. YAML `storage.run_output_path: ""` disables capture; aggregate limits are configured in [YAML](/configuration/yaml-config#storage). |
+| `CREWSHIP_LOG_PATH` | `/var/log/crewship` | Path for log files |
+
+## State
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_STATE_PROVIDER` | `bbolt` | State store: `bbolt` (postgres on the v0.2 roadmap) |
+| `CREWSHIP_BOLT_PATH` | `<data dir>/state.db` — `/var/lib/crewship/state.db` for the packaged install | BoltDB file path. Same rule as `CREWSHIP_SOCKET_PATH`: it follows the resolved data dir, which is `CREWSHIP_DATA_DIR` when set and `$HOME/.crewship` when it is not, so the `/var/lib/crewship` literal is the default only for the packaged install. The bbolt file is exclusively locked by whichever process opens it, so instances must not share one. |
+
+## Public-facing URL
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_PUBLIC_URL` | (unset) | Externally-reachable base URL of the Crewship server. Required for password-recovery emails and for `/expose-port` (port-exposed agent containers). Without it the recovery email link is degraded and `/expose-port` returns `503` with a `CREWSHIP_PUBLIC_URL not set` log line. Links copied in the web app to send to others (public links, invitations, short addresses, webhook URLs, Copy link) start with it too; without it they use the address the browser has open. |
+| `CREWSHIP_PAGES_EMBED_SOURCES` | (unset) | Comma-separated `name=https://url` pairs a human has vetted as embeddable in a Pages `embed.v1` panel. Unset means embed panels are disabled and a page spec cannot declare one. A payload names one of these **names**, never a URL — the URL is resolved server-side on read, so nothing a producer pushes can point a reader's browser somewhere new. One malformed entry refuses the whole list rather than being skipped; only `https` is accepted, and a source resolving to this instance's own origin is refused. |
+
+## Origin enforcement (CORS / EnforceOrigin)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_ALLOWED_ORIGINS` | (unset — same-origin only) | Comma-separated allowlist of cross-origin `scheme://host[:port]` values that may issue state-changing requests (POST/PUT/PATCH/DELETE). Parsed by `internal/api/origin_check.go`; matched as **exact host equality** after `url.Parse` (no suffix wildcards, no IDN tricks — those previously enabled bypasses). The same allowlist now also governs **WebSocket upgrade origins** (`internal/ws/hub.go`) — required for desktop shells, whose webviews present a custom origin (Tauri: `tauri://localhost` on macOS, `http://tauri.localhost` on Windows/Linux). Required whenever the frontend is served from a different origin than the daemon (cross-origin Playwright E2E, separate `:3001` dev frontend on `nuke`-reset envs, reverse-proxy host with custom domain). `dev.sh` writes this automatically alongside `NEXTAUTH_URL`/`CREWSHIP_PORT` so the value survives `./dev.sh nuke`. Example: `CREWSHIP_ALLOWED_ORIGINS=https://app.crewship.io,https://staging.crewship.io`. |
+
+## Rate limiting & proxy trust
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_TRUSTED_PROXY_CIDRS` | (unset — only loopback `127.0.0.0/8` and `::1/128` trusted) | Comma-separated list of CIDR ranges whose `X-Forwarded-For` header the rate limiter and client-IP extractor will trust. Set this to the address(es) of your reverse proxy (nginx/Caddy/load balancer) so per-IP throttles see the real client IP. Leaving it unset means any non-loopback client presenting a forged `X-Forwarded-For` is ignored (the header is only honoured from trusted hops). Read by `internal/api/ratelimit.go`. |
+| `CREWSHIP_ENV` | (unset — treated as non-prod) | Deployment environment label. When set to `prod` or `production` (case-insensitive), the server **refuses to start** if rate limiting has been disabled, and tightens WebSocket origin enforcement. Any other value (or unset) is treated as non-production. Read by `internal/api/ratelimit.go`, `internal/ws/hub.go` and `internal/api/e2e_fixtures.go` (which refuses test fixtures outside non-prod). |
+| `CREWSHIP_RATELIMIT_DISABLED` | (unset — limiter on) | **Dev only.** Set truthy to disable the per-IP rate limiter. **Ignored in production** — when `CREWSHIP_ENV=prod`/`production` the limiter always runs regardless of this flag. Legacy alias `CREWSHIP_DISABLE_RATELIMIT` is also honoured. Read by `internal/api/ratelimit.go`. |
+| `CREWSHIP_INTERNAL_ALLOW_ANY` | (unset — network gate on) | **Dev only.** When set to the literal string `true` (strict equality — `1`/`yes` are ignored), disables the internal-IPC network gate so `X-Internal-Token` becomes the sole guard on `/api/v1/internal/*`. Only safe behind a trusted reverse proxy. Read by `internal/api/internal.go`. |
+| `CREWSHIP_INTERNAL_TRUSTED_PROXIES` | (unset — gate on the direct peer only) | Comma-separated CIDRs / IPs of reverse proxies allowed to front `/api/v1/internal/*` (#1020). When the direct peer matches, crewshipd resolves the real client from the **rightmost untrusted** `X-Forwarded-For` hop (or `X-Real-IP` if no XFF) and applies the origin gate to it; a present-but-unusable header is **refused** (fail-closed). Honored only for a trusted-peer connection (direct clients can't spoof it), **never** auto-includes private ranges, and rejects an all-zeros CIDR (`0.0.0.0/0`); configured ranges are logged at startup. **Your proxy MUST forward `X-Forwarded-For` or `X-Real-IP`** — if it forwards neither the gate falls back to the proxy IP (fail-open). Distinct from `CREWSHIP_TRUSTED_PROXY_CIDRS` (rate-limiter attribution). Prefer *not* proxying the internal surface at all — see the [internal API reference](/api-reference/internal). Read by `internal/api/internal.go`. |
+
+## Metrics
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_METRICS_TOKEN` | (unset — metrics only reachable from loopback) | Bearer token gating non-loopback access to the Prometheus `/metrics` endpoint. Loopback peers are always allowed; remote scrapers must send `Authorization: Bearer <token>`. When unset, non-loopback requests are rejected outright. Read by `internal/server/routes.go`. |
+
+## Webhooks / hooks (SSRF guard)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_HOOKS_ALLOW_PRIVATE` | (unset — private destinations blocked) | Set to `1`/`true`/`yes`/`on` to allow hook/webhook handlers to dial loopback, RFC1918, CGNAT (`100.64.0.0/10`) and IPv6 private (`fc00::/7`) addresses. Off by default so a misconfigured hook cannot reach localhost services or internal LAN hosts. Link-local and cloud metadata (`169.254.169.254`, `fd00:ec2::254`), multicast, reserved and unspecified addresses stay blocked regardless of this flag. Hook requests do not use `HTTP_PROXY`/`HTTPS_PROXY`; see `CREWSHIP_HOOKS_PROXY_URL`. Read by `internal/hooks/http.go`. |
+| `CREWSHIP_HOOKS_PROXY_URL` | (unset — hooks connect directly) | An `http://` or `https://` proxy URL that hook/webhook requests go through, for hosts where outbound traffic must use a corporate proxy. **This bypasses the resolved-address check:** the server connects only to the proxy, and the proxy resolves and reaches the hook host, so the proxy's own access rules must keep hooks off internal and metadata hosts. The scheme check, the literal-IP check on hook URLs and redirects, and the crew egress allowlist still apply. A malformed value makes hook requests fail rather than go direct. Read by `internal/hooks/http.go`. |
+| `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS` | (unset — private endpoints blocked) | Instance-level ceiling for BYO model endpoints reaching private networks. A crew's per-crew `allow_private_endpoints` opt-in only takes effect when this is also set to `1`/`true`/`yes`/`on`, so on a shared or cloud host a workspace admin cannot self-grant RFC1918/loopback egress by flipping the crew flag alone. Also gates **daemon-side OLLAMA model discovery** (`GET /api/v1/models` + set-time model validation): the daemon will only dial a workspace `ENDPOINT_URL` that resolves to a private/loopback address when this is set; link-local/metadata addresses stay hard-blocked regardless. The same ceiling gates the stored local-model credential test. It does not open OAuth discovery, OAuth token requests or the MCP connection test, which always refuse private, loopback and metadata addresses, like the MCP runtime. Read by `internal/orchestrator` (`effectiveAllowPrivateEndpoints`) and `internal/api` (`instanceAllowsPrivateEndpoints`). |
+
+## Profiling & observability
+
+These are off by default and intended for operators debugging performance.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_PPROF_ADDR` | (unset — pprof disabled) | Bind address for the Go `net/http/pprof` server (recommended: `127.0.0.1:6060`, loopback only). Exposing pprof publicly is an info-leak and DoS vector, so it stays off unless explicitly set. Read by `internal/server/server.go`. |
+| `CREWSHIP_PYROSCOPE_URL` | (unset — push profiling disabled) | Pyroscope server URL. When set, the binary continuously pushes CPU/heap/goroutine/alloc profiles. Read by `internal/server/server.go`. |
+| `CREWSHIP_PYROSCOPE_TAG_SLOT` | (hostname) | Value for the `slot` tag attached to Pyroscope profiles, used to filter the Grafana flame-graph per dev slot/instance. Falls back to the machine hostname when unset. Read by `internal/telemetry/pyroscope.go`. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | (unset — noop tracer) | Standard OpenTelemetry OTLP HTTP **base** endpoint for GenAI traces; `/v1/traces` is appended, including to a project-scoped prefix. When unset, tracing silently degrades to a no-op tracer so local dev runs without an observability stack. Read by `internal/server/server.go` / `internal/telemetry/provider.go`. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | (unset) | The full trace URL, used exactly as written and taking precedence over the base endpoint. Use it when the collector serves traces off a non-standard path. Read by `internal/telemetry/provider.go`. |
+| `CREWSHIP_SERVICE_NAME` | `crewshipd` | Overrides the OpenTelemetry `service.name` resource attribute. Set per binary (e.g. `crewship-sidecar`) or per tenant to differentiate traces. Read by `internal/telemetry/service_name.go`. |
+
+## Crash reporting (Sentry)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_SENTRY_DSN` | unset | Optional customer HTTPS DSN on the server. Requires [explicit approval](/guides/telemetry) for that destination. No built-in fallback. |
+
+## Email (password recovery)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RESEND_API_KEY` | (unset — recovery emails disabled) | Resend API key for transactional email delivery. When unset, password-recovery flows surface a "configure RESEND_API_KEY or share the reset link manually" message instead of sending. |
+| `RESEND_FROM` | (unset — required together with API key) | `From:` address used for outbound recovery emails (e.g. `Crewship <recovery@example.com>`). |
+
+## Google sign-in compatibility settings (disabled)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `GOOGLE_CLIENT_ID` | (unset) | Retained compatibility value loaded into `auth.google_client_id`. Setting it does not enable Google sign-in: its redirect and callback routes are deliberately unregistered. |
+| `GOOGLE_CLIENT_SECRET` | (unset) | Retained compatibility value paired with the client ID. Neither value enables Google sign-in, even when both are set. |
+
+The retained Google sign-in status endpoint always reports `enabled: false`,
+regardless of these settings. Credential-provider OAuth connections and the
+Gemini grant-refresh settings below are separate features, not switches for
+Crewship user sign-in.
+
+## Imported Gemini grant refresh
+
+These live server-side settings configure refresh of imported Gemini CLI
+grants. They are separate from the disabled Crewship Google sign-in settings.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_GEMINI_OAUTH_CLIENT_ID` | (unset — imported Gemini grant refresh disabled) | Server-only OAuth client ID matching the client that issued an imported Gemini CLI grant. Separate from Crewship web sign-in. Configure together with its client secret and restart the server. |
+| `CREWSHIP_GEMINI_OAUTH_CLIENT_SECRET` | (unset) | Server-only secret for that Gemini OAuth client. Never put it in browser configuration or agent credentials. Crewship does not bundle or automatically download an upstream client's identity. |
+
+## Logging
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
+| `CREWSHIP_LOG_FORMAT` | `json` | Log format: `json` or `text` |
+
+## CLI and runtime context
+
+These names are used by CLI commands, test harnesses, or the agent runtime rather than by the server's main YAML configuration. They are listed here so a deployment or script can distinguish an intentional context variable from a typo.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CHAT_ID` | (unset) | Chat/session identifier supplied to a command that resumes or inspects one conversation. |
+| `CREWSHIP_CREW_SHARED` | (unset) | Runtime marker selecting the crew-shared memory or filesystem context. |
+| `CREWSHIP_E2E_FIXTURES` | (unset) | Test-only switch (`1` or `true`) that registers the browser-test fixture routes under the `e2e` namespace — the seed door the Playwright PR gate uses to plant a `run_needs_human` inbox card without a live agent run. Ignored when `CREWSHIP_ENV` is `prod`/`production`; never set it on a real instance. |
+| `CREWSHIP_E2E_SKIP_TOKEN_PROBE` | (unset) | Test-only switch that skips the end-to-end token probe when a harness target cannot support it. |
+| `CREWSHIP_INPUT` | (unset) | Input value passed to a CLI or routine step that accepts an environment-backed input. |
+| `CREWSHIP_INPUT_PERIOD` | (unset) | Input period used by recurring routine fixtures and schedule tests. |
+| `CREWSHIP_MEMORY_SCRUBBER_MODE` | (unset) | Runtime memory-scrubber mode used when exercising memory redaction behaviour. |
+| `CREWSHIP_MEMORY_WATCHER` | (unset) | Enables the development memory watcher used by local runtime tooling. |
+| `CREWSHIP_OUTPUT_DIR` | (unset) | Output directory override for a local command or harness run. |
+| `CREWSHIP_SCRIPT_CONTROL` | (set by Crewship) | Marks every process that a routine's script starts, so that a cancel also ends what the script left running in the background. Do not set, change or remove it. |
+| `CREWSHIP_SECRETS_DIR` | (unset) | Directory override for runtime secret files in local or test environments. |
+| `CREWSHIP_TOOL_NAME` | (unset) | Tool name carried in agent execution context and diagnostics. |
+| `CREWSHIP_VAR` | (unset) | Generic fixture variable used by command and routine tests. |
+| `CREWSHIP_WORKSPACE_ID` | (unset) | Explicit workspace identifier for a CLI or harness operation when the profile has no default workspace. |
+
+## Authentication
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NEXTAUTH_SECRET` | Auto-generated on first boot | JWT signing secret for user authentication. Generated via `crypto/rand` (32 bytes → 64 hex chars) and persisted to `<dataDir>/secrets.env` on first start; subsequent boots read the file back. Explicit env vars always win, so Vault / Kubernetes secret mounts / `EnvironmentFile=` keep working unchanged. |
+| `CREWSHIP_NEXTJS_URL` | Auto-derived from port | Internal URL for self-referencing API calls |
+| `CREWSHIP_INTERNAL_TOKEN` | Auto-generated per boot | Token for sidecar-to-crewshipd IPC authentication. Generated fresh with `crypto/rand` on every start when unset (`internal/config/config.go`) — it is **not** part of the persisted `secrets.env` bootstrap, so it **rotates on each restart**. That is fine for single-binary mode (the sidecar receives the current token when it is spawned). Pin an explicit value only when multiple instances must share one IPC bus. |
+| `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` | Auto-generated on first boot | 256-bit hex HMAC key for hashing ADMIN-tier CLI tokens at rest (`cli_tokens` table). Kept separate from `ENCRYPTION_KEY` so a DB dump alone cannot offline-crack admin tokens. Bootstrapped + persisted to `<dataDir>/secrets.env` like `ENCRYPTION_KEY` (32 bytes → 64 hex chars), so the ADMIN tier works out of the box. Read via `internal/secrets/bootstrap.go`. |
+| `CREWSHIP_FORCE_SECURE_COOKIES` | (unset — off) | Set truthy to force the `Secure` flag on auth cookies even when the `X-Forwarded-Proto` header is dropped by a proxy. Set behind any HTTPS edge. Read by `internal/api/nextauth.go`. |
+| `CREWSHIP_ALLOW_SIGNUP` | `false` | Allow new user registration (`true` or `1`) |
+| `CREWSHIP_OWNER_EMAIL` | (unset) | Names the break-glass instance owner, who is always an instance administrator and cannot be removed or suspended over the API. The address is matched to one account: the exact spelling first, otherwise the one account that matches ignoring letter case. If several accounts share the address, nobody is the owner until an operator resolves it; the server logs the collision at every start. See [Instance administration](/api-reference/admin#people-and-workspaces-across-the-instance). |
+| `CREWSHIP_PUBLIC_PAGE_PASSWORD_MAX_CONCURRENT` | `0` (automatic) | Concurrent public Pages password checks in one server process. Automatic uses `max(1, min(4, GOMAXPROCS / 2))`; 1–1024 sets an explicit limit. Changes require restart. |
+| `CREWSHIP_PUBLIC_PAGE_PASSWORD_MAX_CONCURRENT_PER_TARGET` | `0` (automatic: 1) | Concurrent checks per public link, including unknown links keyed by a token hash. Must not exceed the effective global limit. No waiting queue; busy requests return 429 with `Retry-After: 1`. |
+| `CREWSHIP_BOOTSTRAP_WINDOW` | `30m` | Lifetime of the first-admin code in `bootstrap-token` under the installation data directory. Use a positive Go duration such as `5m`. Invalid or non-positive overrides are ignored. Restarting an installation without users issues a fresh code and invalidates the old one. |
+
+<Note>
+  As of PR #446 (`internal/secrets`), the three **persisted** secrets — `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, and `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` (the `managed` list in `internal/secrets/bootstrap.go`) — are bootstrapped on first start: missing values are generated with `crypto/rand`, persisted atomically to `<dataDir>/secrets.env` at mode `0600`, and re-exported into the process environment so existing `os.Getenv` call sites see them unchanged. Explicit env vars override the file; partial persistence is handled (one missing key is filled, the other valid keys are preserved). `CREWSHIP_INTERNAL_TOKEN` is handled separately — the config loader generates it per boot when unset and does **not** persist it, so it rotates on each restart. For clustered deployments, set all four explicitly via your secret manager.
+</Note>
+
+### Auto-Derived Values
+
+- `CREWSHIP_NEXTJS_URL`: If not explicitly set, defaults to `http://localhost:{CREWSHIP_PORT}`. In single-binary mode, the internal resolver calls itself on the same port.
+- `CREWSHIP_INTERNAL_TOKEN`: Generated fresh per boot by the config loader when unset; **not** persisted, so it rotates on restart. Pin it explicitly only for multi-instance IPC bus sharing.
+
+## Encryption
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ENCRYPTION_KEY` | Auto-generated on first boot | 256-bit hex-encoded AES key for credential encryption. Same auto-gen + persist path as `NEXTAUTH_SECRET` (32 bytes → 64 hex chars in `<dataDir>/secrets.env`). |
+| `ENCRYPTION_KEY_V2` | (optional) | Rotated encryption key (for key versioning) |
+| `CREWSHIP_ALLOW_PLAINTEXT_SECRETS` | `false` | **Escape hatch — leave unset.** Secret writes fail **closed**: with no usable encryption key, Crewship refuses to store the secret instead of writing plaintext. Setting this to `true` (or `1`/`yes`/`on`) restores the legacy plaintext-on-no-key behaviour, logging a `WARN` on every unprotected write. See [Encryption → No key configured](/security/encryption#no-key-configured-fail-closed). |
+
+## Composio integrations
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `COMPOSIO_API_KEY` | (unset) | **Not used.** Every workspace saves its own Composio key. When the variable is still set, the start log and `crewship doctor` say so. Revoke the key in Composio: removing the variable does not invalidate it. |
+| `COMPOSIO_ENABLED` | `false` | Has no effect since `COMPOSIO_API_KEY` is not used. Composio works in each workspace that saved its own key. |
+| `COMPOSIO_BASE_URL` | (Composio production host) | Override the Composio API host (self-host / proxy / testing). |
+| `COMPOSIO_DEFAULT_CONNECTOR` | `false` | When `true`/`1`, every agent without an explicit per-agent Composio binding inherits a workspace-wide default connector (full access to all connected apps), and legacy non-Composio MCP servers are excluded at resolve time. Behaviour switch only — never auto-enables the provider. |
+| `NEXT_PUBLIC_LEGACY_MCP_INTEGRATIONS` | (unset) | Build-time dashboard flag. `=true` restores the legacy self-hosted MCP integrations UI at `/integrations` (default is the managed Composio UI). |
+
+## Keeper (AI Security Gatekeeper)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `KEEPER_ENABLED` | `false` | Enable Keeper AI gatekeeper (`true` or `1`) |
+| `KEEPER_OLLAMA_URL` | `http://localhost:11434` | Endpoint any `ollama` provider row resolves to — the Keeper judge and every auxiliary slot set to `ollama`. It is `ProviderSpec.BaseEnv` for that row (`internal/llm/registry.go`), not a Keeper-only variable. |
+| `KEEPER_MODEL` | _(none)_ | Model for Keeper evaluations (e.g. `claude-haiku-4-5`, or an Ollama model name). No default — an enabled Keeper with an empty model fails startup validation. |
+| `ANTHROPIC_API_KEY` | _(none)_ | **Required when `KEEPER_MODEL` (or an auxiliary-model slot) names a `claude-*` model** — the server builds an Anthropic provider for it and an empty key is a hard error / `503`. Not needed for Ollama models. |
+| `OPENAI_API_KEY` | _(none)_ | **Required when an auxiliary-model slot names the `openai` provider** — the server's own OpenAI key. Same rule as `ANTHROPIC_API_KEY`: an empty key is a hard error rather than a provider that 401s on first use. These two are `ProviderSpec.KeyEnv` for their registry rows, and which one an unconfigured instance defaults to depends on which you have set — see [Multi-provider LLM configuration](/guides/multi-provider-llm). Distinct from the same-named variable injected into an **agent container** ([`crewship credential`](/cli/credential)); this one is the server's. |
+
+<Tip>
+  Setting `KEEPER_OLLAMA_URL` auto-enables Keeper (unless `KEEPER_ENABLED` is explicitly `false`). This means you only need to set the URL to activate Keeper.
+</Tip>
+
+## Credential delivery
+
+The switches default to off; turning them on is a staged rollout. They map to
+`credentials.delivery_v2`, `credentials.mcp_gateway_v1` and
+`credentials.github_broker` in the config file.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CRED_DELIVERY_V2` | `false` | Enforce credential delivery v2 (`true` or `1`). With it on, a credential that has no protected path (no sidecar proxy, no MCP gateway) and no admin-approved exception fails the run with an error naming the credential. With it off, SEALED and handle-only refusals are still enforced; every other would-be refusal is delivered as before and logged and written to the credential's audit timeline as a warning, so you can see what will stop working first. Check a crew with [`crewship crew credential-modes`](/cli/crew#crewship-crew-credential-modes) and approve exceptions with [`crewship credential exception approve`](/cli/credential#crewship-credential-exception). |
+| `CREWSHIP_MCP_GATEWAY_V1` | `false` | Route HTTP MCP servers through the sidecar MCP gateway (`true` or `1`). The agent's MCP config then holds only the sidecar URL and the per-run agent token; the sidecar adds the upstream credential, so the credential is delivered as `PROTECTED`. See [MCP gateway tool calls](/security/audit#mcp-gateway-tool-calls-what-the-audit-guarantees). |
+| `CREWSHIP_GITHUB_BROKER` | `false` | Keep GitHub tokens out of agents, for the whole server (`true` or `1`; `false` or `0`; any other value stops the server from starting). Agents get a placeholder and use `gh` and `git` through the crew sidecar, which adds the token. MCP servers and routines that would need the token itself are refused. See [GitHub tokens outside the agent](/guides/credentials#github-tokens-outside-the-agent). |
+
+## Local models (coding agents)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_LOCAL_MODEL_BASE_URL` | _(none — disabled)_ | OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp) for agents using `ollama/…` models via the OpenCode adapter. Must be reachable **from inside crew containers**, e.g. `http://host.docker.internal:11434/v1`. Distinct from `KEEPER_OLLAMA_URL`, which serves the daemon's internal Keeper layer. See [CLI adapters → Local models](/guides/cli-adapters#local-models-—-no-api-key-ollama). |
+
+## LLM Proxy
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| (YAML only) | `llm_proxy.enabled: true` | Enable LLM proxy |
+| (YAML only) | `llm_proxy.token_sync_interval: 30s` | Token sync interval |
+| (YAML only) | `llm_proxy.health_check_interval: 60s` | Health check interval |
+
+## Paymaster (Billing Modes)
+
+These variables tag every cost-ledger row written from inside an agent run. The orchestrator sets them on the agent's environment from the credential type before exec; the sidecar reads them once at startup and includes them on every `POST /api/v1/internal/cost/record` call.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_BILLING_MODE` | `metered` | `metered` (per-token \$ math) or `flat_rate` (subscription credential, marginal cost = \$0). Source: `internal/orchestrator/exec_env.go` (`exec_env.go:241,252`), `internal/sidecar/server.go:211`. |
+| `CREWSHIP_SUBSCRIPTION_PLAN` | (empty) | Display label for flat-rate credentials. Currently the orchestrator hard-codes `"Anthropic Max"` for the OAuth Claude Code path; future credential types (`"Cursor Ultra"`, `"ChatGPT Plus"`) will surface their own labels. Set when `CREWSHIP_BILLING_MODE=flat_rate`; the Paymaster surfaces it on the Subscriptions panel. Source: `internal/orchestrator/exec_env.go`, `internal/sidecar/server.go:215`. |
+
+<Note>
+  Operators do **not** set these manually for normal use. They are propagated automatically based on the credential's auth type (API key → `metered`, OAuth/subscription → `flat_rate`). They are listed here only for sidecar-image authors and tooling that intercepts the orchestrator handoff.
+</Note>
+
+See [Paymaster](/guides/paymaster) for the full billing-mode model and [Migrations](/guides/migrations) for the v62 cost-ledger schema.
+
+## Ollama (Episodic Memory + Keeper)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OLLAMA_MODELS` | `~/.ollama/models` | Directory where Ollama stores model blobs. Used by the [Keeper](/guides/keeper) gatekeeper LLM, the [Episodic memory](/guides/episodic-memory) embedder, and the [Consolidator](/guides/consolidate). On macOS dev machines this is typically pointed at an external SSD: `OLLAMA_MODELS="/Volumes/SSD 990 PRO/ollama-models"`. Set this **before** starting Ollama (`./dev.sh start` or `ollama serve`); changing it requires a restart. |
+
+## Feature toggles & runtime tuning
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_CONSOLIDATE_HITL` | (unset — off) | Set to `1`/`true`/`yes`/`on` to route the [memory consolidator](/guides/consolidate) through a human-in-the-loop approval step instead of writing directly. Read on every tick so it can be flipped without a restart. Read by `internal/consolidate/runner.go`. |
+| `CREWSHIP_PIPELINE_RUNNER` | (unset — orchestrator runner) | Selects the pipeline execution backend. Set to `llm_direct` to run pipeline steps through the in-process LLM runner instead of spawning orchestrator containers (also the automatic fallback when no container provider is available). Read by `cmd/crewship/cmd_start.go`. |
+| `CREWSHIP_PIPELINE_RESUME` | (unset — on) | Set to `off` to disable resuming interrupted pipeline runs after a server restart. Read by `cmd/crewship/cmd_start.go` / `internal/pipeline/runs.go`. |
+| `CREWSHIP_MAX_CONCURRENT_RUNS` | `8` | Caps how many agent runs execute concurrently server-wide; excess runs queue. The primary throughput / memory-protection knob for busy instances. Non-positive or unparseable values are ignored. Read by `internal/orchestrator/orchestrator.go`. |
+| `CREWSHIP_MANAGED_LAUNCH_CREWS` | (empty — legacy launch) | Comma-separated exact crew IDs selecting the static native Codex launch pilot. Read at server construction; changes require a restart. Requires a server UID other than 1001/1002 (host-native or [managed Docker overlay](/guides/install#managed-launch-in-docker)), an exact locked pin, qualified immutable revision, executable hash and supported runtime attestation. Scripts and dynamic ELF refuse the run without fallback; Claude reports an explicit A2 error. See the [managed launch contract](https://github.com/crewship-ai/crewship/blob/main/docs/specs/managed-cli-launch.md). |
+| `GITHUB_TOKEN` | (unset) | Any GitHub PAT raises the API rate-limit budget for the release probes behind `crewship self-update` / update checks. Useful on shared or CI hosts that exhaust the anonymous limit. Read by `internal/update/`. |
+| `CREWSHIP_FORECAST_RATES` | (built-in rate table) | Overrides the provider price table used by `crewship cost forecast`. Format: `Name,inPerM,outPerM;Name,inPerM,outPerM;…` (USD per million tokens). Malformed entries fall back to the defaults with a one-time stderr warning. Read by `cmd/crewship/cmd_cost_forecast.go`. |
+| `CREWSHIP_QUERY_DEPTH` | `0` | Default crew-to-crew query recursion depth when a request does not specify one. Hard-capped at `2` (deeper queries are rejected to prevent loops). Read by `internal/sidecar/query.go`. |
+| `CREWSHIP_NOTIFY_LONG_RUN` | (built-in threshold) | Threshold in **seconds** above which the CLI emits a "long run" notification for an agent run. Read by `cmd/crewship/cmd_notify.go`. |
+
+## Backup webhooks
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_BACKUP_WEBHOOK_URL` | (unset — no webhook) | URL `POST`ed on every backup completion. Read by `internal/backup/webhook.go`. |
+| `CREWSHIP_BACKUP_WEBHOOK_SECRET` | (unset) | HMAC signing key for the backup-webhook payload, so the receiver can verify authenticity. Read by `internal/backup/webhook.go`. |
+
+## Operational skip flags (dev / CI)
+
+These bypass safety or convenience behaviours. Never set them in production.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_SKIP_MIGRATION_BACKUP` | (unset) | Set to `1` to skip the pre-migration `crewship.db` snapshot. **Never in production.** Read by `internal/database/backup_pre_migrate.go`. |
+| `CREWSHIP_SKIP_UPDATE_CHECK` | (unset) | Set to `1` to skip the daily "new version available" probe **and** the once-per-process CLI↔server version-skew warning. Read by `internal/update/check.go` and `internal/cli/version_skew.go`. |
+| `CREWSHIP_SKIP_SIGNATURE_VERIFY` | (unset — gate on) | Set to `1` to skip the Sigstore/cosign signature verification of `checksums.txt` during `crewship self-update` (prints a loud warning). Only for air-gapped mirrors or forks whose releases sign under a different workflow identity. Read by `internal/update/selfupdate.go`. |
+| `CREWSHIP_SKIP_SIDECAR` | (unset) | Set to `1` to bypass fail-fast sidecar autodetect (tests / container-less runs only). Also documented under [Container](#container). Read by `internal/config/config.go`. |
+
+## License
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_LICENSE_FILE` | (empty) | Path to license file |
+
+## Seed Data
+
+These variables are used by the `./dev.sh seed` command:
+
+| Variable | Description |
+|----------|-------------|
+| `SEED_CODEX_AUTH_FILE` | Absolute path to a private Codex `auth.json` (ChatGPT subscription login; mode `0600`, kept outside the repo). When set — or when `crewship seed --codex-auth-file` is passed, which overrides it — the seed converts the demo agents to `CODEX_CLI` and seeds an OpenAI `PROVIDER_LOGIN` instead of the Anthropic key. Only the path belongs in the environment, never the JSON (see [the seed CLI docs](/cli/seed)) |
+| `SEED_ANTHROPIC_API_KEY` | Anthropic API key or OAuth token for demo agents |
+| `SEED_GITHUB_TOKEN` | GitHub token (read-only: `actions:read` + repository read) seeded as a workspace `GH_TOKEN` for every agent, mounted so the in-container `gh` CLI reads it directly. The legacy CI-watch/docs-drift packs (no longer installed by the default seed; `seed verify --pack` selects them) use it as their environment gate — without it `crewship seed verify --pack` reports them as skipped |
+| `SEED_GOOGLE_EMAIL` | Google email for seed Google credential |
+| `SEED_GOOGLE_PASSWORD` | Google password for seed Google credential |
+| `SEED_LINEAR_OAUTH_ACCESS_TOKEN` | Optional Linear OAuth integration: an access token, or the client ID + secret pair below, seeds an OAuth credential for the `linear` MCP integration |
+| `SEED_LINEAR_OAUTH_CLIENT_ID` | Linear OAuth client ID (used with `SEED_LINEAR_OAUTH_CLIENT_SECRET` when no access token is set) |
+| `SEED_LINEAR_OAUTH_CLIENT_SECRET` | Linear OAuth client secret paired with `SEED_LINEAR_OAUTH_CLIENT_ID` |
+| `SEED_GOOGLE_OAUTH_ACCESS_TOKEN` | Optional Google OAuth integration: an access token, or the client ID + secret pair below, seeds an OAuth credential for the `google-workspace` MCP integration (Mail, Calendar, Drive scopes) |
+| `SEED_GOOGLE_OAUTH_CLIENT_ID` | Google OAuth client ID (used with `SEED_GOOGLE_OAUTH_CLIENT_SECRET` when no access token is set) |
+| `SEED_GOOGLE_OAUTH_CLIENT_SECRET` | Google OAuth client secret paired with `SEED_GOOGLE_OAUTH_CLIENT_ID` |
+| `SEED_OLLAMA_ENDPOINT` | Ollama API URL for the opt-in local-ai crew (`CREWSHIP_SEED_OLLAMA=1`); defaults to `http://host.docker.internal:11434/v1`. A private address, so the server must run with `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=1` for the seeded endpoint to be usable |
+| `CREWSHIP_SEED_VERIFY_GITHUB_API` | Base URL `crewship seed verify` reads GitHub from for its independent check of the CI probe (default `https://api.github.com`); the acceptance tests point it at a stub |
+
+## Container Runtime
+
+| Variable | Description |
+|----------|-------------|
+| `DOCKER_HOST` | Docker socket override (e.g., `unix:///var/run/docker.sock`) |
+
+The Docker provider checks `DOCKER_HOST` first, then auto-detects from candidate socket paths.
+
+## Idle runtime retention and cache eviction
+
+Idle container retention is opt-in and preserves volumes and host data.
+Owned image collection is experimental and off by default on Docker. See [the lifecycle contract](https://github.com/crewship-ai/crewship/blob/main/docs/specs/container-cleanup.md).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_IDLE_RUNTIME_RETENTION_DAYS` | `0` (off) | Remove this installation's stopped runtime containers of live crews after this many days stopped. Unknown stop times, volumes, host data and service containers stay. |
+| `CREWSHIP_IMAGE_GC` | off | Set to `true` or `1` to opt into owned image collection on a Docker daemon dedicated to one Crewship installation. Keeps current selections, one previous immutable selection per crew and every container source image; removes unused own crew/feature images older than 24 hours. Legacy unlabelled images and shared BuildKit cache are excluded. |
+| `CREWSHIP_CACHE_EVICTION` | deprecated | Deprecated explicit opt-in alias for owned collection, with a warning; no independent image sweeper. An explicit `CREWSHIP_IMAGE_GC` value takes precedence. |
+
+## Devcontainer Cache GC
+
+Temporary provisioning containers orphaned by a crash are removed after one
+hour, matched by both their `crewship-provision-*` name and provision label.
+The image collector runs at startup and every 30 minutes, skips active image
+acquisition/publication/restore and retains artifacts on incomplete evidence.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_BUILD_MIN_FREE_GB` | `4` | Free space, in whole GiB, that Docker's storage must have before a crew image build starts. `0` turns this check off. Applies only where the server can measure Docker's storage; see [Storage check before a build](/configuration/devcontainers#storage-check-before-a-build). |
+| `CREWSHIP_CACHE_GC_AUTODELETE` | unset (legacy log-only) | Explicitly delete unlabelled historical cache/feature images and known untagged revision artifacts beyond the old five-minute age floor. Labelled images belong to the owned collector instead. |
+
+During an explicit Docker feature rebuild, Crewship generates the internal
+Dockerfile build argument `CREWSHIP_AGENT_CLI_REBUILD` before the first
+catalog feature that installs an agent CLI. Its varying value invalidates
+that layer and the layers after it. With no recognized CLI feature, the
+explicit build uses the builder's no-cache mode. Operators request a rebuild
+through Crewship and do not set this build argument themselves.
+
+Leave the legacy switch unset on shared Docker daemons: another installation's
+legacy selections are invisible. Owned collection checks local ownership, but copied/restored selections can still borrow another installation's artifact. Keep automatic deletion off on shared daemons.
+It does not clean global BuildKit cache or remove volumes, backups or base images.
+Apple Containers image collection remains unsupported.
+
+## CLI client
+
+These configure the `crewship` CLI on a developer/operator machine (not the server). They override values in `~/.crewship/cli-config.yaml`. Resolution order and parsing live in `internal/cli/config.go`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_SERVER` | `http://localhost:8080` | Base URL of the Crewship server the CLI talks to. Takes precedence over `server:` in the config file, but loses to a per-command `--server` flag. |
+| `CREWSHIP_CONFIG` | `~/.crewship/cli-config.yaml` | Path to the CLI config file. Pin it to a per-instance path when running multiple clones on the same machine so their sessions don't clobber each other. |
+| `CREWSHIP_WORKSPACE` | (unset) | Default workspace ID/slug for commands that take one. |
+| `CREWSHIP_DEFAULT_AGENT` | (unset) | Default agent the CLI targets when a command omits an explicit agent. |
+| `CREWSHIP_TOKEN` | (unset) | Explicit CLI auth token — short-circuits the stored login entirely. The way to authenticate in CI or from an agent without a `crewship login` session. |
+| `CREWSHIP_PROFILE` | (unset) | Select a named server profile from `cli-config.yaml` (`servers:` map). Resolution: `--profile` flag → this var → `directory_profiles` match → `current`. Manage with `crewship server`. |
+| `CREWSHIP_HTTP_TIMEOUT` | `30` | CLI per-request timeout in **seconds**. Raise on slow links or long-running server calls. |
+| `CREWSHIP_ALLOW_SERVER_MISMATCH` | (unset) | Set to `1` to allow sending the stored auth token to a `--server` host different from the one it was issued for (normally refused as a token-leak guard). Same as the `--server-allow-mismatch` flag. |
+| `CREWSHIP_NO_SLUG_CACHE` | (unset — cache on) | Set to `1` to disable the workspace slug→ID disk cache (`~/.crewship/cache/workspace_slugs.json`, 15-minute TTL). The cache saves one `/workspaces` preflight round-trip per invocation when `--workspace` is a slug; disable it if you delete and recreate workspaces under the same slug in rapid succession. Read by `internal/cli/slugcache.go`. |
+
+## Installer
+
+Read by `scripts/install.sh` (the `curl … | bash` install path), not by the running server.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_VERSION` | (latest stable release) | Pin a specific release tag, e.g. `v0.1.0-beta.1`, instead of the latest stable. |
+| `CREWSHIP_INSTALL_DIR` | auto (`$XDG_BIN_HOME` / `$HOME/.local/bin`, else `/usr/local/bin`) | Override the directory the binary is installed into. |
+| `CREWSHIP_SKIP_VERIFY` | `0` | Set to `1` to skip checksum verification of the downloaded binary (not recommended). |
+
+## Complete Example
+
+```bash
+# Secrets — optional: auto-generated on first boot and persisted to
+# <dataDir>/secrets.env. Set these explicitly only when an external
+# secret manager owns them (Vault, k8s secret, systemd EnvironmentFile).
+# ENCRYPTION_KEY=a1b2c3d4e5f6...  # 64 hex chars
+# NEXTAUTH_SECRET=your-jwt-secret
+
+# Server
+CREWSHIP_HOST=0.0.0.0
+CREWSHIP_PORT=8080
+
+# Container
+CREWSHIP_CONTAINER_PROVIDER=docker
+CREWSHIP_SIDECAR_ENABLED=true
+CREWSHIP_RUNTIME_IMAGE=debian:bookworm-slim
+# CREWSHIP_SIDECAR_PATH and CREWSHIP_ENTRYPOINT_PATH are normally autodetected:
+# the release tar.gz/installer ships them next to crewship, Homebrew under
+# libexec, and a source build emits them via `make build:sidecar`. Override only
+# when running from an unusual layout.
+# CREWSHIP_SIDECAR_PATH=/opt/crewship/crewship-sidecar
+# CREWSHIP_ENTRYPOINT_PATH=/opt/crewship/entrypoint.sh
+
+# Auth
+CREWSHIP_ALLOW_SIGNUP=true
+
+# Keeper (optional)
+KEEPER_OLLAMA_URL=http://localhost:11434
+KEEPER_MODEL=claude-haiku-4-5
+
+# Logging
+CREWSHIP_LOG_LEVEL=info
+CREWSHIP_LOG_FORMAT=json
+```
+
+## Validation
+
+The config is validated at startup (`Config.Validate`). These constraints are enforced:
+
+| Field | Constraint |
+|-------|-----------|
+| `server.port` | 1-65535 |
+| `ipc.socket_path` | Non-empty |
+| `container.provider` | `docker`, `apple`, or `auto` |
+| `storage.provider` | `localfs` |
+| `state.provider` | `bbolt` |
+| `container.default_runtime` | `runc`, `runsc`, `kata-runtime`, or `sysbox-runc` (if set) |
+| `auth.nextjs_url` | Non-empty |
+
+## Private document engine
+
+The document foundation is disabled by default. `CREWSHIP_DOCUMENTS_ENABLED`
+enables its private Go persistence authority. Set
+`CREWSHIP_DOCUMENTS_AUTHORITY_SOCKET` to the private authority socket path,
+`CREWSHIP_DOCUMENTS_SERVICE_SOCKET` to the engine socket path, and
+`CREWSHIP_DOCUMENTS_SERVICE_TOKEN_FILE` to the service credential file path.
+Use distinct, clean absolute paths of at most 100 bytes. The credential file
+must be a regular file with mode `0600`; configure its path rather
+than putting its contents into an environment variable. Invalid enabled
+configuration or an authority startup failure prevents server startup.
+
+`CREWSHIP_DOCUMENTS_MAX_DOCUMENTS_PER_WORKSPACE` limits stored documents per
+workspace; zero selects the default of 128.
+`CREWSHIP_DOCUMENTS_MAX_OPERATIONS_PER_WINDOW` limits new operations per document;
+zero selects 10,000. `CREWSHIP_DOCUMENTS_OPERATION_WINDOW_SECONDS` selects the
+rolling admission window; zero selects 600 seconds and the maximum is 86,400.
+These limits preserve confirmed receipts and history. Exact retries retain their
+original operation identity; a temporary admission refusal does not erase them.
+
+### Experimental offline workbook engine
+
+`CREWSHIP_GRIDCRAFT_ENABLED` enables the experimental personal workbook API and
+agent tools; default `false`. Only `true` or `1` enables it. Activation requires
+independent qualification of a persistent operator-pinned worker. Set
+`CREWSHIP_GRIDCRAFT_SERVICE_SOCKET` to its clean absolute private Unix socket
+path and `CREWSHIP_GRIDCRAFT_SERVICE_TOKEN_FILE` to its regular mode-0600 secret
+file. These paths must differ and fit within 100 bytes. The application never
+launches containers or falls back to an unsandboxed executable.
+`CREWSHIP_GRIDCRAFT_EDITOR_ENABLED` enables live workbook editing (editor
+sessions, cell edits and the commits feed); default `false`, only `true` or `1`
+enables it, and it requires `CREWSHIP_GRIDCRAFT_ENABLED`. Each workspace must
+also turn on the feature flag `gridcraft_editor`, which is off by default and
+can be switched off again without a restart.
+See [workbook commands](/cli/workbook) for scope and request contracts.
+
+The worker process (`crewship-gridcraft-worker`, inside its own container)
+reads its own limits; out-of-range values stop it at startup:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_GRIDCRAFT_WORKER_CAPACITY` | `2` | Concurrent candidates per worker, 1 to 8. The default fits the documented container profile (256 MiB, 32 PIDs); a higher value needs the larger profile. |
+| `CREWSHIP_GRIDCRAFT_ENGINE_MEMORY_MIB` | `256` | Address-space limit of each engine process in MiB, 64 to 4096. |
+| `CREWSHIP_GRIDCRAFT_ENGINE_FILE_MIB` | `4` | Largest file an engine process may write, in MiB, 2 to 32. |
+| `CREWSHIP_GRIDCRAFT_ENGINE_CPU_SECONDS` | `15` | CPU seconds per engine process, 1 to 20 (below the 20 s candidate timeout). |
+
+`CREWSHIP_GRIDCRAFT_TEST_BARRIER_DIR` and `CREWSHIP_GRIDCRAFT_TEST_BARRIER_SLOT`
+exist only in test builds (build tag `crewship_testbarrier`): the private
+directory for the commit barrier's park/release files and the development slot
+it is limited to. Release builds ignore both, and the release pipeline refuses
+a binary that contains the barrier.
+
+#### Embedded workbook editor origin
+
+The browser workbook editor is third-party code. It runs only in a sandboxed
+iframe with an opaque origin, holds no Crewship credential and is served only
+from operator-pinned bundles. All of it is off by default.
+
+**Zero-config default.** With the editor enabled and no
+`CREWSHIP_EDITOR_RUNTIME_ORIGIN`, Crewship serves the editor on the Studio
+origin under `/_editor/b/<digest>/` (see [Same-host mode](#same-host-mode)).
+No origin has to be configured: the editor follows the origin each browser
+request reaches. No DNS record, certificate or extra proxy route is needed. A
+dedicated origin is optional hardening on top.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_GRIDCRAFT_EDITOR_ENABLED` | `false` | Literal `true` or `1` serves the editor. Requires `CREWSHIP_GRIDCRAFT_ENABLED`. |
+| `CREWSHIP_EDITOR_RUNTIME_ORIGIN` | *(unset: same-host mode)* | Optional hardening. HTTPS origin of a dedicated editor host, e.g. `https://editor.example.org` for `https://studio.example.test`. Its host must be a subdomain (not an apex, no trailing dot), must differ from the Studio host and the Page runtime host and must not be a parent of either, and it must not appear in `CREWSHIP_ALLOWED_ORIGINS`. Once set, that host (any case, port or trailing dot) serves only editor bundles: the API, the UI and probes return 404 there, even while the editor is disabled. |
+| `CREWSHIP_EDITOR_RUNTIME_DEVELOPMENT_SAME_SITE` | `false` | Literal `true` permits a dedicated origin on a sibling subdomain of Studio (`https://editor.example.test`). Without it a dedicated origin must be on a different site. The origin itself is never shared with Studio. Refused without `CREWSHIP_EDITOR_RUNTIME_ORIGIN`. |
+| `CREWSHIP_GRIDCRAFT_EDITOR_BUNDLE_DIR` | *(unset)* | Clean absolute directory holding one `<digest>/` directory per bundle, each with a `manifest.json` (`{"files":{"<path>":"<sha256>"}}`) that lists `index.html`. |
+| `CREWSHIP_GRIDCRAFT_EDITOR_BUNDLES` | *(unset)* | Comma-separated allowlist (at most 4) of lowercase hex SHA-256 digests of each bundle's exact `manifest.json` bytes. The manifest pins every file, so the digest pins the whole bundle. Removing a digest stops serving it after restart. |
+
+At startup each allowlisted bundle is read once: `manifest.json` must hash to
+the pin and every file must match its manifest digest. The manifest is decoded
+strictly: only the exact, case-sensitive keys `files`, `source_commit` and
+`toolchain`, no duplicate keys at any level, string digests and nothing after
+the object. A symlink as a bundle
+file and paths that leave the bundle directory are refused; content is checked
+by hash either way. A bundle that references the WebRTC API
+(`RTCPeerConnection`, `RTCDataChannel` and the other `RTC*` transport
+interfaces) in a script, wasm, HTML, JSON or SVG file is refused as well: see
+the `webrtc` note below. A bundle that fails is not served and the error is logged.
+Files are served from memory at `/b/<digest>/<path>`.
+
+The editor document runs **sandboxed**: its policy ends in
+`sandbox allow-scripts`, so it has an opaque origin. Even on a sibling
+subdomain of Studio it cannot read or set cookies, use storage, navigate the top
+window, open popups or submit forms. Because of the opaque origin, sources name
+the editor origin explicitly rather than `'self'`. Every request from that
+document is cross-origin, so assets are sent with
+`Access-Control-Allow-Origin: *` for CORS loads and
+`Cross-Origin-Resource-Policy: cross-origin` for no-cors loads such as a
+stylesheet `<link>`, an `<img>` or a classic `<script src>`; never with
+credentials (the bundle is public, constant code). Inline scripts in `index.html`, such as a Trunk module
+bootstrap, are allowed only by their SHA-256 hash, computed from the verified
+file; there is no `'unsafe-inline'` script. Every response carries:
+
+```
+Content-Security-Policy: default-src 'none'; script-src <editor origin> 'wasm-unsafe-eval' [inline script hashes, index.html only]; style-src <editor origin> 'unsafe-inline'; img-src <editor origin> data: blob:; font-src <editor origin>; connect-src <editor origin>; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors <Studio origin>; webrtc 'block'; sandbox allow-scripts
+Cross-Origin-Resource-Policy: same-origin               (index.html and errors)
+Cross-Origin-Resource-Policy: cross-origin              (other files)
+Cross-Origin-Opener-Policy: same-origin
+Origin-Agent-Cluster: ?1
+Referrer-Policy: no-referrer
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000              (same-host mode: Studio's value, max-age=31536000; includeSubDomains)
+Permissions-Policy: camera=(), microphone=(), geolocation=(), clipboard-read=(), usb=(), serial=(), hid=()
+Cache-Control: no-store                                  (index.html)
+Cache-Control: public, max-age=31536000, immutable      (other files, with Access-Control-Allow-Origin: *; same-host mode: private)
+```
+
+The editor origin keeps camera and microphone denied even though Studio's own pages allow them for dictation and capture (`camera=(self), microphone=(self)`): a workbook bundle is untrusted content.
+
+WebRTC is a network channel that `connect-src` does not govern, and the iframe
+sandbox does not block `RTCPeerConnection`. The policy carries
+`webrtc 'block'`, but Chromium does not enforce that directive yet, so a
+qualified bundle must not use WebRTC; bundles that name its API are refused at
+load. This is a qualification check against a supplier bundle that uses
+WebRTC, not a boundary against deliberately obfuscated code.
+
+Keep `Cross-Origin-Resource-Policy: same-origin` on the document: under
+Studio's `Cross-Origin-Embedder-Policy: credentialless` it means the editor can
+be framed only through a `credentialless` iframe.
+
+The host iframe must be exactly
+`<iframe sandbox="allow-scripts" credentialless referrerpolicy="no-referrer" …>`,
+never with `allow-same-origin`. The server's sandbox applies to the editor
+document only; if the frame navigates itself to another URL, only the iframe
+attribute applies. When Studio's `frame-src` includes Studio's own origin
+(for example a same-origin Page runtime), `allow-same-origin` would let such a
+navigation land in the Studio origin and read the host page. `'wasm-unsafe-eval'` is granted
+only on the editor origin. The editor never sets cookies; a dedicated host
+never reads them, and in same-host mode only their names are read.
+
+While the editor is enabled, Studio adds the editor origin to `frame-src` of
+every UI document. The UI routes on the client, so a policy scoped to one route
+would not follow navigation. Only this one origin is added, and `frame-src`
+controls what Studio frames, not who may frame Studio.
+
+##### Same-host mode
+
+Without `CREWSHIP_EDITOR_RUNTIME_ORIGIN`, an enabled editor is served at
+`<Studio origin>/_editor/b/<digest>/<path>` with the headers above, where every
+`<editor origin>` source is the bundle path `<Studio origin>/_editor/b/`, never
+the bare Studio origin. Studio's `frame-src` likewise names only that path.
+The host page frames the editor by that path (`/_editor/b/<digest>/index.html`),
+resolved against its own origin.
+
+**Which Studio origin.** Nothing needs to be configured. The `<Studio origin>`
+of each response is the one the request reached: its `Host` header, and
+`https` when the connection is TLS or a trusted proxy
+(`CREWSHIP_TRUSTED_PROXY_CIDRS`, loopback by default) sends
+`X-Forwarded-Proto: https`, otherwise `http`. A CSP source with `http` also
+matches the `https` URL of the same host, so a proxy that ends TLS without
+being trusted still gets a working policy. A `Host` that a CSP source cannot
+name (no valid DNS name or IPv4 address, an IPv6 literal, a bad port) gets
+`400` on the editor path and no editor in `frame-src`; requests on the Page
+runtime origin get `421`. Studio documents whose policy names the request's
+origin are sent with `private` added to their `Cache-Control` (HTML keeps its
+`no-cache, must-revalidate`), so no shared cache serves one host's policy to
+another; the editor's own responses are `no-store` or `private` already.
+
+When `CREWSHIP_PAGE_STUDIO_ORIGIN` is set, it is the only origin the editor
+answers on: a request that reaches Crewship under another `Host` gets `421` on
+the editor path and no editor in `frame-src` (fail closed). Set it only if the
+proxy forwards the original `Host`; `CREWSHIP_NEXTJS_URL` plays no part.
+
+Isolation then rests on:
+
+- **The opaque origin.** The server's `sandbox allow-scripts` applies whatever
+  the iframe says, so the editor cannot read or set Studio cookies, use
+  storage or service workers, open popups or navigate the top window.
+- **Path-scoped sources.** The editor cannot fetch, connect to or load
+  anything on the Studio origin outside `/_editor/b/`, so the Studio API is
+  unreachable. Because Studio frames only that path, a frame that navigates
+  itself cannot land on a Studio document, even if the host page drops the
+  `sandbox` attribute or adds `allow-same-origin`, provided nothing in front
+  of Crewship redirects or rewrites `/_editor/` (see the proxy requirements
+  below). The mandatory iframe attributes keep the frame opaque either way.
+- **One route for the prefix.** Every request whose path starts with
+  `/_editor` (any case, percent-encoded or with dot segments) is answered by
+  the editor handler and never reaches the API or the UI. Nothing under it
+  redirects, because a browser drops the path of a CSP source after a
+  redirect.
+- **Requests only a credentialless, sandboxed frame makes.** The editor
+  answers `403` to any request that carries one of Crewship's own cookies
+  (`authjs.*` and `next-auth.*` session, refresh and CSRF cookies, with or
+  without the `__Secure-`/`__Host-` prefix, and the UI's `sidebar_state`),
+  because an iframe without `credentialless` sends them. This holds even where
+  Studio's `Cross-Origin-Embedder-Policy` is missing. Other cookies are
+  ignored: a load balancer or CDN may set its own `SameSite=None` cookie
+  (stickiness, bot management) on editor responses, and the credentialless
+  frame's temporary cookie jar, which the whole Studio tab shares, sends it
+  back when the editor is reopened. `index.html` is served
+  only with `Sec-Fetch-Dest: iframe`. Other files are served only with
+  `Sec-Fetch-Site: cross-site`, which is what the opaque-origin document sends,
+  and never as a document. A Studio page therefore cannot load the third-party
+  code into the Studio origin. Responses carry
+  `Vary: Cookie, Sec-Fetch-Site, Sec-Fetch-Dest`, and assets are
+  `Cache-Control: private`, so a shared cache that ignores `Vary` cannot
+  replay a frame's response to a Studio page. Every editor response sends
+  Studio's own HSTS value, so loading the editor never weakens the host's
+  stored HSTS policy.
+
+Browsers load the editor only from an HTTPS Studio origin, or plain HTTP on
+loopback (the host page refuses anything else); a configured
+`CREWSHIP_PAGE_STUDIO_ORIGIN` must be one of those. Same-host mode is refused
+at startup when the configured Studio origin is the Page runtime origin,
+because Studio would then frame its own whole origin, and when
+`CREWSHIP_ALLOWED_ORIGINS` contains `null`; without a configured origin the
+Page runtime host is refused per request. The Page runtime origin
+(`CREWSHIP_PAGE_RUNTIME_ORIGIN`) must be a host that serves only the Page
+runtime, never the Studio UI: Studio lists that whole origin in `frame-src`,
+so if it also served Studio documents, a frame that navigates itself could
+land on one. The configuration compares origins, not what a host serves; this
+is on the operator.
+
+**Proxy requirements.** The path-scoped sources and `frame-src` hold only
+while the browser receives `/_editor/` responses from Crewship directly. A
+browser drops the path of a CSP source after a redirect, and a proxy that
+decodes `%2F` and resolves `..` can route a path under the prefix to the API
+or the UI. A reverse proxy, CDN or load balancer in front of Crewship must
+therefore:
+
+- pass `/_editor/` to Crewship **with the path unchanged**: no percent-decoding,
+  no dot-segment or slash normalisation (nginx: `proxy_pass http://upstream;`
+  without a URI part, not `proxy_pass http://upstream/;`);
+- **never redirect** under `/_editor/` (no trailing-slash or canonical-host
+  rules, no HTTP-to-HTTPS redirect for that prefix on an HTTPS listener);
+- put **no SSO or authentication gate** on `/_editor/`. The editor frame is
+  credentialless and always unauthenticated; the bundle is public, constant
+  code;
+- forward the original `Host` header (Caddy and Traefik do by default; nginx:
+  `proxy_set_header Host $host;`, Apache: `ProxyPreserveHost On`), as the rest
+  of Crewship already needs for its same-origin check of sign-in and other
+  state-changing requests;
+- forward the `Cookie` and `Sec-Fetch-*` request headers and pass the
+  `X-Crewship-Route` response header through. Setting its own cookies on these
+  responses is harmless but unnecessary;
+- not let a shared cache override `Cache-Control` for `/_editor/` ("cache
+  everything" rules).
+
+These are the defaults of common reverse proxies; the operator sets nothing
+for the editor itself.
+
+Crewship checks this itself. It uses `CREWSHIP_PAGE_STUDIO_ORIGIN` when set,
+and otherwise learns the public Studio origin from signed-in browser requests:
+the `Origin` or `Referer` of a same-origin request that a sign-in session
+authenticated (never an anonymous request or a CLI token). Those are plain
+headers to a script holding a session, so learning is bounded:
+
+- only `https` origins are learned; plain `http` only for `localhost` and
+  loopback addresses, and those only while the server itself listens on
+  loopback (`CREWSHIP_HOST=127.0.0.1`, development). IP literals that are
+  link-local (including cloud metadata `169.254.169.254`), unspecified,
+  multicast or broadcast are never learned, and the self-check refuses to
+  connect to such addresses whatever name resolved to them;
+- each user teaches at most one origin, at most four are checked, and an
+  origin no signed-in request has used for 24 hours is forgotten. When all
+  four are taken, an instance administrator's origin still gets in, replacing
+  the least recently used origin no administrator used, so other users can
+  never push out the origin administrators use;
+- a browser origin whose host differs from the `Host` Crewship received (a
+  proxy that rewrites `Host`) is reported, never checked, and takes no slot;
+- a learned origin's state applies to that exact origin only (scheme, host
+  and port). The one exception fails closed: a request Crewship sees as
+  `http` because TLS ended at a proxy it does not trust also takes the state
+  of `https` on the same host.
+
+Until a browser has used Studio, the check is `pending`, never `passed`. Then the server requests
+`/_editor/` variants through that public URL: soon after an origin is learned,
+hourly while it passes and every five minutes while it does not. Browsers
+resolve `..`, `%2e%2e` and `.%2e` segments before sending a request, so only
+spellings that reach a server unchanged are probed (`..%2f`, `..%5c`). Every
+Crewship response in same-host mode carries `X-Crewship-Route` (`editor` or
+`app`), so a path under the prefix that ends up elsewhere in Crewship is
+recognised positively; a refusal in front of Crewship, whatever its headers,
+reached nothing and is fine. If a probe is redirected, Crewship answers a
+traversal outside the editor, or the proxy strips `X-Crewship-Route` (then the
+check cannot tell where a traversal ends up), and a repeat 30 seconds later
+confirms it, the server **disables the editor on that origin**: bundle files
+answer `503`, the UI and API are unaffected, and the log names the problem
+and the user whose request taught the origin. After three consecutive passing
+checks (about 15 minutes after the proxy is fixed or a maintenance redirect
+ends) the editor is enabled again by itself. The check also reports, without
+disabling anything, a prefix that does not reach the editor and a proxy that
+rewrites `Host` (the browser's origin and the `Host` Crewship sees differ).
+Many deployments cannot reach their own public name from inside; then the
+self-check decides nothing.
+
+The public `/healthz` reports only a coarse `workbook_editor` state: `ok`,
+`pending`, `failed` or `disabled`. It counts only the configured origin and
+origins an instance administrator's session used, so other users cannot
+change it; until an administrator has used Studio it stays `pending`.
+Origins, causes, the problems found and who taught each origin are in the
+log and, for instance administrators, in
+[`crewship admin instance workbook-editor`](/cli/admin#workbook-editor).
+[`crewship doctor`](/cli/doctor#workbook-editor-proxy) runs the same check from
+the machine it runs on, through the proxy a browser uses. Run it from outside
+after any proxy change.
+
+To check a deployment by hand:
+
+```bash
+# The editor answers, with its sandboxed policy and no redirect:
+curl -sI -H 'Sec-Fetch-Dest: iframe' <Studio>/_editor/b/<digest>/index.html
+#   -> 200, Content-Security-Policy ending in "sandbox allow-scripts"
+curl -sI -H 'Sec-Fetch-Dest: iframe' -H 'Cookie: authjs.session-token=x' <Studio>/_editor/b/<digest>/index.html
+#   -> 403
+curl -sI <Studio>/_editor/b/x/
+#   -> 404 with the sandboxed policy, never 3xx
+curl -s -o /dev/null -D - '<Studio>/_editor/b/..%2f..%2fhealthz' | grep -i '^x-crewship-route'
+#   -> "X-Crewship-Route: editor", or nothing if the proxy refused it; never "app"
+```
+
+In a local development setup with the Next.js dev server, `/_editor/*` is
+proxied to the backend like `/api/*`. That dev server sends Studio pages
+without Crewship's security headers (no CSP, no COEP), so neither the
+path-scoped `frame-src` nor the browser's COEP check applies there. It is not a
+valid target for accepting the editor isolation; use the UI served by the
+Crewship server.
+
+A dedicated origin adds a second, independent boundary: a real origin, which
+on a different site also means a separate browser process. Configure one where
+the deployment can provide it. A sibling subdomain needs
+`CREWSHIP_EDITOR_RUNTIME_DEVELOPMENT_SAME_SITE`. Crewship does not derive an
+editor subdomain on its own, because it cannot tell whether DNS, the
+certificate and the proxy cover that name.
+
+## Diff preview computation
+
+These limits apply to routine-version and consolidation previews in one server
+process. Environment overrides YAML; restart to apply changes. Zero selects the
+defaults below. Negative, nonnumeric or out-of-range values fail configuration
+validation. Raising limits permits more computation; these are not hard CPU
+timeouts or an RSS ceiling.
+
+| Variable | Default when zero | Range |
+|---|---|---|
+| `CREWSHIP_DIFF_MAX_INPUT_BYTES` | `262144` (256 KiB) |0–8388608 |
+| `CREWSHIP_DIFF_MAX_LINES` | `2000` per input |0–20000 |
+| `CREWSHIP_DIFF_MAX_CONCURRENT` | `2` shared computations |0–64 |
+
+The byte budget covers both raw version definitions together and both
+pretty-printed matcher inputs together. Consolidation reads are individually
+bounded before checking the pair and the proposed merged result. The existing
+absolute 8 MiB per-file ceiling remains in force. The line budget counts exactly
+the matcher's newline-separated elements, including a final empty element after
+a newline. Output is additionally capped at four times the input-byte budget
+plus 128 KiB. An identical version hash returns its existing cheap response.
+
+Above budget, previews return 413 with an explicit too-large message. If both
+slots are occupied, they immediately return 429 and `Retry-After: 1`; there is no
+waiting queue. A canceled caller does not release a slot while synchronous
+computation is still running. Limits are per process, not shared across replicas.
+
+## Artifact project pilot
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CREWSHIP_ARTIFACT_PROJECTS_ENABLED` | unset | `true` forces artifact projects on for every workspace, over any workspace override or instance default. Unset or `false` does not turn them off: the `artifact_projects` feature flag decides, and it is on by default (see [Turning Projects off](/configuration/artifacts#turning-projects-off)). Existing creation policy, current credentials and Page access still apply. |
+| `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` | `false` | Enable Dashboard collection data API and original-run tools. Requires artifact projects. The workspace flag `artifact_dashboard_data`, on by default, also enables it; `true` here forces it on for every workspace. Current Page authority and code-manifest collection declarations still apply. |
+| `CREWSHIP_ARTIFACT_DATA_RUNS_KEPT` | `20` | Finished Dashboard producer runs kept per collection (1–1000), plus the newest success and at most one extra overlapping partial failure. Running runs are never pruned, whatever the value. |
+| `CREWSHIP_ARTIFACT_DATA_RUNS_ACTIVE` | `4` | Running producer runs allowed per collection (1–64); more are refused with `409 artifact_data_run_busy`. |
+| `CREWSHIP_ARTIFACT_DATA_RUN_KEY_TTL` | `24h` | How long a finished run's idempotency key stays reserved, as a Go duration (1m–720h), unless the run is pruned first. A running run's key never expires. |
+| `CREWSHIP_ARTIFACT_DATA_RUN_STALLED_AFTER` | `30m` | When the Dashboard chip shows a running run as **Refresh stalled**, as a Go duration (1m–720h). Sent to clients as `stalled_after_seconds`; the server never ends a run on its own. |
+| `CREWSHIP_ARTIFACT_INTERACTIVE_ENABLED` | `false` | Enable interactive artifacts: Project scripts run in the Page runtime (`CREWSHIP_PAGE_RUNTIME_ORIGIN`) and reach Dashboard collections through a broker. Requires artifact projects and Dashboard data; workspace `artifact_interactive` also enables it. See [Interactive artifacts](/guides/artifacts/interactive). |

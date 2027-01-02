@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Devcontainer mounts no longer accept Crewship-managed volume names.** Use a crew-specific name ending in `${devcontainerId}`, such as `cache-${devcontainerId}`. Crewship reserves names starting with `crewship-`. The container provider also checks the configured prefix when it creates the container.

@@ -1,0 +1,1 @@
+- **Switching documents in chat leaves the previous Sheet out of the next message.** Its editor stays open in the background without passing along permission to edit it.

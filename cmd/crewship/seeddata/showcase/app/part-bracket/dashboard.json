@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "collections": [
+    "part",
+    "data",
+    "versions",
+    "operations",
+    "checks",
+    "checks-done"
+  ]
+}

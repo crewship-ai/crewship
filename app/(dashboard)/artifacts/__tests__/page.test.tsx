@@ -1,0 +1,258 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const nav = vi.hoisted(() => ({
+  linkUnavailable: false, params: new URLSearchParams("workspace_id=ws1"), replace: vi.fn(), push: vi.fn(), access: "trusted" as string, catalog: vi.fn(),
+}))
+// Like the static export: every ID is served the "_" shell and useParams() keeps returning it.
+vi.mock("next/navigation", () => ({ useSearchParams: () => nav.params, useParams: () => ({ id: "_" }), usePathname: () => window.location.pathname, useRouter: () => ({ replace: nav.replace, push: nav.push }) }))
+vi.mock("@/hooks/use-page-workspace", () => ({ usePageWorkspace: () => ({ workspaceId: "ws1", loading: false, linkUnavailable: nav.linkUnavailable }) }))
+vi.mock("@/hooks/use-access-mode", () => ({ useAccessMode: () => nav.access }))
+vi.mock("@/components/features/restricted/access-notice", () => ({ useAccessContext: () => ({ workspaceName: null, role: null, surfaces: ["pages"] }) }))
+vi.mock("@/components/features/artifacts-library/restricted-artifacts", () => ({
+  RestrictedArtifacts: ({ workspaceId, focus, byId, hrefFor, homeHref }: { workspaceId: string; focus: string | null; byId?: boolean; hrefFor: (slug: string) => string; homeHref: string }) => {
+    nav.catalog(workspaceId, focus, Boolean(byId))
+    return <p data-testid="restricted-catalog" data-focus={focus ?? "none"} data-by={byId ? "id" : "slug"} data-open={hrefFor("brief")} data-home={homeHref}>Restricted catalog</p>
+  },
+}))
+vi.mock("@/components/features/artifacts-library/artifacts-library", () => ({
+  ArtifactsLibrary: ({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters, onFiltersChange, edit, onEditChange, clients, onClientsClose }: {
+    workspaceId: string; item: string | null; version?: number; bySlug?: boolean; onSelect: (id: string | null, slug?: string) => void
+    onCanonical: (id: string) => void; filters: { view: string; q: string }; onFiltersChange: (next: unknown) => void
+    edit?: boolean; onEditChange?: (edit: boolean) => void; clients?: boolean; onClientsClose?: () => void
+  }) =>
+    <div data-testid="library" data-ws={workspaceId} data-item={item ?? ""} data-version={version ?? ""} data-by-slug={String(Boolean(bySlug))} data-view={filters.view} data-q={filters.q} data-edit={String(Boolean(edit))} data-clients={String(Boolean(clients))}>
+      <button onClick={onClientsClose}>close clients</button>
+      <button onClick={() => onEditChange?.(true)}>start editing</button><button onClick={() => onEditChange?.(false)}>stop editing</button>
+      <button onClick={() => onSelect("page-site")}>pick</button><button onClick={() => onSelect(null)}>back</button>
+      <button onClick={() => onSelect(null, "no-id")}>pick without ID</button><button onClick={() => onCanonical("page-brief")}>resolved</button>
+      <button onClick={() => onFiltersChange({ ...filters, view: "all", q: "kind:word" })}>search</button>
+    </div>,
+}))
+
+vi.mock("next/dynamic", () => ({ default: () => ({ slug, initialVersion }: { slug: string; initialVersion?: number }) => <div data-testid="design" data-slug={slug} data-version={initialVersion ?? ""} /> }))
+
+// Short addresses have their own test; here one that opens nothing falls back to the library.
+const addressed = vi.hoisted(() => vi.fn())
+vi.mock("@/components/features/artifact-address/address-page", () => ({ ArtifactAddressPage: ({ name, fallback }: { name: string | null; fallback: React.ReactNode }) => { if (name !== null) addressed(name); return fallback } }))
+
+import ArtifactsPage from "../page"
+import ArtifactRoute from "../[id]/page"
+
+const at = (path: string) => window.history.replaceState(null, "", path)
+beforeEach(() => { nav.access = "trusted"; nav.catalog.mockReset(); nav.linkUnavailable = false; at("/artifacts"); nav.params = new URLSearchParams("workspace_id=ws1"); nav.replace.mockReset(); nav.push.mockReset() })
+afterEach(() => { cleanup(); vi.unstubAllEnvs() })
+
+it("opens an artifact at its own address inside Artifacts, and Back returns to the list", () => {
+  render(<ArtifactsPage />)
+  expect(screen.getByTestId("library").dataset.item).toBe("")
+  fireEvent.click(screen.getByText("pick"))
+  expect(nav.push).toHaveBeenCalledWith("/artifacts/page-site?workspace_id=ws1")
+  cleanup()
+  at("/artifacts/page-site")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset).toMatchObject({ ws: "ws1", item: "page-site" })
+  fireEvent.click(screen.getByText("back"))
+  expect(nav.push).toHaveBeenLastCalledWith("/artifacts?workspace_id=ws1")
+})
+
+it("reads the ID from the live URL, not the exported placeholder", () => {
+  at("/artifacts/page-site")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset).toMatchObject({ item: "page-site", bySlug: "false" })
+  cleanup()
+  at("/artifacts/page%20a")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset.item).toBe("page a")
+  cleanup()
+  at("/artifacts/_")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset.item).toBe("")
+})
+
+it("asks for a short address only where the segment is not an ID", () => {
+  for (const [segment, asked] of [["sales-overview", true], ["cmabcdefghijklmnopqrstuv", false], ["0f8fad5b-d9cb-469f-a165-70867728950e", false], ["_", false], ["Sales", false]] as const) {
+    addressed.mockReset()
+    at(`/artifacts/${segment}`)
+    render(<ArtifactRoute />)
+    expect(addressed.mock.calls.length > 0).toBe(asked)
+    cleanup()
+  }
+})
+
+it("opens a link from before IDs, /artifacts?item=<slug>, by slug and then moves to the ID address", () => {
+  nav.params = new URLSearchParams("workspace_id=ws1&view=all&item=brief")
+  render(<ArtifactsPage />)
+  expect(screen.getByTestId("library").dataset).toMatchObject({ item: "brief", bySlug: "true" })
+  fireEvent.click(screen.getByText("resolved"))
+  expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1")
+})
+
+it("keeps the slug address for an artifact without an immutable ID", () => {
+  render(<ArtifactsPage />)
+  fireEvent.click(screen.getByText("pick without ID"))
+  expect(nav.push).toHaveBeenCalledWith("/artifacts?workspace_id=ws1&item=no-id")
+})
+
+it("keeps the view and filters in the URL and replaces the entry while filtering", () => {
+  nav.params = new URLSearchParams("workspace_id=ws1&view=attention&q=brief")
+  render(<ArtifactsPage />)
+  expect([screen.getByTestId("library").dataset.view, screen.getByTestId("library").dataset.q]).toEqual(["attention", "brief"])
+  fireEvent.click(screen.getByText("search"))
+  expect(nav.replace).toHaveBeenCalledWith("/artifacts?workspace_id=ws1&q=kind%3Aword")
+  fireEvent.click(screen.getByText("pick"))
+  expect(nav.push).toHaveBeenCalledWith("/artifacts/page-site?workspace_id=ws1&view=attention&q=brief")
+})
+
+it("opens a shared Design version full screen instead of moving the link", () => {
+  nav.params = new URLSearchParams("design=1&item=wireframe&version=2&workspace_id=ws1")
+  render(<ArtifactsPage />)
+  expect(screen.getByTestId("design").dataset).toMatchObject({ slug: "wireframe", version: "2" })
+  expect(nav.replace).not.toHaveBeenCalled()
+})
+
+// #4995: the API returns /artifacts/<page_id>?workspace_id=…[&version=N] for projects.
+it("opens the version a project link pins, and only for that artifact", () => {
+  nav.params = new URLSearchParams("workspace_id=ws1&version=2")
+  at("/artifacts/page-site")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset).toMatchObject({ ws: "ws1", item: "page-site", version: "2" })
+  cleanup()
+  for (const bad of ["0", "-1", "1.5", "bogus"]) {
+    nav.params = new URLSearchParams(`workspace_id=ws1&version=${bad}`)
+    render(<ArtifactRoute />)
+    expect(screen.getByTestId("library").dataset.version, bad).toBe("")
+    cleanup()
+  }
+  nav.params = new URLSearchParams("workspace_id=ws1&version=2")
+  at("/artifacts")
+  render(<ArtifactsPage />)
+  expect(screen.getByTestId("library").dataset.version).toBe("")
+})
+
+// Restricted member (#5132): /artifacts is their restricted catalog. It never
+// mounts the library, the detail or Design, reads no page and redirects nowhere.
+// An ID address (#5135) is matched by ID against the same catalog; the catalog
+// alone decides between actions and gate.
+describe("a restricted member", () => {
+  it.each([
+    ["the library", "/artifacts", "workspace_id=ws1", "slug", ""],
+    ["a slug link", "/artifacts", "workspace_id=ws1&item=site", "slug", "site"],
+    ["a shared Design", "/artifacts", "workspace_id=ws1&design=1&item=wireframe", "slug", ""],
+    ["an artifact by ID", "/artifacts/page-site", "workspace_id=ws1", "id", "page-site"],
+    ["a pinned artifact by ID", "/artifacts/page-site", "workspace_id=ws1&version=2", "id", "page-site"],
+    ["the exported placeholder", "/artifacts/_", "workspace_id=ws1", "slug", ""],
+  ])("at %s sees only the restricted catalog", (_name, path, query, by, focus) => {
+    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
+    nav.access = "restricted"
+    nav.params = new URLSearchParams(query)
+    at(path)
+    render(path === "/artifacts" ? <ArtifactsPage /> : <ArtifactRoute />)
+    expect(screen.getByTestId("restricted-catalog").dataset).toMatchObject({ focus: focus || "none", by, open: "/artifacts?workspace_id=ws1&item=brief", home: "/artifacts?workspace_id=ws1" })
+    expect(nav.catalog).toHaveBeenCalledWith("ws1", focus || null, by === "id")
+    expect(screen.queryByTestId("library")).toBeNull()
+    expect(screen.queryByTestId("design")).toBeNull()
+    expect(nav.replace).not.toHaveBeenCalled()
+    expect(nav.push).not.toHaveBeenCalled()
+  })
+})
+
+it("decides nothing before the access mode is known", () => {
+  nav.access = "loading"
+  at("/artifacts/page-site")
+  render(<ArtifactRoute />)
+  expect(screen.queryByTestId("library")).toBeNull()
+  expect(screen.queryByTestId("restricted-catalog")).toBeNull()
+  expect(nav.replace).not.toHaveBeenCalled()
+})
+
+it("refuses an unavailable workspace link instead of moving it", () => {
+  nav.linkUnavailable = true
+  nav.params = new URLSearchParams("workspace_id=ws1&workspace_id=ws2")
+  at("/artifacts/page-site")
+  render(<ArtifactRoute />)
+  expect(nav.replace).not.toHaveBeenCalled()
+  expect(screen.getByRole("alert")).toHaveTextContent("Artifacts unavailable.")
+})
+
+describe("the editor inside the frame (?edit=1)", () => {
+  it("opens the open artifact's editor from its address, never on the library itself", () => {
+    at("/artifacts/page-site")
+    nav.params = new URLSearchParams("workspace_id=ws1&edit=1")
+    render(<ArtifactRoute />)
+    expect(screen.getByTestId("library").dataset).toMatchObject({ item: "page-site", edit: "true" })
+    cleanup()
+    at("/artifacts")
+    render(<ArtifactsPage />)
+    expect(screen.getByTestId("library").dataset.edit).toBe("false")
+  })
+
+  it("keeps edit=1 in step with the frame, replacing the entry", () => {
+    at("/artifacts/page-site")
+    nav.params = new URLSearchParams("workspace_id=ws1&version=2")
+    render(<ArtifactRoute />)
+    fireEvent.click(screen.getByText("start editing"))
+    expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-site?workspace_id=ws1&version=2&edit=1")
+    cleanup()
+    nav.params = new URLSearchParams("workspace_id=ws1&version=2&edit=1")
+    render(<ArtifactRoute />)
+    fireEvent.click(screen.getByText("stop editing"))
+    expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-site?workspace_id=ws1&version=2")
+    expect(nav.push).not.toHaveBeenCalled()
+  })
+
+  it("keeps edit=1 when a slug link moves to the ID address", () => {
+    nav.params = new URLSearchParams("workspace_id=ws1&item=brief&edit=1")
+    render(<ArtifactsPage />)
+    fireEvent.click(screen.getByText("resolved"))
+    expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-brief?workspace_id=ws1&edit=1")
+  })
+})
+
+describe("old artifact addresses (#G04)", () => {
+  it("moves the CLI's /artifacts/@<id> form to the canonical ID address, keeping the query", () => {
+    at("/artifacts/@page-site?workspace_id=ws1&version=2&ref=chat")
+    nav.params = new URLSearchParams("workspace_id=ws1&version=2&ref=chat")
+    render(<ArtifactRoute />)
+    expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-site?workspace_id=ws1&version=2&ref=chat")
+    expect(screen.queryByTestId("library")).toBeNull()
+  })
+
+  it("an @ form with an unusable ID opens nothing and moves nowhere", () => {
+    at("/artifacts/@bad%2Fid")
+    render(<ArtifactRoute />)
+    expect(nav.replace).not.toHaveBeenCalled()
+    expect(screen.getByTestId("library").dataset.item).toBe("@bad/id")
+  })
+
+  it("a slug resolved at an ID address moves to the canonical ID with its version and reference", () => {
+    at("/artifacts/brief")
+    nav.params = new URLSearchParams("workspace_id=ws1&version=2&ref=chat")
+    render(<ArtifactRoute />)
+    fireEvent.click(screen.getByText("resolved"))
+    expect(window.location.pathname + window.location.search).toBe("/artifacts/page-brief?workspace_id=ws1&version=2&ref=chat")
+    expect(nav.replace).not.toHaveBeenCalled()
+  })
+
+  it("a restricted member's @ form moves by address alone, before any read", () => {
+    nav.access = "restricted"
+    at("/artifacts/@page-site")
+    render(<ArtifactRoute />)
+    expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-site?workspace_id=ws1")
+    expect(nav.catalog).not.toHaveBeenCalled()
+  })
+})
+
+it("opens what clients sent from ?clients=1, also from an old address, and forgets it when closed", () => {
+  at("/artifacts/page-site")
+  nav.params = new URLSearchParams("workspace_id=ws1&clients=1")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset.clients).toBe("true")
+  fireEvent.click(screen.getByText("close clients"))
+  expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-site?workspace_id=ws1")
+  cleanup()
+  nav.params = new URLSearchParams("workspace_id=ws1&item=brief&clients=1")
+  render(<ArtifactsPage />)
+  fireEvent.click(screen.getByText("resolved"))
+  expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-brief?workspace_id=ws1&clients=1")
+})

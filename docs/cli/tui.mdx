@@ -1,0 +1,33 @@
+---
+title: "TUI"
+description: "Real-time Bubble Tea dashboard — Mission Control for running missions, approvals, and the live journal."
+icon: "monitor"
+stability: stable
+tag: Stable
+---
+
+# TUI
+
+`cmd/crewship/cmd_tui.go` opens a full-screen real-time dashboard built on Bubble Tea. Lightweight wiring file — all model/view code lives under `internal/cli/tui`. The dashboard shows running missions/runs, pending approvals, and a live journal stream side-by-side.
+
+## `crewship tui`
+
+No flags. Resolves the server URL via the same effective-server chain every other command dials: `--server` flag → active profile's server (`--profile` / `CREWSHIP_PROFILE`) → `CREWSHIP_SERVER` env → `server:` in `~/.crewship/cli-config.yaml` → `http://localhost:8080`.
+
+```bash
+crewship tui
+```
+
+### Keys
+
+| Key | Action |
+|---|---|
+| `q`, `Ctrl-C` | Quit. |
+| `r` | Force refresh. |
+| `Tab` | Cycle panel focus. |
+
+## See also
+
+- [`crewship watch`](/cli/watch) — narrower: just the live journal stream.
+- [`crewship inbox`](/cli/inbox) — paginated, terminal-native (no full-screen UI).
+- [`crewship approvals`](/cli/approvals) — what the approvals panel surfaces.

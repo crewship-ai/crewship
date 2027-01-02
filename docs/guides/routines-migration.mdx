@@ -1,0 +1,168 @@
+---
+title: "Routines: Migration & Compatibility"
+description: "Naming change Pipeline → Routine, what stays the same, what's new, and how existing automations keep working without changes."
+icon: "arrow-left-right"
+stability: stable
+tag: Stable
+---
+
+The CLI now calls pipelines **routines**. The `pipeline` alias and API paths
+still work. Check scripts that save definitions or run pinned versions.
+
+## What changed
+
+### User-facing label: Pipeline → Routine
+
+| Surface | Before | After |
+|---------|--------|-------|
+| Sidebar entry | (absent) | **Routines** under *Work* |
+| Orchestration tab | (4 tabs) | 5th tab **Routines** |
+| Page route | (absent) | **`/routines`** full management page |
+| Detail panel header | "Pipeline" | "Routine" |
+| Agent system prompt | `[AVAILABLE PIPELINES]` | `[AVAILABLE ROUTINES]` |
+| CLI primary name | `crewship pipeline ...` | **`crewship routine ...`** (`pipeline` alias kept) |
+| Bundle filename | `pipeline-<slug>-bundle.json` | `routine-<slug>-bundle.json` |
+
+### What stays the same (backwards-compatible)
+
+| Backend surface | Identifier |
+|-----------------|------------|
+| Database table | `pipelines` (unchanged) |
+| Go package | `internal/pipeline` (unchanged) |
+| HTTP routes | `/api/v1/.../pipelines/*` (unchanged) |
+| Sidecar routes | `localhost:9119/pipelines/*` (unchanged) |
+| Journal entry types | `pipeline.run.*`, `pipeline.step.*` (unchanged) |
+| WS event types | `pipeline.run.*`, `pipeline.step.*` (unchanged) |
+| CLI alias | `crewship pipeline X` still works (`routine` is preferred) |
+| Database migrations | v78–v82 apply once on first boot; unchanged |
+
+<Info>
+The naming split mirrors GitHub's pattern: their underlying table is `issue_events` but the UI says "Issues". Backend stability + user-facing rename, no breaking change.
+</Info>
+
+## What's new beyond the rename
+
+Beyond the rename itself, the same release shipped the following net-new capabilities:
+
+### Triggers
+
+- **Cron schedules** — recurring auto-fire on cron expression. New tables: `pipeline_schedules` (v80). New CLI: `crewship routine schedules ...`.
+- **Webhooks** — token-addressed event triggers with optional HMAC signing, per-token rate limiting. New tables: `pipeline_webhooks` (v82), `pipeline_run_idempotency` (v81). New CLI: `crewship routine webhooks ...`.
+
+### Versioning
+
+- Saving a draft leaves version history unchanged. Use `crewship routine versions <slug>` to inspect published versions. A workspace owner or admin can [roll back](/guides/routines#versioning-+-rollback).
+- A schedule, webhook or run pinned to an older version needs approval for that version. Review it before running `crewship routine approve <slug> --version <n>`.
+
+### Step types
+
+- **6 step types** instead of MVP's 2: `agent_run`, `call_pipeline`, `http`, `code`, `wait`, `transform`. See [Step types reference](/guides/routines#step-types).
+- **DAG with `needs[]`** — independent steps execute in parallel.
+- **Conditional `if`** — any step can carry a template-rendered boolean to skip itself.
+
+### HITL
+
+- **Waitpoints** — DB-backed approval primitive (v79). `wait` step of `kind: approval` parks the run goroutine on a token; approve via CLI (`crewship routine waitpoints approve <token>`), UI inbox, or API.
+
+### UX
+
+- **`/routines` page** — dedicated full-management surface. Originally a three-column clone of `/orchestration`; since #2519 it is one list (Routines / Calendar / Recent runs) and a detail with Overview / History / Plan / Versions plus a page editor at `?view=edit`.
+- **+ New routine dialog** — JSON DSL editor with 3 starter templates and Test & Save flow.
+- **Live waterfall** — Runs sub-tab subscribes to step-level WebSocket events.
+
+### Tooling
+
+- **`crewship routine validate file.json`** — offline DSL parse + validate, exit 0/1 for CI gates.
+- **`crewship routine watch <slug>`** — live event stream, ANSI-coloured by default, `--json` for jq pipelines.
+- **`crewship routine logs <run_id> --slug X`** — one-shot post-mortem dump for a specific run.
+- **`crewship routine doctor <slug>`** — preflight ✓/⚠/✗ checklist that catches blind alleys (missing crew provisioning, agent slug typo, missing credential, contradictory validation gate, cost cap too tight) before `run`. CI-friendly via `-f json` + non-zero exit on any FAIL.
+- **`crewship routine bench <slug>`** — N-runs variance characterisation: pass-rate + cost mean/p95/max + duration p50/p95/max + fail-reason breakdown. Headline verdict (`PRODUCTION_READY`/`FLAKY`/`UNRELIABLE`/`BROKEN`).
+- **`crewship routine records <slug>`** — list runs from the indexed `pipeline_runs` projection (v83). Filterable by status, much faster than `runs` for large run history.
+- **`crewship eval scenarios` / `eval compare` / `eval baseline`** — cross-tier consistency suite for routines whose slug starts with `eval-`. Save baselines locally, diff in CI on every PR. See [eval CLI](/cli/eval).
+- **`--tier-override`** flag on `routine run` (and on `bench`, `eval scenarios`, `eval compare`, `eval baseline`) — force every `agent_run` step onto a specific tier without DSL changes. Step-level `model_override` still wins.
+- **JSON Schema** at `schemas/routine.v1.json` — IDE autocomplete + inline validation when authoring DSL files.
+
+### Security
+
+- **HMAC `save_token`** — `/test_run` returns a signed token bound to (workspace, definition_hash, user_id, ts). `/save` verifies the token instead of trusting `last_test_run_at` body claims. Closes the test-gate spoofing surface flagged in the original review.
+- **CheckRedirect on HTTP step** — egress allowlist re-validated on every 3xx hop, blocking SSRF via redirect chains.
+- **JOIN on workspace_id** in agent slug resolution — eliminates cross-workspace agent execution surface.
+
+## Migration paths
+
+### "I'm using the CLI"
+
+Nothing to change. `pipeline` is a cobra alias on the top-level command, so `crewship pipeline X` works for **every** subcommand — including the new ones (`schedules` / `webhooks` / `waitpoints` / `validate` / `watch` / `logs` / `records` / `doctor` / `bench`). `crewship pipeline list` and `crewship routine list` are identical. Recommended: switch your scripts to `routine` for forward-consistency, but nothing forces it.
+
+### "I'm using the API"
+
+Keep the `/api/v1/workspaces/{workspaceId}/pipelines` routes. When saving a
+routine, send the `save_token` from a successful `/test_run` to `/save` within
+five minutes, with the same user, workspace and definition. A timestamp
+alone fails with `422`. The CLI handles this for `crewship routine save`.
+
+### "My agents author pipelines via the sidecar"
+
+When an agent calls `/pipelines/save`, the sidecar runs the internal
+`test_run` first and forwards its `save_token` with the definition.
+The internal save returns `422` without a valid token for that workspace,
+authoring crew and definition. Agents cannot skip this check.
+
+### "I have a saved bundle export from before the rename"
+
+Bundles are forward-compatible. The export format (`crewship-pipeline-bundle/v1`) is unchanged. Re-import works: `crewship routine import bundle.json`. The bundle filename format changed (`pipeline-<slug>-bundle.json` → `routine-<slug>-bundle.json`) but the filename has no semantic meaning — only the JSON shape inside matters.
+
+## Database migrations
+
+Five migrations land in this release:
+
+| Version | Purpose | Idempotent? |
+|---------|---------|-------------|
+| v78 | `pipelines` table + `workspaces.execution_tiers_json` | ✓ |
+| v79 | `pipeline_versions` + `pipeline_waitpoints` | ✓ |
+| v80 | `pipeline_schedules` | ✓ |
+| v81 | `pipeline_run_idempotency` | ✓ |
+| v82 | `pipeline_webhooks` | ✓ |
+
+All migrations apply automatically on first boot of a server with the new binary. Backup integrity is preserved — `crewship backup create` includes the new tables. Rollback path: `restore.go` for v78 returns nil (data-bearing tables can't be partial-rolled-back); for downstream rollback use the archive snapshot from before the upgrade.
+
+<Warning>
+`dev.sh` gives each checkout its own data directory by default. Check which
+installation you are upgrading before setting `CREWSHIP_HOME` or `CREWSHIP_DATA_DIR`.
+</Warning>
+
+## Tier override behavior change
+
+Routines whose steps declare `complexity: "fast"` (or any other tier) now actually pin the agent's CLI to the resolved model (`claude --model claude-haiku-4-5-20251001`). Previously the override was silently dropped and the agent's default model ran every step.
+
+**Before** (silent drop): a routine with `complexity: "fast"` on Tomas (default model: Sonnet) ran on Sonnet at ~$0.06/run.
+
+**After** (override honored): same routine runs on Haiku at ~$0.003/run. ~20× cheaper, ~3× faster.
+
+Cost dashboards may show a step-down in pipeline-attributed LLM cost after this release. That's the expected behaviour finally landing — not a metering glitch.
+
+## CodeRabbit-flagged fixes carried forward
+
+The original PR review flagged 23 inline issues. The vast majority were addressed in the original `7715ee7` sweep; the remaining items shipped with this release. See the [CHANGELOG](https://github.com/crewship-ai/crewship/blob/main/CHANGELOG.md) for the full list.
+
+Highlights for security/stability-conscious users:
+- **DAG completion bookkeeping** — failed steps no longer mark `completed=true` (would have let downstream branches advance with empty inputs)
+- **Waitpoint lost-wakeup race** — listener pre-registration eliminates the timing window
+- **Webhook rate-limiter** — counter increment now atomic under mutex
+- **Idempotency stale-row** — sweep failure no longer leaks dead `run_id`s through subsequent reads
+- **SSRF via redirect** — already covered above
+- **Cross-workspace agent execution** — already covered above
+- **Template validation breadth** — bad templates in HTTP/Wait/Code/Transform/If fields now reject at save instead of crashing at runtime
+
+## Things still deferred (not in this release)
+
+| Feature | Status |
+|---------|--------|
+| Mid-run checkpoint + resume of active step execution | The `pipeline_runs` table (status enum + projection) shipped in v83 and boot recovery marks interrupted in-flight runs, but active step execution still lives in the in-process run registry — a restart does not resume a step that was mid-execution. Pending waitpoints survive (DB-backed); active step execution does not. |
+| Distributed scheduler with leader election | Follow-up. Single-instance only — running multiple replicas would double-fire schedules. |
+| Monaco DSL editor write mode in UI | Follow-up. UI is read-only; authoring works through CLI / agent / API. |
+| NL → cron expression converter | Foundation PRD scope; not in MVP. |
+| Errors fingerprinting + bulk replay | Foundation PRD scope. |
+| Auto-disable after N consecutive failures | Foundation PRD scope. |
+| Inbound MCP server exposing routines as MCP tools | Future. |
+| Cross-adapter tier swap (Claude → Gemini) | Same-provider model swap works (Haiku → Opus). Cross-provider adapter constants need shorthand→constant mapping. |

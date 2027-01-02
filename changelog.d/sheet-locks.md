@@ -1,0 +1,1 @@
+- **The agent's Sheet tools respect a protected sheet.** Adding a chart is refused when the protection locks objects, and changing widths, heights or adding a sheet when it locks those. The answer names the lock, and the agent tells the person instead of trying another way.

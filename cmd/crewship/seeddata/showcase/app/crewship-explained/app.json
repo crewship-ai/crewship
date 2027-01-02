@@ -1,0 +1,772 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Crewship, explained",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#1B75FE"
+  },
+  "screens": [
+    {
+      "id": "start",
+      "title": "Start here",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "A company of AI agents, on your own server.",
+          "subtitle": "You say what needs doing. Agents do the work in their own Linux workspace and people decide what matters."
+        },
+        {
+          "id": "intro",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "New here? Read this page from left to right along the menu. The round button beside a title explains it in one or two sentences. Try the first one below."
+            }
+          ]
+        },
+        {
+          "id": "idea",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "who",
+                  "type": "section",
+                  "title": "Who works here",
+                  "blocks": [
+                    {
+                      "id": "who-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "People, and AI agents grouped into crews. Each agent has a name, a role and its own chat."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "A crew is a team. Its agents share one Linux container, files and rules. A person can belong to several crews."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "what",
+                  "type": "section",
+                  "title": "What they do",
+                  "blocks": [
+                    {
+                      "id": "what-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Agents read files, run programs, write documents and use the tools you allow."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "Tools are ordinary programs in the container and services you connect under Integrations."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "where",
+                  "type": "section",
+                  "title": "Where it runs",
+                  "blocks": [
+                    {
+                      "id": "where-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "On a server or computer you choose. Files, chats and memory stay there; what an agent reads for a task goes to the model you connected."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "One program on one computer. The model that thinks for the agents is a service you connect, or one that runs locally."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "day",
+          "type": "table",
+          "title": "One job from the first question to a finished page",
+          "source": {
+            "collection": "day",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "step",
+              "label": "Step"
+            },
+            {
+              "field": "you",
+              "label": "What you do"
+            },
+            {
+              "field": "crewship",
+              "label": "What Crewship does"
+            },
+            {
+              "field": "place",
+              "label": "Where to look"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "parts",
+      "title": "What it can do",
+      "blocks": [
+        {
+          "id": "parts-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Every part, in plain words"
+        },
+        {
+          "id": "areas",
+          "type": "tabs",
+          "tabs": [
+            {
+              "id": "work",
+              "title": "Work",
+              "blocks": [
+                {
+                  "id": "work-table",
+                  "type": "table",
+                  "title": "Working with agents",
+                  "source": {
+                    "collection": "work",
+                    "sort": "order"
+                  },
+                  "columns": [
+                    {
+                      "field": "part",
+                      "label": "Part"
+                    },
+                    {
+                      "field": "does",
+                      "label": "What you get"
+                    },
+                    {
+                      "field": "state",
+                      "label": "State"
+                    }
+                  ],
+                  "info": "Ready means used in real work by its makers. Early means it works and may still change."
+                }
+              ]
+            },
+            {
+              "id": "know",
+              "title": "Know-how",
+              "blocks": [
+                {
+                  "id": "know-table",
+                  "type": "table",
+                  "title": "What agents know and can use",
+                  "source": {
+                    "collection": "know",
+                    "sort": "order"
+                  },
+                  "columns": [
+                    {
+                      "field": "part",
+                      "label": "Part"
+                    },
+                    {
+                      "field": "does",
+                      "label": "What you get"
+                    },
+                    {
+                      "field": "state",
+                      "label": "State"
+                    }
+                  ],
+                  "info": "Skills say how to do a job. Memory keeps what was learned. Integrations give access to other services."
+                }
+              ]
+            },
+            {
+              "id": "control",
+              "title": "Control",
+              "blocks": [
+                {
+                  "id": "control-table",
+                  "type": "table",
+                  "title": "Who may do what, and what happened",
+                  "source": {
+                    "collection": "control",
+                    "sort": "order"
+                  },
+                  "columns": [
+                    {
+                      "field": "part",
+                      "label": "Part"
+                    },
+                    {
+                      "field": "does",
+                      "label": "What you get"
+                    },
+                    {
+                      "field": "state",
+                      "label": "State"
+                    }
+                  ],
+                  "info": "The server checks these rules on every request, for people and for agents."
+                }
+              ]
+            },
+            {
+              "id": "run",
+              "title": "Running it",
+              "blocks": [
+                {
+                  "id": "run-table",
+                  "type": "table",
+                  "title": "For the person who looks after the server",
+                  "source": {
+                    "collection": "run",
+                    "sort": "order"
+                  },
+                  "columns": [
+                    {
+                      "field": "part",
+                      "label": "Part"
+                    },
+                    {
+                      "field": "does",
+                      "label": "What you get"
+                    },
+                    {
+                      "field": "state",
+                      "label": "State"
+                    }
+                  ],
+                  "info": "Everything here also has a command, so it can be scripted."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "data",
+      "title": "Where data comes from",
+      "blocks": [
+        {
+          "id": "data-head",
+          "type": "heading",
+          "level": 1,
+          "text": "A number appears because somebody sent it"
+        },
+        {
+          "id": "data-intro",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "A page never invents or guesses. Each part of it waits for data from one named source and says when the data came."
+            }
+          ]
+        },
+        {
+          "id": "sources",
+          "type": "cards",
+          "title": "Four ways to send data",
+          "source": {
+            "collection": "sources",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "subtitle": "when",
+            "text": "text",
+            "status": "good_for"
+          },
+          "info": "Who creates a page decides which source may write to which part of it. Another source is refused."
+        },
+        {
+          "id": "fresh",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "how-often",
+                  "type": "section",
+                  "title": "How often it changes",
+                  "blocks": [
+                    {
+                      "id": "how-often-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "As often as its source sends. One part of a page takes a new value about every five seconds."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "The limit is counted for each part of a page: twelve updates a minute, with a short burst above it."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "old",
+                  "type": "section",
+                  "title": "When data gets old",
+                  "blocks": [
+                    {
+                      "id": "old-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The page says so. It never shows an old number as a new one, and a failed refresh is visible too."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "The author sets how long a value counts as current. After that the page says Stale and keeps the last value."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "history",
+                  "type": "section",
+                  "title": "How long it is kept",
+                  "blocks": [
+                    {
+                      "id": "history-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "History of a live part is kept for seven days unless you set another number."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "An administrator can change the number of days for the workspace. The number of stored values is limited as well."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "try",
+          "type": "table",
+          "title": "Try it in this workspace",
+          "source": {
+            "collection": "try",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "page",
+              "label": "Page"
+            },
+            {
+              "field": "source",
+              "label": "Where its numbers come from"
+            },
+            {
+              "field": "do",
+              "label": "What to press"
+            }
+          ]
+        },
+        {
+          "id": "try-note",
+          "type": "section",
+          "title": "Before you press anything",
+          "blocks": [
+            {
+              "id": "try-note-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "These pages start with made-up numbers and say sample beside them. The Operations crew has to be running to measure real ones."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "title": "What you get",
+      "blocks": [
+        {
+          "id": "results-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Results are files and pages, not only answers in a chat"
+        },
+        {
+          "id": "kinds",
+          "type": "cards",
+          "title": "In Artifacts",
+          "source": {
+            "collection": "kinds",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "text": "text",
+            "subtitle": "opens"
+          },
+          "info": "Artifacts is the library of everything people and agents make together. Every kind keeps its versions."
+        },
+        {
+          "id": "share",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "versions",
+                  "type": "section",
+                  "title": "Versions",
+                  "blocks": [
+                    {
+                      "id": "versions-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Every save is kept. Open an older one, compare and go back."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "A version is one saved state. Going back makes a new version, so nothing in between is lost."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "sharing",
+                  "type": "section",
+                  "title": "Sharing",
+                  "blocks": [
+                    {
+                      "id": "sharing-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "New things are private. You choose people, a crew or the whole workspace. An agent cannot share for you."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "Read shows the version you shared. Edit lets people work on it with you."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "together",
+                  "type": "section",
+                  "title": "Working together",
+                  "blocks": [
+                    {
+                      "id": "together-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "You and an agent work on the same document. If both change one cell, your value stays."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "In Word and Sheet one person edits at a time and hands over to the next. Everybody sees who is there."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "safety",
+      "title": "Safety",
+      "blocks": [
+        {
+          "id": "safety-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What agents can and cannot do"
+        },
+        {
+          "id": "limits",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "container",
+                  "type": "section",
+                  "title": "A closed workspace",
+                  "blocks": [
+                    {
+                      "id": "container-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Agents work in the container of their crew. They do not see your computer."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "A container is a separate Linux system inside the server, without administrator rights."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "rights",
+                  "type": "section",
+                  "title": "Roles",
+                  "blocks": [
+                    {
+                      "id": "rights-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Five roles and membership in crews decide who sees and changes what."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "Owner, Admin, Manager, Member and Viewer. A role says what a person may change in the workspace."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "yes",
+                  "type": "section",
+                  "title": "Your yes",
+                  "blocks": [
+                    {
+                      "id": "yes-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Important steps wait in your Inbox until a person approves them."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "A routine can contain a step that waits for a person. Nothing after it runs until somebody decides."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "limits-2",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "secrets",
+                  "type": "section",
+                  "title": "Passwords and keys",
+                  "blocks": [
+                    {
+                      "id": "secrets-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Kept encrypted in Vault. You choose which agent may use which one."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "Encrypted with AES-256. Some keys are added outside the container; others have to reach the agent's tools, for example logins."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "journal",
+                  "type": "section",
+                  "title": "A record of everything",
+                  "blocks": [
+                    {
+                      "id": "journal-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Activity shows what agents did, when and for whom."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "Entries are signed one after another, so a change made later can be found."
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "backup",
+                  "type": "section",
+                  "title": "Backups",
+                  "blocks": [
+                    {
+                      "id": "backup-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Make one with a command and restore it when you need it."
+                        }
+                      ]
+                    }
+                  ],
+                  "info": "A backup holds the files, chats, memory and data of a crew or a workspace, encrypted."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "honest",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "honest-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "Crews on one server share a network, so do not put crews that must not reach each other on the same server. Agents can be wrong: check numbers and texts before they leave the company."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "words",
+      "title": "Words",
+      "blocks": [
+        {
+          "id": "words-head",
+          "type": "heading",
+          "level": 1,
+          "text": "The words you will meet"
+        },
+        {
+          "id": "glossary",
+          "type": "table",
+          "title": "From A to Z",
+          "source": {
+            "collection": "words",
+            "sort": "word"
+          },
+          "columns": [
+            {
+              "field": "word",
+              "label": "Word"
+            },
+            {
+              "field": "means",
+              "label": "What it means"
+            },
+            {
+              "field": "not",
+              "label": "Not the same as"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "next",
+      "title": "Coming later",
+      "blocks": [
+        {
+          "id": "next-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What Crewship does not do yet"
+        },
+        {
+          "id": "next-intro",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Everything on the other screens works today. The list below does not. It has no dates, and the order may change."
+            }
+          ]
+        },
+        {
+          "id": "later",
+          "type": "table",
+          "title": "Planned or being considered",
+          "source": {
+            "collection": "later",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "what",
+              "label": "What"
+            },
+            {
+              "field": "why",
+              "label": "Why it helps"
+            },
+            {
+              "field": "today",
+              "label": "What to do today"
+            }
+          ],
+          "info": "Nothing in this table is a promise. Decide by what works today."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+- **A tab stays signed in while its own session is valid.** When another tab reports an expired session, Crewship first asks the server about this one, and a short outage signs nobody out. Signing out in one tab still signs out the others.
+- **Going back in the browser shows a page only after Crewship knows who is signed in.** If the server cannot be reached, the page says so and offers to try again.

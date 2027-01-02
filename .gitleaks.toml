@@ -1,0 +1,229 @@
+# Crewship gitleaks configuration
+# CRE-122 Phase 1: narrow, file-specific allowlist for verified false positives.
+#
+# Verified 2026-04-10: all 33 initial findings were confirmed as false positives.
+# Each entry below was matched against actual file content during that audit;
+# no broad category patterns (e.g. '.*_test\.go$' or 'docs/.*') are used
+# because they would mask real secrets in future test files or documentation.
+# Add a new narrow entry (with a comment explaining *why*) rather than widening
+# an existing one.
+
+title = "Crewship gitleaks config"
+
+[extend]
+# Inherit built-in gitleaks default rules (API keys, tokens, private keys, etc.)
+useDefault = true
+
+[allowlist]
+description = "Narrowly scoped allowlist — verified false positives only"
+
+paths = [
+  # Demo credential seed data — one inert credential of every shape, used to
+  # populate a fresh workspace. Every value is a "dummy-not-a-real-secret-…"
+  # string or a filler PEM envelope (the SSH_KEY/CERTIFICATE type validation
+  # requires a real PEM header, which trips the private-key rule). A test in
+  # the same package asserts no value carries a real credential prefix, so the
+  # "these are fake" claim is enforced, not just documented.
+  '''cmd/crewship/seeddata/credentials_demo\.go$''',
+
+  # Credential fields test — exercises the secret-field write/read paths, so it
+  # hardcodes a fake secret value to prove it never leaves the server. The
+  # value is a test vector, not a credential.
+  '''internal/api/credential_fields_test\.go$''',
+
+  # Scrubber source — defines the regex patterns that DETECT secrets, which
+  # gitleaks then matches against the regex source itself (the OPENSSH /
+  # PEM private-key headers appear literally in the regex string at
+  # internal/scrubber/scrubber.go:30,34). False positive — no real key.
+  '''internal/scrubber/scrubber\.go$''',
+
+  # Scrubber test fixtures — these tests MUST contain fake API keys, private
+  # keys, and JWTs to exercise the redaction logic. Verified: all matches are
+  # hardcoded test vectors, no real credentials.
+  '''internal/scrubber/scrubber_test\.go$''',
+  '''internal/scrubber/security_test\.go$''',
+  # Same contract for scrubber's "extra" tests from PR #393's bulk
+  # test batch — fake credential strings used to exercise the
+  # redaction patterns.
+  '''internal/scrubber/scrubber_extra_test\.go$''',
+
+  # Encryption test vectors (AES-GCM roundtrip tests with fake keys).
+  # All three encryption test files contain hardcoded hex keys
+  # ('0123456789abcdef…' / 'fedcba…') used for deterministic round-trip
+  # assertions. Documented in docs/internal/launch-audit-2026-04-29.md.
+  '''internal/encryption/encryption_test\.go$''',
+  '''internal/encryption/encryption_bench_test\.go$''',
+  '''internal/encryption/layout_test\.go$''',
+
+  # Encryption "extra" tests added in PR #393's bulk test batch. Same
+  # contract as encryption_test.go: hardcoded fake hex keys for
+  # AES-GCM roundtrip assertions. Verified inline — every literal
+  # string is a deterministic test vector (sequential alphabet,
+  # repeated digits), no production credentials.
+  '''internal/encryption/encryption_extra_test\.go$''',
+
+  # Backup compat fixtures: a TEST-ONLY age identity and vault key,
+  # committed so CI can decrypt and restore the historical fixture
+  # bundles next to them. They seal nothing but those fixtures (whose
+  # only secret is the literal "compat-fixture-secret-not-a-real-
+  # credential"). Only the two files whose names say TEST-ONLY.
+  '''internal/backup/testdata/compat/TEST-ONLY-age-identity\.txt$''',
+  '''internal/backup/testdata/compat/TEST-ONLY-vault-key\.hex$''',
+
+  # Onboarding test fixture: ENCRYPTION_KEY string passed to mock
+  # bootstrap calls — generic-api-key rule fires on the high-entropy
+  # value. Verified in the launch audit; not a real credential.
+  '''internal/services/onboarding_test\.go$''',
+
+  # Auth JWT test — fixed-length fake NEXTAUTH_SECRET vectors (hex
+  # strings of exactly 31/32 chars) used to exercise the MinSecretLen
+  # length check in NewJWTValidator. generic-api-key fires on the
+  # 32-char hex value; same contract as onboarding_test.go — not a real
+  # credential, only the length is under test.
+  '''internal/auth/jwt_test\.go$''',
+
+  # Orchestrator security tests — fake stripe-access-token test vectors
+  # used to verify credential file writing paths.
+  '''internal/orchestrator/exec_security_test\.go$''',
+
+  # Sidecar security/e2e tests — fake x-api-key and provider tokens.
+  '''internal/sidecar/security_test\.go$''',
+  '''internal/sidecar/e2e_test\.go$''',
+
+  # Lookout redaction test — exercises the scrubber against placeholder
+  # AWS/OpenAI/Anthropic/GitHub tokens. Verified: the strings are static
+  # test inputs (e.g. "id=AKIAABCDEFGHIJKLMNOP") used to assert that
+  # the redaction path strips them from output.
+  '''internal/lookout/lookout_test\.go$''',
+
+  # Documentation files that show installation / API examples with placeholder
+  # keys. Verified: these files only contain placeholder example strings —
+  # 'sk-...'-style keys and the literal `crewship_cli_xxxxx` bearer-token
+  # placeholder used in curl examples.
+  '''docs/guides/installation\.mdx$''',
+  '''docs/configuration/environment\.mdx$''',
+  '''docs/api-reference/overview\.mdx$''',
+  '''docs/cli/eval\.mdx$''',
+  '''docs/guides/chat-sessions\.mdx$''',
+
+  # Two specific page wrappers that trigger generic-api-key on line-5
+  # import/component names. Verified: both files are trivial re-exports of
+  # client components and contain no actual credentials.
+  '''app/\(dashboard\)/agents/\[agentId\]/runs/page\.tsx$''',
+  '''app/\(dashboard\)/agents/\[agentId\]/credentials/page\.tsx$''',
+
+  # Credentials wizard "paste" step (PR #408). UI hint placeholder for
+  # users showing the canonical PEM/OpenSSH key envelope they should
+  # paste. The literal string is the BEGIN/END header with a Unicode
+  # ellipsis (…) between them — no key bytes, no production secret.
+  # Triggers private-key rule on the header pattern.
+  '''components/features/credentials/add-credential-wizard/step-paste\.tsx$''',
+
+  # Pipeline LLM test fixture introduced in PR #407 (open as of
+  # 2026-05-18, branch overnight-tests-2026-05-17, commit
+  # 61466fdd0f16293086200c1389bc689b197c6efa). gitleaks-action runs
+  # with fetch-depth: 0 and scans commits reachable from all fetched
+  # refs, so the file shows up on Security runs even though it isn't
+  # yet in main. The line at runner_llm_test.go:85 is a synthetic
+  # generic-api-key string for mocking the LLM client — no production
+  # credential. Once #407 merges and gitleaks accepts the file via
+  # this allowlist, the path remains pinned (verified false positive).
+  # If a NEW commit on the same path needs a different verification,
+  # tighten this to a fingerprint allowlist instead.
+  '''internal/pipeline/runner_llm_test\.go$''',
+
+  # Gitleaks own config files (false positive loop prevention).
+  '''\.gitleaks\.toml$''',
+  '''\.gitleaksignore$''',
+
+  # Scrubber test fixtures intentionally use realistic-looking fake secrets
+  # to verify the redaction patterns work. Each value is hard-coded inline
+  # in the test, never an actual production credential. Verified all
+  # entries are obviously synthetic (sequential alphabet, repeated digits).
+  '''internal/scrubber/scrubber_multicli_test\.go$''',
+
+  # CLI fixture files for the multi-CLI E2E test suite. NDJSON captured
+  # from canonical "say hello" runs against each upstream CLI; contains
+  # no credentials, only event schemas. Pinned to current filenames so
+  # accidentally dropping a real captured transcript here still scans.
+  # M-03 login fixture: a fake Codex access JWT signed with the synthetic
+  # "M03CANARY" needle the end-to-end test searches for. JSON has no comment
+  # syntax for an inline allow, so the single file is pinned here.
+  '''internal/orchestrator/testdata/m03_resolve_credentials\.json$''',
+
+  '''internal/orchestrator/testdata/cli-fixtures/claude\.ndjson$''',
+  '''internal/orchestrator/testdata/cli-fixtures/codex\.ndjson$''',
+  '''internal/orchestrator/testdata/cli-fixtures/cursor\.ndjson$''',
+  '''internal/orchestrator/testdata/cli-fixtures/droid\.ndjson$''',
+  '''internal/orchestrator/testdata/cli-fixtures/gemini\.ndjson$''',
+  '''internal/orchestrator/testdata/cli-fixtures/opencode\.ndjson$''',
+
+  # Routines cookbook — documents the standard `Idempotency-Key`
+  # HTTP header pattern with placeholder values like
+  # `order-12345-attempt-1`. Gitleaks' generic-api-key rule fires
+  # on the placeholder; verified false positive (CodeRabbit #285).
+  '''docs/guides/routines-cookbook\.mdx$''',
+
+  # CLI eval docs — `curl -H "Authorization: Bearer crewship_cli_xxxxx"`
+  # example. The curl-auth-header rule fires on the obviously-fake
+  # `crewship_cli_xxxxx` placeholder; verified false positive (same
+  # documented-placeholder class as routines-cookbook above).
+  '''docs/cli/eval\.mdx$''',
+
+  # internal/api credential-handler coverage test. Uses pemFixture() to
+  # build a synthetic OPENSSH PRIVATE KEY / CERTIFICATE block plus inline
+  # fake API-key/secret values (e.g. "sk-apikeyvalue") to exercise the
+  # per-type credential create/update validation + encrypt-at-rest paths.
+  # generic-api-key fires on the base64 PEM body; verified synthetic — no
+  # production credential.
+  '''internal/api/credentials_mutate_deep_cov_test\.go$''',
+
+  # Backup lifecycle coverage test (PR #658). Sets ENCRYPTION_KEY to the
+  # canonical 64-char hex test vector ('0123456789abcdef…' repeated) via
+  # t.Setenv on the backup create/restore paths so the AES-GCM round-trip
+  # is deterministic. generic-api-key fires on the high-entropy hex —
+  # same verified false-positive class as internal/services/onboarding_test.go
+  # and the internal/encryption/* test vectors. No production credential.
+  '''cmd/crewship/cmd_backup_lifecycle_cov_test\.go$''',
+
+  # Sidecar memory-write live-verify script (#1301). Section [8] spins up a
+  # SECOND local sidecar with per-agent tokens to exercise the legacy
+  # /memory/* routes' per-agent isolation. "tok-alpha"/"tok-beta" are
+  # hardcoded fixture bearer tokens for that throwaway localhost sidecar
+  # (127.0.0.1, torn down at script exit) — the curl-auth-header rule fires
+  # on the `-H 'Authorization: Bearer tok-alpha'` shape. No production
+  # credential; verified inline, same class as the script's pre-existing
+  # fake `sk-ant-api03-…` scrubber-test payload in section [2].
+  '''scripts/verify-sidecar-memory-write\.sh$''',
+
+  # Package-signing setup doc (issue #932/#942). Prose that explains how a
+  # maintainer configures GPG signing — it references `GPG_SIGNING_KEY` (a
+  # GitHub-secret NAME, never a value) and a `gpg --full-generate-key <<'KEY'`
+  # heredoc marker; generic-api-key fires on those tokens. No real key: the
+  # doc is explicitly "blocked on secret" and the signing key lives only as a
+  # repo/org secret, never in the tree.
+  '''packaging/SIGNING\.md$''',
+
+  # Standard Webhooks conformance vectors. The `whsec_` values here are the
+  # PUBLISHED test vectors from the reference implementations — the same
+  # literals appear in
+  # standard-webhooks/standard-webhooks libraries/go/webhook_test.go,
+  # libraries/python/tests/test_webhooks.py and libraries/rust/src/lib.rs, each
+  # recorded in a `_source_file` field beside the vector it came from. They are
+  # secrets nobody holds: the whole point of publishing them is that anyone can
+  # reproduce the signature. The claim is enforced rather than asserted —
+  # TestStandardWebhooksOfficialVectors verifies each published signature
+  # against its secret, so a real credential swapped in here fails the test
+  # rather than passing quietly.
+  '''internal/webhook/profiles/testdata/standard-webhooks-vectors\.json$''',
+]
+
+# Strings that look like secrets but are documented placeholders.
+stopwords = [
+  "ci-build-secret-not-real",
+  "build-time-placeholder",
+  "change-me-in-production",
+  "your-api-key-here",
+  "example-api-key",
+  "generateStaticParams",
+]

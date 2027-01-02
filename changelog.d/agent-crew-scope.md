@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **An agent works in its own crew.** It hires, attaches files and saves routines there. To hire into another crew, link the crews first; the calling crew's autonomy level applies too. A routine a person created without a crew is changed by a person.

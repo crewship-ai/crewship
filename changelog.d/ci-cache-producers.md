@@ -1,0 +1,1 @@
+- **Pull requests and merge groups skip redundant cache uploads.** Pushes to main seed one Next.js compiler cache per platform, toolchain and configuration, and refresh AMD64 image layers. Manual ARM64 builds on main refresh the ARM64 cache. Every frontend build still creates and checks a fresh static export. Image scans and boot checks stay in place.

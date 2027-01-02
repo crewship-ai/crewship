@@ -1,0 +1,3 @@
+- **A Sheet or Word document keeps saving while its panel is closed.** On a phone, Back closes the panel first. The editor then stopped working, and a short outage at that moment could cost you what you had just typed.
+- **A short outage no longer ends editing.** Crewship asks again until the server answers. If access can’t be confirmed within a minute of the last successful check, the document is hidden, your changes stay in this browser, and both come back once access is confirmed.
+- **If an editor does stop, Crewship says what is missing** and lets you read the text before you open the last saved version.

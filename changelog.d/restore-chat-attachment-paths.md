@@ -1,0 +1,1 @@
+- **This version does not restore a workspace or crew backup as a copy.** When a restore as a copy returns, it also gives older attachments, those from before the blob store, the paths of the new crew, chat and attachment, so they can be downloaded in the copy. The check that an attachment belongs to its own crew and chat is unchanged.

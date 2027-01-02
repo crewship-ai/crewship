@@ -1,0 +1,13 @@
+{
+  "id": "approvals",
+  "tests": [
+    {
+      "package": "./internal/api",
+      "name": "TestL4Escalation_ConcurrentPresentations_ConsumeExactlyOnce"
+    },
+    {
+      "package": "./internal/paymaster",
+      "name": "TestEnforceHardModeBlocks_DispatchesOnBudgetExceededHook"
+    }
+  ]
+}

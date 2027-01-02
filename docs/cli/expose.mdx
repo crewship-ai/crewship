@@ -1,0 +1,69 @@
+---
+title: "Expose"
+description: "Audit and revoke agent-initiated port exposures (capability URLs). The agent creates them via the sidecar; humans audit and tear down."
+icon: "wifi"
+stability: stable
+tag: Stable
+---
+
+# Expose
+
+`cmd/crewship/cmd_expose.go` is the human side of port exposures. Agents create exposures themselves by calling the sidecar's `/expose-port` endpoint; this CLI is for the audit (list) and teardown (revoke) verbs. MVP doesn't ship `approve` because the default policy is open — when a future policy introduces approval, the `approve` verb lands here next to the others.
+
+All subcommands scope to one crew because the server enforces crew-level auth on the underlying routes.
+
+## Container runtime requirements
+
+`expose list` and `expose revoke` work everywhere — they are plain API calls. The **capability URLs themselves** do not: crewshipd proxies them by dialing the crew container on its Docker bridge IP, with no host port published anywhere, so it must be able to route to the container network directly.
+
+| Runtime | Capability URLs | Why |
+|---|---|---|
+| Docker Engine on Linux (crewshipd on the same host) | Work | dockerd and crewshipd share the host's network namespace; bridge IPs are ordinary routable addresses. |
+| OrbStack (macOS) | Work | OrbStack makes container IPs routable from the host by design. |
+| Colima (macOS) | **Do not work** | dockerd runs inside a Lima VM; the bridge network exists only inside it. |
+| Rancher Desktop, Docker Desktop (macOS/Windows) | **Do not work** | Same VM boundary as Colima. |
+
+On an affected runtime `expose list` still shows the exposure as `ACTIVE` — the row is real and the token is valid. Opening the URL returns `502` with a body naming the unreachable target address. That is the symptom to look for; it is a routing constraint, not a bug in the exposure. See [Port Expose — container runtime requirements](/api-reference/port-expose#container-runtime-requirements).
+
+## `crewship expose list`
+
+`GET /api/v1/crews/{crewId}/port-expose`.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--crew <slug-or-id>` | string | (required) | Crew to list. Missing → `--crew is required (crew slug or ID)`. |
+| `--status <state>` | string | `active` (server default) | `active`, `revoked`, `expired`, or `all`. Lowercased before send. |
+
+Columns: `ID` (14-char trunc), `AGENT`, `PORT`, `STATUS`, `EXPIRES`, `DESCRIPTION` (40-char trunc).
+
+```bash
+crewship expose list --crew backend-team
+crewship expose list --crew backend-team --status revoked
+crewship expose list --crew backend-team --status all --format json
+```
+
+## `crewship expose revoke <id>`
+
+`POST /api/v1/crews/{crewId}/port-expose/{id}/revoke`. Flips an active exposure to `REVOKED`. Requires MANAGER+ (same as escalation resolve).
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--crew <slug-or-id>` | string | (required) | Crew the exposure belongs to. |
+| `--reason <text>` | string | (unset) | Human-readable reason recorded in the audit row. |
+| `-y`, `--yes` | bool | `false` | Skip the interactive confirmation prompt. |
+
+Revoke prompts for confirmation (`Revoke port exposure "<id>" on crew "<slug>"?`) before it fires; pass `--yes` to skip it in scripts.
+
+```bash
+crewship expose revoke exp_abc --crew backend-team
+crewship expose revoke exp_abc --crew backend-team --reason "demo finished, tearing it down"
+crewship expose revoke exp_abc --crew backend-team --yes
+```
+
+Success: `Exposure <id> revoked.`
+
+## See also
+
+- [`crewship credential`](/cli/credential) — adjacent secrets surface (different access pattern).
+- [`crewship audit`](/cli/audit) — full audit trail including revoke reasons.
+- [`crewship agent`](/cli/agent) — the agent identity that initiated the exposure.
