@@ -518,7 +518,7 @@ def first_message(n, slow=0):
         result(tag + ': its command ended', not alive(mark)); result(tag + ': the run is cancelled', last_run(c).get('status') == 'CANCELLED', last_run(c).get('status'))
         if alive(mark): rc, out = stop(c); log(tag, 'the second stop rc', rc, repr(out[-200:]), 'its command', alive(mark))
     if alive(mark): sh("sudo pkill -f '^sleep %d$'" % mark)
-    t.join(60); log('the waiting client', repr(str(box)[-260:]), 'the chat says', repr(spoken(c)[-300:]))
+    t.join(60); result(tag + ': the waiting client ended by itself', not t.is_alive()); log('the waiting client', repr(str(box)[-260:]), 'the chat says', repr(spoken(c)[-300:]))
     for which, chat in (('same', c), ('new', new_chat(who))): rc, out = send(who, chat, 'SAY<<NEXT>>', t=90); result(tag + ': the %s chat answers' % which, 'NEXT' in out, repr(out[-160:]))
     if slow: return
     c = new_chat(who); t = bg(send, who, c, 'RUN<<sleep %d; echo NEVER>>' % (mark + 20))
