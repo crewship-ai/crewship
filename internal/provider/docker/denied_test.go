@@ -73,10 +73,13 @@ func TestDeniedSocketOnARealSocket(t *testing.T) {
 // /run/podman is readable by root only, also on a host where nothing listens
 // in it. That is a stopped or missing runtime, not a refused one.
 func TestDeniedSocketIgnoresAFolderItCannotRead(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "podman")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	// A short path: a socket address holds about 100 bytes, and a longer one
+	// fails for its length, not for the folder.
+	dir, err := os.MkdirTemp("", "ds")
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	if os.Getuid() != 0 {
 		// Owned by this user, so take the rights away; root reads it anyway.
 		if err := os.Chmod(dir, 0); err != nil {
