@@ -172,7 +172,7 @@ type AgentRunRequest struct {
 	TimeoutSecs   int
 	// InteractiveChat identifies a user turn. Background runs can also have a ChatID.
 	InteractiveChat bool `json:"-"`
-	// MaxTurns overrides the adapter default when positive. Scheduled runs set RoutineMaxTurns.
+	// MaxTurns caps the agent's turns when positive. Routine steps set RoutineMaxTurns.
 	MaxTurns       int
 	MemoryEnabled  bool
 	MemoryRevision int64

@@ -228,7 +228,7 @@ Delegated **worker** sub-agents (a lead handing a bounded sub-task to a crew mem
 
 ### Turn caps and loop guard
 
-In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you set a positive limit. For example, `crewship run <agent> --max-turns 15 "..."` caps that run at 15 turns. The same option works with `crewship ask`. A value of `0` leaves the limit unset in chat. Scheduled routines keep their 20-turn cap and other non-interactive Claude Code runs default to 50 turns.
+In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you set a positive limit. For example, `crewship run <agent> --max-turns 15 "..."` caps that run at 15 turns. The same option works with `crewship ask`. A value of `0` leaves the limit unset in chat. A step of a routine keeps its 20-turn cap. Other background runs have none.
 
 In interactive chat, an agent may poll the same job many times before it finishes. Neither the number of calls nor identical arguments stop the run. You can still use **Stop**. Permissions, configured budgets and timeouts still apply.
 

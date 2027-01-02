@@ -129,7 +129,6 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		ChatID: chatID, ContainerID: containerID, UserMessage: in.Prompt,
 		LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs,
 		MemoryMB: info.MemoryMB, CPUs: info.CPUs,
-		MaxTurns: orchestrator.RoutineMaxTurns,
 	})
 	req.RuntimeUse = runtimeUse
 	if req.CrewID == "" {

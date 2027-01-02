@@ -25,6 +25,14 @@ func TestClaudeInteractiveTurns(t *testing.T) {
 	}
 }
 
+func TestClaudeBackgroundTurns(t *testing.T) {
+	for _, req := range []AgentRunRequest{{}, {ChatID: "sample"}} {
+		if cmd := (claudeCodeAdapter{}).BuildCommand(req); slices.Contains(cmd, "--max-turns") {
+			t.Fatalf("a background run nobody capped is capped: %v", cmd)
+		}
+	}
+}
+
 func TestClaudeAdapter_MaxTurns(t *testing.T) {
 	adapter := claudeCodeAdapter{}
 
@@ -33,9 +41,7 @@ func TestClaudeAdapter_MaxTurns(t *testing.T) {
 		req  AgentRunRequest
 		want int
 	}{
-		{"unset defaults to DefaultMaxTurns", AgentRunRequest{}, DefaultMaxTurns},
 		{"chat override", AgentRunRequest{InteractiveChat: true, MaxTurns: 7}, 7},
-		{"background with chat ID", AgentRunRequest{ChatID: "sample"}, DefaultMaxTurns},
 		{"routine cap honored", AgentRunRequest{MaxTurns: RoutineMaxTurns}, RoutineMaxTurns},
 		{"explicit override honored", AgentRunRequest{MaxTurns: 7}, 7},
 	}
@@ -46,11 +52,5 @@ func TestClaudeAdapter_MaxTurns(t *testing.T) {
 				t.Fatalf("--max-turns = %q, want %q", got, strconv.Itoa(tc.want))
 			}
 		})
-	}
-}
-
-func TestRoutineMaxTurns_TighterThanDefault(t *testing.T) {
-	if RoutineMaxTurns >= DefaultMaxTurns {
-		t.Fatalf("RoutineMaxTurns (%d) must be < DefaultMaxTurns (%d)", RoutineMaxTurns, DefaultMaxTurns)
 	}
 }

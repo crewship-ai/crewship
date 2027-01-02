@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/conversation"
@@ -419,4 +420,27 @@ func TestOrchestratorRunner_StampsRoutineOrigin(t *testing.T) {
 			t.Errorf("Title = %q, want it to fall back to the pipeline id", cc.Title)
 		}
 	})
+}
+
+// A step keeps 30 minutes when neither it nor its agent has a limit: after a
+// restart the interrupted step runs again, and only the limit ends the agent of
+// the first attempt.
+func TestOrchestratorRunner_StepWithoutALimitKeepsHalfAnHour(t *testing.T) {
+	for _, tc := range []struct {
+		agent, step int
+		want        time.Duration
+	}{{0, 0, 30 * time.Minute}, {0, 7200, 2 * time.Hour}, {600, 0, 10 * time.Minute}} {
+		info := covChatInfo()
+		info.TimeoutSecs = tc.agent
+		r := newOrchRunnerRig(t, &orchCovContainer{agentStream: `{"type":"result","subtype":"success"}` + "\n"}, &orchCovResolver{info: info})
+		var ends time.Time
+		r.orch.SetRunEndRecorder(func(_ context.Context, end orchestrator.RunEnd) error { ends = end.EndsAt; return nil })
+		before := time.Now()
+		if _, err := r.RunStep(t.Context(), AgentStepRequest{WorkspaceID: "ws_cov", AuthorCrewID: "crew_cov", AgentSlug: "cov-agent", Prompt: "p", TimeoutSec: tc.step}); err != nil {
+			t.Fatal(err)
+		}
+		if ends.Before(before.Add(tc.want)) || ends.After(time.Now().Add(tc.want)) {
+			t.Errorf("agent %ds, step %ds: the run may last %s, want %s", tc.agent, tc.step, ends.Sub(before), tc.want)
+		}
+	}
 }

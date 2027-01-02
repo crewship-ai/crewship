@@ -6,6 +6,9 @@
   A step of a routine still ends after 30 minutes when neither the step nor its agent has a
   limit; give the step a longer one if it needs it. Stop, cancelling, signing out and lost permissions still end a run at once, and spending
   limits are unchanged.
+- **Long background work is no longer cut off by its length.** A mission was marked failed after
+  two hours, and a background Claude Code run ended after 50 turns (a scheduled agent after 20).
+  Neither has a limit now. A step of a routine keeps its 20 turns.
 - **A backup waits for an agent that works for a long time.** An agent at work for more than an
   hour past its limit no longer counted as working, and a backup could run over it. The reason a
   backup waits now names the agent that has worked the longest.

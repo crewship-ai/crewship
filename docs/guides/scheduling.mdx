@@ -150,7 +150,7 @@ At most one occurrence per schedule waits for capacity at a time. The queue hold
   confirm the cron is live without hitting the raw API. Clear it with
   `--schedule-cron ''` (or pause with `--schedule-enabled=false`).
 
-  Runs that the scheduler dispatches this way get the tighter routine turn cap automatically — the internal `orchestrator.RoutineMaxTurns` (20), applied to scheduled dispatches (not a CLI flag you pass).
+  A run the scheduler starts this way has no time limit and no turn cap of its own. Only a time limit set on the agent ends it.
 </Note>
 
 ## Cron Expression Format
