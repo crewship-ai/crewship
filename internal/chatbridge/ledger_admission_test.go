@@ -28,7 +28,7 @@ type fakeLedger struct {
 	probed    []string
 }
 
-func (l *fakeLedger) HostChatAdmission(_ context.Context, _, chatID string) (work.ChatAdmission, error) {
+func (l *fakeLedger) HostChatAdmission(_ context.Context, _, chatID string, _ []string) (work.ChatAdmission, error) {
 	l.calls.Add(1)
 	l.mu.Lock()
 	l.probed = append(l.probed, chatID)
@@ -533,7 +533,7 @@ func TestLedgerAdmission_SendNowStillJumpsTheChatsOwnQueue(t *testing.T) {
 // openThenFullLedger answers open to the first probe and "server full" after.
 type openThenFullLedger struct{ calls atomic.Int32 }
 
-func (l *openThenFullLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+func (l *openThenFullLedger) HostChatAdmission(context.Context, string, string, []string) (work.ChatAdmission, error) {
 	return work.ChatAdmission{Open: l.calls.Add(1) == 1}, nil
 }
 
@@ -627,7 +627,7 @@ func TestLedgerAdmission_PruneKeepsWaitRecreatedAfterItsRead(t *testing.T) {
 // session (finishing, or awaiting reconciliation).
 type sessionBusyLedger struct{}
 
-func (sessionBusyLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+func (sessionBusyLedger) HostChatAdmission(context.Context, string, string, []string) (work.ChatAdmission, error) {
 	return work.ChatAdmission{SessionBusy: true}, nil
 }
 
@@ -725,7 +725,7 @@ func TestLedgerAdmission_AgedWorkDoesNotRefuseASendThatCannotWait(t *testing.T) 
 
 type fullCrewLedger struct{}
 
-func (fullCrewLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+func (fullCrewLedger) HostChatAdmission(context.Context, string, string, []string) (work.ChatAdmission, error) {
 	return work.ChatAdmission{CrewFull: true}, nil
 }
 

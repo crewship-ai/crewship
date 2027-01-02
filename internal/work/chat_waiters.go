@@ -168,7 +168,11 @@ type ChatAdmission struct {
 // The probe runs on plain reads, not in a transaction: the pool's
 // transactions are BEGIN IMMEDIATE, and a probe before every chat send must
 // not queue for SQLite's single writer lock.
-func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (ChatAdmission, error) {
+//
+// starting are the other agents whose chat turn has a place promised but not
+// taken yet: it still saves its message and prepares its container. Each counts
+// as if it ran, so one free place is not promised to two chats.
+func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string, starting []string) (ChatAdmission, error) {
 	var crewID string
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(crew_id,'') FROM agents WHERE id=?`, agentID).Scan(&crewID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -185,18 +189,24 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (
 			return ChatAdmission{SessionBusy: true}, nil
 		}
 	}
+	// Read before the live runs: a turn that takes its place in between is
+	// counted twice, never missed.
+	beside, err := s.startingTurns(ctx, agentID, starting)
+	if err != nil {
+		return ChatAdmission{}, err
+	}
 	live, err := s.countLiveTx(ctx, s.db)
 	if err != nil {
 		return ChatAdmission{}, err
 	}
 	lim := SerialAgentLimits()
 	turn := &Item{Class: ClassChat, AgentID: agentID, CrewID: crewID}
-	open, err := s.admitsTx(ctx, s.db, turn, lim, live)
+	open, err := s.admitsBesideTx(ctx, s.db, turn, lim, live, beside...)
 	if err != nil {
 		return ChatAdmission{}, err
 	}
 	if open {
-		aged, err := s.agedBackgroundBehindTx(ctx, s.db, turn, lim, live)
+		aged, err := s.agedBackgroundBehindTx(ctx, s.db, turn, lim, live, beside)
 		if err != nil || aged == nil {
 			return ChatAdmission{Open: err == nil}, err
 		}
@@ -213,11 +223,33 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (
 		return ChatAdmission{AgentBusy: !ownLimit}, nil
 	}
 	// The same turn without its crew: admitted means the crew alone refused.
-	crewFull, err := s.admitsTx(ctx, s.db, &Item{Class: ClassChat, AgentID: agentID}, lim, live)
+	crewFull, err := s.admitsBesideTx(ctx, s.db, &Item{Class: ClassChat, AgentID: agentID}, lim, live, beside...)
 	if err != nil {
 		return ChatAdmission{}, err
 	}
 	return ChatAdmission{CrewFull: crewFull}, nil
+}
+
+// startingTurns returns the turns of the other starting agents that hold no
+// chat place in the ledger yet.
+func (s *Store) startingTurns(ctx context.Context, agentID string, starting []string) ([]*Item, error) {
+	var turns []*Item
+	for _, other := range starting {
+		if other == "" || other == agentID {
+			continue
+		}
+		turn := &Item{Class: ClassChat, AgentID: other}
+		err := s.db.QueryRowContext(ctx, liveSlotsCTE+`SELECT COALESCE(crew_id,'') FROM agents WHERE id=?
+			AND NOT EXISTS (SELECT 1 FROM live_slots WHERE live_slots.agent_id=agents.id AND class='chat')`, other).Scan(&turn.CrewID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("work: read starting agent: %w", err)
+		}
+		turns = append(turns, turn)
+	}
+	return turns, nil
 }
 
 // agedBackground reports whether it is background work that has been
@@ -237,7 +269,7 @@ const agedCandidates = 16
 // probe must not hand the same place to a chat. Only items a dispatcher of
 // this process polled for recently count (claimPolledRecently): work nobody
 // claims, a paused queue or an unwired kind, must not hold chats back.
-func (s *Store) agedBackgroundBehindTx(ctx context.Context, q rowsQuerier, turn *Item, lim Limits, live liveCounts) (*Item, error) {
+func (s *Store) agedBackgroundBehindTx(ctx context.Context, q rowsQuerier, turn *Item, lim Limits, live liveCounts, beside []*Item) (*Item, error) {
 	now := s.now().UTC()
 	rows, err := q.QueryContext(ctx, `SELECT `+itemColumns+` FROM work_items
 		WHERE state IN ('queued','retry_wait') AND class = 'background' AND eligible_at <= ?
@@ -264,14 +296,14 @@ func (s *Store) agedBackgroundBehindTx(ctx context.Context, q rowsQuerier, turn 
 		return nil, err
 	}
 	for _, it := range aged {
-		fits, err := s.admitsTx(ctx, q, it, lim, live)
+		fits, err := s.admitsBesideTx(ctx, q, it, lim, live, beside...)
 		if err != nil {
 			return nil, err
 		}
 		if !fits {
 			continue
 		}
-		besideChat, err := s.admitsBesideTx(ctx, q, it, lim, live, turn)
+		besideChat, err := s.admitsBesideTx(ctx, q, it, lim, live, append(beside[:len(beside):len(beside)], turn)...)
 		if err != nil {
 			return nil, err
 		}
