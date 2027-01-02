@@ -181,6 +181,8 @@ describe("a message the busy agent did not run", () => {
     expect(resendableNotRun(result.current.turns)).toBeUndefined()
     // Its access ended before a place came free: now the person sends it again.
     expect(resendableNotRun([...result.current.turns, { id: "credwait-refused-m1", role: "system" }])).toBe("m1")
+    // Taking back an older message says nothing about this one: it still starts on its own.
+    expect(resendableNotRun([...result.current.turns, { id: "credwait-withdrawn-m0", role: "system" }])).toBeUndefined()
   })
 
   it("offers Send again from history only while no agent reply follows the note", () => {

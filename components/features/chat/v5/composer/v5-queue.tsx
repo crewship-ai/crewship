@@ -12,6 +12,9 @@ export interface V5QueueProps {
   userId: string | null
   agentName?: string
   editingItemId?: string | null
+  /** The words of a saved message of this chat, for one that waits for a free run place. */
+  messageText?: (messageId: string) => string | undefined
+  /** Takes the item, or the saved message with this id, off the queue. */
   onRemove: (itemId: string) => void
   onSendNow: (itemId: string) => void
   /** Takes the item out of the queue and puts its text back in the composer (text-only items). */
@@ -81,24 +84,36 @@ export function queueStatusText(state: Pick<ChatQueueState, "paused" | "heldReas
   return `Runs after ${who} finishes, in this order. They start on their own.`
 }
 
+/** Saved messages that wait for a run place come first: the queue runs after them. One that starts is a run, not a queue entry. */
+function waitingEntries(state: ChatQueueState, messageText?: (messageId: string) => string | undefined): ChatQueueItem[] {
+  return (state.placeWaits ?? []).filter((wait) => wait.state === "waiting").map((wait) => ({
+    id: wait.messageId, chatId: wait.chatId, userId: wait.userId, content: messageText?.(wait.messageId) || "Saved message",
+    attachments: [], position: 0, state: "queued", createdAt: wait.createdAt,
+  }))
+}
+
 /**
  * Messages sent while the agent was answering (B4), above the composer in run
  * order. Each runs after the current reply. After a Stop or a failed run they
  * wait (paused) until their author sends one now or removes it. When the
  * server holds them (`held_reason`) the status line says what they wait for.
  */
-export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onSendNow, onEdit }: V5QueueProps) {
+export function V5Queue({ state, userId, agentName, editingItemId, messageText, onRemove, onSendNow, onEdit }: V5QueueProps) {
   const held = useContext(V5RunHeldContext)
   const statusId = useId()
-  if (state.items.length === 0) return null
+  const waiting = waitingEntries(state, messageText)
+  const entries = [...waiting, ...state.items]
+  if (entries.length === 0) return null
   return (
     <section aria-label="Queued messages" aria-describedby={statusId} data-testid="v5-queue" data-held-reason={state.paused ? undefined : state.heldReason}
       className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2">
       <p id={statusId} role="status" className="text-label text-muted-foreground">
-        {queueStatusText(state, held, agentName)}
+        {waiting.length > 0 && (state.paused || !state.heldReason)
+          ? state.paused ? "Waiting messages start on their own. Paused ones wait until you send one now." : "These start on their own once they can run, in this order."
+          : queueStatusText(state, held, agentName)}
       </p>
       <ul className="flex flex-col gap-1">
-        {state.items.map((item) => {
+        {entries.map((item, index) => {
           const mine = !!userId && item.userId === userId
           const canAct = mine && item.state !== "starting"
           return (
@@ -114,7 +129,7 @@ export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onS
                   <Send className="size-3" aria-hidden="true" />Send now
                 </button>
               )}
-              {canAct && onEdit && item.attachments.length === 0 && (
+              {canAct && onEdit && index >= waiting.length && item.attachments.length === 0 && (
                 <button type="button" disabled={!!editingItemId} onClick={() => onEdit(item)} aria-label={`Edit queued message: ${firstLine(item.content)}`}
                   className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-label text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
                   <Pencil className="size-3" aria-hidden="true" />Edit

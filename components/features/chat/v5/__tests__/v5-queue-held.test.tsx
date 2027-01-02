@@ -50,6 +50,34 @@ describe("the queue says why queued messages wait (held_reason)", () => {
     expect(screen.getByRole("button", { name: /send now/i })).toBeInTheDocument()
   })
 
+  const wait = { chatId: "c1", messageId: "m1", userId: "u1", agentId: "a1", provider: "", state: "waiting", createdAt: new Date(0) } as const
+
+  it("reads the messages that wait for a run place, apart from those without a model credential", () => {
+    const state = parseQueueState({ chat_id: "c1", items: [], place_waits: [{ chat_id: "c1", message_id: "m1", user_id: "u1", agent_id: "a1", state: "waiting" }] })
+    expect(state?.placeWaits).toMatchObject([{ messageId: "m1", userId: "u1", state: "waiting" }])
+    expect(state?.credentialWaits).toEqual([])
+    expect(parseQueueState({ chat_id: "c1", items: [] })).not.toHaveProperty("placeWaits")
+  })
+
+  it("a waiting message comes before the queue, with Remove for its author only", () => {
+    const onRemove = vi.fn()
+    const view = (userId: string) => <V5Queue state={queue({ placeWaits: [wait] })} userId={userId} agentName="Sam"
+      messageText={(id) => (id === "m1" ? "First question" : undefined)} onRemove={onRemove} onSendNow={vi.fn()} onEdit={vi.fn()} />
+    const { rerender } = render(view("u1"))
+    expect(screen.getAllByTestId("v5-queue-item").map((row) => row.textContent)).toEqual([expect.stringContaining("First question"), expect.stringContaining("Then the totals")])
+    expect(screen.queryByRole("button", { name: "Edit queued message: First question" })).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent("These start on their own once they can run, in this order.")
+    screen.getByRole("button", { name: "Remove queued message: First question" }).click()
+    expect(onRemove).toHaveBeenCalledWith("m1")
+    rerender(view("u2"))
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull()
+  })
+
+  it("a waiting message that starts is a run, not a queue entry", () => {
+    renderQueue(queue({ items: [], placeWaits: [{ ...wait, state: "starting" }] }))
+    expect(screen.queryByTestId("v5-queue")).toBeNull()
+  })
+
   it("an ordinary queue starts on its own and promises nothing about restarts", () => {
     // A restart pauses a queue that waited for the chat's own reply; the
     // server then sends paused, so this text must not claim it survives one.

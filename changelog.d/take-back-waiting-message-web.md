@@ -1,0 +1,1 @@
+- **A message that waits for a free run place shows in the chat's queue.** Its author can take it back there with Remove. It stays in the conversation and no longer runs on its own.
