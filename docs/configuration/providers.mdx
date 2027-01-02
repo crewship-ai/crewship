@@ -92,12 +92,13 @@ If it contains `//&crun` and the profile lacks a rule for it:
   server is not used, because it could not stop the agent. When the Crewship
   service restarts or is upgraded while an agent is at work, the reply is lost,
   the agent's process goes on, and the agent can stay busy until that process and
-  everything it started have ended. Let agents finish, or
-  stop them, before you restart or upgrade Crewship. If a chat keeps its agent
-  busy afterwards, run `crewship chat stop` with the ID of that chat; the agent is
-  then free, also when the command reports that the run had already ended. This
-  does not help for work that v0.1.0-rc.6 or older started, or for work from an
-  issue: stop and start the crew. See [Free an agent after a restart](#free-an-agent-after-a-restart).
+  everything it started have ended. Let agents finish, or stop them, before you
+  restart or upgrade Crewship. If a chat keeps its agent busy afterwards, run
+  `crewship chat stop` with the ID of that chat; the agent is then free, also when
+  the command reports that the run had already ended. This does not help for work
+  that v0.1.0-rc.6 or older started, or for work from an
+  issue: stop the crew, wait until the work is closed, and start the crew. See
+  [Free an agent after a restart](#free-an-agent-after-a-restart).
 
 Use Docker on these systems when you can. It is not affected.
 
@@ -122,15 +123,22 @@ upgrade that interrupted its work:
 3. Stop the crew: `crewship crew stop <crew>`. This also ends the other agents of
    the crew. Go on only when the command succeeds: then no process of the lost
    work is left.
-4. Start the crew: `crewship crew start <crew>`. The agent is then free.
+4. Wait until Crewship has noticed it, usually within a minute. Repeat
+   `crewship work get <id>` until its state is no longer `needs_reconciliation`.
+   Do not start the crew before that, and do not give its other agents work,
+   because that starts it too. If the crew was started too early and the agent is
+   still busy, repeat steps 3 and 4.
+5. Start the crew: `crewship crew start <crew>`. The agent is then free.
+
+If `crewship chat stop` or `crewship agent stop` is refused after the crew was
+started again, repeat steps 3 to 5.
 
 An issue becomes Failed, with a comment that its agent was interrupted. When a
 command of the agent may still be running, as can happen on rootful Podman with
 AppArmor, the comment says so: wait for the command to end, or stop the crew,
 before you start the issue again. After a crash of the server the comment cannot
-say it, so check first. Crewship
-does not run the interrupted work again by itself: start the issue again when you
-know what is left to do.
+say it, so check first. Crewship does not run the interrupted work again by
+itself: start the issue again when you know what is left to do.
 
 <Note>
   **A runtime that takes over `/var/run/docker.sock` is still named correctly.** OrbStack (from its privileged helper), Rancher Desktop (with administrative access on) and Docker Desktop all offer to point `/var/run/docker.sock` at their own socket. That path is priority 2 and matches on the path alone, so the runtime behind it would otherwise be reported as a plain `docker` — the same product landing under two different labels depending only on whether its helper is installed. Detection resolves the symlink and prefers the label of the specific socket it points at. A link to an unrecognised target, or no link at all, keeps `docker`.
