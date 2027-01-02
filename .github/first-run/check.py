@@ -315,6 +315,28 @@ def settle(what, act, mark=97):
     free = wait(lambda: not busy(), 240, 2); result(what + ': the agent is free', free is not None, 'work ended after %ss, free %ss later, issue %s' % (gone, free, js('issue', 'get', n).get('status') if n else '-'))
     hosts(what + ' after', 'after.example.com'); rc, out = send('one', new_chat('one'), 'SAY<<AGAIN>>'); result(what + ': the agent works again', 'AGAIN' in out, repr(out[-160:])); hosts(what + ' after the next reply', 'later.example.com')
     if t: t.join()
+def works():
+    """Every open work item as {id: state}, whatever the list is wrapped in."""
+    d = js('work', 'list', '--open'); rows = d if isinstance(d, list) else next((v for v in d.values() if isinstance(v, list)), [])
+    return {x['id']: x.get('state') for x in rows if isinstance(x, dict) and x.get('id')}
+def work_state(w):
+    d = js('work', 'get', w); return d.get('state') or next((v.get('state') for v in d.values() if isinstance(v, dict) and v.get('state')), None)
+def stop_start(name, wait_first):
+    """Work left open by a crash: does stopping and starting the crew release its agent?"""
+    c = new_chat('one'); rc, out = send('one', c, 'SAY<<HELLO>>'); result(name + ': first reply', 'HELLO' in out, repr(out[-160:])); hosts(name + ' before', 'before.example.com'); mark = 2400
+    o = must('issue', 'create', '--crew', 'first', '--title', 'Cut off', '--description', 'RUN<<sleep %d; echo DONE>>' % mark, '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', o).group(0); must('issue', 'start', n)
+    if wait(lambda: alive(mark), 90) is None: result(name + ': work started', False); return
+    time.sleep(3); mine = list(works()); log(name + ': open work before the crash', works()); crash(); log('ready', ready(300), 'work alive', alive(mark))
+    parked = wait(lambda: 'needs_reconciliation' in works().values(), 900, 3); result(name + ': the work waits for a decision', parked is not None, 'after %ss open=%s alive=%s' % (parked, works(), alive(mark)))
+    if parked is None: log('work get', [js('work', 'get', w) for w in mine]); return
+    w = next(k for k, v in works().items() if v == 'needs_reconciliation'); rc, out = send('one', new_chat('one'), 'SAY<<HELD>>', t=20); log(name + ': the agent before the stop', rc, repr(out[-200:]))
+    s = time.time(); rc, out = cli('crew', 'stop', 'first', js=False, t=240); log(name + ': crew stop rc', rc, '%.1fs' % (time.time() - s), out[-300:], 'work alive', alive(mark), 'state', work_state(w))
+    if wait_first:
+        at = wait(lambda: work_state(w) not in ('needs_reconciliation', None), 420, 1); result(name + ': the work is settled while the crew is stopped', at is not None, 'after %ss state=%s' % (at, work_state(w)))
+    s = time.time(); rc, out = cli('crew', 'start', 'first', js=False, t=300); log(name + ': crew start rc', rc, '%.1fs' % (time.time() - s), out[-300:], 'state', work_state(w))
+    at = wait(lambda: work_state(w) not in ('needs_reconciliation', None), 420, 1); result(name + ': the work is settled', at is not None, '%ss after the start, state=%s issue=%s' % (at, work_state(w), js('issue', 'get', n).get('status')))
+    s = time.time(); rc, out = send('one', new_chat('one'), 'SAY<<AGAIN>>', t=240); result(name + ': the agent works again', 'AGAIN' in out, '%.1fs %r' % (time.time() - s, out[-200:]))
+    hosts(name + ' after', 'after.example.com')
 def gone_at_start():
     """End the agent between the stop and the start of the server; its command goes on."""
     log('stopped', sh('sudo systemctl stop crewship; systemctl is-active crewship', 120)); log('agent killed', sh("sudo pkill -KILL -f '[o]pencode.exe'"), 'left', agents() or 'none', 'command', alive(150)); log('started', sh('sudo systemctl start crewship', 120))
@@ -416,5 +438,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
