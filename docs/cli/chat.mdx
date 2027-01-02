@@ -750,6 +750,11 @@ with a private `cancel_result` once that exact run has ended (see the [WebSocket
 reference](/api-reference/websocket)). Another member's `done`, a naturally
 completed run, a server shutdown or a missing run cannot confirm a stop.
 
+**Messages that wait.** When nothing runs in the chat, `chat stop` takes back your
+messages that wait there for a free run place or a model credential. They stay in
+the chat and no longer run on their own; messages queued behind them are paused.
+A restricted member's chat is not covered.
+
 **A reply left behind by a server restart.** If a restart interrupted a reply
 and no live run answers for the chat, `chat stop` stops that reply. The person
 who started it can do this, and so can a workspace OWNER or ADMIN who is not a
