@@ -16,6 +16,12 @@ func directRunCommand(runID string, argv []string) []string {
 	return directRunCommandWithPIDFile(directRunPIDFile(runID), argv)
 }
 
+// DirectRunCommand is the command line an agent without a terminal session is
+// started with. The runtime conformance tests start the same one.
+func DirectRunCommand(runID string, argv []string) []string {
+	return directRunCommand(runID, argv)
+}
+
 // Internal callers may keep a distinct identity inside an already owned HOME.
 // The ordinary run entrypoint above retains its existing PID path and protocol.
 func directRunCommandWithPIDFile(pidFile string, argv []string) []string {
