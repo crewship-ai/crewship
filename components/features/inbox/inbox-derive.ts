@@ -399,6 +399,7 @@ export const OUTCOME_TONE: Record<string, "success" | "destructive" | "warn" | "
 /** The decision card's heading for an escalation, by what it asks for. */
 export function escalationHeading(item: InboxItem): string {
   if (item.payload?.request_type === "access") return "Access request"
+  if (item.payload?.request_type === "execute") return "Command request"
   switch (payloadString(item, "escalation_type")) {
     case "LINK": return "A link to open"
     case "CREDENTIAL": return "Credential request"
