@@ -264,5 +264,14 @@ def big_restart():
     result('20000 lines and a restart: run over', at is not None, 'work ended after %ss, run over after %ss, status=%s messages=%r' % (ended, at, r.get('status'), m))
     result('20000 lines and a restart: the reply arrived', any('LONG-DONE' in x for x in m), repr(m)); o.join(); result('20000 lines and a restart: neighbour answers', bool(other) and 'OTHER' in other[0][0], repr(other)); t.join()
     s0 = time.time(); rc, out = send('one', c, 'SAY<<AFTER-LONG>>', t=120); result('20000 lines and a restart: next message works', 'AFTER-LONG' in out, '%.0fs %r' % (time.time() - s0, out[-240:]))
-GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+def lines(n, limit=400):
+    c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
+    t = bg(lambda: send('one', c, 'RUN<<' + find + 'yes "$(printf %%099d 0)" | head -n %d | tee /proc/$t/fd/1 > /dev/null; sleep 8; echo LINES-DONE>>' % n, t=limit))
+    if wait(lambda: alive(8), 120, .2) is None: result('%d lines' % n, False, 'work never reached its second half: %s' % last_run(c).get('status')); t.join(); return
+    wait(lambda: not alive(8), 30, .2); s0 = time.time(); said = lambda: [x['content'][-200:] for x in turns(c) if x['role'] != 'user']
+    reply = wait(lambda: any('LINES-DONE' in x for x in said()), limit - 60, .3); over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 60, .5)
+    result('%d lines without a restart' % n, reply is not None and last_run(c).get('status') == 'COMPLETED', 'reply %ss after the work ended, run over %s, status=%s messages=%r' % (reply, over, last_run(c).get('status'), said())); t.join()
+def lines_few(): lines(100); lines(20000)
+def lines_many(): lines(80000)
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)

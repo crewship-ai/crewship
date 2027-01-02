@@ -14,9 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: biglong }
-          - { kind: docker, trials: bigshort }
-          - { kind: docker, trials: bigrestart }
+          - { kind: docker, trials: lines20 }
+          - { kind: docker, trials: lines80 }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -71,7 +70,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { trials: [biglong, bigrestart] }
+      matrix: { trials: [lines20] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
