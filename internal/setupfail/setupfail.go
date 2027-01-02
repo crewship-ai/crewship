@@ -265,7 +265,7 @@ func kindOf(text string) Kind {
 		return Unverified
 	case has("installed cli version could not be read"):
 		return Unread
-	case has("cli version check failed", "installed version did not match the pinned release", "opencode 2 is required"):
+	case has("cli version check failed", "holds no valid version record", "installed version did not match the pinned release", "opencode 2 is required"):
 		return Version
 	case has("ai cli startup check required: ") && has("does not match requested version"):
 		return CLIPin
