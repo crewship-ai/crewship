@@ -30,8 +30,9 @@ type AgentInboxMessage struct {
 }
 
 // Sender provenance is captured by Send in the accepting transaction. A new
-// membership or account epoch cannot revive old requests after revocation. The request also ends with
-// the sign-in or token it was sent with; older ones recorded none.
+// membership or account epoch cannot revive old requests after revocation. The
+// request also ends with the sign-in or token it was sent with; older ones
+// recorded none.
 const liveInboxJob = `c.kind='channel' AND c.visibility='public' AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
  AND EXISTS(SELECT 1 FROM crews cr WHERE cr.id=a.crew_id AND cr.workspace_id=c.workspace_id AND cr.deleted_at IS NULL)
  AND EXISTS(SELECT 1 FROM workspace_conversation_agents ca WHERE ca.conversation_id=c.id AND ca.agent_id=a.id)
