@@ -169,6 +169,17 @@ func (b *Bridge) restorePlaceNote(ctx context.Context, w chatqueue.Wait) bool {
 	return false
 }
 
+// pausePlaceWait keeps a message that starts now from being tried again within
+// placeRetryDelay. Its own end wakes the sweep, so a check that always finds a
+// place and a start that never gets it would otherwise repeat without a break.
+func (b *Bridge) pausePlaceWait(messageID string) {
+	b.placeTried.Store(messageID, struct{}{})
+	time.AfterFunc(placeRetryDelay, func() {
+		b.placeTried.Delete(messageID)
+		b.pokePlaceWaits() // a wake during the pause passed it over
+	})
+}
+
 // heldNoted marks a waiting message whose chat already says what holds it.
 type heldNoted struct{}
 
@@ -253,6 +264,9 @@ func (b *Bridge) sweepPlaceWaits(ctx context.Context) int {
 	}
 	refused := map[string]bool{} // agents without a place: their other chats have none either
 	for _, w := range waits {
+		if _, tried := b.placeTried.Load(w.MessageID); tried {
+			continue
+		}
 		if refused[w.AgentID] || b.agentRunLock.InFlight(w.AgentID) {
 			continue
 		}

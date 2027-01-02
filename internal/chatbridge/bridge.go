@@ -395,6 +395,7 @@ type Bridge struct {
 	keyRetries           map[string]int
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
+	placeTried           sync.Map     // message id -> struct{} for placeRetryDelay after it was last started
 	placeSweeps          atomic.Int64 // pokePlaceWaits calls not answered yet
 	placeHeld            sync.Map     // message id -> since when its chat's previous turn is parked (time.Time), or heldNoted
 

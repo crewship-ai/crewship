@@ -1458,6 +1458,9 @@ func (b *Bridge) startWait(ctx context.Context, resolver HumanChatResolver, w ch
 		return false
 	}
 	b.placeHeld.Delete(w.MessageID)
+	if w.Reason == chatqueue.WaitPlace {
+		b.pausePlaceWait(w.MessageID)
+	}
 	b.broadcastQueue(w.ChatID) // it can no longer be taken back
 	if len(runs) > 0 {
 		// The server stopped during its run. What the agent did is not

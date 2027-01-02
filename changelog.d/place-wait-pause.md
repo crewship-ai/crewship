@@ -1,0 +1,1 @@
+- **Waiting for a free run place no longer repeats without a break.** When the server found a free place and the start then did not get it, over and over, a waiting message was tried again at once each time. It is now tried at most once a second. Other waiting messages are not held up.
