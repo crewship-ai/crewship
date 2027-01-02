@@ -457,7 +457,7 @@ The chat page subscribes to the per-session WebSocket channel (`session:<chatID>
 |---|---|---|
 | `assignment_created` | `session:<chatID>` | The agent kicks off a new assignment from a user turn. |
 | `assignment_running` | `session:<chatID>` | The assignment transitions into execution. |
-| `assignment_completed` / `assignment_failed` | `session:<chatID>` | Terminal state — the agent's reply (or the failure) is ready to fetch. |
+| `assignment_completed` / `assignment_failed` | `session:<chatID>` | Terminal state. `result` carries the agent's reply when the work was asked for in this chat, `error` the failure. |
 | `peer_query_running` | `session:<chatID>` | A peer-query sub-task started inside this chat (multi-agent dispatch). |
 | `escalation_created` / `escalation_resolved` | `session:<chatID>` | The agent escalated to a human, or the escalation was decided. |
 | `escalation_expired` / `escalation_cancelled` | `session:<chatID>` | The other two ways an escalation ends: its deadline passed with no answer (the agent continued with an explicit warning), or a human withdrew it. See [the lifecycle](/guides/harbormaster#escalations-the-other-human-decision). |
