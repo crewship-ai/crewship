@@ -2238,16 +2238,16 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     previousDecisionConnection.current = connectionStatus
     if (connectionStatus === "connected" && previous !== "connected") reconcileDecisions()
   }, [connectionStatus, reconcileDecisions])
-  // A waiting message that was taken back stays in the chat, and its note changes: read it again.
-  const takenBack = useRef(new Set<string>())
-  const waitingBefore = useRef<string[]>([])
+  // A waiting message that leaves the queue without starting was taken back, here or elsewhere.
+  // It stays in the chat with a new note: read it again.
+  const waitingBefore = useRef<{ sessionId: string | null | undefined; ids: string[] }>({ sessionId, ids: [] })
   const placeWaits = queue?.state.placeWaits
   useEffect(() => {
-    const now = (placeWaits ?? []).map((wait) => wait.messageId)
-    const gone = waitingBefore.current.filter((id) => !now.includes(id) && takenBack.current.delete(id))
-    waitingBefore.current = now
-    if (gone.length) requestHistoryReload()
-  }, [placeWaits, requestHistoryReload])
+    const mine = (placeWaits ?? []).filter((wait) => wait.chatId === sessionId)
+    const before = waitingBefore.current
+    waitingBefore.current = { sessionId, ids: mine.filter((wait) => wait.state === "waiting").map((wait) => wait.messageId) }
+    if (before.sessionId === sessionId && before.ids.some((id) => !mine.some((wait) => wait.messageId === id))) requestHistoryReload()
+  }, [placeWaits, sessionId, requestHistoryReload])
   // Chat v5 · B4: read the queue when the chat opens and again after every reconnect.
   const queueRefresh = queue?.refresh
   const queueTrusted = design === "v5" && executionProfile === "trusted"
@@ -2782,7 +2782,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     return text.trim() || files[0]?.name
   }
   const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName} editingItemId={queue.editingItemId}
-    messageText={savedMessageText} onRemove={(id) => { if (queue.remove(id)) takenBack.current.add(id); else toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
+    messageText={savedMessageText} onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
     onEdit={(item) => {
       const result = queue.removeForEdit(item.id, item.content, () => focusComposer())
       if (result === "offline") toast.error(NOT_CONNECTED_QUEUE)

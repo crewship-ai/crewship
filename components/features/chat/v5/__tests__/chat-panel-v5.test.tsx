@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render as testingRender, screen, waitFor, within } from "@testing-library/react"
 import { VirtuosoMockContext } from "react-virtuoso"
 import type { ReactElement } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest"
 
 const render = (ui: ReactElement) => testingRender(ui, {
   wrapper: ({ children }) => (
@@ -162,25 +162,40 @@ describe("ChatPanel design", () => {
     expect(chat.queue.remove).toHaveBeenCalledWith("q1")
   })
 
-  it("design=v5 takes back a message that waits for a run place and reads its note again", async () => {
+  it.each(["here", "elsewhere", "not: it starts"])("design=v5 reads the chat again when a waiting message is taken back %s", async (where) => {
+    // The stand-in hook makes new callbacks at every render, and each of them reads the chat again.
+    const stable = { loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn() }
+    Object.assign(chat, stable)
+    onTestFinished(() => { for (const key of Object.keys(stable)) delete (chat as Record<string, unknown>)[key] })
     const text = (content: string) => [{ id: content, type: "text", content, timestamp: new Date() }]
     chat.turns = [
       { id: "m1", role: "user", parts: text("First question"), isStreaming: false, timestamp: new Date() },
       { id: "notrun-m1", role: "system", parts: text("It runs on its own."), metadata: { waiting_for_place: true }, isStreaming: false, timestamp: new Date() },
     ]
     const empty = { chatId: "chat1", paused: false, credentialWaits: [], items: [] as unknown[] }
-    chat.queue.state = { ...empty, placeWaits: [{ chatId: "chat1", messageId: "m1", userId: "h1", agentId: "agent", provider: "", state: "waiting", createdAt: new Date() }] } as never
+    const waits = (state: string) => ({ ...empty, placeWaits: [{ chatId: "chat1", messageId: "m1", userId: "h1", agentId: "agent", provider: "", state, createdAt: new Date() }] }) as never
+    chat.queue.state = waits("waiting")
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
     const page = () => <QueryClientProvider client={client}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" /></QueryClientProvider>
     const view = render(page())
-    fireEvent.click(await screen.findByRole("button", { name: "Remove queued message: First question" }))
-    expect(chat.queue.remove).toHaveBeenCalledWith("m1")
+    const remove = await screen.findByRole("button", { name: "Remove queued message: First question" })
+    if (where === "here") {
+      fireEvent.click(remove)
+      expect(chat.queue.remove).toHaveBeenCalledWith("m1")
+    }
     const reads = () => state.fetch.mock.calls.filter(([url]) => String(url).includes("/messages")).length
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
     const before = reads()
+    if (where === "not: it starts") {
+      chat.queue.state = waits("starting")
+      view.rerender(page())
+    }
     chat.queue.state = empty
     view.rerender(page())
-    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    if (where === "not: it starts") {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+      expect(reads()).toBe(before)
+    } else await waitFor(() => expect(reads()).toBeGreaterThan(before))
     expect(screen.queryByTestId("v5-queue")).toBeNull()
   })
 
