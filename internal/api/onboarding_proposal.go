@@ -678,7 +678,7 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 			INSERT INTO agents (id, workspace_id, crew_id, name, slug, role_title, agent_role,
 				cli_adapter, llm_provider, llm_model, tool_profile, system_prompt_legacy,
 				timeout_seconds, memory_enabled, webhook_secret, avatar_seed, created_by_user_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1800, 1, ?, ?, NULLIF(?, ''), ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, NULLIF(?, ''), ?, ?)`,
 			agentID, wsID, crewID, agent.Name, agent.Slug, agent.RoleTitle, agent.AgentRole,
 			agent.CLIAdapter, agent.LLMProvider, agent.LLMModel, agent.ToolProfile,
 			agent.SystemPrompt, storedSecret, avatarstyle.Seed(nil, agent.Slug), creatorID, now, now); err != nil {

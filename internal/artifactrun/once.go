@@ -5,12 +5,15 @@ import (
 	"time"
 )
 
-// onceLimit bounds Once: past it, entries older than MaxTTL are dropped, and
+// onceLimit bounds Once: past it, entries older than onceFor are dropped, and
 // if that is not enough the set starts over. Forgetting only means a
 // duplicate journal entry; it never admits anything.
 const onceLimit = 4096
 
-// Once remembers keys (a run, a schedule fire) for at most MaxTTL so a
+// onceFor is how long Once remembers a key.
+const onceFor = 2 * time.Hour
+
+// Once remembers keys (a run, a schedule fire) for at most onceFor so a
 // process journals one event per key even before the asynchronous journal
 // row lands. The zero value is ready to use.
 type Once struct {
@@ -30,12 +33,12 @@ func (o *Once) First(key string) bool {
 	if o.seen == nil {
 		o.seen = map[string]time.Time{}
 	}
-	if at, ok := o.seen[key]; ok && now.Sub(at) < MaxTTL {
+	if at, ok := o.seen[key]; ok && now.Sub(at) < onceFor {
 		return false
 	}
 	if len(o.seen) >= onceLimit {
 		for k, at := range o.seen {
-			if now.Sub(at) >= MaxTTL {
+			if now.Sub(at) >= onceFor {
 				delete(o.seen, k)
 			}
 		}

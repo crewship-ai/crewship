@@ -172,12 +172,12 @@ func (s *Server) handleAgentStart(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer runtimeUse.Release()
-		timeout := time.Duration(req.TimeoutSecs) * time.Second
-		if timeout <= 0 {
-			timeout = 30 * time.Minute
+		ctx := s.runCtx
+		if limit := orchestrator.RunLimit(req.TimeoutSecs); limit > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, limit)
+			defer cancel()
 		}
-		ctx, cancel := context.WithTimeout(s.runCtx, timeout)
-		defer cancel()
 
 		var logBuf *logcollector.OutputBuffer
 		if s.logWriter != nil {

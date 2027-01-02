@@ -380,7 +380,7 @@ func (s *Server) reconcileRecoveredRuntimes(ctx context.Context) {
 			continue
 		}
 		if current.Output != nil {
-			s.captureRecoveredRunResult(ctx, key, current)
+			s.extendUnlimitedSurvivor(ctx, s.captureRecoveredRunResult(ctx, key, current))
 			continue
 		}
 		if !s.recoveredRuntimeAbsent(ctx, current) {
@@ -390,6 +390,7 @@ func (s *Server) reconcileRecoveredRuntimes(ctx context.Context) {
 				_, _ = s.orchestrator.StopRunAt(stopCtx, orchestrator.RunLocation{ContainerID: current.ContainerID, AgentSlug: current.AgentSlug, RunID: current.ID, Managed: current.ManagedLaunch != nil})
 				stopCancel()
 			}
+			s.extendUnlimitedSurvivor(ctx, current)
 			continue
 		}
 		changed, err := s.orchestrator.RecordRecoveredAbsence(ctx, key, current)

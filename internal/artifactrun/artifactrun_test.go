@@ -116,8 +116,8 @@ func TestEnd_EndsOnceAndTheRowIsOtherwiseImmutable(t *testing.T) {
 	}
 	c, _ := time.Parse(time.RFC3339Nano, created)
 	e, _ := time.Parse(time.RFC3339Nano, expires)
-	if got := e.Sub(c); got != MaxTTL {
-		t.Fatalf("ttl %s, want the bound %s", got, MaxTTL)
+	if e.Sub(c) < 365*24*time.Hour {
+		t.Fatalf("a run without a limit loses its access at %s", expires)
 	}
 	if _, err := db.Exec(`UPDATE artifact_unattended_runs SET agent_id='other' WHERE run_id='run-end'`); err == nil {
 		t.Fatal("the run's agent could be changed")

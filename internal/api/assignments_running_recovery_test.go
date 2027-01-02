@@ -460,3 +460,24 @@ func TestStartStuckRunningSweeper_DefaultInterval_AppliedWhenZero(t *testing.T) 
 	h.StartStuckRunningSweeper(ctx, 0, 0)
 	time.Sleep(50 * time.Millisecond)
 }
+
+// An agent without a time limit works for as long as it needs: a row whose
+// lease is being renewed is never swept, whatever its age. Once nobody renews
+// it, it is.
+func TestSweepStuckRunning_LeavesAnAgentWithoutALimitAtWork(t *testing.T) {
+	h, db, _, agentIDs, chatID := stuckSweeperRig(t)
+	mustExec(t, db, `UPDATE agents SET timeout_seconds = 0 WHERE id = ?`, agentIDs[0])
+	seedRunningAt(t, db, "a_no_limit", chatID, agentIDs[0], agentIDs[0], time.Now().UTC().Add(-25*time.Hour).Format("2006-01-02 15:04:05.000"))
+	for _, tc := range []struct {
+		lease time.Duration
+		want  string
+	}{{time.Minute, "RUNNING"}, {-time.Minute, "FAILED"}} {
+		mustExec(t, db, `UPDATE assignments SET lease_expires_at = ? WHERE id = 'a_no_limit'`, time.Now().UTC().Add(tc.lease).Format(timeFmtRFC3339))
+		if _, err := h.SweepStuckRunning(t.Context(), 2*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if got := assignmentStatus(t, db, "a_no_limit"); got != tc.want {
+			t.Errorf("lease %s: status %q, want %q", tc.lease, got, tc.want)
+		}
+	}
+}

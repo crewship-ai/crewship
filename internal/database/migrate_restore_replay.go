@@ -79,7 +79,7 @@ func NewRestoreReplayScope(workspaceIDs []string, versions []int) RestoreReplayS
 			scope.Inserted["pipeline_run_artifacts"] = nil
 		case 20261224080000:
 			scope.Inserted["workspace_artifact_creation_policy"] = nil
-		case 20261224145858:
+		case 20261224145858, agentsWithoutRunLimitVersion:
 			scope.Inserted["agents"] = nil
 		case 20261228094048:
 			scope.Inserted["composio_settings"] = nil
@@ -145,6 +145,17 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	privateArtifactGroupChatsVersion: replayPrivateArtifactGroupChats,
 	composioOwnKeysVersion:           replayComposioOwnKeys,
 	invitationApprovalVersion:        replayWithdrawInvitations,
+	agentsWithoutRunLimitVersion:     replayAgentsWithoutRunLimit,
+}
+
+// 20270102095400_agents_without_run_limit
+const agentsWithoutRunLimitVersion = 20270102095400
+
+// replayAgentsWithoutRunLimit repeats the migration for the agents a restore
+// inserted from an older bundle, where 1800 still stood for "nothing chosen".
+func replayAgentsWithoutRunLimit(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return scope.runInserted(ctx, tx, "agents", `UPDATE agents SET timeout_seconds = 0
+ WHERE timeout_seconds = 1800 AND workspace_id IN (SELECT value FROM json_each(?1)) AND rowid IN (SELECT value FROM json_each(?2))`)
 }
 
 // Only link a restored settings row to a credential inserted by the same restore.

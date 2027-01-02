@@ -541,11 +541,11 @@ func (h *AgentHandler) insertHireAgent(w http.ResponseWriter, r *http.Request, i
 	if _, err = tx.ExecContext(r.Context(), `
 		INSERT INTO agents (
 			id, crew_id, workspace_id, name, slug, agent_role, status,
-			cli_adapter, llm_provider, llm_model, tool_profile, memory_enabled,
+			cli_adapter, llm_provider, llm_model, tool_profile, timeout_seconds, memory_enabled,
 			ephemeral, expires_at, parent_lead_id, hire_reason,
 			avatar_seed, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, 'AGENT', ?,
-		        'CLAUDE_CODE', ?, ?, 'CODING', 1,
+		        'CLAUDE_CODE', ?, ?, 'CODING', 0, 1,
 		        1, ?, ?, ?,
 		        ?, ?, ?)`,
 		ins.agentID, ins.crewID, ins.workspaceID, ins.name, ins.slug, ins.initialStatus,
