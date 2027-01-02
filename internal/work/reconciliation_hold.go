@@ -23,6 +23,9 @@ type ReconciliationHold struct {
 	// HostChat is true for a host chat turn, which `crewship chat stop`
 	// can end.
 	HostChat bool
+	// Assignment is true for work on an issue or a task of another agent, which
+	// the end of the crew's container closes.
+	Assignment bool
 	// RunID is the run of the item's current attempt, when it has one.
 	RunID string
 	// Reason is the item's state reason, as `work get` shows it.
@@ -99,6 +102,7 @@ func (s *Store) reconciliationHold(ctx context.Context, query, arg string) (*Rec
 		return nil, fmt.Errorf("work: read reconciliation hold: %w", err)
 	}
 	h.HostChat = source == string(SourceChat) && domainKind == DomainHostChatTurn
+	h.Assignment = source == string(SourceAssignment) && domainKind == DomainAssignment
 	h.AdminOnly = domainKind == restrictedWorkflowDomain
 	return &h, nil
 }
