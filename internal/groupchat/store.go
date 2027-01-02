@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/auth"
 	"maps"
 	"slices"
 	"strconv"
@@ -403,6 +404,10 @@ func (s *Store) Send(ctx context.Context, w, u, id string, in SendInput) (Messag
 		if _, err = q.ExecContext(ctx, `INSERT INTO workspace_conversation_members(conversation_id,user_id,joined_at,last_read_sequence,is_member) VALUES(?,?,?,?,0) ON CONFLICT(conversation_id,user_id) DO NOTHING`, id, u, m.CreatedAt, 0); err != nil {
 			return err
 		}
+		var source auth.OriginalCredential
+		if original := auth.OriginalCredentialFromContext(ctx); original != nil && original.UserID == u {
+			source = *original
+		}
 		for _, agentID := range in.MentionedAgentIDs {
 			if s.inboxEnabled == nil || !s.inboxEnabled(w) {
 				if _, err := q.ExecContext(ctx, `INSERT INTO workspace_conversation_agent_jobs(id,conversation_id,message_id,agent_id,requested_by_user_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, newID(), id, m.ID, agentID, u, m.CreatedAt, m.CreatedAt); err != nil {
@@ -411,8 +416,8 @@ func (s *Store) Send(ctx context.Context, w, u, id string, in SendInput) (Messag
 				continue
 			}
 			result, err := q.ExecContext(ctx, `INSERT INTO workspace_conversation_agent_jobs(id,conversation_id,message_id,agent_id,requested_by_user_id,created_at,updated_at,read_authority_json,read_source_sha256)
- SELECT ?,?,?,?,?,?,?,json_object('member_id',wm.id,'member_revision',wm.access_revision,'user_revision',usr.authority_revision),?
- FROM workspace_members wm JOIN users usr ON usr.id=wm.user_id WHERE wm.workspace_id=? AND wm.user_id=? AND usr.suspended_at IS NULL`, newID(), id, m.ID, agentID, u, m.CreatedAt, m.CreatedAt, InboxSourceDigest(m.Content), w, u)
+ SELECT ?,?,?,?,?,?,?,json_object('member_id',wm.id,'member_revision',wm.access_revision,'user_revision',usr.authority_revision,'source_kind',?,'source_id',?),?
+ FROM workspace_members wm JOIN users usr ON usr.id=wm.user_id WHERE wm.workspace_id=? AND wm.user_id=? AND usr.suspended_at IS NULL`, newID(), id, m.ID, agentID, u, m.CreatedAt, m.CreatedAt, source.Kind, source.ID, InboxSourceDigest(m.Content), w, u)
 			if err != nil {
 				return err
 			}
