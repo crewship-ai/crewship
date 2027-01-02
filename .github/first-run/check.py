@@ -440,6 +440,18 @@ def neighbour(kind):
         log('crew start', cli('crew', 'start', 'first', js=False, t=300)[0]); result(tag + ': A answers after crew stop, wait, start', wait(answers, 90, 5) is not None, '%.0fs after the crew was stopped' % (time.time() - q))
     else: cli('chat', 'stop', d, js=False)
     print('--- server log\n' + sh("sudo journalctl -u crewship --since '-7 min' --no-pager -o cat | grep -E 'retained|nonterminal|held|holding|forced|reconcil|detached|stop' | grep -vE 'timings|keeper' | cut -c1-460 | tail -30"), flush=True)
+TM = '/crew/shared/tm/tmux'
+
+
+def bring_tmux():
+    """The program keeps its name, as the server is told by it."""
+    out = sh("""set -e; command -v tmux > /dev/null || sudo apt-get install -y -qq tmux > /dev/null 2>&1; rm -rf /tmp/tm; mkdir -p /tmp/tm/bin /tmp/tm/lib
+cp "$(command -v tmux)" /tmp/tm/bin/tmux; ldd /tmp/tm/bin/tmux | awk '$3 ~ /^\\// {print $3}' | grep -vE '/(libc|libm|libpthread|libdl|libresolv)\\.so' | xargs -I{} cp -L {} /tmp/tm/lib/
+printf '#!/bin/sh\\nexec env LD_LIBRARY_PATH=/crew/shared/tm/lib /crew/shared/tm/bin/tmux "$@"\\n' > /tmp/tm/tmux; chmod -R a+rX /tmp/tm; chmod a+x /tmp/tm/tmux /tmp/tm/bin/tmux
+C=$(%s ps -q | head -1); tar -C /tmp -c tm | %s exec -i $C tar -C /crew/shared -x --no-same-owner; %s exec $C /crew/shared/tm/tmux -V""" % (POD, POD, POD), 120)
+    log('tmux', out); result('tmux works in the crew', 'tmux 3' in out, out[-300:]); return 'tmux 3' in out
+
+
 def solo(kind, amp='plain'):
     """One agent leaves a process behind, its shell ends, the agent goes on. stop: stop it then. limit: its time limit. normal: the run ends well. next: stop the NEXT message."""
     who = 'brief' if kind == 'limit' else 'one'; tag = 'one agent, %s, %s' % (kind, 'setsid' if amp == 'setsid' else 'plain &')
@@ -449,7 +461,8 @@ def solo(kind, amp='plain'):
     c = new_chat(who); box = []; z = time.time(); over = lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None)
     ps = lambda: sh("ps -eo pid,ppid,pgid,sid,etimes,args --no-headers | grep -E '[ /]sleep (611|733)$' | grep -v 'sh -c\\|grep'")
     if kind == 'tmux':
-        x = "%s exec -u 0 $(%s ps -q | head -1) sh -c 'command -v tmux || (apt-get update -qq && apt-get install -y -qq tmux) 2>&1 | tail -2; tmux -V'" % (POD, POD); log('tmux', sh(x, 120)); left = 'tmux new-session -d -s dev \'sleep 733\'; echo UP'
+        if not bring_tmux(): return
+        left = TM + ' new-session -d -s dev \'sleep 733\'; echo UP'
     if kind in ('normal', 'next', 'tmux'):
         rc, out = send(who, c, 'RUN<<%s @@ echo SECOND>>' % left); log('first message rc', rc, repr(out[-120:]), 'run', last_run(c).get('status'), 'work', works())
     if kind == 'routine':
@@ -485,10 +498,10 @@ def solo(kind, amp='plain'):
     print('--- server log\n' + sh("sudo journalctl -u crewship --since '-7 min' --no-pager -o cat | grep -E 'retained|nonterminal|held|holding|forced|reconcil|detached|stop' | grep -vE 'timings|keeper' | cut -c1-460 | tail -20"), flush=True)
 def shared_tmux(during):
     """Agent B's run starts the terminal server, agent A runs a command in it. The stop of A must not be confirmed while that command works; then A is free by itself."""
-    tag = 'tmux of B, started %s A' % ('during' if during else 'before'); inside = "tmux new-window -d -t dev 'sleep 733'; sleep 1; echo IN"
-    x = "%s exec -u 0 $(%s ps -q | head -1) sh -c 'command -v tmux || (apt-get update -qq && apt-get install -y -qq tmux) 2>&1 | tail -2; tmux -V'" % (POD, POD); log('tmux', sh(x, 120))
-    start = lambda: log('B', repr(send('two', new_chat('two'), "RUN<<tmux new-session -d -s dev 'sleep 744'; sleep 1; echo UP>>")[1][-120:]))
-    c = new_chat('one'); ask = 'RUN<<%s%s @@ sleep 611; echo NEVER>>' % ('sleep 612 & until tmux has-session -t dev 2>/dev/null; do sleep 1; done; kill %1; ' if during else '', inside)
+    tag = 'tmux of B, started %s A' % ('during' if during else 'before'); inside = TM + " new-window -d -t dev 'sleep 733'; sleep 1; echo IN"
+    if not bring_tmux(): return
+    start = lambda: log('B', repr(send('two', new_chat('two'), "RUN<<" + TM + " new-session -d -s dev 'sleep 744'; sleep 1; echo UP>>")[1][-120:]))
+    c = new_chat('one'); ask = 'RUN<<%s%s @@ sleep 611; echo NEVER>>' % ('sleep 612 & until ' + TM + ' has-session -t dev 2>/dev/null; do sleep 1; done; kill %1; ' if during else '', inside)
     if not during: start()
     t = bg(lambda: send('one', c, ask))
     if during:
