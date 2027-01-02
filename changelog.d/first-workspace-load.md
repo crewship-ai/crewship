@@ -1,0 +1,1 @@
+- **Opening Crewship reads the list of workspaces once.**

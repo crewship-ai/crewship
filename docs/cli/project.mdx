@@ -1,0 +1,328 @@
+---
+title: "Project"
+description: "Group missions and issues under a delivery project. Status, priority, health, progress, breakdown stats."
+icon: "layers"
+stability: stable
+tag: Stable
+---
+
+# crewship project
+
+Projects are the unit of delivery — a named bundle of missions, issues, and crews working toward a target date. They carry status, priority, and health independently, so a planning dashboard can show "in progress / at risk / 60% complete" without reading every issue. Aliases: `projects`. Defined in `cmd/crewship/cmd_project.go`.
+
+```bash
+crewship project <subcommand> [flags]
+```
+
+<Note>
+  Every subcommand requires `crewship login` plus an active workspace. The
+  PATCH/DELETE surface mirrors `internal/api/project_handler.go` — fields you
+  don't set with `Changed()` aren't sent, so partial updates won't clobber
+  unrelated columns.
+</Note>
+
+## Subcommands
+
+| Command | Purpose |
+| --- | --- |
+| `project list` | List every project in the workspace with progress + health. |
+| `project create` | Create a project. |
+| `project get <id-or-slug>` | Show detail view (issues totals, lead, target, description). |
+| `project update <id>` | Patch any mutable field. |
+| `project delete <id>` | Delete the project. Issues are unlinked (set `project_id = NULL`), not deleted. |
+| `project stats <id>` | Breakdown by status / assignee / label / crews. |
+| `project milestone list <id-or-slug>` | List milestones for a project. |
+| `project milestone create <id-or-slug> --name <n>` | Create a milestone. |
+| `project milestone update <milestone-id>` | Patch a milestone. |
+| `project milestone delete <milestone-id>` | Delete a milestone (prompts unless `-y`). Aliases: `remove`, `rm`. |
+
+The three verbs written `<id-or-slug>` accept either. `/api/v1/projects/{projectId}` keys on the **id** alone, so the CLI resolves a slug against `project list` before it builds the URL — `update`, `delete` and `stats`, written `<id>`, take the id only.
+
+## Flags
+
+### `project list`
+
+Use `crewship project list --status planned,in_progress --sort updated_at --format json`
+to see matching projects in ascending order of last update. The JSON output of
+`project list` and `project get` includes `updated_at` when available.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--status <csv>` | (all) | Match any listed project status, using the lowercase values below. Unknown statuses or sort fields return an error listing valid choices. |
+| `--sort <field>` | `name` | Sort ascending by `name`, `created_at` or `updated_at`. |
+
+### `project create`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--name <string>` | (required) | Display name. |
+| `--description <string>` | (unset) | Free-text description. |
+| `--color <hex>` | (unset) | Hex color (e.g. `#3B82F6`). |
+| `--icon <name>` | (unset) | Lucide icon name. |
+| `--status <enum>` | `planned` | `backlog`, `planned`, `in_progress`, `paused`, `completed`, `cancelled`. |
+| `--priority <enum>` | `none` | `none`, `low`, `medium`, `high`, `urgent`. |
+| `--lead-id <id>` | (unset) | User or agent ID that leads the project. |
+| `--lead-type <enum>` | (unset) | `user` or `agent`. |
+| `--start-date <iso>` | (unset) | ISO date (e.g. `2026-05-01`). |
+| `--target-date <iso>` | (unset) | ISO date target. |
+
+### `project update`
+
+Every flag is opt-in — only fields the user actually set hit the wire. Pass an explicit empty string to clear a nullable column.
+
+| Flag | Effect |
+| --- | --- |
+| `--name <string>` | Rename. |
+| `--description <string>` | Replace description. |
+| `--icon <name>` | Lucide icon. |
+| `--color <hex>` | Hex color. |
+| `--status <enum>` | `backlog|planned|in_progress|paused|completed|cancelled`. |
+| `--priority <enum>` | `none|low|medium|high|urgent`. |
+| `--health <enum>` | `on_track|at_risk|off_track|on_hold|complete`. |
+| `--lead-id <id>` | Lead user/agent ID. |
+| `--lead-type <enum>` | `user` or `agent`. |
+| `--start-date <iso>` | ISO start date. |
+| `--target-date <iso>` | ISO target date. |
+
+### `project delete`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-y`, `--yes` | `false` | Skip the confirmation prompt. |
+
+## Examples
+
+### List
+
+```bash
+crewship project list
+# NAME                STATUS         PRIORITY  HEALTH    ISSUES   PROGRESS  TARGET
+# Onboarding rewrite  in_progress    high      on_track  4/12     33%       2026-06-30
+# Q3 platform-eng     planned        medium    -         0/0      0%        -
+```
+
+### Create
+
+```bash
+crewship project create \
+  --name "Mobile launch" \
+  --status in_progress \
+  --priority high \
+  --target-date 2026-07-15 \
+  --lead-id usr_abc \
+  --lead-type user
+```
+
+### Get details
+
+```bash
+crewship project get mobile-launch
+# Name        Mobile launch
+# Status      in_progress
+# Priority    high
+# Health      on_track
+# Lead        Petra Nováková
+# Issues      12 total, 4 done
+# Progress    33%
+# Target      2026-07-15
+# Description Phase 1 — auth + onboarding only.
+```
+
+### Update
+
+```bash
+# Bump the health and slip the target date (update takes the project id).
+crewship project update <project-id> --health at_risk --target-date 2026-08-15
+crewship project update <project-id> --status in_progress --format json
+```
+
+Prints `Project <id> updated.`; `--format json` prints the full updated project
+record returned by the server.
+
+You can clear a nullable field by passing an empty string explicitly — `--description ""` removes the description, while omitting the flag leaves it untouched.
+
+### Breakdown stats
+
+```bash
+crewship project stats <project-id>
+# Issues: 12 total / 4 completed (33%)
+#
+# By status:
+#   todo            5
+#   in_progress     3
+#   done            4
+#
+# By assignee:
+#   daniel                         6 total / 2 done
+#   viktor                         4 total / 2 done
+#
+# By label:
+#   bug                            3
+#   feature                        7
+#
+# Crews: [code-review onboarding]
+```
+
+`--format json` returns the raw shape for piping into jq.
+
+### Delete
+
+```bash
+crewship project delete <project-id>
+# Delete project "<project-id>"? (issues will be unlinked, not deleted) [y/N]
+```
+
+<Warning>
+  Delete unlinks every issue and mission (sets `project_id = NULL` in the
+  same transaction) so the destroy doesn't cascade into issue loss — but the
+  project itself is gone. Prompts unless `-y`.
+</Warning>
+
+### Milestones
+
+Each project carries an ordered list of milestones (named delivery checkpoints with an optional target date). Backed by `/api/v1/projects/{id}/milestones` for list/create and `/api/v1/milestones/{id}` for update/delete (see `internal/api/milestone_handler.go`). Alias on the parent verb: `milestones`.
+
+```bash
+# List milestones — columns: ID, NAME, STATUS, TARGET, ISSUES (done/total), POS
+crewship project milestone list mobile-launch
+
+# Create
+crewship project milestone create mobile-launch \
+  --name "Phase 1 — onboarding" \
+  --target-date 2026-06-15 \
+  --status active
+
+# Update (any subset of fields); prints the updated milestone
+crewship project milestone update mil_abc123 \
+  --status completed --position 2
+crewship project milestone update mil_abc123 --name "Phase 1 shipped" --format json
+
+# Delete (prompts unless --yes)
+crewship project milestone delete mil_abc123 --yes
+crewship project milestones rm mil_abc123 --yes      # alias on the group + verb
+```
+
+| Verb | Flags | Notes |
+|---|---|---|
+| `crewship project milestone create` | `--name` (required), `--description`, `--target-date` (ISO 8601), `--status` (default `active`) | Posts to `/projects/{id}/milestones`. |
+| `crewship project milestone update` | `--name`, `--description`, `--target-date`, `--status` (`active`, `completed`, `cancelled`), `--position` | PATCH; only flags actually `Changed()` are forwarded. Reject with `no fields to update` when none are. Prints `Milestone updated: <name> (<id>)`, or the milestone with `--format json`. |
+| `crewship project milestone delete` | `-y`, `--yes` | DELETE. Aliases: `remove`, `rm`. |
+
+`update`/`delete` take the **milestone id** (not the project id) because milestones are keyed independently once created.
+
+## Permissions
+
+Any workspace member can run `list`, `get`, `stats` and `milestone list`.
+`create`, `update`, `milestone create` and `milestone update` require the
+MANAGER role or higher; MEMBER and VIEWER get `API error (403)`. `delete` and
+`milestone delete` require ADMIN or higher.
+
+## Common errors
+
+- **`--name is required`** — `create` was called without a name.
+- **`no fields to update — pass at least one of --name/--status/--priority/--health/--lead-id/--lead-type/--start-date/--target-date/--icon/--color/--description`** — `update` needs at least one field.
+- **`API error (409): A project with the slug "..." already exists in this workspace`** — `create` with a name whose derived slug is already used in this workspace.
+- **`API error (404): Project not found`** / **`Milestone not found`** — `update` with an unknown id (or one from another workspace).
+- **`workspace_id required`** — no active workspace; run `crewship workspace use <slug>` first.
+
+## See also
+
+- [`crewship mission`](/cli/mission) — missions roll up into projects.
+- [`crewship issue`](/cli/issue) — issues live inside projects (or float unlinked).
+- [`crewship label`](/cli/label) — the labels referenced in the breakdown.
+- [Issues API](/api-reference/issues) — covers project endpoints (`GET /api/v1/projects`).
+
+
+## `crewship project guest-intake`
+
+Read or configure where new Guest requests for this project are filed.
+Trusted ADMIN/OWNER only; setting requires the existing mutation token scope.
+
+```bash
+crewship project guest-intake PROJECT_ID
+crewship project guest-intake PROJECT_ID --crew CREW_ID --format yaml
+```
+
+With `--crew`, reads the current revision and saves exactly once; a stale
+snapshot returns 409 without retry. The chosen crew must be active in the same
+workspace and have a live LEAD agent. Its ID, name and configuration revision
+appear only in this administrative view. New requests start unassigned in
+Backlog; configuring intake does not grant agent or routine execution access.
+
+
+## `crewship project shared <project-id>`
+
+Read basic name and description shared with your Guest account. Requires current
+project Read and Manage; the response includes `can_manage` and an opaque snapshot `version`.
+JSON and YAML use the same field names. Other projects, leads and private activity
+are not included. Use `crewship issue shared projects` to list shared project IDs.
+
+```sh
+crewship project shared PROJECT_ID --format json
+```
+
+## `crewship project shared update <project-id>`
+
+Update the shared project's name and description with live Read and Manage shares.
+Use the version you reviewed; the command does not fetch a newer version or retry
+409 conflicts. Guest management does not grant project-file writes, milestones,
+issue deletion, intake configuration or access administration.
+
+| Flag | Meaning |
+| --- | --- |
+| `--name` | Required complete project name. |
+| `--description` | Required complete description; empty clears it. |
+| `--version` | Required snapshot version returned by `project shared`. |
+
+```sh
+crewship project shared update PROJECT_ID --name "Client delivery" --description "Reviewed scope" --version REVIEWED_VERSION
+```
+
+
+## `crewship project shared milestones <project-id> [milestone-id]`
+
+List or read milestones with current project Read and Manage shares. Responses
+contain only milestone metadata, current action flags and an opaque version.
+Use `--limit` (default100, 1–500) and `--offset` (default0) for the collection.
+JSON and YAML use the same keys.
+
+```sh
+crewship project shared milestones PROJECT_ID --limit 100 --offset 0 --format json
+crewship project shared milestones PROJECT_ID MILESTONE_ID --format yaml
+```
+
+## `crewship project shared milestones create <project-id>`
+
+Create an ordered milestone. The authenticated account and audit come from the
+server; this command cannot select a workspace actor or issue execution context.
+
+| Flag | Meaning |
+| --- | --- |
+| `--name` | Required milestone name. |
+| `--description` | Description; default empty. |
+| `--target-date` | YYYY-MM-DD; default empty. |
+| `--status` | active (default), completed or cancelled. |
+
+## `crewship project shared milestones update <project-id> <milestone-id>`
+
+Replace a reviewed metadata snapshot. All flags are required; empty description
+or target date clears that field. A409 is returned without refresh or retry.
+
+| Flag | Meaning |
+| --- | --- |
+| `--name` | Complete milestone name. |
+| `--description` | Complete description. |
+| `--target-date` | YYYY-MM-DD or empty. |
+| `--status` | active, completed, cancelled, or the unchanged legacy status. |
+| `--position` | Ordering position, 0–1000000. |
+| `--version` | Exact reviewed version from milestones read/list. |
+
+## `crewship project shared milestones delete <project-id> <milestone-id>`
+
+Remove an empty milestone. Linked issue work is preserved: removal returns409
+until a trusted workspace administrator resolves those links.
+
+| Flag | Meaning |
+| --- | --- |
+| `--version` | Required reviewed version. |
+| `--confirm` | Required explicit confirmation; no request is sent without it. |

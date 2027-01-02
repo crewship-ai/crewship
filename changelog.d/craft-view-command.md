@@ -1,0 +1,1 @@
+- **`crewship craft view` reads a PDF or drawing without its editor.** It says which saved version can be read, and `--output` saves it as a PDF.

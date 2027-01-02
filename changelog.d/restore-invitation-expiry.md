@@ -1,0 +1,1 @@
+- **Restoring a workspace expires revoked invitations, including ones already revoked in the backup.** They stay closed if the server returns to rc.5.

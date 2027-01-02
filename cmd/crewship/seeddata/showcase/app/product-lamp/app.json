@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Desk lamp",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#D9571E"
+  },
+  "screens": [
+    {
+      "id": "lamp",
+      "title": "The lamp",
+      "blocks": [
+        {
+          "id": "head",
+          "type": "heading",
+          "level": 1,
+          "text": "A lamp that stays where you put it."
+        },
+        {
+          "id": "text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Two steel joints, a heavy base and a shade you turn with one finger. Look at it from every side."
+            }
+          ]
+        },
+        {
+          "id": "model",
+          "type": "model",
+          "title": "Desk lamp",
+          "file": "models/lamp.glb",
+          "image": {
+            "file": "pictures/lamp.jpg",
+            "alt": "The 3D model: Desk lamp"
+          },
+          "description": "Turn it, zoom in, open it over the whole screen."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "price",
+                  "type": "metric",
+                  "label": "Price",
+                  "source": {
+                    "collection": "lamp",
+                    "document": "blue"
+                  },
+                  "fields": {
+                    "value": "price"
+                  },
+                  "unit": "€"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "height",
+                  "type": "metric",
+                  "label": "Height",
+                  "source": {
+                    "collection": "lamp",
+                    "document": "blue"
+                  },
+                  "fields": {
+                    "value": "height"
+                  },
+                  "unit": "cm"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "warranty",
+                  "type": "metric",
+                  "label": "Warranty",
+                  "source": {
+                    "collection": "lamp",
+                    "document": "blue"
+                  },
+                  "fields": {
+                    "value": "years"
+                  },
+                  "unit": "years"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "details",
+      "title": "Details",
+      "blocks": [
+        {
+          "id": "details-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Details"
+        },
+        {
+          "id": "data",
+          "type": "table",
+          "title": "Data",
+          "source": {
+            "collection": "data",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "what",
+              "label": "What"
+            },
+            {
+              "field": "value",
+              "label": "Value"
+            }
+          ]
+        },
+        {
+          "id": "sheet",
+          "type": "file",
+          "title": "Data sheet",
+          "file": "docs/data-sheet.pdf",
+          "description": "One page to print"
+        }
+      ]
+    },
+    {
+      "id": "ask",
+      "title": "Ask us",
+      "blocks": [
+        {
+          "id": "question",
+          "type": "form",
+          "title": "Ask about the lamp",
+          "submit": "Send question",
+          "answers": true,
+          "fields": [
+            {
+              "name": "question",
+              "label": "Your question",
+              "kind": "long_text",
+              "required": true
+            },
+            {
+              "name": "colour",
+              "label": "Which colour would you like?",
+              "kind": "choice",
+              "options": [
+                "Blue",
+                "Black",
+                "White"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The lamp and its price are made up. The page shows what an online shop can send to a customer or a reseller."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

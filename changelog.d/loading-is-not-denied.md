@@ -1,0 +1,1 @@
+- **Sharing could show only “Everyone in this workspace” when a directory failed to load.** The picker now waits for the people and agent lists and offers a retry if either fails.

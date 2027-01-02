@@ -1,0 +1,192 @@
+{
+  "format_version": 4,
+  "crewship_version_at_backup": "0.1.0-rc.4",
+  "schema_migration_versions": [
+    1,
+    20261001160002
+  ],
+  "scope": "instance",
+  "scope_level": "full",
+  "compatible_targets": [
+    "same-instance",
+    "any-instance"
+  ],
+  "created_at": "2026-12-07T12:00:00Z",
+  "created_by": {
+    "user_id": "u_golden",
+    "email": "admin@golden.test",
+    "role": "OWNER"
+  },
+  "source_instance": {
+    "hostname": "golden-host",
+    "platform": "linux/amd64",
+    "docker_version": "27.3.1"
+  },
+  "contents": {
+    "service_snapshots": 1,
+    "workspace": {
+      "id": "ws_golden",
+      "slug": "golden",
+      "name": "Golden Workspace"
+    },
+    "crews": [
+      {
+        "id": "c_golden",
+        "slug": "golden-crew",
+        "name": "Golden Crew",
+        "runtime_image": "crewship/agent-runtime:0.1.0-rc.4",
+        "base_image_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "cached_image_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "config_hash": "cfg-golden",
+        "devcontainer_config_included": true,
+        "mise_config_included": true,
+        "features": [
+          {
+            "name": "ghcr.io/devcontainers/features/node:1",
+            "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "workspace_included": true,
+        "volumes_included": [
+          "golden-volume"
+        ],
+        "memory_included": true,
+        "crew_files_included": true,
+        "output_included": true,
+        "system_included": true,
+        "agent_count": 2,
+        "payload_size_bytes": 4096,
+        "container_missing": true,
+        "failed_sections": [
+          "/workspace: golden daemon error"
+        ]
+      }
+    ],
+    "chat_run_audits_omitted": true,
+    "credstore_included": true,
+    "auth_keys_included": true,
+    "instance_config_included": true,
+    "memory_blobs_included": 3,
+    "memory_blobs_missing": 1,
+    "missing_container_crews": [
+      "golden-crew"
+    ],
+    "attachments_included": 5,
+    "attachments_missing": 2,
+    "incomplete": [
+      {
+        "kind": "attachment_missing",
+        "detail": "2 attachment file(s) were not in the attachment store",
+        "count": 2,
+        "workspace": "ws_golden"
+      }
+    ],
+    "environments": [
+      {
+        "crew": "golden-crew",
+        "id": "env_golden",
+        "platform": "linux/amd64",
+        "blobs": [
+          "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        ],
+        "bytes": 8192,
+        "inline": true
+      }
+    ],
+    "table_row_counts": {
+      "agents": 2,
+      "crews": 1,
+      "workspaces": 1
+    },
+    "scope_reconciliation": {
+      "checked": true,
+      "skip_reason": "golden skip reason",
+      "tables": 7,
+      "shortfalls": [
+        {
+          "table": "missions",
+          "reachable": 4,
+          "missing": 1
+        }
+      ]
+    },
+    "instance": {
+      "workspaces": [
+        {
+          "id": "ws_golden",
+          "slug": "golden",
+          "name": "Golden Workspace",
+          "crews": 1,
+          "agents": 2,
+          "containers_captured": 1
+        }
+      ],
+      "stores": {
+        "output": {
+          "configured": true,
+          "files": 6,
+          "bytes": 1024,
+          "index_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "skipped": 1,
+          "unreadable": 1,
+          "unreadable_sample": [
+            "golden/unreadable.txt"
+          ]
+        }
+      },
+      "database_bytes": 65536,
+      "database_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "recovery_kit": true,
+      "vault_envelopes": {
+        "v1": 3
+      },
+      "kit_versions": [
+        "v1"
+      ],
+      "crew_archives": [
+        "ws_golden"
+      ],
+      "hold_ms": 42,
+      "database_check": {
+        "status": "ok",
+        "checks": [
+          "quick_check"
+        ],
+        "findings": [
+          "golden finding"
+        ],
+        "findings_total": 1,
+        "duration_ms": 17,
+        "foreign_key_findings": [
+          "missions rowid 9"
+        ],
+        "foreign_key_total": 1,
+        "error": "golden error"
+      }
+    }
+  },
+  "encryption": {
+    "enabled": true,
+    "algorithm": "age-x25519",
+    "key_derivation": "scrypt",
+    "recipients": [
+      "age1golden"
+    ]
+  },
+  "checksums": {
+    "payload_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+  },
+  "conversion": {
+    "from_format_version": 3,
+    "converted_at": "2026-12-07T12:30:00Z",
+    "converter_version": "0.1.0-rc.4",
+    "source_payload_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+    "unrecoverable": [
+      "golden unrecoverable"
+    ]
+  },
+  "kind": "custom",
+  "categories": [
+    "memory"
+  ]
+}

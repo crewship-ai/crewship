@@ -1,0 +1,1 @@
+- **The CLI opens long chats.** `crewship chat`, `chat export` and `export` failed with "unexpected EOF" on a transcript over 10 MB. They now read up to 64 MB and say so when a chat is larger.

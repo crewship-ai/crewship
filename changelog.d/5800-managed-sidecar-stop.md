@@ -1,0 +1,1 @@
+- **Chats can restart the managed credential sidecar when AppArmor restricts process signals.** The sidecar now accepts a stop request in its private state directory and finishes draining before its replacement starts.

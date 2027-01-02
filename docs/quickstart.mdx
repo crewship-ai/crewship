@@ -1,0 +1,274 @@
+---
+title: "Quick Start"
+description: "Get Crewship running on your hardware in 60 seconds, then create your first crew in under 5 minutes."
+icon: "rocket"
+stability: stable
+tag: Stable
+---
+
+Crewship is a **self-hosted runtime for AI coding agents**. This page gets you from zero to a running agent in two passes: a 60-second smoke test that proves the runtime is alive on your hardware, then a 5-minute full setup that creates your first crew.
+
+<Warning>
+  Complete the first-run web wizard with **Claude Code** and a CLI token
+  from `claude setup-token`. The manual example below uses an API key.
+  You can also use **OpenCode** and **Codex CLI** from the CLI. The UI
+  marks these two adapters experimental. See [CLI adapters](/guides/cli-adapters).
+
+  [Diagnostics](/guides/telemetry) stay local by default on every build.
+</Warning>
+
+## 60-Second Smoke Test
+
+Pick a published [release](https://github.com/crewship-ai/crewship/releases)
+for macOS or Linux. This example pins an RC because the unpinned installer
+requires a stable release.
+
+```bash
+# 1. Install the selected release
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 bash
+
+# 2. Start the runtime — embedded UI + SQLite + Go server, no Node.js, no external DB
+crewship start
+
+# 3. Open the dashboard
+open http://localhost:8080
+```
+
+That's it. The runtime is now serving on your hardware. No agents have been created yet — that's the next pass.
+
+## Prerequisites for the Full Setup
+
+- **Docker** (or Apple Containers on macOS 26+) — one Linux container per crew, shared by its agents
+- An Anthropic API key for the Claude Code example below
+- **Go 1.27+** and **Node.js 22.13+** with pnpm — only if you build from source instead of using the binary
+
+## Installation
+
+<Tabs>
+  <Tab title="Homebrew">
+    ```bash
+    brew install crewship-ai/tap/crewship
+
+    crewship version
+    ```
+  </Tab>
+  <Tab title="curl | bash">
+    ```bash
+    # Example RC. See the install guide for signature checks.
+    curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 bash
+
+    crewship version
+    ```
+
+    Set `CREWSHIP_VERSION` on Bash to select a beta or RC.
+  </Tab>
+  <Tab title="Docker Compose">
+    ```bash
+    git clone https://github.com/crewship-ai/crewship.git
+    cd crewship
+
+    # NEXTAUTH_SECRET and ENCRYPTION_KEY are REQUIRED — set them in .env first.
+    cp .env.example .env   # then fill in the two secrets
+    docker compose -f docker/docker-compose.prod.yml up -d
+    ```
+
+    The compose file declares both secrets with the `${VAR:?... is required}`
+    form, so the stack refuses to start if either is unset. See the
+    [Docker Compose install guide](/guides/install#docker-compose) for the
+    full defaults table and the socket-proxy security model.
+
+    <Note>
+      Upgrading from an earlier version of this Compose file can need a
+      one-time OWNER step for the audit log; see
+      [Upgrading from an earlier Compose file](/guides/install#upgrading-from-an-earlier-compose-file).
+    </Note>
+  </Tab>
+  <Tab title="From source">
+    ```bash
+    git clone https://github.com/crewship-ai/crewship.git
+    cd crewship
+    make build
+
+    # The binary is at ./crewship (repo root)
+    ./crewship version
+    ```
+  </Tab>
+</Tabs>
+
+For pinned versions, custom install directories, and air-gapped install paths see the full [Install guide](/guides/install).
+
+## Initial Setup
+
+<Steps>
+  <Step title="Start the server">
+    ```bash
+    crewship start
+    ```
+    The server starts on `http://localhost:8080` with an embedded UI and SQLite database.
+  </Step>
+
+  <Step title="Create the first admin user">
+    Two first-class ways — pick the one that matches your deploy:
+
+    <Tabs>
+      <Tab title="Browser">
+        1. Open **`http://localhost:8080`** — `/login` auto-redirects to `/bootstrap` on a fresh instance.
+        2. Open the private `bootstrap-token` file in the server's data directory. Copy its one-time code into **Setup code**.
+        3. Enter your name, email and password, confirm the password and choose **Continue**.
+      </Tab>
+      <Tab title="CLI / headless / CI">
+        For Ansible, Terraform, GitOps, or any provisioning flow where launching a browser isn't an option:
+
+        ```bash
+        crewship init \
+          --server http://localhost:8080 \
+          --email admin@example.com \
+          --name "Your Name"
+        ```
+
+        Prompts for a password (or accept `--password-stdin` from a vault). `init` POSTs `/api/v1/bootstrap`, creates the admin row + default workspace + OWNER membership, and returns a CLI token your CI stashes for subsequent calls.
+      </Tab>
+    </Tabs>
+
+    <Note>
+      On a fresh installation the code expires after 30 minutes by default. Set `CREWSHIP_BOOTSTRAP_WINDOW` to a positive duration such as `5m` to change this. Restarting a fresh server replaces the code. The server removes the file once setup succeeds. The local CLI reads it automatically when it shares the server's installation directory. For unattended remote setup, pass `--setup-token-file` with the path to a private copy and delete the copy after setup.
+    </Note>
+  </Step>
+
+  <Step title="Log in via CLI">
+    ```bash
+    crewship login
+    ```
+    Authenticates your CLI session against the server.
+  </Step>
+
+  <Step title="Select a workspace (multi-workspace setups)">
+    `crewship init` creates your first workspace and marks it as the default — you can skip this step on a single-workspace install. If you belong to more than one workspace, pick which one the CLI targets for every subsequent command:
+
+    ```bash
+    crewship workspace list
+    # SLUG         NAME          ID        ROLE
+    # acme *       Acme Corp     ws_abc…   OWNER
+    # side-proj    Side Project  ws_def…   ADMIN
+
+    crewship workspace use side-proj
+    # ✓ Default workspace set to: side-proj
+    ```
+
+    The selection is written to `~/.crewship/cli-config.yaml` and used by every subsequent CLI call. Override per-command with `--workspace <slug>` if needed.
+  </Step>
+
+  <Step title="Check system health">
+    ```bash
+    crewship doctor
+    ```
+    Check that the selected runtime is available. If your Homebrew formula
+    installs only the main binary, use the matching full release archive
+    with its runtime companions, including `crewship-sidecar` and `entrypoint.sh`.
+  </Step>
+
+  <Step title="Review local diagnostics">
+    Server reporting starts off on every build. Instance administrators can
+    preview a support file in **Admin → Runtime → Diagnostics**.
+    See [what is included](/guides/telemetry).
+  </Step>
+</Steps>
+
+## Create Your First Crew
+
+<Steps>
+  <Step title="Add a credential">
+    Store your LLM API key in the encrypted vault:
+
+    ```bash
+    read -rs -p "Anthropic API key: " KEY && \
+      printf '%s' "$KEY" | crewship credential create \
+      --name "anthropic-key" \
+      --provider ANTHROPIC \
+      --type API_KEY \
+      --value-stdin
+    unset KEY
+    ```
+
+    The vault encrypts the stored key with AES-256-GCM. Use a dedicated account with only the permissions the agent needs.
+
+    <Note>
+      `--type API_KEY` is for plain provider API keys (`sk-ant-api...`).
+      If you instead have a Claude Code OAuth token from a flat-rate
+      subscription (`sk-ant-oat...`), use `--type AI_CLI_TOKEN` — the
+      runtime injects the two differently, and mixing them up breaks
+      agent authentication.
+    </Note>
+
+    <Tip>
+      Use `--value-stdin` to pipe the key securely. Using `--value` directly exposes the key in the process list.
+    </Tip>
+  </Step>
+
+  <Step title="Create a crew">
+    ```bash
+    crewship crew create \
+      --name "Dev Team" \
+      --slug dev-team \
+      --icon code \
+      --color blue
+    ```
+  </Step>
+
+  <Step title="Create an agent">
+    ```bash
+    crewship agent create \
+      --crew dev-team \
+      --name "Alice" \
+      --slug alice \
+      --role AGENT \
+      --system-prompt "Senior full-stack developer specializing in Go and React."
+    ```
+  </Step>
+
+  <Step title="Assign the credential">
+    ```bash
+    crewship credential assign anthropic-key alice \
+      --env-var-name ANTHROPIC_API_KEY
+    ```
+
+    The `--env-var-name` flag is required — it specifies the environment variable the agent will use.
+  </Step>
+
+  <Step title="Run the agent">
+    ```bash
+    crewship run alice "Set up a basic Go HTTP server with health check endpoint"
+    ```
+
+    The agent starts in an isolated Docker container, receives your prompt, and streams output in real-time.
+  </Step>
+</Steps>
+
+## Open the Dashboard
+
+Navigate to [http://localhost:8080](http://localhost:8080) to see the web UI where you can:
+
+- See your crews and agents on **Crews** — an explorer of crews on the left, the selected crew's canvas (Overview / Team / Work / Memory) on the right
+- Watch what agents are doing, live, in the [Crew Journal](/guides/crew-journal) and the bottom dock on the Crews page
+- Manage credentials and skills
+- Create and track work as **Issues**
+- Chat with agents directly, and message the people in your workspace
+
+The **Dashboard** (`/`) greets you and shows what needs you as up to four tiles, then **Results & review** (live work and recent outcomes), **Up next** (scheduled runs), and **Your crews**. Below them, the run summary and **Run volume by crew** follow the 24h / 7d / 30d window in the top bar, with **Pages** alongside the chart. Create issues and chat from their dedicated sections.
+
+## What's Next?
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    Learn how the runtime, sidecar proxy, container isolation, and IPC fit together under the hood.
+  </Card>
+  <Card title="Credentials" icon="key" href="/guides/credentials">
+    Set up credential failover, scoping, and the Keeper guardrail.
+  </Card>
+  <Card title="Production Checklist" icon="circle-check" href="/production-checklist">
+    The 6 things a production agent system needs — and how Crewship covers all of them.
+  </Card>
+  <Card title="Orchestration" icon="flag" href="/guides/orchestration">
+    Create missions with multi-agent task delegation.
+  </Card>
+</CardGroup>

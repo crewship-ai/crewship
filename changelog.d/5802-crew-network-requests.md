@@ -1,0 +1,3 @@
+- ⚠️ **Behaviour change:** Adding a host to a restricted crew now requires a workspace owner or admin, or a manager with an explicit manage grant for that crew. Members with a manage grant can still narrow access. Approved hosts become available after existing work finishes, and revocation immediately starts recycling the runtime.
+- **Chat and Inbox show requests for blocked destinations.** Authorized approvers can allow a host for the crew. Other chat participants can see who can approve the request, add a reason or send a reminder.
+- **Crew home backups now include `.local/state`.** The Home folder view shows backup coverage.

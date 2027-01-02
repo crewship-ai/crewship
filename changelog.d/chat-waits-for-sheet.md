@@ -1,0 +1,1 @@
+- **A message no longer waits forever for a Sheet that did not open.** When the editor beside the chat fails or does not respond for 20 seconds, the message stays in the box and you choose whether to send it without the Sheet or reload the page. Nothing is sent without the Sheet on its own. If the page was opened before the editor was turned on, it now asks you to reload it.

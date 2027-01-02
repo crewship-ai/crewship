@@ -1,0 +1,640 @@
+---
+title: "Architecture"
+description: "How Crewship runs AI coding agents — one Linux container per crew, sidecar proxy, Unix socket IPC, and a single-binary deployment model that runs entirely on your hardware."
+icon: "building"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
+# Architecture
+
+Crewship is a self-hosted runtime that gives every crew of AI coding agents a shared Linux container — a real machine where they can install services, run databases, and build a complete working system. The runtime is shipped as a single Go binary with the Next.js UI embedded in it, an embedded SQLite database (PostgreSQL on the v0.2 roadmap), and a sidecar proxy that handles credential access without exposing keys to the agent process.
+
+## High-Level Architecture
+
+```
+                          +------------------+
+                          |   User Browser   |
+                          +--------+---------+
+                                   |
+                          HTTP / WebSocket
+                                   |
+                    +----------------------------------+
+                                   |         Crewship binary           |
+                    |  +----------------------------+   |
+                    |  | Go HTTP Server (port 8080) |   |
+                    |  +---+-----+-----+-----+-----+   |
+                    |      |     |     |     |          |
+                    |   REST  WS  SSE  IPC  Static     |
+                    |   API  Hub       (Unix) Files     |
+                    |      |     |     |     |          |
+                    |  +---v-----v-----v-----v-----+   |
+                    |  |       SQLite (embedded)    |   |
+                    |  +----------------------------+   |
+                    +--------+---------+----------------+
+                             |         |
+                    Docker API    Unix Socket IPC
+                             |    (/tmp/crewship.sock)
+                    +--------v---------v--------+
+                    |    Crew Container          |
+                    |  +---------+ +---------+   |
+                    |  | Sidecar | | Agent   |   |
+                    |  | (1002)  | | (1001)  |   |
+                    |  +---------+ +---------+   |
+                    +----------------------------+
+```
+
+## Single Binary Design
+
+The `make build` process creates a single self-contained binary:
+
+1. **Frontend:** `pnpm build` creates a Next.js static export
+2. **Embedding:** `scripts/embed-web-out.sh sync` stages `out/` into `web/out/`, which is embedded via `//go:embed all:out`. `web/out/` also holds one tracked file, `.placeholder.html`, so the embed resolves in a fresh clone or worktree; a binary built over it serves 503 on every UI route instead of a blank page.
+3. **Compilation:** `go build` produces a statically linked binary with version metadata
+
+```
+Crewship binary
+├── Go HTTP server (Gorilla mux, chi router)
+├── WebSocket hub (real-time updates)
+├── SQLite database (modernc.org/sqlite, driver: "sqlite")
+├── Container orchestrator (Docker/Apple provider)
+├── Sidecar proxy binary (embedded)
+├── Embedded static frontend (web/out/*)
+└── Seed data (crew/agent templates)
+```
+
+<Warning>
+  The SQLite driver registers as `"sqlite"` (not `"sqlite3"`). This is because Crewship uses `modernc.org/sqlite`, a pure-Go SQLite implementation.
+</Warning>
+
+## Container Model
+
+Crewship uses **one container per crew** (not per agent). All agents in a crew share a container and filesystem.
+
+```
+Crew Container (crewship-team-{slug})
+├── /crew/
+│   ├── agents/{slug}/          # Per-agent home directory
+│   │   ├── .memory/            # Persistent memory files
+│   │   └── .mcp.json           # MCP server config
+│   └── shared/                 # Cross-agent shared space
+├── /output/{slug}/             # Agent output (visible in UI)
+├── /secrets/{slug}/            # Read-only credentials
+├── /workspace/                 # Temporary scratch
+└── Processes:
+    ├── Sidecar proxy (UID 1002, port 9119)
+    └── Agent CLI exec (UID 1001, via docker exec)
+```
+
+### UID Security Boundary
+
+| UID | Process | Purpose |
+|-----|---------|---------|
+| **1001** | Agent process | Runs coding CLI (Claude Code, OpenCode, etc.) |
+| **1002** | Sidecar proxy | Handles credential injection, network policy |
+
+The sidecar runs as UID 1002 so agents (UID 1001) cannot directly access the credential store or manipulate the proxy.
+
+## IPC (Inter-Process Communication)
+
+Communication between crewshipd and containers uses HTTP-over-Unix-socket at `/tmp/crewship.sock`. Authentication uses the `X-Internal-Token` header.
+
+```
+Sidecar (in container)
+    |
+    | HTTP POST to crewshipd base URL
+    | Header: X-Internal-Token: {auto-generated-token}
+    v
+crewshipd (/api/v1/internal/*)
+    |
+    | Process request (assignment, keeper, query)
+    v
+Response back to sidecar
+```
+
+The internal token is auto-generated at startup if not configured:
+```go
+token, err := generateRandomToken(32) // 32 bytes -> 64 hex chars
+```
+
+## Orchestrator
+
+The `Orchestrator` (`internal/orchestrator/orchestrator.go`) manages agent lifecycle:
+
+1. **Container management:** Ensures crew containers exist via `GetOrCreateContainer`
+2. **Agent execution:** Runs agents as `docker exec` commands inside crew containers
+3. **System prompt assembly:** Builds the full prompt from preamble, persona, context, memory, and history
+4. **Credential selection:** Picks the best credential via priority and round-robin
+5. **Activity tracking:** Refreshes crew TTL on each agent run
+
+### System Prompt Assembly Order
+
+The system prompt is built in two stages:
+
+**Stage 1** — Static prompt (`internal/api/agent_config.go`):
+```
+1. [CREWSHIP ETHOS] — role-specific adventure context
+2. [LANGUAGE PREFERENCE] — default reply language (workspace preference, otherwise English)
+3. [AGENT IDENTITY] — name, role, crew
+4. [PERSONA] — user-defined system prompt
+5. [SKILLS AVAILABLE] — injected skill playbooks
+```
+
+**Stage 2** — Runtime context (`internal/orchestrator/orchestrator.go`):
+```
+6. Conversation history (60% of remaining token budget)
+7. [CREW CONTEXT] (Lead) OR [PEER CONTEXT]
+8. [AGENT MEMORY] (40% of remaining token budget)
+9. [MEMORY INSTRUCTIONS] — how to read/write memory files
+```
+
+## Sidecar Proxy
+
+The sidecar (`internal/sidecar/`) is an HTTP proxy running inside each crew container. It provides:
+
+### Core Functions
+
+| Function | Description |
+|----------|-------------|
+| **Credential injection** | Intercepts HTTP requests and adds API keys |
+| **Domain allowlist** | Blocks requests to non-allowed domains |
+| **Reverse proxy** | Handles `ANTHROPIC_BASE_URL=http://127.0.0.1:9119` |
+| **Memory API** | Search, status, reindex operations |
+| **Assignment routing** | Forward `/assign`, `/results`, `/query` to crewshipd |
+| **Keeper bridge** | Forward `/keeper/request`, `/keeper/execute` |
+| **MCP gateway** | Connect to MCP servers, proxy tool calls |
+| **Network policy** | Enforce free/restricted network modes |
+
+### Network Modes
+
+| Mode | Behavior |
+|------|----------|
+| **restricted** (*Provider APIs only*, or *Selected hosts* with an allowlist) | Only allow connections to allowlisted domains (the default allowed domains below + any the crew adds) |
+| **free** (*Open network*) | Allow all outbound connections, including private network and localhost addresses; cloud metadata stays blocked |
+
+A crew created without a network mode gets **restricted** with an empty allowlist (fail-safe default) — the default allowed domains below still make LLM/CLI providers reachable, so agents work out of the box while arbitrary egress is denied. API, CLI, manifests, recipes, crew-template deploy, onboarding and internal paths share this one default. The web wizard asks instead and proposes **Open network**. A denied request emits a `network.egress` journal entry (visible in Crow's Nest) naming the policy, so the operator can add the host to `allowed_domains`. Crews that were still `free` from before were moved to `restricted` on upgrade (migration v148). See [Container isolation](/security/container-isolation#network-policy).
+
+**Externally-triggered runs are always confined:** a webhook-initiated run executes under `restricted` egress regardless of the crew's own mode (the payload comes from outside the trust boundary), while the crew's `allowed_domains` still apply.
+
+Default allowed domains (from `internal/egressallow/allowlist.go`, re-exported by `internal/sidecar` — each entry exists for a specific CLI):
+
+- **Anthropic** — `api.anthropic.com` (Claude Code API key + OAuth), `console.anthropic.com` (OAuth refresh callback)
+- **OpenAI / Codex** — `api.openai.com` (API key), `auth.openai.com` (ChatGPT-subscription login), `chatgpt.com` (subscription routing)
+- **Google / Gemini** — `generativelanguage.googleapis.com` (AI Studio path), `oauth2.googleapis.com` (OAuth), `accounts.google.com` (OAuth UI redirect)
+- **Cursor** — `api.cursor.sh` (auth/billing), `api2.cursor.sh` (model gateway, since 2026-Q1)
+- **Factory Droid** — `api.factory.ai` (legacy), `app.factory.ai` (CLI installer + API base)
+
+Unknown network modes default to **restricted** (fail closed). Keep this list in sync with `components/features/crews/crew-network-policy.tsx` on the frontend.
+
+### Sidecar Endpoints (49 path patterns, 64 method+path arms)
+
+The sidecar exposes a local API on port 9119 (`internal/sidecar/server.go`). The
+two numbers differ because several patterns are prefixes carrying more than one
+verb — `/issue/{identifier}` alone answers GET, PATCH, comment, link and
+attachments. Both are derived from the `buildHandler` switch; the authoritative
+list is that switch, and `TestSidecarRoutes_IdentityCoverage` fails the build
+when a route registered there is not classified by whose identity guards it.
+
+<Accordion title="Full endpoint catalog (49 path patterns)">
+| Category | Endpoints |
+|----------|-----------|
+| **Run lifecycle** | `/agent/run/end` (POST — handled inside the sidecar, never forwarded) |
+| **Memory** | `/memory/read`, `/memory/write`, `/memory/search`, `/memory/status`, `/memory/reindex` |
+| **In-container MCP servers** | `/mcp/memory`, `/mcp/memory/{slug}`, `/mcp/routines`, `/mcp/notify` |
+| **MCP gateway** | `/mcp/tools`, `/mcp/call`, `/mcp/status` |
+| **Assignment** | `/assign`, `/results/{id}`, `/query`, `/standup`, `/escalate`, `/report-confidence` |
+| **Missions** | `/mission/create`, `/mission/templates`, `/mission/{id}` (GET status, POST `/start`) |
+| **Issues** | `/issue/create`, `/issues` (GET), `/issue/{identifier}` (GET/PATCH, plus POST `/comment`, GET `/comments`, `/link`, `/work`, `/attachments`, `/attachments/{id}`) |
+| **Pipelines** | `/pipelines` (GET), `/pipelines/save`, `/pipelines/{slug}` (GET, POST `/run`, POST `/dry_run`) |
+| **Pages (legacy panels)** | `/pages/{page}/{panel}` (PUT — the producer door for Pages panels, see [Pages](/guides/pages)), `/page-webhooks/{token}` (POST — forwarded to crewshipd's page webhook; also served by a crew-only sidecar). Artifacts use MCP tools instead; see [Artifacts](#artifacts) |
+| **Connections** | `/connections`, `/connections/{id}` (`/message`, `/messages`, `/files`), `/crew-connections` |
+| **Keeper** | `/keeper/request`, `/keeper/request/{id}` (GET — the agent-facing poll), `/keeper/execute` |
+| **Credentials** | `/credentials` (GET — names and status of what is assigned to the calling agent, never values), `/credentials/create`, `/credentials/{name}/rotate` |
+| **Authoring** | `/skills/generate`, `/skills/author`, `/routines/schedules/create` |
+| **Management** | `/crews` (GET — this crew and the crews it is connected with), `/crews/telemetry` (GET — this crew only; also served by a crew-only sidecar), `/crew/create`, `/agent/create`, `/spawn` |
+| **Other** | `/manifest` (GET/PATCH), `/expose-port` |
+</Accordion>
+
+#### Calling the sidecar
+
+A call that acts for a crew needs the token of the agent that makes it. Every run gets its own in
+`CREWSHIP_AGENT_TOKEN`. Pipe it to curl as a config, so it never shows in a process list:
+
+```bash
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url 'http://localhost:9119/results/<assignment_id>?wait=20'
+```
+
+To send JSON, add the body as a heredoc on descriptor 9 with a quoted delimiter. Any text arrives as
+written, also with apostrophes, quotes and `$`:
+
+```bash
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/assign \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"target":"<slug>","task":"Don't change the public API","operation_key":"api-review-1"}
+CREWSHIP_BODY
+```
+
+The other options keep the call on the sidecar and end it when nobody answers. A call without its
+body fails at once. Calls that wait for a person, such as `/escalate`, need a longer `--max-time`.
+
+Agents hand work over with the `assign_task` and `get_assignment_result` tools of the
+`crewship-issues` MCP server, which use the same handlers, permissions and limits as `/assign` and
+`/results/{id}`. `/assign` is for tools and scripts without MCP.
+
+Without it the sidecar answers `403` and `unrecognized agent token`. Built-in instructions already
+send it. Add it to your own prompts and scripts that call these addresses.
+
+Four calls work without an agent: `/health`, `/mission/templates`, `/page-webhooks/{token}`, which
+carries its own token, and `/crews/telemetry`, which lets a routine's script read its own crew.
+
+`POST /agent-credentials` and `POST /crew-connections` were listed here until
+#1768 and never worked: both forwarded to an internal endpoint that is
+registered nowhere, so the agent got a 502 every time. They were removed rather
+than repaired, because a route that *looks* like it grants credential
+assignment invites someone to add the backend half without the gate.
+
+## Keeper Request Lifecycle
+
+Keeper is **off by default** (`KEEPER_ENABLED=false`), and when it is on it withholds only `type: SECRET` credentials from boot delivery (`internal/credpolicy`) — every other type still reaches the container as a file or env var. A withheld credential is reachable through exactly two endpoints on the sidecar, and neither ever returns the value:
+
+| Endpoint | What the agent gets back | When to use |
+|----------|--------------------------|-------------|
+| `POST /keeper/request` | A verdict — `ALLOW` / `DENY` / `ESCALATE` with a reason and risk score. **Never the credential value.** | To learn whether a longer piece of work will be allowed before starting it; a *model* `ALLOW` is not memoized and does not pre-authorise a later `execute` — but a *human* ALLOW on an escalation becomes a single-use, 15-minute approval the agent can present on exactly one retry (`approval_request_id` / `X-Keeper-Approval`) |
+| `POST /keeper/execute` | Stdout / stderr from a command, scrubbed | The only way an agent *uses* a Keeper-gated credential — the value is injected into that one command's environment inside the crew container; the response contains scrubbed output |
+
+### Decision flow
+
+The sidecar forwards both endpoints over `/tmp/crewship.sock` to crewshipd, which calls into `internal/keeper/gatekeeper`:
+
+1. **L1 fast-path** — for `request` only (never `execute`), an L1 credential plus an intent ≥ 10 non-whitespace characters AND ≥ 5 distinct non-whitespace characters, not injection-shaped, is auto-allowed without an LLM round-trip — unless the workspace has an active watch policy, which sends every tier to the judge. Single-character, whitespace-only, or trivial-filler intents like `"aaaaaaaaaa"` are rejected.
+2. **Deterministic refusals** — an intent shorter than the tier's minimum (10 / 15 / 25 / 35 characters for L1–L4) is denied before any model is called, on both routes.
+3. **LLM evaluation** — every other request is scored by `Gatekeeper.Evaluate`, which prompts the judge — a local Ollama model by default, or the workspace's governance model — with the credential's tier block, the operator's watch policy, computed facts, the agent's recent conversation, and the request. The model returns a structured `{ decision, reason, risk }` JSON object, after which the tier floor is applied: in the default profile an `ALLOW` at L4 becomes an `ESCALATE` (`--escalate-from 5` removes that step).
+4. **Fail-closed default** — if no LLM provider is configured, the Gatekeeper returns `DENY`. The same applies if the LLM response cannot be parsed as JSON or does not arrive inside the judge's time budget.
+5. **Execute branch only** — on `ALLOW`, crewshipd runs the command via `docker exec` inside the crew container with the credential injected as an environment variable. The exec runs as the container's resolved non-root run-as user and fails closed if that user is empty, undeterminable, or root. Stdout and stderr pass through the [scrubber](#output-processing) before being returned. Execution uses the agent's own non-root identity; scrubbing the reply does not create a separate UID boundary around the injected environment. An `ESCALATE` returns without executing; a person's later ALLOW ruling becomes a single-use, 15-minute consumable approval the agent can present on one retry (polling `GET /keeper/request/{id}` for the outcome) — that retry, and only it, runs the command. See [Keeper → Rule on an escalation](/guides/keeper#rule-on-an-escalation).
+
+### Sequence diagram
+
+```mermaid
+sequenceDiagram
+    participant Agent as Agent (UID 1001)
+    participant Side as Sidecar (UID 1002)
+    participant Cd as crewshipd
+    participant GK as Gatekeeper
+    participant LLM as Ollama (Keeper LLM)
+    participant Tool as Tool / upstream API
+
+    Agent->>Side: POST /keeper/execute<br/>{credential_name, intent, command}
+    Side->>Cd: POST /api/v1/internal/keeper/execute<br/>(over /tmp/crewship.sock)
+    Cd->>GK: Evaluate(EvalRequest)
+    alt L1 request, no command, intent ≥ 10 non-whitespace chars AND ≥ 5 distinct non-whitespace chars, no watch policy
+        GK-->>Cd: ALLOW (fast-path)
+    else otherwise
+        GK->>LLM: prompt with intent + history + risk
+        LLM-->>GK: { decision, reason, risk }
+        GK-->>Cd: ALLOW / DENY / ESCALATE
+    end
+    alt ALLOW
+        Cd->>Cd: docker exec inside crew container<br/>credential injected as env var
+        Cd->>Tool: command runs with credential
+        Tool-->>Cd: stdout + stderr
+        Cd->>Cd: scrubber.Scrub(output)
+        Cd-->>Side: ExecuteResult (scrubbed)
+        Side-->>Agent: 200 { decision, output, exit_code }
+    else DENY / ESCALATE
+        Cd-->>Side: ExecuteResult (decision, reason)
+        Side-->>Agent: 200 { decision, reason }
+    end
+```
+
+## Permission Scope
+
+The trust boundary lives in the crew container, not in a per-call session token. Three components define what an agent can do, and all three are tied to the container's lifetime:
+
+| Component | Lifetime | Mutable at runtime? |
+|-----------|----------|---------------------|
+| `DomainAllowlist` | Container | Yes — `s.Allowlist().Add(domain)` (used by the MCP gateway when it discovers a new server URL) |
+| `CredStore` | Container | Loaded once at sidecar start; an agent can only read credentials its `agent_id` was granted |
+| Keeper decision (per request) | Single request | A *model* `ALLOW` is not memoized and does not count toward the next; a *human-approved* escalation authorises exactly one retry within 15 minutes, then is spent |
+
+The crew journal is the audit trail and is persisted across container restarts: every keeper decision, allowlist change, and command execution emits a typed entry scoped to `(workspace_id, crew_id, agent_id, mission_id)`. Tearing down the container resets the in-memory components above; the journal record survives.
+
+## Threat Model
+
+### What Crewship protects against
+
+- **Agent leaking a credential into chat or logs.** `/keeper/execute` has crewshipd run the command inside the crew container with the value injected for that one process, scrubs stdout/stderr, and returns the redacted result through the API — for `SECRET` credentials, which are the ones Keeper withholds. Other types are in the container from boot, and the general output scrubber is what stands between them and the chat.
+- **Unauthorised egress in restricted network mode.** The proxy refuses non-allowlisted hosts. Unknown network modes default to `restricted` (fail-closed) rather than `free`, so a misconfigured workspace cannot accidentally open up egress.
+- **Credential dump from the agent process.** Credentials are held in crewshipd's process memory; UID 1001 can talk to UID 1002 over loopback but cannot read the sidecar's process memory or files. Filesystem credentials at `/secrets/{slug}/` live on the crew's writable tmpfs, owned by UID 1001 with restrictive modes (`0400` files, `0700` directories) — that keeps them from any non-1001 process, but not from sibling agents in the same crew, which share UID 1001 (see below).
+- **Prompt injection in tool output.** `internal/lookout` scans inputs and outputs; on a finding it either sanitises (default for secret-shaped output) or blocks (default for input). Every action is logged to the journal.
+- **Trivial fast-path bypasses.** L1 auto-allow is gated to `request` only — an attacker cannot smuggle a command through the L1 path because `execute` always pays the LLM round-trip. Empty, whitespace-only, filler and injection-shaped intents are rejected before they reach the LLM.
+
+### What Crewship does NOT protect against
+
+<Warning>
+  These are explicit non-goals of the runtime's trust boundary. Each one is the operator's responsibility to mitigate at the host or deployment layer.
+</Warning>
+
+- **A compromised host.** Docker is the bottom of the trust stack. If the host kernel, Docker daemon, or root account is compromised, every credential and every journal entry is exposed. Run crewshipd on a hardened host; do not expose port 8080 publicly without an authenticating reverse proxy.
+- **A malicious or misconfigured Keeper LLM.** If the model used by the Gatekeeper has been swapped for an adversarial one, `ALLOW` decisions cannot be trusted — the tier floor still turns an L4 `ALLOW` into an escalation in the default profile, but L1–L3 are the model's call. Pin model digests, audit the model out-of-band, and treat the Keeper as a defense-in-depth layer rather than a primary control.
+- **Side channels in scrubbed output.** The scrubber redacts the credential's literal value and a fixed set of encodings of it (base64 in four alphabets, base32, URL-escaped, hex in both cases, reversed) — not every transform. A sufficiently creative agent can still leak partial information through timing, exit codes, chunking, or format-string tricks. The scrubber raises the cost of the common one-liners; the crew's egress policy is the containment.
+- **A hostile sibling agent inside the same crew.** All agents in a crew container run as one principal (UID 1001), so there is no kernel-level isolation between them: each can read and write every sibling's `/secrets/{slug}/` files, home directory, and output, and signal every sibling's processes. The enforced isolation boundary is the **crew** (one container, tmpfs, home volume, and sidecar per crew), not the individual agent. Agents that must not read each other's credentials belong in separate crews — see [Credentials > The trust boundary is the crew](/guides/credentials#the-trust-boundary-is-the-crew-not-the-agent).
+- **Cross-tenant isolation on shared infrastructure.** A single crewshipd process serves a single workspace database at a time. Hosting multiple tenants requires separate crewshipd instances with separate `ENCRYPTION_KEY`s and separate Docker daemons (or namespaces).
+- **Supply-chain compromise of the agent CLIs.** Crewship invokes `claude`, `opencode`, `codex`, and similar binaries as-is. Pin their versions in any Dockerfile you control, and review their changelogs before bumping.
+
+## CLI Adapters
+
+Crewship supports multiple AI coding CLIs, configured per agent:
+
+| Adapter | CLI Command | System Prompt | Notes |
+|---------|------------|---------------|-------|
+| `CLAUDE_CODE` | `claude --print --output-format stream-json` | Via `--system-prompt` flag | Supports `--model`, `--tools`, `--mcp-config` |
+| `CODEX_CLI` | `codex exec --json` | Folded into user message (no flag) | The Rust port has no `--quiet`/`--system-prompt`; non-interactive runs go through `exec` |
+| `GEMINI_CLI` | `gemini -p <message> --output-format stream-json` | Folded into user message (no flag) | `--system-instruction` is not documented in headless mode, so the system prompt is prepended to the message |
+| `OPENCODE` | `opencode run` | Via `AGENTS.md` file in CWD | Reads system prompt from file |
+| `CURSOR_CLI` | `cursor-agent -p --output-format stream-json --stream-partial-output --force` | Folded into user message (no flag) | MCP listed but not invoked in headless mode (Cursor forum #143045/#148397); `SupportsMCP()` returns false |
+| `FACTORY_DROID` | `droid exec --auto <low\|medium\|high> -o stream-json` | Folded into user message (no flag) | Autonomy mapped from `tool_profile` (MINIMAL→low, CODING→medium, FULL→high); `--mission` avoided (Factory issue #794) |
+
+## WebSocket Hub
+
+Real-time updates (agent status, mission progress, chat messages) are delivered via WebSocket connections managed by the `ws.Hub`. The hub broadcasts events to connected clients based on workspace and crew subscriptions.
+
+## Database
+
+Crewship uses SQLite in single-binary mode. Key design decisions:
+
+- **Driver:** `modernc.org/sqlite` (pure Go, no CGo)
+- **Migrations:** Go-only in `internal/database/migrate.go` (never Prisma migrate)
+- **Prisma:** Used only for TypeScript type generation (`pnpm db:generate`)
+- **State:** Agent run states stored in BoltDB (`bbolt`); a PostgreSQL state provider is on the v0.2 roadmap for high-throughput deployments
+
+## Manifest System
+
+Each crew container maintains a manifest file at `/crew/manifest.json` that tracks installed packages, credentials used, and setup commands. The manifest enables container reproducibility -- when a container is recreated, the manifest records what was installed.
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/manifest` | `GET` | Retrieve the current manifest |
+| `/manifest` | `PATCH` | Update the manifest (merge fields) |
+
+The manifest tracks:
+- **Installed packages:** apt, npm, and pip packages installed during agent sessions
+- **Credentials used:** Which credentials were active during setup
+- **Setup commands:** Commands run to configure the container environment
+
+## Output Processing
+
+Agent CLI output uses the **stream-JSON format** (Claude Code `--output-format stream-json`). Each line is a JSON object with a `type` field indicating the content block type:
+
+| Block Type | Description |
+|------------|-------------|
+| `text` | Text content from the agent |
+| `tool_use` | Agent invoking a tool (with name and input) |
+| `tool_result` | Result returned from a tool invocation |
+| `thinking` | Internal reasoning (when extended thinking is enabled) |
+
+The final result message includes metadata:
+- `duration_ms` -- total execution time in milliseconds
+- `total_cost_usd` -- API cost for the run
+- `num_turns` -- number of conversation turns
+
+**Credential scrubbing:** All agent output passes through a `Scrubber` that detects and redacts credential values (API keys, tokens) before they reach WebSocket clients or logs.
+
+## Execution Wrapping
+
+Agent CLI commands are wrapped for reliable streaming and process management:
+
+1. **Line-buffered stdout:** `stdbuf -oL` forces line-buffered output so JSON lines are flushed immediately for real-time streaming in the UI.
+
+2. **tmux session wrapping:** When tmux is available, agent commands run inside a named tmux session (`agent-{slug}`). This provides:
+   - Resilience against SSH disconnects
+   - Named sessions for debugging (`tmux attach -t agent-{slug}`)
+   - FIFO-based output streaming to the orchestrator
+
+3. **FIFO for output streaming:** A named pipe is created for stdout, allowing the orchestrator to read output asynchronously while the agent runs in a tmux session.
+
+4. **Exit code tracking:** The exit code is written to a file so the orchestrator can determine success/failure even when the process runs inside tmux.
+
+If tmux setup fails, the orchestrator falls back to direct `sh -c` execution with `stdbuf`.
+
+## Background Services
+
+Three background services run alongside the main HTTP server:
+
+| Service | Interval | Purpose |
+|---------|----------|---------|
+| **StatsCollector** | 5 seconds | Polls container metrics (CPU, memory, network, PIDs) via the container provider and broadcasts `container.stats` events over WebSocket |
+| **TokenSyncer** | Configurable | Periodically fetches OAuth tokens from the token pool and syncs them to the credential store |
+| **CredentialMonitor** | Configurable | Validates provider credentials (e.g., Anthropic API key status) and detects status changes (active, expired, rate-limited) |
+
+The StatsCollector uses up to 10 concurrent workers with a 3-second timeout per container to avoid blocking the polling loop on unresponsive containers.
+
+## Artifacts
+
+Artifacts are the versioned things people and agents make together: HTML
+projects, Dashboards, Slides, Designs, and Word and Sheet documents. They
+replace Pages as the place where agent output lives. Pages is being retired;
+for compatibility, artifacts are stored as Page rows and their routes keep the
+`/api/v1/pages/...` prefix and the `pages:read` / `pages:write` scopes.
+
+```
+ Browser (library, editors)          Agent in a crew container
+   |  REST, Design WebSocket,          |  MCP tools: artifact_*, design_*,
+   |  Craft event stream               |  Craft tools
+   v                                   v
+ crewshipd ----------------------- sidecar --> internal IPC
+   |  checks the caller's current access in the same transaction
+   v
+ Version store (SQLite)        Design engine (Yjs)       Craft lease
+ immutable versions,           one bounded update        one editor at a time,
+ latest and shared heads       at a time, server-held    generation-fenced
+```
+
+### One version store
+
+Projects, Designs, and Word and Sheet documents keep their content in one
+version store inside the Crewship database. Every save is a new immutable
+version; files are stored once per artifact by content hash. Each artifact has
+two heads: the **latest version**, which the owner and editors work on, and
+the **shared version**. For Projects (including Dashboard and Slides),
+readers other than the owner and editors see only the shared version.
+Shared-only Design readers also receive the shared snapshot and presence,
+without live document updates. Design live reads require Edit authority or
+the separately audited administrative read path; shared-only history reads
+remain limited to the shared version.
+How a write
+is guarded depends on the type. A project write (and a Dashboard data batch)
+must name the `base_version` it started from; a Craft save names its lease
+`generation` and its `baseVersion`. A Design write has no base: it is merged
+into the server's live Yjs document. If another write landed first, the server
+answers `409` and keeps both the stored version and the client's draft intact.
+Authority is checked inside the write transaction and again just
+before commit, so a permission removed mid-request stops the save.
+
+Versions are not pruned. When an artifact reaches its history quota, existing
+versions stay and new saves are refused with `413`.
+
+### Artifact types
+
+| Type | What is stored | How it changes |
+|---|---|---|
+| **Project** | A set of HTML, CSS, JS and asset files with one entry point | Each publish is a new version; new projects start private |
+| **Dashboard** | A project whose version declares JSON collections | Collection documents are versioned one by one (`ifVersion`), separately from the project version |
+| **Slides** | A read-only projection of a project version | Rendered on request; a PDF is exported from the same version |
+| **Design** | A Yjs document of canvas nodes | Live edits update the server's Yjs state; snapshots become versions |
+| **Word and Sheet** | A native document edited through **Craft** | Saves under a lease become versions |
+
+### Design and Yjs
+
+The server holds the authoritative Yjs document for each Design. Browsers open
+a same-origin WebSocket and speak the standard Yjs sync protocol. The server
+applies every incoming update in a short-lived, memory-bounded Yjs engine,
+stores the new state, and relays the update to the other editors. A viewer
+without edit permission can watch but its updates are refused. Presence names
+come from the server's view of the user, not from the client. The server saves
+a snapshot to the version store on request and automatically once changes
+have been idle for about ten seconds.
+
+### Craft and the lease
+
+Craft is the native editor for Word and Sheet documents. Only one person or
+agent edits a document at a time. The holder of the **lease** gets a
+`generation` number; every new holder gets a higher one. Renew, release,
+handoff and every save must carry the current generation, so a stale tab or a
+replaced agent cannot write. The lease lasts 15 seconds and is kept alive by the
+editor's server-sent event stream, not by typing. Others can request a handoff.
+A save also carries the `baseVersion` it started from, so it is checked against
+both the lease and the version store.
+
+### Agents
+
+Agents never call the public API with a person's credentials. Inside the crew
+container, the sidecar offers MCP tools (`artifact_*` and `design_*` on the
+routines MCP server, and Craft tools on `/mcp/craft-native`). The sidecar
+forwards each call over internal IPC to `/api/v1/internal/pages/artifact-tool`,
+`/api/v1/internal/pages/design-tool` or `/api/v1/internal/craft-native/task`.
+For every project and Design tool call the server rechecks that:
+
+- the feature is on for the workspace;
+- the crew is allowed by the workspace's
+  [artifact creation policy](/api-reference/workspaces#artifact-creation-policy);
+- the human who started the run consented and still has access;
+- the run is bound to that one artifact.
+
+An agent follows the same rules as a person for each type: project tools such
+as `artifact_publish` and `artifact_data_batch` send `base_version`, Design
+tools such as `design_apply` act on the live Yjs document with no base, and the
+Craft agent holds the lease. An agent cannot move the shared version. A Craft agent task is started by a person
+from the open document; the agent then holds the lease like any other editor,
+and the person can stop it. People hand work back to the agent through
+comments: a project or Design comment sent with `send_to_agent` becomes a task
+for the agent.
+
+### Switches
+
+Projects (`artifact_projects`) and Dashboard data (`artifact_dashboard_data`)
+are on by default and can be turned off per workspace or instance-wide. The
+workspace flags `artifact_slides` (creating new decks) and `artifacts_design`
+are off by default and turned on with `crewship feature-flag enable <key>`. Craft needs the server switch
+`CREWSHIP_CRAFT_NATIVE_ENABLED`, and Craft agent tasks also need
+`CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED`. The web UI additionally needs
+build-time `NEXT_PUBLIC_*` variables for some surfaces, such as
+`NEXT_PUBLIC_ARTIFACTS_DESIGN` for the Design canvas; the library itself is
+always on. The full list, with routes and error codes, is in the
+[Artifacts API reference](/api-reference/artifacts).
+
+## Crew Journal Platform
+
+PR #204 introduced the Crew Journal platform -- a set of packages built around a single append-only event stream that is the canonical source of truth for every observable action.
+
+### Single-event-stream design
+
+The `journal_entries` table (migration 52) is the one write target. Every platform surface is either a read-model over that stream or a middleware that emits into it:
+
+```
+                  +-------------------+
+                  |  journal_entries  |
+                  |   (append-only)   |
+                  +---------+---------+
+                            |
+        +-------------------+---------+------------------+----------------+
+        |                   |         |                  |                |
+  Paymaster            Watch        Episodic        Cartographer     Quartermaster
+  (cost_ledger +       Roster       Memory          (checkpoints)    (eval_runs +
+   budget_limits       (agent_      (journal_                         regression
+   are the write       status row   embeddings                        report)
+   side; reads         is the       BLOB index)
+   come from the       live
+   journal +           projection)
+   rollups)
+```
+
+- [Paymaster](/guides/paymaster) writes `cost_ledger` rows and emits `llm.call` / `cost.incurred` / `budget.*` entries.
+- [Watch Roster](/guides/watch-roster) upserts `agent_status` and emits `agent.status_change`.
+- [Episodic memory](/guides/episodic-memory) selectively embeds a subset of journal entries into `journal_embeddings`.
+- [Cartographer](/guides/cartographer) anchors named checkpoints at journal cursors.
+- [Harbormaster](/guides/harbormaster) queues approvals; transitions emit `approval.*`.
+- [Hooks](/guides/hooks) fire on lifecycle events and emit `hook.fired` / `hook.blocked`.
+- [Quartermaster](/guides/quartermaster) derives typed trajectories and metrics from the journal.
+
+### Write-path order (LLM call stack)
+
+The full [LLM middleware](/guides/llm-middleware) stack composes as:
+
+```
+telemetry  ->  paymaster  ->  lookout  ->  raw provider
+```
+
+The order is load-bearing:
+
+- **Telemetry** outermost so the span covers budget enforcement + guardrails + the network hop.
+- **Paymaster** outside lookout so a blocked call still records a partial ledger row when appropriate (attempted-but-blocked audit) and a cache-eligible call doesn't waste time on guardrails before being short-circuited.
+- **Lookout** outside the raw provider so bad inputs never reach the LLM.
+
+See `internal/llm/middleware.go` for the composition function and the rationale comment block.
+
+### Adapter pattern: orchestrator decoupling
+
+The `orchestrator` package stays decoupled from `internal/api` to avoid an import cycle. It depends only on narrow interfaces (`HookDispatcher`, `ApprovalGate`, `EpisodicRecaller`, `PresenceTracker`) defined next to it. The concrete adapters live in `internal/server/orchestrator_adapters.go`:
+
+| Adapter | Interface | Wraps |
+|---|---|---|
+| `hooksAdapter` | `orchestrator.HookDispatcher` | `hooks.Dispatch` |
+| `approvalGateAdapter` | `orchestrator.ApprovalGate` | `harbormaster.Gate` (with `NewEvaluatorWithDefaults`) |
+| `episodicRecallAdapter` | `orchestrator.EpisodicRecaller` | `episodic.Recall` + `RenderInjection` |
+| `presenceAdapter` | `orchestrator.PresenceTracker` | `presence.Upsert` |
+
+The `server` package is the one place that imports all of them -- exactly because it owns top-level wiring. Any new feature that needs to be invoked from the orchestrator should follow the same pattern: define a narrow interface next to the orchestrator, write the adapter in `server/`, keep `internal/api` and `internal/<feature>` mutually unaware.
+
+### Schema footprint
+
+- **Migration 52** added 8 tables: `journal_entries`, `journal_embeddings`, `agent_status`, `approvals_queue`, `checkpoints`, `hooks_config`, `cost_ledger`, `budget_limits`.
+- **Migration 53** added `eval_runs` (Quartermaster's durable replay/regression index with status + metrics columns).
+- **Migration 55** added `journal_entries_fts` (FTS5 mirror of `summary` + `payload`), `journal_entries_archived` (compaction sink with truncated payloads), `memory_relations` (embedding relation graph), and `memory_health_snapshots` (daily 5-metric scoring) — see [Episodic memory](/guides/episodic-memory).
+- **Migration 60** added a partial index on `journal_entries (workspace_id, trace_id) WHERE trace_id IS NOT NULL` to make run aggregation `GROUP BY trace_id` cheap.
+- **Migration 61** backfilled the legacy `agent_runs` table into journal entries, snapshotted the original rows to `agent_runs_archive`, and dropped `agent_runs` — `journal_entries` is now the **single source of truth** for runs.
+- **Migration 62** added 9 columns to `cost_ledger` for billing-mode-aware accounting (`billing_mode`, `quota_remaining_pct`, `quota_window`, `subscription_plan`, four `rate_*_per_m` snapshot columns, `cost_confidence`) plus a partial index on `(workspace_id, billing_mode)` — see [Paymaster](/guides/paymaster).
+
+A consolidated catalog of recent migrations lives in [Migrations](/guides/migrations).
+
+### Runs as journal projections
+
+Since migration 61, the legacy `agent_runs` row no longer exists; a "run" is a logical aggregate over journal entries that share a `trace_id` (which equals the run id). The lifecycle emits five typed entries — `run.started`, `run.completed`, `run.failed`, `run.cancelled`, `run.timeout` — at every transition; `journal.ListRuns` reconstructs the row shape via `GROUP BY trace_id`, and `journal.RunStats` rolls up KPIs the same way. Trace-id propagation through goroutines is explicit: handlers attach the id to context with `journal.WithRunID(ctx, runID)` and emitters extract it via `RunIDFromContext(ctx)`. The `noop` emitter loudly errors on `run.*` types, so a misconfigured wiring fails immediately rather than silently dropping observability.
+
+The `/journal` UI exposes this via a tab strip — `Timeline | Runs | Spend` — backed by the same SSE stream and the same FTS5 index (`?q=` does a server-side `MATCH` against `summary` + `payload`). Card enrichment (palette colours and lucide icons for crew/agent/mission chips) comes from a workspace-scoped lookup map at `GET /api/v1/journal/lookup`, fetched once and invalidated by realtime events. See [Crew Journal](/guides/crew-journal).
+
+### Container snapshots — declared intent vs actual state
+
+`devcontainer.json` is what the operator *declares* the container should look like. `container.snapshot` journal entries record what the container *actually* looks like after agents have finished a session running `apt-get install`, `pip install`, or `npm install`. The `internal/containerstate` package probes `dpkg-query -W`, `pip freeze`, `npm ls -g --json`, and `/etc/os-release` after every successful exec; the snapshot is hashed, and the orchestrator emits an entry **only** when the hash changes — so a quiet session is free. Missing probes (e.g. no `pip` in a Node-only image) are soft-fail and produce empty package lists rather than errors. See [Devcontainers](/guides/devcontainers#container-actuals).
+
+### Journal emitter wiring
+
+The production `*journal.Writer` is built once at server boot and exposed via `Router.Journal()`. Handlers take it through a `SetJournal` setter (collapses nil to `noopEmitter{}`) so they never nil-panic on audit emits. Call sites emit without checking:
+
+```go
+_, _ = h.journal.Emit(ctx, journal.Entry{...})
+```
+
+The telemetry package's `RegisterJournalResolver()` ties OTel span context into the emit path so every entry carries `trace_id` / `span_id` when telemetry is configured.

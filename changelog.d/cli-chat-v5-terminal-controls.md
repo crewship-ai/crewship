@@ -1,0 +1,1 @@
+- **Chat commands in the CLI no longer pass terminal control characters through.** `crewship chat context`, `chat state`, `chat queue`, `agent card`, `routine cost-estimate` and `chat artifacts-audience` print text written by other people or an agent without escape sequences, so it cannot clear the screen, set the clipboard or show a misleading link. JSON output is unchanged.

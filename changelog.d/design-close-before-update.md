@@ -1,0 +1,2 @@
+- ⚠️ **Upgrade note, Design: save open Design canvases, check that they are saved, and only then close them before you update the server.** If a canvas cannot be saved, copy your changes somewhere else first. A canvas that stays open during the update no longer syncs its changes until its page is loaded again.
+- ⚠️ **Upgrade note, reverse proxies: do not log the `Sec-WebSocket-Protocol` request header.** A browser sends a short-lived sign-in ticket in it when it opens a Design canvas. Crewship itself does not log it.
