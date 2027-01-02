@@ -236,6 +236,11 @@ def watch(over, mark, limit):
         if over(): return round(time.time() - s, 1), ended, live and alive(mark)
         time.sleep(1)
     return None, ended, alive(mark)
+def helpers(when):
+    """Every process of the service account; the one beside the server is the helper of a protected run."""
+    rows = sh("ps -u crewship -o pid=,ppid=,etimes=,args= | cut -c1-110").splitlines(); main = sh('systemctl show -p MainPID --value crewship')
+    rest = [' '.join(x.split()) for x in rows if x.split()[0] != main and 'crewship' in x]
+    log('RESULT', os.environ.get('LABEL') or os.environ['RUNTIME_KIND'], 'helper process', when + ':', 'ALIVE' if rest else 'none', rest[:4], 'server', main)
 def upgrade():
     before = sh('systemctl show -p MainPID --value crewship'); log('before the upgrade', sh('crewship version | head -1'), 'pid', before); s = time.time()
     out = sh('sudo apt-get install -y --allow-downgrades --reinstall --no-install-recommends ./pkg/crewship_*_linux_amd64.deb 2>&1 | tail -4', 300); pid = sh('systemctl show -p MainPID --value crewship')
@@ -245,13 +250,14 @@ def restart_live(orphan=False, act=None, mark=150):
     name = 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
     if wait(lambda: alive(mark), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
-    time.sleep(3); log('record before restart', *captured(c)); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'agent', agents()); own_group()
+    time.sleep(3); log('record before restart', *captured(c)); helpers('before the restart'); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'agent', agents()); helpers('after the restart'); own_group()
     if not alive(mark): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
     if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(mark), 'agent', agents() or 'none')
     # nobody writes to this agent until the run is over: a message could free it
     at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), mark, mark + 240)
     result(name + ': not released while it works', not (at is not None and live), 'run over after %ss, work ended after %ss, work alive when released: %s' % (at, ended, live))
     result(name + ': released after the work ended', at is not None, 'status=%s messages=%r' % (last_run(c).get('status'), [m['content'][:260] for m in turns(c) if m['role'] != 'user']))
+    helpers('when the watch ended')
     late = lambda: any('LATE' in m['content'] for m in turns(c) if m['role'] != 'user')
     log(name + ': over by itself', at is not None, 'seconds after the work ended', None if at is None or ended is None else round(at - ended, 1)); wait(late, 20, 2)
     result(name + ': the reply arrived', late(), repr([[q.get('content', '')[:200] for q in (m.get('parts') or [])] for m in turns(c) if m['role'] != 'user'])[:500])
