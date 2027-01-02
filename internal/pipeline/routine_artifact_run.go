@@ -349,7 +349,11 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 	if len(source) > 500 {
 		source = source[:500]
 	}
-	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, min(artifactrun.TTLFor(timeout), maxRoutineArtifactAccess))
+	ttl := artifactrun.TTLFor(timeout)
+	if ttl == 0 || ttl > maxRoutineArtifactAccess {
+		ttl = maxRoutineArtifactAccess
+	}
+	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, ttl)
 	if err != nil {
 		if logger != nil {
 			logger.Warn("unattended artifact run not recorded; the step reaches no artifact", "run_id", runID, "error", err)
