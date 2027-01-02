@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -390,10 +391,14 @@ func recordUnattendedArtifactRun(ctx context.Context, db *sql.DB, logger interfa
 	}
 }
 
-// The hard run deadlines of the two api-side producers. The artifact
-// capability of such a run lives exactly as long (artifactrun.TTLFor), so it
-// never ends while the run may still be working.
-const (
-	webhookAgentRunTimeout   = 10 * time.Minute
-	scheduledAgentRunTimeout = 45 * time.Minute
-)
+// unattendedRunReserve is the time a run without a person has beside its agent's
+// limit: to wait for a free place, to prepare the agent and to confirm its end.
+const unattendedRunReserve = 15 * time.Minute
+
+// unattendedRunTimeout is the hard deadline of a webhook or scheduled run. The
+// agent's own limit ends it first; this one only catches what hangs beside the
+// agent. The artifact capability of such a run lives exactly as long
+// (artifactrun.TTLFor), so it never ends while the run may still be working.
+func unattendedRunTimeout(agentTimeoutSecs int) time.Duration {
+	return orchestrator.RunLimit(agentTimeoutSecs) + unattendedRunReserve
+}

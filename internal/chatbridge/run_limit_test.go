@@ -111,3 +111,12 @@ func TestUpdateEndedRunPrefersTheCapturedEnd(t *testing.T) {
 		t.Fatal("a captured end was dropped")
 	}
 }
+
+func TestChatSaysWhyTheOutputEndedTheAgent(t *testing.T) {
+	for reason, want := range map[string]string{orchestrator.RunOutputLimit: "(64 MB)", orchestrator.RunOutputCapture: "could not be recorded"} {
+		status, message, fields := chatOutputFailure(&orchestrator.RunOutputError{Reason: reason})
+		if status != "FAILED" || !strings.Contains(message, want) || fields["reason"] != reason {
+			t.Errorf("%s: %s %q %v", reason, status, message, fields)
+		}
+	}
+}

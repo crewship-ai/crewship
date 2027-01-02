@@ -47,10 +47,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		return fmt.Errorf("%w: invalid scheduled input", errWebhookInputUnreadable)
 	}
 	h := rt.h
-	// Preserve the legacy scheduler's hard cap even if an agent has no
-	// per-run timeout configured. The dispatcher separately owns stop and
-	// reconciliation when this deadline fires.
-	runCtx, cancel := context.WithTimeout(ctx, scheduledAgentRunTimeout)
+	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	launch := &webhookLaunch{cancel: cancel, workID: a.Item.ID, runID: a.RunID,
 		generation: a.Generation, store: work.NewStore(h.db)}
@@ -124,6 +121,10 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 			Content: in.Prompt, Timestamp: time.Now().UTC(),
 		})
 	}
+	// From here on it is the agent's time. The dispatcher separately owns stop
+	// and reconciliation when this deadline fires.
+	runCtx, endRun := context.WithTimeout(runCtx, unattendedRunTimeout(info.TimeoutSecs))
+	defer endRun()
 	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{
 		ChatID: chatID, ContainerID: containerID, UserMessage: in.Prompt,
 		LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs,
@@ -141,7 +142,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	capability, endArtifactRun := recordAgentScheduleArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
 		WorkspaceID: a.Item.WorkspaceID, CrewID: info.CrewID, AgentID: in.AgentID, RunID: a.RunID,
 		Trigger: artifactrun.TriggerScheduled, Source: artifactrun.SourceAgentSchedule,
-	}, a.Item.CreatedAt, artifactrun.TTLFor(scheduledAgentRunTimeout))
+	}, a.Item.CreatedAt, artifactrun.TTLFor(unattendedRunTimeout(info.TimeoutSecs)))
 	defer endArtifactRun()
 	req = req.WithArtifactRun(capability)
 	location := orchestrator.RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID}

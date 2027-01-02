@@ -143,6 +143,9 @@ func (o *Orchestrator) followHostHelper(ctx context.Context, req AgentRunRequest
 	reader, writer := io.Pipe()
 	go func() {
 		decoder, decodeErr := runoutput.NewLineDecoder(16*1024*1024, func(line runoutput.Line) error {
+			if line.TornJSON() {
+				return nil
+			}
 			// stderr remains available through retained raw output. It must
 			// never impersonate a structured CLI result in the live parser.
 			if line.Stream != "stdout" {
