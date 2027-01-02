@@ -17,11 +17,10 @@ const survivorEnd = time.Hour
 
 // boundUnlimitedSurvivors gives the runs without a time limit that an earlier
 // server left behind an end. It is called before this server admits work, so
-// every such record is an earlier server's. Runs with a work item are left
-// alone: their item says whether they work.
+// every such record is an earlier server's.
 func (s *Server) boundUnlimitedSurvivors(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE agent_run_ends SET ends_at=?
- WHERE ends_at=? AND NOT EXISTS (SELECT 1 FROM work_attempts a WHERE a.run_id=agent_run_ends.run_id)`,
+ WHERE ends_at=?`,
 		tsformat.Format(time.Now().Add(survivorEnd)), tsformat.Format(orchestrator.NoRunEnd))
 	return err
 }

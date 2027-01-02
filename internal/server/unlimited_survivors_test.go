@@ -19,11 +19,16 @@ func TestACrashedRunWithoutALimitDoesNotHoldBackupsForGood(t *testing.T) {
 		answer    string
 		err       error
 		limited   bool
+		parked    bool // its work item waits to be reconciled
+		unread    bool // its output could not be handed over
 		waits     bool // an hour later
 	}{
 		"still at work":               {container: "runtime", answer: "PRESENT", waits: true},
 		"runtime does not answer":     {container: "runtime", err: errors.New("unavailable")},
 		"no container on record":      {answer: "PRESENT"},
+		"parked work, still at work":  {container: "runtime", answer: "PRESENT", parked: true, waits: true},
+		"parked work, no answer":      {container: "runtime", err: errors.New("unavailable"), parked: true},
+		"output never handed over":    {container: "runtime", unread: true},
 		"a run with a limit, at work": {container: "runtime", answer: "PRESENT", limited: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -39,7 +44,15 @@ func TestACrashedRunWithoutALimitDoesNotHoldBackupsForGood(t *testing.T) {
 				ends = time.Now().Add(10 * time.Minute)
 			}
 			mustExec(t, s.db, `INSERT INTO agent_run_ends(run_id,workspace_id,agent_id,ends_at) VALUES('crashed','rw','a',?)`, tsformat.Format(ends))
-			raw, err := json.Marshal(orchestrator.RunState{ID: "crashed", AgentID: "a", AgentSlug: "a", ContainerID: tc.container, Status: "running", NoTimeLimit: !tc.limited})
+			if tc.parked {
+				mustExec(t, s.db, `INSERT INTO work_items(id,workspace_id,source,agent_id,state,eligible_at,created_at,updated_at) VALUES('w','rw','webhook','a','needs_reconciliation','x','x','x')`)
+				mustExec(t, s.db, `INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at) VALUES('crashed','w',1,1,'x','x','x','x')`)
+			}
+			run := orchestrator.RunState{ID: "crashed", AgentID: "a", AgentSlug: "a", ContainerID: tc.container, Status: "running", NoTimeLimit: !tc.limited}
+			if tc.unread {
+				run.Status, run.Output = "error", &orchestrator.RunOutputState{Version: 2, Unprojected: "unverified"}
+			}
+			raw, err := json.Marshal(run)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,6 +70,9 @@ func TestACrashedRunWithoutALimitDoesNotHoldBackupsForGood(t *testing.T) {
 			if got := recoveryTerminalCount(t, s, "crashed"); got != 0 {
 				t.Fatalf("recovery recorded an end it cannot know: %d", got)
 			}
+			if tc.unread { // its agent is idle now; the old status is the worst case
+				mustExec(t, s.db, `UPDATE agents SET status='RUNNING' WHERE id='a'`)
+			}
 			if !busy() {
 				t.Fatal("right after the restart the run does not count")
 			}
@@ -67,29 +83,5 @@ func TestACrashedRunWithoutALimitDoesNotHoldBackupsForGood(t *testing.T) {
 				t.Fatalf("an hour later the backup waits: %v, want %v", got, tc.waits)
 			}
 		})
-	}
-}
-
-// A run that has a work item is judged by the item, so its record stays.
-func TestBoundingSurvivorsLeavesRunsWithAWorkItem(t *testing.T) {
-	s := newTestServerWithDeps(t)
-	mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
-	mustExec(t, s.db, `INSERT INTO work_items(id,workspace_id,source,state,eligible_at,created_at,updated_at) VALUES('w','rw','webhook','running','x','x','x')`)
-	mustExec(t, s.db, `INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at) VALUES('owned','w',1,1,'x','x','x','x')`)
-	never := tsformat.Format(orchestrator.NoRunEnd)
-	for _, run := range []string{"owned", "bare"} {
-		mustExec(t, s.db, `INSERT INTO agent_run_ends(run_id,workspace_id,agent_id,ends_at) VALUES(?,'rw','a',?)`, run, never)
-	}
-	if err := s.boundUnlimitedSurvivors(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	for run, kept := range map[string]bool{"owned": true, "bare": false} {
-		var ends string
-		if err := s.db.QueryRow(`SELECT ends_at FROM agent_run_ends WHERE run_id=?`, run).Scan(&ends); err != nil {
-			t.Fatal(err)
-		}
-		if (ends == never) != kept {
-			t.Errorf("%s ends at %s", run, ends)
-		}
 	}
 }

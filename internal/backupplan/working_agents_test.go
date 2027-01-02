@@ -67,13 +67,18 @@ func TestBackupWaitsForAnAgentWithoutATimeLimit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		state    string // of the work item; empty: none
 		recorded bool
+		ended    string // what confirms the end of the run
 		busy     bool
 	}{
-		"live work item":                {state: "running", busy: true},
-		"work item about to start":      {state: "starting", busy: true},
-		"work item over":                {state: "succeeded"},
-		"no work item, recorded end":    {recorded: true, busy: true},
-		"no work item, nothing on file": {},
+		"after a restart, end not confirmed": {state: "needs_reconciliation", recorded: true, busy: true},
+		"after a restart, runtime gone":      {state: "needs_reconciliation", recorded: true, ended: `runtime_end_confirmed_at='x'`},
+		"after a restart, closed":            {state: "needs_reconciliation", recorded: true, ended: `run_status='FAILED'`},
+		"after a restart, long unproven":     {state: "needs_reconciliation"},
+		"live work item":                     {state: "running", busy: true},
+		"work item about to start":           {state: "starting", busy: true},
+		"work item over":                     {state: "succeeded"},
+		"no work item, recorded end":         {recorded: true, busy: true},
+		"no work item, nothing on file":      {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := testutil.MigratedSQLDB(t)
@@ -91,6 +96,9 @@ func TestBackupWaitsForAnAgentWithoutATimeLimit(t *testing.T) {
 					VALUES ('item', 'ws', 'chat', 'agent', 'crew', ?, 'x', 'x', 'x')`, tc.state)
 				testutil.MustExec(t, db, `INSERT INTO work_attempts (run_id, work_id, attempt, generation, lease_owner, lease_expires_at, heartbeat_at, started_at)
 					VALUES ('run', 'item', 1, 1, 'o', 'x', 'x', 'x')`)
+				if tc.ended != "" {
+					testutil.MustExec(t, db, `UPDATE work_attempts SET `+tc.ended)
+				}
 			}
 			if tc.recorded {
 				testutil.MustExec(t, db, `INSERT INTO agent_run_ends (run_id, workspace_id, agent_id, ends_at) VALUES ('run', 'ws', 'agent', '9999-12-31T00:00:00.000Z')`)
