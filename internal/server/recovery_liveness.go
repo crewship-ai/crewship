@@ -263,6 +263,36 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 	return true
 }
 
+// overdueRunInterval is how often a run that has to end is asked to.
+const overdueRunInterval = 30 * time.Second
+
+// endOverdueRuns asks for the end of each protected run an earlier server left
+// at work although it has to end, until it does. What the run had finished by
+// then is kept: the recovery of its output settles it either way.
+func (s *Server) endOverdueRuns(ctx context.Context) {
+	s.recoveredRuntimesMu.Lock()
+	var ids []string
+	for id, run := range s.recoveredRuntimes {
+		if run.Output != nil {
+			ids = append(ids, id)
+		}
+	}
+	s.recoveredRuntimesMu.Unlock()
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		one, cancel := context.WithTimeout(ctx, 10*time.Second)
+		asked, err := s.orchestrator.EndOverdueProtectedRun(one, id)
+		cancel()
+		if err != nil {
+			s.logger.Warn("an agent that has to end is still at work", "run_id", id, "error", err)
+		} else if asked {
+			s.logger.Info("ended an agent that an earlier server could not stop", "run_id", id)
+		}
+	}
+}
+
 // resumeRequestedStops finishes the stops a restart cut off, each on its own:
 // the person who asked must not have to ask again. The result waits for them.
 func (s *Server) resumeRequestedStops(ctx context.Context) *sync.WaitGroup {

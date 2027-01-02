@@ -76,18 +76,42 @@ func (o *Orchestrator) explicitStopCaused(ctx context.Context, runID string) boo
 //
 // The synchronous path already trusted ExecInspect's answer for exit codes;
 // a stream that ends while the exec lives (a detached session) is not a
-// terminal outcome, so the honest move is to keep asking — the exec's own
-// timeout is expected to settle it, which resolves the run with the real
-// exit code and no duplicate execution. Only when the budget, the run's own
-// time limit (limit is closed) or the context runs out first does this give up
-// and leave `running` true for the caller to stop the process.
-func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger) (running bool, exitCode int, inspErr error) {
-	running, exitCode, inspErr = o.container.ExecInspect(ctx, execID)
+// terminal outcome, so the honest move is to keep asking until the process
+// ends, which resolves the run with the real exit code and no duplicate
+// execution. Only when the run's own time limit (limit is closed), a configured
+// budget or the context runs out first does this give up and leave `running`
+// true for the caller to stop the process.
+//
+// The runtime can lose the exec's record while the process works on. alive
+// then answers in its place; nil means nobody can. Once the process was seen
+// alive, only its proven absence ends the wait, not a question left unanswered.
+func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger, alive func() (bool, error)) (running bool, exitCode int, inspErr error) {
+	recordLost := false
+	look := func() (bool, int, error) {
+		live, code, err := o.container.ExecInspect(ctx, execID)
+		if err == nil || alive == nil || ctx.Err() != nil {
+			return live, code, err
+		}
+		here, probeErr := alive()
+		if probeErr == nil && !here || probeErr != nil && !recordLost {
+			return false, 0, err
+		}
+		if !recordLost {
+			recordLost = true
+			logger.Warn("the exec's record is lost while its process is alive; watching the process", "exec_id", execID, "error", err)
+		}
+		return true, 0, nil
+	}
+	running, exitCode, inspErr = look()
 	if inspErr != nil || !running {
 		return running, exitCode, inspErr
 	}
-	budget := time.NewTimer(o.detachedWaitBudget)
-	defer budget.Stop()
+	var budget <-chan time.Time
+	if o.detachedWaitBudget > 0 || limit == nil {
+		timer := time.NewTimer(o.monitoringBudget())
+		defer timer.Stop()
+		budget = timer.C
+	}
 	interval := o.detachedPollInterval
 	if interval <= 0 {
 		interval = defaultDetachedPollInterval
@@ -95,30 +119,42 @@ func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-
 	logger.Debug("exec stream ended while the process is alive; monitoring until it terminates",
 		"exec_id", execID)
 	for {
+		wait := interval
+		if recordLost {
+			wait *= 5 // each look is an exec of its own
+		}
 		select {
 		case <-ctx.Done():
 			return true, exitCode, nil
 		case <-limit:
 			return true, exitCode, nil
-		case <-budget.C:
+		case <-budget:
 			return true, exitCode, nil
-		case <-time.After(interval):
+		case <-time.After(wait):
 		}
-		running, exitCode, inspErr = o.container.ExecInspect(ctx, execID)
+		running, exitCode, inspErr = look()
 		if inspErr != nil || !running {
 			return running, exitCode, inspErr
 		}
 	}
 }
 
+// monitoringBudget bounds a wait that no time limit of a run bounds.
+func (o *Orchestrator) monitoringBudget() time.Duration {
+	if o.detachedWaitBudget > 0 {
+		return o.detachedWaitBudget
+	}
+	return defaultDetachedWaitBudget
+}
+
 // privateExecTerminalCode is the post-stream check for the private direct
 // exec. A cancelled observer must still supply provider termination proof
 // before its caller can release custody.
-func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, execID string, logger *slog.Logger) (int, error) {
+func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger) (int, error) {
 	if execID == "" {
 		return 0, ErrPrivateRunUnqualified
 	}
-	running, code, err := o.awaitExecTerminalWithLogger(ctx, nil, execID, logger)
+	running, code, err := o.awaitExecTerminalWithLogger(ctx, limit, execID, logger, nil)
 	if err != nil || running {
 		return 0, ErrPrivateRunUnqualified
 	}
@@ -777,10 +813,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		o.cleanupRunHomeWithLogger(req.ContainerID, req.AgentSlug, req.RunID, runEndToken, o.loggerForRun(req))
 	}()
 
-	transferHostHold := func(execID string) {
+	transferHostHold := func(execID string, restop bool) {
 		agentExecStillRunning = true
 		crewRelease := o.RetainCrewContainer(req.CrewID, req.ContainerID)
-		hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: execID, req: req, startedAt: runState.StartedAt,
+		hold := &detachedHold{runID: req.RunID, containerID: req.ContainerID, agentSlug: req.AgentSlug, execID: execID, req: req, startedAt: runState.StartedAt, restop: restop,
 			release: func() { crewRelease(); releaseRunSlot() },
 			finalize: func() {
 				releaseRunHome(req.ContainerID, req.AgentSlug, req.RunID)
@@ -804,7 +840,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	privateExecID := ""
 	defer func() {
 		if privateExecMayLive && !slotTransferredToHold {
-			transferHostHold(privateExecID)
+			transferHostHold(privateExecID, false)
 		}
 	}()
 	env, workDir, err := o.preparePreflightDirs(ctx, req, env, fileCreds, keeperEnabled, runState.ID)
@@ -823,10 +859,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 
 	o.noteRunCommand(req.RunID, execCfg.Cmd)
 
-	timeout := time.Duration(req.TimeoutSecs) * time.Second
-	if timeout == 0 {
-		timeout = 30 * time.Minute
-	}
+	timeout := RunLimit(req.TimeoutSecs)
 	execCtx, cancel := context.WithTimeoutCause(ctx, timeout, errAgentDeadline)
 	defer cancel()
 	o.recordRunEnd(execCtx, req)
@@ -981,7 +1014,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			return o.holdUnknownStart(ctx, req, hold, err)
 		}
 		if req.HostOutputDir != "" && errors.Is(err, ErrHostCaptureUnconfirmed) {
-			transferHostHold("")
+			// A cancellation may have cut off the start, not prevented it.
+			mustEnd := ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) && !o.explicitStopCaused(ctx, req.RunID)
+			if mustEnd {
+				o.noteStopRecorded(req.RunID, mustEndOrigin(ctx))
+			}
+			transferHostHold("", mustEnd)
 			return err
 		}
 		o.loggerForRun(req).Error("exec agent failed", "error", err, "agent_id", req.AgentID)
@@ -1232,13 +1270,31 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		})
 	}
 
-	if req.HostOutputDir != "" && o.explicitStopCaused(ctx, req.RunID) {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+	// A cancelled step and the run's own limit end the agent as surely as a
+	// person's stop does. A server that goes down leaves it at work for the next
+	// one, and so does a caller that only lost its connection.
+	var hostEnd *RunOutputError // why this run ends although nobody asked for it
+	if req.HostOutputDir != "" && ctx.Err() == nil && !guard.Tripped() {
+		if hostEnd = o.endedByHelper(ctx, runState, result.ExecID, timeout); hostEnd == nil && errors.Is(context.Cause(execCtx), errAgentDeadline) {
+			hostEnd = agentLimitError(timeout)
+		}
+	}
+	hostStop := req.HostOutputDir != "" && o.explicitStopCaused(ctx, req.RunID)
+	if hostStop || hostEnd != nil || req.HostOutputDir != "" && ctx.Err() != nil && !o.leaving.Load() && !callerLeft(ctx) {
+		if !hostStop && hostEnd == nil {
+			// The limit is in the run's record already. A server that goes down
+			// before the end is confirmed leaves the rest to the next one.
+			o.noteStopRecorded(req.RunID, mustEndOrigin(ctx))
+		}
+		overdue := !hostStop && hostEnd == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), o.protectedStopWait)
 		protectedRun := runState
 		protectedRun.ExecID = result.ExecID
-		snapshot, stopErr := o.confirmProtectedRunStop(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}, protectedRun)
+		snapshot, stopErr := o.confirmProtectedRunStop(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil}, protectedRun, hostStop && hostEnd == nil)
 		stopCancel()
-		if stopErr == nil && (snapshot.Result.ExitCode == 143 || snapshot.Result.ExitCode == 137) {
+		// The capture itself may say that the helper cut the agent off. Its
+		// code then tells nothing more.
+		if stopErr == nil && (snapshot.Result.ExitCode == 143 || snapshot.Result.ExitCode == 137 || hostEnd != nil && snapshot.Result.Reason != "exited") {
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(snapshot.Result.ExitCode)
 			}
@@ -1247,21 +1303,59 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			}
 			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 			defer cleanCancel()
-			o.failRun(cleanCtx, req, runState.ID, "cancelled")
-			o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn", fmt.Sprintf("%s: explicit stop confirmed", req.AgentSlug), execStart, map[string]any{"cancelled": true, "exit_code": snapshot.Result.ExitCode})
-			o.markAgentOnline(cleanCtx, req, map[string]any{"reason": "explicit_stop_confirmed"})
+			status, summary, reason := "cancelled", "explicit stop confirmed", "explicit_stop_confirmed"
+			end := map[string]any{"cancelled": true, "exit_code": snapshot.Result.ExitCode}
+			switch {
+			case hostStop:
+			case hostEnd != nil && hostEnd.Reason != RunOutputDeadline:
+				status, summary, reason = "error", hostEnd.Error(), hostEnd.Reason
+				end = map[string]any{"reason": reason, "exit_code": snapshot.Result.ExitCode}
+			case hostEnd != nil, overdue:
+				status, summary, reason = "error", "execution deadline exceeded", RunOutputDeadline
+				end = map[string]any{"reason": RunOutputDeadline, "exit_code": snapshot.Result.ExitCode}
+			default:
+				summary, reason = "CANCELLED", "cancelled"
+				end["reason"] = RunOutputCanceled
+			}
+			o.failRun(cleanCtx, req, runState.ID, status)
+			o.emitExecEnd(cleanCtx, req, result.ExecID, journalCmd, "warn", fmt.Sprintf("%s: %s", req.AgentSlug, summary), execStart, end)
+			o.markAgentOnline(cleanCtx, req, map[string]any{"reason": reason})
 			o.noteRunGone(req.RunID)
 			o.awaitStoppedRoutines(req.RunID)
 			var left error
 			if o.StopLeftCommands(req.RunID) {
 				left = ErrStoppedCommandMayFinish
 			}
+			if hostEnd != nil && !hostStop {
+				hostEnd.FinishedAt = time.Now().UTC()
+				hostEnd.ExitCode = &snapshot.Result.ExitCode
+				return errors.Join(hostEnd, left)
+			}
+			if overdue {
+				limitErr := &RunOutputError{Reason: RunOutputDeadline, DeadlineSource: RunDeadlineParent, FinishedAt: time.Now().UTC(), ExitCode: &snapshot.Result.ExitCode}
+				if until, ok := ctx.Deadline(); ok {
+					limitErr.Limit = until.Sub(runState.StartedAt).Round(time.Second)
+				}
+				return errors.Join(fmt.Errorf("%w: %w", limitErr, ctx.Err()), left)
+			}
+			if !hostStop {
+				return fmt.Errorf("run cancelled: %w", errors.Join(ctx.Err(), left))
+			}
 			return errors.Join(context.Canceled, ErrExecutionStopConfirmed, left)
 		}
 		// A late success, an unrelated failure or missing protected terminal
 		// evidence belongs to recovery; it is never a cancellation receipt.
-		transferHostHold(result.ExecID)
-		return fmt.Errorf("%w: explicit stop outcome requires recovery", ErrHostCaptureUnconfirmed)
+		if hostStop {
+			transferHostHold(result.ExecID, false)
+			return fmt.Errorf("%w: explicit stop outcome requires recovery", ErrHostCaptureUnconfirmed)
+		}
+		transferHostHold(result.ExecID, stopErr != nil)
+		if stopErr != nil {
+			o.loggerForRun(req).Error("the agent of an ended run could not be stopped; holding it and trying again",
+				"agent_id", req.AgentID, "run_id", req.RunID, "exec_id", result.ExecID, "error", stopErr)
+			return fmt.Errorf("%w: %w: %w", ErrHostCaptureUnconfirmed, ErrStopNotConfirmed, stopErr)
+		}
+		return fmt.Errorf("%w: the agent ended before the stop reached it", ErrHostCaptureUnconfirmed)
 	}
 	if req.HostOutputDir != "" && (ctx.Err() != nil || execCtx.Err() != nil) {
 		if guard.Tripped() {
@@ -1269,7 +1363,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			_, _ = o.StopRunAt(stopCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
 			stopCancel()
 		}
-		transferHostHold(result.ExecID)
+		transferHostHold(result.ExecID, false)
 		if outputErr != nil {
 			return errors.Join(ErrHostCaptureUnconfirmed, outputErr)
 		}
@@ -1285,13 +1379,17 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// Only inspection of this exact direct exec can release private
 		// custody. A cancellation racing the context check above can interrupt the
 		// inspection, but cannot let uninitialized results stand for proof.
-		exitCode, inspErr = o.privateExecTerminalCode(ctx, result.ExecID, o.loggerForRun(req))
+		exitCode, inspErr = o.privateExecTerminalCode(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req))
 		if inspErr != nil {
 			return inspErr
 		}
 		privateExecMayLive = false
 	} else if req.HostOutputDir == "" && ctx.Err() == nil && !guard.Tripped() {
-		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req))
+		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req), func() (bool, error) {
+			probeCtx, probeCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+			defer probeCancel()
+			return o.RunIsAliveAt(probeCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
+		})
 	}
 
 	// A Stop can arrive while the legacy exec is being inspected after EOF.
@@ -1387,6 +1485,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
 			}
+			if req.ObservedEnd != nil {
+				req.ObservedEnd(stoppedAt.Format(time.RFC3339Nano))
+			}
 			if streamErr != nil && streamErr.Reason == RunOutputDeadline && (endedByLimit || !limitReached) {
 				streamErr.FinishedAt = stoppedAt
 				streamErr.ExitCode = &stoppedExit
@@ -1450,31 +1551,20 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if req.HostOutputDir != "" {
 		snapshot, snapshotErr := o.ReadRetainedRunResult(ctx, RunState{ID: runState.ID, ContainerID: runState.ContainerID, ExecID: result.ExecID, Output: runState.Output})
 		if snapshotErr != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" {
-			transferHostHold(result.ExecID)
+			transferHostHold(result.ExecID, false)
 			return fmt.Errorf("%w: protected terminal output requires reconciliation", ErrHostCaptureUnconfirmed)
 		}
 		analysisRun := runState
 		analysisRun.ExecID = result.ExecID
 		analysis, analysisErr := o.AnalyzeRetainedRun(ctx, analysisRun)
 		if analysisErr != nil || analysis.Unknown {
-			transferHostHold(result.ExecID)
+			transferHostHold(result.ExecID, false)
 			return fmt.Errorf("%w: protected CLI terminal semantics require reconciliation", ErrHostCaptureUnconfirmed)
 		}
 		if req.CapturedExit != nil && snapshot.Result.CompletedAt != "" {
 			req.CapturedExit(snapshot.Result.CompletedAt)
 		}
 		exitCode = snapshot.Result.ExitCode
-	}
-	if inspErr != nil && req.HostOutputDir == "" && !req.strictContentPrivacy {
-		// The runtime can lose the exec's record while the agent works on.
-		// Its recorded process says so, and then the run is not over.
-		probeCtx, probeCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
-		alive, probeErr := o.RunIsAliveAt(probeCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
-		probeCancel()
-		if probeErr == nil && alive {
-			o.loggerForRun(req).Warn("the exec's record is lost while its process is alive; holding the run", "exec_id", result.ExecID, "error", inspErr)
-			running, exitCode, inspErr = true, 0, nil
-		}
 	}
 	if inspErr != nil {
 		// ExecInspect itself failed — daemon unreachable, exec id already
@@ -1516,6 +1606,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("exec inspect failed, run outcome unknown: %w", inspErr)
 	}
 	finishedAt := time.Now().UTC()
+	if !running && req.HostOutputDir == "" && req.ObservedEnd != nil {
+		req.ObservedEnd(finishedAt.Format(time.RFC3339Nano))
+	}
 	o.loggerForRun(req).Info("exec finished", "run_id", req.RunID, "agent_id", req.AgentID, "running", running, "exit_code", exitCode)
 
 	// Crow's Nest: closing exec.command entry with exit code + duration
@@ -1602,7 +1695,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 				end["reason"] = streamErr.Reason
 			}
 			o.emitExecEnd(terminalCtx, req, result.ExecID, journalCmd, "warn",
-				fmt.Sprintf("%s: detached exec stopped after the monitoring budget (%s)", req.AgentSlug, o.detachedWaitBudget),
+				fmt.Sprintf("%s: detached exec stopped after the monitoring budget (%s)", req.AgentSlug, o.monitoringBudget()),
 				execStart, end)
 			o.markAgentOnline(terminalCtx, req, map[string]any{"reason": "detached_exec_stopped"})
 			if streamErr != nil && streamErr.Reason == RunOutputDeadline {
@@ -1642,7 +1735,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if stopErr == nil && stopped {
 			return fmt.Errorf("%w: exec %s", ErrDetachedExecStopped, result.ExecID)
 		}
-		err := fmt.Errorf("%w: exec %s still running after %s", ErrDetachedStillRunning, result.ExecID, o.detachedWaitBudget)
+		err := fmt.Errorf("%w: exec %s still running after %s", ErrDetachedStillRunning, result.ExecID, o.monitoringBudget())
 		if outputErr != nil {
 			return errors.Join(err, outputErr)
 		}
