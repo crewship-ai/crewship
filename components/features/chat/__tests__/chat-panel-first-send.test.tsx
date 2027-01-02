@@ -20,7 +20,7 @@ import { render, screen, waitFor, fireEvent, act } from "@testing-library/react"
 const access = vi.hoisted(()=>({restricted:false, user: "user-1"}))
 const held = vi.hoisted(() => ({ sends: [] as { id: string; sessionId: string; content: string; onScreen: boolean }[] }))
 const sendMessage = vi.fn()
-const run = { active: false, dirty: false, enqueue: vi.fn(() => true) }
+const run = { active: false, dirty: false, building: false, stop: vi.fn(), enqueue: vi.fn(() => true) }
 const editor = { first: { ready: true, version: "1" } as unknown, report: (_: unknown) => {} }
 const resubscribeSession = vi.fn()
 const socket = vi.hoisted(() => ({ outcome: "connected" as "connected" | "error" | "never", delayMs: 30 }))
@@ -39,7 +39,7 @@ vi.mock("@/hooks/use-chat", async () => {
         return () => clearTimeout(t)
       }, [profile])
       return {
-        turns: [], heldSends: held.sends, sendMessage, stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
+        turns: [], heldSends: held.sends, sendMessage, stopGeneration: run.stop, waitingForBuild: run.building, regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
         loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession, isStreaming: run.active,
         queue: { enqueue: run.enqueue, state: { items: [] } },
         connectionStatus: profile === "restricted" ? "connected" : status,
@@ -132,7 +132,7 @@ async function typeAndSend(text: string) {
 
 describe("ChatPanel — the first send of a draft (#2898)", () => {
   beforeEach(() => {
-    run.active = run.dirty = false
+    run.active = run.dirty = run.building = false
     editor.first = { ready: true, version: "1" }
     access.user = "user-1"
     access.restricted=false
@@ -333,6 +333,37 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
       const text = "Compare the totals with the last quarter. ".repeat(5).slice(0, 200)
       expect(await typeFast(box, text)).toEqual([])
       expect(box()).toHaveValue(text)
+    })
+
+    it.each(["v5", undefined] as const)("offers Stop while the message waits for the crew's environment (design %s)", async (design) => {
+      run.building = true
+      useComposerStore.setState({ drafts: {} }) // the box is empty
+      run.stop.mockClear()
+      render(<ChatPanel {...props} design={design} />)
+      fireEvent.click(await screen.findByRole("button", { name: "Stop" }))
+      expect(run.stop).toHaveBeenCalledOnce()
+    })
+
+    it("keeps a message for an open Sheet while V5 is running, says so, and sends it on the next Enter after the run", async () => {
+      const view = await attach(false, undefined, "v5")
+      open()
+      await screen.findByTestId("opened-sheet")
+      run.active = true
+      view.rerender(<ChatPanel {...props} design="v5" />)
+      const box = () => screen.getByRole<HTMLTextAreaElement>("textbox")
+      fireEvent.change(box(), { target: { value: "Fill in the first row" } })
+      toastError.mockClear()
+      fireEvent.keyDown(box(), { key: "Enter" })
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("cannot be queued")))
+      expect(run.enqueue).not.toHaveBeenCalled()
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(box()).toHaveValue("Fill in the first row")
+      run.active = false
+      view.rerender(<ChatPanel {...props} design="v5" />)
+      expect(sendMessage).not.toHaveBeenCalled()
+      fireEvent.keyDown(box(), { key: "Enter" })
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+      expect(sendMessage.mock.calls[0][0]).toContain("Fill in the first row")
     })
 
     it("does not queue an interrupted import after returning to a running V5 chat", async () => {

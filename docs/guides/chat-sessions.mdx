@@ -55,6 +55,10 @@ the chat says what is known, also after a reload:
 | The agent has stopped. A command or routine step it had started … may still finish | The agent is gone. The command, or a script step of a routine it had started, could not be stopped and its effects stay. You also see this when Crewship finds a process that may belong to this reply but cannot prove it, or cannot check. Check what was done before you send the message again. |
 | The agent has ended, but its result is not known. | It ended by itself after a stop that had failed. Check what it did before you send the message again. |
 
+While a message waits for its crew's environment to be built, no agent runs yet.
+An empty message box shows Stop then too. It withdraws your message, and the
+build goes on. After a page reload Stop is not shown until the message runs.
+
 Stop also ends what the agent, or a script step it is waiting for, left running
 in the background during this reply,
 for example a development server it started for you. Start it again if you still
