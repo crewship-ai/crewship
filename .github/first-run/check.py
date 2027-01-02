@@ -274,6 +274,10 @@ def restart_live(orphan=False, act=None, mark=150):
     t.join()
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
 def upgrade_live(): restart_live(False, upgrade, 260)
+def other_helper():
+    """Start the helper from a folder of another account: the server then keeps no record of a run."""
+    log('helper copy', sh("""set -e; F=$(dpkg -L crewship | grep '/crewship-sidecar$' | head -1); test -n "$F"; sudo mkdir -p /opt/helper; sudo cp "$F" /opt/helper/crewship-sidecar; sudo chmod 755 /opt/helper /opt/helper/crewship-sidecar; sudo chown -R nobody /opt/helper
+sudo mkdir -p /etc/systemd/system/crewship.service.d; printf '[Service]\\nEnvironment=CREWSHIP_SIDECAR_PATH=/opt/helper/crewship-sidecar\\n' | sudo tee /etc/systemd/system/crewship.service.d/helper.conf; sudo systemctl daemon-reload; sudo systemctl restart crewship; ls -ln /opt/helper""", 120), 'ready', ready())
 def restart_orphan(): restart_live(True)
 def restart_issue():
     out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<pwd | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
@@ -367,5 +371,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
