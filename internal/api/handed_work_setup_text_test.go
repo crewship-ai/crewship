@@ -113,7 +113,8 @@ func TestOldWorkErrorsDoNotShowTheSetupOfACrew(t *testing.T) {
 		}
 	}
 
-	// A task that corrects finished work takes over the last comment.
+	// A task that corrects finished work takes over what a person asked for. An
+	// agent's comment is background; the brief shows it without the setup.
 	m.exec(`DELETE FROM mission_comments WHERE id<>'mc-build'`)
 	m.exec(`UPDATE mission_tasks SET status='COMPLETED'`)
 	m.exec(`UPDATE missions SET delegate_agent_id='jr-agent', status='TODO'`)
@@ -127,7 +128,7 @@ func TestOldWorkErrorsDoNotShowTheSetupOfACrew(t *testing.T) {
 	if err := m.h.db.QueryRow(`SELECT description FROM mission_tasks WHERE id NOT LIKE 'mt-%'`).Scan(&task); err != nil {
 		t.Fatalf("no corrective task: %v; %d %s", err, rr.Code, rr.Body)
 	}
-	if strings.Contains(task.String, mark) || !strings.Contains(task.String, shown["build"]) {
+	if strings.Contains(task.String, mark) || strings.Contains(task.String, "container error") || strings.Contains(task.String, "preparing the crew container") {
 		t.Errorf("the corrective task says %q", task.String)
 	}
 

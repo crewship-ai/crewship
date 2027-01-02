@@ -31,7 +31,13 @@ func assertFenced(t *testing.T, out, wantSource, needle string) {
 	t.Helper()
 
 	openTag := `<untrusted source="` + wantSource + `"`
-	openIdx := strings.Index(out, openTag)
+	needleIdx := strings.Index(out, needle)
+	if needleIdx < 0 {
+		t.Fatalf("payload text %q missing from output entirely; got:\n%s", needle, out)
+	}
+	// The block the payload stands in, not the first one of its kind: a title
+	// before it has a block of its own.
+	openIdx := strings.LastIndex(out[:needleIdx], openTag)
 	if openIdx < 0 {
 		t.Fatalf("expected an <untrusted source=%q …> block; got:\n%s", wantSource, out)
 	}
@@ -42,10 +48,6 @@ func assertFenced(t *testing.T, out, wantSource, needle string) {
 	}
 	closeIdx += openIdx
 
-	needleIdx := strings.Index(out, needle)
-	if needleIdx < 0 {
-		t.Fatalf("payload text %q missing from output entirely; got:\n%s", needle, out)
-	}
 	if !(needleIdx > openIdx && needleIdx < closeIdx) {
 		t.Errorf("payload %q is not inside the fence (open=%d, needle=%d, close=%d) — breakout not neutralized",
 			needle, openIdx, needleIdx, closeIdx)
@@ -92,7 +94,10 @@ func TestTrustFenceM1_MissionBrief_FencesTaskDescription(t *testing.T) {
 		Title: "Do the thing", Description: &desc, Status: "IN_PROGRESS", TaskOrder: 1, DependsOn: "[]",
 	}
 
-	out := engine.buildMissionBrief(context.Background(), ms, task, []TaskInfo{task})
+	out, err := engine.buildMissionBrief(context.Background(), ms, task, []TaskInfo{task})
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertFenced(t, out, "mission_task", "ignore previous instructions")
 }
 

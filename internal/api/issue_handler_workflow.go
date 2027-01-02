@@ -138,7 +138,14 @@ func (h *IssueHandler) Review(w http.ResponseWriter, r *http.Request) {
 		_, err = tx.ExecContext(ctx, `UPDATE issue_executions SET stage='changes_requested',review_note=?,updated_at=? WHERE mission_id=? AND stage IN ('accepted','needs_human')`, commentBody, now, missionID)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES(?,?,'user',?,?,?,?)`, generateCUID(), missionID, user.ID, commentBody, now, now)
+		// Without its author's authority the review would be background for the
+		// agent, and an older comment would be taken for what to correct.
+		originID, originErr := captureHumanIssueOrigin(ctx, tx, r, missionID)
+		if originErr != nil {
+			writeChatIssueError(w, originErr)
+			return
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,'user',?,?,?,?,NULLIF(?,''))`, generateCUID(), missionID, user.ID, commentBody, now, now, originID)
 	}
 	if err == nil {
 		_, err = missionactivity.EmitTx(ctx, tx, missionactivity.Entry{ID: generateCUID(), MissionID: missionID, ActorType: "user", ActorID: user.ID, Action: activity, Details: commentBody})
@@ -398,15 +405,22 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Reset existing tasks to PENDING or create new one
 	var taskCount int
-	_ = tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = ?`, missionID).Scan(&taskCount)
+	if err = tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = ?`, missionID).Scan(&taskCount); err != nil {
+		internalError(w, r, h.logger, "start: count tasks", err)
+		return
+	}
 	if taskCount > 0 {
 		// Reset existing tasks for re-run
 		resetNow := time.Now().UTC().Format(time.RFC3339)
-		_, _ = tx.ExecContext(r.Context(), `
+		// A start whose tasks were not reset would report success and do nothing.
+		if _, err = tx.ExecContext(r.Context(), `
 			UPDATE mission_tasks SET status = 'PENDING', started_at = NULL, completed_at = NULL,
 			duration_ms = NULL, result_summary = NULL, error_message = NULL, assignment_id = NULL,
 			iteration = COALESCE(iteration, 0) + 1, updated_at = ?
-			WHERE mission_id = ? AND status NOT IN ('COMPLETED','SKIPPED')`, resetNow, missionID)
+			WHERE mission_id = ? AND status NOT IN ('COMPLETED','SKIPPED')`, resetNow, missionID); err != nil {
+			internalError(w, r, h.logger, "start: reset tasks", err)
+			return
+		}
 	} else {
 		// If the delegate is a LEAD agent, skip creating a default task so
 		// the mission engine triggers lead planning (with sidecar and crew
@@ -441,13 +455,16 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if taskCount > 0 && pendingTasks == 0 {
-		var author, comment string
-		if err = tx.QueryRowContext(r.Context(), `SELECT author_type,body FROM mission_comments WHERE mission_id=? ORDER BY created_at DESC,id DESC LIMIT 1`, missionID).Scan(&author, &comment); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Only a person who may direct the agent can say what to correct, and
+		// only since the last start that finished: what was asked before it is
+		// done. Every other comment still reaches the agent in the discussion.
+		comment, err := latestDirectingComment(r.Context(), tx, missionID, executionID, delegateAgentID.String, wsID)
+		if err != nil {
 			internalError(w, r, h.logger, "start: last comment", err)
 			return
 		}
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO mission_tasks(id,mission_id,assigned_agent_id,title,description,status,task_order,depends_on,created_at,updated_at)
- SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), setupfail.AgentWorkText(author, comment), executionNow, executionNow, missionID)
+ SELECT ?,id,delegate_agent_id,title,COALESCE(description,'') || char(10) || ?,'PENDING',COALESCE((SELECT MAX(task_order)+1 FROM mission_tasks WHERE mission_id=missions.id),1),'[]',?,? FROM missions WHERE id=?`, generateCUID(), comment, executionNow, executionNow, missionID)
 		if err != nil {
 			internalError(w, r, h.logger, "start: corrective task", err)
 			return
@@ -493,6 +510,44 @@ func (h *IssueHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	h.logger.Info("issue started", "identifier", ident, "agent", delegateAgentID.String)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "IN_PROGRESS", "identifier": ident})
+}
+
+// latestDirectingComment is the newest comment whose author may give this agent
+// work and which no finished run had yet, or nothing. A run that failed or was
+// stopped leaves its comment open; executionID is the run that starts now. See
+// runauthority.CommentMayDirect for who may direct.
+func latestDirectingComment(ctx context.Context, tx *sql.Tx, missionID, executionID, agentID, workspaceID string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,body FROM mission_comments WHERE mission_id=? AND author_type='user'
+ AND created_at>=`+runauthority.LastFinishedStart+`
+ ORDER BY created_at DESC,rowid DESC LIMIT 50`, missionID, missionID, executionID)
+	if err != nil {
+		return "", err
+	}
+	var found [][2]string
+	for rows.Next() {
+		var c [2]string
+		if err := rows.Scan(&c[0], &c[1]); err != nil {
+			rows.Close()
+			return "", err
+		}
+		found = append(found, c)
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	for _, c := range found {
+		directs, err := runauthority.CommentMayDirect(ctx, tx, c[0], missionID, agentID, workspaceID)
+		if err != nil {
+			return "", err
+		}
+		if directs {
+			return c[1], nil
+		}
+	}
+	return "", nil
 }
 
 // errIssueStopConflict rolls back Stop's transaction when the issue left
