@@ -53,6 +53,14 @@ func captureArtifactChatPrincipalContextQuery(ctx context.Context, db artifactPr
 	if n != 1 {
 		return errors.New("human message missing")
 	}
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifact_run_principals WHERE run_id=?`, run).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if err = sessionStartsRun(ctx, db, receipt); err != nil {
+			return err
+		}
+	}
 	end, err := artifactrun.AccessEnd(ctx, db, run, time.Now().UTC(), artifactRunBound)
 	if err != nil {
 		return err

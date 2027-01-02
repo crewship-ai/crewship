@@ -217,6 +217,19 @@ func artifactRunOutlivesSession(ctx context.Context, q pageAuthQueryer, user, se
 	return err == nil && started
 }
 
+// sessionStartsRun refuses a new run for a message whose session has ended,
+// also by running out while the message waited. The short access token the
+// message was sent with does not count, and neither does a run already
+// recorded: callers ask before the first record only.
+func sessionStartsRun(ctx context.Context, q pageAuthQueryer, receipt *chataudience.Receipt) error {
+	source := receipt.OriginalCredential()
+	if source.Kind != AuthKindSession || !source.Valid() {
+		return nil
+	}
+	_, err := validateOriginalHumanCredential(withSessionSignIn(ctx, source), q, source, scopeSelf)
+	return err
+}
+
 func recordedRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
 	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
 	if !ok || original.UserID != run.userID {
@@ -282,8 +295,9 @@ func (h *InternalHandler) originalHumanChatReceipt(ctx context.Context, chat, us
 	ctx = auth.WithOriginalCredential(ctx, auth.OriginalCredential{})
 	// Initial authentication must still be exact and current. A generic
 	// queued resume instead preserves its immutable expected receipt and
-	// revalidates its original user/member/chat fences below. Original JWT
-	// expiry is a strict Mooring admission limit, not a legacy run deadline.
+	// revalidates its original user/member/chat fences below, and the session
+	// itself. Original JWT expiry is a strict Mooring admission limit, not a
+	// legacy run deadline.
 	if source != nil {
 		if source.UserID != user {
 			return nil, nil
@@ -299,6 +313,12 @@ func (h *InternalHandler) originalHumanChatReceipt(ctx context.Context, chat, us
 	receipt, err := chataudience.CaptureTrustedQuery(ctx, tx, chat, user, expected)
 	if err != nil || receipt == nil {
 		return receipt, err
+	}
+	if err := sessionStartsRun(ctx, tx, receipt); err != nil {
+		if originalCredentialAdmissionError(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

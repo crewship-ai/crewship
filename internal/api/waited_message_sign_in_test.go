@@ -142,6 +142,30 @@ func TestWaitedMessageStopsWithItsPerson(t *testing.T) {
 	})
 }
 
+// A message may wait longer than its session lasts. It then starts no run: not
+// when the server asks whether it may, and not when the run is first recorded.
+// A run recorded before is not affected (TestLongChatRunAfterItsSessionExpired).
+func TestWaitedMessageStartsNothingAfterItsSession(t *testing.T) {
+	r := newCraftCreateRig(t, waited(t))
+	expireSession(t, r.db, r.a.HumanUserID)
+	h := NewInternalHandler(r.db, "synthetic-chatrun-master", newTestLogger())
+	if receipt, err := h.originalHumanChatReceipt(t.Context(), r.a.ChatID, r.a.HumanUserID, r.f.receipt, nil); err != nil || receipt != nil {
+		t.Errorf("the kept message may run: %v %v", receipt, err)
+	}
+	capture := func(run string) error {
+		return captureArtifactChatPrincipalContextQuery(t.Context(), r.db, run, r.a.WorkspaceID, r.a.AgentID, r.a.CrewID, r.a.ChatID, r.a.MessageID, r.f.receipt)
+	}
+	if capture("after-the-session") == nil {
+		t.Error("a new run was recorded")
+	}
+	if n := r.count(t, `SELECT count(*) FROM artifact_run_principals WHERE run_id='after-the-session'`); n != 0 {
+		t.Error("the refused run has a record")
+	}
+	if err := capture(r.a.RunID); err != nil {
+		t.Errorf("the running run: %v", err)
+	}
+}
+
 // The rule is for the marked run and its own session only.
 func TestRunSignInCoversOnlyItsRun(t *testing.T) {
 	r := newCraftCreateRig(t, waited(t))
