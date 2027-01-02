@@ -46,6 +46,7 @@ const (
 	NoImage    Kind = "no_image"
 	Engine     Kind = "engine"
 	Unread     Kind = "unread"
+	Limited    Kind = "limited"
 )
 
 var kindText = map[Kind]string{
@@ -75,6 +76,7 @@ var kindText = map[Kind]string{
 	Builder:    "this server has no working way to build images; an administrator has to check the container runtime",
 	NoImage:    "the build ended without a usable image; rebuild the environment without cache",
 	Unread:     "the version of the installed AI CLI could not be checked; send your message again",
+	Limited:    "a registry limits downloads from this server right now; try again later",
 	Engine:     "the container engine did not answer; an administrator has to check that it runs and is not overloaded",
 }
 
@@ -291,6 +293,8 @@ func kindOf(text string) Kind {
 		return UnsafePath
 	case has("build command returned exit 137"):
 		return Memory
+	case has("toomanyrequests", "too many requests", "pull rate limit"):
+		return Limited
 	case has("could not download pinned"):
 		return Network
 	case transient.MatchString(text), has("connection refused", "no such host", "network is unreachable", "network unreachable"):

@@ -2,8 +2,11 @@ package chatbridge
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/lookout"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -28,6 +31,10 @@ func runtimeStartCause(err error) string {
 		return ""
 	}
 	lower := strings.ToLower(err.Error())
+	var pull *dockerutil.PullError
+	if errors.As(err, &pull) {
+		return imagePullCause(strings.ToLower(pull.Error()))
+	}
 	late := strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout")
 	switch {
 	case strings.Contains(lower, "is still stopping"):
@@ -60,6 +67,27 @@ func runtimeStartCause(err error) string {
 		return "the container runtime did not answer in time"
 	}
 	return ""
+}
+
+// imagePullCause is runtimeStartCause for an image the runtime could not pull.
+// It answered, so a host or a connection in the text is the registry's.
+func imagePullCause(lower string) string {
+	has := func(parts ...string) bool {
+		return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(lower, part) })
+	}
+	switch {
+	case has("no space left on device"):
+		return "the disk is full (no space left on device)"
+	case has("toomanyrequests", "too many requests", "rate limit"):
+		return "the image registry limits downloads from this server right now, try again later"
+	case has("denied", "unauthorized", "forbidden", "authentication required"):
+		return "the image registry refused access to the container image"
+	case has("manifest unknown", "not found"):
+		return "the container image was not found in its registry"
+	case has("deadline exceeded", "timed out", "timeout"):
+		return "the container image could not be pulled in time"
+	}
+	return "the download of the container image failed, try again in a moment"
 }
 
 // withRuntimeStartCause puts the short reason into a refusal message before

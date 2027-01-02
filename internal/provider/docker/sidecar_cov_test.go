@@ -114,17 +114,6 @@ func covRedisSvc() provider.CrewService {
 	}
 }
 
-func TestReadToDiscard_DrainsAll(t *testing.T) {
-	t.Parallel()
-	n, err := readToDiscard(strings.NewReader("hello"))
-	if err != nil {
-		t.Fatalf("readToDiscard: %v", err)
-	}
-	if n != 5 {
-		t.Errorf("n = %d, want 5", n)
-	}
-}
-
 func TestVolumeListOptions_NoFilters(t *testing.T) {
 	t.Parallel()
 	opts := volumeListOptions()
@@ -1435,7 +1424,7 @@ func TestPullSidecarImage_DrainError(t *testing.T) {
 	})
 
 	err := p.pullSidecarImage(context.Background(), "redis:7")
-	if err == nil || !strings.Contains(err.Error(), "drain pull redis:7") {
+	if err == nil || !strings.Contains(err.Error(), "pull redis:7: unexpected EOF") {
 		t.Fatalf("expected drain error, got %v", err)
 	}
 }

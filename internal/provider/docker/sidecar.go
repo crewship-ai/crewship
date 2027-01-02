@@ -54,7 +54,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -189,13 +188,6 @@ func computeSidecarSpecHash(svc *provider.CrewService) string {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:16]) // 32 hex chars — short label, ample collision space
-}
-
-// readToDiscard drains a reader into io.Discard. Wrapper exists so
-// sidecar.go doesn't pull the entire io package; matches the
-// pattern docker.go uses for pull-stream draining.
-func readToDiscard(r io.Reader) (int64, error) {
-	return io.Copy(io.Discard, r)
 }
 
 // volumeListOptions returns the no-filter ListOptions used by the
@@ -791,18 +783,12 @@ func (p *Provider) pullSidecarImage(ctx context.Context, ref string) error {
 	_, inspectErr := p.client.ImageInspect(ctx, ref)
 	localPresent := inspectErr == nil
 
-	reader, err := p.client.ImagePull(ctx, ref, client.ImagePullOptions{})
-	if err != nil {
+	if err := dockerutil.PullImage(ctx, p.client, ref, p.logger); err != nil {
 		if localPresent {
 			p.logger.Warn("sidecar image pull failed; using local copy", "image", ref, "kind", setupfail.From(err).Kind)
 			return nil
 		}
 		return fmt.Errorf("pull %s: %w", ref, err)
-	}
-	defer reader.Close()
-	// Drain the pull stream — docker holds the lock until EOF.
-	if _, err := readToDiscard(reader); err != nil {
-		return fmt.Errorf("drain pull %s: %w", ref, err)
 	}
 	return nil
 }
