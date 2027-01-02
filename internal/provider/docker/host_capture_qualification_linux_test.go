@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 func TestHostCaptureQualificationTrustedPath(t *testing.T) {
@@ -68,5 +70,26 @@ func TestCaptureRefusalIsExplainedOncePerContainerStart(t *testing.T) {
 	p.explainCaptureRefusal("c1", "tuesday", 125, []byte(strings.Repeat("x", 257)))
 	if got := logs.String(); strings.Count(got, "\n") != 2 || strings.Count(got, why) != 1 {
 		t.Fatal(got)
+	}
+}
+
+// A container that outlived an upgrade holds the older helper, which neither
+// has the new digest nor says anything of its session.
+func TestCaptureProbeAnswerAdmitsOnlyThisHelper(t *testing.T) {
+	for _, tc := range []struct {
+		answer string
+		want   provider.HostCapture
+	}{
+		{"crewship-run-stop-process-v1 new leads-session\n", provider.HostCapture{Qualified: true}},
+		{"crewship-run-stop-process-v1 new starts-session\n", provider.HostCapture{Qualified: true, StartSession: true}},
+		{"crewship-run-stop-process-v1 old\n", provider.HostCapture{}},
+		{"crewship-run-stop-process-v1 new\n", provider.HostCapture{}},
+		{"crewship-run-stop-process-v1 old leads-session\n", provider.HostCapture{}},
+		{"crewship-run-stop-process-v1 new unknown\n", provider.HostCapture{}},
+		{"", provider.HostCapture{}},
+	} {
+		if got := captureProbeAnswer([]byte(tc.answer), "new"); got != tc.want {
+			t.Errorf("%q: %+v, want %+v", tc.answer, got, tc.want)
+		}
 	}
 }

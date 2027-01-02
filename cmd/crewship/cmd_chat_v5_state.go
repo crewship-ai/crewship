@@ -111,6 +111,10 @@ func describeChatRunState(chatID string, st *chatRunState) string {
 			run = " (run " + st.RunID + ")"
 		}
 		if why := stopReasonText[st.StopState]; why != "" {
+			if st.StopState == "unconfirmed" {
+				return fmt.Sprintf("The last run is not finished%s: %s Work item %s holds this chat and its agent until the end is known, and another stop may not help. "+
+					"Stop the crew, wait until this work is closed, and only then start the crew. That also ends what else works in it. Check it with `crewship work get %s`.", run, why, st.WorkID, st.WorkID)
+			}
 			return fmt.Sprintf("The last run is not finished%s: %s Work item %s holds this chat and its agent until the end is known. "+
 				"Try again with `crewship chat stop %s`, or check it with `crewship work get %s`.", run, why, st.WorkID, chatID, st.WorkID)
 		}

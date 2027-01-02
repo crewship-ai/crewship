@@ -73,8 +73,8 @@ func (*retainedDockerProvider) SupportsHostCapture() bool { return true }
 
 // Transport fixture qualification is separate from the real production staged
 // helper qualification exercised by the Docker provider integration suite.
-func (*retainedDockerProvider) QualifyHostCapture(context.Context, string) (bool, error) {
-	return true, nil
+func (*retainedDockerProvider) QualifyHostCapture(context.Context, string) (provider.HostCapture, error) {
+	return provider.HostCapture{Qualified: true}, nil
 }
 func (*retainedDockerProvider) Exec(context.Context, provider.ExecConfig) (*provider.ExecResult, error) {
 	return &provider.ExecResult{ExecID: "synthetic-preflight", Reader: io.NopCloser(strings.NewReader("crewship-preflight-done\n"))}, nil

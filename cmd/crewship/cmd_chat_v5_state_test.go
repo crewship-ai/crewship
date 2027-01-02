@@ -140,6 +140,11 @@ func TestDescribeChatRunState_SaysWhatBecameOfTheStop(t *testing.T) {
 	if got := describeChatRunState("c_9", &held); !strings.Contains(got, "did not reach the agent") || !strings.Contains(got, "crewship chat stop c_9") || strings.Contains(got, "lost track") {
 		t.Errorf("refused = %q", got)
 	}
+	// A stop that ended the agent but could not prove it is not proven by another.
+	held.StopState = "unconfirmed"
+	if got := describeChatRunState("c_9", &held); !strings.Contains(got, "could not be confirmed") || !strings.Contains(got, "Stop the crew, wait until this work is closed, and only then start the crew.") || strings.Contains(got, "crewship chat stop") {
+		t.Errorf("unconfirmed = %q", got)
+	}
 	stopped := chatRunState{Status: "stopped", StopState: "command_may_finish"}
 	if got := describeChatRunState("c_9", &stopped); !strings.Contains(got, "was stopped") || !strings.Contains(got, "may still finish") {
 		t.Errorf("command may finish = %q", got)

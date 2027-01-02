@@ -25,29 +25,29 @@ const hostStopProbeProtocol = "crewship-run-stop-process-v1"
 // QualifyHostCapture runs before a protected claim or workload exec. Old or
 // unqualified readonly helper binds use the legacy transport; daemon/inspection
 // errors refuse admission rather than silently downgrade a qualified runtime.
-func (p *Provider) QualifyHostCapture(ctx context.Context, containerID string) (bool, error) {
+func (p *Provider) QualifyHostCapture(ctx context.Context, containerID string) (provider.HostCapture, error) {
 	if !p.SupportsHostCapture() || p.cfg.SidecarBinaryPath == "" {
-		return false, nil
+		return provider.HostCapture{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	inspected, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	c := inspected.Container
 	if c.State == nil || !c.State.Running || c.ID == "" || c.Image == "" || c.State.StartedAt == "" {
-		return false, errors.New("host capture qualification requires a running immutable container")
+		return provider.HostCapture{}, errors.New("host capture qualification requires a running immutable container")
 	}
 	trusted, err := filepath.EvalSymlinks(p.cfg.SidecarBinaryPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return provider.HostCapture{}, nil
 	}
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	if !trustedHostHelperPath(trusted) {
-		return false, nil
+		return provider.HostCapture{}, nil
 	}
 	bound := false
 	for _, m := range c.Mounts {
@@ -55,71 +55,84 @@ func (p *Provider) QualifyHostCapture(ctx context.Context, containerID string) (
 			continue
 		}
 		if m.Type != mount.TypeBind || m.RW {
-			return false, nil
+			return provider.HostCapture{}, nil
 		}
 		source, err := filepath.EvalSymlinks(m.Source)
 		if err != nil {
-			return false, err
+			return provider.HostCapture{}, err
 		}
 		if source != trusted {
-			return false, nil
+			return provider.HostCapture{}, nil
 		}
 		bound = true
 	}
 	if !bound {
-		return false, nil
+		return provider.HostCapture{}, nil
 	}
 	sourceBefore, err := os.Stat(trusted)
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	f, err := os.Open(trusted)
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	hash := sha256.New()
 	_, copyErr := io.Copy(hash, f)
 	closeErr := f.Close()
 	if err = errors.Join(copyErr, closeErr); err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	expected := hex.EncodeToString(hash.Sum(nil))
 	probe, err := p.Exec(ctx, provider.ExecConfig{ContainerID: c.ID, User: "1001:1001", Cmd: []string{"/usr/local/bin/crewship-sidecar", "--host-capture-probe-v1"}})
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(probe.Reader, 257))
 	closeErr = probe.Reader.Close()
 	if err = errors.Join(readErr, closeErr); err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	code, err := provider.WaitExecExit(ctx, p, probe.ExecID, 5*time.Second)
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	fresh, err := p.client.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	if fresh.Container.State == nil || !fresh.Container.State.Running || fresh.Container.ID != c.ID || fresh.Container.Image != c.Image || fresh.Container.State.StartedAt != c.State.StartedAt {
-		return false, errors.New("container identity changed during host capture qualification")
+		return provider.HostCapture{}, errors.New("container identity changed during host capture qualification")
 	}
 	if code != 0 || len(data) > 256 {
 		p.explainCaptureRefusal(c.ID, c.State.StartedAt, code, data)
-		return false, nil
+		return provider.HostCapture{}, nil
 	}
 	sourceAfter, err := os.Stat(trusted)
 	if err != nil {
-		return false, err
+		return provider.HostCapture{}, err
 	}
 	if !os.SameFile(sourceBefore, sourceAfter) || !sourceBefore.ModTime().Equal(sourceAfter.ModTime()) || sourceBefore.Size() != sourceAfter.Size() {
-		return false, errors.New("host helper source changed during qualification")
+		return provider.HostCapture{}, errors.New("host helper source changed during qualification")
 	}
+	return captureProbeAnswer(data, expected), nil
+}
+
+// captureProbeAnswer reads what the helper in the container said of itself. A
+// container that outlived an upgrade still holds the older helper: that one has
+// another digest and names no session, so its runs take the legacy transport.
+func captureProbeAnswer(data []byte, digest string) provider.HostCapture {
 	fields := strings.Fields(string(data))
-	if len(fields) != 2 || fields[0] != hostStopProbeProtocol || fields[1] != expected {
-		return false, nil
+	if len(fields) != 3 || fields[0] != hostStopProbeProtocol || fields[1] != digest {
+		return provider.HostCapture{}
 	}
-	return true, nil
+	switch fields[2] {
+	case provider.CaptureLeadsSession:
+		return provider.HostCapture{Qualified: true}
+	case provider.CaptureStartsSession:
+		return provider.HostCapture{Qualified: true, StartSession: true}
+	}
+	return provider.HostCapture{}
 }
 
 // explainCaptureRefusal says once for each start of a container why its runs are

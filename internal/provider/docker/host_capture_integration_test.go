@@ -343,7 +343,7 @@ func runHostCaptureDockerQualification(t *testing.T, scenario string, stopTarget
 	}
 	qualified, err := p.QualifyHostCapture(ctx, created.ID)
 	wantQualified := scenario == "current" || scenario == "alias"
-	if err != nil || qualified != wantQualified {
+	if err != nil || qualified.Qualified != wantQualified || qualified.StartSession {
 		t.Fatalf("production-staged readonly helper scenario=%s qualified=%v want=%v err=%v", scenario, qualified, wantQualified, err)
 	}
 	if !stopTarget {

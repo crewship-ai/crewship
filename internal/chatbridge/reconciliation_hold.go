@@ -62,10 +62,14 @@ func reconciliationNextStep(h *work.ReconciliationHold, userID string) string {
 		return step + "."
 	}
 	if userID != "" && userID == h.AuthorizedBy {
-		return step + fmt.Sprintf(", or stop it with `crewship chat stop %s`.", h.SessionID)
+		return step + fmt.Sprintf(", or stop it with `crewship chat stop %s`. ", h.SessionID) + ifStopFails
 	}
-	return step + fmt.Sprintf(". The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.", h.SessionID)
+	return step + fmt.Sprintf(". The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`. ", h.SessionID) + ifStopFails
 }
+
+// ifStopFails: a stop may have ended the agent without proof that nothing of it
+// is left. Another stop cannot prove it, the end of the crew's container does.
+const ifStopFails = "If that does not end it, stop the crew, wait until this work is closed, and only then start the crew. That also ends what else works in it."
 
 // heldNotice is what userID sees when h holds the agent (session false) or
 // this chat's previous turn (session true). saved says the message was kept

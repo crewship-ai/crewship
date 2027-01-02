@@ -47,8 +47,8 @@ func (replyCrashExecutor) Stop(context.Context, string) error {
 type replyCrashCaptureContainer struct{ replyCrashContainer }
 
 func (replyCrashCaptureContainer) SupportsHostCapture() bool { return true }
-func (replyCrashCaptureContainer) QualifyHostCapture(context.Context, string) (bool, error) {
-	return true, nil
+func (replyCrashCaptureContainer) QualifyHostCapture(context.Context, string) (provider.HostCapture, error) {
+	return provider.HostCapture{Qualified: true}, nil
 }
 func (replyCrashCaptureContainer) PrepareHostCapture(context.Context, provider.ExecConfig, string, []string) (string, json.RawMessage, error) {
 	return "unix:///synthetic-test-only", json.RawMessage(`{}`), nil

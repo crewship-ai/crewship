@@ -204,6 +204,7 @@ type hostCaptureExecutor struct {
 	provider  *Provider
 	authority hostCaptureAuthority
 	execID    string
+	logger    *slog.Logger // nil in the detached helper, which has no log
 }
 
 // NewHostCaptureExecutor opens only an execution connection. Unlike New, it
@@ -260,7 +261,7 @@ func (p *Provider) RestoreHostCapture(input runoutput.HostInput, execID string) 
 		_ = closer.Close()
 		return nil, nil, errors.New("restored host execution does not belong to admitted container")
 	}
-	e.execID = execID
+	e.execID, e.logger = execID, p.logger
 	return e, closer, nil
 }
 
@@ -408,8 +409,9 @@ func (e *hostCaptureExecutor) Stop(ctx context.Context, id string) error {
 		return err
 	}
 	if code != 0 && code != hostStopConfirmedExit {
-		return fmt.Errorf("host process signal failed: helper exit %d", code)
+		return fmt.Errorf("host process signal failed: helper exit %d: %s", code, stopDiagnostics(data))
 	}
+	e.noteStop(code, data)
 	if _, err := provider.WaitExecExit(ctx, e.provider, id, 5*time.Second); err != nil {
 		return fmt.Errorf("host process terminal not confirmed: %w", err)
 	}
@@ -428,6 +430,21 @@ func (e *hostCaptureExecutor) Stop(ctx context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+// noteStop logs why a stop that ended the agent does not prove that nothing of
+// it is left. The run then stays held, and no later stop can prove it.
+func (e *hostCaptureExecutor) noteStop(code int, diagnostics []byte) {
+	if code == hostStopConfirmedExit || e.logger == nil {
+		return
+	}
+	e.logger.Warn("the agent was ended, but not proven to have left nothing running",
+		"container_id", e.authority.ContainerID, "exec_id", e.execID, "reason", stopDiagnostics(diagnostics))
+}
+
+// stopDiagnostics is what the stop helper wrote: fixed sentences and process IDs.
+func stopDiagnostics(data []byte) string {
+	return strings.TrimSpace(strings.ToValidUTF8(string(data[:min(len(data), 512)]), ""))
 }
 
 // hostStopConfirmedExit must match the sidecar's stopConfirmedExit.
