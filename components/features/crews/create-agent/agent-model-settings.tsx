@@ -75,7 +75,7 @@ const MAX_LIMIT_MINUTES = 1440
 /** How long one run may take. 0 is no limit, and the default. */
 function RunLimit({ seconds, onChange }: { seconds: number; onChange: (seconds: number) => void }) {
   const limited = seconds > 0
-  return <CreateSurfaceField label="Run time limit" hint={limited ? "A run that takes longer is stopped and marked as timed out." : "A run goes on until the agent finishes or someone stops it."}>
+  return <CreateSurfaceField label="Run time limit" hint={limited ? "A run that takes longer is stopped and marked as timed out." : "A run goes on until the agent finishes or someone stops it. Routine steps still stop after 30 minutes unless the routine sets its own time."}>
     <div className="flex flex-wrap items-center gap-3">
       <Segmented<"none" | "limit"> ariaLabel="Run time limit" value={limited ? "limit" : "none"}
         onChange={choice => { if ((choice === "limit") !== limited) onChange(choice === "limit" ? FIRST_LIMIT : 0) }}

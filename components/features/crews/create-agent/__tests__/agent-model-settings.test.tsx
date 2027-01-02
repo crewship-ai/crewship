@@ -51,6 +51,7 @@ describe("Agent model settings", () => {
     const limit = within(screen.getByRole("radiogroup", { name: "Run time limit" }))
     expect(draft().timeoutSeconds).toBe(0)
     expect(limit.getByRole("radio", { name: "No limit" })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByText(/Routine steps still stop after 30 minutes unless the routine sets its own time\./)).toBeInTheDocument()
     expect(screen.queryByLabelText("Limit in minutes")).toBeNull()
     fireEvent.click(limit.getByRole("radio", { name: "Set a limit" }))
     expect(screen.getByLabelText("Limit in minutes")).toHaveValue(30)
