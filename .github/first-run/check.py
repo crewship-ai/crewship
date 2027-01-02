@@ -353,18 +353,34 @@ def scene(name, c, mark):
     log('record', sh("sudo cp /var/lib/crewship/state.db /tmp/state.copy; sudo chmod 644 /tmp/state.copy; RUN=%s python3 -I .github/first-run/runs.py /tmp/state.copy | grep '^{\"one' | cut -c1-1500" % rid))
     log('engine', sh("cd /; %s ps -a --no-trunc --format '{{.ID}} {{.Status}}' | cut -c1-90; for i in $(%s ps -q); do %s inspect --format '{{.State.Status}} pid={{.State.Pid}} execs={{.ExecIDs}}' $i; %s top $i | cut -c1-170 | head -24; done" % (POD, POD, POD, POD), 40))
     log('host', sh("ps -eo pid,ppid,pgid,sid,user,stat,etimes,args --no-headers | grep -E 'opencode|sleep [0-9]+$|conmon|internal-run' | grep -v grep | cut -c1-190 | head -16"))
-def stop_probe():
+POLL = """import http.client, json, socket, subprocess, sys, time
+class C(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(5); self.sock.connect(sys.argv[1])
+def get(p):
+    c = C('d'); c.request('GET', p); return json.loads(c.getresponse().read())
+ids = [e for x in get('/containers/json') for e in (get('/containers/%s/json' % x['Id']).get('ExecIDs') or [])]; old = {}; z = time.time(); print('watching', len(ids), flush=True)
+while time.time() - z < float(sys.argv[2]):
+    for i in ids:
+        try: e = get('/exec/%s/json' % i); v = (e.get('Running'), e.get('Pid'), e.get('ExitCode'))
+        except Exception as x: v = repr(x)[:80]
+        if old.get(i) != v: old[i] = v; print(time.strftime('%T', time.gmtime()) + ('%.1f' % (time.time() % 1))[1:], i[:12], 'running=%s pid=%s exit=%s' % v if isinstance(v, tuple) else v, flush=True)
+    time.sleep(.5)
+"""
+def stop_probe(again=True):
     """Stop while a command works: confirmed at once? If not, does a second stop, time, or the crew's stop help?"""
     mark = 611; c = new_chat('one'); box = []; t = bg(lambda: box.append(send('one', c, 'RUN<<sleep %d; echo NEVER>>' % mark)))
     if wait(lambda: alive(mark), 90) is None: return result('stop probe: work started', False)
-    time.sleep(3); scene('before the stop', c, mark); since = sh("date '+%F %T'"); z = time.time(); log('STOP at', sh('date -u +%T.%N')); over = lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None)
+    time.sleep(3); scene('before the stop', c, mark); since = sh("date '+%F %T'"); open('/tmp/poll.py', 'w').write(POLL); sock = {'docker': '/var/run/docker.sock', 'podman-rootless': '/run/user/%s/podman/podman.sock' % sh('id -u crewship')}.get(os.environ['RUNTIME_KIND'], '/run/podman/podman.sock'); polled = []; pt = bg(lambda: polled.append(sh('sudo python3 -I /tmp/poll.py %s 75' % sock, 100))); time.sleep(1.5); z = time.time(); log('STOP at', sh('date -u +%T.%N')); over = lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None)
     b = bg(lambda: (time.sleep(2), scene('2s after the stop', c, mark)))
     rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); ok = rc == 0; result('stop probe: first stop confirmed', ok, 'rc=%s after %.1fs %r' % (rc, time.time() - z, out[-260:])); b.join(); t.join(60); scene('after the first stop', c, mark)
     if not ok:
-        time.sleep(max(0, 60 - (time.time() - z))); q = time.time(); rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); result('stop probe: second stop confirmed', rc == 0, 'rc=%s after %.1fs %r' % (rc, time.time() - q, out[-260:]))
-        at = wait(over, 300 - (time.time() - z), 2); result('stop probe: over within 5 minutes', at is not None, '%.0fs after the first stop, status=%s' % (time.time() - z, last_run(c).get('status'))); scene('five minutes or over', c, mark)
+        if over(): log('over before the second stop', round(time.time() - z))
+        time.sleep(max(0, 60 - (time.time() - z))); log('a minute after', last_run(c).get('status'), works()); q = time.time()
+        if again: rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); again and result('stop probe: second stop confirmed', rc == 0, 'rc=%s after %.1fs %r' % (rc, time.time() - q, out[-260:]))
+        at = wait(over, 300 - (time.time() - z), 2); result('stop probe: over within 5 minutes', at is not None, '%.0fs after the first stop, status=%s' % (time.time() - z, last_run(c).get('status'))); scene('five minutes or over', c, mark); pt.join(); log('what the engine said of every exec\n' + polled[0])
         if at is None:
             rc, out = cli('crew', 'stop', 'first', js=False, t=240); q = time.time(); at = wait(lambda: over() and 'needs_reconciliation' not in works().values(), 200, 1); result('stop probe: closed after the crew was stopped', at is not None, 'crew stop rc=%s, %ss, run=%s' % (rc, at, last_run(c).get('status'))); log('crew start', cli('crew', 'start', 'first', js=False, t=300)[0])
+    pt.join(); ok and log('what the engine said of every exec\n' + polled[0])
     for w, h in ((c, 'the same chat'), (new_chat('one'), 'a new chat')):
         q = time.time(); rc, out = send('one', w, 'SAY<<NEXT>>', t=120); result('stop probe: %s answers' % h, 'NEXT' in out, '%.1fs %r' % (time.time() - q, out[-260:]))
     log('chat', repr(spoken(c)[:400]), '| state', repr(cli('chat', 'state', c, js=False)[1][-300:]))
@@ -528,5 +544,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'issuecrash': (issue_crash,), 'stopa': (first_reply, stop_probe), 'stopb': (first_reply, stop_probe), 'stopc': (first_reply, stop_probe), 'rootlessshipped': (first_reply,), 'rootlessopen': (first_reply, told_stop, tools, lambda: restart_live(False)), 'toldstop': (first_reply, told_stop), 'toldlimit': (first_reply, told_limit), 'toldroutine': (first_reply, told_routine), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'issuecrash': (issue_crash,), 'stopa': (first_reply, stop_probe), 'stopb': (first_reply, stop_probe), 'stopc': (first_reply, stop_probe), 'stopd': (first_reply, lambda: stop_probe(False)), 'rootlessshipped': (first_reply,), 'rootlessopen': (first_reply, told_stop, tools, lambda: restart_live(False)), 'toldstop': (first_reply, told_stop), 'toldlimit': (first_reply, told_limit), 'toldroutine': (first_reply, told_routine), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
