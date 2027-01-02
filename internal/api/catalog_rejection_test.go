@@ -44,7 +44,7 @@ func TestCatalogRejectionKeepsSelectedRevisionForSameInputs(t *testing.T) {
 		return r
 	}
 	unread := candidate("")
-	unread.Requirements.Toolchain.Status = "unavailable"
+	unread.Requirements.Toolchain.Status, unread.Requirements.Toolchain.Unread = "unavailable", true
 	_, err := h.saveProvisionResult(t.Context(), crew, ws, definition, unread)
 	require.ErrorIs(t, err, devcontainer.ErrCLIVersionUnread)
 	require.False(t, ready(), "a version that could not be read is no rejection")

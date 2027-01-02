@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	cerrdefs "github.com/containerd/errdefs"
 	"io"
 	"os"
 	"os/exec"
@@ -120,8 +121,11 @@ func TestInspectToolchainNeverStartsImageAndCleansScratch(t *testing.T) {
 			if len(docker.startedIDs) != 0 {
 				t.Fatal("inspection executed image code")
 			}
-			if len(docker.removedIDs) != len(docker.createdContainers) || malformed != (len(docker.createdContainers) == 2) {
-				t.Fatalf("inspection leaked its scratch container: removed %d of %d", len(docker.removedIDs), len(docker.createdContainers))
+			if len(docker.removedIDs) != 1 {
+				t.Fatal("inspection leaked its scratch container")
+			}
+			if got.Unread {
+				t.Fatal("a damaged record passed for one nobody could read")
 			}
 			created := docker.createdContainers[0]
 			if created.config.Image != fixtureImageID || created.hostCfg.NetworkMode != "none" || !created.hostCfg.ReadonlyRootfs {
@@ -182,8 +186,30 @@ func TestInspectToolchainReadsOnceMore(t *testing.T) {
 	}
 }
 
+// A missing or damaged record does not get better by reading it again. It is
+// refused at once, with the advice to rebuild.
+func TestInspectToolchainRefusesAnImageWithoutARecord(t *testing.T) {
+	cli, _ := AdapterCLIFor("OPENCODE")
+	for name, docker := range map[string]*inventoryDocker{
+		"missing": {copyErr: fmt.Errorf("copy: %w", cerrdefs.ErrNotFound)},
+		"damaged": {archive: []byte("not an archive")},
+	} {
+		p := NewProvisioner(docker, nil, nil, testLogger())
+		got := p.inspectToolchain(t.Context(), "mutable:tag", []string{"opencode"})
+		result := &ProvisionResult{CachedImage: fixtureImageID, Requirements: AggregatedRequirements{Toolchain: got}}
+		var wrong *CatalogVersionError
+		if err := result.CheckCatalogSelection(AdapterCLIPlan{Catalog: []AdapterCLI{cli}}); !errors.As(err, &wrong) || errors.Is(err, ErrCLIVersionUnread) {
+			t.Errorf("%s: check = %v", name, err)
+		}
+		if len(docker.createdContainers) != 1 || len(docker.removedIDs) != 1 {
+			t.Errorf("%s: read %d times, removed %d", name, len(docker.createdContainers), len(docker.removedIDs))
+		}
+	}
+}
+
 type inventoryDocker struct {
 	mockCommitClient
+	copyErr error
 	id      string
 	archive []byte
 	slow    int // so many copies get no answer in time
@@ -201,6 +227,9 @@ func (d *inventoryDocker) CopyFromContainer(ctx context.Context, _ string, _ cli
 		d.slow--
 		<-ctx.Done()
 		return client.CopyFromContainerResult{}, ctx.Err()
+	}
+	if d.copyErr != nil {
+		return client.CopyFromContainerResult{}, d.copyErr
 	}
 	return client.CopyFromContainerResult{Content: io.NopCloser(bytes.NewReader(d.archive))}, nil
 }

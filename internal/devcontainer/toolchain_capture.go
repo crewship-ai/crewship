@@ -2,6 +2,7 @@ package devcontainer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
@@ -169,13 +171,18 @@ func (p *Provisioner) inspectToolchain(ctx context.Context, image string, bins [
 		if err == nil {
 			break
 		}
+		inventory.Unread = !errors.Is(err, errToolchainRecord) && !cerrdefs.IsNotFound(err)
 		p.logger.Warn("installed CLI versions could not be read from the image", "image", image, "attempt", attempt+1, "limit", limit, "error", err)
-		if ctx.Err() != nil {
+		if !inventory.Unread || ctx.Err() != nil {
 			break
 		}
 	}
 	return inventory
 }
+
+// errToolchainRecord is an image that will never give a version, however often
+// it is read. Only a new build helps.
+var errToolchainRecord = errors.New("the image holds no valid version record")
 
 // toolchainReadLimits are the first try and the only repeated one.
 var toolchainReadLimits = []time.Duration{20 * time.Second, time.Minute}
@@ -191,7 +198,7 @@ func (p *Provisioner) readToolchain(ctx context.Context, copier imageFileCopier,
 	}
 	inspected.ID = dockerutil.ConfigImageID(inspected.ID)
 	if inspected.ID == "" {
-		return unknown, fmt.Errorf("image has no immutable identity")
+		return unknown, fmt.Errorf("%w: no immutable identity", errToolchainRecord)
 	}
 	unknown.ImageID = inspected.ID
 	if cached := p.toolchainReads.lookup(unknown); cached != nil {
@@ -219,7 +226,10 @@ func (p *Provisioner) readToolchain(ctx context.Context, copier imageFileCopier,
 	defer copied.Content.Close()
 	inventory, err := parseToolchainArchive(copied.Content, bins)
 	if err != nil {
-		return unknown, fmt.Errorf("parse version record: %w", err)
+		if ctx.Err() != nil {
+			return unknown, fmt.Errorf("copy version record: %w", ctx.Err())
+		}
+		return unknown, fmt.Errorf("%w: %w", errToolchainRecord, err)
 	}
 	inventory.ImageID = inspected.ID
 	for i := range inventory.Tools {
