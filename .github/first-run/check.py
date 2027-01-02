@@ -275,9 +275,8 @@ def restart_live(orphan=False, act=None, mark=150):
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
 def upgrade_live(): restart_live(False, upgrade, 260)
 def other_helper():
-    """Start the helper from a folder of another account: the server then keeps no record of a run."""
-    log('helper copy', sh("""set -e; F=$(dpkg -L crewship | grep '/crewship-sidecar$' | head -1); test -n "$F"; sudo mkdir -p /opt/helper; sudo cp "$F" /opt/helper/crewship-sidecar; sudo chmod 755 /opt/helper /opt/helper/crewship-sidecar; sudo chown -R nobody /opt/helper
-sudo mkdir -p /etc/systemd/system/crewship.service.d; printf '[Service]\\nEnvironment=CREWSHIP_SIDECAR_PATH=/opt/helper/crewship-sidecar\\n' | sudo tee /etc/systemd/system/crewship.service.d/helper.conf; sudo systemctl daemon-reload; sudo systemctl restart crewship; ls -ln /opt/helper""", 120), 'ready', ready())
+    """Let the group write to the folder of the helper: the server then keeps no record of a run."""
+    log('helper folder', ready(), sh('sudo chmod g+w /var/lib/crewship/output/.runtime; sudo stat -c "%A %U %n" /var/lib/crewship/output /var/lib/crewship/output/.runtime /var/lib/crewship/output/.runtime/crewship-sidecar'))
 def restart_orphan(): restart_live(True)
 def restart_issue():
     out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<pwd | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
