@@ -39,12 +39,12 @@ var keptTexts = []string{"first question", "second question", "third question"}
 
 // keptMessages saves three messages that wait for a model login, in a crew
 // whose environment is not built yet, and returns their ids.
-func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *countingFailContainer, *conversation.Store, []string) {
+func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *countingFailContainer, *conversation.Store, []string, func(id string)) {
 	t.Helper()
 	info := queueChatInfo()
 	info.Credentials = nil
 	info.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
-	b, store, resolver, ctr, conv := queueBridge(t, info)
+	b, store, resolver, ctr, conv, db := queueBridgeDB(t, info)
 	b.SetProvisioningEnqueuer(builds)
 	var ids []string
 	for _, text := range keptTexts {
@@ -58,7 +58,21 @@ func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *c
 	if waits, _ := store.ChatWaits(t.Context(), queueChat); len(waits) != 3 {
 		t.Fatalf("waits: %+v", waits)
 	}
-	return b, resolver, ctr, conv, ids
+	// reply saves the answer of a run that id started.
+	reply := func(id string) {
+		t.Helper()
+		run := "run-" + id
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO journal_entries
+		    (id,workspace_id,agent_id,trace_id,entry_type,actor_type,summary,payload)
+		  VALUES (?,'ws','agent-1',?,'run.started','sidecar','start',json_object('chat_id',?,'trigger_message_id',?))`,
+			"run-start:"+run, run, queueChat, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := conv.Append(t.Context(), queueChat, conversation.Message{ID: "reply-" + id, Role: conversation.RoleAssistant, RunID: run, Content: "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b, resolver, ctr, conv, ids, reply
 }
 
 func addLogin(resolver *queueResolver) {
@@ -117,7 +131,7 @@ func requireEnded(t *testing.T, conv *conversation.Store, ids []string, reason s
 func TestKeptMessages_RefusedBuildIsSaid(t *testing.T) {
 	for name, restart := range map[string]bool{"same process": false, "after a restart": true} {
 		t.Run(name, func(t *testing.T) {
-			b, resolver, ctr, conv, ids := keptMessages(t, &buildQueue{err: errors.New("no container runtime")})
+			b, resolver, ctr, conv, ids, _ := keptMessages(t, &buildQueue{err: errors.New("no container runtime")})
 			if restart {
 				b.notRunRecorded.Clear()
 			}
@@ -139,7 +153,7 @@ func TestKeptMessages_RefusedBuildIsSaid(t *testing.T) {
 // build's own report must reach the chat.
 func TestKeptMessages_FailedBuildIsSaid(t *testing.T) {
 	builds := &buildQueue{}
-	b, resolver, _, conv, ids := keptMessages(t, builds)
+	b, resolver, _, conv, ids, _ := keptMessages(t, builds)
 	addLogin(resolver)
 	sweepUntilSettled(t, b)
 	for range 2 {
@@ -154,7 +168,7 @@ func TestKeptMessages_FailedBuildIsSaid(t *testing.T) {
 // runs once after it, and gets no closing note.
 func TestKeptMessages_BuiltEnvironmentRunsEachOnce(t *testing.T) {
 	builds := &buildQueue{}
-	b, resolver, ctr, conv, ids := keptMessages(t, builds)
+	b, resolver, ctr, conv, ids, reply := keptMessages(t, builds)
 	addLogin(resolver)
 	sweepUntilSettled(t, b)
 	var got []string
@@ -178,10 +192,38 @@ func TestKeptMessages_BuiltEnvironmentRunsEachOnce(t *testing.T) {
 		if n := ctr.starts.Load(); n != int32(i+1) {
 			t.Fatalf("%d runs after message %d: %v", n, i+1, err)
 		}
+		// The next message runs although this one has its answer.
+		reply(msg.Opts.OriginalTriggerMessageID)
 	}
 	for _, text := range keptTexts {
 		if n := userTurns(t, conv, text); n != 1 {
 			t.Errorf("%d turns of %q", n, text)
 		}
 	}
+}
+
+// Only an answer to the message itself ends its promise. The first of three
+// is answered; the other two must still be refused aloud or run.
+func TestKeptMessages_AnswerToAnotherMessageDoesNotEndThem(t *testing.T) {
+	t.Run("refused build", func(t *testing.T) {
+		b, resolver, ctr, conv, ids, reply := keptMessages(t, &buildQueue{err: errors.New("no container runtime")})
+		reply(ids[0])
+		addLogin(resolver)
+		sweepUntilSettled(t, b)
+		notes := endedNotes(t, conv)
+		if len(notes) != 2 || notes[ids[1]] == "" || notes[ids[2]] == "" || ctr.starts.Load() != 0 {
+			t.Fatalf("closing notes %v, runs %d, want notes of %v only", notes, ctr.starts.Load(), ids[1:])
+		}
+	})
+	t.Run("ready environment", func(t *testing.T) {
+		b, resolver, ctr, _, ids, reply := keptMessages(t, &buildQueue{})
+		reply(ids[0])
+		resolver.setInfo(func(i *ChatInfo) { i.DevcontainerConfig = "" })
+		b.SetProvisioningEnqueuer(nil)
+		addLogin(resolver)
+		sweepUntilSettled(t, b)
+		if n := ctr.starts.Load(); n != 2 {
+			t.Fatalf("%d runs, want the two unanswered messages", n)
+		}
+	})
 }

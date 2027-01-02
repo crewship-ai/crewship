@@ -32,27 +32,24 @@ func (b *Bridge) endKeptPromise(ctx context.Context, chatID, messageID, reason s
 	if err != nil {
 		return false, err
 	}
-	text, promised := "", false
-	for _, m := range msgs {
+	text, promised, after := "", false, 0
+	for i, m := range msgs {
 		switch m.ID {
 		case messageID:
 			if m.Role == conversation.RoleUser {
 				text = m.Content
 			}
 		case "notrun-" + messageID:
-			noted = true
-			meta, _ := m.Metadata.(map[string]any)
-			promised = meta["waiting_for_credential"] == true
+			noted, promised, after = true, promisesAnswer(m), i+1
 		case keptPromiseEndedPrefix + messageID:
 			return true, nil
-		default:
-			if promised && m.Role == conversation.RoleAssistant {
-				return true, nil
-			}
 		}
 	}
 	if !promised {
 		return noted, nil
+	}
+	if answered, _, err := b.answeredMessage(ctx, chatID, messageID, msgs[after:]); err != nil || answered {
+		return true, err
 	}
 	content := keptPromiseEndedText(text, reason)
 	if err := b.convStore.Append(ctx, chatID, conversation.Message{
@@ -72,6 +69,35 @@ func (b *Bridge) endKeptPromise(ctx context.Context, chatID, messageID, reason s
 		b.logger.Warn("increment message count (kept message not run)", "chat_id", chatID, "error", err)
 	}
 	return true, nil
+}
+
+// promisesAnswer reports that a not-run note said the message "will be
+// answered after that".
+func promisesAnswer(note conversation.Message) bool {
+	meta, _ := note.Metadata.(map[string]any)
+	return meta["waiting_for_credential"] == true
+}
+
+// answeredMessage looks for the answer to messageID in later turns. An answer
+// belongs to the message that started its run. unsure reports an agent turn
+// that names no run.
+func (b *Bridge) answeredMessage(ctx context.Context, chatID, messageID string, later []conversation.Message) (answered, unsure bool, err error) {
+	var runs []string
+	for _, m := range later {
+		if m.Role != conversation.RoleAssistant {
+			continue
+		}
+		if m.RunID == "" {
+			unsure = true
+		} else {
+			runs = append(runs, m.RunID)
+		}
+	}
+	if b.queue == nil {
+		return false, unsure || len(runs) > 0, nil
+	}
+	answered, err = b.queue.StartedRun(ctx, chatID, messageID, runs)
+	return answered, unsure, err
 }
 
 // keptPromiseEndedText names the message, because several kept in one chat end

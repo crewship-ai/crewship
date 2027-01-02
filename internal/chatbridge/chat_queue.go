@@ -1560,7 +1560,7 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
-	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing):
+	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing), errors.Is(err, errResendUndecided):
 		// The agent was busy (here or elsewhere), or the sweep came between
 		// recording the wait and writing its "will be answered" note: try
 		// again on a later sweep.
@@ -1572,8 +1572,14 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 		// (refused for another reason, already answered, no longer this
 		// person's): never again. A refusal is said in the chat first; while
 		// it cannot be, the promise stands.
+		reason := ""
 		if notRun != nil {
-			if _, nerr := b.endKeptPromise(ctx, w.ChatID, w.MessageID, notRun.Reason); nerr != nil {
+			reason = notRun.Reason
+		} else if errors.Is(err, ErrResendUnavailable) {
+			reason = notRunUnavailableReason
+		}
+		if reason != "" {
+			if _, nerr := b.endKeptPromise(ctx, w.ChatID, w.MessageID, reason); nerr != nil {
 				b.logger.Warn("cannot note a kept message that did not run", "chat_id", w.ChatID, "message_id", w.MessageID, "error", nerr)
 				if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
 					b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
