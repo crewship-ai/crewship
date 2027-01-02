@@ -1,6 +1,6 @@
-<!-- Moved from CONTRIBUTING.md in the 2026-09-28 repository-clarity
-     reorganisation; the entrypoint keeps the rule, this file keeps the
-     full explanation. Index: docs/development/README.md -->
+Moved from `CONTRIBUTING.md` in the 2026-09-28 repository-clarity
+reorganisation; the entrypoint keeps the rule, this file keeps the
+full explanation. Index: `docs/development/README.md`.
 
 ## Bumping the Go toolchain (never a one-line change)
 
