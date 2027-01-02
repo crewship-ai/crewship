@@ -843,9 +843,42 @@ func (h *ProvisioningHandler) AttachPendingMessage(crewID string, msg chatbridge
 	}
 }
 
+// waitingMessage is a message on its way from a finished build to its run.
+type waitingMessage struct {
+	chatbridge.PendingChatMessage
+	ctx  context.Context
+	stop *ws.RunStop
+}
+
+// waitLocked makes messages ones that a stop finds. Callers hold h.mu.
+func (h *ProvisioningHandler) waitLocked(messages ...chatbridge.PendingChatMessage) []waitingMessage {
+	if h.resumeWaits == nil {
+		h.resumeWaits = make(map[*ws.RunStop]chatbridge.PendingChatMessage)
+	}
+	var waiting []waitingMessage
+	for _, msg := range messages {
+		ctx, stop := ws.NewRunStop(context.Background())
+		h.resumeWaits[stop] = msg
+		waiting = append(waiting, waitingMessage{msg, ctx, stop})
+	}
+	return waiting
+}
+
+func (h *ProvisioningHandler) wait(messages ...chatbridge.PendingChatMessage) []waitingMessage {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.waitLocked(messages...)
+}
+
+func (h *ProvisioningHandler) endWait(w waitingMessage) {
+	h.setResumeWait(w.stop, w.PendingChatMessage, false)
+	w.stop.End()
+}
+
 // stopDeferredMessages stops userID's messages in the chat that the hub knows no
-// run of, because they wait for their turn. None of them starts an agent any
-// more; the bridge shows them as stopped. It reports whether there were any.
+// run of, because they wait for the build or for their turn. None of them starts
+// an agent any more; the bridge shows them as stopped. The build goes on, for
+// whoever else waits for it. It reports whether there were any.
 func (h *ProvisioningHandler) stopDeferredMessages(userID, chatID string) bool {
 	found := false
 	h.mu.Lock()
@@ -854,8 +887,24 @@ func (h *ProvisioningHandler) stopDeferredMessages(userID, chatID string) bool {
 			found = true
 		}
 	}
+	var withdrawn []waitingMessage
+	for _, job := range h.jobs {
+		var rest []chatbridge.PendingChatMessage
+		for _, msg := range job.Pending {
+			if msg.UserID == userID && msg.ChatID == chatID {
+				withdrawn = append(withdrawn, h.waitLocked(msg)...)
+			} else {
+				rest = append(rest, msg)
+			}
+		}
+		job.Pending = rest
+	}
+	for _, w := range withdrawn {
+		_ = w.stop.Request() // new, and nothing of it is stored: it cannot fail
+	}
 	h.mu.Unlock()
-	return found
+	h.spawnPendingPerChat(withdrawn, nil)
+	return found || len(withdrawn) > 0
 }
 
 // setResumeWait says whether a resumed message waits. It is unset only while the
@@ -866,9 +915,6 @@ func (h *ProvisioningHandler) setResumeWait(stop *ws.RunStop, msg chatbridge.Pen
 	if !waits {
 		delete(h.resumeWaits, stop)
 		return
-	}
-	if h.resumeWaits == nil {
-		h.resumeWaits = make(map[*ws.RunStop]chatbridge.PendingChatMessage)
 	}
 	h.resumeWaits[stop] = msg
 }
@@ -930,22 +976,22 @@ func (h *ProvisioningHandler) spawnResumeMessage(msg chatbridge.PendingChatMessa
 // and none should block another or the caller (runProvisioning /
 // markJobFailed), which still has its own DB/journal/broadcast work to do.
 func (h *ProvisioningHandler) resumePending(pending []chatbridge.PendingChatMessage) {
-	h.spawnPendingPerChat(pending, nil)
+	h.spawnPendingPerChat(h.wait(pending...), nil)
 }
 
 // failPending fires the failure path of resumeMessage for every message a
 // terminal-transition drained off a job whose build did NOT succeed.
 func (h *ProvisioningHandler) failPending(pending []chatbridge.PendingChatMessage, buildErr error) {
-	h.spawnPendingPerChat(pending, buildErr)
+	h.spawnPendingPerChat(h.wait(pending...), buildErr)
 }
 
 // spawnPendingPerChat runs the drained messages of one chat one after the
 // other in arrival order, because a chat accepts one live run at a time: a
 // second concurrent resume would be refused as busy and its saved turn would
 // never be answered. Different chats still run independently.
-func (h *ProvisioningHandler) spawnPendingPerChat(pending []chatbridge.PendingChatMessage, buildErr error) {
+func (h *ProvisioningHandler) spawnPendingPerChat(pending []waitingMessage, buildErr error) {
 	var order []string
-	byChat := make(map[string][]chatbridge.PendingChatMessage)
+	byChat := make(map[string][]waitingMessage)
 	for _, msg := range pending {
 		if _, ok := byChat[msg.ChatID]; !ok {
 			order = append(order, msg.ChatID)
@@ -966,12 +1012,22 @@ func (h *ProvisioningHandler) spawnPendingPerChat(pending []chatbridge.PendingCh
 						"chat_id", chatID, "remaining", len(queue)-i)
 					ctx, cancel := context.WithTimeout(context.Background(), notRunRecordTimeout)
 					for _, left := range queue[i:] {
-						h.recordNotRunCtx(ctx, left, notRunStoppedReason)
+						h.recordNotRunCtx(ctx, left.PendingChatMessage, notRunStoppedReason)
+						h.endWait(left)
 					}
 					cancel()
 					return
 				}
 				h.resumeOne(msg, buildErr)
+				if !ws.StopRequested(msg.ctx) {
+					continue
+				}
+				// Their author stopped the work in this chat, not only this part.
+				for _, next := range queue[i+1:] {
+					if next.UserID == msg.UserID {
+						_ = next.stop.Request()
+					}
+				}
 			}
 		}()
 	}
@@ -1037,14 +1093,15 @@ func safeBuildDetail(err error) string {
 
 // resumeOne runs one queued message and contains a panic in it, so one bad
 // message cannot stop the ones queued behind it.
-func (h *ProvisioningHandler) resumeOne(msg chatbridge.PendingChatMessage, buildErr error) {
+func (h *ProvisioningHandler) resumeOne(w waitingMessage, buildErr error) {
+	msg := w.PendingChatMessage
 	defer func() {
 		if r := recover(); r != nil {
 			h.logger.Error("queued chat message panicked", "chat_id", msg.ChatID, "panic", r)
 			h.recordNotRun(msg, notRunPanicReason)
 		}
 	}()
-	h.resumeMessage(msg, buildErr)
+	h.resumeWaiting(w, buildErr)
 }
 
 // Bounds for the re-deferral loop resumeMessage guards against (#2431). A
@@ -1138,6 +1195,12 @@ func (h *ProvisioningHandler) sleepBeforeResume(ctx context.Context, d time.Dura
 // workspace realtime socket, on workspaceId having resolved client-side, or
 // on the tab having stayed open since the message was sent.
 func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, buildErr error) {
+	h.resumeWaiting(h.wait(msg)[0], buildErr)
+}
+
+func (h *ProvisioningHandler) resumeWaiting(w waitingMessage, buildErr error) {
+	msg := w.PendingChatMessage
+	defer h.endWait(w)
 	if h.wsHub == nil {
 		// No live channel to publish on (headless boot / most unit tests).
 		// Nothing to resume into — logged so a real deployment missing this
@@ -1178,12 +1241,8 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 		return
 	}
 
-	limited, cancel := context.WithTimeout(context.Background(), resumeMessageTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, resumeMessageTimeout)
 	defer cancel()
-	ctx, stop := ws.NewRunStop(limited)
-	defer stop.End()
-	h.setResumeWait(stop, msg, true)
-	defer h.setResumeWait(stop, msg, false)
 
 	// A build completed and the message it carried is about to run. If the
 	// LAST completed build's resume ended right back here — HandleChatMessage
@@ -1192,7 +1251,7 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 	// bound, a verdict the user can act on. Both happen before the session
 	// run is opened so no chat sits "streaming" through a back-off.
 	attempt := h.noteDeferredResume(pendingMessageKey(msg))
-	if attempt > maxDeferredResumes {
+	if attempt > maxDeferredResumes && !ws.StopRequested(ctx) {
 		h.clearDeferredResume(pendingMessageKey(msg))
 		h.logger.Error("deferred chat message gave up: every completed build left the crew unstartable",
 			"chat_id", msg.ChatID, "rebuilds", maxDeferredResumes)
@@ -1272,7 +1331,7 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 	// again in the seconds since this job finished, which re-enters the same
 	// defer-and-attach path and is handled identically to the first time.
 	msg.Opts.HumanResume = true
-	err := h.resumeAttempt(ctx, stop, msg, emit)
+	err := h.resumeAttempt(ctx, w.stop, msg, emit)
 	// The turn is already saved, so a busy chat must not leave it unanswered:
 	// wait for the live run to end (bounded) and run it then. Nothing is saved
 	// twice (UserMessagePersisted).
@@ -1283,7 +1342,7 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 		if h.shuttingDown() || !h.sleepBeforeResume(ctx, busyResumeDelay<<try) && !ws.StopRequested(ctx) {
 			break
 		}
-		err = h.resumeAttempt(ctx, stop, msg, emit)
+		err = h.resumeAttempt(ctx, w.stop, msg, emit)
 	}
 	if err == nil || ws.StreamAlreadyEnded(err) {
 		h.clearDeferredResume(pendingMessageKey(msg))
@@ -1896,10 +1955,10 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	job.CachedImage = result.CachedImage
 	job.ConfigHash = result.ConfigHash
 	job.builtDefinition = &expectedDefinition
-	pending := job.Pending
+	pending := h.waitLocked(job.Pending...)
 	job.Pending = nil
 	h.mu.Unlock()
-	h.resumePending(pending)
+	h.spawnPendingPerChat(pending, nil)
 
 	h.logger.Info("provisioning completed",
 		"crew_id", crewID,
