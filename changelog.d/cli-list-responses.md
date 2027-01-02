@@ -1,0 +1,1 @@
+- CLI list commands now report missing or malformed lists. Routine, schedule and webhook catalogs follow subsequent pages and report incomplete results at the page limit. History commands keep their page size and show continuation hints on stderr. Use `crewship run list --page 2` for the next page of runs.

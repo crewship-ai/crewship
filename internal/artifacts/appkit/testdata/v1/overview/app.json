@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "title": "Sales overview (sample data)",
+  "theme": { "accent": "#11645C", "radius": "large", "mode": "auto", "density": "comfortable" },
+  "screens": [{
+    "id": "overview", "title": "Overview",
+    "blocks": [
+      { "id": "intro", "type": "heading", "text": "Sales this quarter", "level": 1 },
+      { "id": "numbers", "type": "columns", "columns": [
+        { "width": 1, "blocks": [
+          { "id": "revenue", "type": "metric", "label": "Revenue", "unit": "CZK",
+            "source": { "collection": "totals", "document": "q4" },
+            "fields": { "value": "revenue", "delta": "change" }, "good": "up" }] },
+        { "width": 2, "blocks": [
+          { "id": "trend", "type": "chart", "kind": "bar", "title": "Revenue by month",
+            "unit": "CZK", "source": { "collection": "months", "sort": "order" },
+            "label": "month", "series": [{ "field": "revenue", "name": "Revenue" }] }] }
+      ] },
+      { "id": "deals", "type": "table", "title": "Open deals",
+        "source": { "collection": "deals", "sort": "-amount", "limit": 20 },
+        "columns": [{ "field": "client", "label": "Client" },
+                    { "field": "amount", "label": "Amount", "format": "number", "align": "right" }] }
+    ]
+  }]
+}

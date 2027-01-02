@@ -1,0 +1,1 @@
+- **A person can be added back to a workspace after they were removed.** When an earlier version had kept their place in a group chat, adding them ended with an error.

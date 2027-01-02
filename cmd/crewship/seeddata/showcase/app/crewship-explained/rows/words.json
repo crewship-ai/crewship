@@ -1,0 +1,135 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "word": "Agent",
+        "means": "An AI worker with a name, a role and rules",
+        "not": "A crew, which is a team of them"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "word": "Artifact",
+        "means": "A page, document, sheet or drawing kept with its versions",
+        "not": "A loose file in a chat"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "word": "Container",
+        "means": "A closed Linux system in which a crew works",
+        "not": "The server it runs on"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "word": "Credential",
+        "means": "A password, key or login kept in Vault",
+        "not": "Your own login to Crewship"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "word": "Crew",
+        "means": "A team of agents with shared files and rules",
+        "not": "A workspace, which holds all crews"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "word": "Issue",
+        "means": "One piece of work with an owner and a state",
+        "not": "A routine, which repeats"
+      }
+    },
+    {
+      "id": "r07",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "word": "Lead",
+        "means": "The agent that splits work among the others in its crew",
+        "not": "A person's role"
+      }
+    },
+    {
+      "id": "r08",
+      "ifVersion": 0,
+      "value": {
+        "order": 8,
+        "word": "MCP",
+        "means": "A common way to connect tools to agents",
+        "not": "A tool itself"
+      }
+    },
+    {
+      "id": "r09",
+      "ifVersion": 0,
+      "value": {
+        "order": 9,
+        "word": "Model",
+        "means": "The AI that thinks for an agent",
+        "not": "The agent, which also has tools and memory"
+      }
+    },
+    {
+      "id": "r10",
+      "ifVersion": 0,
+      "value": {
+        "order": 10,
+        "word": "Routine",
+        "means": "Saved steps that run again and again",
+        "not": "A skill, which only explains how"
+      }
+    },
+    {
+      "id": "r11",
+      "ifVersion": 0,
+      "value": {
+        "order": 11,
+        "word": "Skill",
+        "means": "Written instructions for one kind of job",
+        "not": "A tool, which does something"
+      }
+    },
+    {
+      "id": "r12",
+      "ifVersion": 0,
+      "value": {
+        "order": 12,
+        "word": "Webhook",
+        "means": "An address another service calls when something happens",
+        "not": "A link for people"
+      }
+    },
+    {
+      "id": "r13",
+      "ifVersion": 0,
+      "value": {
+        "order": 13,
+        "word": "Workspace",
+        "means": "Your company in Crewship: people, crews and everything they make",
+        "not": "One crew"
+      }
+    }
+  ]
+}

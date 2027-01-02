@@ -1,0 +1,1 @@
+- **A save whose confirmation breaks off no longer loses a change or makes a second agent, skill, folder, draft or webhook.** The app says it does not know how it ended, keeps what you typed and asks you to check the list first.

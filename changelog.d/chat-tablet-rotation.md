@@ -1,0 +1,1 @@
+- **Turning a tablet no longer closes the document open in a chat.** Crossing the width where the conversation list becomes its own step (900 px, for example 768 to 1024) put the whole chat away and drew it again: the panel closed and the editor was loaded anew. The conversation now stays in place at every width, with the open Word, Sheet, PDF or file and any text not saved yet.

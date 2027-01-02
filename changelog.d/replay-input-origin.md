@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **A replay of a run started by a webhook keeps the webhook protections.** All its inputs are marked as untrusted, also those you changed, and its HTTP steps reach only the hosts allowed for the crew. It runs with the rights of the person who starts it.

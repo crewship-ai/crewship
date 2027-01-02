@@ -1,0 +1,1 @@
+- **A kept copy of a Word document is easier to bring back.** **Compare** shows what the copy and the saved version say, paragraph by paragraph, instead of their raw data, and says when parts such as pictures aren't compared. While you edit, a copy that could be restored says to stop editing first, and **Restore** pressed right after you stop is no longer ignored.

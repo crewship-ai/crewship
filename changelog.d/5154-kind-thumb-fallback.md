@@ -1,0 +1,1 @@
+- **An artifact card without a preview shows a drawing of its kind (#5154).** The library draws a card without running the artifact's own code.

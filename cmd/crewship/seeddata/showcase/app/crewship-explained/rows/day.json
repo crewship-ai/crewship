@@ -1,0 +1,71 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "step": "1. Ask",
+        "you": "Write to an agent and attach a file",
+        "crewship": "Starts the agent in the container of its crew",
+        "place": "Chat"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "step": "2. Work",
+        "you": "Watch, or do something else",
+        "crewship": "Shows each step and keeps a record",
+        "place": "Chat, Activity"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "step": "3. Check",
+        "you": "Read the result and ask for changes",
+        "crewship": "Keeps every version",
+        "place": "Artifacts"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "step": "4. Repeat",
+        "you": "Say how often it should run",
+        "crewship": "Saves the steps as a routine with a schedule",
+        "place": "Routines, Calendar"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "step": "5. Decide",
+        "you": "Approve what waits for you",
+        "crewship": "Holds the routine until you do",
+        "place": "Inbox"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "step": "6. Share",
+        "you": "Choose who may open it",
+        "crewship": "Shows them the version you shared",
+        "place": "Artifacts"
+      }
+    }
+  ]
+}

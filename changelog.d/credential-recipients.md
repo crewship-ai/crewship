@@ -1,0 +1,5 @@
+- ⚠️ **Behaviour change:** **Changing where a credential goes needs the right to it.**
+  - Moving an endpoint credential to a different host needs its token and headers in the same request.
+  - A MANAGER changes the type, scope, crews or security level only of a credential that is workspace-scoped or shared with one of their crews.
+  - A member with `credential.create` runs an OAuth flow only on credentials they created.
+  - These changes, assignments, bindings and custom fields are on the credential timeline. Keeper uses a rotated value without a restart.

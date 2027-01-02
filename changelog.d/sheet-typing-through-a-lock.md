@@ -1,0 +1,1 @@
+- **Text typed into a Sheet just before it was locked is no longer lost.** If it can no longer go where it was typed, because another cell is selected or the workbook changed, the Sheet writes nothing and offers the text to copy. A change by an agent or another person also waits for keys the Sheet has not handled yet.

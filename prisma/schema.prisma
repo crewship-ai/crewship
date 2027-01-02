@@ -1,0 +1,836 @@
+// Crewship -- Prisma Schema (source of truth)
+//
+// Provider: SQLite (single binary mode)
+// The Go server uses its own SQLite migration system (internal/database/).
+// This Prisma schema is used only for type generation (prisma-client).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+// ============================================================
+// ENUMS — SQLite stores as strings, PostgreSQL as native enums
+// ============================================================
+
+// OrgRole: v0.1 enforces only OWNER and MEMBER. ADMIN/MANAGER/VIEWER are
+// reserved for the v0.2 RBAC tier system; the enum keeps them so existing
+// rows with those values still parse, but no v0.1 code path grants them
+// distinct permissions.
+enum OrgRole {
+  OWNER
+  ADMIN
+  MANAGER
+  MEMBER
+  VIEWER
+}
+
+enum AgentStatus {
+  IDLE
+  RUNNING
+  ERROR
+  STOPPED
+}
+
+enum LLMProvider {
+  OPENAI
+  ANTHROPIC
+  GOOGLE
+  OLLAMA
+}
+
+// CLIAdapter: CURSOR_CLI and FACTORY_DROID are wired in the Go
+// orchestrator (internal/orchestrator/exec.go) but not yet listed here
+// because Prisma stays in sync with the legacy enum surface.
+enum CLIAdapter {
+  CLAUDE_CODE
+  OPENCODE
+  CODEX_CLI
+  GEMINI_CLI
+  CURSOR_CLI
+  FACTORY_DROID
+}
+
+enum ToolProfile {
+  MINIMAL
+  CODING
+  FULL
+}
+
+enum AgentRole {
+  AGENT
+  LEAD
+}
+
+enum AssignmentStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  TIMEOUT
+  CANCELLED
+}
+
+enum SkillSource {
+  BUNDLED
+  MANAGED
+  MARKETPLACE
+  CUSTOM
+  GENERATED
+}
+
+enum SkillCategory {
+  CODING
+  AUTOMATION
+  DATA
+  DEVOPS
+  SUPPORT
+  SALES
+  WRITING
+  RESEARCH
+  PM
+  DESIGN
+  SECURITY
+  FINANCE
+  OPS
+  CUSTOM
+}
+
+enum SkillRuntime {
+  INSTRUCTIONS
+  SCRIPT
+  MCP
+  HYBRID
+}
+
+enum SkillMaturity {
+  OFFICIAL
+  CURATED
+  COMMUNITY
+  EXPERIMENTAL
+}
+
+enum SkillScanStatus {
+  UNSCANNED
+  CLEAN
+  FLAGGED
+  BLOCKED
+}
+
+enum VerificationStatus {
+  UNVERIFIED
+  PENDING_REVIEW
+  VERIFIED
+  REJECTED
+  DEPRECATED
+}
+
+enum SkillPricing {
+  FREE
+  PREMIUM
+}
+
+enum SessionMode {
+  CHAT
+  TASK
+}
+
+enum SessionStatus {
+  ACTIVE
+  COMPLETED
+  ERROR
+}
+
+enum RunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+  TIMEOUT
+}
+
+enum RunTrigger {
+  USER
+  WEBHOOK
+  CRON
+  AGENT
+  SYSTEM
+}
+
+enum CredentialScope {
+  WORKSPACE
+  CREW
+}
+
+enum CredentialType {
+  AI_CLI_TOKEN
+  API_KEY
+  SECRET
+}
+
+// CredentialProvider is a TYPE-GENERATION surface, not a constraint. The
+// credentials.provider column is `TEXT NOT NULL DEFAULT 'NONE'` with no CHECK
+// (internal/database/migrate_consts_v01_init.go), and the API stores whatever
+// string it is handed — live workspaces already hold GITHUB, AWS, KUBERNETES,
+// NOTION and STRIPE, none of which appear below. Adding a value here therefore
+// needs no SQL migration, and adding a CHECK constraint to match would break
+// every one of those rows.
+//
+// OPENROUTER and OPENAI_COMPAT are the two providers an operator can reach by
+// pasting a credential alone: the sidecar routes an agent's LLM traffic to them
+// from the descriptor table (internal/llmroute), so the key never enters the
+// agent container. OPENAI_COMPAT's value is a {baseURL, apiKey, headers}
+// object rather than a bare token, because its upstream comes from the
+// credential.
+enum CredentialProvider {
+  ANTHROPIC
+  OPENAI
+  GOOGLE
+  CURSOR
+  FACTORY
+  OPENROUTER
+  OPENAI_COMPAT
+  NONE
+}
+
+enum CredentialStatus {
+  ACTIVE
+  EXPIRED
+  RATE_LIMITED
+  REVOKED
+  ERROR
+}
+
+// ============================================================
+// 1. USER (NextAuth.js Prisma adapter compatible)
+// ============================================================
+
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  full_name       String?
+  avatar_url      String?
+  hashed_password String?
+  email_verified  DateTime?
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @default(now()) @updatedAt
+
+  accounts              Account[]
+  sessions              Session[]
+  workspace_memberships WorkspaceMember[]
+  crew_memberships      CrewMember[]
+  sent_invitations      WorkspaceInvitation[] @relation("InvitedBy")
+  created_credentials   Credential[]          @relation("CreatedBy")
+  created_chats         Chat[]                @relation("CreatedBy")
+  triggered_runs        AgentRun[]            @relation("TriggeredBy")
+  config_changes        AgentConfigHistory[]  @relation("ChangedBy")
+  audit_logs            AuditLog[]
+  authored_skills       Skill[]               @relation("SkillAuthor")
+  skill_reviews         SkillReview[]
+  cli_pairings          CliPairing[]
+
+  @@map("users")
+}
+
+// ============================================================
+// NextAuth.js required models
+// ============================================================
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId], name: "idx_accounts_user")
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], name: "idx_sessions_user")
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+  purpose    String   @default("email_verify")
+
+  @@unique([identifier, token])
+  @@index([purpose, expires])
+  @@map("verification_tokens")
+}
+
+model CliPairing {
+  source_session_id String?
+  id           String    @id @default(cuid())
+  user_id      String
+  code         String    @unique
+  status       String    @default("pending")
+  adapter_hint String?
+  created_at   DateTime  @default(now())
+  expires_at   DateTime
+  consumed_at  DateTime?
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, status])
+  @@map("cli_pairings")
+}
+
+// ============================================================
+// 2. WORKSPACE
+// ============================================================
+
+model Workspace {
+  id         String    @id @default(cuid())
+  name       String
+  slug       String    @unique
+  logo_url   String?
+  created_at DateTime  @default(now())
+  updated_at DateTime  @default(now()) @updatedAt
+  deleted_at DateTime?
+
+  default_container_ttl_hours Int?
+
+  members        WorkspaceMember[]
+  invitations    WorkspaceInvitation[]
+  crews          Crew[]
+  agents         Agent[]
+  credentials    Credential[]
+  chats          Chat[]
+  runs           AgentRun[]
+  audit_logs     AuditLog[]
+  assignments    Assignment[]
+
+  @@map("workspaces")
+}
+
+// ============================================================
+// 3. WORKSPACE MEMBER
+// ============================================================
+
+model WorkspaceMember {
+  id           String   @id @default(cuid())
+  workspace_id String
+  user_id      String
+  role         OrgRole  @default(MEMBER)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @default(now()) @updatedAt
+
+  workspace Workspace @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([workspace_id, user_id], name: "uq_workspace_member")
+  @@index([workspace_id], name: "idx_workspace_member_workspace")
+  @@index([user_id], name: "idx_workspace_member_user")
+  @@map("workspace_members")
+}
+
+// ============================================================
+// 4. WORKSPACE INVITATION
+// ============================================================
+
+model WorkspaceInvitation {
+  id           String    @id @default(cuid())
+  workspace_id String
+  email        String
+  role         OrgRole   @default(MEMBER)
+  invited_by   String
+  token        String    @unique @default(cuid())
+  expires_at   DateTime
+  accepted_at  DateTime?
+  created_at   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  inviter   User      @relation("InvitedBy", fields: [invited_by], references: [id])
+
+  @@index([workspace_id], name: "idx_invitation_workspace")
+  @@index([token], name: "idx_invitation_token")
+  @@index([email, workspace_id], name: "idx_invitation_email_workspace")
+  @@index([invited_by], name: "idx_invitation_invited_by")
+  @@map("workspace_invitations")
+}
+
+// ============================================================
+// 5. CREW
+// ============================================================
+
+model Crew {
+  id           String    @id @default(cuid())
+  workspace_id String
+  name         String
+  slug         String
+  description  String?
+  color        String?
+  icon         String?
+  avatar_style String?
+  created_at   DateTime  @default(now())
+  updated_at   DateTime  @default(now()) @updatedAt
+  deleted_at   DateTime?
+
+  container_ttl_hours Int?
+  container_memory_mb Int   @default(4096)
+  container_cpus      Float @default(2.0)
+
+  workspace   Workspace    @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  members     CrewMember[]
+  agents      Agent[]
+  credentials Credential[]
+
+  @@unique([workspace_id, slug], name: "uq_crew_slug")
+  @@index([workspace_id], name: "idx_crew_workspace")
+  @@map("crews")
+}
+
+// ============================================================
+// 6. CREW MEMBER
+// ============================================================
+
+model CrewMember {
+  id         String   @id @default(cuid())
+  crew_id    String
+  user_id    String
+  created_at DateTime @default(now())
+
+  crew Crew @relation(fields: [crew_id], references: [id], onDelete: Cascade)
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([crew_id, user_id], name: "uq_crew_member")
+  @@index([crew_id], name: "idx_crew_member_crew")
+  @@index([user_id], name: "idx_crew_member_user")
+  @@map("crew_members")
+}
+
+// ============================================================
+// 7. AGENT
+// ============================================================
+
+model Agent {
+  id              String      @id @default(cuid())
+  crew_id         String?
+  workspace_id    String
+  name            String
+  slug            String
+  description     String?
+  role_title      String?
+  agent_role      AgentRole   @default(AGENT)
+  status          AgentStatus @default(IDLE)
+  cli_adapter     CLIAdapter  @default(CLAUDE_CODE)
+  llm_provider    LLMProvider?
+  llm_model       String?
+  system_prompt   String?
+  avatar_seed     String?
+  avatar_style    String?
+  temperature     Float       @default(0.7)
+  max_tokens      Int?
+  timeout_seconds Int         @default(1800)
+  tool_profile    ToolProfile @default(CODING)
+  memory_enabled  Boolean     @default(false)
+  // Chat suggestions shown as buttons under an empty conversation: one per
+  // line, at most 8, at most 120 characters each. NULL = not configured, and
+  // the chat falls back to the role packs in lib/agent-suggestions.ts. The
+  // caps are enforced in internal/api/agents_suggested_prompts.go, not here —
+  // see the migration for why they are not a CHECK.
+  suggested_prompts String?
+  // Ask forms: the same idea one step further, for the questions that need a
+  // supplier, an amount and a photo of the receipt before they can be asked.
+  // A JSON array of form definitions — at most 4 forms, at most 6 fields
+  // each — stored canonically, because internal/askforms parses, validates
+  // and re-encodes on write and is the single gate. NULL = not configured.
+  ask_forms       String?
+  webhook_secret  String?
+  created_at      DateTime    @default(now())
+  updated_at      DateTime    @default(now()) @updatedAt
+  deleted_at      DateTime?
+
+  // UNUSED: nothing reads or writes these three columns (#1781). Delegation is
+  // bounded per instance by the delegation.max_depth / delegation.max_fanout
+  // settings (internal/api/delegation_limits.go); one agent's run time is
+  // timeout_seconds. Kept to avoid a migration before 1.0.
+  delegation_timeout_s   Int?
+  max_delegation_depth   Int? @default(3)
+  max_parallel_delegates Int? @default(5)
+
+  crew             Crew?                @relation(fields: [crew_id], references: [id], onDelete: Cascade)
+  workspace        Workspace            @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  skills           AgentSkill[]
+  credentials      AgentCredential[]
+  chats            Chat[]
+  runs             AgentRun[]
+  config_history   AgentConfigHistory[]
+  assignments_sent Assignment[]         @relation("AssignedBy")
+  assignments_recv Assignment[]         @relation("AssignedTo")
+
+  @@unique([workspace_id, slug], name: "uq_agent_slug")
+  @@index([workspace_id], name: "idx_agent_workspace")
+  @@index([crew_id], name: "idx_agent_crew")
+  @@index([status], name: "idx_agent_status")
+  @@index([agent_role], name: "idx_agent_role")
+  @@map("agents")
+}
+
+// ============================================================
+// 7b. ASSIGNMENT (Phase 2)
+// ============================================================
+
+model Assignment {
+  id              String           @id @default(cuid())
+  workspace_id    String
+  chat_id         String
+  assigned_by_id  String
+  assigned_to_id  String
+  task            String
+  status          AssignmentStatus @default(PENDING)
+  started_at      DateTime?
+  finished_at     DateTime?
+  result_summary  String?
+  error_message   String?
+  group_id        String?
+  created_at      DateTime         @default(now())
+
+  workspace    Workspace @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  // chat: cascade-on-delete is enforced at runtime by the
+  // trg_assignments_cascade_on_chat_delete BEFORE-DELETE trigger
+  // installed by Go migration v89 (internal/database/migrate.go). The
+  // raw FK clause stays NO ACTION because SQLite forbids the natural
+  // table-recreate recipe inside the migration transaction; the
+  // trigger achieves identical observable semantics on a live install.
+  chat         Chat      @relation(fields: [chat_id], references: [id])
+  assigned_by  Agent     @relation("AssignedBy", fields: [assigned_by_id], references: [id])
+  assigned_to  Agent     @relation("AssignedTo", fields: [assigned_to_id], references: [id])
+
+  @@index([chat_id], name: "idx_assignment_chat")
+  @@index([assigned_by_id], name: "idx_assignment_by")
+  @@index([assigned_to_id], name: "idx_assignment_to")
+  @@index([group_id], name: "idx_assignment_group")
+  @@index([workspace_id], name: "idx_assignment_workspace")
+  @@map("assignments")
+}
+
+// ============================================================
+// 8. SKILL
+// ============================================================
+
+model Skill {
+  id            String        @id @default(cuid())
+  name          String        @unique
+  slug          String        @unique
+  display_name  String
+  description   String?
+  version       String        @default("1.0.0")
+  author        String?
+  license       String?       @default("MIT")
+  category      SkillCategory @default(CUSTOM)
+  source        SkillSource   @default(CUSTOM)
+  config_schema Json?
+  tool_definitions Json?
+  content       String?
+  icon          String?
+  created_at    DateTime      @default(now())
+  updated_at    DateTime      @default(now()) @updatedAt
+
+  mcp_server_command    String?
+  mcp_server_image      String?
+  mcp_transport         String?            @default("stdio")
+  credential_requirements Json?
+  dependencies          Json?
+  tool_count            Int?
+  defer_loading         Boolean            @default(false)
+
+  vendor              String?
+  homepage            String?
+  spdx_license        String?
+  runtime             SkillRuntime       @default(INSTRUCTIONS)
+  maturity            SkillMaturity      @default(COMMUNITY)
+  scan_status         SkillScanStatus    @default(UNSCANNED)
+  description_quality String?
+
+  verification      VerificationStatus @default(UNVERIFIED)
+  security_score    Int?
+  security_report   Json?
+  downloads         Int                @default(0)
+  rating_avg        Float?
+  rating_count      Int                @default(0)
+  tags              Json?              @default("[]")
+  featured          Boolean            @default(false)
+  oci_image         String?
+  oci_digest        String?
+  sbom_url          String?
+  allowed_domains   Json?              @default("[]")
+  pricing_tier      SkillPricing       @default(FREE)
+  price_monthly     Int?
+  author_id         String?
+  revenue_share_pct Int?               @default(70)
+  changelog         Json?
+
+  agent_skills AgentSkill[]
+  reviews      SkillReview[]
+  author_user  User?         @relation("SkillAuthor", fields: [author_id], references: [id])
+
+  @@index([category], name: "idx_skill_category")
+  @@index([source], name: "idx_skill_source")
+  @@index([verification], name: "idx_skill_verification")
+  @@index([featured], name: "idx_skill_featured")
+  @@index([author_id], name: "idx_skill_author")
+  @@index([vendor], name: "idx_skill_vendor")
+  @@index([maturity], name: "idx_skill_maturity")
+  @@index([runtime], name: "idx_skill_runtime")
+  @@map("skills")
+}
+
+// ============================================================
+// 8b. SKILL REVIEW
+// ============================================================
+
+model SkillReview {
+  id         String   @id @default(cuid())
+  skill_id   String
+  user_id    String
+  rating     Int
+  title      String?
+  body       String?
+  created_at DateTime @default(now())
+  updated_at DateTime @default(now()) @updatedAt
+
+  skill Skill @relation(fields: [skill_id], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [user_id], references: [id])
+
+  @@unique([skill_id, user_id], name: "uq_skill_review_user")
+  @@index([skill_id], name: "idx_skill_review_skill")
+  @@index([user_id], name: "idx_skill_review_user")
+  @@map("skill_reviews")
+}
+
+// ============================================================
+// 9. AGENT SKILL (M:N)
+// ============================================================
+
+model AgentSkill {
+  id         String   @id @default(cuid())
+  agent_id   String
+  skill_id   String
+  config     Json?
+  enabled    Boolean  @default(true)
+  created_at DateTime @default(now())
+
+  agent Agent @relation(fields: [agent_id], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skill_id], references: [id], onDelete: Cascade)
+
+  @@unique([agent_id, skill_id], name: "uq_agent_skill")
+  @@index([skill_id], name: "idx_agent_skill_skill")
+  @@map("agent_skills")
+}
+
+// ============================================================
+// 10. CREDENTIAL
+// ============================================================
+
+model Credential {
+  id              String             @id @default(cuid())
+  workspace_id    String
+  crew_id         String?
+  name            String
+  description     String?
+  encrypted_value String
+  scope           CredentialScope    @default(WORKSPACE)
+  type            CredentialType     @default(SECRET)
+  provider        CredentialProvider @default(NONE)
+  status          CredentialStatus   @default(ACTIVE)
+
+  encrypted_refresh_token String?
+  token_expires_at        DateTime?
+  account_label           String?
+  account_email           String?
+
+  last_checked_at DateTime?
+  last_error      String?
+
+  created_by      String
+  created_at      DateTime           @default(now())
+  updated_at      DateTime           @default(now()) @updatedAt
+  deleted_at      DateTime?
+
+  workspace         Workspace         @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  crew              Crew?             @relation(fields: [crew_id], references: [id], onDelete: SetNull)
+  creator           User              @relation("CreatedBy", fields: [created_by], references: [id])
+  agent_credentials AgentCredential[]
+
+  @@unique([workspace_id, name], name: "uq_credential_name")
+  @@index([workspace_id], name: "idx_credential_workspace")
+  @@index([crew_id], name: "idx_credential_crew")
+  @@index([workspace_id, type, provider], name: "idx_credential_type_provider")
+  @@index([created_by], name: "idx_credential_created_by")
+  @@map("credentials")
+}
+
+// ============================================================
+// 11. AGENT CREDENTIAL (M:N, supports credential pool)
+// ============================================================
+
+model AgentCredential {
+  id            String   @id @default(cuid())
+  agent_id      String
+  credential_id String
+  env_var_name  String
+  priority      Int      @default(0)
+  created_at    DateTime @default(now())
+
+  agent      Agent      @relation(fields: [agent_id], references: [id], onDelete: Cascade)
+  credential Credential @relation(fields: [credential_id], references: [id], onDelete: Cascade)
+
+  @@unique([agent_id, credential_id], name: "uq_agent_credential")
+  @@index([agent_id, env_var_name], name: "idx_agent_credential_env")
+  @@index([credential_id], name: "idx_agent_credential_cred")
+  @@map("agent_credentials")
+}
+
+// ============================================================
+// 12. CHAT (metadata only, messages in JSONL)
+// ============================================================
+
+model Chat {
+  // Routine execution provenance; SQL migrations own the nullable FK.
+  pipeline_run_id String?
+  pipeline_step_id String?
+  id            String        @id @default(cuid())
+  agent_id      String
+  workspace_id  String
+  created_by    String?
+  title         String?
+  mode          SessionMode   @default(CHAT)
+  status        SessionStatus @default(ACTIVE)
+  message_count Int           @default(0)
+  jsonl_path    String?
+  started_at    DateTime      @default(now())
+  ended_at      DateTime?
+  created_at    DateTime      @default(now())
+  updated_at    DateTime      @default(now()) @updatedAt
+
+  agent       Agent        @relation(fields: [agent_id], references: [id], onDelete: Cascade)
+  workspace   Workspace    @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  // creator: set-null-on-delete is enforced at runtime by the
+  // trg_chats_creator_set_null_on_user_delete BEFORE-DELETE trigger
+  // installed by Go migration v89. The raw FK clause stays NO ACTION
+  // for the same SQLite-tx-recipe reason called out on Assignment.chat.
+  creator     User?        @relation("CreatedBy", fields: [created_by], references: [id])
+  runs        AgentRun[]
+  assignments Assignment[]
+
+  @@index([agent_id], name: "idx_chat_agent")
+  @@index([workspace_id], name: "idx_chat_workspace")
+  @@index([created_at], name: "idx_chat_created")
+  @@index([created_by], name: "idx_chat_created_by")
+  @@map("chats")
+}
+
+// ============================================================
+// 13. AGENT RUN
+// ============================================================
+
+model AgentRun {
+  id            String     @id @default(cuid())
+  agent_id      String
+  chat_id       String?
+  workspace_id  String
+  triggered_by  String?
+  trigger_type  RunTrigger @default(USER)
+  status        RunStatus  @default(PENDING)
+  started_at    DateTime?
+  finished_at   DateTime?
+  error_message String?
+  exit_code     Int?
+  metadata      Json?
+  created_at    DateTime   @default(now())
+
+  agent     Agent      @relation(fields: [agent_id], references: [id], onDelete: Cascade)
+  chat      Chat?      @relation(fields: [chat_id], references: [id])
+  workspace Workspace  @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  triggerer User?      @relation("TriggeredBy", fields: [triggered_by], references: [id])
+
+  @@index([agent_id, created_at], name: "idx_run_agent_time")
+  @@index([workspace_id], name: "idx_run_workspace")
+  @@index([status], name: "idx_run_status")
+  @@index([chat_id], name: "idx_run_chat")
+  @@index([triggered_by], name: "idx_run_triggered_by")
+  @@map("agent_runs")
+}
+
+// ============================================================
+// 14. AUDIT LOG (immutable, append-only)
+// ============================================================
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  workspace_id String
+  user_id     String?
+  action      String
+  entity_type String
+  entity_id   String?
+  metadata    Json?
+  ip_address  String?
+  user_agent  String?
+  created_at  DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [user_id], references: [id])
+
+  @@index([workspace_id, created_at], name: "idx_audit_workspace_time")
+  @@index([entity_type, entity_id], name: "idx_audit_entity")
+  @@index([user_id], name: "idx_audit_user")
+  @@index([action], name: "idx_audit_action")
+  @@map("audit_logs")
+}
+
+// ============================================================
+// Removed in v0.1: Subscription, Plan, FeatureFlag, FeatureFlagOverride
+// models. The Stripe-billing tier system and the in-DB feature-flag
+// store are both v0.2 roadmap items. The matching DB tables stay as
+// orphans created by old migrations until v0.2 drops them cleanly.
+// ============================================================
+
+// ============================================================
+// AGENT CONFIG HISTORY (Phase 2)
+// ============================================================
+
+model AgentConfigHistory {
+  id         String   @id @default(cuid())
+  agent_id   String
+  changed_by String
+  version    Int
+  changes    Json
+  snapshot   Json
+  created_at DateTime @default(now())
+
+  agent   Agent @relation(fields: [agent_id], references: [id], onDelete: Cascade)
+  changer User  @relation("ChangedBy", fields: [changed_by], references: [id])
+
+  @@unique([agent_id, version], name: "uq_config_version")
+  @@index([agent_id, created_at], name: "idx_config_history_agent_time")
+  @@index([changed_by], name: "idx_config_history_changed_by")
+  @@map("agent_config_history")
+}

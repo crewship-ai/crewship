@@ -1,0 +1,1 @@
+- **A routine whose agents run on a Claude subscription could stop at `max_cost_usd` although nothing was charged.** The list price the CLI prints no longer counts as money for a subscription login, in the per-run cap and in the routine's recorded cost and monthly budget. Token counts and time limits are unchanged, and an API key is still counted in full.

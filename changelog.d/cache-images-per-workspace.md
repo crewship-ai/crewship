@@ -1,0 +1,1 @@
+- **Cached environment images stay within the workspace.** The image list and deletion now cover only the images your own crews use. The whole inventory, unused images and images shared with another workspace are for instance administrators, so `crewship crew cache prune` finds nothing to remove for anyone else.

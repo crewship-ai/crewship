@@ -1,0 +1,1 @@
+- **A stop accepted while the server goes down is no longer lost.** When the ending server could not confirm the end of the agent and Stop was pressed at that very moment, the stop was stored as already tried, and the next server did not finish it. The next server now finishes it. An ordinary restart also no longer logs a warning about a stop nobody asked for.

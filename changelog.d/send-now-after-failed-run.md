@@ -1,0 +1,1 @@
+- **Send now is no longer lost after a failed or stopped reply.** If you chose Send now while that reply was still finishing, the queued message could be paused again or left waiting, and never ran. It now runs as soon as the agent is free. The other queued messages stay paused.

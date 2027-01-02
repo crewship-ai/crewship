@@ -1,0 +1,1319 @@
+---
+title: "Migrations Catalog"
+description: "Index of every Crewship database migration from v50 onwards — what each one added, which PR introduced it, and whether it changes user-visible behaviour."
+icon: "database"
+stability: stable
+tag: Stable
+---
+
+# Migrations Catalog
+
+Crewship runs its own migrations against SQLite. After v169 each migration is one SQL file in `internal/database/migrations/`; the older ones and the few that need Go stay in the `legacyMigrations` slice in `internal/database/migrate.go` (see [Authoring a migration](#authoring-a-migration)). They apply in version order at startup, tracked in the `_migrations` table for idempotency.
+
+This page is a flat reference for the recent set — useful when reading server logs, restoring from a backup that pre-dates a feature, or auditing what shipped between two releases. For older migrations (v1–v49) read `migrate.go` directly; this catalog focuses on the Crew Journal era and onward.
+
+<Warning>
+  Never run `prisma migrate`. Prisma is for TypeScript type generation only (`pnpm db:generate`). Database schema is **exclusively** the responsibility of the Go migrations runner.
+</Warning>
+
+## v50–v53 — Backup & Crew Journal foundations
+
+| v | Name | Adds | PR |
+|---|---|---|---|
+| 50 | `add_instance_config` | Per-instance config row (replaces env-only configuration). | — |
+| 51 | `add_port_exposures` | `port_exposures` table — capability URLs for in-container ports. | — |
+| 52 | `add_crew_journal` | 8 tables: `journal_entries`, `journal_embeddings`, `agent_status`, `approvals_queue`, `checkpoints`, `hooks_config`, `cost_ledger`, `budget_limits`. | #204 |
+| 53 | `add_eval_runs` | `eval_runs` (Quartermaster's durable replay/regression index with status + metrics columns). | #204 |
+
+After v52, `journal_entries` is the canonical audit stream. After v53, replay/regression analytics have a durable home.
+
+## v54–v55 — Memory uplift
+
+| v | Name | Adds | PR |
+|---|---|---|---|
+| 54 | `add_memory_importance_and_gate_rewards` | `journal_embeddings.importance_score`, `reference_count`, `last_referenced_at`. Foundations for nightly decay-and-reinforce. | #211 |
+| 55 | `add_memory_quality_uplift` | `journal_entries_fts` (FTS5 mirror), `journal_entries_archived` (compaction sink with truncated payloads), `memory_relations` (embedding relation graph), `memory_health_snapshots` (daily 5-metric scores). | #212 |
+
+These two PRs together delivered the [Episodic memory](/guides/episodic-memory) uplift: hybrid retrieval (RRF over dense + BM25), archive layer, relation graph, and the health dashboard. The `?q=` parameter on the journal API is backed by the FTS5 table from v55.
+
+## v56–v59 — Chat UI overhaul
+
+| v | Name | Adds | PR |
+|---|---|---|---|
+| 56 | `add_journal_ws_crew_ts_index` | Composite `(workspace_id, crew_id, ts)` index for the Timeline tab's crew-filtered queries. | #225 |
+| 57 | `add_chat_extras` | Four tables: `chat_branches` (edit-and-resend branch tree), `message_reactions` (per-`(chat, message, emoji, user)` aggregated to counts), `chat_attachments` (per-chat link row with sha256 + storage path), `workspace_files` (durable workspace-scoped blob index). | #225 |
+| 58 | `add_user_preferences` | `user_preferences (user_id, pref_key, pref_value)` — generic per-user JSON-blob KV. First consumer is bottom-panel height in `/crews`; the schema is intentionally generic so further UI settings land without another migration. | #225 |
+| 59 | `add_chats_origin` | `chats.origin` (`UI` \| `CLI` \| `WEBHOOK` \| `CRON` \| `AGENT`, whitelisted in the handler — no DB CHECK) for grouping in the Sessions sidebar. NULL = pre-migration / unrecognised value; UI omits the chip rather than guessing. | #225 |
+
+After this batch the chat surface has session history, attachments, reactions, edit-and-resend branches, per-user preferences, and origin tagging. See [Chat & Sessions](/guides/chat-sessions).
+
+## v60–v61 — Unified journal / Runs SSOT
+
+| v | Name | Adds | PR |
+|---|---|---|---|
+| 60 | `add_journal_ws_trace_index` | Composite partial index `(workspace_id, trace_id) WHERE trace_id IS NOT NULL`. Makes `GROUP BY trace_id` (run aggregation) cheap. | #234 |
+| 61 | `drop_agent_runs` | Idempotent backfill from `agent_runs` → `journal_entries`, snapshot to `agent_runs_archive`, then `DROP TABLE agent_runs`. | #234 |
+
+After v61, `journal_entries` is the **single source of truth** for runs. `journal.ListRuns` reconstructs the row shape via aggregation; the legacy table is gone but its content survived in `agent_runs_archive` for forensic reads.
+
+The five new entry types (`run.started`, `run.completed`, `run.failed`, `run.cancelled`, `run.timeout`) shipped with the same PR.
+
+## v62 — Paymaster billing modes
+
+| v | Name | Adds | PR |
+|---|---|---|---|
+| 62 | `add_paymaster_billing_modes` | 9 columns on `cost_ledger`: `billing_mode`, `quota_remaining_pct`, `quota_window`, `subscription_plan`, four `rate_*_per_m` rate-card snapshot columns, `cost_confidence`. Plus partial index `(workspace_id, billing_mode)`. | #232 |
+
+<Note>
+  PR #232 originally numbered this migration v60. The merge with PR #234 (which had taken v60 + v61 for the unified journal) renumbered it to v62 — see the `Renumbered from v60 to v62` comment in `migrate.go`. Documentation that pre-dates the merge may still mention v60; the canonical number is **v62**.
+</Note>
+
+After v62, `cost_ledger` distinguishes metered API-key calls from flat-rate subscription calls and snapshots the rate card per row. See [Paymaster](/guides/paymaster).
+
+## v63–v99 — gap (read `migrate.go` directly)
+
+<Info>
+Migrations between v63 and v99 covered routine maintenance, manifest layer expansion, credential vault iterations, eval-runs widening, and the CLI token tier refresh. Read `internal/database/migrate.go` directly — these are documented inline at the constant/comment level and don't compose into a single feature story worth a catalog entry. The Agent Evolution stack picks up at v100 below.
+</Info>
+
+## v100–v107 — Agent Evolution stack (PR-B → PR-G/PR-F)
+
+The Agent Evolution PRD (§6 in `PRD-AGENT-EVOLUTION-2026.md`, internal spec) ships across 8 migrations. They are functionally orthogonal — operators upgrading from a pre-v100 build to v107 land all eight at once and the system end-state is correct; operators upgrading through intermediate versions also work because each migration is additive (no destructive renames after v104).
+
+| v | Name | Adds | PR |
+|---|---|---|---|
+| 100 | `rbac_extensions` | Extends the RBAC tables with the `manage_governance` capability bit used by PR-B's policy + PR-G's self-learning gates. Plus per-user audit triple (`set_by_user_id` / `set_at` / `reason`) consumed by every subsequent governance migration. | — |
+| 101 | `autonomy` | `crews.autonomy_level` (TEXT enum: `strict`\|`guided`\|`trusted`\|`full`, default `guided`) + `crews.behavior_mode` (TEXT: `warn`\|`block`, default `warn`) + audit triple. CHECK rejects the forbidden combination `(autonomy=full + behavior_mode=block)` at the DB layer; UI mirrors. | #461 (PR-B) |
+| 102 | `keeper_phase2` | Widens `keeper_requests.request_type` CHECK to admit four new kinds (`skill_review`, `behavior`, `memory_health`, `negative_learning`). Adds `skill_invocations` audit table + `skills.lifecycle_state` enum (`active`\|`stale`\|`archived`\|`deprecated`). | #470 (PR-C) |
+| 103 | `ephemeral_agents` | Five additive columns on `agents`: `ephemeral` (BOOL), `expires_at`, `expired_at`, `parent_lead_id`, `hire_reason`. Plus `crews.max_ephemeral_agents` (default 10) + a partial index `(expires_at)` for sweeper performance. | #469 (PR-D) |
+| 104 | `persona_rename` | The one destructive rename: `agents.system_prompt` → `agents.system_prompt_legacy`. Companion code in `internal/memory/persona.go::BackfillFromLegacy` drains the legacy value into `PERSONA.md` on first write per agent. | #471 (PR-E) |
+| 105 | `peer_consent` | GDPR primitives for per-user peer cards: `user_peer_consent` (opt-out), `peer_cards` (disk-mirror index), `peer_card_audit` (per-action audit keyed by data subject). | #471 (PR-E) |
+| 106 | `self_learning` | `agents.self_learning_enabled` (BOOL, default 0) + audit triple. Consumed by F4.4 negative-learning + F6 persona-suggest ALLOW paths — OFF queues a blocking inbox row, ON auto-applies. | #472 (PR-G) |
+| 107 | `gdpr_cascade` | `data_subject_id` foreign key on `memory_versions` + `inbox_items` (both nullable, partial indexes). New `gdpr_actions` audit table (Article 15 + Article 17 history per subject). CHECK requires non-empty `length(trim(reason))` when `action='delete'`. | #472 (PR-G/PR-F) |
+| 112 | `user_models` | Disk-mirror index for the evolving per-operator model: `user_models` keyed on `UNIQUE(workspace_id, user_slug)` — **no `agent_id`**, because the model is per (operator, workspace), not per (agent, operator). Nullable `crew_id` (ON DELETE SET NULL) records which crew's shared memory holds the file. `user_id` cascades. Reuses `user_peer_consent` for opt-out and `peer_card_audit` for write/delete records. | (PR #10) |
+
+<Accordion title="Migration ordering notes — the v100–v107 renumber cascade">
+
+v100–v107 landed across **multiple PRs in parallel** and several were renumbered during merge to avoid version collisions:
+
+- **PR-D `ephemeral_agents`** was originally drafted as v100 on its branch. Bumped to v102, then to v103 as PR-B (v101 autonomy) + PR-C (v102 keeper_phase2) merged ahead. Final landed number on `main` is **v103**.
+- **PR-E `persona_rename` + `peer_consent`** were originally v102 + v103 on their branch. Renumbered to v104 + v105 after PR-C and PR-D merged.
+- **PR-G `self_learning` + `gdpr_cascade`** were drafted as v106 + v107 and kept those numbers — by the time they merged, the renumber cascade was already settled.
+
+This renumber cascade is captured in PRD §10.5 (the "two columns vs lifecycle enum" decision log) and PRD §10.3 (the autonomy_level int→string drift). Read those entries to reconcile a doc reference that mentions an old version number.
+
+</Accordion>
+
+<Accordion title="Why user_models is v112, not v111">
+
+The migration runner keys on the version **number**, not the name — so two
+branches that both claim the same next number will land non-deterministically
+depending on merge order, and the second one silently skips. `user_models` was
+developed alongside a conversation-search branch that takes the next free
+number (v111); to dodge the collision, `user_models` deliberately claims
+**max+2 = v112**. The gap at v111 is intentional and harmless: the runner only
+requires versions to be monotonic, not contiguous.
+
+</Accordion>
+
+<Accordion title="Self-learning gate behaviour (v106)">
+
+A common confusion: v106 only RECORDS the per-agent `self_learning_enabled` flag. The downstream consumers (`internal/api/keeper_phase2.go::HandleNegativeLearning`, `internal/api/agent_persona.go::SuggestAgentPersona`) read the flag at decision time, not at migration time. Flipping the flag mid-flight via the `PATCH /api/v1/agents/{id}/learning` endpoint takes effect on the NEXT evaluator run — no agent restart, no migration re-apply.
+
+The audit triple (`self_learning_set_by_user_id` / `self_learning_set_at` / `self_learning_reason`) is non-NULL on every flip. The API handler enforces non-empty reason; the column itself is NULLable so the v106 backfill (default 0 for existing rows) doesn't have to invent a fake actor.
+
+</Accordion>
+
+<Accordion title="GDPR cascade backfill gap (v107)">
+
+v107 adds the `data_subject_id` columns but does **NOT** backfill them for pre-v107 rows. Existing `memory_versions` and `inbox_items` rows from before the upgrade stay `NULL` and miss the GDPR cascade. Tracked as PR-F32 — see PRD §6.1 for the deferred-but-tracked status. An operator upgrading from an older Crewship to a v107+ build should run the cascade against new SAR requests with full confidence, and treat historical data as "needs manual review" until PR-F32 lands.
+
+The `gdpr_actions` audit table is the canonical record. See [GDPR — Article 15 + Article 17](/security/gdpr) for the operator playbook.
+
+</Accordion>
+
+## 20260810120000 — Drop redundant indexes
+
+Removes eleven indexes whose columns are a leading prefix of a longer index
+on the same table. SQLite uses a multi-column index for any leading prefix of
+its columns, so `(workspace_id)` is dead weight once `(workspace_id,
+created_at)` exists — never chosen for a read, still maintained on every
+write, and on SQLite that maintenance happens while holding the single
+database-wide write lock.
+
+They were on the hottest tables in the system: `missions`, `chats`,
+`assignments`, `credentials`, `journal_entries`, `attachments`,
+`crew_members`, `credentials`, `pipelines`, `workflow_templates`,
+`peer_conversations`.
+
+Nothing reads these names at runtime, and each one's covering index is named
+in the migration file. `idx_journal_trace_id` is a special case: it and
+`idx_journal_trace` were the same index under two names, created by two
+migrations that did not know about each other.
+
+<Note>
+`TestSchemaHasNoRedundantIndexes` re-derives this from the live schema rather
+than from a list, so a new composite index that happens to subsume an older
+narrow one fails the build. If you hit it, drop the narrow index in the same
+migration rather than adding an exception.
+</Note>
+
+No behaviour change and no data change — index definitions only. Reversible
+from the original `CREATE INDEX` statements if a future query genuinely wants
+the narrower index.
+
+## 20260810153104 / 20260810153105 — `credential_audit` carries its own workspace
+
+Adds `credential_audit.workspace_id` (nullable, `REFERENCES workspaces(id) ON
+DELETE CASCADE`) plus `idx_credential_audit_workspace_time(workspace_id,
+occurred_at DESC)`, then backfills existing rows from the credential each one
+points at.
+
+The table had no workspace column, so the admin audit view scoped it by
+joining through `credentials` — a shape no index could serve. SQLite either
+walked the table in time order probing `credentials` per row, or gathered the
+whole matching set and built a temporary B-tree to sort it before `LIMIT`
+discarded almost all of it, and the page's `COUNT(*)` paid for the same join
+again. `audit_logs` and `keeper_request_events` both already carry
+`workspace_id` directly; this brings the third audit source into line.
+
+The column is nullable because SQLite cannot `ADD COLUMN` a `NOT NULL` without
+a non-NULL default, and a `REFERENCES` clause added by `ALTER TABLE` is only
+legal when the column defaults to `NULL`. Every writer populates it: the single
+writer (`RecordCredentialEventTx`) derives it with a sub-`SELECT` against
+`credentials` in the same `INSERT`, so it cannot disagree with the credential
+it describes and no caller has to know the workspace to write an audit row.
+
+<Note>
+Two files rather than one. `ADD COLUMN` cannot be re-applied — SQLite has no
+`ADD COLUMN IF NOT EXISTS` — while a backfill both can and must be: a restore
+whose ledger was rolled back re-runs it, and the second run has to be a no-op.
+Splitting them is what lets the backfill be tested by clearing its ledger row
+and migrating again, the same way `20260802155412_backfill_crew_container_sizes`
+is tested.
+</Note>
+
+No behaviour change. The audit view returns the same rows; it just stops
+sorting the whole table to do it.
+
+## 20260810154153 — Index the hot foreign keys
+
+With `PRAGMA foreign_keys = ON`, deleting a parent row makes SQLite check every
+child table referencing it. When the child's referencing column is not the
+**leading** column of an index, that check is a full table scan — once per
+deleted parent row, while holding the single database-wide write lock.
+
+48 foreign key columns had no leading index. This adds **16**, and the 32 it
+leaves alone are the point: every index is paid for on each `INSERT` and
+`UPDATE` of the child, and the migration immediately before it exists because
+eleven unusable indexes had accumulated.
+
+Two conditions, both derived from the tree rather than assumed:
+
+1. **The parent is actually hard-deleted.** `DELETE FROM <parent>` in non-test
+   Go finds `agents`, `credentials`, `missions`, `crews`, `chats`, `projects`,
+   `milestones`, `checkpoints`, `workspaces` and `assignments`.
+   **`users` is not among them** — nothing hard-deletes a user row — so the
+   nine unindexed columns referencing `users` buy nothing today and are skipped.
+2. **The child table grows.** Scanning a settings table with one row per
+   workspace costs nothing; scanning an append-only audit table costs more
+   every day.
+
+<Warning>
+`DELETE FROM missions WHERE crew_id = ?` removes many missions in one
+statement, and each one re-checks every child table referencing `missions`.
+That is the worst shape in the schema for an unindexed child, and it is why all
+three mission references are indexed even though `eval_runs` is small today.
+</Warning>
+
+`TestUserForeignKeysStayUnindexed` pins the exclusion so it stays a decision,
+and `TestNoRegressionInUnindexedForeignKeyCount` ratchets the total at 32 so a
+future table that adds foreign keys nobody sized shows up as a number moving.
+
+## 20260810160400 — Constrain `workspace_members.role`
+
+`crew_members.role` has carried
+`CHECK(role IN ('OWNER','ADMIN','MANAGER','MEMBER','VIEWER'))` since v99.
+`workspace_members.role` — the column deciding what a member can do across an
+entire workspace — carried nothing, and would accept any string.
+
+Nothing writes a bad one today; the API validates against a whitelist. It is
+worth constraining anyway because of an asymmetry in how the value is read:
+
+| Tier | Behaviour on an unrecognised role |
+| --- | --- |
+| `create` / `update` / `manage` / `delete` | switch over known roles → **denied** |
+| `read` | any non-empty string → **allowed** |
+
+So the write tiers fail closed and the read tier fails open, and the schema is
+the only place that can refuse a garbage value independently of whichever write
+path appears next.
+
+<Note>
+Enforced with `BEFORE INSERT` / `BEFORE UPDATE` triggers, not a `CHECK`.
+SQLite cannot add a `CHECK` to an existing table — that needs the 12-step
+rebuild and the pinned-connection machinery in
+`migrate_consts_v167_journal_append_only_fks.go`, which is a lot of risk to
+take on the table that decides who owns a workspace, for a constraint the
+application already upholds. Triggers enforce the same predicate in plain SQL.
+
+The one difference is deliberate: a trigger constrains **writes** and leaves
+stored rows alone. A rebuilt `CHECK` would refuse to apply at all if a legacy
+row held an unexpected role, turning a defensive tightening into a boot failure
+on the instance that most needs looking at.
+</Note>
+
+## 20260810170000 — Audit retention windows
+
+Adds `workspaces.credential_audit_retention_days` and
+`workspaces.audit_log_retention_days`. `credential_audit` and `audit_logs` were
+the only tables in the schema with no pruning at all — `pipeline_runs` (v158),
+`inbox_items` and `journal_entries` are all swept, these two never were.
+
+**The two defaults differ on purpose.**
+
+| Table | Default | Why |
+| --- | --- | --- |
+| `credential_audit` | **90 days** | Operational telemetry. The answer an operator reads — `last_used_at` and the `last_used_ips` ring — is denormalised onto `credentials` and untouched, so a 90-day window loses detail, not "is this credential in use". |
+| `audit_logs` | **unlimited** | The compliance trail. [GDPR](/security/gdpr) states audit records "have to survive operator's own retention obligations". Crewship is self-hosted: the operator knows their legal duty and we do not. |
+
+<Warning>
+`NULL` and `0` mean different things in these columns, unlike
+`run_retention_days` where both fall back to the default:
+
+- `NULL` — no opinion recorded; use the product default.
+- `0` — the operator's explicit **keep forever**.
+- `n > 0` — keep n days.
+
+Collapsing `0` into the default would make `credential_audit` pruning
+impossible to switch off, and "keep this forever" is a retention decision an
+operator has to be able to express.
+</Warning>
+
+<Warning>
+`20260811082000` pins every workspace that **predates** the migration to an
+explicit `0` (keep forever) for `credential_audit`, leaving `NULL` — and so the
+90-day default — only for workspaces created afterwards.
+
+Without it, upgrading is destructive: the sweeper performs one immediate sweep
+at boot, every existing workspace resolves `NULL` to 90 days, and a year of
+credential access history is deleted on the first restart — before the API that
+sets the override is listening. Shipping a default is fine; applying it
+retroactively to history that accumulated under "we never delete this" is not.
+New installs are bounded, existing installs are asked.
+</Warning>
+
+The sweeper (`internal/api/audit_retention.go`) runs daily, deletes in bounded
+batches so one statement cannot stall every writer, and logs the remaining
+backlog if it stops at its cap. Because `audit_logs` is kept forever by
+default, it also warns once per sweep when a workspace has no window set and
+the table has grown past a million rows — the signal should reach an operator
+before the disk does.
+
+## 20260810171000 — Hash the capability tokens
+
+Adds `port_exposures.token_hash` and `pipeline_webhooks.token_hash`, each with
+a partial `UNIQUE` index, and stops both lookups reading the cleartext column.
+
+Neither of those tokens is a credential that accompanies an authenticated
+request — it *is* the request's authorization:
+
+| Endpoint | Authentication |
+| --- | --- |
+| `GET /exposed/{token}/…` | none — reverse-proxies into the crew container |
+| `POST /api/v1/webhooks/{token}` | none — fires the pipeline |
+
+Stored in the clear, that made read access to the database file equivalent to
+holding every live exposure URL and every configured webhook on the instance: a
+leaked backup, a copied `.db`, or any read primitive was enough. `cli_tokens`
+has stored a digest instead of the secret since Patch J and this brings these
+two into line.
+
+**Existing tokens are preserved, not rotated.** The digest is computed from the
+cleartext already in the row, so a URL an agent published last week keeps
+working across the upgrade. Rotating would have been the smaller change and
+would have broken every published exposure URL and every already-configured
+sender on every instance, with no evidence any cleartext leaked.
+
+<Note>
+**The backfill is Go, not SQL, and that is why it is not in the `.sql` file.**
+SQLite has no SHA-256, so the digest cannot be computed in a migration. The
+file adds the column and the index; the hashing runs the first time the owning
+component is constructed, which on the server path is before
+anything serves a request — `PortExposeRegistry.LoadFromDB` for
+`port_exposures`, `NewWebhookStore` for `pipeline_webhooks`. Both select on
+`token_hash IS NULL`, so they are idempotent and normally read zero rows.
+</Note>
+
+**The digest is unkeyed SHA-256**, hex, behind an `sh1:` scheme prefix — not an
+HMAC. A key protects a digest whose input space is small enough to enumerate
+offline; these two tokens are 32 bytes of `crypto/rand` each
+(`internal/pipeline.generateWebhookToken`, `internal/api.generateExposeToken`),
+so the preimage search is 2^256 wide either way and the key adds nothing.
+
+<Warning>
+**An earlier revision of this migration keyed the digest off `ENCRYPTION_KEY`,
+and that was a latent outage.** The documented master-key rotation
+(`CREWSHIP_ENCRYPTION_KEY_VERSION` + `ENCRYPTION_KEY_V2` +
+`POST /admin/reencrypt`) **retires `ENCRYPTION_KEY` as its final step**. After
+that, every presented token hashes under a different scheme than every stored
+digest — and the cleartext has already been overwritten with `redacted:<row
+id>`, so nothing is recoverable. Every webhook sender and every published
+`/exposed/` URL would 404, permanently. The digest now depends on the token and
+on nothing else, so no key operation can invalidate it.
+
+The keyed `hk1:` scheme is **not supported** and never shipped: it existed only
+on the branch that developed this migration. A **dev instance** that ran the
+earlier revision holds `hk1:` digests nothing will match — re-create those
+webhooks and re-request those exposures, or delete the rows.
+</Warning>
+
+The scheme prefix stays for two reasons: it makes a stored digest recognisable
+as one, so replaying a value read out of the database file at the public
+endpoint resolves to nothing, and it lets a future algorithm change add a prefix
+rather than rewrite one.
+
+**A row the backfill could not hash is not stranded.** The backfill continues
+past a failed `UPDATE` (SQLite has a single writer; one moment of contention
+used to abort the whole loop) and counts what it missed. While any row still
+holds cleartext, `WebhookStore.GetByToken` arms a second, bounded lookup against
+the cleartext column for tokens the digest index does not resolve — matching
+only rows whose `token_hash` is still empty, whose cleartext is in the table
+anyway, and re-hashing each one as it is matched. `PortExposeRegistry.LoadFromDB`
+does the equivalent at boot: an `ACTIVE` row whose cleartext survived is hashed
+and served, and one with nothing left to resolve it is flipped to `EXPIRED`
+rather than reported live with a future expiry.
+
+<Warning>
+**The cleartext columns stay, holding `redacted:<row id>`.** Neither can be
+dropped: both are `NOT NULL UNIQUE`, and SQLite's `ALTER TABLE DROP COLUMN`
+refuses a column carrying an index — while `port_exposures.token` is still
+named by the `INSERT` that creates an exposure. `SET token = ''` is not
+available either: the second row to be blanked would violate `UNIQUE`. Deriving
+the marker from the primary key keeps it unique, obviously dead, and traceable
+to the row it belonged to.
+
+The consequence for webhooks is that the token is now **shown once**, in the
+create response. `GET`, `PATCH` and the list endpoint return an empty token,
+because there is nothing left to return. A webhook whose token was lost must be
+re-created — and `crewship routine webhooks url <id>` says exactly that and
+exits non-zero, rather than printing a URL with nothing after the last slash.
+</Warning>
+
+`pipeline_waitpoints.token` is the same kind of secret and is **not** covered
+here: it was a *retrievable* shared secret by contract. See 20261119180903 below, which changed the contract and then hashed it.
+
+## 20260811081130 — Drop a redundant trust-grant index
+
+`v20260809120000` (`waitpoint_trust_grants`) created two indexes on the same
+rows, and the shorter is a strict prefix of the longer:
+
+```
+idx_waitpoint_trust_grants_live   UNIQUE (workspace_id, pipeline_id, step_id, definition_hash) WHERE revoked_at IS NULL
+idx_waitpoint_trust_grants_lookup        (workspace_id, pipeline_id, step_id)                  WHERE revoked_at IS NULL
+```
+
+SQLite uses an index for any leading prefix of its columns, and the partial
+predicates are identical — so `_live` already answers everything `_lookup` was
+added for. Being `UNIQUE` does not stop it covering reads; the constraint is
+extra, not a restriction.
+
+`_lookup` therefore cost a second B-tree update on every insert, revoke and
+use-count bump while the planner could never choose it.
+
+<Note>
+Found by `TestRedundantIndexPolicy`, which re-derives redundancy from the live
+schema rather than from a list — so it fired the moment this branch met the one
+that added the pair. The two definitions only read as redundant once you line
+them up, which is what the machine is better at.
+</Note>
+
+## 20260811122612 — Chain queries get the index they actually use
+
+Replaces `idx_pipeline_runs_chain (workspace_id, chain_depth) WHERE chain_depth
+> 0` — added speculatively for a "show me the chains" query that never got
+written — with `idx_pipeline_runs_chain_origin (workspace_id, chain_origin)`,
+which is the column the three shipping chain queries (`GET
+/api/v1/chains`'s grouped CTE, the pre-migration "any unrecorded runs" probe,
+and the touched-issues fan-out) actually select on. Not a table-scan fix: a
+workspace-leading index already got the planner to the table, so the plan read
+as healthy while re-checking `chain_origin` against every run the workspace
+had ever recorded. `TestChainsList_HotQueriesReachRunsByChainOrigin` pins the
+planner's choice directly rather than asserting on wall-clock time.
+
+No behaviour change. Index-only, reversible from the dropped index's original
+definition (stated in the migration file) if a `chain_depth > 0` query is ever
+written.
+
+## 20260812155322 – 20260813080612 — Pages
+
+Five migrations for [Pages](/guides/pages) (docs/specs/pages.md), a
+workspace-scoped, slug-addressable dashboard record holding an ordered list of
+panels. A page holds no query, no datasource and no credentials — it renders
+the last payload a producer pushed from inside a crew container, which is why
+the producer-authority columns (`owner_crew_id`, `producer_kind`/`producer_ref`)
+carry the whole security model instead of a query to authorize.
+
+| Migration | Adds |
+|---|---|
+| `20260812155322_pages` | The six core tables: `pages`, `page_panels`, `page_panel_data` (a bounded 200-row / 7-day ring, not a time-series store), `page_versions` (every save, last 50 retained), `page_grants` (the first per-object ACL in the schema — `read`/`produce`/`write`, issued only by a human), `page_public_tokens` (hashed, always-expiring `/p/{token}` links). |
+| `20260812180544_page_retention` | `workspaces.page_retention_days` — per-workspace override of the panel-data ring's age cut, same nullable convention as `run_retention_days` (NULL = product default, currently 7 days; it cannot mean "keep forever" or widen the 200-row cap). |
+| `20260812225500_automations_action_kind_issue` | Table-rebuild widening `automations.action_kind`'s CHECK to admit `'issue'` — the original migration's own comment promised this but the CHECK still said `IN ('routine')`, so a Pages wake gate opening an issue was unstorable. `'notify'` stays deliberately unadmitted: nothing implements it yet, and an accepted-but-inert value is how a saved rule silently never fires. |
+| `20260812230000_page_panel_alerts` | `page_panel_alerts(panel_id, gate_key)` — one row per currently-open alert (an SLA lapse, or a firing wake gate), so a once-a-minute sweeper can't re-open a duplicate issue on every tick. A row's absence means clear; history lives in the journal (`page.panel.stale`, `page.wake.fired`), not here. |
+| `20260813080612_page_webhooks` | `page_webhooks` — a hashed token bound to exactly **one panel** (`panel_id`, no `page_id`), so a leaked token writes one panel and nothing else. Unlike `pipeline_webhooks`, this table never had a cleartext column to redact. |
+
+Together these back `crewship page` and the `/api/v1/pages` family — see
+[Pages](/guides/pages) for the operator model and
+[Autonomy gate on agent-driven creation](/api-reference/internal#autonomy-gate-on-agent-driven-creation)
+for `page_create`'s gate, which the setup-agent's [page-save internal
+route](/api-reference/internal#pages) enforces.
+
+## 20260812233006 & 20260813085342 — Chat composer: suggested prompts and ask forms
+
+| Migration | Adds |
+|---|---|
+| `20260812233006_agent_suggested_prompts` | `agents.suggested_prompts` — nullable TEXT, newline-separated. Replaces the hardcoded, per-role chip set every agent showed on an empty chat. Deliberately plain text, not JSON or a table: it is what a textarea produces, so no read path needs an unmarshal that can fail, and there is exactly one agent, no sharing story, no ordering UI to build a table for. |
+| `20260813085342_agent_ask_forms` | `agents.ask_forms` — nullable TEXT, JSON this time. A form (template + typed fields) is a nested shape a textarea format can't express, so the cost of "this can be malformed" is accepted, but paid once, on write, in `internal/askforms.Parse` — the only writer. |
+
+Both are plain `ADD COLUMN`s with no backfill: NULL means "not configured,"
+and an agent with neither column set behaves exactly as it did before either
+migration — the built-in role packs. Caps (8 prompts / 4 forms, character
+limits, template-field validation) live in Go, not in a CHECK, because SQLite
+can express a length bound but not "a template naming a field that doesn't
+exist," and a rule enforced twice — once precisely, once approximately — is
+how the two drift.
+
+## 20260813212500 — Attachments gain a publication state
+
+A `201` from the chat attachment upload used to mean "the bytes landed and
+the row insert was attempted" — `recordChatAttachment` logged a failed INSERT
+and answered success anyway. For the chat arc specifically, whose blobs are
+**not** content-addressed (they live at the agent-visible path outside
+`<root>/attachments/`, which is exactly the tree the reclaimer walks), an
+unrecorded blob was permanent, un-collectable residency bought with a success
+response.
+
+Adds `attachments.state` (`pending` | `stored`, `DEFAULT 'stored'` so every
+existing row — which, under the old ordering, could only exist after its
+bytes were written — backfills to the truthful value). The upload path is
+inverted: the row is written first as `pending`, the bytes are published
+second, and only then does the row become `stored`. The rule is now one
+sentence: *a 201 means there is a `stored` row and bytes at its
+`storage_key`.* Any other outcome leaves a reclaimable `pending` row instead
+of an invisible orphan.
+
+No CHECK constraint (a bookkeeping column doesn't justify the rebuild risk).
+Both readers fail safe on an unrecognised value instead: the list endpoint
+requires `state = 'stored'`, the reclaimer requires `state <> 'stored'` — so
+a typo can only make an attachment disappear, never make an unpublished one
+look published.
+
+## 20260813212851 & 20260818215915 — Escalations get a deadline, then two
+
+An escalation is a question an agent asked a human, and until the first of
+these migrations there was no way for that question to stop being open.
+`internal/sidecar/query.go` gives up its long poll after 300s and the agent
+proceeds without an answer — but nothing told the server, so the row stayed
+`PENDING` forever, and an operator answering three hours later delivered an
+answer to an agent that had already moved on.
+
+**`20260813212851_escalation_deadline`** adds `escalations.deadline_at` and
+two new terminal states beyond the existing `PENDING`→`RESOLVED`: `EXPIRED`
+(the deadline passed, no human decided) and `CANCELLED` (a human withdrew the
+question). The handler set every deadline to `created_at + 300s` — the
+agent's wait bound.
+
+That was also the bug: 300 seconds is right for the *agent's* wait and wrong
+for the *human's* — an operator who saw an inbox item, walked to a password
+manager, and came back seven minutes later got `409` for a question nobody
+had ever answered. Worse for a `CREDENTIAL` escalation: only the resolve path
+disposes of the staged `PENDING_APPROVAL` credential, so an expired-before-
+answered credential escalation left an encrypted secret stranded in the vault
+forever, and the live-name probe counted it against every later proposal of
+that name.
+
+**`20260818215915_escalation_answer_deadline`** splits the one clock into
+two: `deadline_at` stays the agent's 300s wait (bounds the poll and nothing
+else — expiring it only stamps `agent_gave_up_at`, the row stays `PENDING`),
+and a new `answer_deadline_at` (7 days) is the human's answerability window —
+only *that* one expiring moves the row to `EXPIRED`. It also repairs the
+damage: any `PENDING_APPROVAL` credential whose escalation is no longer
+`PENDING` (unreachable by construction — that resolve path is the only door)
+is retired to `REJECTED` + `deleted_at`, the same disposal a real rejection
+performs.
+
+Neither migration backfills the deadline columns on pre-existing rows — NULL
+means "no deadline" and old `PENDING` rows stay answerable indefinitely, the
+behavior they always had. Rows the buggy 300s window already flipped to
+`EXPIRED` are **not** resurrected; their agents are long gone.
+
+## 20260820074400, 20260820124407, 20260820125000 — Two collisions in tenant-scoped uniqueness
+
+Three unrelated tables, one shared shape: something that reads as
+workspace-scoped was not actually constrained that way.
+
+**`20260820074400_issue_counters_crew_not_null`** (#1973): `issue_counters.crew_id
+TEXT PRIMARY KEY REFERENCES crews(id)` reads as "required," but SQLite's rowid
+tables accept `NULL` on any `PRIMARY KEY` column that isn't `INTEGER PRIMARY
+KEY` — a documented compatibility quirk. The backup scoper filters on
+`crew_id` to find a row's workspace, and a filter over a nullable column
+silently omits every `NULL` row: the bundle succeeds, verifies, and comes
+back short a counter, so a restored crew can re-issue an identifier it
+already used. Rebuilds the table with `crew_id TEXT PRIMARY KEY NOT NULL`,
+dropping rows whose `crew_id` is NULL or names a crew already gone (an
+orphan `ON DELETE CASCADE` should already have removed).
+
+**`20260820124407_crew_template_slug_workspace_scope`** (#1796):
+`crew_templates.slug TEXT NOT NULL UNIQUE` predates the table's
+`workspace_id` column (bolted on later by v26) and was never rescoped — one
+global slug namespace on a table that is otherwise workspace-owned.
+Rebuilds into two partial unique indexes,
+`(workspace_id, slug) WHERE workspace_id IS NOT NULL` and
+`(slug) WHERE workspace_id IS NULL` (the builtin namespace). One behavior
+change falls out: before, a user template named `X` permanently suppressed
+the builtin `X` from ever seeding (`INSERT OR IGNORE` hit the old global
+UNIQUE and silently gave up); now the builtin seeds and the user's template
+**shadows** it — every single-row lookup in the codebase reads
+`(is_builtin=1 AND workspace_id IS NULL) OR workspace_id = ?` ordered so the
+more specific row wins.
+
+**`20260820125000_issue_counters_prefix_scope`** (#1797): the *previous*
+migration made `crew_id` required but the counter was still keyed per-crew,
+while the namespace it feeds (`<prefix>-<n>`, unique per workspace) is
+per-**prefix**. `crews.issue_prefix` falls back to the first three letters of
+the crew slug when unset, so `engineering` and `engine` both derive `ENG` —
+two such crews in one workspace both mint `ENG-1`, the loser's mission insert
+is rejected, and because the counter upsert and the mission insert share one
+transaction, the loser's counter never advances either: it retries the same
+identifier forever. Rekeys `issue_counters` to `PRIMARY KEY (workspace_id,
+prefix)`, collapsing colliding crews onto one shared, interleaved sequence,
+and backfills `next_number` as the `MAX` of every surviving per-crew counter
+**and** the high-water mark already found in `missions.number` — so a crew
+that changed its prefix in the past doesn't restart at 1 and collide with its
+own historical identifiers.
+
+All three are the standard SQLite rebuild (`CREATE new` / copy / `DROP` /
+`RENAME`), safe inside the migration runner's wrapper transaction because
+none of the three tables has a dependent foreign key.
+
+## 20260822130000 – 20260824073500 — Conversational onboarding
+
+Six migrations landing the setup-crew onboarding flow
+(docs/prd/conversational-onboarding.md).
+
+| Migration | Adds |
+|---|---|
+| `20260822130000_crews_kind` | `crews.kind` (`'standard'` \| `'setup'`, default `'standard'`) — lets the reserved onboarding crew be excluded from every crew-enumerating surface (list, count badges) without a boolean flag that only answers this one case. |
+| `20260822144843_onboarding_proposals` | `onboarding_proposals` — where a setup-agent's proposed crew (template + model swap, Phase 1 scope) sits between "the agent produced a card" and "the human clicked Create." The agent has no write permission at all; `payload_json` is the fully-resolved agent roster captured at propose time, and `POST .../apply` reads only that column — never a live re-derivation — so the card the human saw and the crew that gets created are provably the same struct. |
+| `20260822203500_add_onboarding_skipped_at` | `users.onboarding_skipped_at` (nullable, no backfill in this migration — see the next row). |
+| `20260822210237_retain_crewship_guide` | Data-only: revives the setup crew/agent/chat that older builds soft-deleted on onboarding completion, renaming them to the permanent "Crewship Guide" so the stable chat id and history survive the upgrade. |
+| `20260823190000_backfill_onboarding_skipped_at` | Backfills the column the previous-but-one migration left NULL. `OnboardingHandler.Status` reopens onboarding for a completed user with no agents **and** a NULL `skipped_at` — reading the absence as "interrupted." Every pre-upgrade completed user has NULL by construction, so anyone whose workspace currently holds no agents (pressed Skip; or finished and later deleted their crews) was thrown back into the setup wizard **and had that regression persisted** on their next status poll. Stamps `onboarding_skipped_at` from `updated_at` (falling back to `created_at`, then now) for every already-completed user — an approximate timestamp is fine because the reopen rule only tests NULL-vs-not-NULL. |
+| `20260824073500_heal_setup_crew_autonomy` | One-time `UPDATE` moved out of application code: the setup crew's default `autonomy_level` changed from `strict` to `full`, but the request-path heal that tried to migrate existing rows (`UPDATE … WHERE autonomy_level = 'strict'`) couldn't distinguish "still on the old default" from "an operator explicitly set strict" — both write the same four bytes — and silently re-escalated a deliberately-hardened crew on every `GET /api/v1/onboarding/status` poll. A migration runs exactly once, so "heal the old default, never an operator's later choice" is true by construction. Scoped to `slug = '_crewship-setup' AND kind = 'setup'`, both of which are unreachable from a user-created crew. |
+
+## 20260826190607 — MCP server audience becomes a stored fact
+
+"Available to every agent" used to be **inferred**: `agent_mcp_bindings` row
+count of zero meant open-to-all. Nothing stored that state, so it evaporated
+the moment the count left zero — one `POST /api/v1/agents/{id}/integrations`
+anywhere in the workspace silently flipped the server to opt-in for every
+*other* agent that had been relying on the default, with no warning (#2072).
+
+Adds `default_access` (`'all'` | `'bound-only'`, `DEFAULT 'all'`, no CHECK —
+see below) to both `workspace_mcp_servers` and `crew_mcp_servers`, then
+freezes each existing server's **actual current** audience: a server with at
+least one binding is pinned to `'bound-only'` (under the old inference it was
+already opt-in in practice; leaving it `'all'` would hand it to every unbound
+agent on first boot), everything else keeps the default `'all'`. Either way,
+nobody's effective access moves on upgrade — a binding is now purely additive
+and can never change what another agent resolves.
+
+Also backfills referential integrity `mcp_tool_bindings` never had: its
+`mcp_server_id` is polymorphic (discriminated by `mcp_server_scope` across
+two separate ID spaces, so no single `REFERENCES` clause is expressible),
+and the hand-written Go delete cascade for an integration never mentioned
+this table — every per-tool toggle on a deleted server outlived it, invisible
+and unreachable, and would be silently re-adopted by a future row reusing the
+same id. This migration sweeps the existing orphans and adds the same
+`BEFORE DELETE` / `BEFORE INSERT` trigger pair v30 already uses for
+`agent_mcp_bindings`'s equally polymorphic FK.
+
+No CHECK on `default_access`: SQLite can't alter one in place, and a two-value
+vocabulary likely to grow a third (per-crew audiences) would force a full
+table rebuild later. The vocabulary is enforced where it's written (workspace
+and crew integration handlers reject anything else) and every resolver fails
+**closed** — only the literal string `'all'` opens a server to an unbound
+agent.
+
+## 20260826205610 — Behaviour-monitor sampling cadence becomes a setting
+
+`internal/keeper/behaviorhook` could always sample at an arbitrary rate
+(`SetSampleEvery`), but nothing in production ever called it — every
+workspace ran the package's hardwired "every 5th tool call." Adds
+`keeper_governance_settings.behavior_sample_every` (default `0`, the *unset*
+sentinel meaning "use `governance.DefaultBehaviorSampleEvery`," not
+"never") alongside the workspace's other Keeper posture knobs. The API
+rejects a written `0` — disabling the monitor is `crewship keeper disable`,
+not a cadence of zero that would leave a workspace reading "enabled" while
+nothing is ever evaluated. Additive column with a `NOT NULL DEFAULT`, so no
+backfill pass.
+
+## 20260827145903 — MCP OAuth gets its RFC 8707 / RFC 9207 bindings
+
+Adds `credentials.oauth_resource` and `credentials.oauth_issuer` (both TEXT,
+`DEFAULT ''`), closing a gap against the MCP authorization spec's **MUST**
+requirements: without a bound resource indicator, a token minted for MCP
+server A could be replayed by A's operator against MCP server B (a confused
+deputy); without a checked issuer, a host talking to more than one
+authorization server — which Crewship does by construction, one AS per
+connected MCP server — has no mix-up defence on the OAuth redirect. See
+[OAuth Commands](/cli/oauth) for the connection flow (#2136).
+
+`oauth_resource` is populated from the credential's RFC 9728 protected-
+resource metadata at connect time (`AutoConnect`) — never invented from
+config — and `oauth_issuer` is checked against the RFC 9207 `iss` redirect
+parameter. Both default to `''` rather than `NULL` so existing
+`COALESCE`-free call sites compare directly; the OAuth flow code treats an
+empty value as "nothing to send" / "nothing to check," so every credential
+connected before this migration — MCP and every other OAuth provider
+(Google, Slack, GitHub, …) alike — keeps working exactly as it did.
+
+## 20260901134904 — Approvals retention window
+
+Adds `workspaces.approvals_retention_days`. `approvals_queue` had no
+retention of any kind — every terminal transition (approve/deny, cancel, the
+timeout sweeper, the sync-gate timeout) was an in-place `UPDATE` of
+`status`/`decided_*`; nothing was ever deleted, and rows were also
+`IntentInclude` for backup, so they survived into every bundle and restore.
+See issue #2233.
+
+The sweep (`internal/harbormaster/retention.go`) follows the shape of
+`internal/api/audit_retention.go` — a nullable per-workspace override, a
+daily ticker, bounded batched deletes — and, after a second look prompted by
+review, resolves the column like the audit pair too, **not** like
+`run_retention_days`:
+
+| Column | `NULL` means | `0` means | Why |
+| --- | --- | --- | --- |
+| `run_retention_days` | use the 90-day default | rejected (not a legal value) | `pipeline_runs` has no compliance story, so there is no "keep forever" to express. |
+| `credential_audit_retention_days` / `audit_log_retention_days` / `approvals_retention_days` | use the product default | keep forever | All three sit on the same `workspace update` command. Giving `approvals_retention_days` different `0` semantics from its two neighbours would be a footgun: an operator typing `0` out of habit with the audit flags would silently get 90-day deletion instead of "never delete". `approvals_queue` also has a real keep-forever use case of its own — `AfterDecide`'s journal entry carries only `approval_id`/`kind`/comment, not `reason` or the full `payload`, so `approvals_queue` is the only place those survive at all. |
+
+<Warning>
+`20260901140000` pins every workspace that **predates** the migration to an
+explicit `0` (keep forever), leaving `NULL` — and so the 90-day default —
+only for workspaces created afterwards. Same reasoning and same split as
+`20260811082000` above: without the backfill, the sweeper's immediate first
+sweep at boot resolves every existing workspace's `NULL` to 90 days and
+deletes decided approval history before the operator has any chance to set
+the override. New installs are bounded, existing installs are asked.
+</Warning>
+
+Only terminal rows (`status IN ('approved','denied','timeout','cancelled')`)
+with a non-`NULL` `decided_at` older than the window are ever deleted. A
+`pending` row is never touched regardless of age — that is the timeout
+sweeper's job (`internal/harbormaster/store_sweep.go`), and deleting a row an
+agent is still blocked on would strand the wait instead of failing it
+deterministically.
+
+`crewship workspace update --approvals-retention-days N` sets the override
+(`PATCH /api/v1/workspaces/{id}` — see [Workspaces](/api-reference/workspaces)).
+`N` above `harbormaster.MaxApprovalsRetentionDays` (106751 days, ~292 years —
+the point at which `days * 24h` overflows an `int64` nanosecond
+`time.Duration` and wraps negative) is rejected with `400 Bad Request`
+rather than silently accepted and later turned into a cutoff in the future,
+which would delete every terminal row regardless of age.
+
+## Artifacts, Craft documents and workbooks (October 2026)
+
+The migrations listed below add the storage behind
+[Artifacts](/guides/artifacts/operations), Word and Sheet documents and
+workbooks. They run between `20261018074717` and `20261028202000`, but that
+range also holds unrelated migrations (routine folders and templates,
+credential audit and folders, the instance audit chain, audit signing keys,
+access presets and others) that this table does not list. Match a log line
+against the exact versions below.
+
+The listed migrations create new, empty tables and add columns whose defaults
+keep current behaviour; no existing Page is converted, and none of the features
+turns on by itself. Every feature flag they seed is created with its instance
+default **off** (`enabled = 0`), and an existing flag of the same key is left as
+it is.
+
+| Migration | Adds |
+|---|---|
+| `20261018074717_document_slides_foundation` | Document and slide storage: `documents`, `document_updates`, `document_receipts`, `document_checkpoints`, `slides_heads`, `slides_revisions`, `slides_receipts`, `slides_object_ids` and their single-writer fences. |
+| `20261018074718_document_receipt_rate_window` | An index on `document_receipts` for bounded receipt admission. |
+| `20261018074719_artifact_run_principals`, `20261018074720_artifact_creation_policy`, `20261018074721_document_creation_consents`, `20261018074722_document_creations`, `20261018074723_document_creation_drafting_scope` | Chat-run principals for artifact creation, the per-workspace artifact creation policy, human creation consents and durable creation provenance. |
+| `20261018173800_private_artifact_audience`, `20261019120100_private_artifact_conversation_context` | `pages.private_audience` and the privacy marker of the conversation an artifact came from. |
+| `20261020092200_document_iteration_intents` | Targeted human permission for an agent to keep editing a document. Never restored from a backup. |
+| `20261021211500_gridcraft_candidate_storage`, `20261022050825_gridcraft_local_content_exclusion`, `20261022114700_gridcraft_command_history`, `20261022134124_gridcraft_head_update_guard`, `20261022144340_gridcraft_result_hash`, `20261022152614_gridcraft_editor_sessions` | Workbook storage (`gridcraft_*`), command history and result hashes, and live editor sessions. Seeds the `gridcraft_editor` flag. |
+| The thirteen `mooring_*` migrations from `20261023103000_mooring_json_documents` to `20261026102159_mooring_command_profile` (`20261026074904_host_hook_authorization` in between is not part of them) | The generic document engine and its collaboration ledger (`mooring_*`): documents, receipts, collaboration tasks, changes, checkpoints and edit attribution. |
+| `20261027100152_artifact_version_manifests` | Immutable artifact versions: `artifact_version_heads`, `artifact_versions`, `artifact_version_blobs`. |
+| `20261027175100_artifact_project_comments` | Version-bound comments with tasks and replies, and artifact origins. Seeds the `artifact_projects` flag. |
+| `20261027175101_artifact_project_run_consents` | A person's permission for one chat run to change an artifact. Never restored from a backup. |
+| `20261027202641_mooring_edit_leases`, `20261027202642_mooring_edit_lease_workspace_fences` | Single-editor leases for Word and Sheet documents, and the per-workspace fence that keeps an old lease from coming back. |
+| `20261027203946_craft_native_documents`, `20261027203947_native_collaboration_custody_fence` | Native Word and Sheet documents and the guard that keeps them separate from the collaboration engine. |
+| `20261028083115_artifact_dashboard_data`, `20261028085257_artifact_dashboard_data_flag` | Dashboard collections and documents. Seeds the `artifact_dashboard_data` flag. |
+| `20261028120500_artifact_slides_flag` | Seeds the `artifact_slides` flag. |
+| `20261028193410_page_comment_grants` | A `comment` level for page grants. Rebuilds `page_grants` inside the migration, keeping every grant. |
+| `20261028193411_page_catalog_management`, `20261028195659_artifact_project_test_origin` | `pages.archived_at` and the explicit test-item markers. Existing pages stay unarchived and unmarked. |
+| `20261028202000_artifact_design_yjs` | `artifact_design_documents` for the live Design canvas. Rebuilds `artifact_version_heads` and the Dashboard tables to admit the Design storage family, copying every row. Seeds the `artifacts_design` flag. |
+| `20261108204553_document_proposals` | Agent proposals on schema 4 documents (`document_proposals`) and the schema 4 propose mandate with an optional block scope on `document_iteration_intents`. Proposals are backed up with their Pages. |
+
+The flags `artifact_slides` and `artifacts_design`
+stay off after the upgrade until an administrator enables them per workspace
+(`crewship feature-flag enable <key>`) or sets the matching instance switch; see
+[Operate Artifacts](/guides/artifacts/operations#turning-artifacts-on).
+`artifact_projects` is turned on later by `20261105094324` (next section) and
+`artifact_dashboard_data` by `20261222010000` (last section).
+
+Rolling back across these migrations means restoring the pre-migration snapshot,
+as for any other migration ([Upgrading & Downgrading](/guides/upgrades#rollback-/-downgrade)).
+An older build that boots against the newer schema is refused by the
+version-skew guard. Restoring the snapshot discards every change made after the
+upgrade, including every artifact created since.
+
+## 20261105094324 — Artifact Projects on by default
+
+`20261105094324_artifact_projects_default_on` makes Projects a supported
+default (#4994). It sets the instance default of `artifact_projects` to on, but
+only where the row is still the untouched seed from
+`20261027175100_artifact_project_comments`:
+
+- the row has `id = 'ff_artifact_projects'`, `key = 'artifact_projects'` and
+  `enabled = 0`, and
+- `updated_at = created_at`. The seed wrote both with the same timestamp; every
+  change through `PATCH /api/v1/feature-flags/artifact_projects` (`crewship
+  feature-flag update`, manifest apply) rewrites `updated_at`.
+
+So an administrator who ever changed the instance flag, including turning it
+off, keeps that value. A flag that was deleted stays deleted (the migration
+never inserts), and one that was recreated through the API has a different
+`id` and is left alone. Workspace overrides in `feature_flag_overrides` are not
+touched: a workspace turned off with `crewship feature-flag disable
+artifact_projects` stays off. Running the statement again changes nothing.
+
+To turn Projects off after the upgrade, see
+[Turning Projects off](/configuration/artifacts#turning-projects-off).
+
+## 20261119180903 — Waitpoint ids become public, callback secrets hashed
+
+`pipeline_waitpoints.token` used to be both the waitpoint's identity (primary
+key, `inbox_items.source_id`, a WAITING run's `waitpoint_token`, the approve
+route's path segment) **and** the bearer credential for the unauthenticated
+`POST /api/v1/waitpoint-tokens/{token}` callback (#1910). As the identity it was
+on every member surface — and any member could read a working callback URL from
+`GET …/pipelines/waitpoints` — while the database held it in the clear.
+
+`20261119180903_waitpoint_callback_token_hash` adds `callback_token_hash` and a
+partial `UNIQUE` index. From then on `token` holds a public id (`wp_` + 32 hex),
+and the callback secret (`wpt_` + 64 hex) is minted on demand by a MANAGER
+(`POST …/waitpoints/{token}/callback-token`, `crewship routine waitpoints
+callback-url`), shown once, and stored only as `sh1:` + SHA-256 — the same
+unkeyed scheme as 20260810171000 above.
+
+Startup migration `20261124213500` converts all legacy waitpoints in one transaction after the normal pre-migration snapshot and schema-version check. The server accepts work after commit. A failed conversion rolls back and fails startup. Restarting after the cause is fixed retries the migration. Each legacy identity is replaced by a deterministic, workspace-scoped public ID in the following references:
+`inbox_items.source_id` **and** `inbox_items.id`
+(the inbox writer derives the id as `ibx_<workspace>_waitpoint_<source_id>`);
+`inbox_item_reads.inbox_item_id`; `notification_deliveries.source_id` and
+`dedup_key`; and `audit_logs.entity_id`. Historical ADMIN CLI request paths in `cli_token_uses.path` can retain the
+old identifier. These historical audit records remain intact. New CLI usage records omit the waitpoint identifier from these paths. The old value no longer
+authorizes a callback. Full-instance backups are point-in-time copies with the same sensitivity as the database. Recovery qualifies the restored rows before service. An additive restore converts existing destination rows and incoming identities inside the restore transaction.
+
+**Old secrets are not carried forward.** Before this change any workspace
+member could read a waitpoint's callback URL from the pending list, so a
+pre-upgrade token cannot be presumed private. Converted waitpoints get no
+callback digest: the public callback refuses them until a MANAGER mints a new
+URL.
+
+<Warning>
+**Upgrade action: re-mint callback URLs for waitpoints pending at upgrade
+time.** An external system (CI job, approval service, vendor webhook) that was
+handed a callback URL before the upgrade gets `409` from it afterwards. Run
+`crewship routine waitpoints list`, then `crewship routine waitpoints
+callback-url <token>` for each gate an external system completes, and give it
+the new URL. Approving through the Inbox, the routine page or `crewship routine
+waitpoints approve <token>` (with the new token from `list`) works without any
+action.
+
+**Other client-visible changes.** The pending list no longer contains
+`callback_url`; it has `callback_available` instead, and the URL comes only
+from the mint call. The public callback no longer accepts the listed `token`.
+A token value captured before the upgrade no longer names the waitpoint on the
+authenticated routes either; read the new one from `list`.
+</Warning>
+
+## How to read this in operation
+
+When `crewshipd` starts, it logs each migration as it applies:
+
+```
+INFO  applying migration  version=62  name=add_paymaster_billing_modes
+```
+
+<Note>
+The `_migrations` table records the applied set and refuses to apply a version-name pair that disagrees with what the code expects — this catches the classic "two PRs both claimed version N with different SQL" footgun loudly at startup. See [Collisions and how to get out of one](#collisions-and-how-to-get-out-of-one).
+</Note>
+
+### Version-skew guard (no accidental downgrade)
+
+Migrations are **forward-only**. If `crewshipd` boots over a database whose highest applied migration is *newer* than the binary knows how to apply — i.e. a **newer** Crewship already migrated it and you've since started an **older** binary — it **refuses to start** rather than run against a schema it doesn't understand (which would silently write partial or malformed rows). The startup error names both versions and the two recovery paths:
+
+```
+database schema is at v134 but this Crewship binary only understands up to v130:
+the database was migrated by a NEWER Crewship. … either upgrade this binary to a
+build that includes migration v134 (or newer), or restore the pre-migration
+snapshot taken before the upgrade ("<database>.pre-migrate-*.bak", alongside your
+database file).
+```
+
+The `*.pre-migrate-*.bak` snapshot is the one Crewship takes automatically before applying pending migrations (see below) — so after a bad upgrade you can put the old binary back **and** restore the matching snapshot. Work since the upgrade does not come along, see [Work since the upgrade](/cli/db#work-since-the-upgrade).
+
+<Warning>
+The guard runs in the binary that boots, so it only protects you if the version
+you are rolling back **to** has it. It was added on 2026-07-08; anything older
+boots over a newer schema without a word. Verified against a build from
+2026-07-06: it started, served traffic, and reported nothing. Restoring the
+snapshot is what makes a rollback safe — the guard only catches you when you
+forget.
+</Warning>
+
+## Authoring a migration
+
+**One file per migration.** The registry is the directory
+`internal/database/migrations/` — there is no central list to edit, and that is
+the point: two people adding a migration add two files and cannot conflict.
+
+```
+internal/database/migrations/
+  20260728143000_add_widget_flag.sql
+  post_deploy/
+    20260729091500_backfill_widget_owner.sql
+```
+
+The v1–v169 block stays declared in the `legacyMigrations` slice in
+`migrate.go`. Those numbers are applied in databases nobody controls, so
+rewriting them buys nothing and risks a transcription error in the one part of
+the system that must never drift. The slice also still holds migrations that
+need **Go** rather than SQL — schema discovery at apply time, SQLite table
+rebuilds. Everything expressible as plain SQL is a file.
+
+### Version numbers are timestamps
+
+Versions **v1–v169** were allocated sequentially: the author took the next free
+integer. Everything after that is a **UTC timestamp**, `YYYYMMDDHHMMSS`:
+
+```go
+{version: 20260728143000, name: "add_widget_flag", sql: migrationAddWidgetFlag},
+```
+
+Generate one with:
+
+```bash
+date -u +%Y%m%d%H%M%S
+```
+
+Why the change: with sequential numbers, two branches open at the same time both take the *same* next integer, and neither author can tell. That is not an unlucky edge case — it is the default outcome of ordinary parallel work. Timestamps make a collision require two authors generating a migration in the same second. Rails, Django and Flyway all use this scheme for the same reason.
+
+Rules the build enforces (`internal/database/migrate_version_scheme.go`, and the tests beside it):
+
+- Versions must be **strictly ascending**, which for timestamps means chronological — so **append, never insert**.
+- Nothing new may be added **at or below v169**. That block is closed; those numbers are applied in databases nobody controls.
+- A version above the ceiling must be a plausible `YYYYMMDDHHMMSS` stamp. Writing `{version: 170, …}` out of habit fails the build with an explanation rather than shipping a collision.
+
+## Post-deployment migrations — when a migration would be downtime
+
+Migrations run **before** the server serves anything. That removes the whole
+class of problems GitLab has to solve with online DDL — nothing is contending
+with live queries — but it converts migration duration directly into **upgrade
+downtime**, and that duration scales with the customer's data.
+
+Measured on this schema (`migrate_scaling_test.go`, linear at 20k and 200k
+rows):
+
+| Journal rows | Upgrade cost of the three `journal_entries` rewrites |
+|---|---|
+| 20 000 | ~1 second |
+| 200 000 | ~12 seconds |
+| 1 000 000 | ~1 minute |
+| 10 000 000 | ~10 minutes |
+
+Ten minutes of downtime is what a *successful* customer gets. So a migration
+whose cost grows per row can go in `migrations/post_deploy/` instead, where it
+runs **after** the server starts serving, one batch per transaction:
+
+```
+internal/database/migrations/post_deploy/20260729091500_backfill_widget_owner.sql
+```
+
+The runner re-executes the statement until it stops changing rows, committing
+each pass, so no single transaction holds the write lock for the whole table
+and a restart resumes rather than starting over. The ledger row is written only
+when the backfill finishes — which is what makes an interrupted run safe to
+re-enter.
+
+<Warning>
+This is not a free speed-up. A post-deployment migration has **not** run when
+the new code starts serving, so:
+
+1. The change must be **additive** — add a column, add a table. Never drop or
+   rename something the backfill depends on.
+2. The running code must tolerate the change being **half-applied** for as long
+   as the backfill takes.
+3. The statement must be **idempotent and bounded** — `UPDATE … WHERE col IS
+   NULL LIMIT 500` converges; `SET counter = counter + 1` corrupts.
+
+If any of those is uncomfortable, the migration belongs in the normal lane and
+takes its downtime honestly. Full contract:
+`internal/database/migrations/post_deploy/README.md`.
+</Warning>
+
+Removing a column later is **two releases**, never one: release N adds and
+backfills, release N+1 — once every instance has finished — drops the old
+column in the normal lane. Skipping the gap breaks whoever upgrades slowly.
+
+### Seeing what is outstanding
+
+```bash
+crewship db migration-status --local
+```
+<Note>
+If your CLI is configured for a server (`--server`, `CREWSHIP_SERVER`, a profile, or a previous `crewship login`), `crewship db` refuses to run until you add **`--local`** — it acts on the database file on this host and cannot tell whether that server uses it. See [CLI: db](/cli/db).
+</Note>
+
+
+Reports the schema version and any post-deployment migration still running.
+Reads the local database directly, so it works with the server down.
+
+## Collisions and how to get out of one
+
+Two guards stand between a collision and your data, and they work at different times.
+
+**At review time**, `scripts/lint-migrations` (workflow **Migration Lint**, job "Lint migrations") fingerprints every migration entry — version, name, *and the body of the referenced SQL* — and compares against the PR's base ref. Changing an entry that already exists on `main` fails the check. So a forked schema does not reach `main`.
+
+**At startup**, the collision guard refuses to run when the database has a version applied under a different name than the binary declares:
+
+```
+failed to run migrations: migration version 168 collision: database has
+"account_setup_purpose" applied, code expects "rate_limit_overrides". If you
+are adding a migration, give it a timestamp version (date -u +%Y%m%d%H%M%S)
+instead of reusing this number. If this database is refusing to start after
+running a branch whose migration was renumbered, run `crewship db
+repair-ledger --dry-run` to see the fix — it moves the ledger row without
+touching the schema
+```
+
+<Warning>
+The startup guard is what you hit on a machine that ran a **feature branch** whose migration was later renumbered before merging — the branch's number is already recorded in that database. A pre-migration snapshot does **not** rescue this: it carries the same ledger.
+</Warning>
+
+The repair is `crewship db repair-ledger`:
+
+```bash
+crewship db repair-ledger --dry-run --local   # show the plan, change nothing
+crewship db repair-ledger --local             # apply it, after confirming
+```
+
+It moves the ledger row to the version this binary declares for that migration name. **No schema or table data is touched** — the migration already ran; only the number recording it was wrong. Any version the move frees up is then applied normally on the next start, so nothing is skipped.
+
+It **refuses** when the ledger names a migration the binary does not have at all. That is not a renumbering — the database was migrated by a different Crewship — and the fix there is a newer binary or [`crewship db restore-snapshot`](/guides/upgrades).
+
+Stop `crewshipd` before applying: a running server holds the database open. `--dry-run` is safe either way.
+
+## Restoring from a backup that pre-dates a column
+
+The backup subsystem (`internal/backup/runner.go`) records the migrations applied at backup time. On restore, every migration the **target** has but the **source** lacked runs its `restoreBackfill` hook (when defined) against the freshly-inserted rows — so a restore from a v59 bundle into a v62 server populates the new columns sanely instead of leaving them at the SQL DEFAULT. Pure `ADD COLUMN` migrations that rely on the DB default need no hook; complex ones (e.g. backfilling a JSON column) provide one.
+
+## Related
+
+- [Migration Checklist](/guides/migration-checklist) — what to verify before opening the PR.
+- [Architecture — Schema footprint](/architecture#schema-footprint).
+- [Upgrades](/guides/upgrades) — `crewship db restore-snapshot`, the other half of a bad-migration rollback.
+- [Crew Journal](/guides/crew-journal) — what v52, v55, v60, v61 mean for the audit stream.
+- [Paymaster](/guides/paymaster) — what v62 means for cost accounting.
+- [Episodic memory](/guides/episodic-memory) — what v54 + v55 mean for recall.
+- [Chat & Sessions](/guides/chat-sessions) — what v57–v59 mean for the chat surface.
+
+## 20261222010000 — Dashboard data on by default
+
+`20261222010000_artifact_dashboard_data_default_on` sets the instance default of
+`artifact_dashboard_data` to on, under the same rule as
+`20261105094324`:
+only the untouched seed row changes. A default an administrator ever changed, a
+deleted flag and every workspace override stay as they are. Running the
+statement again changes nothing.
+
+To turn it off after the upgrade, run
+`crewship feature-flag update artifact_dashboard_data --enabled=false`, or
+`crewship feature-flag disable artifact_dashboard_data` for one workspace.
+
+## 20261222060000 — Who set a panel rule
+
+`20261222060000_page_rule_authors` adds `page_rule_authors`: one row per
+`refresh:`, `wake:`, `on_failure:` or `public:` declaration in a page's current
+spec, with the person it acts for, or nobody while it waits for approval, and the
+crew it was set for. An agent is named only for a rule it saved before the
+upgrade. Nothing is backfilled. A rule without a row takes its author from
+`page_versions`, and the next save writes the row. The table rides backups. As
+with every migration, an older binary does not start on the migrated database.
+
+## 20261222140000 — Page webhooks and the issuer's role
+
+`20261222140000_page_webhook_issuer_role` adds
+`page_webhooks.issuer_role_counts`. Webhooks that exist at the upgrade, and those
+restored from an older bundle, get `1` and keep working through their issuer's
+ADMIN or OWNER role. Webhooks issued since get `0`: their issuer has to own the
+page or hold a `produce` grant.
+
+## 20261222141000 — When an agent run ends at the latest
+
+`20261222141000_agent_run_ends` adds `agent_run_ends`: the time limit of each
+run, written when its process starts. Nothing is backfilled. A run that started
+before the upgrade counts by its agent's own limit and 15 minutes. The table
+describes this instance's runs, so it stays out of backups, and old rows are
+removed as new runs start.
+
+## 20261222142000 — Questions about a page after their message is deleted
+
+`20261222142000_page_question_holds` adds `page_question_holds` and two triggers
+that fill it when a chat message or a chat is deleted. It keeps which page a
+question was about, as ids only, because work that came from the question still
+does not change the page. Nothing is backfilled for messages deleted before the
+upgrade. The table rides backups, together with the questions whose message still
+exists; see [Backup & restore](/guides/backup).
+
+## 20261223020000 — Client links to Apps
+
+`20261223020000_artifact_client_links` adds empty tables for people without an
+account who open one App: what they see, who they are, their sign-ins, answers
+and messages, and the IDs of those whose data was erased. The IDs stay on this
+installation, so a restore of an older backup does not bring an erased client
+back. The workspace flag `artifact_client_links` is off. Existing data and
+access do not change.
+
+## 20261223030000 — Agents that add content to an App
+
+`20261223030000_artifact_content_consents` adds two empty tables:
+`artifact_content_consents` (which agent may add entries to which lists of
+which App, who allowed it, and when and why it ended) and `artifact_content_requests` (the
+cards that asked). Triggers end a permission for good when the App changes
+owner, the owner leaves or is restricted, or the agent is deleted or moves to
+another crew, and record it in the audit log. `artifact_run_principals` gets
+the column `approval_expires_at`, empty for existing runs: when the hour of a
+person's approval for a run ends, kept apart from the record of who sent the
+message. Existing data and access do not change.
+
+## 20261224020000 — Photos of an entry
+
+`20261224020000_artifact_entry_photos` adds the empty table
+`artifact_entry_photos`: the cleaned photos of one document of an App's data,
+and who added them. `artifact_data_documents` gets `awaits_show`, `shown_at` and
+`shown_by_user_id`: whether clients of the App may see a document that has or
+had photos. They are empty for existing documents, which stay as visible as
+they are. The files are stored with the
+attached files. A trigger gives up a file when no entry and no version of the
+App uses it; the hourly clean-up then removes it from disk. Existing data does
+not change.
+
+## 20261224030000 — Chats that hold text of clients
+
+`20261224030000_chat_client_text` adds the column `client_text_read_at` to
+`chats`: when an agent first read there what clients of an App wrote, or a row
+of another chat that waits for the App's owner. From then
+on what an agent writes in that chat into an App waits for the App's owner. It is empty for existing chats, also for those where an agent
+read such text before the update.
+
+## 20261224040000 — Public links to Apps
+
+`20261224040000_artifact_public_links` adds to `artifact_client_releases` the
+address of a public link, when it was turned on, and a list of files kept from
+the public until the owner confirms them. All are empty for existing releases. A
+trigger turns the link off for good when the App changes its owner and records
+that in the audit log. The workspace flag `artifact_public_links` is off.
+Existing data and access do not change.
+
+## 20261224050000 — Entries that wait for the App's owner
+
+`20261224050000_artifact_entry_proposals` adds the empty table
+`artifact_entry_proposals`: each text and each photo that an agent proposed for
+an entry of an App and the owner has not decided about, with the run, the chat
+and the person it came from. A row never changes. `artifact_data_documents` gets
+`client_state`, which says whether an entry waits to be shown or the owner hid
+it; it is empty for existing entries, and what the team and clients see of them
+does not change. `artifact_data_collections` gets `version_floor`: a deleted
+entry that comes again goes on from its last version. Deleting an entry deletes
+what waits for it. The trigger that gives up the files of a photo also looks at
+what waits.
+
+## 20261224060000 — What clients see while a change waits
+
+`20261224060000_artifact_entry_approved` adds the empty tables
+`artifact_entry_approved` and `artifact_entry_approved_photos`: the form of an
+entry that its owner approved last, kept only while a later change of it waits.
+Showing or hiding the entry ends it, and deleting the entry deletes it.
+`artifact_data_collections` gets `hidden_from_clients`, 0 for all existing data.
+The views `artifact_client_documents` and `artifact_client_photos` give what
+clients see, for every link and for the preview; what they see of existing
+entries does not change. The files of a photo are given up when no version,
+entry, proposal or approved form names them.
+
+## 20261224100000 — Agent access from chat on by default
+
+`20261224100000_artifact_agent_access_default_on` sets the instance default of
+`artifact_agent_access_modes` to on, under the same rule as
+`20261105094324`: only the untouched seed row changes. A default an
+administrator ever changed, a deleted flag and every workspace override stay as
+they are. Running the statement again changes nothing.
+
+### What changes for agents
+
+Nobody has to do anything for this to take effect. In a workspace where the flag
+was off:
+
+- **Existing grants to agents start to apply.** With a live `read`, `propose` or
+  `write` grant, an agent reads the artifact in chat. The person it works for
+  must be able to read it too, as an ordinary member.
+- **Schedules, routines and webhooks get nothing new.** The default opens chat
+  only. A run without a person reaches artifacts only in a workspace that turned
+  the flag on itself. See
+  [Runs without a person](#runs-without-a-person) below.
+- **Folders opened to a crew's agents apply again.** Only a workspace that had
+  the flag on earlier can have one, and a folder never lets an agent write.
+- **Every crew may create artifacts from chat**, at most 25 in one run, where the
+  workspace never saved an artifact policy. A saved policy decides as before.
+- **An attached App or Design is read only.** The agent changes what it created in
+  that chat, or what a person gave it through "edit with agent".
+
+### Check before you upgrade
+
+Run these as a workspace OWNER or ADMIN, once per workspace. The second and third
+need `jq`.
+
+See whether the default will change here. `DEFAULT` off and `WORKSPACE` inherit
+mean that it will, unless an administrator changed the default before:
+
+```bash
+crewship feature-flag list
+```
+
+List the agents with a live grant:
+
+```bash
+for page in $(crewship page list --test-items include --format quiet); do
+  crewship page grants "$page" --format json | jq -r '.page as $page | .grants[]?
+    | select(.subject_type == "agent" and .live and .level != "produce")
+    | [$page, .subject, .level, .granted_by] | @tsv'
+done
+```
+
+List the folders open to agents:
+
+```bash
+for folder in $(crewship page folder list --format quiet); do
+  crewship page folder acl "$folder" --format json | jq -r \
+    'select((.agent_access // "none") != "none") | [.folder, .agent_access] | @tsv'
+done
+```
+
+Look at the `write` rows first. Take back what you do not want:
+
+```bash
+crewship page revoke <page> --agent <agent> --level write
+crewship page folder agent-access <folder> --level none
+```
+
+The lists hold only what your account can see. Other people's Personal artifacts
+are not in them.
+
+### Keep it off, or turn it off
+
+Both commands work before and after the upgrade, and the migration respects both.
+Turning it off removes the access of running agents at their next call. Grants
+stay stored.
+
+```bash
+# One workspace (OWNER or ADMIN)
+crewship feature-flag disable artifact_agent_access_modes
+
+# Every workspace without its own choice (instance administrator)
+crewship feature-flag update artifact_agent_access_modes --enabled=false
+```
+
+**Turning the flag off does not let you go back to an earlier version.** That
+version refuses to start on a migrated database. First restore the copy made
+before the upgrade, as described in [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade). The restored
+database also has the flag as it was before the upgrade.
+
+To keep it on for some crews only, save an
+[artifact policy](/cli/workspace#crewship-workspace-artifact-policy-set). Saving
+one also starts the limit of pages per crew and hour.
+
+### Runs without a person
+
+To let schedules, routines and webhooks use artifacts too, turn the flag on in
+the workspace itself (OWNER or ADMIN), even where the default is already on:
+
+```bash
+crewship feature-flag enable artifact_agent_access_modes
+```
+
+Then, for each artifact:
+
+- the agent needs its own live grant, or a folder open to its crew's agents.
+  Only a `write` grant from the artifact's owner lets a run change it. Personal
+  artifacts are never reached;
+- a routine somebody started also needs that person's own access, **Edit** for a
+  change;
+- a schedule needs the same from the person who saved it. They must still be the
+  same member, a MANAGER or above and in good standing. An unknown author, or an
+  agent, vouches for nothing;
+- a schedule also needs to run what that person saved. A change of the routine, of
+  an agent in its steps or of a routine it calls, or of the agent the schedule is
+  set on, stops it until a person saves the schedule again;
+- a webhook's run only reads, and needs the same from the person who issued the
+  agent's webhook secret or last confirmed it;
+- such a run reads no memory, neither the agent's nor the crew's.
+
+Only a workspace that turned the flag on itself before the upgrade keeps these
+runs. Where an administrator turned on the instance default instead, they stop
+reaching artifacts until the workspace turns the flag on itself.
+
+The rules for schedules and webhooks are new for those workspaces too. The next
+migration, `20261224110000_agent_schedule_author`, records who saved the schedule
+set on an agent itself, what each schedule was saved with, and who issued an
+agent's webhook secret. Nothing is known about older ones, routine schedules
+included: they go on running, without artifacts, until a person vouches for them:
+
+- a schedule on an agent: save its time or prompt again (below);
+- a routine's schedule: `crewship routine schedules update <id> --cron "0 9 * * *"`,
+  which takes a workspace OWNER or ADMIN. A MANAGER cannot update one and creates
+  a new schedule instead (#5411);
+- an agent's webhook: `crewship agent confirm-webhook-secret <agent>`. The secret
+  stays the same and the sender changes nothing.
+
+`crewship agent get <agent>` and the agent's **Triggers** in the app say when a
+schedule or webhook reaches no artifacts. For example:
+
+```bash
+crewship agent update <agent> --schedule-cron "0 9 * * *"
+```
+
+### Worth knowing
+
+- **A policy saved while the flag was off starts to limit pages.** It holds a
+  limit of pages per crew and hour, 20 unless somebody changed it, and that limit
+  applies once the flag is on. Check it with `crewship workspace artifact-policy
+  show` and raise it with `--crew-hourly-page-limit` if your crews make more.
+
+- **Word and Sheet with agents turned off.** An instance administrator who turned
+  the flag's default on by hand, and has agents in Word and Sheet turned off,
+  loses Craft documents in chat. They come back only when an administrator turns agents on again
+  (`crewship admin instance applications enable agents`).
+  A workspace's own choice does not bring them back.
+- **Administrators.** A chat run of a workspace OWNER or ADMIN no longer finds
+  somebody else's Design that they see only through their role. It gets `404`,
+  where it could read the Design before.
+- **Withdrawn consent.** A run whose consent was withdrawn gets `404` instead of
+  `403`. Check any script that waits for `403`.
+- **Limits shown before a policy is saved.** `crewship workspace artifact-policy
+  show` and `GET` at version 0 print 25, 50 and 20. The last one, pages per crew
+  and hour, applies only after a policy is saved.

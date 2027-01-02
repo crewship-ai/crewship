@@ -1,0 +1,1 @@
+- **Several chat files opened at once all open.** When a person, or a whole team, opened more files from a chat than the server prepares at one time, the last one stayed a preview with a message about a draft that did not exist. The page now says that the document will open in a moment and opens it by itself. If the server stays busy, it offers Try again.

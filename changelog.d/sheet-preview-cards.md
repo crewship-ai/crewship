@@ -1,0 +1,1 @@
+- **Sheet cards show the first cells of the Sheet.** In the Artifacts gallery, in the detail under a list row and on the Sheet card in a chat. A card asks for its preview only once it is on the screen, and keeps its size and icon while the preview is being made or when there is none.

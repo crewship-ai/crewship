@@ -1,0 +1,273 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js
+.next/
+out/
+web/out/
+# …except one tracked placeholder. `web/embed.go` declares
+# `//go:embed all:out`, which is a COMPILE-TIME requirement: with no
+# `web/out/` on disk every `go build`/`go test` in a fresh clone or
+# `git worktree add` dies with "pattern all:out: no matching files
+# found" before it reaches the change under test (#1567). Keeping one
+# tracked file in there makes the directory always exist.
+#
+# Three lines, not one `!`: git never descends into an excluded
+# directory, so a file inside it cannot be re-included until the
+# directory itself is un-excluded. Un-exclude `web/out/`, re-exclude
+# its contents, then carve out the placeholder. Verify any edit here
+# with `git check-ignore -v web/out/.placeholder.html` (must print
+# nothing) and `git check-ignore -v web/out/index.html` (must print
+# the `web/out/*` rule).
+!web/out/
+web/out/*
+!web/out/.placeholder.html
+build/
+dist/
+next-env.d.ts
+
+# dev.sh frontend-rebuild marker (mtime-only, no content)
+.web-build-marker
+
+# TypeScript build cache
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+*.env
+!/.env.example
+!/.env.production
+!e2e/preview-profiles/dev2.env
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/
+test-results/
+playwright-report/
+blob-report/
+# JSON reporter output of playwright.nightly.config.ts — the nightly-e2e
+# workflow reads it in-job; it is never committed.
+playwright-nightly-report.json
+
+# Prisma
+lib/generated/
+
+# SQLite
+*.db
+# …and the migration backups the server writes beside it. `*.db` does not
+# match a name ending in `.bak`, so a `git add -A` after running a server
+# from the repo root swept 27 MB of real developer databases — users,
+# credentials, chat history — into a commit.
+*.db.bak
+*.db.*.bak
+crewship.db.pre-migrate-*
+*.sqlite
+*.sqlite3
+
+# Pre-migration snapshots. internal/database/backup_pre_migrate.go writes
+# "<db>.pre-migrate-v<from>-to-v<to>-<ts>.bak" next to the database, which on
+# a dev clone is this directory. The suffix is .bak, not .db, so the rules
+# above never covered it — one snapshot reached main at 7.5 MB before anyone
+# noticed.
+*.bak
+
+# Go
+/crewship
+# `go build ./examples/pages/ping-go` with no -o writes the binary here, named
+# after its package directory. One did, a `git add -A` swept it in, and 8.5 MB
+# of ELF reached main carrying every Go stdlib CVE compiled into it — which is
+# what the high-severity code-scanning alerts on /ping-go were.
+/ping-go
+/crewshipd
+/crewship-sidecar
+/crewship-agent-cli
+# `go build ./scripts/<tool>` with no -o drops the binary in the repo root
+# named after its directory. That is how a 3.2 MB Mach-O arm64 executable
+# reached main in #1480 — an enumerated list only covers the binaries someone
+# remembered. Ignore every root-level build output for the tools under
+# scripts/ instead.
+#
+# That last sentence was the right conclusion and it was never carried out:
+# the list below stayed at two entries, and a third binary — 10.5 MB of
+# docs-surface-check — reached main the same way in #2123. The list is now
+# complete against every `package main` under cmd/ and scripts/, and
+# scripts/no-root-binaries.sh fails the build if a compiled file is ever
+# committed at the root again, because the next tool added here will not
+# remember to update this list either.
+/agents-invariants
+/docker-api-surface
+/docs-inventory
+/docs-surface-check
+/gen-openapi
+/lint-migrations
+/lint-tsformat
+/memory-retrieval-bench
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Air (Go hot-reload)
+tmp/
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+
+# Misc
+*.pem
+*.key
+# …but PUBLIC certificates (no keys) that the self-update signature gate
+# embeds and tests against are tracked deliberately:
+!internal/update/fulcio_v1.crt.pem
+!internal/update/fulcio_intermediate_v1.crt.pem
+!internal/update/testdata/real_checksums.txt.pem
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+data/
+# Operator-owned restricted runtime state can contain private scoped input.
+restricted-runtime/
+restricted-native-runtime/
+# …but the models.dev snapshot under internal/modelcatalog/data/ is tracked
+# deliberately: go:embed resolves it at compile time, so an untracked file
+# means the whole server and CLI fail to build on a fresh clone and in CI.
+!internal/modelcatalog/data/
+internal/orchestrator/data/
+/entrypoint.sh
+coverage_log.md
+
+# Internal — not for public repo (Mintlify is the canonical docs source)
+CLAUDE.md
+internal-docs/
+
+# Assistant-local configuration, prompts, research and session state stay private.
+# No allow-exceptions: repository-wide contributor rules live in AGENTS.md.
+/.claude
+/.codex
+/.cursor
+/CODEX.md
+/GEMINI.md
+/.github/copilot-instructions.md
+# Also exclude the optional private-context symlink (a trailing slash matches
+# directories only). The private checkout itself lives outside this tree.
+/internal-docs
+
+# Local mockups / audit artifacts (kept untracked per user preference)
+audit-final/
+mockups/
+.pentest-*/
+audit/
+
+# Byte-compiled Python from the api-contract harness (summary.py and its
+# test are run directly, so nothing else creates these).
+__pycache__/
+
+# Schemathesis drops a per-project cache directory in the working dir when
+# scripts/api-contract/run.sh is run from the repo root (the toml's
+# in-memory example database does not cover it). Build artifact, not input.
+.schemathesis/
+api-contract-artifacts/
+
+# The API/CLI inventory report is derived, not authored: `docs-inventory`
+# rewrites both files from the router table and the cobra tree on every run,
+# so the committed copy carried no information the generator could not
+# reproduce — and it changed on every pull request that touched a command.
+#
+# That made it conflict with itself. Across one five-PR batch it was the only
+# conflicting file in four of them, and in the fifth it conflicted twice: each
+# merge to main regenerated it, which re-conflicted every branch still open.
+# Resolving it always meant discarding both sides and re-running the generator,
+# which is the definition of a build artifact.
+#
+# Nothing reads the committed copy. CI runs `go run ./scripts/docs-inventory
+# -strict` (ci.yml, the "API and CLI documentation is complete" step), which
+# regenerates and then gates on the result, so the report is still verified on
+# every PR — it is simply no longer stored. `make docs-inventory` writes it
+# locally when you want to read it.
+docs/prd/reports/release-1-0-api-cli-inventory.json
+docs/prd/reports/release-1-0-api-cli-inventory.md
+
+# a symlinked node_modules (a worktree borrowing the main clone's) is not a directory, so `node_modules/` above does not match it
+/node_modules
+/tools/docs-service/node_modules
+
+# Local PDF.js runtime assets generated by pnpm dev/build
+/public/pdfjs/
+
+# Local CI timing evidence
+.ci-results/
+
+# Local Python CI helper bytecode
+__pycache__/
+
+# Dated execution reports are private. Preserve the public regression source
+# fixture and the explanation of locally generated inventory output.
+/docs/prd/reports/*
+!/docs/prd/reports/README.md
+!/docs/prd/reports/codex-review-work-regressions-2026-09-11.go.txt
+/public/design/
+
+# Worktrees may place build output on separate storage through symlinks.
+# Match the root entries themselves as well as ordinary directories.
+/.next
+/out
+
+# Local chat worker bundles are generated before Next dev/build.
+/public/chat-workers/
+
+# Source-pinned optional Mooring release artifacts.
+/internal/mooringassets/embedded/generated/
+/public/mooring-sdk/generated/
+
+# Generated diagnostics and local workstation output.
+*.log.*
+*.har
+*.pcap
+*.pcapng
+*.webm
+trace.zip
+/logs/
+/captures/
+/screenshots/
+/.orca
+/.orca-*/
+/.playwright-cli/
+/.playwright-mcp/
+/playwright/.auth/
+/playwright-*-report.json
+/*-test-results/
+/prd-acceptance-results/
+/craft-gate-results/
+/harbor2-reports/
+/.ci-api-template/
+/.ci-api-profile/
+/.playwright/
+/test-output/
+/artifacts/
+/output/
