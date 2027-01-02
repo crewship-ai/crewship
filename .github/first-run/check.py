@@ -283,6 +283,12 @@ def restart_issue():
     log('issue: record', json.dumps(js('issue', 'get', n))[:900])
     for line in sh("sudo journalctl -u crewship --no-pager -o cat | grep -E 'assignment|dispatch|outcome|lead|review|interrupted|attempt' | grep -v ensure | tail -25").splitlines(): log('issue: restart log', line[:600])
     log('issue: command started', inside('wc -l < /tmp/count-i'), 'times before anybody restarted it; agent runs over', at, 's after the restart, work ended', ended, 's after it')
+    starts = inside('wc -l < /tmp/count-i').strip(); result('issue: command ran once', starts == '1', 'started %s times' % starts)
+    rr = js('issue', 'runs', n); rr = rr if isinstance(rr, list) else (rr or {}).get('runs') or (rr or {}).get('items') or []
+    result('issue: no lead review', len(rr) == 1, 'runs: %r' % [(x.get('agent_slug') or x.get('agent_name') or x.get('agent_id'), x.get('status'), x.get('exit_code'), x.get('origin'), (x.get('error_message') or x.get('error') or '')[:160]) for x in rr])
+    cc = js('issue', 'comments', n); cc = cc if isinstance(cc, list) else (cc or {}).get('comments') or (cc or {}).get('items') or []
+    result('issue: failed with one comment', status() == 'FAILED' and len(cc) == 1, 'issue=%s comments=%d' % (status(), len(cc)))
+    for line in sh("sudo journalctl -u crewship --no-pager -o cat | grep -iE 'exit.?(code|status)|signal|exited' | tail -12").splitlines(): log('issue: exit log', line[:500])
     if at is None:
         for act in ('stop', 'start'): log('issue: crew', act, cli('crew', act, 'first', js=False)[1][-300:])
         freed = wait(lambda: not running(), 90, 2); rc, out = send('one', new_chat('one'), 'SAY<<AFTER-CREW-STOP>>')
