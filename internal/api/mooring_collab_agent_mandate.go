@@ -74,7 +74,7 @@ type collaborationAgentMandateBinding struct {
 	task             collaborationAgentTaskBinding
 	attempt          collaborationAgentAttemptBinding
 	credentialSHA256 [32]byte
-	expiresAt        time.Time
+	expiresAt        time.Time // of the run's access; the sign-in is checked again at every use
 }
 
 // Pending handles stay in the trusted host producer, never serialized in work
@@ -119,6 +119,11 @@ type collaborationAgentPageAccess struct {
 	credentialBinding              [32]byte
 	intent                         string
 	allowPartial                   bool
+	// admittedUntil is the end of the task's own access. It leaves out the run's
+	// current lease, which the server keeps renewing, and the end of the person's
+	// session, which the run may outlive: every decision reads both as they are
+	// then. What outlives one call is held with it.
+	admittedUntil time.Time
 }
 
 // This default-off registry is deliberately absent from PageHandler routes.
@@ -132,7 +137,7 @@ type collaborationAgentMandateStore struct {
 	clock       mooring.OwnerClock
 	fence       *collaborationIngressFence
 	workSeal    *collaborationAgentWorkSeal
-	ttl         time.Duration
+	ttl         time.Duration // 0: no limit of its own
 	capacity    int
 	incarnation string
 	pending     map[string]collaborationAgentPendingEntry
@@ -144,7 +149,7 @@ func newCollaborationAgentMandateStore(h *PageHandler, enabled bool, fence *coll
 	if !enabled {
 		return s, nil
 	}
-	if h == nil || h.db == nil || h.artifactMasterToken == "" || fence == nil || clock == nil || ttl <= 0 || ttl > time.Hour || capacity < 1 || capacity > 5000 {
+	if h == nil || h.db == nil || h.artifactMasterToken == "" || fence == nil || clock == nil || ttl < 0 || ttl > time.Hour || capacity < 1 || capacity > 5000 {
 		return nil, errCollaborationAgentAccess
 	}
 	incarnation, e := collaborationAgentRandomID()
@@ -175,6 +180,36 @@ func (s *collaborationAgentMandateStore) now() (string, int64, error) {
 		return "", 0, errCollaborationAgentAccess
 	}
 	return boot, int64(tick), nil
+}
+
+// until is the last moment of a task accepted at tick.
+func (s *collaborationAgentMandateStore) until(tick int64) int64 {
+	if s.ttl == 0 {
+		return math.MaxInt64
+	}
+	return tick + int64(s.ttl)
+}
+
+// makeRoomLocked forgets tasks whose work has ended or that nobody can continue,
+// so that only waiting and working ones use up the room. Nothing else would
+// without a time limit. Such a task has no access any more: every check reads
+// its work item.
+func (s *collaborationAgentMandateStore) makeRoomLocked(ctx context.Context, tx *sql.Tx) {
+	over := func(work string) bool {
+		var over bool
+		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM work_items WHERE id=? AND state IN ('queued','retry_wait','waiting','starting','running'))`, work).Scan(&over)
+		return err == nil && over
+	}
+	for id, e := range s.pending {
+		if over(e.task.work.workID) {
+			delete(s.pending, id)
+		}
+	}
+	for id, e := range s.attached {
+		if over(e.binding.attempt.workID) {
+			delete(s.attached, id)
+		}
+	}
 }
 
 func (s *collaborationAgentMandateStore) pruneLocked(boot string, tick int64) {
@@ -318,11 +353,10 @@ func (s *collaborationAgentMandateStore) AttachConfirmedAttempt(ctx context.Cont
 	if e != nil || bootNow != boot || tickNow >= entry.expiresTick {
 		return "", errCollaborationAgentAccess
 	}
-	horizon := collaborationAgentEarlier(proof.credentialExpiry, principalExpiry)
-	if !horizon.IsZero() && !time.Now().Before(horizon) {
+	if horizon := collaborationAgentEarlier(proof.credentialExpiry, principalExpiry); !horizon.IsZero() && !time.Now().Before(horizon) {
 		return "", errCollaborationAgentAccess
 	}
-	binding := collaborationAgentMandateBinding{task: entry.task, attempt: a, credentialSHA256: sha256.Sum256([]byte(expected)), expiresAt: horizon}
+	binding := collaborationAgentMandateBinding{task: entry.task, attempt: a, credentialSHA256: sha256.Sum256([]byte(expected)), expiresAt: principalExpiry}
 	// Instance namespace is opaque; even an accidental random-ID collision
 	// cannot make an old instance's mandate name a new registry's record.
 	handle := s.incarnation + id
@@ -392,16 +426,16 @@ func (s *collaborationAgentMandateStore) Check(r *http.Request, tx *sql.Tx, hand
 	if e != nil || bootNow != boot || tickNow >= entry.expiresTick {
 		return result, errCollaborationAgentAccess
 	}
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, entry.binding.expiresAt)
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, principalExpiry)
+	admittedUntil := collaborationAgentEarlier(entry.binding.expiresAt, principalExpiry)
+	admittedUntil = collaborationAgentEarlier(admittedUntil, time.Now().Add(time.Duration(entry.expiresTick-tickNow)))
+	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, admittedUntil)
 	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, leaseExpiry)
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, time.Now().Add(time.Duration(entry.expiresTick-tickNow)))
 	if !time.Now().Before(page.credentialExpiry) {
 		return result, errCollaborationAgentAccess
 	}
 	deliveryPermission := page.permissionVersion
 	page.permissionVersion = entry.binding.task.permissionVersion // immutable original metadata
-	result = collaborationAgentPageAccess{authorVector: entry.binding.task.authorVector, currentDeliveryPermission: deliveryPermission, collaborationHumanPageAccess: page, agentID: a.agentID, crewID: a.crewID, runID: a.runID, workID: a.workID, attempt: a.attempt, generation: a.generation, store: s, mandateRef: handle, credentialBinding: entry.binding.credentialSHA256, intent: intent, allowPartial: entry.binding.task.allowPartial}
+	result = collaborationAgentPageAccess{authorVector: entry.binding.task.authorVector, currentDeliveryPermission: deliveryPermission, collaborationHumanPageAccess: page, agentID: a.agentID, crewID: a.crewID, runID: a.runID, workID: a.workID, attempt: a.attempt, generation: a.generation, store: s, mandateRef: handle, credentialBinding: entry.binding.credentialSHA256, intent: intent, allowPartial: entry.binding.task.allowPartial, admittedUntil: admittedUntil}
 	return result, nil
 }
 

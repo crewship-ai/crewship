@@ -209,7 +209,7 @@ func (rt *craftNativeAgentRuntime) Run(ctx context.Context, a dispatch.Assignmen
 	if documentTools {
 		prompt = craftAgentTaskPrompt(g)
 	}
-	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{ChatID: g.Original.ChatID, ContainerID: use.ContainerID(), UserMessage: prompt, LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs, MemoryMB: info.MemoryMB, CPUs: info.CPUs, MaxTurns: orchestrator.RoutineMaxTurns}).WithStrictContentPrivacy()
+	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{ChatID: g.Original.ChatID, ContainerID: use.ContainerID(), UserMessage: prompt, LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs, MemoryMB: info.MemoryMB, CPUs: info.CPUs}).WithStrictContentPrivacy()
 	req.RunID, req.RuntimeUse = a.RunID, use
 	if documentTools {
 		req, err = req.WithCraftAgentTools()

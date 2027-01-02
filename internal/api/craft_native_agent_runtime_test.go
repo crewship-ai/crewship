@@ -39,6 +39,9 @@ type nativeAgentRuntimeRunner struct {
 
 func (r *nativeAgentRuntimeRunner) RunAgent(ctx context.Context, req orchestrator.AgentRunRequest, handler orchestrator.EventHandler) error {
 	r.run = req.RunID
+	if req.MaxTurns != 0 {
+		return fmt.Errorf("the task ends after %d steps", req.MaxTurns)
+	}
 	if handler == nil {
 		return errors.New("the agent's answer reaches nobody")
 	}

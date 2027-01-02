@@ -58,15 +58,18 @@ func (d *collaborationAgentTaskDispatcher) Produce(ctx context.Context, key moor
 	defer release()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.pruneLocked()
-	if len(d.entries) >= s.capacity {
-		return result, errCollaborationAgentAccess
-	}
 	tx, err := d.writer(ctx)
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
+	s.mu.Lock()
+	s.makeRoomLocked(ctx, tx)
+	s.mu.Unlock()
+	d.pruneLocked()
+	if len(d.entries) >= s.capacity {
+		return result, errCollaborationAgentAccess
+	}
 	// The explicit action belongs to one original message and one Doc. SQL is
 	// used only to refuse a duplicate launch; a row never reconstructs the
 	// original pending mandate after a controller restart or retirement.
@@ -198,7 +201,11 @@ func (d *collaborationAgentTaskDispatcher) checkAssignment(ctx context.Context, 
 	if err != nil || current != w || a.Item.InputJSON != input || hex.EncodeToString(digest[:]) != w.inputSHA256 || class != "chat" || state != "starting" || generation != a.Generation || attempt != int64(a.Attempt) || ended.Valid || terminal.Valid {
 		return errCollaborationAgentAccess
 	}
-	for _, timestamp := range []string{lease, deadline.String} {
+	limits := []string{lease}
+	if deadline.Valid {
+		limits = append(limits, deadline.String)
+	}
+	for _, timestamp := range limits {
 		limit, e := time.Parse(time.RFC3339Nano, timestamp)
 		if e != nil || !time.Now().Before(limit) {
 			return errCollaborationAgentAccess
@@ -210,7 +217,8 @@ func (d *collaborationAgentTaskDispatcher) checkAssignment(ctx context.Context, 
 	if err != nil || currentReceipt == nil || *currentReceipt != receipt {
 		return errCollaborationAgentAccess
 	}
-	proof, err := s.pages.authorizeCollaborationPageSubject(ctx, tx, entry.task.key, entry.task.intent, entry.task.originalCredential)
+	source := entry.task.originalCredential
+	proof, err := s.pages.authorizeCollaborationPageSubject(withSessionSignIn(ctx, source), tx, entry.task.key, entry.task.intent, source)
 	write, valid := collaborationAgentIntent(entry.task.intent)
 	pageCtx := context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	if err != nil || !valid || proof.record == nil || proof.record.PrivateAudience || proof.permissionVersion != entry.task.permissionVersion || proof.memberID != entry.task.memberID || proof.memberRevision != entry.task.memberRevision || !s.pages.artifactAgentPolicyAllows(pageCtx, w.workspaceID, w.crewID) || !collaborationAgentGrantAllows(pageCtx, s.pages, w.workspaceID, proof.record, w.agentID, write) {
