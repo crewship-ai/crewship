@@ -243,6 +243,44 @@ func TestLongChatRunAfterItsSessionExpired(t *testing.T) {
 	}
 }
 
+// A person who changes the password stays signed in on that device, and so does
+// the work started from it. Work from another device ends, and a reset ends all.
+func TestLongChatRunAfterANewPassword(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keep  string
+		works bool
+	}{
+		"changed on this device":    {keep: "original-session", works: true},
+		"changed on another device": {keep: "current-session"},
+		"reset":                     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCraftCreateRig(t, workingAndWaited(t))
+			page := r.create(t, "word", "Nabídka", "", "before").PageID
+			if tc.keep == "current-session" {
+				mustExec(t, r.db, `INSERT INTO user_sessions(id,user_id,expires_at) VALUES('current-session',?,?)`, r.a.HumanUserID, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			}
+			tx, err := r.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(t.Context(), `UPDATE users SET hashed_password='another' WHERE id=?`, r.a.HumanUserID); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := sessions.NewDBStore(r.db).RevokeOthersTx(t.Context(), tx, r.a.HumanUserID, tc.keep, sessions.ReasonPasswordChange); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if w := r.write(r.a.RunID, page, 1, "after"); (w.Code == 200) != tc.works {
+				t.Fatalf("after: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 // An administrator may set a limit for the instance; there is none by default.
 func TestInstanceLimitOfARun(t *testing.T) {
 	for name, tc := range map[string]struct {
