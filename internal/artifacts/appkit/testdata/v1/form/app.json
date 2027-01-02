@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "title": "Site visits",
+  "theme": { "style": "clean" },
+  "screens": [{
+    "id": "visits", "title": "Visits",
+    "blocks": [
+      { "id": "columns", "type": "columns", "columns": [
+        { "blocks": [
+          { "id": "new-visit", "type": "form", "title": "New visit", "collection": "visits", "submit": "Save visit",
+            "fields": [
+              { "name": "house", "label": "House", "kind": "choice", "required": true, "options": ["Lake", "Forest"] },
+              { "name": "day", "label": "Day", "kind": "date", "required": true },
+              { "name": "people", "label": "People", "kind": "number" },
+              { "name": "visitor", "label": "Visitor", "kind": "text", "required": false },
+              { "name": "note", "label": "Note", "kind": "long_text" },
+              { "name": "done", "label": "Finished", "kind": "yes_no" }] }] },
+        { "blocks": [
+          { "id": "list", "type": "table", "title": "All visits", "source": { "collection": "visits", "sort": "-sent_at" },
+            "columns": [{ "field": "house", "label": "House" }, { "field": "note", "label": "Note" },
+                        { "field": "sent_at", "label": "Sent", "format": "datetime" }] }] }
+      ] },
+      { "id": "short", "type": "form", "title": "Short", "collection": "visits", "fields": [{ "name": "note", "label": "Note", "kind": "text" }] }
+    ]
+  }]
+}

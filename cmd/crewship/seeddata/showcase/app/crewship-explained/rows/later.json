@@ -1,0 +1,65 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Several people typing in one Sheet at once",
+        "why": "No waiting for the other person",
+        "today": "Hand over editing with one press"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "Budgets for paid models",
+        "why": "A crew stops before it spends too much",
+        "today": "Watch costs, and set a limit at your model provider"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "what": "Scripts that send data all day and restart by themselves",
+        "why": "Live pages without looking after a script",
+        "today": "Start the script yourself, or use a routine"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "what": "Separate networks for crews",
+        "why": "Crews of different customers on one server",
+        "today": "Use one server for each customer"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "what": "More servers working as one",
+        "why": "Room for more crews at once",
+        "today": "One stronger server"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "what": "PostgreSQL",
+        "why": "For companies that already look after it",
+        "today": "SQLite, which needs no care"
+      }
+    }
+  ]
+}

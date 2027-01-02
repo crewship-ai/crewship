@@ -1,0 +1,1 @@
+- **Copies from the CAD and FigCraft editors are downloaded.** Exports and **Save As** no longer become a new version of the document you have open.

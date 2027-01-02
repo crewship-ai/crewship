@@ -1,0 +1,1 @@
+- **Opening a Sheet right after closing it works on the first press.** For a moment after a Sheet closed, pressing Open did nothing and said nothing, because the closed Sheet still held it back.

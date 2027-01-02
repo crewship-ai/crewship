@@ -1,0 +1,1 @@
+- **Upgrade checks and doctor setup-links identify the same configured owner as the server.** An exact email match takes precedence. An ambiguous address no longer makes several accounts appear to be administrators.

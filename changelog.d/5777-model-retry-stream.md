@@ -1,0 +1,1 @@
+- A chat reply no longer stays on "Working on it…" after the agent retried the model API and then failed; the error and the end of the run now show without a reload.

@@ -1,0 +1,1 @@
+- **A connection failure could make a document look restricted or hide the agent edit setting without explanation.** Chat now offers separate retries for opening the document and checking agent access.

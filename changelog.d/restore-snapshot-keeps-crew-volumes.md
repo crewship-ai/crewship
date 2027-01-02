@@ -1,0 +1,1 @@
+- **Going back to a pre-upgrade snapshot does not lose the volumes of newer crews.** The older server deletes the home and tools volumes of crews that its database does not have. `crewship db restore-snapshot` now lists them and stops until a container outside of Crewship keeps each one. It prints the commands, and it stops too when Docker or Podman cannot be asked.

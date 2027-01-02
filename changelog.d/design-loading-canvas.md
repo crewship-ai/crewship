@@ -1,0 +1,1 @@
+- **A Design that is still loading no longer looks empty.** The canvas says that it is loading, and Continue in a new Design waits for it, so the copy is not missing what had not arrived. If the connection closed before that, it says why and what to do.

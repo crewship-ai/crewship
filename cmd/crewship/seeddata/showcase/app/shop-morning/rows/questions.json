@@ -1,0 +1,38 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "customer": "Anna",
+        "question": "Does the lamp work with a smart bulb?",
+        "answer": "Yes, any bulb with an E27 socket up to 9 W.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "customer": "Petr",
+        "question": "How long can I return a shelf?",
+        "answer": "30 days, if it is unused.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "customer": "Lucie",
+        "question": "Is the cushion washable?",
+        "answer": "The cover is, at 30 degrees.",
+        "state": "Sent"
+      }
+    }
+  ]
+}

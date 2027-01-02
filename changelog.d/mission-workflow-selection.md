@@ -1,0 +1,1 @@
+- **Mission creation in the CLI lacked the workflow template picker available in the app.** Use `crewship mission template list` and `get` to inspect workflows, then pass the template ID to `mission create --template`.

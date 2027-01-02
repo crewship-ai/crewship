@@ -1,0 +1,17 @@
+{
+  "id": "skills",
+  "tests": [
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestArtifactSkillReleaseReachesEveryCLIDiscoveryFile"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestDispatchToolCallObservers_FiresSkillObserver"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestPostUpdateSkillInvocation"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+- **The artifact library opens on previews.** Every kind has its own drawing, a Sheet shows its first cells and an App its first page. The guide and the row of kinds filter the library. List and Table stay one press away.

@@ -1,0 +1,1 @@
+- **The Artifacts library opens faster on a slow connection.** It loads its own code first and the editors, the open artifact and the New dialogs after the list is on screen. If that later part cannot be loaded, the app says so and offers another try.

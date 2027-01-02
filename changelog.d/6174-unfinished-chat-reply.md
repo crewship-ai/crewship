@@ -1,0 +1,1 @@
+- **A reply without a proper ending could block its chat for good.** When an agent ended without finishing its reply, the chat kept refusing new messages even after the agent's container had stopped. Once the container has stopped, failed or is gone, the reply is now marked as failed and you can send another message. Its partial output is kept.

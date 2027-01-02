@@ -1,0 +1,1 @@
+- **A workspace administrator without Edit was offered Publish and Withdraw on a Page, and both were then refused.** `can_publish` looked only at ownership or administration, while the server also requires Edit. It now reports what the server will accept, so the buttons appear only for people who can use them.

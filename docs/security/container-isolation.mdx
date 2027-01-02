@@ -1,0 +1,751 @@
+---
+title: "Container Isolation"
+description: "How Crewship isolates agents using UID boundaries, capability dropping, network policies, and the sidecar proxy."
+icon: "shield"
+stability: stable
+tag: Stable
+---
+
+# Container Isolation
+
+Crewship uses multiple layers of isolation to prevent agents from accessing unauthorized resources, exfiltrating data, or interfering with other agents.
+
+## Isolation Layers
+
+```
++-----------------------------------------------------------+
+| Layer 5: Keeper (AI-powered credential gating)            |
++-----------------------------------------------------------+
+| Layer 4: Network Policy (free/restricted domain filtering)|
++-----------------------------------------------------------+
+| Layer 3: Sidecar Proxy (credential injection, scrubbing)  |
++-----------------------------------------------------------+
+| Layer 2: UID Boundary (agent=1001, sidecar=1002)          |
++-----------------------------------------------------------+
+| Layer 1: Container Runtime (Docker, gVisor, Kata, Sysbox) |
++-----------------------------------------------------------+
+```
+
+## UID Security Boundary
+
+Two fixed UIDs enforce a privilege boundary inside each container:
+
+| UID | Process | Access |
+|-----|---------|--------|
+| **1001** | Agent process (Claude Code, etc.) | Code execution, file I/O, HTTP via proxy |
+| **1002** | Sidecar proxy | Credential store, IPC token, network control |
+
+<Warning>
+  The UID assignments (1001 for agent, 1002 for sidecar) are a security boundary in the
+  standard runtime image. The exec paths no longer hardcode them, though: when crewshipd
+  runs a command in a container (Keeper `/execute`, provider `Exec`), it resolves the
+  container's actual configured run-as user via `ContainerInspect` and **fails closed** —
+  refusing to exec — if that user is empty, undeterminable, or privileged (root uid, root
+  gid, or a root alias). A custom base image with a different non-root uid (e.g.
+  `2000:2000`) works automatically; a root-configured container does not get exec'd into.
+</Warning>
+
+### What Agents Cannot Do
+
+Because agents run as UID 1001 and the sidecar runs as UID 1002:
+
+- Agents cannot read the sidecar's in-memory credential store
+- Agents cannot access the IPC token (used for crewshipd authentication)
+- Agents cannot modify network policy configuration
+- Agents cannot tamper with outbound request headers (the sidecar handles this)
+- Agents cannot set their own container ID in Keeper execute requests
+
+### The server's own Docker access
+
+Everything on this page fences the *agent* out of the host. The Crewship
+process is on the other side of that fence by necessity: it creates the
+containers, so it holds Docker API access, which is root-equivalent.
+
+You can narrow that to the endpoints Crewship actually calls with a socket
+proxy — [Docker Socket Proxy](/guides/docker-socket-proxy) publishes the exact
+list and ships it wired in `docker/docker-compose.prod.yml`. Read its ceiling
+section before relying on it: the proxy filters URL paths, never request
+bodies, so it cannot stop `Privileged: true`. The server setting and the
+workspace flag below are what do.
+
+### Privileged crews and credentials (fail-closed)
+
+A **privileged** crew (Docker-in-Docker) gets the host's devices and every
+capability. On a rootful runtime, including the default Docker Compose
+deployment, an agent in it can become root on the host, and from there reach
+every workspace on the server. Treat a privileged crew as trusted with the
+whole server, not as a crew with weaker isolation. It also runs without the
+UID 1001/1002 boundary above, so *any* process in the container can read the
+sidecar's CredStore.
+
+Privileged mode therefore needs three things:
+
+1. **The server allows it.** Set `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` (or
+   `container.allow_privileged_crews: true` in the config file) and restart
+   the server. The default is off, and `docker/docker-compose.prod.yml` does
+   not set it. Without it, a crew with `"privileged": true` is refused when it
+   is saved and when its container starts, whatever the workspace flag says.
+2. **The workspace allows it.** `allow_privileged_credentials` (default
+   **off**) allows privileged crews in that workspace and, since #1032, also
+   decides whether credentials are loaded into them.
+3. **The workspace OWNER or an instance administrator sets it on the crew.**
+   A workspace ADMIN or a member with a crew Manage grant can remove
+   `privileged`, `capAdd` and `mounts`, or keep them unchanged, but not add or
+   change them. Two paths do not go through this rule: a devcontainer
+   feature may still declare `NET_BIND_SERVICE`, `/dev/fuse` or a crew-owned
+   volume (the feature allowlist, open to anyone who can edit the crew's
+   features), and a backup restore writes each crew's configuration as it was
+   saved. Neither can make a crew privileged: that still needs both settings
+   above, checked again at start.
+
+Both settings are checked again every time a crew container starts. A crew
+saved while privileged mode was allowed does not start once either setting is
+off: the start fails with an error that names the setting, and the crew starts
+again after `"privileged": true` is removed from its configuration or the
+setting is turned back on. A container created privileged is not reused once
+the crew's configuration no longer asks for privileged mode: a stopped one is
+recreated at the next start, a running one is replaced as soon as it is idle.
+
+The workspace flag is workspace-scoped. Enabling it requires an instance
+administrator who is also a workspace OWNER/ADMIN; scoped CLI tokens must
+include both `workspace:admin` and `instance:admin`. Workspace OWNER/ADMIN
+users may disable it without instance authority:
+
+- **UI:** **Settings → General → Privileged credentials → "Allow privileged
+  crews and their credentials."** (It is workspace-wide, not per-crew — a crew's own
+  Settings tab configures that crew, this switch governs the whole workspace.)
+- **API:** `PATCH /api/v1/workspaces/{id}` with
+  `{"allow_privileged_credentials": true}` (read it back on
+  `GET /api/v1/workspaces/{id}`).
+- **CLI:** `crewship workspace update --allow-privileged-credentials`.
+
+<Warning>
+  Turning this on means you accept that a privileged crew's agents can read
+  every credential injected into that crew. Leave it **off** unless you run a
+  DinD workload that genuinely needs vaulted credentials and you trust the code
+  executing inside it.
+</Warning>
+
+## Container Runtime Security
+
+Crewship supports multiple container runtimes with different security profiles:
+
+| Runtime | Security Level | Description |
+|---------|---------------|-------------|
+| `runc` | Standard | Default Docker runtime |
+| `runsc` (gVisor) | High | Kernel-level syscall interception |
+| `kata-runtime` | Very High | Lightweight VM isolation |
+| `sysbox-runc` | High | Enhanced container isolation |
+
+Configure via:
+```yaml
+container:
+  default_runtime: "runsc"  # or "runc", "kata-runtime", "sysbox-runc"
+```
+
+### Container Creation Security
+
+Containers are created with these security measures (`internal/provider/docker/docker_container.go`):
+
+- **Cap-drop ALL:** All Linux capabilities are dropped (`CapDrop: ["ALL"]`)
+- **No default cap-add:** By default no capabilities are re-added. `NET_RAW` was removed from the default set (it enables `AF_PACKET`/DNS-tunneling exfiltration). Devcontainer features may opt into an explicit allowlist (e.g. `NET_BIND_SERVICE`) via `team.CapAdd`.
+- **SecurityOpt no-new-privileges:** Blocks execution of setuid binaries inside the container
+- **SUID stripped from the base image:** The `crewship-sandbox` image strips the SUID bit from every setuid-root binary (`su`, `mount`, `umount`, `passwd`, `chsh`, `newgrp`, `ssh-keysign`, …) at build time. Only `sudo` is kept — it is the elevation path for the NOPASSWD firewall-init rule and `sudo apt-get` package-install flows. This is defense-in-depth *behind* `no-new-privileges` (which already neuters setuid): it shrinks the surface that a single regression dropping `NoNewPrivs` or granting a capability could re-arm. A build-time assertion fails the image build if any SUID binary other than `/usr/bin/sudo` reappears after a base-image bump.
+- **Non-root execution:** Agent processes run as UID 1001; exec'd commands run as the container's resolved configured user and are refused outright if that user would be root or cannot be determined
+- **Read-only filesystem:** Root filesystem is read-only (`ReadonlyRootfs: true`), relaxed only for privileged crews (DinD)
+- **tmpfs /tmp (500M):** Writable temp directory (`rw,noexec,nosuid,size=500m`), not persistent across restarts. `rw` still permits staging a file here, but `noexec` blocks executing it directly and `nosuid` strips any setuid/setgid bit; scripts still run via an explicit interpreter (`sh`, `bash`, …), which reads the file rather than exec'ing it.
+- **noexec on agent-writable persistent volumes:** `/workspace`, `/output` and `/crew` are agent-writable and **host-persistent** — `/crew` in particular is a host directory that survives container removal and is **shared across every agent in the crew**. They are mounted `noexec,nosuid`, so a compromised agent can still write data there but cannot `execve()` a payload staged on them. This closes the "durable, cross-agent code-execution foothold" vector (a payload dropped once under `/crew/shared` outliving container rebuilds). Docker's bind-mount API has no `noexec` flag, so these ride a **bind-backed local volume** (`type=none,device=<host path>,o=bind,noexec,nosuid`) — the mount still binds the exact host directory (data persists, still crew-shared), just with execution denied. The **exceptions** are deliberate: `/opt/crew-tools` stays executable because agent tool binaries run from there, and the sidecar/entrypoint binaries are mounted read-only. Scripts under these volumes still run via an explicit interpreter (`sh <path>`), which reads the file rather than exec'ing it, so the runtime is unaffected. Existing containers created before this policy are recreated on next provision so `noexec` takes effect. `/home/agent` is a **deliberate exemption** — see [The `/home/agent` exemption](#the-home-agent-exemption) below.
+- **PID limit: 200:** Prevents fork bomb attacks (`PidsLimit: 200`)
+- **Memory limits:** Configurable per-crew (`default_memory_mb`, default 8192 MB / 8 GiB)
+- **CPU limits:** Configurable per-crew (`default_cpus`, default 2.0)
+- **Shared network, restricted egress:** by default every crew's container joins one
+  Docker bridge network (`crewship-agents` by default) — crews are not
+  network-isolated from each other on that bridge. Outbound access is
+  controlled per crew by egress policy enforced by the sidecar proxy
+  (`127.0.0.1:9119`, via `HTTP_PROXY`/`HTTPS_PROXY`, plus
+  `NODE_USE_ENV_PROXY=1` so Node's built-in `fetch` honours them on Node
+  22.21+ and 24+) — it filters only traffic actually routed through it. A raw socket, or a tool pointed past
+  the proxy (`curl --noproxy '*'`), reaches the bridge directly: the shared
+  bridge itself carries no network-layer isolation to fall back on. A crew
+  selected by `container.crew_network_crews` or `container.crew_network_all` gets its own bridge
+  (IPv4 only, a `/27` from `container.crew_network_pool`): containers of
+  other crews, on their own networks or on the shared one, cannot reach it,
+  and its `services:` aliases (`postgres`, `redis`) resolve to its own
+  containers. Crews talk to each other through the Crewship API, not over
+  the network. A crew network is internal whenever the instance network is.
+  Port-expose only publishes containers of the requesting crew. Crew
+  networks need crewshipd running on the Docker host itself, with a local
+  daemon: a containerised crewshipd (the production compose file) is not
+  attached to crew networks, so a selected crew there fails to start with
+  `crew networks unsupported here` instead of running unable to reach
+  Crewship. If the instance network does not exist, a crew network is
+  refused rather than created with weaker isolation.
+- **ExtraHosts:** `host.docker.internal:host-gateway` enables container-to-host communication
+- **Named volumes:** `crewship-home-{slug}-{crewID}` and `crewship-tools-{slug}-{crewID}` for persistent home and tools directories (namespaced by crew ID to prevent cross-tenant collisions)
+
+### Roll out per-crew networks
+
+The Docker provider supports a pilot list and an instance-wide opt-in.
+Both are off by default. Separate bridges change how crews and their services
+reach each other. They leave the sidecar egress policy, egress fence selection
+and private endpoint permissions unchanged. Check for dependencies on another
+crew's service alias or direct container address before switching.
+
+**Before enabling**, run crewshipd natively with a local Docker or Podman daemon and a
+named instance bridge (default `crewship-agents`). Remote daemons, the TCP
+socket proxy and containerised servers cannot provision these bridges. The
+Apple provider does not implement this setting. Check that the instance bridge
+exists and has the intended `Internal` setting. An internal instance bridge
+also makes new crew bridges internal.
+
+Budget one free IPv4 `/27` per crew and at most 12 services per crew. The
+default pool is `10.231.0.0/16`. Choose a `container.crew_network_pool` between
+`/16` and `/27` that avoids other networks and host routes, including VPNs.
+When Crewship cannot verify the daemon host's routes, as on Docker Desktop,
+set the pool explicitly after checking it on that host. An unusable or full
+pool blocks provisioning for crews needing a new bridge.
+
+`crewship doctor` shows an instance administrator what was requested, who chose
+it and how many running crews are on a network of their own. While crews share
+the bridge it warns that they can reach each other's services.
+
+1. **Pilot.** Set `container.crew_network_crews` to a list of crew IDs or
+   slugs and restart crewshipd. Prefer IDs so renaming a crew keeps the same
+   selection. Check that an idle pilot crew can start and use its services.
+2. **Expand.** Keep the pilot list. Set `container.crew_network_all: true`
+   in YAML or `CREWSHIP_CREW_NETWORK_ALL=true` in the server environment and
+   restart crewshipd. The environment value takes precedence.
+3. **Complete the move.** A running crew stays on its current bridge with its
+   services until Crewship recreates the runtime. Allow idle runtimes to stop
+   naturally or run `crewship crew restart-agents <slug-or-id>` when a crew is
+   idle. The next agent execution creates the replacement. Existing service
+   containers move with it and keep their data. Open connections need to
+   reconnect. Confirm the runtime and its services share the crew's bridge
+   (`<instance-network>-crew-<crew-id>`) before relying on isolation.
+
+**Rollback.** Set `CREWSHIP_CREW_NETWORK_ALL=false` or remove the environment
+override and set `container.crew_network_all` to `false`. Keep crews that need
+a dedicated network, including fenced crews with services, in
+`container.crew_network_crews`. Restart crewshipd and follow the same idle
+replacement process. Unlisted crews return to the shared bridge. Changing
+this setting leaves existing bridges in place.
+
+### Run HOME and persistent crew volumes
+
+On Docker and Podman, each agent invocation gets its own `$HOME` under
+`/crew/runs/<agent-slug>/<run-id>`. Crewship removes that directory at the
+end of the run. The `/crew`, `/output` and `/workspace` data mounts have
+`noexec,nosuid`. The workspace and output files persist across ordinary
+container replacement. A run's `~/.memory` points to the agent's persistent
+memory.
+
+For crews with a home and tools volume, `/home/agent` and `/opt/crew-tools`
+are separate writable, executable mounts shared by the crew. Files on those
+volumes survive ordinary container replacement until the volumes are removed.
+`/opt/crew-tools/bin` is part of the crew tool search path. Keep per-run
+credentials in their designated run-scoped locations. Treat executable content
+in the shared volumes as writable by other invocations of the same crew.
+
+## Runtime Escape Hatches
+
+A crew's container can opt out of individual isolation layers through its
+`devcontainer_config`. These are the settings with the **largest blast radius**,
+so the crew settings UI (**Container image & features → Security** tab) exposes
+them as labeled controls with inline warnings instead of a raw JSON blob. Each
+control serializes to the exact top-level `devcontainer_config` key the runtime
+reads, and a raw-JSON "advanced" editor remains available for anything the
+structured UI does not model (preserved verbatim on save).
+
+The UI controls are **affordances, not the security boundary** — every one is
+re-validated **server-side** on save (create *and* update, `crews_create.go` /
+`crews_update.go` via `devcontainer.Config.ValidateSecurity`), and the runtime
+applies the *validated* values. A caller that bypasses the UI (raw API, a stale
+client, a hand-edited config) hits the same gate.
+
+| Control | JSON key | What it costs you |
+|---------|----------|-------------------|
+| **Privileged mode** | `privileged` | Nulls `no-new-privileges`, drops the read-only rootfs, grants ~all Linux capabilities and host device access. An agent can escape to the host. **Refused on save and at start (`403`) unless the server sets `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` and the workspace has `allow_privileged_credentials` set** (the same flag that governs handing credentials to a privileged crew, #1032); only the workspace OWNER or an instance administrator can turn it on for a crew. Prefer adding a single capability instead. |
+| **Added capabilities** | `capAdd` | Re-adds specific Linux capabilities on top of `--cap-drop=ALL`. Only **`NET_BIND_SERVICE`** may be granted directly — it is the *same* allowlist the devcontainer-feature path enforces. Any broader capability (`SYS_ADMIN`, `NET_RAW`, `DAC_OVERRIDE`, …) is **rejected on save with `400`**; if a crew genuinely needs more, that is what privileged mode (workspace-gated) is for, so the escalation stays visible. Names normalize across `CAP_`/case forms. |
+| **Extra mounts** | `mounts` | Bind/volume mounts into the container. The allowlist mirrors `internal/devcontainer/mount_validate.go`: only `/dev/fuse` and crew volumes are permitted: a named volume whose source ends with `${devcontainerId}`, such as `cache-${devcontainerId}`. A bare volume name is refused, because Docker would attach whichever volume of that name exists on the host. The Docker socket (`/var/run/docker.sock`), `/var/lib/docker`, `/tmp` and arbitrary host paths are **rejected on save with `400`** — each is a container-escape primitive. The runtime re-filters through the same allowlist (defense in depth). |
+| **Init process (PID 1)** | `init` | **Ignored — a tiny init always runs as PID 1.** The crew entrypoint ends in `exec sleep infinity`, which never reaps, and every sidecar process is reparented onto it, so a crew without an init leaks zombies until it can no longer fork. The runtime therefore sets docker `--init` unconditionally and neither the stored key nor `--init` changes anything. |
+| **Container environment** | `containerEnv` | Extra env vars injected at start. `CREWSHIP_*` keys are reserved and ignored. |
+| **Start hook (init script)** | `postStartCommand` | Shell commands run on **every** container start as the agent user (UID 1001). Note the crew's `/crew` directory is an agent-writable host bind that **survives container removal** — a script auto-executed from there is a persistence surface, so treat everything it runs as code you wrote or audited. |
+
+### How enforcement is wired
+
+The `privileged` / `capAdd` / `mounts` / `init` keys are **top-level**
+`devcontainer.json` fields — distinct from the capabilities a devcontainer
+*feature* declares (those come from arbitrary OCI registries and are
+force-stripped, `internal/devcontainer/features.go`). Because they are a
+first-party operator declaration, the runtime **honors** them, but only after
+the save gate has validated them:
+
+1. **Save (`ValidateSecurity`)** — `privileged` requires `CREWSHIP_ALLOW_PRIVILEGED_CREWS` on the server and `allow_privileged_credentials` on the workspace (`403`), and adding or changing `privileged`, `capAdd` or `mounts` requires the workspace OWNER or an instance administrator (`403`); `capAdd` is bounded to `NET_BIND_SERVICE` (`400`); every `mounts[].source` must pass `IsAllowedMountSource` (`400`). The keys are persisted in the canonical config (they used to be silently dropped on the auto-inject re-marshal).
+2. **Start (`CheckPrivilegedStart`)** — the docker provider checks the server setting and the workspace flag again before it creates or reuses a privileged container, so turning either off takes effect at the next start.
+3. **Runtime read (`ParseConfigSecurity`)** — at container start the resolver folds the validated top-level keys into the effective requirements the provider maps onto the Docker `HostConfig` (`internal/chatbridge/resolver.go` → `internal/provider/docker/docker_container.go`), re-filtering caps/mounts as defense in depth. The `#1032` credential-fail-closed gate reads the same source, so a UI-privileged crew is correctly treated as privileged when deciding whether to load vault credentials.
+
+This means toggling **Privileged** in the UI actually makes (or, without the
+workspace flag, *refuses* to make) the container privileged — the change reaches
+`HostConfig.Privileged`, not just the stored JSON.
+
+Because the save path is the authority, the capability picker only offers what
+the save path will accept: `NET_BIND_SERVICE` is selectable, everything broader
+renders as **privileged only** and is inert. A capability stored on a crew from
+before the gate landed stays interactive so it can be *removed*, flagged as no
+longer saveable.
+
+### Seeing the posture
+
+A privileged crew is not something you should have to go looking for. The
+effective posture is surfaced in three places:
+
+- **Crew canvas header** — a red **Privileged · isolation reduced** badge next
+  to the crew name, on the first screen anyone opens.
+- **Security tab** — an *Isolation reduced* badge plus a dot on the tab itself.
+- **CLI** — `crewship crew config <crew> --show` prints the stored
+  `devcontainer_config`, `privileged` included.
+
+### Setting them from the CLI
+
+Every control above has a flag on `crewship crew config` —
+`--privileged`, `--cap-add`, `--init`, `--init-hook` — so a privileged change is
+scriptable and reviewable rather than a hand-edited JSON blob. See
+[`crewship crew config`](/cli/crew#container-privilege-controls). The flags merge
+onto the stored config and hit the identical server-side gate.
+
+<Warning>
+  A crew running **privileged** has essentially no container isolation left. The
+  Security tab surfaces an **"Isolation reduced"** badge on any such crew so the
+  posture is visible wherever the crew is configured. Reserve privileged mode for
+  crews you fully trust (e.g. Docker-in-Docker) and grant a single capability
+  where that is enough.
+</Warning>
+
+### CLI parity
+
+The same controls are drivable from the CLI, and go through the identical
+server-side validation:
+
+```bash
+# Toggle privileged (needs CREWSHIP_ALLOW_PRIVILEGED_CREWS=true on the server and the
+# workspace allow_privileged_credentials flag, else 403)
+crewship crew config my-crew --privileged
+
+# Grant a capability (only NET_BIND_SERVICE is accepted; anything else → 400)
+crewship crew config my-crew --cap-add NET_BIND_SERVICE
+```
+
+<Note>
+`crewship crew config --init` is a deprecated no-op — the PID 1 reaper is
+always on. The flag still parses, warns, and changes nothing.
+</Note>
+
+These flags merge onto the crew's stored `devcontainer_config` (image and
+features are preserved) and PATCH it back. Uploading a full config file with
+`--devcontainer ./devcontainer.json` is validated the same way.
+
+## Network Policy
+
+Each crew has one of three network access settings. The web app (**Crew → Environment → Network**
+and the create-crew wizard) and `crewship crew network access` name them the same way:
+
+| Access | Stored as | What the crew reaches |
+|---|---|---|
+| **Provider APIs only** | `network_mode: restricted`, no allowed hosts | The model provider APIs below, nothing else |
+| **Selected hosts** | `network_mode: restricted`, plus `allowed_domains` | The provider APIs and the hosts you list |
+| **Open network** | `network_mode: free` | Any public host, plus private network and localhost addresses. Cloud metadata stays blocked |
+
+**Which one a new crew gets.** A crew created through the API, the CLI, a manifest or a
+template without a network mode starts **restricted** with no allowed hosts (Provider APIs
+only). The web wizard asks: it proposes **Open network** and offers the other two one click
+away. Upgrading to migration v148 moved every crew that was still `free` to `restricted`;
+re-open a crew that really needs open egress, or allow the hosts it needs.
+
+<Tabs>
+  <Tab title="Provider APIs only / Selected hosts (restricted)">
+    Only connections to allowlisted domains are permitted. Unknown domains are blocked with HTTP 403.
+
+    Default allowed domains (`internal/egressallow/allowlist.go` — `DefaultAllowedDomains`, re-exported by `internal/sidecar`):
+
+    - **Anthropic** — `api.anthropic.com`, `console.anthropic.com` (OAuth refresh callback)
+    - **OpenAI / Codex** — `api.openai.com`, `auth.openai.com` (ChatGPT-subscription login), `chatgpt.com` (subscription routing)
+    - **Google / Gemini** — `generativelanguage.googleapis.com`, `oauth2.googleapis.com` (OAuth), `accounts.google.com` (OAuth UI redirect)
+    - **Cursor** — `api.cursor.sh`, `api2.cursor.sh` (primary model gateway, since 2026-Q1)
+    - **Factory Droid** — `api.factory.ai` (legacy), `app.factory.ai` (CLI installer + API base)
+    - **OpenCode BYOK providers** (#944) — `openrouter.ai`, `api.x.ai` (xAI Grok), `api.groq.com`, `api.deepseek.com`, `api.moonshot.ai` (Kimi), `api.z.ai` (GLM), `api.minimax.io`
+
+    These defaults are always allowed in restricted mode — you never list them yourself.
+
+    Additional domains can be added per-crew:
+    ```json
+    {
+      "mode": "restricted",
+      "allowed_domains": ["github.com", "*.github.com", "registry.npmjs.org"]
+    }
+    ```
+
+    #### Wildcard subdomains
+
+    An entry of the form `*.example.com` matches **any subdomain** — `raw.github.com`,
+    `codeload.github.com`, `a.b.github.com` — with one or more labels. It does **not**
+    match the apex `github.com` itself (list that separately if you need it) and never
+    matches a look-alike suffix such as `notgithub.com` or `github.com.evil.com`. This
+    is the fix for the classic trap where adding `github.com` alone leaves
+    `raw.githubusercontent.com` blocked — use `*.githubusercontent.com`.
+
+    #### Package-registry preset
+
+    The create-crew wizard, the crew **Network** settings tab, and the CLI expose a
+    one-click **“Allow package registries”** action. It appends the curated set a
+    restricted crew needs to run the common package managers, so you don't enumerate
+    every mirror by hand:
+
+    - **npm** — `registry.npmjs.org`
+    - **pip** — `pypi.org`, `files.pythonhosted.org`
+    - **cargo** — `crates.io`, `static.crates.io`, `index.crates.io`
+    - **Go modules** — `proxy.golang.org`, `sum.golang.org`
+    - **apt** — `deb.debian.org`, `security.debian.org`, `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com`
+    - **Docker Hub** — `registry-1.docker.io`, `auth.docker.io`, `index.docker.io`, `production.cloudflare.docker.com`
+
+    From the CLI:
+    ```bash
+    crewship crew update my-crew --network-mode restricted --allow-package-registries
+    ```
+
+    #### Fixing a denial from the journal
+
+    A blocked request is not silent: the sidecar emits a `network.egress` journal
+    entry with `payload.denied = true` and a summary naming the policy
+    (`… → BLOCKED by network policy (not in allowed_domains)`). Expand that row in
+    the **Journal** timeline to add the host. A workspace OWNER or ADMIN, or a MANAGER
+    with a manage grant for this crew, can use **Add ‹host› to allowlist**. The server
+    adds the host atomically. Current work finishes before the runtime applies the change.
+
+    The action adds the **exact host**. To cover every subdomain, edit the entry to
+    a `*.example.com` wildcard in the crew's Network settings.
+
+    <Warning>
+    The denied host is chosen by the agent that was blocked, and the button renders
+    it as its own label — so the one-click path deliberately refuses hosts with
+    non-ASCII or `xn--` (punycode) labels. A rogue agent could otherwise request a
+    homoglyph of a trusted domain (Cyrillic `а` in `аpi.anthropic.com`), get denied
+    on purpose, and have the remediation button read like a familiar name while
+    allowlisting a host it controls. Such a host is shown with a warning instead;
+    add it deliberately in crew settings if it is genuinely what you meant.
+    </Warning>
+  </Tab>
+
+  <Tab title="Open network (free)">
+    All outbound connections are allowed, including private network and loopback
+    addresses (see [Private / LAN endpoints](#private-lan-endpoints)). Cloud metadata and
+    link-local addresses stay blocked. The sidecar still injects credentials for known LLM
+    providers. Only an owner or admin can switch a crew to Open network.
+
+    ```bash
+    crewship crew network access my-crew open
+    ```
+  </Tab>
+</Tabs>
+
+### Changing access and what agents see
+
+- **When a change takes effect.** Adding a host applies once the crew's current work
+  finishes. Removing a host or narrowing access applies at once and stops running work.
+  The CLI waits up to 20 seconds and prints the real state: `in effect`;
+  `in effect; no crew work is running, the next run uses it`;
+  `saved; applies when the crew's current work finishes`; or
+  `saved; Crewship is still applying it to the running crew`.
+- **Open network drops the list.** Switching to Open network removes the allowed hosts,
+  because Open network does not use them. The CLI prints the removed hosts and how to add
+  them back: switch to Provider APIs only first, then `allow` them again.
+- **Selected hosts needs a host.** Selected hosts with an empty list is Provider APIs only.
+  `crewship crew network access <crew> hosts` refuses until at least one host is allowed.
+- **A blocked request says why.** The sidecar answers HTTP 403 with
+  `domain not allowed (network_policy). Blocked by this crew's network policy: the host is not on the crew's allowed list. A person who manages the crew can allow it.`
+  Agents are told that this 403 is a policy refusal, not a site outage.
+- **Agents can ask for a host.** When an agent needs a blocked host, a request appears in
+  the chat and in the Inbox of the people who can approve it (an owner, an admin, or a
+  manager of the crew). The 403 body then names the request. `crewship crew network
+  requests` and `crewship inbox list` show the requests waiting for you; approving one
+  allows the host for every agent of the crew, and the waiting chat continues by itself.
+  See [`crewship crew network`](/cli/crew#crewship-crew-network).
+
+### Private / LAN endpoints
+
+What a crew's own traffic (through its sidecar, or the server's egress relay on
+Compose installs) may reach on private addresses depends on its access:
+
+- **Open network** (`free`) reaches RFC1918, loopback, ULA and CGNAT addresses
+  without any further setting. Open network is the explicit opt-out of egress
+  limits.
+- **Provider APIs only** and **Selected hosts** (`restricted`) block them, so an
+  on-prem Ollama or a self-hosted model endpoint is unreachable. Opening them takes
+  **two** independent opt-ins:
+  1. **Per crew** — `allow_private_endpoints`. Turn on **Private network** in the
+     crew's **Network** card (owner or admin; anyone who can change the crew can
+     turn it off), or run `crewship crew network private <crew> on`.
+  2. **Per instance** — the operator ceiling `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=true`.
+
+  They are ANDed (#974 S5), so a workspace admin cannot self-grant private egress on
+  a shared or cloud host by flipping the crew flag alone — which is exactly the
+  "I set the flag and it's still blocked" case the UI toggle calls out inline.
+
+Link-local and cloud-metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay
+hard-blocked in every mode and with either setting.
+
+<Note>
+  Unknown network modes default to **restricted** (fail closed). This prevents a typo in the configuration from accidentally allowing unrestricted access.
+
+  A crew created without a network mode is `restricted`, and crews still on the legacy `free` default were backfilled to `restricted` on upgrade (migration v148). The web wizard is the one path that proposes Open network, because it asks. A crew that genuinely needs open egress can be re-opened to `free`, or granted the specific domains it needs.
+</Note>
+
+### One allowlist, every egress path
+
+A crew's `network_mode` + `allowed_domains` is a **single security dial** enforced everywhere the platform makes an outbound request on that crew's behalf — not only through the agent container's sidecar proxy. All of these resolve the crew boundary from one shared source (`internal/egresspolicy`), so a `restricted` crew cannot exfiltrate through whichever path an author reaches for:
+
+| Egress path | SSRF guard | Crew allowlist | Enforced by |
+|---|---|---|---|
+| Agent process (in-container egress) | ✓ | ✓ | proxy env → sidecar |
+| **Routine `script` steps** (in-container) | ✓ | ✓ | proxy env → sidecar |
+| Routine `http` steps | ✓ | ✓ | server-side client |
+| **Notify / webhook channels** | ✓ | ✓ | server-side client |
+| **MCP tool calls** | ✓ | ✓ | server-side client |
+| **Hooks (`http` handler)** | ✓ | ✓ | server-side client |
+
+For notify and hooks the boundary is keyed on the crew that **authored** the routine (or owns the hook); the block is applied **before any bytes leave** — a webhook to a non-allowlisted host is never sent, and an MCP server whose endpoint host is outside the allowlist is never connected. A `free` crew (Open network) is unaffected: every path allows all public hosts.
+
+<Warning>
+  **The two in-container rows are guardrails, not containment.** Nothing on the
+  server intercepts them — the boundary is the sidecar proxy the process is
+  *pointed at*, which means the proxy environment is itself the security
+  control. Code that deliberately ignores it (`curl --noproxy '*'`, a raw
+  socket, a non-cooperating binary) still reaches the network, because there is
+  no network-layer fence for the crew unless it is on the
+  [egress fence pilot](#network-layer-egress-fence-pilot)
+  ([#1368](https://github.com/crewship-ai/crewship/issues/1368)). Treat these
+  rows as "a well-behaved tool obeys the allowlist", and the four server-side
+  rows as the ones that hold against hostile code.
+</Warning>
+
+### Network-layer egress fence (pilot)
+
+The fence closes that gap for crews that opt in. It enforces the outbound path through the proxy; it is not full network isolation, because connections *into* the container from other crews on the shared network are still possible (see the limits below). It is an nftables table installed in the crew container's network namespace that lets out only packets owned by the sidecar's UID (1002). The agent (1001) and root inside the container can still reach the sidecar on `127.0.0.1:9119`, and nothing else: no direct TCP or UDP to the internet, no other container on the crew network, no host port, and no queries to Docker's embedded resolver, which would otherwise forward any name upstream and serve as a DNS tunnel. The sidecar's allowlist then applies to every byte that leaves, because the proxy is the only route out.
+
+Turn it on per crew with `container.egress_fence_crews` (or `CREWSHIP_EGRESS_FENCE_CREWS`, a comma-separated list of crew slugs or ids). It is off for every crew by default.
+
+How it holds:
+
+- **The container never holds `NET_ADMIN`.** A one-shot helper container joins the crew's network namespace with only `NET_ADMIN`, runs the bind-mounted `crewship-sidecar --fence-apply`, and exits. Nothing inside the crew container can remove the rules.
+- **Every start re-installs it.** A container restart recreates the network namespace and drops the fence, so the runtime installs it after each start it performs and checks the container's start time before reusing a running container.
+- **No command runs in an unfenced start.** The container's entrypoint runs nothing of the agent's; agent code arrives only through an exec. Every exec into a fenced container, including the web terminal, the crew's start-up hooks, backup flush hooks, restore scripts and memory imports, first confirms the fence for the container's current start. (Image builds exec only into temporary build containers, never into a crew's.) After a restart outside Crewship (a daemon restart, an operator, a crashed process) the fence is installed again before the exec runs; if the server has not fenced the crew before (for example right after a server restart) the exec is refused until the next crew start. A container the server has fenced stays fenced by its id even if its crew labels are missing or stale. The start is checked again just before the exec runs and once it runs; a restart in between refuses the exec, or stops the crew if it already started — also when the caller gave up in between.
+- **Connections do not outlive it.** Established traffic is accepted only in the reply direction, for connections opened *to* the container. A connection the agent opened itself, including one opened before the fence went in, stops delivering data once it is installed.
+- **Failure is closed.** A listed crew whose fence cannot be installed is stopped, not run unfenced.
+- **The host is untouched.** The rules live only in the crew's namespace; the host firewall and Docker's own rules do not change.
+
+Limits of the pilot:
+
+- It applies to `restricted` crews on the `runc` runtime. A listed crew that is privileged, `free`, or on another runtime is refused: privileged mode removes the UID boundary the fence rests on, and gVisor and Kata carry traffic outside the namespace's netfilter hooks.
+- Tools that resolve hostnames themselves before using the proxy fail, because the agent cannot query DNS. Tools that honour `HTTP_PROXY`/`HTTPS_PROXY` (curl, git, npm, pip, the agent CLIs) let the sidecar resolve and keep working.
+- Turning the pilot off for a crew (removing it from the list) takes effect when its container next starts; until then the rules stay in its namespace. Stop and start the crew (`crewship crew stop <crew>`, then `crewship crew start <crew>`) to apply the change at once.
+- The fence controls traffic leaving the container, and replies to connections opened into it. Inbound reachability from other crews on the shared network is tracked separately in [#2240](https://github.com/crewship-ai/crewship/issues/2240).
+
+#### Supported and refused combinations
+
+| Crew | Runtime | Result |
+|---|---|---|
+| `restricted`, not privileged | `runc` | Fenced |
+| `restricted`, privileged | any | **Refused**: the container is stopped, not run unfenced |
+| `free` | any | **Refused** when listed: there is no allowlist to enforce |
+| `restricted` | `runsc` (gVisor), `kata-runtime`, `sysbox-runc` | **Refused**: their traffic bypasses the namespace's netfilter hooks |
+| `restricted` with declared `services:`, on its own network (`crew_network_crews` or `crew_network_all`) | `runc` | Fenced, with a narrow path to its own services (below) |
+| `restricted` with declared `services:`, on the shared network | any | **Refused**: its services' addresses could be reused by another crew's container |
+| not listed | any | Unchanged behaviour, no fence |
+
+There is no silent fallback. A listed crew either runs fenced or does not run.
+
+#### Reaching the crew's own services under the fence
+
+A fenced crew on its own network reaches its declared `services:` and nothing else directly:
+
+- **Fixed addresses.** On a crew's own `/27` each service has a fixed address (`.4` onward, by the sorted service names); every other container on that network gets an address from the upper half. A service address is never handed to another container, and a recreated service comes back at the same one.
+- **Exact endpoints.** The fence accepts packets to each service's address on its declared ports and the ports its image exposes, by protocol. Not the subnet, not other ports, not the host.
+- **Names without DNS.** The agent cannot query DNS under the fence. Service names are written into the runtime container's `/etc/hosts` when it is created, so `postgres:5432` or `redis:6379` resolve. Adding or renaming a service therefore takes effect when the crew's container is next recreated (after a stop; a running container is not recreated under the agent).
+- **Kept current.** After the crew's services are ensured, the fence is re-checked and re-installed in one atomic swap if their endpoints changed (for example a newly exposed port). This also happens when ensuring the services fails part-way, so the fence always matches the declared services and never keeps the address a moved service left.
+- **Independent service restarts.** The controller checks every declared endpoint against the running crew's host entries before changing one service. If the set is incomplete or an address conflicts, the controller leaves the running crew and its fence in place. Correct the declaration and let the crew restart when idle to refresh its host entries.
+- **Address changes.** Because addresses follow the sorted names, declaring a service can shift the address of an existing one. The shifted service is detached and attached again at its new address; the old address closes in the fence. Until the crew's container is recreated, its `/etc/hosts` still names the old address, where the port is closed: the service is unreachable by name, never reachable through another service.
+- **Failures close the path.** A service that is down, cannot start, or whose move between networks fails is unreachable; the crew stays fenced and gains no other destination.
+
+#### What the fence does not protect: credentials inside the container
+
+The fence decides **where** traffic may go. It does not keep secrets out of the agent's reach. These still reach the agent as readable values, and an agent can use them toward any host on the crew's allowlist:
+
+| What | Where the agent sees it | Why |
+|---|---|---|
+| Claude Code subscription login | `CLAUDE_CODE_OAUTH_TOKEN` | Authenticates inside an HTTPS tunnel the proxy cannot inject into |
+| Codex and other file-based logins | a file under the agent's home | The CLI reads its login only from that file; it holds a short-lived access token, the refresh token stays on the server |
+| API keys for OpenCode, Cursor and Factory providers without a proxy route | the provider's `*_API_KEY` variable | The CLI reaches the provider over an HTTPS tunnel |
+| CLI tokens (for example `GH_TOKEN`) | their environment variable | CLI tools read them only from the environment |
+| `SECRET` credentials when Keeper is disabled | their environment variable | Enable Keeper to serve them on request instead |
+
+Each run logs these exposures, so the gap is visible rather than assumed. API keys for providers with a proxy route (the proxy-injected adapter) are not in the environment. Closing the rest needs credential injection at a gateway outside the container, which is separate work.
+
+#### Operating the pilot
+
+- **Turn on:** add the crew's slug or id to `container.egress_fence_crews` (or `CREWSHIP_EGRESS_FENCE_CREWS`) and restart the server. The fence goes in the next time the crew runs: on a container start, or on the first exec into an already running container.
+- **Changing the crew:** a re-install after an outside restart uses the crew settings of the last install. Making a fenced crew privileged, free or giving it services takes effect when its container is next recreated.
+- **Check:** the server log records `egress fence installed` with the crew id and the install time for every start. Blocked direct connections fail at once (`No route to host`, `Operation not permitted`, or a name-resolution failure); traffic through the proxy is unchanged and appears in the crew's journal as `network.egress`.
+- **When a crew does not start:** the log line `crew requires the egress fence and it is not in place` names the cause (an unsupported combination from the table above, or the install failing). An exec refused with `egress fence not in place for this container start` means the container was restarted outside Crewship and has not been fenced again yet; the next exec into a crew the server has fenced before re-installs it, and after a server restart the next crew start does.
+- **Turn off:** remove the crew from the list, restart the server, then stop and start the crew. The rules live in the container's network namespace and leave with it; removing the crew from the list alone does not remove them from a running container.
+
+Both in-container paths take those variables from one exported source (`orchestrator.SidecarProxyEnv`), and a routine cannot override them: any `*_proxy` variable declared in `script.env` is dropped and logged. The match is on the *shape* rather than an exact list, because CPython lowercases every environment name before looking for a `_proxy` suffix — so `HtTp_PrOxY` would otherwise reach a Python script's proxy configuration, and `.py` is a first-class script interpreter.
+
+<Note>
+  This table was not always complete. Routine `script` steps built their exec
+  environment from the step's own inputs alone and carried no proxy, so a
+  `restricted` crew reached arbitrary hosts from a script step with a plain
+  `curl` — found by the in-container red-team suite
+  (`scripts/test-harness/test-redteam-insider.sh`) and fixed in
+  [#1473](https://github.com/crewship-ai/crewship/issues/1473). The lesson is
+  the one this page keeps making: any new code path that execs into a crew
+  container inherits nothing automatically.
+</Note>
+
+Every non-container path builds its outbound client from the **one** shared factory, `egresspolicy.Client` — the pre-flight host check above is a cheap fast-fail, and the client then re-runs the SSRF guard **and** the crew allowlist on **every redirect hop**. This is what closes the redirect-exfil bypass (an allowlisted host that `302`s to a non-allowlisted one is refused, not followed) and means there is genuinely no per-path divergence: routine `http` steps, notify/webhook, hooks, and the MCP gateway share the same gated client rather than each hand-rolling a `CheckRedirect`.
+
+### Domain Allowlist Implementation
+
+The `DomainAllowlist` (`internal/egressallow/allowlist.go`, a dependency-free leaf so both `internal/sidecar` and `internal/egresspolicy` can share it without an import cycle) is a thread-safe set of allowed domain names:
+
+- Domains are stored lowercase for case-insensitive matching
+- Port numbers are stripped before comparison
+- IPv6 bracket notation is handled correctly
+- `*.example.com` entries are stored as a subdomain-suffix matcher (matches any subdomain, not the apex); everything else is an exact host match
+- Domains can be added at runtime via `allowlist.Add(domain)` (exact or wildcard)
+
+## Proxy Security
+
+The sidecar proxy (`internal/sidecar/proxy.go`) enforces several security measures:
+
+### Request Body Limits
+
+```go
+const maxRequestBodyBytes = 10 * 1024 * 1024 // 10 MB
+```
+
+All proxied requests have their body limited to 10 MB to prevent OOM attacks. LLM API requests are typically under 1 MB.
+
+### Hop-by-Hop Header Stripping
+
+Per RFC 2616 Section 13.5.1, the proxy strips these headers:
+
+| Header | Risk |
+|--------|------|
+| `Connection` | Connection control |
+| `Keep-Alive` | Connection control |
+| `Proxy-Authenticate` | Proxy auth |
+| `Proxy-Authorization` | **Data exfiltration vector** |
+| `TE` | Transfer encoding |
+| `Trailers` | Transfer encoding |
+| `Transfer-Encoding` | Transfer encoding |
+| `Upgrade` | Protocol upgrade |
+
+`Proxy-Authorization` is especially dangerous -- an agent could use it to exfiltrate credentials via a controlled proxy.
+
+### HTTPS CONNECT Tunnels
+
+For HTTPS requests, the sidecar:
+1. Checks the domain allowlist (in restricted mode)
+2. Establishes a TCP tunnel
+3. Does **not** inject credentials (the tunnel is opaque)
+
+On the production Compose file the crew bridge is internal, so the sidecar does
+not dial out itself. It sends each outbound connection, MCP gateway upstreams
+included, through the server's egress relay on the managed IPC endpoint. The
+relay re-checks the crew's network policy and its private-address rule, and never
+dials loopback, metadata or the server's own networks. Native and Podman hosts
+dial directly. See [Install → Docker Compose](/guides/install#docker-compose).
+
+Credential injection only works for:
+- Plain HTTP proxy requests (agent sets `HTTP_PROXY`)
+- Reverse proxy mode — Claude Code via `ANTHROPIC_BASE_URL=http://127.0.0.1:9119` (→ `api.anthropic.com`) and, since #1030, Codex via `OPENAI_BASE_URL=http://127.0.0.1:9119/openai/v1` (→ `api.openai.com`) and Gemini via `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9119/gemini` (→ `generativelanguage.googleapis.com`); the `/openai` / `/gemini` routing prefixes are stripped before forwarding. For all three, the real key stays in the sidecar CredStore and only a dummy placeholder reaches the agent env.
+
+### Provider Detection
+
+The sidecar automatically detects which LLM provider a request is targeting:
+
+```go
+func providerForHost(host string) ProviderType {
+    switch host {
+    case "api.anthropic.com":    return ProviderAnthropic
+    case "api.openai.com":       return ProviderOpenAI
+    case "generativelanguage.googleapis.com": return ProviderGoogle
+    default:                     return ""  // no injection
+    }
+}
+```
+
+### Credential Injection by Provider
+
+| Provider | Auth Method |
+|----------|------------|
+| Anthropic (API key) | `x-api-key: {key}` + `anthropic-version: 2023-06-01` |
+| Anthropic (OAuth) | `Authorization: Bearer {token}` (detected by `sk-ant-oat` prefix) |
+| OpenAI | `Authorization: Bearer {key}` |
+| Google | `x-goog-api-key: {key}` header + `?key={key}` query parameter |
+
+## Keeper Execute Security
+
+The `/keeper/execute` flow has the most stringent security because it runs shell commands with credentials:
+
+1. **Sidecar validation:**
+   - Intent and command length limits (4096 chars)
+   - Null byte rejection
+   - Shell metacharacter blocking outside single quotes (`;`, `|`, `>`, `&`, `<`, `` ` ``, `$(`, newlines)
+   - Content inside single quotes is exempt
+   - Container ID and requesting agent always from IPC config and the agent's bearer token (agent cannot override)
+
+2. **crewshipd validation:**
+   - A stricter second denylist (defense in depth): the operators above plus `${`, `<(`, `<<`, ANSI-C `$'…'`, every control character including U+2028/U+2029, interpreter re-invocation (`sh -c`, `python -c`, `node -e`, …) and `awk`/`sed`, with real quote-state tracking — see [Shell injection protection](/guides/keeper#shell-injection-protection)
+   - The credential must be `ACTIVE`, granted to the requesting agent and inside its lease, or the request is `404` before the judge runs
+   - The Keeper judge evaluates the command; the L1 fast path never applies to execute
+
+3. **Execution:**
+   - Credential injected as environment variable for the command only, run as the container's resolved non-root user (refused if that user is empty, undeterminable or root)
+   - Output scrubbed of the credential value and a fixed set of its encodings (base64 variants, base32, URL-escaped, hex, reversed) before returning to agent — a denylist of transforms, not a boundary
+
+## Output Scrubbing
+
+The `scrubber` package (`internal/scrubber/`) removes credential values from agent output. This prevents:
+- Credentials appearing in chat messages
+- Credentials being logged to the progress stream
+- Credentials in Keeper execute output being returned to the agent
+
+## Container Auto-Detection
+
+The Docker provider (`internal/provider/docker/docker.go`) auto-detects the container runtime by probing socket paths:
+
+<Accordion title="Socket paths probed for runtime auto-detection">
+| Socket Path | Runtime |
+|-------------|---------|
+| `/var/run/docker.sock` | Docker |
+| `~/.colima/default/docker.sock` | Colima |
+| `~/.orbstack/run/docker.sock` | OrbStack |
+| `~/.rd/docker.sock` | Rancher Desktop |
+| `~/.docker/run/docker.sock` | Docker Desktop (macOS) |
+| `/run/user/{uid}/podman/podman.sock` | Podman (rootless) |
+| `~/.local/share/containers/podman/machine/podman.sock` | Podman machine (macOS) |
+| `/run/podman/podman.sock` | Podman (root) |
+</Accordion>
+
+Each socket gets a 1.5-second ping timeout to avoid blocking on unresponsive daemons.
+
+<Warning>
+  **containerd and nerdctl are not supported.** `/run/containerd/containerd.sock`
+  used to appear in this list. It was removed because containerd serves its own
+  gRPC API over HTTP/2, not the Docker REST API — the client Crewship uses can
+  never talk to it, on any version. If a containerd socket is present when
+  detection fails, the error now names it and says so. Rancher Desktop counts
+  here too: it works in **dockerd (moby)** mode and not in containerd mode,
+  where it leaves a `~/.rd/docker.sock` behind that accepts a connection and
+  then closes it.
+</Warning>

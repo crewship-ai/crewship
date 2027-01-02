@@ -1,0 +1,785 @@
+---
+title: "Install"
+description: "Supported ways to install Crewship: Homebrew tap, signed curl | bash installer, Debian/RPM packages, or Docker."
+icon: "download"
+stability: stable
+tag: Stable
+---
+
+# Install Crewship
+
+Crewship ships as a single, statically-linked Go binary with the
+Next.js frontend embedded via `go:embed`. There is no Node runtime at
+production deploy time, and the only hard dependency is a container
+runtime if you intend to run agents (Docker, Podman, Colima, OrbStack,
+Apple Containers, or Rancher Desktop).
+
+For a beta or RC, [pin a published version](#pinning-a-version).
+See [local diagnostics](/guides/telemetry) for optional server panic reporting.
+
+<CardGroup cols={2}>
+  <Card title="Homebrew" icon="apple" href="#homebrew">
+    Use the tap on macOS or Linux. Check the formula version.
+  </Card>
+  <Card title="curl | bash" icon="terminal" href="#curl--bash">
+    Install on macOS or Linux. Review the signature checks below.
+  </Card>
+  <Card title="Debian / RPM packages" icon="box" href="#debian--rpm-packages">
+    `apt`/`dnf`-managed install with a bundled systemd service.
+  </Card>
+  <Card title="Docker" icon="docker" href="#docker-compose">
+    Official multi-arch image, or Compose from source.
+  </Card>
+</CardGroup>
+
+## Homebrew
+
+The [tap](https://github.com/crewship-ai/homebrew-tap) offers the full
+server with embedded UI and CLI, and a CLI-only client for a remote server.
+The current release workflow updates these formulas on stable tags only.
+An existing formula can point at an earlier prerelease or omit companion
+files. For agents, check that the sidecar and entrypoint are installed
+alongside the server or use the full archive. Check
+`brew info crewship-ai/tap/crewship` before installing.
+
+```bash
+# Full — self-hosting users who'll run `crewship start` on this box
+brew install crewship-ai/tap/crewship
+
+# CLI-only — talks to a remote daemon (e.g. colleague.tail.ts.net:8080)
+brew install crewship-ai/tap/crewship-cli
+```
+
+| | `crewship` (full) | `crewship-cli` |
+|---|---|---|
+| Binary size (darwin/arm64, stripped) | 55 MB | **27 MB** |
+| `crewship ask` / `crew` / `agent` / `credential` / `mission` (HTTP-only) | ✅ | ✅ |
+| `crewship start` (run the daemon) | ✅ | ❌ |
+| `crewship doctor` (local Docker / Apple Container detection) | ✅ | ❌ |
+| `crewship admin` (direct SQLite recovery) | ✅ | ❌ |
+| `crewship diagnostics` | ✅ | ✅ |
+| `crewship telemetry` | ✅ | ❌ |
+| `crewship memory log/show/restore` (local audit chain) | ✅ | ❌ |
+
+The two formulae declare `conflicts:` against each other, so Homebrew refuses to install both on one host. Both archives ship the binary under the same name (`crewship`), so existing scripts keep working when you switch formulae.
+
+<Note>
+Running a daemon-only subcommand from the CLI-only binary produces cobra's `unknown command "start"` error. If you need to bring up a daemon, install the full formula instead.
+</Note>
+
+<Note>
+The bundled `crewship-sidecar` is **always a Linux binary**, even in the macOS
+archive and Homebrew formula — it is bind-mounted into your Linux agent
+containers and executed there, never on the host. Don't be surprised when
+`file` reports it as an ELF executable on a Mac; that's by design (#953).
+</Note>
+
+The tap is auto-resolved from the prefixed name, so you do not need a separate `brew tap` step. Upgrades follow the normal flow:
+
+```bash
+brew upgrade crewship       # or: brew upgrade crewship-cli
+```
+
+Once installed (full variant), jump to the [quickstart](/quickstart) to bring the server up.
+
+## curl | bash
+
+The installer detects your OS and architecture and downloads the matching
+release archive. By default it asks GitHub for the latest stable release.
+If only prereleases exist, that lookup can return 404.
+
+### Pinning a version
+
+Choose an exact [published tag](https://github.com/crewship-ai/crewship/releases)
+and pass it to Bash. This example installs a release candidate.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.6 bash
+```
+
+For a stable release, use its tag or omit `CREWSHIP_VERSION` to select
+the latest stable release when available.
+
+### Custom install directory
+
+By default the script prefers a no-sudo user dir on your `PATH`
+(`$XDG_BIN_HOME`, then `~/.local/bin`) and falls back to
+`/usr/local/bin`. Override with:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.6 CREWSHIP_INSTALL_DIR="$HOME/.crewship/bin" bash
+```
+
+<Warning>
+Keep verification enabled. `CREWSHIP_SKIP_VERIFY=1` skips checks for versioned releases and the installer refuses it for nightlies.
+</Warning>
+
+### What the script does
+
+1. `uname -sm` → resolves `OS-arch` → picks the matching release archive.
+2. Downloads the archive **and** `checksums.txt` over TLS.
+3. Computes SHA-256 of the archive, matches against the line in
+   `checksums.txt`.
+4. For versioned releases the installer checks the archive signature when
+   `cosign` and both signature files are available. Missing files or a
+   missing tool can skip this step. Check the verification output. For an
+   exact nightly tag (`nightly-YYYYMMDD-rN`), the installer requires
+   `cosign` and verifies both the checksum list and the archive against the
+   nightly workflow identity.
+5. Extracts the archive and installs the binary and available companions.
+
+Source: [`scripts/install.sh`](https://github.com/crewship-ai/crewship/blob/main/scripts/install.sh).
+
+### Check a full Linux archive before installing
+
+For a tagged release, download the archive and its matching `.sig` and
+`.pem` files from the same release. Set `tag` to the exact release tag
+and use the architecture of your host. This Bash example is for Linux
+amd64. Stop if verification fails or a file is missing.
+
+```bash
+(
+  set -e
+  tag=vX.Y.Z
+  archive="crewship_${tag#v}_linux_amd64.tar.gz"
+  cosign verify-blob "$archive" \
+    --signature "$archive.sig" --certificate "$archive.pem" \
+    --certificate-identity "https://github.com/crewship-ai/crewship/.github/workflows/release.yml@refs/tags/$tag" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  dest=$(mktemp -d)
+  tar -xzf "$archive" -C "$dest"
+  for file in crewship crewship-sidecar crewship-agent-cli entrypoint.sh; do
+    test -s "$dest/$file" && test -x "$dest/$file" || exit 1
+  done
+  printf 'Checked runtime files in %s\n' "$dest"
+  ls -la "$dest"
+)
+```
+
+Keep all four runtime files together when installing manually. They are
+the server and CLI, the sidecar, the CLI used by agents and the container
+entrypoint. The full archive also carries the README, changelog, license,
+NOTICE, third-party notices and the `LICENSES` directory. A nightly uses
+a different signing workflow. Follow the nightly installer steps above.
+
+## Debian / RPM packages
+
+Download the package for your architecture. The examples below use Linux
+amd64. Verify the file **before** giving it to the package manager.
+
+### Verifying package signatures
+
+Get the [Crewship Packages public key](https://raw.githubusercontent.com/crewship-ai/crewship/main/packaging/crewship-packages.pub).
+Compare the primary fingerprint with
+`EDE8 25B5 5FF8 7F7D 442B 82BA A5BA 4669 E217 C05C`.
+Stop if it differs or if the signature is missing or invalid.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/crewship-ai/crewship/main/packaging/crewship-packages.pub
+gpg --show-keys --fingerprint crewship-packages.pub
+```
+
+**Debian and Ubuntu.** Set `deb` to the downloaded filename. Use Bash
+with GnuPG and `ar` (from binutils). The embedded `_gpgorigin` signature
+covers the three package members in order. The temporary keyring below
+contains only the release key. An unsigned local build fails this check.
+
+```bash
+deb=crewship_X.Y.Z_linux_amd64.deb
+(
+  set -eo pipefail
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  export GNUPGHOME="$work"
+  gpg --batch --import crewship-packages.pub
+  gpg --batch --export EDE825B55FF87F7D442B82BAA5BA4669E217C05C > "$work/release.gpg"
+  test -s "$work/release.gpg"
+  package=$(realpath "$deb")
+  mkdir "$work/package"
+  (
+    cd "$work/package"
+    ar x "$package"
+    cat debian-binary control.tar.* data.tar.* |
+      gpgv --keyring "$work/release.gpg" _gpgorigin -
+  )
+  sudo apt-get install "./$deb"
+)
+```
+
+For a **local upgrade**, select the newer `.deb` and repeat the same
+verification and installation block. The `./` selects the local file.
+Check the installed version with `dpkg-query -W crewship` and, if the
+service was running, check `systemctl status crewship`.
+
+**RPM.** Set `rpm_file` to the downloaded filename. This Bash example
+exports only the key with the expected fingerprint and imports it into a
+temporary RPM database. It requires a successful signature check. A
+package with only valid checksums fails.
+
+```bash
+rpm_file=crewship_X.Y.Z_linux_amd64.rpm
+(
+  set -eo pipefail
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  export GNUPGHOME="$work" LC_ALL=C
+  gpg --batch --import crewship-packages.pub
+  gpg --batch --armor --export EDE825B55FF87F7D442B82BAA5BA4669E217C05C > "$work/key.asc"
+  test -s "$work/key.asc"
+  rpm --dbpath "$work/db" --initdb
+  rpm --dbpath "$work/db" --import "$work/key.asc"
+  result=$(rpm --dbpath "$work/db" -K "./$rpm_file")
+  printf '%s\n' "$result"
+  grep -Eiq ' signatures OK$' <<< "$result"
+  sudo dnf install "./$rpm_file"
+)
+```
+
+### Start the packaged service
+
+The package **creates a locked `crewship` service account** (and adds it to the
+`docker` group when Docker is installed), installs the unit, but deliberately
+**does not enable or start it**. There are no secrets to configure first —
+`crewship` auto-generates `ENCRYPTION_KEY` and `NEXTAUTH_SECRET` on first start
+and persists them under `/var/lib/crewship`:
+
+```bash
+# Enable + start when ready
+sudo systemctl enable --now crewship
+sudo systemctl status crewship
+
+# Dashboard-only (no Docker)? Set the knob first, then start:
+echo 'CREWSHIP_ARGS=--no-docker' | sudo tee -a /etc/crewship/crewship.env
+sudo systemctl enable --now crewship
+
+# Or try it in the foreground without Docker:
+sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship crewship start --no-docker
+```
+
+Then create the first admin. The server asks for a one-time code, which it
+writes to `/var/lib/crewship/bootstrap-token` on its first start. Only the
+service account and root can read that file, so use `sudo`:
+
+```bash
+# From the terminal: reads the code from the file, asks for a password
+sudo crewship init --server http://localhost:8080 \
+  --email you@example.com --name "Your Name" \
+  --setup-token-file /var/lib/crewship/bootstrap-token
+
+# For the setup page in the browser: show the code once
+sudo cat /var/lib/crewship/bootstrap-token
+```
+
+The code stops working once the first admin exists.
+
+| Path | Purpose |
+|---|---|
+| `/usr/bin/crewship`, `/usr/bin/crewship-sidecar` | the binaries (on `PATH`) |
+| `/usr/libexec/crewship/crewship-agent-cli` | CLI for agents |
+| `/usr/libexec/crewship/entrypoint.sh` | agent-container entrypoint (autodetected) |
+| `/usr/lib/systemd/system/crewship.service` | the service unit |
+| `/etc/crewship/crewship.env` | optional overrides (**config file — survives upgrades**) |
+| `/var/lib/crewship` | database, auto-generated `secrets.env`, snapshots, memory blobs |
+
+On upgrade, the package tries to restart a running service. A stopped
+service stays stopped. The next start can apply database migrations.
+Keep the pre-migration snapshot for [recovery](/guides/upgrades).
+Use the package manager for future upgrades.
+
+<Note>
+A hosted APT/DNF repository (signed `Release` / `repomd.xml`) is a tracked
+follow-up. Package integrity can also be verified against the release
+`checksums.txt`.
+
+**macOS notarization is pipeline-ready but currently INACTIVE.** The release
+pipeline signs and notarizes the macOS artifacts only when the
+`MACOS_SIGN_P12` signing certificate is configured, and it is not provisioned
+today — so published macOS builds are unsigned and Gatekeeper will still warn
+("cannot be opened because the developer cannot be verified") on first launch.
+Until the certificate is in place, verify the macOS download against
+`checksums.txt` and clear the quarantine attribute yourself:
+
+```bash
+xattr -d com.apple.quarantine ./crewship
+```
+</Note>
+
+### Ubuntu or Debian with rootful Podman
+
+Use Docker with the DEB package if you can. With rootful Podman on a system that
+runs AppArmor, Stop ends the agent, but a command the agent had started may go
+on after a stop, a time limit or a cancelled routine. Upgrading Podman does not
+help. See
+[Stop on rootful Podman with AppArmor](/configuration/providers#stop-on-rootful-podman-with-apparmor).
+
+### Fedora RPM with rootless Podman
+
+Verify the RPM signature above before installing with `dnf`. The packaged
+`crewship.service` runs as `crewship` with `ProtectHome=true`. This hides
+`/run/user` from the service, including the usual rootless Podman socket at
+`/run/user/<uid>/podman/podman.sock`. Setting `DOCKER_HOST` alone cannot
+make that socket visible. A successful socket check from a shell under the
+same account does not establish access from inside the service.
+
+The stock unit cannot use this socket path. Check the installed unit and
+its local overrides with `systemctl cat crewship`. Before relying on a
+custom deployment, verify that the running service can start a crew and
+return an agent reply in a test chat. A healthy HTTP endpoint alone does
+not exercise the container runtime.
+
+Keep SELinux enforcing. If container startup fails, compare
+`sudo journalctl -u crewship -b` with `sudo ausearch -m AVC -ts recent`
+on hosts with audit tools installed. Check the affected path's owner and
+SELinux context with `ls -ldZ` before changing permissions.
+
+## Docker Compose
+
+The default Compose file runs agents. The server keeps its state in the
+`/data` volume, has its own outbound network, and is the crews' only route
+out: crew containers sit on an internal bridge and reach model providers
+through the server's egress relay. A separate
+[managed launch overlay](#managed-launch-in-docker) is available for
+dedicated Linux Docker hosts. Upgrading from an earlier default Compose
+file needs one OWNER step; see
+[Upgrading from an earlier Compose file](#upgrading-from-an-earlier-compose-file).
+
+Agent CLIs use the crew container as their isolation boundary on every
+installation, so Codex with tools needs neither the managed overlay nor a
+different server UID.
+
+The repo ships a production-grade compose file at
+`docker/docker-compose.prod.yml`. It builds an image from the
+checked-out source, brokers all Docker API access through a
+`docker-socket-proxy` sidecar (so the crewship container never touches
+the raw socket), and exposes the single port (`8080` by default) on the
+host.
+
+### Quickstart
+
+```bash
+git clone https://github.com/crewship-ai/crewship.git
+cd crewship
+
+# NEXTAUTH_SECRET and ENCRYPTION_KEY are REQUIRED — set them in .env first.
+cp .env.example .env   # then fill in the two secrets
+docker compose -f docker/docker-compose.prod.yml up -d
+```
+
+`NEXTAUTH_SECRET` and `ENCRYPTION_KEY` are **required** — the compose
+file declares them with the `${VAR:?... is required}` form, so the
+stack refuses to start if either is unset. Provide them via a project-
+root `.env` file (or the compose `environment:` block, an external
+vault, Docker secrets, a Kubernetes secret mount, …).
+
+The server is reachable on `http://localhost:8080` once the
+healthcheck (`/healthz`) reports healthy — typically within 10 seconds.
+
+The server joins three networks. `crewship-internal` reaches the socket
+proxy and `crewship-agents` reaches crew containers; both are
+`internal: true`. `crewship-egress` is the server's only route out, for
+devcontainer feature and catalog downloads, update checks, CLI and
+integration OAuth, webhooks, notifications and e-mail. Only the server
+joins it. The socket proxy and crew containers never do, so crews have
+no direct route to the internet.
+
+Crews reach the server on its own address on `crewship-agents`,
+through a TLS endpoint verified against the installation's own root
+(`/data/managed-ipc`, created on first start and kept with the
+database). A crew's sidecar sends its outbound connections through the
+server's egress relay on that endpoint. The relay re-checks the crew's
+network policy. It reaches private (LAN) addresses only when the crew's
+sidecar may: in free mode, or with the crew's private-endpoint opt-in when
+`CREWSHIP_ALLOW_PRIVATE_ENDPOINTS` is set. It never reaches loopback,
+metadata or the server's own networks
+([egress relay](https://github.com/crewship-ai/crewship/blob/main/docs/specs/compose-egress-relay.md)).
+The network keeps the subnet Docker gave it, and upgrading does not
+recreate it.
+
+Keep crews on `crewship-agents`. Do not set `crew_network_all`,
+`crew_network_crews` or another crew network with this file: managed IPC
+(`CREWSHIP_MANAGED_IPC=1`, set by the file) needs the one shared internal
+bridge. When the setup does not fit, the server still starts, logs
+`managed IPC disabled` with the reason, and `/readyz` reports
+`"warnings": {"managed_ipc": "disabled"}`. Crews then cannot reach the server
+or the internet until you fix it.
+
+The server finds its own container and maps its storage mounts to the paths
+the Docker daemon sees, so crew containers get the same files, also on a btrfs
+host. Keep `CREWSHIP_STORAGE_BASE_PATH` on a volume or bind mount of the server
+container. When the mapping cannot be found, the server logs
+`container daemon path translation is off`, and crew containers may not see its
+storage.
+
+### Defaults
+
+| Setting | Default | Compose configuration |
+|---|---|---|
+| Host port | `8080` | `CREWSHIP_PORT` in `.env` |
+| Database | SQLite at `/data/crewship.db` (named volume `crewship-db`) | `DATABASE_URL` in `.env` |
+| Server state | audit keyring, internal secrets and identities in `/data` (named volume `crewship-db`) | Fixed in `CREWSHIP_DATA_DIR` |
+| Storage | local FS at `/var/lib/crewship` (named volume `crewship-data`) | Fixed in `CREWSHIP_STORAGE_BASE_PATH` |
+| Logs | `/var/log/crewship` (named volume `crewship-logs`) | Fixed in `CREWSHIP_LOG_PATH` |
+| Container provider | Docker | Fixed in `CREWSHIP_CONTAINER_PROVIDER` |
+| State backend | bbolt | Fixed in `CREWSHIP_STATE_PROVIDER` |
+
+Only the port and database URL in this table use Compose interpolation.
+Changing a fixed value in `.env` alone has no effect. To move the log
+directory, save this override as `compose.logs.yml` at the repository root.
+
+```yaml
+services:
+  crewship:
+    environment:
+      CREWSHIP_LOG_PATH: /data/logs
+```
+
+Here `/data/logs` uses the existing database volume. Check the merged
+configuration without printing secrets before applying the override.
+
+```bash
+docker compose -f docker/docker-compose.prod.yml -f compose.logs.yml config --quiet
+docker compose -f docker/docker-compose.prod.yml -f compose.logs.yml up -d
+```
+
+`ENCRYPTION_KEY` and `NEXTAUTH_SECRET` are **required** in the compose
+`environment:` block (the prod compose declares them with
+`${VAR:?... is required}`, so an unset value aborts `up`). Set them in
+`.env` and they persist across restarts because Compose reads `.env`
+each time the stack starts.
+
+### Time to stop
+
+When the server stops, it ends the scripts of running routines, finishes open
+requests and writes the rest to its database. It exits as soon as it is done. The
+Compose file and the systemd service of the packages allow 90 seconds for this.
+
+A shorter limit means a hard kill: the server is ended in the middle of this work,
+so the last log and history entries can be missing and a script in a crew container
+can keep running. Docker's own default is 10 seconds. If you run the image without
+Compose, use `docker run --stop-timeout 90 …`, or `docker stop -t 90 crewship`.
+With your own systemd unit, set `TimeoutStopSec=90`.
+
+The 90 seconds match the default `shutdown_timeout: 10s` in the
+[YAML configuration](/configuration/yaml-config#server). If you raise it, add three
+times the difference to `stop_grace_period` or `TimeoutStopSec`. For example,
+`shutdown_timeout: 30s` needs 150 seconds.
+
+### Upgrading from an earlier Compose file
+
+Earlier versions of `docker/docker-compose.prod.yml` did not run agents, and
+they kept the server's audit keyring, internal secrets and installation
+identities in the container's home directory, so every recreate discarded
+them. `docker compose up -d` with the current file moves the server's data
+into the `/data` volume (`CREWSHIP_DATA_DIR`). Networks and volumes are kept.
+
+Before `up -d`, stop the old server with enough time to finish. Its container still
+has the old limit of 10 seconds:
+
+```bash
+docker compose -f docker/docker-compose.prod.yml stop -t 90 crewship
+```
+
+An audit signing key lost by an earlier recreate cannot be recovered. A
+workspace whose key was lost refuses new audit entries, agent runs among
+them, until a workspace OWNER starts a new audit segment once. Until then
+`/readyz` reports `"warnings": {"audit": "reseal_required"}`, and the server
+log and the admins' audit incident say what to run.
+
+**In the web app.** A banner and **Settings › Audit log** name the affected
+record (the workspace, or the instance), the entry the chain ends at and why it
+cannot be verified. A workspace OWNER gets **Start a new audit segment**: review
+the last entry, give a reason, and confirm. When the instance record needs a new
+segment too, it goes first, then the workspace. Members see the state without
+the button.
+
+**The instance record.** While the instance chain needs a new segment, instance
+records such as new CLI tokens and instance administration changes are refused.
+The instance owner (`CREWSHIP_OWNER_EMAIL`) starts it. The Compose file passes
+`CREWSHIP_OWNER_EMAIL` through from `.env` and leaves it empty by default;
+without it, every active instance administrator holds that authority, and the
+record notes "no instance owner configured". See
+[`crewship audit reseal`](/cli/audit#crewship-audit-reseal).
+
+**From the CLI:**
+
+```bash
+crewship audit head --scope workspace
+crewship audit reseal --scope workspace \
+  --expected-tail-seq <seq from audit head> \
+  --expected-tail-hash <hash from audit head> \
+  --reason "Audit key lost by a recreate of the earlier Compose file"
+```
+
+Check the tail that `audit head` prints before you reseal. Reseal keeps the
+earlier rows; it does not make them verifiable again. See
+[`crewship audit reseal`](/cli/audit#crewship-audit-reseal).
+
+### Managed launch in Docker
+
+Use the signed installer for the standard installation. For a **new, isolated**
+rootful Linux Docker host with the default Docker AppArmor profile, the
+compatibility overlay selects the official image's dedicated server user
+1003:1003. Reserve that identity exclusively for Crewship. Use Compose with
+`!override` support. Keep the host and daemon on the same machine without
+user namespace remapping. Check that `/srv` is a real root-owned directory,
+unwritable by other users, with no symlink or additional mount below the
+new root. Set the two secrets above and set `CREWSHIP_SERVER_IMAGE` to a
+verified release digest containing this overlay's entrypoint checks.
+
+```bash
+set -e
+base=/srv/crewship-managed
+sudo mkdir -m 0755 "$base"
+sudo install -d -o 1003 -g 1003 -m 0700 "$base/data" "$base/logs" "$base/storage"
+docker compose -f docker/docker-compose.prod.yml -f docker/docker-compose.managed.yml up -d --no-build
+```
+
+The first mkdir must fail if the root exists. For subsequent starts reuse
+only the Compose command with the same secrets and paths. The overlay
+sets `CREWSHIP_MANAGED_BIND_CHECK=1` to verify the server identity, socket
+proxy and bind mounts before serving. Leave this check enabled. If startup
+fails, correct the reported mismatch before retrying.
+
+The overlay replaces the entire port list with a single `127.0.0.1:8080` mapping.
+A local reverse proxy can use that address. For a remote reverse proxy,
+set `CREWSHIP_PUBLISH_ADDRESS` to a specific private host IP and
+`CREWSHIP_PORT` to the required host port. Restrict access at the host
+boundary. Only the server joins the additional outbound bridge.
+The crew uses a separate, unpublished TLS endpoint at
+`172.30.245.2:9443` on the internal `crewship-agents` bridge. The host
+port has no effect on IPC. Reserve `172.30.245.0/24` exclusively for this
+installation. Docker allocates dynamic addresses from the upper half.
+Check for existing networks and overlapping routes before startup. Stop on
+any conflict. Never replace another installation’s network or attach a crew
+to the proxy or outbound bridge.
+
+The first startup creates a private installation key and public root in
+`/data/managed-ipc/identity.pem`. Keep the directory private (0700), the
+file at 0600 and the backup encrypted with the rest of the installation.
+The server issues a seven-day leaf on startup and renews it on demand
+during the last day. Restarts and image replacements reuse the installation
+root for 30 years. Missing or damaged identity requires restoring the
+original file alongside its database. For root rotation, stop every crew
+and the server and plan a fresh trust enrollment before the root expires.
+Never replace trust under a running crew. The sidecar verifies the private
+server IP and installation root before use. Docker host gateway names such
+as `host.docker.internal` never routed from the internal crew bridge, and
+still do not. A model on the LAN is reachable only through the server's
+egress relay, and only when the crew may reach private endpoints (see the
+[egress relay](https://github.com/crewship-ai/crewship/blob/main/docs/specs/compose-egress-relay.md)).
+A model on the Docker host is reachable through the host's LAN address or
+its `docker0` gateway (for example `172.17.0.1`). The relay never dials the
+server's own networks (including their gateway addresses) or loopback. A
+crew in free mode may reach private endpoints, so it reaches the Docker
+host and your LAN this way, as its sidecar did before. Use restricted mode
+for a crew that must not.
+Only the socket proxy sees the Docker socket. Its allowlist is unchanged.
+A validated cached image can be reused without committing a container.
+A fresh provisioning build uses the `COMMIT` permission, granted by default,
+for its final image snapshot. See [socket proxy permissions](/guides/docker-socket-proxy)
+before enabling any build operations.
+
+The daemon resolves launcher, entrypoint, native client and crew volume
+sources on the host. Storage therefore uses the same canonical absolute
+bind path on both sides. The entrypoint checks the three private roots and
+inspects its own mounts via the proxy. Use Docker's default container hostname.
+The server must retain ownership of storage and its protected ancestors.
+Crew subdirectories have separate ownership. Never recursively change them.
+
+**Existing installations** should keep their current user, paths, database
+settings and volumes on upgrade. The overlay selects new empty state and
+does no migration. If a custom installation already uses a dedicated,
+non-colliding UID, trusted same-path binds and qualified provisioning, keep
+that identity and verify its launcher before recreating the selected crew.
+The managed overlay requires its own identity from first startup.
+If files belong to 1001, stop here and plan an offline, backup-verified
+migration separately. Reverting the configuration requires the original
+volumes and secrets. Never run two writers against the same state.
+
+### How the image is built
+
+The root `Dockerfile` is three stages: `frontend` (Node, builds the
+Next.js export), `backend` (Go, embeds that export into the `crewship`
+binary) and `runtime` (Alpine, the binary plus the `ENV` defaults in the
+table above). Both the compose file and the published images build the
+same file. `VERSION`, `COMMIT` and `DATE` set the build identity.
+No reporting target is compiled in. A local build reports
+`version: dev`, and `crewship self-update` refuses such a build.
+
+### Published images and how to verify one
+
+Published images live only at `ghcr.io/crewship-ai/crewship` (no Docker
+Hub mirror), in three channels:
+
+| Tag | Moves when | Use |
+|---|---|---|
+| `:vX.Y.Z`, `:vX.Y`, `:latest` | a clean release tag | production; `:latest` never points at a pre-release |
+| `:vX.Y.Z-beta.N` | a pre-release tag | opt-in testing |
+| `:nightly`, `:main-<sha>` | every verified `main` build | trunk testing; `:main-<sha>` is immutable, `:nightly` follows the newest |
+
+Every one of those tags is applied **after** the image passed the same
+gate: a Critical-severity CVE scan of the built image, a boot smoke of
+both `linux/amd64` and `linux/arm64` (the container starts, reports the
+expected commit and serves the embedded UI), and a keyless cosign
+signature over the multi-platform digest. A tag is only ever pointed at
+a digest that was scanned, smoked and signed.
+
+To check that yourself before deploying, verify the signature and pin
+the digest it names:
+
+```bash
+IMAGE=ghcr.io/crewship-ai/crewship:v0.1.0
+
+# 1. Signature: signed by this repo's release workflow via GitHub Actions OIDC.
+#    For :nightly / :main-<sha> use nightly\.yml in place of release\.yml.
+cosign verify "$IMAGE" \
+  --certificate-identity-regexp '^https://github\.com/crewship-ai/crewship/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# 2. Pin what was verified: the index digest, with one manifest per platform.
+docker buildx imagetools inspect "$IMAGE"      # prints Digest: sha256:… and the platform list
+DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+
+# 3. Smoke it the way CI did: the image knows which commit it is.
+docker run --rm "ghcr.io/crewship-ai/crewship@$DIGEST" version --format json
+```
+
+Deploy `ghcr.io/crewship-ai/crewship@sha256:…` rather than the tag, so a
+later re-tag cannot change what runs. The published SBOM and provenance
+attestations ride on the same digest (`docker buildx imagetools inspect
+--format '{{json .SBOM}}'`). Binaries and packages are verified
+differently — see [Verifying package signatures](#verifying-package-signatures)
+and, for tarballs, the `checksums.txt` cosign bundle in
+[Air-gapped installs](#air-gapped-offline-installs).
+
+### PostgreSQL
+
+<Note>
+**PostgreSQL is on the v0.2 roadmap.** The beta runs exclusively on
+SQLite via `modernc.org/sqlite` (single binary, WAL mode, no extra
+services). For Crewship's own database, set `DATABASE_URL` to a SQLite
+`file:` DSN. PostgreSQL URLs are unsupported for this database. The PostgreSQL
+driver verifies external connector credentials.
+</Note>
+
+### Docker socket: brokered through a socket proxy by default
+
+The prod compose does **not** mount `/var/run/docker.sock` into the
+crewship container. Instead it ships a
+[Tecnativa docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy)
+sidecar that holds the only `:ro` mount of the raw socket, and points
+crewship at it via `DOCKER_HOST: tcp://docker-socket-proxy:2375`. The
+proxy enforces a defaults-deny allow-list (`CONTAINERS`, `EXEC`,
+`IMAGES`, `NETWORKS`, `VOLUMES`, `INFO`, `POST`); widen it explicitly
+if you add a feature that needs another endpoint.
+
+The full container threat model is documented in the
+[Security threat model](/security/threat-model).
+
+## Windows
+
+Each release ships two native Windows builds (beta) on the
+[releases page](https://github.com/crewship-ai/crewship/releases):
+
+- `crewship-cli_<version>_windows_<arch>.zip` — the lightweight CLI for
+  driving a Crewship server running elsewhere (a Linux box, a NAS, WSL).
+- `crewship_<version>_windows_<arch>.zip` — the **full daemon**: server,
+  dashboard, and agent orchestration on your Windows machine.
+
+### CLI against a remote server
+
+```powershell
+# Unpack anywhere on PATH, then point it at your server:
+$env:CREWSHIP_SERVER = "http://your-server:8080"
+crewship.exe login
+crewship.exe whoami
+```
+
+### Full daemon (requires Docker Desktop)
+
+Agents always run in **Linux containers** — install
+[Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
+(WSL 2 backend) first. The daemon finds it via the `docker_engine` named
+pipe automatically; a custom engine needs `DOCKER_HOST` set.
+
+```powershell
+# Unpack the full zip anywhere on PATH — keep crewship-sidecar and
+# entrypoint.sh next to crewship.exe (they are Linux artifacts the
+# daemon mounts into agent containers; they never run on Windows).
+crewship.exe start
+```
+
+Windows specifics:
+
+- Data lives under `%USERPROFILE%\.crewship` by default. Use an absolute
+  `CREWSHIP_HOME` or `start --data-dir` to select another installation root.
+  Setting `DATABASE_URL` changes the database only; other data paths still
+  follow the installation root unless explicitly configured.
+- [Hook](/guides/hooks) commands run under `cmd.exe /c` instead of
+  `sh -c` — write hook command lines in cmd syntax.
+- `crewship self-update` works: the running `crewship.exe` is parked as
+  `crewship.exe.old` during the swap and cleaned up on the next run.
+- `self-update --server` (systemd orchestration) is Linux-only; on
+  Windows update the binary and restart the daemon yourself.
+- SHA-256 checksums cover both zips (`checksums.txt` on the release);
+  verify with `Get-FileHash -Algorithm SHA256 crewship_*.zip`.
+
+Windows support is **beta**: the daemon is CI-cross-compiled and the
+container path relies on Docker Desktop's WSL 2 file sharing. Report
+issues with the `windows` label.
+
+## Verifying the install
+
+After any of these paths:
+
+```bash
+crewship version           # SHA + build date
+crewship doctor            # runtime + data-dir + DB sanity check
+```
+
+`crewship doctor` runs the following checks (each `PASS` / `WARN` /
+`FAIL` with a one-line detail):
+
+- Container runtime detected and socket responds — when it fails, the
+  detail distinguishes *installed but not running* (with the exact
+  start command, e.g. `open -a Docker` or `sudo systemctl start docker`)
+  from *not installed* (with an OS-specific install pointer)
+- Data directory present (with `--fix` it gets created)
+- Data directory writable
+- Database migration version current
+- Sidecar binary present
+- `NEXTAUTH_SECRET` is set
+- Server reachable on its configured port
+
+`--fix` enables safe auto-repairs (currently: create the data
+directory if missing). To check whether crash-reporting telemetry is
+active, use `crewship diagnostics status` on the running instance.
+
+Next stop: [quickstart](/quickstart) for the first run and admin user
+bootstrap. For development work (running the Go server + Next.js dev
+server side-by-side), see [Developer installation](/guides/installation).
+
+## Air-gapped / offline installs
+
+Download the release tarball + `checksums.txt` + (optionally) the
+cosign bundle from GitHub Releases on a network-connected machine,
+verify it manually with `sha256sum -c` and `cosign verify-blob`, and
+transfer the complete verified archive with its companions and notices.
+Plan for component downloads, image pulls, dependencies and model access.
+Disable passive update checks with `CREWSHIP_SKIP_UPDATE_CHECK=1`, review
+[crash reporting](/guides/telemetry), pre-stage required assets and enforce
+outbound restrictions at the network boundary.
+
+For air-gapped Docker hosts, verify the image on the connected machine
+first ([Published images and how to verify one](#published-images-and-how-to-verify-one)),
+then `docker save ghcr.io/crewship-ai/crewship@sha256:…` into a tarball,
+transfer, and `docker load` on the target. (The image publishes only to
+GHCR — there is no Docker Hub mirror, so the `ghcr.io/` prefix is
+required.)
+
+## Related
+
+- [Quickstart](/quickstart) — first run, admin bootstrap, seeding demo data.
+- [Developer installation](/guides/installation) — building from source, `dev.sh`, multi-instance layout.
+- [Environment variables](/configuration/environment) — full reference of `CREWSHIP_*` knobs.
+- [Telemetry](/guides/telemetry) — local by default on all builds.

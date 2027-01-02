@@ -1,0 +1,1 @@
+- **Text typed into a Page's name or description while it saves no longer disappears.** It stays in the field as an unsaved change.

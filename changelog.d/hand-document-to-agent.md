@@ -1,0 +1,1 @@
+- **Handing your document to an agent works without an administrator first.** With agent access from chat on, the document's owner can choose an agent under **Agent → Edit** even when the workspace never saved an artifact policy. When it is refused, the page says why.

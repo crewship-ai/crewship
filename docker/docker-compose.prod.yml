@@ -1,0 +1,168 @@
+# Crewship -- Production Docker Compose (single binary)
+# Usage: docker compose -f docker/docker-compose.prod.yml up -d
+# Requires: .env file in project root (see .env.example)
+#
+# SQLite is embedded in the Crewship binary.
+
+services:
+  crewship:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: crewship
+    restart: unless-stopped
+    # On stop the server ends the scripts of running routines and writes what is
+    # left to the database. Its own limits for these steps add up to about 80
+    # seconds with the default shutdown_timeout of 10s, which counts three times.
+    # Docker's default would kill it after 10. It exits as soon as it is done.
+    # Keep this the same as TimeoutStopSec in packaging/crewship.service.
+    stop_grace_period: 90s
+    ports:
+      - "${CREWSHIP_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-file:/data/crewship.db}
+      # The server's own state (audit keyring, internal secrets, installation
+      # identities) lives beside the database on the crewship-db volume. Left
+      # unset it defaults to the container's home directory, which every
+      # recreate -- every upgrade -- discards.
+      CREWSHIP_DATA_DIR: /data
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?NEXTAUTH_SECRET is required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      # The instance OWNER's sign-in address. That account alone holds the
+      # instance's top authority (instance audit reseal, signing key rotation).
+      # Left empty, the instance administrators hold it instead.
+      CREWSHIP_OWNER_EMAIL: ${CREWSHIP_OWNER_EMAIL:-}
+      CREWSHIP_CONTAINER_PROVIDER: docker
+      CREWSHIP_STORAGE_PROVIDER: localfs
+      CREWSHIP_STATE_PROVIDER: bbolt
+      CREWSHIP_STORAGE_BASE_PATH: /var/lib/crewship
+      CREWSHIP_LOG_PATH: /var/log/crewship
+      # All Docker API calls go through docker-socket-proxy (below), which
+      # filters them against an explicit allowlist. The proxy is the only
+      # process with raw /var/run/docker.sock access -- mounting the raw
+      # socket here would give this container full root on the host.
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      # Crews reach the server on its address on crewship-agents (below).
+      CREWSHIP_MANAGED_IPC: "1"
+    volumes:
+      - crewship-data:/var/lib/crewship
+      - crewship-logs:/var/log/crewship
+      - crewship-db:/data
+    # crewship-egress is the server's only route out: feature and catalog
+    # downloads, update checks, CLI and integration OAuth, webhooks,
+    # notifications and e-mail. Only this service joins it -- never the socket
+    # proxy, never a crew container. Crews stay on the internal
+    # crewship-agents bridge.
+    #
+    # Crews reach the server API and its egress relay only on the server's
+    # own address on crewship-agents, through a TLS endpoint (managed IPC,
+    # port 9443) verified against this installation's root.
+    networks:
+      - crewship-internal
+      - crewship-agents
+      - crewship-egress
+    depends_on:
+      docker-socket-proxy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # docker-socket-proxy: filters the Docker API surface that the crewship
+  # container can reach. Mounting /var/run/docker.sock into a container is
+  # functionally equivalent to giving that container root on the host --
+  # any process inside can spawn privileged containers, read every other
+  # container's filesystem, or escape via `docker run --privileged`. The
+  # proxy brokers a tcp API on the internal network and rejects (403)
+  # everything outside the allowlist below.
+  #
+  # Read docs/guides/docker-socket-proxy.mdx before relying on this. The
+  # short version: the proxy filters by URL path, never by request body, so
+  # it CANNOT stop a `Privileged: true` container being created -- we need
+  # ContainerCreate and exec to do our job at all. CREWSHIP_ALLOW_PRIVILEGED_CREWS
+  # (off, not set here) and the workspace allow_privileged_credentials flag
+  # are the fence for that, not this file.
+  #
+  # The list below is derived from the source and gated in CI:
+  #
+  #   go run ./scripts/docker-api-surface
+  #
+  # It fails on drift in both directions, so do not hand-edit it out of sync
+  # with scripts/docker-api-surface/allowlist.go.
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:3.4
+    container_name: crewship-docker-proxy
+    restart: unless-stopped
+    environment:
+      # Non-GET verbs. HAProxy matches METH_GET only, so this one flag also
+      # gates PUT, DELETE and HEAD -- CopyToContainer and Ping issue a HEAD.
+      POST: 1
+      # /containers -- ContainerCreate/Start/Stop/Remove/Inspect/List/Stats/
+      # Wait/Pause/Unpause, CopyToContainer, CopyFromContainer, ContainerStatPath, and
+      # ExecCreate (which posts to /containers/{id}/exec, not /exec).
+      CONTAINERS: 1
+      # /exec -- ExecStart, ExecAttach, ExecInspect, ExecResize.
+      EXEC: 1
+      # /images -- ImagePull, ImageInspect, ImageList, ImageRemove, ImageTag,
+      # and ImageSave/ImageLoad for complete-environment backups.
+      IMAGES: 1
+      # /networks -- NetworkCreate, NetworkInspect, NetworkList, NetworkRemove, NetworkConnect,
+      # NetworkDisconnect (per-crew network).
+      NETWORKS: 1
+      # /volumes -- VolumeCreate, VolumeInspect, VolumeList, VolumeRemove.
+      VOLUMES: 1
+      # /info -- cgroup version and host-filesystem detection.
+      # Local rootless Podman also uses /info to identify the responding service.
+      INFO: 1
+      # /_ping and /version -- daemon detection. The image defaults both to 1;
+      # set explicitly so this file is the whole story.
+      PING: 1
+      VERSION: 1
+      # /events -- the image defaults this to 1. We never subscribe, so turn
+      # it off rather than leave an unused stream open.
+      EVENTS: 0
+
+      # --- devcontainer provisioning --------------------------------------
+      # Crews carrying a devcontainer or mise config provision an image
+      # (internal/api/crew_runtime_config.go:crewNeedsProvision); the default
+      # onboarding crew is one of them.
+      #
+      # /commit -- ContainerCommit, the last step of provisioning. Backups that
+      # take complete container environments commit each crew too. Turn it
+      # off only if no crew provisions; such a crew then fails with a 403.
+      COMMIT: 1
+      # Devcontainer features install in a temporary container through the
+      # endpoints above; Crewship never runs `docker build` through this proxy
+      # (only on a local Docker socket), so BUILD and SESSION are not needed.
+      # Keep GRPC off. BUILD only lets image reclaim trim the build cache
+      # (POST /build/prune) and also permits arbitrary builds. SESSION is
+      # listed for the local-socket build path and is unused here.
+      # BUILD: 1
+      # SESSION: 1
+
+      # Everything else stays at the image's default of 0: AUTH, SECRETS,
+      # SWARM, NODES, TASKS, SERVICES, CONFIGS, PLUGINS, SYSTEM (host-wide
+      # prune and disk usage), DISTRIBUTION, GRPC.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - crewship-internal
+
+volumes:
+  crewship-data:
+  crewship-logs:
+  crewship-db:
+
+networks:
+  crewship-internal:
+    name: crewship-internal
+    internal: true
+  crewship-agents:
+    name: crewship-agents
+    internal: true
+  # Outbound bridge for the server alone (see the crewship service).
+  crewship-egress:
+    name: crewship-egress

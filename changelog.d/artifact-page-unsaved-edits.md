@@ -1,0 +1,1 @@
+- **Done editing now asks before discarding unsaved Page changes in Artifacts.** A failed refresh keeps your draft open in both Artifacts and Pages. If you lose Edit access but can still read the Page, you can copy your unsaved name and description.

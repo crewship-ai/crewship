@@ -1,0 +1,69 @@
+{
+  "id": "chat-continuity",
+  "tests": [
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestRunAgentPollingContinues"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestRunAgentPollingStop"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestChatContinuity"
+    },
+    {
+      "package": "./internal/api",
+      "name": "TestHostChatLateExitAfterCancel"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestRetainedChatExitWithoutFinalEnvelope"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestRetainedExitWithoutEnvelopeKeepsBackgroundReconciliation"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestRetainedChatLateSuccessAfterCancel"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestRestartTracksUnconfirmedChatError"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestRestartDirectChatErrorRequiresSameAttempt"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestRestartDirectChatContainerEvidence"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestCodexWebSearchInputs"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestCodexWebSearchParallelLateQuery"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestCodexWebSearchScrub"
+    },
+    {
+      "package": "./internal/orchestrator",
+      "name": "TestCLIParsersLongEventThenShort"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestChatStopProcess"
+    },
+    {
+      "package": "./internal/server",
+      "name": "TestChatMidRunRestart"
+    }
+  ]
+}

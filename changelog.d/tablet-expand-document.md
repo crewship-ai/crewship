@@ -1,0 +1,1 @@
+- **Expand works on a tablet.** Between 768 and 1100 pixels the button beside a document in the chat did nothing; the document now covers the chat until it is made smaller again.

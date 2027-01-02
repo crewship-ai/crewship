@@ -1,0 +1,2975 @@
+---
+title: "Page Commands"
+description: "Create, permission, and feed data into Pages — panel dashboards a routine or script pushes to, never queries."
+icon: "layout-template"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
+
+# crewship page
+
+Manage Pages — workspace-scoped dashboards built from panels. A page holds no
+datasource and no credentials; a panel renders the last payload its declared
+producer pushed. See the [Pages guide](/guides/pages) for what a page is (and
+is not), the freshness contract, and the permission model these commands
+enforce.
+
+```bash
+crewship page <subcommand> [flags]
+```
+
+Routes are workspace-unscoped (`/api/v1/pages/...`); the CLI supplies the
+workspace from your current context the same way it does for
+[`crewship saved-view`](/cli/saved-view) and [`crewship routine`](/cli/routine).
+
+Every subcommand honours the global `--format table|json|yaml|ndjson|quiet`.
+Machine output is the server's own document passed through unmodified rather
+than re-encoded, so a field this build has never heard of is not lost on the
+way out. `--format quiet` prints one key per line — the slug, the link id, the
+webhook id, the action id, the version seq — so a listing can be piped into the
+command that consumes it. A listing with nothing in it prints **nothing** under
+`quiet`, rather than the sentence the human format would use: an empty pipe is
+empty, and a line saying so would be read as a key. `page export` is the
+exception in the other direction: it prints YAML unless you ask for
+`--format json`.
+
+## Subcommands
+
+| Command | Purpose |
+|---|---|
+| `list [--audience all\|personal] [--limit <1-500>] [--offset <n>]` | List authorized pages; personal includes only your explicitly private Pages, excluding foreign OWNER custody |
+| `get <slug>` | Show one page's definition and panels; `get @<page-id>` reads an immutable identity with the same access checks |
+| `preview <slug>` | Show the first cells of a Sheet, as its library card does |
+| `create --file <file>` | Create a page from a YAML definition |
+| `update <slug>` | Change an existing page's definition, or its icon and colour |
+| `delete <slug> --yes` | Delete a page |
+| `set <slug>/<panel> --data -` | Push a panel's data — the single write path |
+| `actions <slug>/<panel>` | List the actions a panel declares, and the routine each one runs |
+| `action <slug>/<panel> <action-id>` | Dispatch a declared action |
+| `grant <slug> --user\|--crew\|--agent <subject>\|--everyone --level <level>` | Grant read, comment, propose, produce, or write on a page; `--agent` without `--level` grants `propose` |
+| `share <slug> --user\|--crew <subject>\|--everyone --level read\|comment\|write` | Share inside the workspace; Comment never grants edit or execution authority |
+| `archive <page> --dry-run --pages-version <n>` | Preview removal from default lists without deleting content |
+| `unarchive <page> --dry-run --pages-version <n>` | Preview restoration to default lists |
+| `unshare <page> --dry-run --pages-version <n>` | Preview returning a shared artifact to your personal space; same Page ID, every grant, public link and agent mandate ends |
+| `revoke <slug> --agent <agent-slug>` | Remove a grant |
+| `access <slug> --me` | How you reach a page: your own paths |
+| `grants <slug>` | List a page's grants |
+| `authorize-producer <page> <panel>` | As the page's owner, authorize the agent a panel names as its producer |
+| `folder list` | List the folders you can see, with how many of their pages you reach |
+| `folder create <slug> --owner crew/<slug>` | Create a folder owned by a crew |
+| `folder show <slug>` | Show a folder and the pages in it you reach |
+| `folder update <slug>` | Rename a folder or change its icon or colour |
+| `folder delete <slug> --yes` | Delete an empty folder |
+| `folder add <folder> <page>` | File a page in a folder |
+| `folder remove <folder> <page>` | Take a page out of a folder |
+| `folder acl <slug>` | Who a folder is shared with (owning crew's managers and admins only) |
+| `folder share <slug> <subject> --view\|--edit` | Share a folder with a user, a crew or everyone in the workspace |
+| `folder unshare <slug> <subject>` | Stop sharing a folder with a subject |
+| `folder agent-access <slug> --level none\|read\|propose` | Let the owning crew's agents read the folder's pages, or also propose changes on its Docs |
+| `move <page>... --folder <slug>\|--unfiled` | Move pages into a folder, or out of the ones they are in |
+| `access <slug>` | Who reaches a page, and by which paths |
+| `access --subject <kind>:<ref>` | Which pages a user, crew or agent reaches, and how |
+| `rule list <slug>` | List a page's rules that are on hold and who can allow them |
+| `rule approve <slug> --panel <id> --hash <hash>` | Allow one rule, which then acts with your rights |
+| `webhook create <slug> --panel <id>` | Mint a URL that lets something outside the workspace write one panel |
+| `webhook list <slug>` | List a page's webhook tokens and say which still work |
+| `webhook revoke <slug> --id <id> --yes` | Withdraw one webhook token |
+| `export <slug>` | Export a page's spec as a portable bundle |
+| `import <bundle> --slug <slug> --bind <crew>=<crew>` | Import a bundle, binding its declared references |
+| `versions <slug>` | List the page's structural history |
+| `rollback <slug> --to <seq>` | Roll back to a previous version |
+| `publish <slug>` | Publish a page behind an expiring public link |
+| `links <slug>` | List a page's public links and which still work |
+| `unpublish <slug> --id <id>` | Withdraw one public link |
+| `project init` | Print the React/TypeScript source starter, or write it into a directory |
+| `project pack <directory>` | Print a working directory as one portable source YAML |
+| `project unpack <directory> --file <source>` | Extract a source YAML into a new working directory |
+| `project get <slug>` | Read the draft's source and definition, or a historical revision |
+| `project set <slug> --file <source> --revision <n>` | Save a source document against the expected draft revision |
+| `project history <slug>` | List audited source revisions and their Git checkpoints |
+| `project restore <slug> --revision <n> --expected-revision <m>` | Restore a revision as a new draft, never a publication |
+| `project build <slug> --revision <n>` | Start an isolated preview build |
+| `project preview <slug>` | Read the latest build's state and artifact |
+| `project check <slug> --build <id> --revision <n>` | Verify a built candidate's source, artifact and bindings |
+| `project review <slug>` | Read the review snapshot a publication is fenced against |
+| `project publish <slug> --build <id> --revision <n> --expected-publication <v> --reviewed-code` | Publish a reviewed candidate |
+| `project rollback <slug> --publication <v> --expected-publication <w> --reviewed-code` | Republish an earlier application version |
+| `project application <slug>` | Read the published application and its receipt |
+| `project publications <slug>` | List publication receipts |
+| `project unpublish <slug> --expected-publication <v> --yes` | Withdraw the application for every viewer |
+| `project action-status <slug> <pending-id>` | Read the state of an application action you dispatched |
+| `project panel-history <slug> <panel> --publication <v>` | Read a panel's payload ring through the published application |
+| `project fsck <slug>` | Verify a Page's source, checkpoint and artifact integrity |
+| `project compact` | Reclaim Page storage across the workspace |
+| `enable` | Build the Pages Apps compiler image on this Docker host (turns Pages Apps on) |
+| `disable --yes [--all]` | Remove this version's Pages Apps compiler image from this Docker host (turns Pages Apps off) |
+
+---
+
+## `crewship page list`
+
+```bash
+crewship page list
+```
+
+Backed by `GET /api/v1/pages`. Returns the pages you may see — a page you
+have no `read` grant for and no crew membership on any of its panels for is
+not in the list.
+
+Optional `--audience personal|all` selects your private human-owned Pages or
+the usual visible catalog. `personal` does not include another author’s private
+Pages reachable through the OWNER override. Optional `--limit` (1–500) and
+`--offset` (zero or greater) enable bounded pagination. With no options, the
+legacy unpaged JSON array is preserved. Counts and pagination follow current
+authorization; no hidden private title is included.
+
+Optional catalog filters run on the server before pagination. `--query` (`-q`)
+searches Page names and slugs as plain text; it is not a query language.
+`--kind project|dashboard|page|docs|word|sheet|slides|design`, `--access private|open`,
+`--version-state shared|unshared|unversioned`, and `--owner me|user/<id>|crew/<slug>`
+accept repeated flags or comma-separated values. `docs` is a structured Docs
+document (`has_document: true`, no `artifact_kind`); `word` is native Word only
+(`artifact_kind: word`), as the library shows them. Values within one filter are ORed;
+different filters are ANDed. Owners use canonical identifiers, never display names;
+`me` means the signed-in human. `--folder <slug>` selects a folder and
+`--folder '~unfiled'` selects Pages outside folders. `--empty exclude|only|include`
+selects Pages with nothing to open yet; omitted includes them. `--created-by-agent`
+keeps artifacts recorded as created by an agent in a chat (`created_by_agent: true`);
+a row without that field has no recorded origin. `--sort updated|name|kind`
+orders the authorized filtered results. These flags preserve the JSON array response
+and the existing `--audience`, `--test-items`, `--archived`, `--limit`, and `--offset` options.
+
+```bash
+crewship page list -q 'Quarterly & launch' --kind project,slides --kind docs --owner me --sort name --limit 25
+crewship page list --access private --version-state unshared --folder '~unfiled'
+```
+
+Columns are `SLUG  NAME  PANELS  STATE
+OWNER  REACH  LAST DATA`, where `PANELS` counts every panel on the page
+including the ones sealed to you, and `REACH` says how *you* reach the page —
+`owner`, `role`, `crew:<slug>`, `panel_crew:<slug>`, `folder:<slug>`, `grant`,
+comma-joined when there is more than one path. `folder:<slug>` means the folder
+the page is filed in is shared with you, one of your crews, or the whole
+workspace. A page whose only path is `grant` is one somebody shared with you. `--format quiet` prints one slug per line, which is
+the form the next command in a pipe wants.
+
+---
+
+## Catalog review and QA items
+
+`crewship page list --test-items exclude|only|include --archived exclude|only|include`
+filters after access checks and before pagination; both default to `exclude`.
+`created_by_test` is stored explicitly, independent of names. New QA belongs in
+a dedicated workspace. Use `crewship page create --allow-empty --test-item` for
+a staged native document or `crewship page artifact create --test-item` for a
+human-created typed artifact. The marker is creation-only and survives content
+changes; exporting a marked Page preserves it on import without copying archive
+state. No legacy rows are automatically retagged.
+
+`crewship page archive <page> --dry-run --pages-version N` calls
+`POST /api/v1/pages/{slug}/archive`; `crewship page unarchive <page> --dry-run
+--pages-version N` calls `POST /api/v1/pages/{slug}/unarchive`. Review the returned
+impact, then confirm with `--yes --pages-version N --review-token TOKEN`.
+A changed version or authority requires another preview. Archiving changes
+catalog discovery only; content, history, grants and direct authorized reads
+remain available. Neither operation deletes data. Each change is recorded in the
+audit log as `artifact.archived` or `artifact.unarchived` with the person and the
+Page ID, and in the journal unless the Page is private. A preview, or a
+confirmation that changes nothing, records nothing.
+
+`crewship page folder add <folder> <page> --dry-run` previews the full effective
+access before and after filing, using the current Page and folder ACL versions.
+Confirmation requires `--yes --pages-version N --acl-version M --review-token
+TOKEN`; it does not silently retry a stale review. Hidden folder ACL identities
+stay withheld. The existing fenced legacy filing command remains supported;
+review mode is currently single-item only.
+
+`crewship page share <page> --user <member> --level comment` uses the same
+`PUT /api/v1/pages/{slug}/grants` authorization as `page grant`. Read cannot submit
+artifact feedback; Comment can submit feedback on the current shared version,
+with the commenter's actual identity, without editing, restoring, sharing or
+starting an owner run. Produce remains separate. Sharing offers workspace
+members only, with no guest or expiry options. Access output retains its
+existing `subjects` shape and adds effective read/comment/edit/produce rights
+and their sources.
+
+---
+
+## `crewship page archive <page>`
+
+Authenticated workspace request `POST /api/v1/pages/{slug}/archive` requires a
+fresh human Page owner or authorized administrator; private/native custody
+restrictions remain effective. Request body uses `pages_version` and either
+`dry_run: true` or `confirm: true` with the returned `review_token`.
+Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
+`after`, `impact`, `changed` and a preview-only `review_token`. Impact records
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
+Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
+404 hidden/missing Page, 409 stale version or changed authority, 500 storage
+failure. Preview never mutates; confirmation never silently retries a stale
+review. The artifact spelling is an alias of the same Page API.
+
+| Flag | Description |
+|---|---|
+| `--dry-run` | Preview without mutation. |
+| `--pages-version <n>` | Exact Page version read before the preview; required. |
+| `--review-token <token>` | Exact server token returned by the matching preview. |
+| `--yes` | Confirm the reviewed change, with version and token. |
+
+## `crewship page unarchive <page>`
+
+Authenticated workspace request `POST /api/v1/pages/{slug}/unarchive` requires a
+fresh human Page owner or authorized administrator; private/native custody
+restrictions remain effective. Request body uses `pages_version` and either
+`dry_run: true` or `confirm: true` with the returned `review_token`.
+Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
+`after`, `impact`, `changed` and a preview-only `review_token`. Impact records
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
+Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
+404 hidden/missing Page, 409 stale version or changed authority, 500 storage
+failure. Preview never mutates; confirmation never silently retries a stale
+review. The artifact spelling is an alias of the same Page API.
+
+| Flag | Description |
+|---|---|
+| `--dry-run` | Preview without mutation. |
+| `--pages-version <n>` | Exact Page version read before the preview; required. |
+| `--review-token <token>` | Exact server token returned by the matching preview. |
+| `--yes` | Confirm the reviewed change, with version and token. |
+
+## `crewship page unshare <page>`
+
+Returns a shared artifact to its owner's personal space with the **same Page
+ID** (PRD PX-11). It calls `POST /api/v1/pages/{slug}/return-private`. Run
+`crewship page unshare <page> --dry-run --pages-version N` first: the preview
+lists every subject that loses access (with its rights before and after), the
+folder the Page leaves, every page grant that is deleted, every public link
+that is revoked, the number of live agent mandates that are revoked, the edit
+leases of other people that are released, and in `reshare` how this type is
+shared again. Then confirm with `crewship page unshare <page> --yes --pages-version N
+--review-token TOKEN`.
+
+Confirming is one transaction. It sets the private audience, takes the Page out
+of its folder, deletes every page grant (and records each as a retired
+issuance, so a restored backup cannot revive it), revokes every public link and
+every live agent mandate on the Page (the owner's own included), releases the
+edit lease and lease requests of anyone but the owner, and writes the audit row
+`artifact.returned_to_private` (actor, time, audience change, counts; no page
+name or content) plus a journal entry for each removed grant and link. Those
+journal entries carry identifiers only, never the page name, slug, people's
+names or emails. The authority epoch advances, so a running agent's mandate
+stops at its next check. Former readers get 404 on their next read, export or
+write; right after the commit their live subscriptions to the Page's channel
+end and they are told to recheck access. The owner keeps full access. Workspace OWNER and ADMIN keep the audited read of private
+output (decision of 30 October, #4825); they cannot return or share it.
+
+Grants are deleted, not paused: sharing the Page again starts with no grants,
+no folder and no public links. Copies someone already downloaded, exported or
+read cannot be recalled; the response says so in `notice`.
+
+Only the Page's human owner may run it. Statuses: 400 invalid review request,
+401 unauthenticated, 403 not the owner (including workspace OWNER and ADMIN),
+404 hidden or missing Page, 409 with a `reason`: `stale_version`,
+`stale_review`, `changed` (a concurrent change during the confirmation),
+`crew_owned`, `already_private`, `no_reshare_path` or `unsupported_type`; 500
+storage failure.
+
+Supported types (`kind` in the response): `workbook` and `artifact_project`
+(HTML artifact project). Only these can be shared again: a workbook with
+`crewship workbook share --publish`, an HTML artifact project with
+`crewship page artifact share`. Docs documents and native Word and Sheet
+documents have a private audience but no way to be shared again yet (#5617), so
+returning one would be one-way; they are refused with `no_reshare_path`.
+Design, Slides, Mooring JSON documents, dashboards with panels and plain Pages
+have no private audience and are refused with `unsupported_type`.
+
+| Flag | Description |
+|---|---|
+| `--dry-run` | Preview the accesses that end, without mutation. |
+| `--pages-version <n>` | Exact Page version read before the preview; required. |
+| `--review-token <token>` | Exact server token returned by the matching preview. |
+| `--yes` | Confirm the reviewed return, with version and token. |
+
+## `crewship page artifact archive <page>`
+
+Authenticated workspace request `POST /api/v1/pages/{slug}/archive` requires a
+fresh human Page owner or authorized administrator; private/native custody
+restrictions remain effective. Request body uses `pages_version` and either
+`dry_run: true` or `confirm: true` with the returned `review_token`.
+Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
+`after`, `impact`, `changed` and a preview-only `review_token`. Impact records
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
+Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
+404 hidden/missing Page, 409 stale version or changed authority, 500 storage
+failure. Preview never mutates; confirmation never silently retries a stale
+review. The artifact spelling is an alias of the same Page API.
+
+| Flag | Description |
+|---|---|
+| `--dry-run` | Preview without mutation. |
+| `--pages-version <n>` | Exact Page version read before the preview; required. |
+| `--review-token <token>` | Exact server token returned by the matching preview. |
+| `--yes` | Confirm the reviewed change, with version and token. |
+
+## `crewship page artifact unarchive <page>`
+
+Authenticated workspace request `POST /api/v1/pages/{slug}/unarchive` requires a
+fresh human Page owner or authorized administrator; private/native custody
+restrictions remain effective. Request body uses `pages_version` and either
+`dry_run: true` or `confirm: true` with the returned `review_token`.
+Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
+`after`, `impact`, `changed` and a preview-only `review_token`. Impact records
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
+Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
+404 hidden/missing Page, 409 stale version or changed authority, 500 storage
+failure. Preview never mutates; confirmation never silently retries a stale
+review. The artifact spelling is an alias of the same Page API.
+
+| Flag | Description |
+|---|---|
+| `--dry-run` | Preview without mutation. |
+| `--pages-version <n>` | Exact Page version read before the preview; required. |
+| `--review-token <token>` | Exact server token returned by the matching preview. |
+| `--yes` | Confirm the reviewed change, with version and token. |
+
+## `crewship page share <slug>`
+
+Share with an existing workspace member, crew or the entire workspace using
+`PUT /api/v1/pages/{slug}/grants`. This human command uses the existing live
+issuer authorization. A grant ends immediately when its issuer loses standing
+and does not return with it; share again to issue a new one. It offers no guest or expiry options and cannot grant agent Produce.
+
+| Flag | Description |
+|---|---|
+| `--user <member>` | Existing member email or ID. |
+| `--crew <crew>` | Existing crew slug or ID. |
+| `--everyone` | All current human workspace members. |
+| `--level <read\|comment\|write>` | Human sharing capability; Comment grants feedback only. |
+
+## `crewship page get <slug>`
+
+```bash
+crewship page get fleet-201
+```
+
+Backed by `GET /api/v1/pages/{slug}`. Prints the page definition and every
+panel you may see. A panel whose owning crew you are not in, and for which you
+hold no grant, arrives as a **sealed placeholder** — its id, its width, its tab
+and its owning crew's name, and nothing else — so the page has the same shape
+for every reader. In the human output that is one line:
+
+```
+[sluzby]  sealed — owned by Lookout, and not visible to you
+```
+
+In `--format json` the panel carries `"sealed": true`. Key on that field being
+present rather than on other fields being absent: a serialisation bug and a
+permission decision are opposite failures, and only one of them is safe.
+
+---
+
+## `crewship page preview <slug>`
+
+```bash
+crewship page preview budget-2026
+```
+
+Backed by `GET /api/v1/pages/{slug}/preview`. Prints up to 12 rows and 6 columns
+from the top left of a Sheet's first visible worksheet, as text. A Word
+document, PDF, CAD drawing or FigCraft design has a picture instead, a JPEG in
+`body.content` with `--format json`. You see the latest version if you may read it, otherwise the shared one.
+
+The server prepares a preview when it is first asked for. The command asks once
+and does not wait:
+
+| State | What it means |
+|---|---|
+| `ready` | The cells are printed, or the command says that the preview is not text. |
+| `pending` | The preview is being prepared. Run the command again in a few seconds. |
+| `unsupported` | There is no preview, for example because the application that draws it is not installed. |
+| `failed` | The preview could not be prepared from this version. |
+
+All four exit 0. `--format json` prints the server's response, and
+`--format quiet` prints only the state. A page you cannot open is exit 3 (404).
+
+---
+
+## `crewship page create --file <file>`
+
+`--allow-empty` explicitly stages a human-owned Page with no panels for native
+document initialization. It requires `--file`, rejects crew ownership and
+nonempty panels, and does not change normal Page validation. Page creation
+retains its existing `workspace:admin` CLI scope. Then use
+[`crewship doc initialize`](./doc) to populate the document.
+
+```bash
+crewship page create --file fleet-201.page.yaml
+```
+
+`--file` is a Layer-1 page definition — human-authored YAML, `apiVersion:
+crewship/v1`, `kind: Page`:
+
+```yaml
+apiVersion: crewship/v1
+kind: Page
+metadata:
+  name: Flotila .201
+  slug: fleet-201
+spec:
+  panels:
+    - id: sluzby
+      schema: status.v1
+      title: Jede to?
+      icon: container                # optional; default is the schema's own
+      tab: Provoz                    # optional; no tab anywhere = no tab bar
+      owner: crew/lookout            # permission anchor, not a label
+      producer: script/watch-services.sh
+      sla: 30s
+      span: 8
+
+    - id: queue-depth
+      schema: metric.v1
+      title: Hloubka fronty
+      icon: queue
+      tab: Provoz
+      owner: crew/lookout
+      producer: script/watch-queue-depth.sh
+      sla: 60s
+      span: 4
+
+    - id: inventory
+      schema: table.v1
+      title: Sklad
+      tab: Sklad
+      owner: crew/lookout
+      producer: webhook/sklad
+      sla: 1h
+      span: 12
+
+    - id: rozbor
+      schema: narrative.v1
+      title: Co se dělo v noci
+      tab: Provoz
+      owner: crew/lookout
+      producer: agent/riley       # pushed from inside a container, via the sidecar
+      sla: 12h
+      span: 12
+```
+
+Every panel this page needs is declared here, and every example further down
+pushes to one of them — so the commands below can be pasted in order against a
+page you actually created.
+
+The CLI parses this file and sends the **parsed spec as JSON**, not the YAML
+text — the server validates a structured spec, not an opaque string. `sla:
+30s` is YAML sugar; on the wire it travels as `sla_seconds` (an integer).
+
+Every panel needs `sla`; a panel without one does not validate — there is no
+default that means "never mind" (§4). `owner` names the crew whose membership
+gates who can see the panel; it is the permission anchor, not decoration.
+`producer` names the routine, script, agent or webhook allowed to push data
+into it — see [`page set`](#crewship-page-set) below.
+
+Three optional keys shape the page rather than its permissions:
+
+| Key | What it does |
+|---|---|
+| `icon:` | The panel's glyph, from a closed set of thirteen. A name outside it is refused locally, and the refusal lists the whole set. |
+| `tab:` | The tab this panel renders under. One word on the panel and no `tabs:` block: bar order is first appearance, a panel naming no tab lands on the first one, and a page where nothing names a tab has no bar. At most 8 tabs, 32 characters each. See [Pages → tabs](/guides/pages#tabs-—-several-screens-one-page). |
+| `public:` | Opts this one panel into a published page. Default deny, per panel, and only a human may set it. |
+
+`span:` is 1–12 and defaults to 12, the full width of the grid. A page holds at
+most 24 panels and 256 KiB of spec.
+
+Remember that [`page update --file`](#crewship-page-update-slug) **replaces**
+the spec: omit any of these on a re-apply and they are deleted.
+
+### `--owner crew/<slug>` — whose page it is
+
+```bash
+crewship page create --file provoz.page.yaml --owner crew/ops
+```
+
+Without it, the page belongs to whoever ran the command. That is right for a
+personal page and wrong for a team's board, because **page ownership is what
+decides who may hand-write a `script`- or `webhook`-produced panel** — and
+ownership of a crew-owned page counts every member of that crew. Hand the page
+to `crew/ops` and anyone in ops can correct a panel by hand, without a grant and
+without stopping the producer that normally writes it. A workspace admin's role
+does not count here: on somebody else's page an admin needs a `produce` grant
+like anyone else.
+
+Note the two different owners. A *panel's* `owner:` decides who may **see** it.
+The *page's* owner may hand-write a `script`- or
+`webhook`-produced panel and edit the spec. A panel produced by a **routine** or
+an **agent** is writable only by that producer, or by a subject holding an
+explicit `produce` grant, no matter who owns the page. The two owners are set in
+different places on purpose: the panel's is part of the document, the page's is
+not.
+
+`--owner` takes `crew/<slug>` and nothing else — not `ops`, not `user/<id>`.
+Your own id is already the default, and the crew has to exist in this workspace
+or the create is refused naming it. Ownership is a create-time decision:
+`page update` re-applies a spec and never moves it, because a re-apply that
+silently transferred a page would be a permission change nobody asked for. There
+is no transfer command at all — ownership moves only when the owning user is
+erased from the workspace, and then only to a crew.
+
+`page get` and `page list` both show the owner, so what you set is visible
+without reading the database.
+
+### `--icon` and `--color` — the page's own avatar
+
+```bash
+crewship page create --file provoz.page.yaml --icon rocket --color amber
+```
+
+| Flag | Description |
+|---|---|
+| `--icon <name>` | A crew icon name, from the crew icon picker's set — the same set a crew and a page folder use. The server refuses anything outside it and says so. |
+| `--color <key>` | A crew palette key: `blue`, `emerald`, `violet`, `amber`, `rose`, `cyan`, `lime` or `fuchsia`. |
+
+A page wears an icon and a colour the way a crew, an agent and a folder do, so
+the list on the left of `/pages` can tell eight pages apart by something other
+than their freshness glyph. The state (fresh, stale, failed, never produced)
+keeps its own glyph beside the avatar, always — the avatar never stands in for
+it, and the STATUS filter is unaffected by it.
+
+Like `--owner`, the avatar is **not part of the document**: it is stored on the
+page row, not in the spec, so a re-apply of the file leaves it alone, a
+[`page rollback`](#crewship-page-rollback-slug) does not restore an older one,
+and an export bundle does not carry it. `page get` and `page list` both return
+`icon` and `color` (empty strings for none, never a missing field).
+
+A panel may also declare the sensor half — a `wake:` threshold that opens an
+issue on a crew when the pushed payload crosses it, and `on_failure:` for when
+it stops arriving at all:
+
+```yaml
+    - id: sluzby
+      schema: status.v1
+      owner: crew/lookout
+      producer: script/watch-services.sh
+      sla: 60s
+      on_failure:
+        issue: crew/lookout          # SLA lapses → an issue, once per lapse
+      wake:
+        - when: any(state == "critical")
+          for: 5m                    # must hold this long — one bad scrape wakes nobody
+          agent: crew/devops         # who gets woken
+          writes: queue-depth        # where they are expected to answer
+```
+
+`writes:` has to name a panel **on this page** — a gate pointing at a panel
+that is not there is refused when the page is saved. It also does not grant
+anything: the woken agent still needs produce authority on that panel, which on
+the container door means the panel declares `producer: agent/<its slug>` or a
+human granted it `produce`. A gate whose target declares `producer: routine/…`
+is answered by running that routine, not by the woken agent writing into it.
+
+The CLI sends both verbatim and the server parses them: `when` is checked
+against the panel's own schema, and a predicate that panel could never satisfy
+is refused here rather than accepted and silently never matched. See
+[Pages → wake gates](/guides/pages) for the grammar and
+[`page get`](#crewship-page-get-slug) plus `crewship automation list` for
+seeing what a gate became.
+
+A panel produced by a **routine** may also declare `refresh:` — `on:wake` or
+`on:panels-changed`, and nothing else. It is the event that *runs* that panel's
+producer, so the analysis is already on the page when a human arrives instead of
+starting when they get there:
+
+```yaml
+    - id: incident
+      schema: narrative.v1
+      owner: crew/devops
+      producer: routine/incident-rozbor
+      refresh: on:wake             # run when a gate anywhere on this page fires
+      sla: 1h
+```
+
+The CLI refuses a value outside those two before it sends anything, and the
+server refuses a `refresh:` whose producer is not a `routine/` (it cannot run a
+script, call a webhook producer, or dispatch an agent), an `on:wake` on a page
+that declares no gate, and an `on:wake` on a panel that declares its own gate —
+which is a loop. Like a gate, it compiles to a row `crewship automation list`
+shows. See [Pages → `refresh`](/guides/pages#refresh-—-the-panel-that-pulls-itself).
+
+Backed by `POST /api/v1/pages`.
+
+---
+
+## `crewship page update <slug>`
+
+```bash
+crewship page update fleet-201 --file fleet-201.page.yaml
+```
+
+Backed by `PATCH /api/v1/pages/{slug}`.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--file` | ✓* | The page document to replace the spec with (YAML or JSON; `-` reads stdin). *Optional when only `--icon` or `--color` is passed. |
+| `--icon` | | The page's icon, a crew icon name. Pass `""` to clear it. Omitted, the stored one stays. |
+| `--color` | | The page's colour, a crew palette key. Pass `""` to clear it. Omitted, the stored one stays. |
+
+```bash
+crewship page update fleet-201 --icon chart --color cyan   # no --file: name, description and panels untouched
+crewship page update fleet-201 --icon ""                   # clear the icon, keep the colour
+```
+
+With `--file`, this **replaces** the spec, it does not merge into it: a panel field left out
+of the file is deleted, including `tab:`, `icon:`, `public:`, `actions:`,
+`wake:`, `on_failure:` and `refresh:`. Panels are reconciled by id, so a panel
+that survives the edit keeps its payload ring.
+
+<Warning>
+  **Neither read command emits a document you can feed straight back.** `page
+  get --format json` returns the READ shape — `sla_seconds` as an integer,
+  plus `state`, `data`, `provenance` and an `authored` flag — and `update
+  --file` refuses it (`field authored not found in type pages.Document`).
+  `page export` returns a *bundle*, a different format again, and it
+  deliberately drops `wake:`, `on_failure:`, `actions:`, `refresh:` and
+  `public:`.
+
+  So keep the document you authored. If you have lost it, rebuild it by hand
+  from `page get --format json`: wrap it in `apiVersion` / `kind` / `metadata`
+  / `spec.panels`, turn `sla_seconds: 300` back into `sla: 300s`, and drop
+  everything the server attached. Check the panels that carry `public: true`
+  survive the trip — that flag is the one whose loss is silent.
+</Warning>
+
+If the document declares a `metadata.slug` different from the slug you passed,
+the CLI refuses before sending: a page's slug is its address. `--owner` is
+create-only and `update` never sends it, so a re-apply never moves ownership.
+
+Every save of the document — through this command, the in-app editor, or an
+agent with a `write` grant — becomes a new row in the page's version history.
+See [`page rollback`](#crewship-page-rollback-slug) to undo one. No save allows a
+rule that is on hold; see [`page rule`](#crewship-page-rule). An update
+that changes only `--icon` or `--color` is not a save of the document: it
+records no version and leaves the page's `updated_at` where it was.
+
+Replacing the panels requires that you can **read every panel** in both the
+current and the submitted definition. A `write` grant alone does not give you
+that: a panel owned by a crew you are not in is sealed to you, and a document
+that omits it would delete it. The server answers a partial reader with a
+neutral 403 (exit `4`) rather than a truncated save. If somebody else saved
+the live definition between your read and your write, the update is refused
+with 409 (exit `5`) and the newer document is left intact — re-read it and
+apply your change again.
+
+---
+
+## `crewship page delete <slug>`
+
+```bash
+crewship page delete fleet-201 --yes
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--yes`, `-y` | ✓ | Confirms the delete. Consistent with every other destructive Crewship CLI command — a delete an agent cannot script non-interactively is unusable. |
+| `--archived` | | Delete only pages that are in the archive. Takes 1 to 200 pages. |
+| `--dry-run` | | With `--archived`: show what would be deleted and change nothing. |
+
+Backed by `DELETE /api/v1/pages/{slug}`, and with `--archived` by
+`POST /api/v1/pages/{slug}/archive/delete` once per page.
+
+With `--archived` the command previews every page, asks once, and then deletes
+the pages it previewed. The rights are the same as for deleting one page. It
+reports each page and exits with an error when any page was not deleted, for
+example because it is not archived, was changed after the preview, or is not
+yours to delete. With `--yes`, pages that cannot be deleted are skipped and the
+others are deleted.
+
+```bash
+crewship page delete old-report smoke-test-1 --archived --dry-run
+crewship page delete old-report smoke-test-1 --archived --yes -f json
+```
+
+```json
+{
+  "dry_run": false,
+  "items": [
+    {"page": "old-report", "page_id": "<page-id>", "pages_version": 4, "client_links": 0, "deleted": true},
+    {"page": "smoke-test-1", "pages_version": 0, "client_links": 0, "deleted": false, "error": "the page is not in the archive; archive it first"}
+  ]
+}
+```
+
+---
+
+## `crewship page set`
+
+The single write path for panel data. Everything that produces a number,
+status, or table on a page — a cron job, a script on a host you control, a
+routine step — ends here.
+
+```bash
+echo '{"value": 42, "unit": "jobs"}' | crewship page set fleet-201/queue-depth --data -
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--data` | | The panel payload, JSON. `-` reads it from stdin — the form every producer script uses. |
+| `--state` |  | The producer's own verdict: `ok` (the default) or `failed`. A producer that ran and could not measure pushes `failed` with whatever it does know; the panel then shows a failure rather than ageing quietly into staleness. `fresh` and `stale` are the server's arithmetic and are refused here. |
+
+Backed by `PUT /api/v1/pages/{slug}/panels/{id}/data`. `page set` authenticates
+with your session or CLI token the way any other `crewship` command does, and a
+producer script always calls the same command wherever it runs.
+
+<Note>
+  A producer running **inside a crew container** does not use this command, and
+  could not: there is no `crewship` binary in the sandbox image. It pushes to
+  its sidecar — `PUT http://localhost:9119/pages/{page}/{panel}`, body = the
+  payload, `?state=failed` when it ran and could not measure — which attaches
+  the identity from the agent's own token and forwards to
+  `PUT /api/v1/internal/pages/{page}/data`. The credential stays in the sidecar
+  and never enters the agent process:
+
+  ```bash
+  printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+    curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/pages/fleet-201/rozbor -X PUT \
+    -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+  {"blocks":[{"kind":"paragraph","text":"Dva restarty ve 03:12, oba se zvedly."}],"verdict":"Noc bez zásahu."}
+  CREWSHIP_BODY
+  ```
+
+  The form is deliberate: a bearer token passed as `-H` is visible in the
+  container's process table. Put the last `CREWSHIP_BODY` at the start of its line.
+
+  Note the panel: `rozbor`, not `sluzby`. `rozbor` declares `producer:
+  agent/riley`, and the curl above runs inside riley's container. `sluzby`
+  declares `producer: script/watch-services.sh`, and this door would refuse it
+  — which is the rule stated immediately below, so an example that pushed there
+  would be teaching the opposite of the paragraph it sits in.
+
+  **Declare such a panel `producer: agent/<slug>`, not `producer: script/…`.**
+  A `script` producer means "a human's CLI token pushes this", and the
+  unattended path admits only the declared `routine/` or `agent/`. A container
+  writing a `script`-declared panel is refused with 403 unless a human issued
+  it a `produce` grant. See
+  [Pushing from inside a container](/guides/pages#from-inside-a-crew-container).
+</Note>
+
+The server, not the script, attaches provenance (`producer`, `run_id`,
+`produced_at`) and the freshness clock. A payload the caller cannot prove they
+own — the caller is not the panel's declared `producer` — is refused with
+**403** (exit 4) when the caller can otherwise reach the page, and with
+**404** (exit 3) when they cannot, so the refusal never confirms a page exists
+to someone who may not see it. Either way the refusal itself writes a journal
+entry and notifies the page owner (§7.1b rule 3): treat it as a signal to
+investigate, not noise to retry past.
+
+### A working producer script
+
+The panel above is `metric.v1`
+(`{value, unit?, delta?, target?, sparkline?[]}`). A cron job or a step inside
+a routine can push it with nothing more than `jq` and the CLI:
+
+```bash
+#!/usr/bin/env bash
+# watch-queue-depth.sh — runs identically from a workstation or a cron job.
+# NOT from inside a crew container: there is no crewship CLI in that image,
+# and the sidecar door pushes as an agent (see the note above).
+set -euo pipefail
+
+depth=$(redis-cli -h "$REDIS_HOST" -p "$REDIS_PORT" llen jobs:pending)
+
+jq -n --argjson value "$depth" '{value: $value, unit: "jobs"}' \
+  | crewship page set fleet-201/queue-depth --data -
+```
+
+A `status.v1` panel (`{items[{name, state: ok|warning|critical, label}]}`)
+pushes a list rather than a number:
+
+```bash
+jq -n '{items: [
+  {name: "api",     state: "ok",       label: "200 OK"},
+  {name: "worker",  state: "critical", label: "3 restarts in 5m"}
+]}' | crewship page set fleet-201/sluzby --data -
+```
+
+A `table.v1` panel takes **keyed row objects** matching its declared
+`columns`, not positional arrays — this is the canonical shape the schema
+validates against:
+
+```bash
+jq -n '{
+  columns: [{key: "sku", label: "SKU"}, {key: "qty", label: "Qty"}],
+  rows: [
+    {sku: "A-100", qty: 12},
+    {sku: "B-220", qty: 3}
+  ]
+}' | crewship page set fleet-201/inventory --data -
+```
+
+### Limits that turn into responses, not silent drops
+
+| Limit | Response |
+|---|---|
+| Payload over 64 KiB | `422`, rejected at the handler |
+| Two payloads stored for one panel less than **2 s** apart | `429` with `Retry-After` |
+| More than 12 pushes/min sustained (burst 30) to one panel | `429` with `Retry-After` |
+| More than 600 pushes/min across the workspace | `429` with `Retry-After` |
+| Caller is not the panel's declared producer | `403` — or `404` when the caller cannot reach the page at all — journalled, page owner notified |
+
+The 2 s floor is the one a `--loop 1` producer meets first, and it is not a
+token bucket: it is enforced inside the write itself, so it holds across
+replicas and across all four doors. The CLI prints the scope and the wait —
+`this panel is being pushed faster than its rate limit allows — retry in 2s` —
+and exits 6, so a loop can sleep exactly that long rather than guess.
+
+---
+
+## `crewship page actions`
+
+List the actions a panel declares.
+
+```bash
+crewship page actions fleet-201/sluzby
+```
+
+```
+ID           KIND    LABEL        RUNS                     CONFIRM  INPUTS
+restart-api  call    Restart API  routine/restart-api      yes      reason*
+open-issue   link    Open ENG-15  issue/ENG-15             —        —
+collapse     toggle  Collapse     panels inventory         —        —
+```
+
+Backed by `GET /api/v1/pages/{slug}/panels/{id}/actions`. The list comes from
+the page's **stored spec** — the same list the server resolves a click against
+— so what you see is exactly what can be dispatched. A panel you may not see
+answers `404`, the same answer an unknown panel gives, so an action list is
+never an existence oracle for somebody else's crew.
+
+The response's `can_dispatch` says whether [`page action`](#crewship-page-action)
+would admit you as a caller: dispatching needs MANAGER or above and, on a
+private Page, its owner or the workspace owner. It is `false` for a member,
+and for a workspace admin who reads another member's private Page: the admin reads the actions (and, through
+`crewship page project panel-history`, the panel's history), each read is
+written to the audit log as `artifact.private_owner_accessed`, but dispatching
+answers `404`. The table output then ends with a note instead of the dispatch
+hint. Only the Page's owner and the workspace owner dispatch on a private Page.
+
+Only `call` actions reach the server. A `link` navigates to an internal entity
+(`issue`, `run`, `page`, `agent`) and the renderer builds the address — there is
+no URL field anywhere in the schema and there will not be one. A `toggle` is
+client-side panel state. A `custom` action resolves to a handler compiled into
+the web client.
+
+`--format quiet` prints one action id per line — column 0 is the argument
+[`page action`](#crewship-page-action) takes, so the two compose:
+
+```bash
+crewship page actions fleet-201/sluzby -f quiet |
+  while read -r id; do crewship page action fleet-201/sluzby "$id"; done
+```
+
+A panel that declares no actions prints nothing at all under `quiet` and exits
+`0`. Do not read the empty output as a failure — a panel with no actions and a
+panel you may not see are told apart by the exit code, not by the text.
+
+---
+
+## `crewship page action`
+
+Dispatch one of a panel's declared actions.
+
+```bash
+crewship page action fleet-201/sluzby restart-api --input reason="deploy wedged"
+```
+
+```
+Queued: restart-api on fleet-201/sluzby runs routine/restart-api.
+  pending: pnd_01k2r7wn8q0000000000001
+  fires:   2026-08-12T09:14:22Z
+  This returned when the run was accepted, not when it finished.
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--input k=v` | | An input the action declared. **Repeatable**; a value may contain a comma, so this is not a comma-separated list. |
+| `--expected-intent-hash <hash>` | Restricted callers | Pin the `intent_hash` returned by the authorized Page catalog. Keep the same hash for retries; a changed action requires a fresh selection. |
+| `--idempotency-key` | | Pin the dedupe key. Defaults to a fresh UUID per invocation. |
+| `--publication <version>` | | Dispatch through the **published application** instead of the panel, fenced on this application version. The version must still be current and the live Page definition must match what that publication recorded; otherwise 409. See [custom applications](#custom-react-projects-experimental). |
+
+Backed by `POST /api/v1/pages/{slug}/panels/{id}/actions/{actionId}`, or with
+`--publication` by `POST /api/v1/pages/{slug}/application/actions/{panelId}/{actionId}`.
+
+### You cannot name a routine here, and that is the design
+
+There is no `--routine` flag, and the request body carries the
+collected inputs and optional intent/publication preconditions. The server resolves the action id against the page's stored
+spec and dispatches the routine named *there*. A compromised client, an injected
+narrative panel, or an agent cannot choose what runs, because the wire format
+has no field for it. The allow-list is not a check the server remembers to
+perform — it is the only path that exists.
+
+Inputs are validated server-side against the action's own declaration. An input
+the action did not declare is **refused**, not passed through; a required input
+that is missing is refused before anything runs; a fixed `param` the page author
+set is not yours to override.
+
+### It returns when the run is queued, not when it finishes
+
+The answer is `202` with a pending id. Nothing waits for the run — a page button
+on a ten-minute routine must not hold a connection. Watch the run itself on the
+page, in the activity feed, or with `crewship routine runs`.
+
+### Retrying is safe, replaying with different inputs is not
+
+Every dispatch carries an `Idempotency-Key`, generated locally, one per
+invocation. Pass `--idempotency-key` to pin it so a retry from a shell loop or a
+CI step resolves to the original dispatch instead of starting a second run.
+
+Reusing a key with **different** inputs is refused with `409` rather than
+silently deduped onto the first run — a replayed key that quietly returned
+somebody else's result would tell you a click succeeded that never happened.
+
+| Response | Meaning |
+|---|---|
+| `202` `SCHEDULED` | Queued. `pending_id` is the receipt. |
+| `202` `DEDUPED` | Same key, same inputs — the original dispatch, not a second run. |
+| `400` | The inputs do not satisfy the action's declaration, or the action is not a `call`. |
+| `403` | You can see the panel but may not run routines (MANAGER+, the same floor the routine's own endpoint applies). |
+| `404` | No such action on this panel — or no such panel, for you. The two are deliberately indistinguishable. |
+| `409` | The key was replayed with different inputs, or the routine is missing / awaiting approval / disabled. |
+| `429` | This action is already running. Carries `Retry-After`. |
+
+### Who may dispatch
+
+Two halves, and both must hold:
+
+1. You can **see the panel** — membership of its owning crew, or a workspace
+   admin role. A caller who would get a sealed placeholder gets `404`, not
+   `403`: the action does not exist for them, and a `403` would confirm it
+   exists for someone else.
+2. You hold what the **routine** requires — MANAGER+, and the routine must be
+   `active`. A page button is never a cheaper way to run a routine than the
+   routine's own surface.
+
+Every dispatch is journalled as `page.action.dispatched`, carrying who clicked,
+which action, and which routine the server resolved it to.
+
+### Declaring an action
+
+Actions are declared in the page document, by a human editing the page. An agent
+can write a panel's data; it can never author the button underneath it.
+
+```yaml
+panels:
+  - id: sluzby
+    schema: status.v1
+    owner: crew/lookout
+    producer: script/watch-services.sh
+    sla: 30s
+    actions:
+      - id: restart-api
+        kind: call
+        label: Restart API
+        style: danger              # default | primary | danger
+        routine: restart-api       # resolved at save time and at click time
+        params:                    # fixed, author-controlled
+          cluster: prod
+        confirm:                   # drawn by host chrome, never by panel content
+          title: Restart the API?
+          body: In-flight requests are dropped.
+        inputs:                    # collected from the user, validated server-side
+          - name: reason
+            type: text             # text | textarea | number | boolean | select
+            required: true
+      - id: open-incident
+        kind: link
+        label: Open the incident
+        ref: { kind: issue, id: ENG-15 }
+      - id: collapse
+        kind: toggle
+        label: Collapse
+        target: [inventory]        # every target must be a panel on this page
+```
+
+Refused at save, every time:
+
+- an action `kind` outside `call | link | toggle | custom`, or none at all;
+- a `call` that names no routine, or names one that does not exist here;
+- a `link` carrying anything URL-shaped instead of an entity id;
+- a `toggle` targeting a panel that is not on the page;
+- two actions on one page sharing an id;
+- an input named after a fixed param, or an input collecting a secret;
+- actions on a `narrative.v1` panel — a panel that renders agent-written prose
+  and can also trigger an action is refused in this release.
+
+---
+
+## `crewship page grant <slug>`
+
+Grants layer on top of a panel's crew-based visibility — they widen who may
+reach the page, never who may reach a crew's data (§7.1 rule 3, §7.1b).
+
+```bash
+crewship page grant fleet-201 --agent devops-bot --level produce --panels sluzby,queue-depth
+crewship page grant fleet-201 --crew  finance     --level read
+crewship page grant fleet-201 --user  ops@example.com --level write
+crewship page grant fleet-201 --user  user-id --level read --replace
+```
+
+Access to an HTML artifact, App or presentation includes the entire source of
+its shared version, including files the app never opens. The command says so on
+standard error before it grants anything. It does not list the files, because
+who grants may not be allowed to read them.
+
+| Flag | Description |
+|---|---|
+| `--user <email-or-id>` | Grant to a human user |
+| `--replace` | Change an existing direct grant by user ID. The CLI sends the current levels with one conditional update, then reads the grants again. It reports effective access and any direct producer grant. A server that ignores the condition may leave both levels in place. The command fails if it cannot verify a single live direct level. |
+| `--crew <slug>` | Grant to a crew |
+| `--agent <slug>` | Grant to an agent |
+| `--everyone` | Grant to everyone in the workspace — every current human member, including anyone who joins later, never an agent. `read`, `comment` or `write`; `produce` names a producer, and everyone is not one. On an artifact, `read` and `comment` reach only the shared version, `write` reaches the latest version, and none of them lets a member share a version. A guest and a non-member gain nothing on a Word, Sheet, project or Design. A private artifact refuses the grant with exit `5`. |
+| `--level <read\|comment\|propose\|produce\|write>` | The verb being granted — see [the permission model](/guides/pages#the-three-verbs). Required for people, crews and everyone. For `--agent` it defaults to `propose`: the agent may propose changes that a person accepts or rejects, and never edits. Edit (`write`) is always asked for by name. `propose` is refused for anyone but an agent. |
+| `--panels <id,id,...>` | Restricts a `produce` grant to these panel ids. Omitted = every panel the subject is otherwise eligible to write. Only meaningful for `--level produce`. |
+
+<Note>
+  Only a human can run this command successfully. An agent holding `write` on
+  the page can rebuild its layout freely but cannot issue a grant — not even
+  to another agent in its own crew — by any route, including this one (§7.1b
+  rule 1).
+</Note>
+
+<Note>
+  Only the page's owner (the owning user, or a member of the owning crew while
+  that crew is not deleted) can grant an agent `write` or `produce`, or a crew
+  `produce`; `produce` pushes the page's data, and a crew's agents and routines
+  push with a crew grant. A workspace admin can grant an agent `read`, a crew
+  `read` or `write`, and can revoke any grant, but `--agent <slug> --level write`,
+  `--level produce`, or `--crew <slug> --level produce` from anyone but the owner
+  exits `4`. An agent `write` or `produce` grant the owner did not issue shows
+  as inert in `crewship page grants`, authorises nothing, and stays ended even
+  if its issuer later owns the page; the owner issues a new one. The JSON output of `page grants` carries `can_delegate_agent_edit`
+  for the caller.
+</Note>
+
+Every grant change is journalled (`page.grant_added`), so who granted what to
+whom is always answerable later.
+
+Backed by the page's grants endpoint (`GET`/`PUT`/`DELETE …/grants`).
+
+---
+
+## `crewship page revoke <slug>`
+
+```bash
+crewship page revoke fleet-201 --agent devops-bot
+```
+
+Removes a grant, journalled as `page.grant_removed`.
+
+`revoke` takes the same subject flags as `grant` — `--user`, `--crew`,
+`--agent`, `--everyone` — plus an optional `--level`. Omit the level and every level that
+subject holds is withdrawn at once.
+
+On `grant`, `share` and `revoke`, `--workspace <slug>` is the global workspace
+selector, as on every other command. The subject "everyone in the workspace"
+is `--everyone`. The old boolean `--workspace` subject is refused with exit 2,
+and so is any value the old flag accepted (`--workspace=false`, `-w 1` and the
+like), so these commands cannot select a workspace literally named `true`,
+`false`, `t`, `f`, `0` or `1`.
+
+<Note>
+  A grant can also stop working without being revoked. It is live only while
+  the human who issued it still has the reach they granted from: leave the
+  workspace, lose ADMIN, or be removed from the page's owning crew, and every
+  grant you issued narrows with you. The row stays — `page grants` shows it as
+  inert, with the reason — but it does not come back if that person's access is
+  restored. Grant it again and it is a new grant with its own journal entry. A
+  change that keeps standing, such as ADMIN to OWNER, ends nothing. Revoking is
+  how you remove a grant; this is how one stops being borrowed authority nobody
+  is accountable for any more.
+</Note>
+
+---
+
+## `crewship page grants <slug>`
+
+```bash
+crewship page grants fleet-201
+```
+
+Lists every grant on the page: subject type, subject, level, and (for
+`produce`) which panels it covers.
+
+---
+
+## `crewship page authorize-producer <page> <panel>`
+
+```bash
+crewship page authorize-producer fleet-201 sluzby
+```
+
+A panel whose `agent/<slug>` producer the page's owner did not name reads
+"Producer not authorized by the owner" and takes no pushes from that agent.
+`crewship page get` shows such a panel with `producer_authorization`, which
+names the producer and says whether you can authorize it. This command is
+the owner's explicit fix. It authorizes the producer the spec already declares,
+writes the audit entry `page.agent_producer.authorized`, and lasts while you own
+the page. Running it again changes nothing.
+
+Only the page's owner can run it (the owning user, or a member of the owning
+crew while the crew is not deleted), and only as a person. A workspace admin,
+an Edit grantee or an agent gets exit 4 with the reason. A panel whose producer
+is not an agent, or a private artifact (which delegates nothing to agents), gets
+exit 5 (409), and an unknown page or panel gets exit 3
+(404).
+
+---
+
+## `crewship page access <slug> --me`
+
+```bash
+crewship page access fleet-201 --me
+```
+
+| Flag | Description |
+|---|---|
+| `--me` | Ask about yourself: your own paths, which anyone who can open the page may read. Without it the command answers who reaches the page, or with `--subject` what a subject reaches — see [`page access`](#crewship-page-access). |
+
+Prints the paths by which you reach the page, in the API's own words —
+`owner`, `role`, `crew:<slug>`, `panel_crew:<slug>`, `folder:<slug>`, `grant`
+— the same words `page list` prints in its `REACH` column. When the page is in
+a folder, the folder's slug and its sharing label (`none`, `people`, `crews`,
+`people_and_crews`, `workspace`) are printed too: the label, never the names. Anyone who can open
+the page may ask; a page you cannot reach is a 404.
+
+Backed by the page's own-access endpoint (`GET …/access/me`).
+
+---
+
+## `crewship page folder`
+
+A folder is a named group of pages owned by one crew, with an icon from the
+crew icon set and a colour from the crew palette — the same picker a crew uses.
+One level, a page in at most one folder; a page outside any folder is
+*unfiled*. A folder shows you only the pages in it you reach.
+
+A folder can be shared — with a person, a crew, or everyone in the workspace —
+and what it is shared with applies to every page in it right now: filing a page
+in a shared folder shares it, taking it out unshares it. *Can view* opens the
+pages; *can edit* also renames the folder, edits the pages inside and takes
+pages out of it. A panel owned by another crew stays sealed whatever the folder
+says, and a folder is never shared with an agent. Only the owning crew's
+managers and workspace admins see or change a folder's sharing; everyone else
+sees a label (`none`, `people`, `crews`, `people_and_crews`, `workspace`) in `folder list` and `folder show`,
+and their own access in [`page access --me`](#crewship-page-access-slug-me).
+
+Every folder command is backed by the [folder endpoints](/api-reference/pages#folders).
+
+Machine output includes caller-specific `can_rename`, `can_share`, `can_delete`
+and `can_accept_pages`. Page index rows include `can_move` and
+`can_remove_from_folder`. These are the server’s current authority decisions;
+mutation commands still recheck permissions, destination authority and version
+fences.
+
+### `crewship page folder list`
+
+```bash
+crewship page folder list
+```
+
+The folders you can see — the ones you reach a page in, your crews' own, or all
+of them as an admin — with `PAGES` counting the pages in each that you reach.
+`--format quiet` prints one slug per line.
+
+### `crewship page folder create <slug>`
+
+```bash
+crewship page folder create ops-board --name "Ops board" --owner crew/ops
+crewship page folder create ops-board --name "Ops board" --owner crew/ops --icon rocket --color amber
+```
+
+| Flag | Description |
+|---|---|
+| `--name <name>` | The folder's display name. Defaults to the slug. |
+| `--owner crew/<slug>` | The owning crew. Required — a folder is owned by a crew, never by a person. The `crew/` prefix may be omitted. |
+| `--icon <name>` | A crew icon name, from the crew icon picker's set. The server refuses anything outside it and says so. |
+| `--color <key>` | A crew palette key: `blue`, `emerald`, `violet`, `amber`, `rose`, `cyan`, `lime` or `fuchsia`. |
+
+A workspace admin, or a MANAGER (or higher) who belongs to the owning crew,
+may create it; the folder is the crew's from birth.
+
+### `crewship page folder show <slug>`
+
+```bash
+crewship page folder show ops-board
+```
+
+The folder and the pages in it you reach, each with its `REACH` column. A
+folder you reach no page in — and have no standing on as its crew or an admin
+— is a 404, indistinguishable from one that does not exist.
+
+### `crewship page folder update <slug>`
+
+```bash
+crewship page folder update ops-board --name "Operations"
+crewship page folder update ops-board --icon chart --color cyan
+crewship page folder update ops-board --icon ""
+```
+
+| Flag | Description |
+|---|---|
+| `--name <name>` | A new display name. |
+| `--icon <name>` | A crew icon name. Pass `""` to clear it. |
+| `--color <key>` | A crew palette key. Pass `""` to clear it. |
+
+Only the flags you pass are sent. The slug and the owning crew are fixed at
+creation. An admin, the owning crew's MANAGER (or higher), or somebody the
+folder's sharing lets edit it.
+
+### `crewship page folder delete <slug>`
+
+```bash
+crewship page folder delete ops-board --yes
+```
+
+| Flag | Description |
+|---|---|
+| `--yes`, `-y` | Skip the confirmation prompt. Required in a script. |
+
+Only an empty folder: one still holding a page — including one you cannot see
+— is refused with 409, and the refusal does not say how many. Move the pages
+out first (`crewship page move <page> --unfiled`).
+
+### `crewship page folder add <folder> <page>`
+
+```bash
+crewship page folder add ops-board fleet-201
+```
+
+The same as `crewship page move fleet-201 --folder ops-board`. See
+[`page move`](#crewship-page-move-page) for the two authorities it needs and
+the fences it carries.
+
+| Flag | Description |
+|---|---|
+| `--dry-run` | Preview effective access before and after the move without mutation. |
+| `--pages-version <n>` | Exact Page version for the reviewed move. |
+| `--acl-version <n>` | Exact target folder ACL version. |
+| `--review-token <token>` | Token from that matching preview. |
+| `--yes` | Confirm the same reviewed move with its versions and token. |
+
+### `crewship page folder remove <folder> <page>`
+
+```bash
+crewship page folder remove ops-board fleet-201
+```
+
+The same as `crewship page move fleet-201 --unfiled`, naming the folder
+explicitly. The page's owner, a workspace admin, or somebody the folder's
+sharing lets edit it may — the last on purpose: taking a page out withdraws
+the access everyone else inherited from the folder. Taking your own page back
+never waits for anyone.
+
+### `crewship page folder acl <slug>`
+
+```bash
+crewship page folder acl ops-board
+```
+
+Who the folder is shared with: each subject, *can view* or *can view and
+edit*, who set it and when, and the folder's `acl_version`. Only a workspace
+admin or a MANAGER (or higher) of the owning crew may read this; everyone else
+sees the sharing label in `folder show` and their own access in
+[`page access --me`](#crewship-page-access-slug-me). The owning crew and
+admins are not listed: they hold the folder without an entry.
+
+### `crewship page folder share <slug> <subject>`
+
+```bash
+crewship page folder share ops-board user:ada@example.com --view
+crewship page folder share ops-board crew:support --edit
+crewship page folder share ops-board workspace --view
+```
+
+| Flag | Description |
+|---|---|
+| `--view` | Can open the folder and the pages in it. |
+| `--edit` | Can also rename the folder, edit the pages inside, and take pages out of it. Includes `--view`. |
+
+Exactly one of the two. A subject is `user:<email or id>`, `crew:<slug>`, or
+the word `workspace` for every current member. Never an agent: an agent
+reaches a page only by `page grant --agent` on that page, and the command
+refuses `agent:` before any request.
+
+Sharing applies to every page in the folder now or later. *Can edit* never
+opens a panel owned by another crew, moves a page elsewhere, deletes the
+folder or changes its sharing — and it can take pages out, which withdraws the
+access everyone else inherited. Only a workspace admin or a MANAGER (or
+higher) of the owning crew may run this. The entry belongs to the folder and
+stays when whoever set it leaves. Repeating the command is the same state, not
+a second entry.
+
+### `crewship page folder unshare <slug> <subject>`
+
+```bash
+crewship page folder unshare ops-board crew:support
+crewship page folder unshare ops-board workspace
+```
+
+Removes one entry, with the same subject spelling as `share`. A user who has
+since left is removed by the id or email `folder acl` prints. Only a workspace
+admin or a MANAGER (or higher) of the owning crew may run this.
+
+Sharing changes are journalled as `page.folder_acl_changed`.
+
+### `crewship page folder agent-access <slug> --level none|read|propose`
+
+```bash
+crewship page folder agent-access ops-board --level read
+crewship page folder agent-access ops-board --level none
+```
+
+Sets what the agents of the folder's owning crew may do with the pages filed
+in it: `none` (default), `read`, or `propose`. At `propose`, agents can read;
+on Docs they can propose changes for an editor to accept. A proposal still
+needs the human's explicit iteration request in a chat run, the human must
+edit the Document as an ordinary member, the folder is re-checked on every
+proposal, and only a person with Edit accepts; the run never commits or
+pins a checkpoint. On every other kind `propose` reaches exactly what `read`
+does. There is no edit level; an agent edits a page only through a grant on that page from its
+owner. Private (Personal) pages are never reached and agents of other crews
+are not covered. Levels other than `none` need the workspace feature flag
+`artifact_agent_access_modes`; in a chat run the human must still be able to
+read the page. The command reads the folder's `acl_version` first and sends
+it, so a concurrent change is a 409. Only a workspace admin or a MANAGER (or
+higher) of the owning crew may run this. `page folder acl` shows the level;
+at `propose` with the flag on its table says
+`propose (suggestions on docs, read on other kinds; …)`, and its JSON carries
+`agent_propose_kinds`.
+Changes are journalled as `page.folder_agent_access_changed`.
+
+---
+
+## `crewship page move <page>`
+
+```bash
+crewship page move fleet-201 --folder ops-board
+crewship page move fleet-201 fleet-202 fleet-203 --folder ops-board
+crewship page move fleet-201 --unfiled
+```
+
+| Flag | Description |
+|---|---|
+| `--folder <slug>` | File the pages in this folder, moving them out of any other. Several pages are one all-or-nothing request. |
+| `--unfiled` | Take each page out of whichever folder it is in. The folder is read from the page, so you name none. |
+
+Exactly one of the two. Moving a page into a shared folder shares it with
+whoever the folder is shared with; moving it out unshares it.
+
+**Who may.** Filing needs both halves of the authority in one caller: you
+initiate as the page's owner or a workspace admin, and the folder accepts you
+as an admin, a MANAGER (or higher) of its owning crew, or somebody its sharing
+lets edit it. Lacking either, the refusal names who can; *can edit* alone
+never takes somebody else's page. Unfiling is the page owner's, an admin's, or
+a *can edit* holder's — taking your own page back never waits for anyone.
+
+**Several pages.** With more than one page and `--folder`, the command sends
+one request: every page is checked on its own, one refusal moves nothing, and
+the error names the page.
+
+**The fences.** The command reads each page's `pages_version` and the folder's
+`acl_version` right before it writes and sends exactly what it read. A
+**409** therefore means somebody else moved a page, or changed the folder's
+sharing, between that read and the write; the error prints the current pair —
+look again and re-run. There is deliberately no flag to type a fence by hand: a
+fence you typed says nothing about what you saw.
+
+Moves and removals are journalled as `page.folder_membership_changed`; the
+folder's own changes as `page.folder_changed`.
+
+---
+
+## `crewship page access`
+
+```bash
+crewship page access fleet-201
+crewship page access --subject user:ada@example.com
+crewship page access --subject crew:lookout
+crewship page access --subject agent:watcher
+```
+
+One command, two questions, one per invocation. With a slug it answers *who
+reaches this page* — every user, crew and agent, each with the paths that
+carry it. With `--subject` it answers the reverse: *which pages does this
+subject reach*, and how. Both are read-only renderings of what the server
+already enforces; no grant is issued or implied, and an inert grant is not a
+path.
+
+| Flag | Description |
+|---|---|
+| `--subject <kind>:<ref>` | Ask about a subject instead of a page: `user:<email or id>`, `crew:<slug>` or `agent:<slug>`. Exclusive with the slug. |
+| `--limit <n>` | Rows per page. The server defaults to 100 and caps at 1000. |
+| `--cursor <cursor>` | Continue from the cursor the previous page printed. Opaque. |
+
+A path is one of the server's own words, printed verbatim:
+
+| Path | Meaning |
+|---|---|
+| `owner` | The page's owning user — or, on a crew's row, the crew that owns it. |
+| `role` | The subject's workspace role carries `manage` (ADMIN or OWNER). |
+| `crew:<slug>` | A member of the crew that owns the page. |
+| `panel_crew:<slug>` | A member of a crew that owns a panel on it — one entry per crew, in panel order. On a crew's row, that the crew owns a panel. |
+| `folder:<slug>` | The folder the page is in is shared with the subject — a user directly or through a crew, a crew by name, or everyone in the workspace. The path says the subject is named, not at which level. |
+| `grant:page:<level>` | A live `read`, `comment`, `propose`, `produce` or `write` grant names the subject (or, for a user, one of their crews). |
+| `panel_crew:withheld` | A crew you cannot see owns a panel. The server does not name it, and its members are not listed by name; the row's subject prints as `(withheld)`. |
+
+```
+SUBJECT              KIND   PATHS
+ada@example.com      user   owner
+bob@example.com      user   panel_crew:ops, grant:page:read
+ops                  crew   panel_crew:ops
+watcher              agent  grant:page:produce
+(withheld)           crew   panel_crew:withheld
+```
+
+Reading a page's access takes the same right as reading its grants: the
+page's owner, or a workspace ADMIN/OWNER. Asking about a subject is an
+administrator's, except that anyone may ask about themselves
+(`--subject user:<your email>`). Every other caller is refused with the
+server's sentence and a non-zero exit.
+
+`--format json` prints the server's document unchanged — the page (or the
+subject), the rows with their `paths`, and `next_cursor` when more follow.
+
+---
+
+## `crewship page export <slug>`
+
+```bash
+crewship page export fleet-201 > fleet-201.page.yaml
+```
+
+Produces a portable bundle: workspace-specific ids are stripped, and every
+external reference the page needs (crews, producers) is declared so an
+importer can see what it must bind before installing. This is the same
+export/import mechanism [`crewship routine export`](/cli/routine#crewship-routine-export-%3Cslug%3E)
+uses for the marketplace — a "page template" is not a separate object, it is
+an exported page spec.
+
+<Note>
+  Export carries the page **spec** only, not panel data. Data is state that
+  belongs to the install it came from; moving it between workspaces would
+  mean shipping numbers with no producer behind them.
+</Note>
+
+<Warning>
+  The bundle carries a panel's structure — id, schema, owner, producer, SLA
+  and span. It does **not** yet carry `wake:` gates or `on_failure:`, so an
+  imported page arrives unmonitored and the gates have to be added again in
+  this workspace. That is deliberate rather than silent: a gate names a crew,
+  and a crew reference has to be bindable (`--bind`) before it can be carried,
+  or an import would install a gate pointing at a crew that does not exist
+  here and quietly wake nobody. Until then the bundle omits what it cannot
+  bind.
+</Warning>
+
+---
+
+## `crewship page import [bundle.yaml]`
+
+```bash
+crewship page import weekly-close.page.yaml --slug uzaverka --bind crew/ucetni=crew/finance
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--slug` | | Slug to give the imported page in this workspace |
+| `--bind <ref>=<crew>` | | Binds a declared external reference in the bundle to a local crew. Repeat for each reference the bundle needs bound. |
+
+Import either binds every declared reference and creates the page, or refuses
+and names which reference it could not resolve — it does not create a page
+full of dead panels pointing at a producer that does not exist locally.
+
+`--bind` is repeatable, once per reference, and is deliberately not
+comma-separated: both halves are slugs, and a slug may plausibly contain a
+comma where a flag may simply be repeated. Binding one reference twice is
+refused rather than resolved last-wins.
+
+---
+
+## `crewship page rollback <slug>`
+
+```bash
+crewship page rollback fleet-201 --to 3
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--to` | ✓ | Target version number to roll back to |
+| `--yes`, `-y` | | Skip the confirmation prompt. Required in a script — without it the command reads stdin and aborts. |
+
+Rolls back the page **structure** — which panels exist, their layout, their
+owners and producers. It never resurrects old panel data: a panel a rollback
+brings back renders dimmed, in a "waiting for first data" state, even if rows
+for it survive in the payload ring. The ring is cleared for the same reason for
+a panel whose schema, producer or owning crew the rollback changed — the footer
+would otherwise credit a producer that did not produce the number, or show a
+payload to a crew the restored spec never admitted. Showing an old payload as current after a
+rollback is exactly the dishonesty the [freshness
+contract](/guides/pages#the-freshness-contract) exists to prevent. Up to the
+last 50 versions are kept.
+
+A `refresh:`, `wake:`, `on_failure:` or `public: true` the rollback brings back is
+on hold until somebody [allows it](#crewship-page-rule).
+
+A rollback replaces the whole definition, so it has the same visibility rule as
+[`page update --file`](#crewship-page-update-slug): you must be able to read
+every panel in both the current and the archived definition. A partial reader
+gets a neutral 403 (exit `4`). If the live definition changed after you read
+it, the rollback is refused with 409 (exit `5`) and the newer document stays;
+reload before restoring.
+
+---
+
+## `crewship page versions <slug>`
+
+```bash
+crewship page versions fleet-201
+```
+
+Lists the page's structural history — who changed the layout, when, and what
+version number to hand [`page rollback`](#crewship-page-rollback-slug). Up to
+the last 50 versions are kept. Panel *data* is not versioned here; a version is
+a record of what the page was shaped like, not of what it showed.
+
+---
+
+## `crewship page publish <slug>`
+
+Publish a page to someone outside the workspace, behind an expiring link.
+
+```bash
+crewship page publish uzaverka --expires-in-days 7
+crewship page publish uzaverka --show-provenance
+printf '%s' "$PASSWORD" | crewship page publish uzaverka --password-stdin
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--expires-in-days` |  | Days until the link stops working. Default 30, maximum 365. Omitting it sends no field at all, so the server's default applies and the two cannot drift. |
+| `--password-stdin` |  | Read a password for this link from stdin, or prompt with echo off on a terminal. There is deliberately no `--password <secret>`: argv is visible in `ps` to every user on the box, and in the shell history afterwards. |
+| `--show-provenance` |  | Include producer names and run ids on the public page. Stripped by default — producer and routine names are internal vocabulary, and a public page that leaks them describes your infrastructure to whoever holds the link. |
+
+The URL is printed **once**. The token is stored as a SHA-256 digest, so
+nothing can show it again — not this command, not `page links`, not the
+database. Lose it and you mint a new one.
+
+Publishing exposes only the panels explicitly marked public, never the whole
+page. See [Public pages](/guides/pages#public-pages).
+
+---
+
+## `crewship page links <slug>`
+
+```bash
+crewship page links uzaverka
+```
+
+Lists a page's public links and says which of them still work — expired,
+password-protected, and what each one exposes. It cannot show you a link
+again; see `page publish` above for why.
+
+---
+
+## `crewship page unpublish <slug>`
+
+```bash
+crewship page unpublish uzaverka --id cmsq1f8x0000 --yes     # id from `page links`
+```
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--id` | ✓ | The link to withdraw, from `crewship page links <slug>`. |
+| `--yes`, `-y` |  | Skip the interactive confirmation prompt. |
+
+Withdraws one link without touching the others. Several links per page is the
+intended shape — revoking the one you sent a supplier does not break the one on
+the wall display.
+
+---
+
+## `crewship page rule`
+
+A panel's `refresh:`, `wake:` and `on_failure:`, and `public: true`, act for the
+person who set them ([who may set a rule](/guides/pages#who-may-set-a-rule)). A
+rule that nobody with the right stands behind is on hold: one an agent or a
+routine saved, one a rollback brought back, or one whose author lost the right.
+
+```bash
+crewship page rule list flotila
+crewship page rule approve flotila --panel sluzby --hash 5f0c1d2e3f405162738495a6b7c8d9e0
+```
+
+### `crewship page rule list <slug>`
+
+`list` shows, for each rule on hold, the panel, what the rule does, why it waits,
+who can allow it and its hash. If the server cannot read the list, the command
+fails instead of reporting no rules. You have to be able to edit the page; a rule on a panel you
+cannot open is not listed.
+
+### `crewship page rule approve <slug>`
+
+`approve` allows one rule. It shows what the rule does and asks before it goes
+ahead. The rule then acts with your rights, and you need the right to do yourself
+what it does; otherwise the answer is a 403 (exit `4`) naming who can. If the
+rule has changed since the list, or is no longer on hold, nothing is approved
+(exit `5`). Editing a rule that is on hold keeps it on hold under a new hash. A
+command-line token acts as the person it belongs to, so an approval made with it
+is recorded as theirs. A token limited to scopes needs `workspace:admin` for
+`refresh` and `public`, or `crews:write` for `wake` and `on_failure`.
+
+| Flag | Purpose |
+|---|---|
+| `--panel <id>` | The panel the rule is on. Required. |
+| `--hash <hash>` | The rule's hash, from `rule list`. Required. |
+| `--yes` | Skip the confirmation prompt. |
+
+---
+
+## `crewship page webhook`
+
+Let a producer that **cannot run this binary** write one panel: a cron on
+someone else's box, a Zapier step, a PLC gateway, a GitHub Action. Anything
+that can run the CLI should use [`page set`](#crewship-page-set)
+instead — one write path, provenance attached server-side, and no credential
+to leak.
+
+```bash
+crewship page webhook create uzaverka --panel cron --name "PLC hall 2"
+crewship page webhook list uzaverka
+crewship page webhook revoke uzaverka --id pgwh_... --yes
+```
+
+`create` prints the URL **once** and nothing can show it again: the token is
+stored as a SHA-256 digest, the same at-rest shape [pipeline
+webhooks](/cli/webhook) use. Copy it into the sender's secret store, or mint a
+second one — several tokens per panel is the intended shape, so revoking the
+PLC's does not break the GitHub Action's.
+
+The sender POSTs the panel's payload as the body, with no envelope around it:
+
+```bash
+curl -X POST https://crewship.example.com/api/v1/page-webhooks/pgw_... \
+     -H 'Content-Type: application/json' \
+     -d '{"items":[{"name":"linka-2","state":"ok","label":"412 ks/h"}]}'
+```
+
+A producer that ran and failed says so on the query string —
+`?state=failed` — with whatever payload it has. `fresh` and `stale` are the
+server's arithmetic and are not a sender's to claim, and neither is
+`produced_at`: provenance is attached server-side, so a body carrying a
+timestamp or a producer name is refused rather than believed.
+
+### What the token can and cannot do
+
+A webhook is a `produce` grant in a different coat, and it obeys every rule
+that grant does.
+
+| | |
+|---|---|
+| **Issued only by a human** | An agent may build the page and may not mint a credential that writes it from outside. |
+| **Bound to one panel** | Not one page — one panel. The panel is not on the wire, so there is no field through which a holder could name another one: a leaked token writes that panel and nothing else. |
+| **Never more than its issuer** | The token carries no authority of its own. Every request re-derives what the human who issued it may do *right now*, so it stops working the moment they leave the workspace, leave the crew, or lose the grant. Nobody has to remember the token exists. |
+| **Rate limited per panel** | The same push limits as every other write path, including the minimum interval enforced at the write. Minting a second token does not buy a second allowance. |
+| **Revocable, and journalled** | Revocation takes effect on the sender's next request. Every write is recorded with the token id as the actor, so an operator can tell which token to revoke. |
+
+A token whose panel is deleted from the page spec dies with it, the same way
+the panel's payload ring does.
+
+### Flags
+
+| Flag | Command | Purpose |
+|---|---|---|
+| `--panel` | `create` | The panel this token writes. Required — there is no page-wide token. |
+| `--name` | `create` | A label for the listing ("PLC hall 2"), so tokens can be told apart when one has to be revoked. |
+| `--id` | `revoke` | The token to withdraw, from `webhook list`. |
+| `--yes` | `revoke` | Skip the confirmation prompt. |
+
+`webhook list` never shows a token value — the column holds a digest, so there
+is nothing to show. A revoked token stays in the listing on purpose: "was it
+used after we pulled it" is the question an incident asks, and a deleted row
+cannot answer it.
+
+---
+
+## Exit codes
+
+Standard [CLI exit codes](/cli/overview#exit-codes-&-machine-readable-errors). What a producer script
+needs to branch on:
+
+| Code | When | What to do |
+|---|---|---|
+| `0` | The push or dispatch was accepted | For `page action`, accepted is not finished |
+| `2` | Payload invalid, over the 64 KiB cap, or the spec/flags did not validate | Fix it; retrying unchanged fails identically |
+| `3` | No such page or panel — or none you may see, including an unauthorised push to a page you cannot reach (journalled all the same) | Do not retry |
+| `4` | You are not the panel's declared producer and hold no `produce` grant (answered only when you can reach the page; otherwise exit 3), or you are not authenticated. Whole-document operations (`update --file`, `rollback`, project `get` except `--source-only`, `get --revision`, `set`, `restore`, `export`) also refuse when a panel is sealed to you | A producer 403 is journalled and notifies the page owner. For a whole-document refusal, ask the owning crew or an administrator |
+| `5` | An idempotency key was replayed with different inputs, or the routine is missing, unapproved or disabled — or the live definition moved under an `update`, `rollback`, `project set`, `project restore`, `project publish` or `project rollback` | Do not retry with the same key. For a moved definition, re-read (`page get`, `project get`, `project review`) and send again with the current revision or fence |
+| `6` | Rate limited | Sleep for the interval the message names, then retry |
+| `7` / `8` | Server error, or the request never got an answer | Safe to retry a `page set` — it is last-write-wins |
+
+Refused **locally**, before anything is sent (always exit 2): a page document
+that does not validate, a `<page>/<panel>` address with no slash, an empty or
+non-JSON `--data`, an `--owner` that is not `crew/<slug>`, a missing
+`--file`/`--panel`/`--id`, a `--to` that is not positive, an `--input` that is
+not `k=v`, a malformed or repeated `--bind`, a bundle whose `format` is neither
+`crewship-page-bundle/v1` nor `crewship-page-bundle/v2`, and a `--file` whose `metadata.slug` disagrees with
+the slug you passed to `update`.
+
+Everything else is the server's answer — including an unknown slug and an
+unknown `--level`, both of which are checked there and not here.
+
+## Custom React projects (experimental)
+
+The opt-in Pages application profile uses React, TypeScript and Vite. Projects
+are source drafts; saving/importing one does not execute or publish its code.
+The operator turns Pages Apps on with [`crewship page enable`](#crewship-page-enable)
+on the Docker host, and configures protected source storage
+(`CREWSHIP_PAGE_PROJECTS_PATH`) and, unless Studio is served on
+`http://localhost`, a separate-site runtime origin
+(`CREWSHIP_PAGE_RUNTIME_ORIGIN`). While Pages Apps are not enabled, builds,
+reviews and publications answer `503` with `"code": "page_apps_not_enabled"`.
+The current profile accepts its fixed dependency
+set and lockfile, with custom React and CSS. It does not install arbitrary packages.
+
+### `crewship page enable`
+
+```bash
+crewship page enable
+image=$(crewship page enable)          # stdout is only the image ID
+crewship page enable --config /etc/crewship/config.yaml
+crewship page enable --image-only      # Compose / air-gapped: print, do not record
+```
+
+Builds the isolated compiler image Pages Apps use on the **local Docker
+daemon** and **records its exact image ID** in the server's page project
+storage: `<CREWSHIP_PAGE_PROJECTS_PATH>/pages-build-image.json`, written
+atomically with mode `0600`. The record is the opt-in: the server uses only an
+image whose ID equals the recorded one **and** that carries the exact local tag
+`crewship-pages-build:<fingerprint prefix>` **and** the label
+`ai.crewship.pages.image=<build context fingerprint>` of its own release. A
+running server picks the record up within about 10 seconds, with no restart and
+no configuration change — provided it already runs with
+`CREWSHIP_PAGE_PROJECTS_PATH` set. `enable` does not configure page project
+storage; a fresh installation sets the path and restarts the server once first. The label alone is never trusted: images built `FROM`
+a labelled base (for example a crew's cache image) inherit it.
+
+Run it on the Docker host **as the account the server runs as**, with the same
+crewship version and configuration as the server (`--config` for a YAML
+configuration). Run with `sudo`, the record is given to the owner of the storage
+directory so the server can read it.
+
+1. Checks that the `docker` CLI exists and its daemon answers, and reads the
+   server configuration; it exits `1` without building when Docker is
+   unreachable, the configuration is unreadable, or
+   `CREWSHIP_PAGE_PROJECTS_PATH` is not set (the record lives there).
+2. If the recorded image for this version still verifies (ID, tag, label),
+   prints `Pages Apps already enabled` to stderr and its ID to stdout, and
+   builds nothing.
+3. Otherwise writes the build context embedded in this binary to a temporary
+   directory, runs `docker build --label ai.crewship.pages.image=<fingerprint>
+   --tag crewship-pages-build:<fingerprint prefix> --iidfile …` (build output
+   streams to stderr), inspects the result (immutable `sha256:` ID, exact tag,
+   label), records the ID and removes the temporary directory. This build needs
+   network access once — the pinned base image and npm packages; Page builds
+   themselves always run with `--network=none`. A record that exists but can
+   not be read (wrong permissions, not a regular file) is reported, never
+   overwritten.
+4. Reports recorded images of other versions (kept for rollback) and what is
+   still missing for Pages Apps to work end to end — the effective runtime
+   origin (or that `CREWSHIP_PAGE_RUNTIME_ORIGIN` must be set to a separate
+   site). This is advice and does not change the exit code.
+
+stdout carries **only** the image ID followed by a newline; everything else
+goes to stderr. Exit `0` when the image is built (or already in place) and
+recorded, `1` otherwise.
+
+**Docker Compose deployments and air-gapped hosts.** The bundled
+`docker-socket-proxy` runs with `BUILD=0`, so a build through it is refused
+(`403 Forbidden`), and the server container does not read the host's files. Run
+`crewship page enable --image-only` on the Docker host itself with the **same
+crewship version** and set `CREWSHIP_PAGE_BUILD_IMAGE` to the printed ID. For an
+offline host, `docker save` that image on a connected machine with the same
+version, `docker load` it on the target and pin it the same way.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--config <file>` | | Server configuration file (YAML), as passed to `crewship start --config`: where the record is written and what the setup report checks. |
+| `--image-only` | | Build and print the image ID without recording it; pin it with `CREWSHIP_PAGE_BUILD_IMAGE`. |
+
+### `crewship page disable`
+
+```bash
+crewship page disable --yes
+```
+
+Removes this crewship version from the image record first — the server fails
+closed within about 10 seconds and refuses new Page application builds with
+`page_apps_not_enabled` — then deletes the image the record named with
+`docker image rm`, **only** after checking that it still has the recorded ID,
+the exact tag `crewship-pages-build:<fingerprint prefix>` and the label. An image
+that merely carries the Pages label (crew images built `FROM` a labelled base
+inherit it) is never removed; one that no longer verifies is forgotten and
+reported, not deleted. Recorded images of other versions are kept for rollback;
+`--all` removes every recorded version. Prints each removed ID on stdout and
+the explanation on stderr. **Published applications keep serving**, because they
+are static artifacts that need no compiler. Turn Pages Apps back on with
+`crewship page enable`.
+
+Asks for confirmation unless `--yes` is given. With nothing recorded it says
+Pages Apps are not enabled and exits `0` without asking. An image used by a
+running build cannot be removed: it is reported, the others are still removed,
+and the command exits `1`; the record no longer names it, so remove it with
+`docker image rm` when the build finishes.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--yes`, `-y` | | Skip the interactive confirmation prompt. |
+| `--all` | | Also remove the recorded compiler images of other crewship versions. |
+| `--config <file>` | | Server configuration file (YAML), as passed to `crewship start --config`: where the record is read. |
+
+Every `page project` subcommand prints the server's document — JSON unless
+`--format yaml` or `ndjson` asks otherwise; there is no table form — except
+`init` and `pack`, which print source YAML. The lifecycle, in order:
+
+```sh
+crewship page project init --dir health-app
+# Edit health-app/src/main.tsx and health-app/src/style.css.
+crewship page project pack health-app > health-source.yaml
+crewship page project set health --file health-source.yaml --revision 0
+crewship page project get health
+crewship page project history health
+crewship page project build health --revision 1
+crewship page project preview health
+crewship page project review health
+crewship page project check health --build BUILD_ID --revision 1
+crewship page project publish health --build BUILD_ID --revision 1 --expected-publication 0 --reviewed-code
+crewship page project application health
+```
+
+Source limits are 256 files, 512 KiB/file and 2 MiB total decoded content.
+Symlinks, environment files and paths outside the project are refused.
+
+**Who may do what.** Every `page project` command that reads or writes
+source (`get`, `history`, `restore`, `set`, `build`, `preview`, `check`,
+`review`, `fsck`) and `page export` require Page edit permission, not just
+permission to view its panels. The commands that return or replace a **whole
+definition** additionally require that you can read every panel in it: `get`
+(without `--source-only`), `get --revision`, `export`, `set` and `restore`.
+A `write` grant does not grant visibility of another crew's panels, and a
+document with a panel missing would delete it on save, so a partial reader is
+answered with a neutral 403 (exit `4`) rather than a truncated document. `set`
+and `restore` apply the rule to the live definition, the existing draft and the
+proposed definition alike; a refused save leaves the draft revision unchanged.
+`get --source-only` omits the definition and is not gated this way. `review`
+is not refused either: it withholds the panels you cannot read from both
+documents and reports `excluded_panels` and `withheld_changed` instead (see
+below). Publishing, rolling back and withdrawing require Page ownership, or
+workspace administration together with `write`. `application`, `action-status` and `panel-history`
+are reader operations: they need the page to be visible to you and, for the
+last two, the panel too.
+
+### `crewship page project init`
+
+```bash
+crewship page project init --dir health-app
+crewship page project init > starter.yaml
+```
+
+Prints the supported React/TypeScript starter as one source YAML document, or
+with `--dir` writes its files into a new working directory. An existing
+directory is never overwritten. `--format json` prints the same document as
+JSON. Nothing is sent to the server.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--dir <directory>` | | Write the starter files into this new directory instead of printing them. |
+
+### `crewship page project pack <directory>`
+
+```bash
+crewship page project pack health-app > health-source.yaml
+```
+
+Prints a working directory as one portable source YAML, the document `set`
+takes. `.git`, `node_modules` and `dist` are skipped. Nothing is sent to the
+server. `pack` takes no flags of its own.
+
+### `crewship page project unpack <directory>`
+
+```bash
+crewship page project unpack health-app --file health-source.yaml
+```
+
+Extracts a source YAML/JSON document into a **new** working directory; an
+existing one is never overwritten. Nothing is sent to the server.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--file <source>` | ✓ | The source document to extract; `-` reads stdin. |
+
+### `crewship page project get <slug>`
+
+```bash
+crewship page project get health
+crewship page project get health --revision 1
+crewship page project get health --source-only
+crewship page project get health --revision 1 --source-only
+```
+
+Backed by `GET /api/v1/pages/{slug}/project`, or with `--revision` by
+`GET /api/v1/pages/{slug}/project/history/{revision}`; `--source-only` appends
+`/source` to either. Prints the draft's `revision`, its `project` (the source
+files) and its `definition` (the authored Page document the draft would make
+live). `--source-only` omits the definition, which is the form to use when you
+want to read code without requesting the complete panel declaration.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--revision <n>` | | Read this historical source revision instead of the current draft. |
+| `--source-only` | | Omit the panel definition and return only the source files. Combines with `--revision`. |
+
+### `crewship page project set <slug>`
+
+```bash
+crewship page project set health --file health-source.yaml --revision 0
+crewship page project set health --file health-source.yaml --revision 3 --definition health.page.yaml
+```
+
+Backed by `PUT /api/v1/pages/{slug}/project`. Saves a source document against
+the draft revision you expect to be current. The reply carries the new
+`revision` and a `git_commit`: every save is a Git checkpoint.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--file <source>` | ✓ | Source project YAML/JSON, as `pack` prints it; `-` reads stdin. |
+| `--revision <n>` | ✓ | The **expected current draft revision**; `0` creates the first draft. A stale value returns 409 (exit `5`). |
+| `--definition <page.yaml>` | | An authored Page document to save into the draft in the same write. It must keep the page's slug, and every crew and routine it references must resolve here. |
+
+### `crewship page project history <slug>`
+
+```bash
+crewship page project history health
+crewship page project history health --before 50
+```
+
+Backed by `GET /api/v1/pages/{slug}/project/history`. Lists audited source
+revisions — who saved each one, when, and its Git checkpoint — at most 50 per
+call.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--before <revision>` | | List revisions older than this one. |
+
+### `crewship page project restore <slug>`
+
+```bash
+crewship page project restore health --revision 1 --expected-revision 3
+```
+
+Backed by `POST /api/v1/pages/{slug}/project/restore`. Restores a historical
+source revision **as a new draft**, creating a new revision and Git checkpoint.
+It never touches the live application; publishing the restored draft is a
+separate, reviewed step.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--revision <n>` | ✓ | The historical source revision to restore. |
+| `--expected-revision <n>` | ✓ | The current draft revision. A stale value returns 409 (exit `5`). |
+
+### `crewship page project build <slug>`
+
+```bash
+crewship page project build health --revision 1
+```
+
+Backed by `POST /api/v1/pages/{slug}/project/build`. Starts an isolated
+preview build of the given source revision in the pinned build image. Returns
+a **job receipt**. Use `preview` to read its state. A new build receives
+429 if the compiler is busy or the previous result for this page is still
+being saved.
+
+The CLI sends a fresh `Idempotency-Key` for each invocation. If the
+receipt is lost, retry the same page and revision with the key printed
+in the error. The same caller receives the original job and its current
+state while that job remains in build history, even if the worker is
+busy or the result is still being saved. Reusing the key for another revision returns 409. Omit the flag
+to intentionally rebuild the same revision. After history cleanup the
+server can no longer recognize a retry.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--revision <n>` | ✓ | The source revision to build. A stale value returns 409 for a new job. |
+| `--idempotency-key <key>` | | Request key of up to 128 visible ASCII characters. |
+
+### `crewship page project preview <slug>`
+
+```bash
+crewship page project preview health
+```
+
+Backed by `GET /api/v1/pages/{slug}/project/preview`. Prints the latest
+build's `state` (`running`, `ready`, `failed`, `interrupted`), its diagnostics,
+and the artifact once it is ready. `preview` takes no flags of its own.
+
+### `crewship page project check <slug>`
+
+```bash
+crewship page project check health --build BUILD_ID --revision 4
+```
+
+Backed by `POST /api/v1/pages/{slug}/project/check`. Verifies a built
+candidate: stored source and artifact integrity, the compiler result, and
+that the routines and crews the definition binds to still resolve. A clean
+check is **not** a review — it still requires browser and code review.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--build <id>` | ✓ | The build receipt ID from `build`. |
+| `--revision <n>` | ✓ | The source revision that build compiled. |
+
+### `crewship page project review <slug>`
+
+```bash
+crewship page project review health
+crewship page project review health --publication 1
+```
+
+Backed by `GET /api/v1/pages/{slug}/project/review`. Prints the snapshot a
+publication is fenced against: the candidate draft revision and its build, the
+live publication and its retained source, the routine definitions each `call`
+action would run, and machine-readable `blockers` explaining why publishing is
+refused. A baseline it cannot read back reports `source_available: false` with
+a reason — that is a missing comparison, not agreement — and a routine with no
+recorded digest is `unknown`, never `unchanged`. Before the draft has been
+built the snapshot carries `build_missing`; before there is a draft at all,
+`no_candidate`.
+
+`--publication <version>` asks the same question about a retained version
+instead of the draft: the candidate becomes that publication's archived source
+and its routines become the ones its archived definition declares, which is
+what a rollback is fenced on.
+
+`review` also answers whether the comparison it just printed is the whole
+change. Panels belonging to crews you are not in are withheld from it, and
+`excluded_panels` says how many; `withheld_changed` says whether any of them
+actually differs between the live definition and the candidate. When it does,
+`publish` and `rollback` are refused with 403 and `blockers` carries
+`withheld_change`.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--publication <version>` | | Review a retained publication as a rollback candidate instead of the current draft. |
+
+### `crewship page project publish <slug>`
+
+```bash
+crewship page project publish health --build BUILD_ID --revision 4 --expected-publication 0 --reviewed-code
+```
+
+Backed by `POST /api/v1/pages/{slug}/project/publish`. Publishes the exact
+candidate you reviewed: the build, the source revision, and the Page
+definition the draft carries. Use the actual build ID, source revision and
+publication version returned by the server. `--expected-publication 0` creates
+the first publication. Exact retries return the original receipt.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--build <id>` | ✓ | The reviewed build ID. |
+| `--revision <n>` | ✓ | The reviewed source revision. |
+| `--expected-publication <version>` | ✓ | The current publication version; `0` for the first publication. A stale value returns 409 (exit `5`). |
+| `--reviewed-code` | ✓ | Confirms this exact source and build were reviewed for execution by Page readers. It is a human attestation, not a request for an automated scan. |
+| `--expected-definition-digest <sha256>` | | The digest of the Page definition that was reviewed. Omitted, it is read from `review` immediately before publishing. |
+| `--expected-routine-digest <routine>=<sha256>` | | The routine definition behind a `call` action that was reviewed. **Repeatable**, one per routine. Omitted, the set is read from `review`. |
+| `--acknowledge-unavailable-baseline` | | Publish although the live publication's retained source cannot be read back. Never filled in for you; see below. |
+| `--approve-rule <panel>/<rule>/<hash>` | | Allow a rule the review lists in `rules_on_hold`. **Repeatable**. Never filled in for you; see below. |
+
+Publication requires the Page owner, or a workspace admin who also holds `write`. An ordinary write
+grant does not grant permission to publish executable code for readers.
+
+**The fence.** `publish` and `rollback` send two fence values.
+`--expected-definition-digest` is the sha256 of the Page definition that was
+reviewed, and `--expected-routine-digest routine=sha256` (repeatable) is the
+routine definition behind each `call` action. Pass either flag and that half
+is sent verbatim.
+
+Omit them and the CLI reads `project review` itself immediately before
+publishing — `rollback` asks it for the retained version it is restoring —
+uses the digests it returns, and prints each one to stderr as it sends the
+request. That saves copying hex by hand, and it leaves a record of what the
+publication was fenced on. It is **not** a review step: the command does not
+pause, and nobody sees those digests before they are sent. To review first,
+run `crewship page project review <slug>`, read it, and pass the values back
+with the flags. If the live definition or a routine script moves between the
+snapshot and the write, the server refuses with 409 and names which one.
+
+**Withheld panels.** `--reviewed-code` attests that the whole change was
+reviewed, and that attestation cannot be made by a publisher who cannot read
+all of it — the rollback path included, since restoring a version replaces the
+live definition too. When `review` reports `withheld_changed`, the server
+refuses with 403. Publishing the Page is still yours to do; this particular
+claim is not yours to make, so there is no flag that waives it, unlike the
+baseline acknowledgement below. Ask a workspace administrator, or a member of
+the crew that owns the withheld part, to publish instead. The CLI prints the
+refusal ahead of the request, and says how many panels are withheld and
+nothing about what they are.
+
+**Rules on hold.** `review` lists in `rules_on_hold` the candidate's `refresh`,
+`wake`, `on_failure` and `public` declarations that no person with the right wrote
+into the draft. They are published on hold. To allow one with the publication,
+pass `--approve-rule panel/rule/hash` with the values from the list; it then acts
+with your rights. You can also allow it later with
+[`page rule approve`](#crewship-page-rule).
+
+**Unavailable baseline.** `--acknowledge-unavailable-baseline` is separate
+from the digests and is never filled in for you. When the live publication's
+retained source cannot be read back — history compacted, a checkpoint lost —
+there is nothing to compare the candidate against, and the server refuses the
+publication with 409 until somebody says so explicitly. The CLI prints what is
+missing and what acknowledging it would mean, and then sends the request as
+you gave it; passing the flag records that nobody made that comparison. It
+proves nothing about the candidate, which is verified in full either way, and
+the publication's `checks` keep the answer as `baseline_source`. An initial
+publication has no baseline and needs no acknowledgement.
+
+### `crewship page project rollback <slug>`
+
+```bash
+crewship page project rollback health --publication 1 --expected-publication 2 --reviewed-code
+```
+
+Backed by `POST /api/v1/pages/{slug}/project/publish` with
+`rollback_version`. Creates a **new** publication of an earlier artifact and
+Page definition, keeping the source draft unchanged. It does not undo work
+already performed by routines. The fence, the withheld-panel rule and the
+baseline acknowledgement are the same as `publish`'s, computed against the
+retained version being restored. Publication metadata is separate from the
+older panel-only [`page versions`](#crewship-page-versions-slug)/[`page
+rollback`](#crewship-page-rollback-slug) history.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--publication <version>` | ✓ | The earlier publication version to restore. |
+| `--expected-publication <version>` | ✓ | The current publication version. A stale value returns 409 (exit `5`). |
+| `--reviewed-code` | ✓ | Confirms the earlier application code was reviewed. |
+| `--expected-definition-digest <sha256>` | | As for `publish`. |
+| `--expected-routine-digest <routine>=<sha256>` | | As for `publish`; repeatable. |
+| `--acknowledge-unavailable-baseline` | | As for `publish`. |
+| `--approve-rule <panel>/<rule>/<hash>` | | As for `publish`; repeatable. |
+
+### `crewship page project application <slug>`
+
+```bash
+crewship page project application health
+```
+
+Backed by `GET /api/v1/pages/{slug}/application`. Prints the live publication
+receipt (`publication`, `publication_version`), the artifact, `runtime_url`
+and whether you may publish. A Page with no live application answers
+`"publication": null`. `application` takes no flags of its own.
+
+### `crewship page project publications <slug>`
+
+```bash
+crewship page project publications health
+crewship page project publications health --before 40
+```
+
+Backed by `GET /api/v1/pages/{slug}/project/publications`. Lists immutable
+application publication receipts and the current publication counter, 50 per
+request. Use `page project get <slug> --revision <source-revision>` to inspect
+exact source before a reviewed rollback.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--before <version>` | | Return receipts older than this publication version. |
+
+### `crewship page project unpublish <slug>`
+
+```bash
+crewship page project unpublish health --expected-publication 3 --yes
+```
+
+Backed by `POST /api/v1/pages/{slug}/project/unpublish`. Withdraws the custom
+application for all viewers. Requires Page ownership or workspace
+administration. Panels, source and retained publication history remain
+available. The version counter does not reset; stale requests return 409.
+Withdrawal does not cancel routines already queued, and repeating the same
+withdrawal is idempotent.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--expected-publication <version>` | ✓ | The current publication version. |
+| `--yes` | ✓ | Confirms withdrawing the application for every viewer. |
+
+### `crewship page project action-status <slug> <pending-id>`
+
+```bash
+crewship page action health/health refresh --publication 2 --idempotency-key check-20260908
+crewship page project action-status health PENDING_ID
+```
+
+Backed by `GET /api/v1/pages/{slug}/application/actions/{pendingId}`.
+[`page action --publication`](#crewship-page-action) uses
+the published application action endpoint. The version must still be current
+and the Page declaration must match the publication. The existing routine
+RBAC/policy still applies. Reuse the same key for an explicit retry; a receipt
+means **queued**, not completed. `action-status` returns only the current
+user's pending/run identifiers and states, never another reader's run. A
+network timeout does not mean execution stopped. `action-status` takes no
+flags of its own.
+
+### `crewship page project panel-history <slug> <panel>`
+
+```bash
+crewship page project panel-history health mysql --publication 2
+crewship page project panel-history health mysql --publication 2 --limit 5 --before 41
+```
+
+Backed by `GET /api/v1/pages/{slug}/application/panels/{panelId}/history`,
+the route the `@crewship/pages` SDK's `getPanelHistory` calls. Prints the
+panel's readable payload ring — `items` of `sequence`, `data`, `producedAt`
+and `state`, newest first — plus `next_before` (`0` at the end) and the
+`publication` it was read through. Nothing about the producer, its run or any
+other endpoint is on the wire; this is what a published application is allowed
+to see, and no more.
+
+The read is **fenced on the publication**: `--publication` is required, and a
+version that is no longer current, has been withdrawn, or whose recorded Page
+definition no longer matches the live one is answered with 409 (exit `5`) —
+reload `page project application` for the current version. A panel you cannot
+see, or that does not exist, is 404 either way. Responses are bounded to 1 MiB;
+a single entry over that is 413.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--publication <version>` | ✓ | The mounted application version the read is fenced on. |
+| `--limit <n>` | | Entries per call, 1–20. The server default is 20. |
+| `--before <sequence>` | | Return entries older than this sequence — the previous call's `next_before`. |
+
+### `crewship page project fsck <slug>`
+
+```bash
+crewship page project fsck health
+```
+
+Backed by `GET /api/v1/pages/{slug}/project/fsck`. Checks referenced sources,
+checkpoint contents, artifacts and reachable Git objects, with Page edit
+permission. Returns `healthy`, object counts and failures; the command exits
+nonzero when unhealthy. It does not repair or publish anything. `fsck` takes
+no flags of its own.
+
+### `crewship page project compact`
+
+```bash
+crewship page project compact
+crewship page project compact --discard-history --yes
+```
+
+Backed by `POST /api/v1/pages/maintenance`. Runs workspace-wide Page storage
+maintenance (OWNER or ADMIN required). Without flags, retains the configured
+recent history plus current draft/live/running roots. `--discard-history
+--yes` explicitly discards optional history across all Pages in this workspace
+while keeping those protected roots. This cannot recover space occupied
+entirely by protected current content.
+
+| Flag | Required | Description |
+|---|:---:|---|
+| `--discard-history` | | Discard optional history while retaining drafts, live publications and running builds. |
+| `--yes` | ✓* | Confirms discarding history across the workspace. *Required with `--discard-history`. |
+
+### Export and import with source
+
+`page export` automatically uses `crewship-page-bundle/v2` for a Page with source:
+one YAML contains the authored definition, sources, lockfile and small assets.
+Import accepts v1/v2 JSON or YAML, revalidates bindings and creates an **inert
+draft**: the imported page's live definition carries no actions and nothing is
+published, while the draft's definition keeps the `call` actions the export
+declared, ready to be reviewed and published here. It does not transfer
+grants, credentials, run data, Git history, build artifacts or trusted
+publication status. The referenced crews/routines must exist at the
+destination. Export is not a backup of the complete project history.
+
+## Related
+
+- [Pages guide](/guides/pages) — what a page is, the freshness contract, and the full permission model.
+- [`crewship routine`](/cli/routine) — the usual producer behind a panel.
+- [`crewship automation`](/cli/automation) — what a panel's `wake` gate compiles to.
+- [Internal IPC API](/api-reference/internal) — the sidecar trust boundary `page set` uses inside a container.
+- [Operate Pages applications](/guides/pages-apps-operations) — installing the compiler and runtime origin the `page project` commands need, backups and upgrades.
+
+## Agent chat: custom Page sources
+
+Agents use the `page_project` tool on the existing `crewship-routines` MCP
+server. The sidecar supplies the workspace, crew and acting agent from its
+configuration and per-agent token. No human CLI/API token is needed in a crew.
+The operator must configure the protected projects directory, Git and the
+optional pinned build image described in the Pages Apps build profile.
+
+1. Create the operational Page using `save_page`; use its returned slug.
+2. Call `page_project` with `operation: "init"`, `slug` and
+   `expected_revision: 0` to create the supported React/TypeScript starter.
+3. Use `operation: "read"` to inspect the current revision, file list, Page
+   definition, the page's address in the browser (`page_path`, the canonical
+   `/artifacts/<page-id>?workspace_id=<id>`) and exact
+   `@crewship/pages` SDK source. Add `path`
+   to read one source file. The starter imports `src/style.css`; arbitrary
+   design can be written in TSX/CSS within the supported dependency profile.
+4. Save a batch of whole-file replacements with the revision just read:
+
+```json
+{
+  "operation": "save",
+  "slug": "health",
+  "expected_revision": 1,
+  "files": [
+    {"path": "src/style.css", "encoding": "utf8", "content": "body { font-family: system-ui; margin: 2rem; }"}
+  ]
+}
+```
+
+`delete_paths` removes existing files. `definition` optionally replaces the
+complete portable Page definition in the draft. The complete MCP request must
+fit in 1 MiB; use small batches, each against the latest returned revision.
+A conflict returns an error: read, reconcile and save again. Never initialize
+an existing project to reset it. Source writes create Git checkpoints; the
+published Page is unchanged.
+
+5. Call `build` with `expected_revision`, then poll `status` for
+   `running`, `ready`, `failed` or `interrupted`. One build runs per instance;
+   a busy worker refuses another request. Status returns diagnostics and build
+   identity without retransmitting compiled JavaScript.
+6. Call `check` with the returned `build_id` and source `expected_revision`.
+   Report the revision/build and `page_path` to the user: the review, with
+   its preview, is in the page editor's **Content** section.
+   A successful static check does not replace browser or source security review.
+
+Source initialization, saving and builds obey `page_create` autonomy policy;
+held or denied operations do not mutate a draft or start a build. Reads and
+checks require the Page's exact owning crew and a current agent in that crew.
+The onboarding setup crew must explicitly name the target `crew`, following
+`save_page` delegation rules. Revisions/builds retain the actual author and the
+target owner separately. Run attribution is not inferred from an unverified ID.
+
+There is no publish operation in this agent tool. An authorized user publishes
+the reviewed build through the page editor (**Edit → Content**, or **History**
+for a retained version) or `crewship page project publish`.
+After a transport timeout the outcome can be unknown; inspect the current
+revision and build status before retrying. Data producers keep pushing through
+the existing panel API/`page.write` path independently of source edits.
+
+
+Private Page custodians retain version, export and project read access when restricted elsewhere. Other workspace OWNER reads remain audited; grants do not widen private audiences.
+
+
+## Artifact projects (enabled by default)
+
+The `artifact_projects` feature flag enables private multi-screen HTML
+projects. It is on by default; a workspace manager turns it off with
+`crewship feature-flag disable artifact_projects`.
+An artifact project has its own atomic file history; it does not convert an
+existing Page, document or application. Every publish supplies all files and
+checks the latest manifest version. Conflicts preserve the existing versions;
+the CLI does not retry with a newer base automatically.
+
+```bash
+crewship page artifact create demo --name "Demo" --file manifest.json
+crewship page artifact get demo
+crewship page artifact get demo --version 1
+crewship page artifact versions demo
+crewship page artifact publish demo --base-version 1 --file manifest.json
+crewship page artifact restore demo --base-version 2 --version 1
+crewship page artifact share demo --base-version 3 --version 1
+crewship page artifact comments demo
+crewship page artifact comments demo --version 1
+crewship page artifact reply demo COMMENT_ID --version 2 --text "Updated the selected heading"
+```
+
+A manifest is JSON with `entrypoint`, `files` and optional `message`. Each file
+contains `path`, UTF-8 `content` and `media_type`; for example:
+
+```json
+{"entrypoint":"index.html","files":[{"path":"index.html","media_type":"text/html","content":"<h1 id=hero>Home</h1><a href=details.html>Details</a>"},{"path":"details.html","media_type":"text/html","content":"<h1 id=details>Details</h1><a href=settings.html>Settings</a>"},{"path":"settings.html","media_type":"text/html","content":"<h1 id=settings>Settings</h1><a href=index.html>Home</a>"}]}
+```
+
+An explicit human Edit grant can use `get` to read the latest manifest and
+`publish --base-version` to save it under the editor's own identity. A 409
+preserves the candidate file and never causes an automatic retry. Edit alone
+does not expose owner history or allow owner agent execution.
+
+Restore appends a new version. Share selects an existing immutable version and
+leaves the latest version unchanged; both require owner authority. Read and
+Comment grants reach only the current shared pin. Readers cannot publish,
+comment, restore or share; Comment permits feedback without content writes.
+Storage usage and the keep-all policy are returned with the owner snapshot.
+`quota.level` warns before saving fails: `none` below 80% of `limit_bytes`,
+`near` from 80%, `critical` from 95% and `full` once `used_bytes` reaches the
+limit (`warning` stays true from `near` upwards). Shared readers and Edit-only
+editors get a withheld quota with `limit_bytes` 0 and no level.
+Quota rejection retains every prior version; keep the candidate manifest file
+until publication is acknowledged. The CLI reports the `artifact_history_quota`
+refusal (HTTP 413) as "nothing was saved; your `--file` is unchanged; versions
+retained" and exits `2`; the `--format json` error envelope keeps the server's
+`code` under `error.extensions`.
+
+`page artifact versions` also prints the owner-only `retention_preview`: a dry
+run of the proposed rule "keep every version from the last `recent_days`
+(14) days, then the newest version of each older UTC day; always keep the
+latest, shared, named (non-empty message), restored and restore-source
+versions, and any version of unknown age". `would_thin` lists the versions
+that rule would remove; `dry_run` is always `true`. Nothing is deleted and
+`quota.retention` stays `keep-all`.
+
+For an agent, choose **+** › **New artifact…** › **App** in the original private chat.
+The host binds that explicit request to the actual human credential and one
+live run. Comment dispatch binds a selected Page, version and comment to the
+follow-up run. Agent MCP tools are `artifact_create`, `artifact_publish`,
+`artifact_versions`, `artifact_restore`, `artifact_comments` and `artifact_reply`.
+They cannot choose an owner or publish a shared version. Under an admitted
+agent run the CLI uses the same scoped sidecar transport and server authority.
+
+
+For a clarification reply against the original comment version:
+
+```bash
+crewship page artifact reply demo COMMENT_ID --version 1 --text "Please select the current heading again" --needs-clarification
+```
+
+### `crewship page artifact files`
+
+Photos, PDFs and other binary files are attached to a version separately from
+the manifest. The server keeps its own copy, so an artifact keeps working
+when the source changes or the crew stops. Publishing sources keeps them.
+
+```bash
+crewship page artifact files add demo --base-version 3 --crew travel --to photos --message "Trip photos" shared/trip/a.jpg shared/trip/b.jpg
+crewship page artifact files add demo --base-version 4 --upload --as docs/offer.pdf ./price-offer.pdf
+crewship page artifact files list demo
+crewship page artifact files list demo --version 4 --since 2
+crewship page artifact files status demo --to photos ./trip/a.jpg ./trip/b.jpg
+crewship page artifact files remove demo --base-version 4 --message "Drop b" photos/b.jpg
+crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
+crewship page artifact files drawing demo drawings/plan.dxf
+crewship page artifact files drawing demo drawings/plan.dxf --version 4 --out plan.pdf
+```
+
+- `add` copies files into a new version. A person names the source crew with
+  `--crew` and needs read access to every file. Paths are `shared/...` or
+  `<crew-id>/<agent>/...`. In an agent run, pass container paths under the
+  agent's own `/output/<agent>/` or `/crew/shared/` and no `--crew`. Files
+  must be regular files, not links.
+- `add --upload` sends files from your own computer instead, without a crew.
+  `--as` gives one file its path in the artifact: use the path of a file that is
+  already there to replace it. Of a picture the server keeps a cleaned copy
+  without the place where it was taken; HEIC and TIFF are refused. Not available
+  in an agent run.
+- `remove` drops files from a new version. Earlier versions keep them, so this
+  does not free storage.
+- `--message` names the version that `add` or `remove` makes.
+- `list` prints path, type, size and SHA-256. `--since` needs the owner or a
+  workspace administrator.
+- `get` saves one file to `--out` after checking its SHA-256. It is not
+  available in an agent run.
+- `drawing` shows how far the PDF of an attached DXF drawing is: `pending`,
+  `ready`, `refused` or `unavailable` when the server has no CAD application.
+  The first request starts it. `missing` counts what the PDF does not show. A
+  drawing is refused when a dimension would show another number or something
+  would be cut off. `--out` saves the finished PDF; it is not available in an
+  agent run.
+- `status` compares local files with the latest version you may read and prints
+  `new`, `changed` and `same`.
+
+Limits are 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
+and 1 GiB per artifact across all versions. Refer to a file from a screen by its
+relative path, for example `<img src="photos/a.jpg">`.
+
+### `crewship page artifact check`
+
+Check the `app.json` of a local folder, with the same rules the server applies on
+every save. It needs no sign-in and writes nothing.
+
+```bash
+crewship page artifact check ./sales-overview
+```
+
+Exits with `2` when there are errors. See
+[Artifacts](/cli/artifacts) for the output.
+
+### `crewship page artifact availability`
+
+Read whether the current workspace enables artifact projects. An unavailable or
+disabled service does not authorize project creation.
+
+```bash
+crewship page artifact availability
+```
+
+Returns `{ "enabled": false }` when the workspace feature is disabled. The
+command uses the same authenticated workspace client as other Page commands.
+
+| Flag | Description |
+|------|-------------|
+| `--agent <id>` | Also report whether this agent's crew may create artifact projects: `can_create`, and `code: artifact_crew_not_allowed` when its crew is outside the workspace artifact-creation policy |
+
+```bash
+crewship page artifact availability --agent agent_123
+```
+
+### `crewship page artifact storage`
+
+Read the workspace's aggregate artifact storage (`used_bytes`,
+`reserved_bytes`, `limit_bytes`, `level`, `instance_level`, `retention`).
+Workspace owners and admins only.
+
+```bash
+crewship page artifact storage
+```
+
+A save refused with `413 artifact_storage_quota` writes nothing and keeps
+every existing version.
+
+### `crewship page artifact publish <slug>`
+
+Supply `--base-version` with the exact positive latest project version and
+`--file` with the complete manifest. Use `artifact create` for a new project.
+A conflict leaves the candidate available for deliberate reconciliation.
+
+```bash
+crewship page artifact publish demo --base-version 1 --file manifest.json
+```
+
+When the reply is lost — a transport error, a `5xx`, a `409` that may be the
+echo of the first attempt, or a success response whose body is cut off — the CLI
+reads version `base+1` once and compares it with your manifest (same entrypoint;
+same path, content and media type for every file). The CLI never publishes twice.
+
+| Version `base+1` | Result |
+|---|---|
+| Holds exactly your manifest | Save confirmed: prints `{"reconciled": true, "version": N}`, exit `0` |
+| Does not exist | Not saved; publishing again with the same `--base-version` is safe, exit `3` |
+| Exists with other content | Another save took it; read the latest version and merge, exit `5` |
+| Cannot be read | Outcome unknown: exit `1` with the original error and a hint to run `artifact reconcile` |
+
+Validation and rate-limit refusals (`4xx` other than `409`) are definitive: no
+read follows and the server's detail is kept.
+
+### `crewship page artifact reconcile <slug>`
+
+Confirm by hand whether an uncertain publish was saved. Read-only. Required
+`--base-version` is the base the publish used and `--file` the same manifest
+(`-` reads stdin).
+
+```bash
+crewship page artifact reconcile demo --base-version 1 --file manifest.json
+```
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Version `base+1` holds exactly your manifest: `{"reconciled": true, "version": N}`. |
+| `3` | Version `base+1` does not exist: nothing was saved, so publishing again with the same `--base-version` is safe. |
+| `5` | Version `base+1` exists with other content: another save took it. Read the latest version and merge. |
+
+### `crewship page artifact comment <slug>`
+
+Create an anchored comment as the human owner, using the exact selected version
+and element text. This request preserves `409` without retrying a newer version:
+
+```bash
+crewship page artifact comment demo --version 1 --path index.html --selector '#artifact-heading' --quote 'Current title' --text 'Make this title shorter' --send-to-agent
+```
+
+For a human `--send-to-agent` request, the CLI prints `task queued` only
+after the server confirms the pending task. If the connection drops, check
+`crewship page artifact comments demo --version 1`. To recover a missing
+receipt, repeat the same command with the `--idempotency-key` from the error.
+The same key and selection recover the original task while the version is
+current. Changing the comment or selection returns `409`.
+
+Omit `--send-to-agent` to store only a comment. Check the list before
+resubmitting a plain comment because it has no retry key.
+A protected agent invocation cannot fall back to a saved human profile to
+create the comment.
+
+`--send-to-agent` alone leaves the task `pending`: like the viewer, the task
+starts only when the artifact's source chat receives a message carrying the
+matching `artifact_project_intent`. Add `--wait` to do what the viewer's **Send
+to agent** does — create the comment, send that message to the source chat
+(`origin.chat_id`), confirm the host saved it, then poll the comment until its
+status is `answered` or `needs_clarification` and print it with its replies:
+
+```bash
+crewship page artifact comment demo --version 1 --path index.html --selector '#artifact-heading' --quote 'Current title' --text 'Make this title shorter' --send-to-agent --wait
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--wait` | `false` | With `--send-to-agent`: deliver the task and wait for the agent's reply. Human credential only. |
+| `--wait-timeout` | `15m` | Stop waiting after this long; the task stays queued. |
+
+If the agent already has a live run, nothing is sent or stored, the command exits
+`9` (busy) and prints the exact `--artifact-target` packet so you can retry with
+[`crewship run --artifact-target`](/cli/run) once the run ends. Chat delivery requires a browser session or an unrestricted CLI token; the source
+chat must be your private, trusted chat.
+
+### Dashboard data (disabled by default)
+
+Both `artifact_projects` and `artifact_dashboard_data` must be enabled. A code
+manifest declares its collections in a `dashboard.json` file:
+
+```json
+{"schema_version":1,"collections":["sales"]}
+```
+
+```bash
+crewship page artifact data collections demo --version 1
+crewship page artifact data get demo sales --version 1
+crewship page artifact data batch demo sales --file batch.json
+crewship page artifact data delete demo sales north --version 1 --if-version 1
+crewship page artifact form send demo new-visit --version 1 --key visit-2026-12-20-lake --file answers.json
+crewship page artifact task set demo to-do plant-hedge --version 1 --done
+```
+
+`batch.json` carries the current code version and exact document versions:
+
+```json
+{"base_version":1,"documents":[{"id":"north","ifVersion":0,"value":{"revenue":1250}}]}
+```
+
+`ifVersion:0` creates a document. Updates supply its last returned positive
+version. A batch is atomic: one conflict returns an error and retains every
+existing document. Reconcile explicitly; the CLI never retries a stale batch.
+Data updates increment document versions without publishing a code version.
+Collection and document identifiers contain 1–128 ASCII letters, digits,
+underscores or hyphens, starting with a letter or digit. Values are JSON objects;
+duplicate object keys and noncanonical transport fields are rejected.
+
+Limits are 256 KiB per document, 50 writes and 1 MiB per batch, 4096 documents
+and 8 MiB of stored JSON per collection, and 32 collections per Page. Code-version
+reads are required; shared readers can read only collections declared by the
+current shared pin, and cannot write. Responses include host update time and a
+reader-safe source label, without private run or account identifiers.
+
+#### Producer runs
+
+```bash
+crewship page artifact data runs start demo sales --base-version 1 --key nightly-2026-11-09
+crewship page artifact data runs finish demo sales run_0123456789abcdef01234567 --base-version 1 --state succeeded --data-generation 42
+crewship page artifact data runs finish demo sales run_0123456789abcdef01234567 --base-version 1 --state succeeded --data-generation 7 --unchanged
+crewship page artifact data runs finish demo sales run_0123456789abcdef01234567 --base-version 1 --state failed --reason "warehouse 502"
+crewship page artifact data runs list demo --version 1
+```
+
+| Command | Flags | Notes |
+|---------|-------|-------|
+| `runs start <slug> <collection>` | `--base-version` (latest code version), `--key` (1–128 of letters, digits, `.` `_` `:` `-`) | Same right as `data batch`. Returns `start_generation`. A repeated key from the same producer returns the same run (HTTP 200); from another producer it fails with 409. Too many running runs fail with 409 `artifact_data_run_busy`. |
+| `runs finish <slug> <collection> <run-id>` | `--base-version`, `--state succeeded\|failed`, `--data-generation` (succeeded only, required), `--unchanged` (succeeded only), `--reason` (failed only; `-` reads standard input) | A success names the `generation` your last `data batch` returned; if anyone wrote since, or the run wrote nothing without `--unchanged` (with `--data-generation` set to `start_generation`), it fails with 409 `artifact_data_run_generation`. Only the producer that started the run can mark it succeeded (403 `artifact_data_run_forbidden` otherwise), and not while another run of the collection is running or after one failed with changed data during it (409 `artifact_data_run_overlap`, which lists the blocking runs in `blocking_runs`); any writer can finish it as failed and is recorded as `finished_by`. A failed run during which data changed (by it or another writer) is `partial`. `--unchanged` is the producer's claim, checked only against writes during the run. The reason is cleaned on the server (no control characters, common credential patterns removed, at most 500 bytes) and shown to the owner and editors only. A repeated identical finish is accepted; a different outcome fails with 409 `artifact_data_run_conflict`. |
+| `runs list <slug>` | `--version` | Newest run, `last_attempt_at` and `last_success_at` per declared collection with a run; for the owner and editors also `active_runs`, every running run, so a lost run can be finished as failed. Readers get the same visibility as `data get`. |
+
+The producer is the authenticated principal; it is never read from the request.
+Runs never change data or code versions, and batches are not staged: each one
+applies immediately. Configurable server defaults, not contract (`CREWSHIP_ARTIFACT_DATA_RUNS_*`,
+see the environment reference): at most 4 running runs per
+collection, the newest 20 finished runs plus the newest success are kept, a
+running run is never removed, and a finished run's key stays reserved until 24
+hours pass or the run is pruned, whichever comes first. Agent runs that use the artifact tools cannot record runs yet; call
+these commands with a CLI token.
+
+In the Dashboard preview, every value bound
+with `data-field` shows that provenance on mouse hover and keyboard focus, for
+example `Source: sales/north.revenue · Agent · updated 2026-10-28 08:00 UTC`.
+The same text is the value's accessible description (`aria-describedby`) and is
+listed under Data sources. A value whose producer is unknown (an erased
+contributor or a missing label) or whose document is not loaded reads
+`Source not stated` and has a dashed rather than dotted underline, so it does not
+look authoritative. Data is always read with the viewing reader's Page access.
+
+Agent tools `artifact_data_batch`, `artifact_data_read` and
+`artifact_data_collections` use these same fields (`slug`, `collection`,
+`base_version`/`version`, `documents`) under the original signed run and exact
+Page mandate. Protected CLI runs use that sidecar transport and cannot fall back
+to human credentials. Code restore/share/comments retain the existing artifact
+version and comment operations; restoring code does not rewind mutable data.
+
+### Design System tokens (preview disabled by default)
+
+A Design System is an ordinary artifact project whose manifest includes a
+`design-system.json` file. There is no separate endpoint or store: create,
+publish, restore, share and comment use the `page artifact` commands above, and
+each publish is a retained version. Build the web UI with
+`NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM=true` to open such an artifact as a
+read-only token sheet (color swatches, type scale, spacing and radii);
+otherwise it opens like any other project.
+
+```json
+{
+  "schema_version": 1,
+  "name": "Harbor",
+  "colors": {"primary": "#1d4ed8", "surface": "#ffffff"},
+  "typography": {"body": {"size": 16, "weight": 400, "line_height": 1.5, "font_family": "Inter, sans-serif"}},
+  "spacing": {"sm": 8, "md": 16},
+  "radii": {"sm": 4},
+  "components": [{"name": "Button", "description": "Primary action"}]
+}
+```
+
+```bash
+crewship page artifact create harbor --name "Harbor tokens" --file manifest.json
+crewship page artifact publish harbor --base-version 1 --file manifest.json
+crewship page artifact restore harbor --base-version 2 --version 1
+```
+
+`schema_version`, `colors`, `typography`, `spacing` and `radii` are required;
+groups may be empty. `name` (up to 80 characters) and `components` (up to 64
+entries of `name` and optional `description`) are optional. Token names are
+lowercase ASCII letters, digits and hyphens starting with a letter, at most 48
+bytes, and at most 128 per group. Colors are `#rrggbb`; spacing and radii are
+integer pixels from 0 to 4096; a type style needs an integer `size` (1–512) and
+may set `weight` (100–900 in steps of 100), `line_height` (0.5–4) and a plain
+`font_family` list. The file is at most 32 KiB. Unknown fields, duplicate keys,
+CSS expressions or URLs make the preview refuse the whole file; the server still
+stores it as a normal project file.
+
+`schema_version: 2` adds a required `themes` list (1–8 `{id, name}`, the first
+is the default), per-theme colours `{"value": {"light": "#…", "dark": "#…"},
+"usage": "…"}`, colour aliases such as `"{surface}"` and an optional `group`
+per type style. A theme a colour leaves out takes the first theme's value.
+Schema 1 files are read unchanged. See
+[Themes (schema 2)](/guides/artifacts/library#themes-schema-2) for the full rules.
+
+### `crewship page artifact slides <slug-or-id>`
+
+Read the authorized Slides projection and authored comment anchors.
+`artifact_projects` must be enabled for the workspace.
+The required `--version` selects an exact positive immutable code version
+(at most 9007199254740991); it never follows the latest version implicitly.
+Owners can read retained versions; shared readers can read only the current
+shared pin.
+
+```bash
+crewship page artifact slides @PAGE_ID --version 2 --format json
+```
+
+### `crewship page artifact export-pdf <slug-or-id>`
+
+Export an authorized Slides snapshot with the same feature and version access
+rules. The required `--version` is an exact positive immutable code pin. The
+required `--out` names a local file and is never sent to the server or used as a
+host output path. Standard output contains a receipt, rather than PDF bytes.
+
+```bash
+crewship page artifact export-pdf @PAGE_ID --version 2 --out slides.pdf --format json
+```
+
+The receipt contains `path`, `media_type`, `code_version`, `byte_length` and
+`sha256`. The CLI validates the PDF media type, magic bytes and 8 MiB limit
+before atomically replacing the local output. Protected agent runs retain their
+original run identity and also verify the selected pin, base64, byte length and
+SHA-256 of the host response before writing; they never use human credentials
+as a fallback. The MCP tools `artifact_slides_read` and `artifact_export_pdf`
+accept only `slug` and the required positive `version`, without an output path.
+
+## Design canvases (disabled by default)
+
+Design requires the server `artifacts_design` feature. Without it, `get`,
+`versions` and `comments` still read an existing Design and every other command
+answers `design not found`. Commands use current Page
+permissions. Agent runs use the original scoped MCP capability for read, apply,
+snapshot, versions and restore; human-only operations (create, watch, export)
+never fall back from an agent token to a saved human profile.
+
+### `crewship page design create <slug>`
+
+Create an empty Design Page. `--name` is the required title. Creation requires
+human authentication and Page creation permission. `--test-item` marks the new
+Design as created by a test (creation-only, like `page artifact create --test-item`).
+
+```bash
+crewship page design create checkout --name "Checkout"
+```
+
+### `crewship page design get <slug>`
+
+Read nodes and order authorized for the caller. Without `--version` (or with
+zero), callers with current Edit permission and both CLI `pages:read` and
+`pages:write` scopes (or `pages:*`, `*`, or an unscoped full-role token), and separately authorized workspace OWNER/ADMIN
+readers see the latest canvas; ordinary Read grantees see only the shared pin.
+Positive `--version` selects a retained snapshot; shared-only readers can select only
+the shared pin and receive 404 until one is shared. Foreign administrator
+access is audited. Non-admin Page owners and Edit grantees narrowed to `pages:read`
+credentials are also shared-only. A read-scoped credential never grants write
+authority.
+
+```bash
+crewship page design get checkout --version 1
+```
+
+### `crewship page design versions <slug>`
+
+List authorized retained snapshots. Current Edit permission and a credential
+covering both `pages:read` and `pages:write` (explicitly, through `pages:*` or
+`*`, or as an unscoped full-role token) permit history reads. Separately
+authorized workspace OWNER/ADMIN readers can also read history. Shared-only
+callers, including non-admin Page owners and Edit grantees narrowed to `pages:read`,
+see only the shared version and receive 404 before a pin exists. Foreign
+administrator access is audited. This command has no additional flags.
+
+### `crewship page design apply <slug>`
+
+Apply node changes to the live Yjs document, including with no browser open.
+Required `--file` names a JSON object containing `operations` and optional
+`message`; `--file -` reads stdin. Operations are `upsert`, `delete` and `reorder`.
+Keep stable node IDs when changing existing content. The returned receipt
+acknowledges the committed retained version.
+
+```bash
+crewship page design apply checkout --file changes.json
+```
+
+### `crewship page design snapshot <slug>`
+
+Save the live document as a retained version. Optional `--message` describes the
+version. The `save` alias performs the same operation.
+
+Every run writes a new version, even on an unchanged canvas, and there is no
+idempotency key. After a lost reply, read `page design versions` before retrying.
+
+```bash
+crewship page design snapshot checkout --message "Cart layout"
+```
+
+### `crewship page design restore <slug>`
+
+Required `--version` selects a positive retained snapshot. Restore creates a new
+version without deleting history or changing the shared pin.
+
+```bash
+crewship page design restore checkout --version 1
+```
+
+### `crewship page design share <slug>`
+
+The Page owner pins the positive retained `--version` for readers. Page grants
+remain necessary; sharing a version grants no edit permission.
+
+```bash
+crewship page design share checkout --version 2
+```
+
+### `crewship page design comments <slug>`
+
+Read authorized node-anchored comments and replies. Readers receive feedback
+for the shared pin. This command has no additional flags.
+
+### `crewship page design comment <slug>`
+
+Required `--version`, `--node` and `--text` select an exact retained version,
+stable node ID and feedback text. Optional `--quote` matches the node name or
+text. `--send-to-agent` queues a version-bound task; it does not by itself prove
+agent delivery. A changed version or element returns a conflict without retry.
+
+```bash
+crewship page design comment checkout --version 2 --node cart-title --quote "Cart" --text "Use brand colors" --send-to-agent
+```
+
+`--wait` (with `--send-to-agent`) sends the task to the chat connected with
+`page design agent` and waits for the reply, exactly as
+[`page artifact comment --wait`](#crewship-page-artifact-comment-slug) does,
+including `--wait-timeout` and the busy exit code `9`.
+
+### `crewship page design agent <slug>`
+
+Required `--chat-id` connects an existing private chat owned by the same human.
+A fresh explicit message intent and original live-run mandate are still required
+before that agent can edit this Page.
+
+```bash
+crewship page design agent checkout --chat-id private-chat-id
+```
+
+### `crewship page design watch <slug>`
+
+Watch permitted binary Yjs frames encoded as base64 rows. Current Edit
+permission plus both CLI `pages:read` and `pages:write` scopes (or `pages:*`, `*`, or an unscoped full-role token) or separately
+authorized workspace OWNER/ADMIN access permits live reads, with foreign
+administrator access audited. Non-admin Page owners/Edit grantees narrowed to
+`pages:read` are shared-only: shared snapshot and presence, without live
+document updates. Before a pin exists, upgrade/presence can succeed but the
+initial sync closes with 1008 `Design permissions changed`. This is an error
+if `watch` reaches the close; `--count` can finish on presence frames first. Optional `--count`
+stops after that many binary frames; zero watches until interrupted. JSON and
+NDJSON output use one row per frame; YAML uses one document per frame. This
+stream requires human authentication and the normal server-host credential guard.
+Optional `--authority-revision` (the `authority_revision` from `page design get`)
+admits the socket only if the workspace's grants have not changed since that
+read; a changed revision is refused (exit `4`) instead of replaying the canvas.
+Without edit rights the stream sends the shared version and never the live
+canvas; with no shared version it closes with exit `1`.
+
+```bash
+crewship page design watch checkout --count 1
+crewship page design watch checkout --authority-revision 42
+```
+
+### `crewship page design export <slug>`
+
+Export every screen of one retained version as a single self-contained HTML
+file: inline styles, embedded `data:` images, no scripts and no network
+access, with prototype links as in-page links between screens. The live canvas
+is never exported. Optional `--version` selects a positive retained version;
+without it an editor gets the latest saved version and a Read or Comment
+audience the shared version. Another version answers `404` (exit `3`), exactly
+like `page design get`. `--as` names the file type and accepts only `html`
+(the default); the global `-f` still formats the receipt.
+
+`-o`/`--out` names the output file (default: the server's file name, such as
+`checkout-design-v3.html`, in the current directory). The file is written
+atomically and standard output carries a JSON receipt (`path`, `media_type`,
+`version`, `byte_length`, `sha256`). `--out -` writes the HTML to standard
+output instead. An export over 8 MiB answers `413` with code
+`design_export_limit`. Live agent runs cannot export; the command requires
+human authentication.
+
+```bash
+crewship page design export checkout
+crewship page design export checkout --version 3 -o checkout.html
+```
+
+### `crewship page draft-key <@page-id>`
+
+Protect a browser-local draft key or recover it as the same signed-in human with
+current Page read access. This command calls
+`POST /api/v1/pages/{slug}/draft-key` with an immutable `@page-id`.
+
+```bash
+crewship page draft-key @PAGE_ID --file request.json --format json
+# Or supply the JSON on stdin:
+crewship page draft-key @PAGE_ID --file - --format json
+```
+
+`--file` is required. The bounded JSON input is
+`{"human":"EXPECTED_USER_ID","operation":"wrap","key":"BASE64_32_BYTE_KEY"}`
+or `{"human":"EXPECTED_USER_ID","operation":"unwrap","envelope":"VERSIONED_ENVELOPE"}`,
+or `{"human":"EXPECTED_USER_ID","operation":"check"}`, which handles no key and
+answers `{"readable":true}` or the refusal below, using the same Page read.
+Keep input files private. Output contains the protected envelope or recovered key;
+only direct it to a trusted destination. Agent runs cannot substitute a saved
+human profile. An unavailable service does not mean that a local draft may be
+deleted; only `403` with `code: "draft_read_revoked"` proves read revocation.

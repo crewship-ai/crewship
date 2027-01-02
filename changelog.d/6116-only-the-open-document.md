@@ -1,0 +1,2 @@
+- **Hidden documents could follow your next chat message.** Chat now includes only the document in view or one you explicitly attach, and new results leave your open document in place.
+- **A delayed confirmation could lead to duplicate messages.** Chat keeps your draft and document selection until delivery is confirmed, and retrying an unchanged message reuses its ID.

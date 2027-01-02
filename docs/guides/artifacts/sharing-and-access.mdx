@@ -1,0 +1,772 @@
+---
+title: "Sharing and access"
+description: "Share an artifact version, give people Read, Comment or Edit, use folders, and check who can open an artifact."
+icon: "share-2"
+stability: stable
+tag: Stable
+---
+
+A new project artifact in the Artifacts library starts private.
+[Workspace owners and admins](#workspace-owners-and-admins) can still read it. This
+page covers how to let other people in: sharing a version, giving people a level of
+access, filing artifacts in shared folders, and checking who can open what.
+
+<Note>
+Project artifacts in the Artifacts library at `/artifacts` need the `artifact_projects` workspace flag. It is on by default.
+A workspace owner or admin can turn it back on with
+
+```bash
+crewship feature-flag enable artifact_projects
+```
+
+Sharing itself has no separate flag. Leave `NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK`
+unset: it replaces the server with an in-browser demo, and nothing you change
+under it reaches anyone else.
+</Note>
+
+## Which version will someone see?
+
+Suppose you own an App. You shared version 3 with your team, approved a
+client release based on that version, and then saved version 4. You added
+an internal notes field in version 4.
+
+| Who opens the App | What they see |
+|---|---|
+| A teammate with Read or Comment only | The published (shared) version 3. Saving version 4 does not move the shared version. |
+| A teammate with Edit | The latest version 4, including the new field. Edit lets them change the App. The owner chooses which version to share. |
+| A client with a personal link | The approved client release, limited to its selected fields, forms and files. The link gives no workspace role or Edit access. |
+
+To give readers the new layout, share version 4. To change the client
+release, review the client choices separately and approve the new release.
+Leave internal notes out of the selected fields. The version controls the
+layout. Records in visible collections can still change as people add
+or edit entries.
+
+## How access works
+
+An artifact has one owner, the person who created it. Who else can open it
+comes from these sources, and the Access tab shows each one:
+
+| Source | Shown as | Changed where |
+|---|---|---|
+| Ownership | **Owner** | Fixed. The owner always has Edit. |
+| Workspace role | **Workspace role** | Workspace members settings. Workspace owners and admins can read every artifact in the workspace, audited (see [Workspace owners and admins](#workspace-owners-and-admins)). |
+| Folder | **Via folder &lt;name&gt;** | The folder's **Folder settings**. |
+| Crew | **Member of crew &lt;name&gt;** or **Through a crew** | Crew membership. |
+| Direct share | **Shared directly** | The artifact's **Share** dialog. |
+
+### Private until you share a version
+
+A project created with a private audience is open only to its owner, and to
+the workspace owners and admins described below, until publication. While it
+is private, folders, crews and direct shares do not apply, even if they are
+listed.
+
+How a private artifact opens depends on its type:
+
+| Type | What ends the private audience |
+|---|---|
+| Project, slides, dashboard | The first time you share a version (see [Share a version](#share-a-version)). |
+| Workbook | Naming its first editor with `crewship workbook share --publish`. |
+| Craft document (Word, Sheet, PDF, CAD, FigCraft, presentation) | Nothing yet. Sharing a version moves the shared version but the document stays private, so only its owner and workspace owners and admins can read it. |
+
+While it is private, **Share** offers no person and not the workspace, and says
+why. The CLI and the API refuse them, and a crew, with *private artifact audience
+requires explicit publication; ordinary grants cannot widen it*. A Craft document (Word, Sheet, CAD, FigCraft, PDF, presentation) is the
+one exception: its owner can add a named agent (see
+[Let an agent work with your document](#let-an-agent-work-with-your-document)).
+For a private Craft document, **Share** therefore offers its owner only agents
+and says that it can't be shared with people yet. For a private project it says
+that a version has to be shared first. In the list, a private artifact carries a **Private** pill.
+
+### Workspace owners and admins
+
+A workspace owner or admin can read every artifact in the workspace, of every
+type: projects, Pages, Word documents, Sheets (including ones an agent
+created), Designs, Slides and dashboards. This includes another member's
+private artifact that was never shared. They see the latest version and the
+full version history, not only the shared version. This does not depend on
+anything else they hold: an owner or admin who also has an Edit, Comment or
+Read share on the artifact still reads every version.
+
+The share dialog of a Personal artifact says so: *Personal: admins can open
+it, and every open is logged.* Every such read is written to the workspace
+audit log. An entry is written
+whenever an owner or admin opens an artifact they do not own and reach only
+through their workspace role, not through its crew, a folder or a direct
+share. For a project, slides or dashboard, a version their own share already
+serves writes no entry: the latest version for an Edit share, the shared
+version for a Read or Comment share. Any other version, and the version
+history, is reached through the role and writes an entry. That covers the
+artifact itself, its versions, a single version, its history, an export or
+download, and list views that show the artifact. If the entry cannot be
+written, the artifact is not shown. The entries use these actions:
+
+| Action | Written when |
+|---|---|
+| `artifact.private_owner_accessed` | An owner or admin reads someone else's private artifact. |
+| `artifact.workspace_admin_accessed` | An owner or admin reads another member's artifact that is not private, through their role alone. |
+| `design.workspace_admin_accessed` | An owner or admin opens someone else's Design. |
+
+List them with the CLI, for example:
+
+```bash
+crewship audit --action artifact.private_owner_accessed
+crewship audit --action artifact.workspace_admin_accessed
+```
+
+Entries about a private artifact are listed only to the workspace owner and
+to the artifact's own owner. They are not written to the workspace journal
+(`crewship journal`), which every member can read.
+
+An open Sheet is not updated live for a workspace admin who is not its owner
+or editor. Reopen it to see later changes; each reopening is a new audited
+read. A Sheet differs in one respect: an owner or admin whom the Sheet's owner
+named as an editor reads it exactly as without that share, with its full
+history, and each read writes an entry. The editor share adds only editing.
+The Page versions of a Sheet (`crewship page versions`) are likewise open to
+its owner and to workspace owners and admins, audited; editors and other
+members cannot read them, and only the owner can roll back, rename, move or
+delete the Page. An admin's read of them is audited even when the admin is
+also a named editor, because the editor share never opens them. The same holds
+for any Page's versions, export and project sources: an admin with only a read
+share reads them as an admin, audited; an edit share opens them without an
+entry. Opening a Page works the same way: an admin sees every panel and the
+panels' authored settings, and the read is audited whenever someone with the
+admin's own shares and crews, but without the admin role, would see less
+(a panel of another crew, or the authored settings without an edit share).
+On a private Page an admin also reads each panel's declared actions and its
+application history, with one audited entry per read, but cannot run those
+actions: running them stays with the Page's owner and the workspace owner.
+
+An entry records the artifact's owner at the moment its content was read. If
+ownership moves to the reader while the read is in progress, the entry still
+names the previous owner.
+
+This is read access only. It adds no power to edit, share a version,
+publish, restore or change who can open an artifact. A workspace admin cannot
+edit or share someone else's private artifact. Sharing a version stays with
+the artifact's owner, as described under [Access levels](#access-levels).
+Designs are the existing case where workspace owners and admins can also
+edit.
+
+### Access levels
+
+People get one of three levels. Each level includes the ones before it.
+
+| Level | In the API and CLI | What the person can do |
+|---|---|---|
+| **Read** | `read` | Open the shared version. |
+| **Comment** | `comment` | Open the shared version and leave comments for the agent. Cannot change content, versions or sharing. |
+| **Edit** | `write` | Open the latest and the shared version, and publish new versions. |
+
+Some limits always apply, whatever the level:
+
+- **PDF, CAD and FigCraft** files open only with **Edit**: they have no published
+  version for Read or Comment. **Share** offers only Edit for them, and marks Read
+  or Comment given earlier. Workspace owners and admins open them anyway.
+- A native **Word** or **Sheet** shows Read and Comment nothing until its owner
+  publishes a version. **Share** says what readers see now.
+- People with Read or Comment see only the **shared version**. Later versions
+  stay hidden until the owner shares them. Workspace owners and admins are the
+  exception: they read every version, audited.
+- People with Edit work on the **latest version** and can also open the shared
+  one, for example from a link to it. They cannot see the older history, restore an older version or choose the shared version. Only the
+  owner can do those.
+- Only the owner, or a workspace owner or admin, can change who has access.
+  Only the owner can share a version. Other people opening the Access tab see
+  *Only people who can share this artifact see its access list.*
+- Sharing works only inside the workspace. There is no expiry. The Share
+  dialog says *Only people in this workspace. No public links.*, or *Private. No
+  public links.* for a private artifact.
+- A **Guest** (a member invited with Guest access) can be given **Read**
+  only, and only by name: a grant to everyone in the workspace, a crew or a
+  folder never reaches a Guest. The Guest opens the shared version of a
+  project artifact and nothing else of it: no history, comments, data or
+  export, and no other part of the workspace. Ending the grant or unsharing
+  the artifact ends the Guest's access at their next request.
+- Removing a Guest from their last workspace ends the account: their sign-ins
+  and CLI tokens stop working at once and the account is suspended. Only an
+  instance admin can reactivate it.
+
+## Share a version
+
+The shared version is the one everyone except you and your editors sees.
+The steps below are for project artifacts. In a native Word or Sheet document,
+the owner uses **…** › **Publish preview** while editing; the button is not
+offered to anyone else, and `crewship craft connect` refuses `share` for them.
+Publishing a preview doesn't change who can open the document: a private one stays private.
+In a Design, the **Share** button in **History** appears only for its owner.
+
+<Steps>
+<Step title="Open the artifact">
+In **Artifacts**, click the artifact to select it, then click **Open** in the
+preview panel. On a phone, tap the artifact. The detail view opens on
+**Content**. The header shows
+**Draft** next to the kind, and the version switch shows **Latest v2** and a
+greyed-out **Shared —** while nothing is shared yet.
+</Step>
+<Step title="Choose the version">
+To share an older version, open **History** and click **View** on it.
+Otherwise you are looking at the latest version.
+</Step>
+<Step title="Share it">
+Click **Share** (the link icon) in the viewer toolbar. A short confirmation
+appears: *v2 becomes the version that readers see.* People who can edit always
+see the latest version. Click **Share vN** for the version selected (for example,
+**Share v2**).
+
+While the artifact is private, the confirmation says that it stops being
+private and lists who can open it then: people and crews, what each may do, and
+the agents that the folder's rule lets in. Crews you are not in and that get in
+through the folder are mentioned without names. If the list changes before you
+confirm, nothing is shared and the new list appears.
+
+Making an artifact private revokes its public and client links. Sharing it
+again does not automatically reactivate them; create new ones. A link listed in
+the confirmation is turned off too. If you made a shared artifact
+private again, **Share** is offered for the shared version too.
+</Step>
+<Step title="Check the result">
+If you shared the latest version, the header changes to **Shared**. If you
+shared an older one, it stays on **Draft**. The version switch shows **Shared vN** for that version, and
+the version is marked **Shared** in **History**. In the library list, the
+artifact shows **Shared v2** instead of **Not shared**.
+</Step>
+</Steps>
+
+To move the shared version later, view another version and share it the same
+way. When you are viewing the shared version and a newer one exists, a banner
+offers **Share v&lt;latest&gt;** directly.
+
+From the CLI, `crewship page artifact share <slug> --base-version <latest>
+--version <n>` does the same: it prints the files and asks. When sharing ends
+the artifact's privacy, it also prints who can open it then. An agent run cannot
+share a version.
+
+<Note>
+Readers can download the entire source of the shared version, including files
+the app never opens. Code can contain data too. Remove data they should not have
+from the source, and share the new version. The same holds when you give someone
+access to an artifact that is shared already.
+</Note>
+
+## Give an App a short address
+
+In **Share**, type a name after `/artifacts/` and choose **Save address**. The
+link opens the shared version on the whole screen, without Crewship's
+navigation. It does not give anyone access: people without it see the same as
+for an address that does not exist.
+
+- A name is used once in the whole installation. If it is not free, Crewship offers one that is.
+- When you change the address, the earlier one keeps working.
+- **Remove** stops all addresses of the App. Nobody else gets the names, and you can take them back.
+- The name of a deleted App stays taken. A workspace owner or admin can give it to another App of the same workspace.
+
+## Open an App to a client without an account
+
+A client link opens one App made of blocks for one named person, on a phone too.
+The client reads what you approved, fills in the questionnaire and writes
+messages. An administrator first turns on the workspace flag
+`artifact_client_links`.
+
+In the browser, a workspace owner or admin turns it on in **Settings → General →
+Client links**. The owner of the App then opens **Share → Client links**, chooses
+what clients see in the words of the App, previews it and sends the links. From
+the command line:
+
+1. Share the App and approve what clients see: `crewship page artifact clients approve`. Name the fields, forms and files; the rest stays hidden.
+2. Send the link: `crewship page artifact clients add <slug> <email>`. Without configured e-mail you get the link to send yourself, once.
+3. Read the answers with `crewship page artifact clients answers <slug>`, or ask your agent. You get an Inbox notice when a client sends them or writes a message. In the web app you and people with Edit read and answer them in the App under **… → Client answers**.
+
+- Use one App for one job. Every client of an App sees the same approved content.
+- An unfinished answer is only the client's. You see what was sent.
+- Whoever has the link acts as the client. Add an access code (`--code-file`) for personal data, and tell it to the client another way.
+- A new shared version is not shown to clients before you approve it.
+- Before you approve, **Share** and the preview list the blocks clients do not get, such as a table without an approved field, and the files the App names but clients can't open.
+- Clients read the name of the App in the version you approved, which is `title` in `app.json`, on the page and in the e-mail. When you rename the App in Crewship, only the team sees the new name. To change it for clients, change `title`, share the version and approve it.
+- Drawings (DXF) go to the client as PDF, exactly as they were when you approved them. `clients release` first shows how many dimensions could not be verified and what the PDF lacks; the client is told too. The DXF itself is given only when you approve it with `--file`.
+- A photo from a phone can hold the place where it was taken. When you choose such a picture, the approval stops and names it. **Remove location and continue** makes a new shared version with clean copies and approves it; earlier versions keep the originals and clients can't open them. A picture that can't be cleaned, such as a GIF, can be left out, or replaced in the App. When the App has a newer version that is not shared yet, share and approve that one instead. A PDF, 3D model or Office document (DOCX, XLSX, PPTX) with such a picture inside also stops the approval, and so does one with a picture that Crewship can't read. A 3D model stops it also when its own description, such as the notes of the program that made it, has a location. Every video and every ZIP archive with a picture or video inside stops it too, because Crewship can't check or clean them. Leave the file out, or tick that you have checked it and clients may get it as it is. Files in the older Office formats (DOC, XLS, PPT) and other archives, such as RAR and 7z, are not checked.
+- `clients revoke` ends access with the next request. `clients erase` also deletes the answers and messages.
+- A revoked link loses its access code. `clients renew` then needs `--code-file` or `--no-code`.
+- While the App is archived, clients can't open it. The links work again when you restore it from the archive.
+- The e-mail with the link and the word "Team" are in the language of the App, English or Czech.
+- Only you see the e-mail addresses of clients. People with Edit and administrators see their names.
+- After a restore from a backup, also of the whole server, every link is revoked. Send new ones with `clients renew`; the answers are there. A client you erased does not come back.
+- The client page also works for an App whose owner is you. When the App gets another owner, every link and sign-in ends for good, also when the App later returns to you. The new owner approves the App and sends new links; the answers stay.
+
+## Let anyone with the link see an App
+
+A public link needs no account and no invitation: a finished project to show to
+new customers, or a page for a whole street. People read; they cannot answer or
+write.
+
+1. A workspace owner or admin turns on **Settings → General → Public links**, beside **Client links**.
+2. Approve what clients see, as for a client link.
+3. In **Share → Client links**, turn on **Anyone with the link**. The question before it names every document that becomes public. Read it: a price offer that clients may see becomes public too.
+
+Only you, signed in to the web, turn it on. `crewship page artifact clients
+public <slug>` reads its state and `public-off` turns it off.
+
+- The public sees what clients see, without forms and their questions, messages, names of people and the name of the workspace. Neither gets the names or labels of data fields and forms you did not approve. Names of files the App shows, titles and names of approved data are part of the page.
+- **Each version you approve for clients later is public too**, with every file and price in it. While the link is on, you approve in the web only.
+- A video or a document that can show where it was made is asked about again by its name, even when you confirmed it for clients. After a later approval such a file waits in **Share**, and anyone with the link sees an App without it.
+- Entries an agent wrote earlier, which clients see already, become public at once. The question says how many there are.
+- **While the link is on, everything an agent writes waits for you.** You select **Show to client** in the App. What people write shows at once.
+- The link works until you turn it off. **Share** marks the App as public all that time. Search engines are asked not to list it, but anyone can pass the link on, and you don't see who opened it.
+- After you turn it off, the server refuses every further request, for good: the next link has another address, so a printed one stops working. A page somebody has open keeps showing what it has until it asks again, which it does every few minutes and when they come back to it. Without a connection that can take longer, and nothing takes back what was saved or copied.
+- You alone turn it on. Workspace owners and admins can turn it off.
+- It also turns off when you make the App private, when the App gets another owner, and after a restore from a backup. While the App is archived it opens nothing and works again afterwards.
+
+<Note>
+Behind a reverse proxy, set `CREWSHIP_TRUSTED_PROXY_CIDRS` to its addresses.
+Otherwise all visitors share the limit of one, and a busy link stops for
+everybody. With Cloudflare Tunnel on the same machine the default is enough.
+When Cloudflare Access guards the server, let `/c/*` and `/api/v1/client/*`
+through without its sign-in, and nothing else. Do not use a rule that
+caches everything on `/api/v1/client/*`, or the App stays readable after you
+turn the link off.
+</Note>
+
+## Share an artifact with people
+
+<Steps>
+<Step title="Open the Share dialog">
+Open the artifact and click **Share** in the top bar, next to **Content** and
+**Access**. You can also click **Share**, or **Manage** next to *Who can
+open*, in the preview panel of the list.
+</Step>
+<Step title="Choose who and how">
+In **Add a person…**, pick a workspace member or **Everyone in this
+workspace**. In the level menu, pick **Edit**, **Comment** or **Read**. The
+line under the form describes the chosen level. For **Edit** it says the person
+can restore older versions, but they cannot: only the owner can restore a
+version or choose the shared version (see [Access levels](#access-levels)).
+</Step>
+<Step title="Share">
+Click **Share**. The person appears under **Who has access** with the note
+**Shared directly**. Each change is saved as you make it. **Done** only closes
+the dialog.
+</Step>
+</Steps>
+
+### Change or remove someone's access
+
+In the same dialog, rows marked **Shared directly** have a level menu and a
+**Remove** button:
+
+- Pick another level in the row's menu to change it. The new level is added
+  first and the old one removed. If removing the old one fails, the dialog
+  says which level the person still has.
+- Click **Remove** to take the direct share away.
+
+Rows with a lock icon come from somewhere else, and the dialog says where to
+change them: *The owner always has Edit*, *Change in folder settings*, *Set by
+their workspace role* or *Set by crew membership*. Removing a direct share
+does not remove access a person also has through a folder or a crew.
+
+## See who has access
+
+Open the artifact and click **Access** next to **Content**. Under *Who can
+open it* you see a count such as *3 people and groups · 1 Edit, 1 Comment, 1
+Read*, then one group per level. Each row names the person or group and
+where the access comes from. Click **Share…** to change it.
+
+To check your own access to any artifact you can open:
+
+```bash
+crewship page access <slug> --me
+```
+
+The answer lists your paths, for example `owner`, `role`, `folder:<slug>` or
+`grant`, and the folder the artifact is in. The full list for an artifact,
+which only its owner or a workspace admin can read, comes from
+`crewship page access <slug>` and `crewship page grants <slug>`.
+
+## Folders
+
+A folder shares everything in it. Anyone the folder shares with can open the
+shared versions of the artifacts filed there, now and later.
+
+- A folder shares **Read** or **Edit** only. Give Comment on each artifact
+  from its Share dialog.
+- Folders belong to a crew. Create them with
+  `crewship page folder create <slug> --name <name> --owner crew/<slug>`. The
+  library has no button for this.
+- Only a workspace admin, or a manager (or higher) of the owning crew, can
+  change who a folder shares with.
+- Folder access does not open a private artifact. A project, slides or a
+  dashboard opens when you share a version, and a workbook when you name an
+  editor with publication. A private Craft document does not open, see
+  [Private until you share a version](#private-until-you-share-a-version).
+
+### Change who a folder shares with
+
+<Steps>
+<Step title="Open the folder">
+In the library sidebar, under **Folders**, click the folder. Its name appears
+above the list with a **Folder settings** button.
+</Step>
+<Step title="Open Folder settings">
+Click **Folder settings**. **Shared with** lists the current entries. An empty
+folder reads *Only the people who add artifacts here.*
+</Step>
+<Step title="Add, change or remove entries">
+Pick a person or **Everyone in this workspace** in **Choose who…**, pick
+**Read** or **Edit**, and click **Add**. Change an existing entry with its
+level menu, or click **Remove**. The line under the form counts the entries.
+</Step>
+<Step title="Save">
+Click **Save**. Changes are sent one at a time. If one fails, the dialog shows
+how many were saved before it. Reopen **Folder settings** to see what the
+folder has now.
+</Step>
+</Steps>
+
+### Let an agent work with your document
+
+You own a Craft document, also one that an agent made for you in a chat, and
+you want another agent to work with it. Open **Share**, choose the agent under
+**Agents**, then the level, and click **Share**. The document stays private: no
+person, crew or other agent gets anything.
+
+- **Read** and **Can propose** let the agent find and read the document. **Edit** lets it
+  change the document too.
+- The agent sees the document only in your own private chats with it. It does not see
+  it in a group chat, in somebody else's chat, in a routine or in work another
+  agent hands on.
+- For a private document only you can add or remove an agent, and only in the
+  browser. The agent cannot share it further.
+- **Remove** in **Share** ends the access at the agent's next step, also in the middle of
+  its work. It does not erase what the agent already read.
+- An agent that created the document can still change it in the chat where it
+  made it. When you remove such an agent, **Share** says so and offers **Turn off agent
+  edits**. You can turn **Allow agent edits** back on in that chat.
+- With the document open beside the chat and **Allow agent edits** off, the agent
+  only reads it in that message.
+
+Without this, an agent changes a document it did not create only when you attach
+it to a message with **Allow agent edits**. A document shared with a crew is not
+changed directly by any agent.
+
+### Let the crew's agents read or suggest in a folder
+
+Taking an agent's access away stops further reads. It does not erase its memory,
+its earlier answers, or files it wrote, and agents of one crew share their files.
+Give an agent access only to what its whole crew may know.
+
+With the `artifact_agent_access_modes` flag on, **Folder settings** also shows
+**Crew agents** for the crew that owns the folder (**Agents of this folder's crew**). Pick:
+
+- **No access** (the default).
+- **Viewer** to let that crew's agents read the folder's artifacts.
+- **Can suggest** to let them also propose changes on Docs. A suggestion
+  starts only when a person with their own Edit on the Doc asks the agent for
+  it in a chat (Edit held only through the Admin or Owner role cannot start
+  one), and a person with Edit accepts or rejects each one. Can suggest works
+  only for Docs: for other kinds in the folder (Slides, Designs, Word, Sheets
+  and the rest) it acts as **Viewer**. The dialog shows this note under the
+  row.
+
+Agents never edit through a folder and never see Personal artifacts; any
+other agent needs access on each artifact. Click **Save**. The same setting is
+`crewship page folder agent-access <slug> --level none|read|propose`.
+
+After a save that failed part way, you can change the level and save again in
+the same dialog. If someone else changed the crew agents level in the
+meantime, the dialog does not overwrite it: it shows the new level and asks
+you to check it and save again.
+
+<Note>
+The dialog offers **Can suggest** only when the server says which kinds take a
+suggestion (Docs). Against a server that does not, a folder already set to
+`propose` shows as **Viewer (set as Can suggest)**, which cannot be picked.
+</Note>
+
+### Move an artifact to a folder
+
+Moving an artifact changes who can open it, so you check a preview first.
+
+<Steps>
+<Step title="Start the move">
+Open the artifact and click **Move to folder** (the folder icon next to
+**Share**). To move several artifacts, select them in the list and click
+**Move…**.
+</Step>
+<Step title="Pick the folder">
+In **To**, choose a folder, or **Unfiled** to take the artifact out of its
+folder. The dialog checks each artifact and shows *1 will move*, with the
+change for each one, for example *Gains: Everyone in this workspace (Read).*
+or *No change in who can open it.*
+</Step>
+<Step title="Confirm">
+Click **Move 1** (the number of artifacts that can move). Artifacts marked
+**Skipped** stay where they are, and the reason is shown next to them.
+</Step>
+</Steps>
+
+Moving to **Unfiled** is not previewed by the server. The dialog warns that
+whoever the old folder gave access to loses it.
+
+## Act on several artifacts at once
+
+In a list view, tick the checkbox on each artifact, or use **Select all** in
+the clean-up views. On a phone, tap **Select** first. A bar shows *2
+selected* with **Move…**, **Share…**, **Archive** (or **Unarchive** and
+**Delete…** in the Archive view) and **Clear**.
+
+<Steps>
+<Step title="Pick the action">
+Click **Share…**, choose who and the level, or click **Move…** and choose a
+folder. **Archive** and **Unarchive** need no choice.
+</Step>
+<Step title="Read the preview">
+The dialog shows *Checking what would change…*, then a total such as *2 will
+be shared, 1 skipped* and one line per artifact. A skipped artifact shows why,
+for example *Already has this access*.
+</Step>
+<Step title="Confirm">
+Click the button with the count, for example **Share 2**. Only the artifacts
+in the preview are changed.
+</Step>
+</Steps>
+
+When every change succeeded, the dialog closes. Otherwise it stays open and
+lists each artifact that was not changed with the reason, and those artifacts
+stay selected.
+
+**Share…** skips a private artifact and says why: *Private. Share a version of it
+first.* for a project, *Private. It can't be shared with people yet.* for a
+Craft document. For a workbook it names the command that opens it. An artifact with the **Not shared** pill can be shared, but people
+can't open it until a version is shared.
+You can act on at most 200 artifacts at a time. Archiving hides an artifact
+and never deletes it. Restore it from the **Archive** view.
+
+### Delete archived artifacts
+
+1. Open **Archive** under **Tidy up** and select one or more artifacts.
+2. Click **Delete…**. The preview lists each artifact, says how many client
+   links end, and shows why an artifact is skipped.
+3. Click **Delete** with the count. This is the only confirmation.
+
+Deleting removes the artifact with all its versions, data and comments. It
+cannot be undone, so save any content you need first. You can delete here
+exactly what you could delete one by one: the owner, or a workspace owner or
+admin who can open the artifact. Two older kinds of storage are stricter, and
+the preview says so: a legacy workbook can be deleted only by its owner, or by
+a workspace owner once that person has left the workspace, and a legacy
+collaboration document cannot be deleted yet. The server checks the rights and the archive again for each
+artifact, and leaves alone one that was restored or changed after the preview.
+From the command line, use
+[`crewship page delete --archived`](/cli/page#crewship-page-delete-<slug>).
+
+## Let an agent add content
+
+You own an App with a diary or another dated list, and you want your agent to
+write into it. Ask in your own private chat with the agent, for example "Add
+today's work to the Novak garden page".
+
+1. The first time, the agent puts a card in the chat: **Let Flora add content
+   to a page?** Choose the page, check the lists under **Adds to**, and select
+   **Allow**. **Not now** changes nothing.
+2. The agent then finishes what you asked for. You do not repeat the message.
+3. From then on it adds to that page whenever you ask it in your chat, until
+   you remove it in **Share**.
+
+The permission is for one agent, one App and the lists the card named. It
+covers dated entries only. A list that a later version of the App adds needs
+another **Allow**. Lists of tasks and lists that a form writes to are not
+offered: what people sent stays theirs. A team diary is the exception, because
+each entry shows who wrote it, and one from the agent is marked as such. When a
+later version adds a form without names or tasks over the diary, the agent can
+no longer write there. The
+agent cannot change the design, versions, files or sharing, and an entry shows
+on the page right away, unless you have shown the entry to clients yourself, the agent
+[has read what clients wrote](#after-the-agent-has-read-what-clients-wrote), or
+the App has a [public link](#let-anyone-with-the-link-see-an-app). Then the text
+[waits for you](#what-waits-for-you). Photos always do.
+There is one entry a day in each list. The agent may
+change an entry only while it was the last to write it; an entry that you or
+anyone else wrote or edited stays as it is.
+
+### What waits for you
+
+A photo of an agent, and a text that has to wait, are not in the App until you
+decide. At the top of the App you find **Waiting for you** with each text and
+each photo on its own:
+
+| Choice | Your team | Clients |
+| --- | --- | --- |
+| **Accept for the team** | sees it | see no more than before |
+| **Show to client** | sees it | see it, and nothing else with it |
+| **Discard** | never sees it | never see it |
+
+The App offers only what fits. While clients see an entry, a new photo of it can
+be shown or discarded. When clients don't see the entry, accept the photo for
+the team first and then show the entry. A choice counts for exactly the text or
+photo you looked at: when the agent changes it, that is another one to decide
+about. When a person changes the text of an entry, a text that waits for it can
+only be discarded. Deleting an entry also deletes what waits for it.
+
+Nobody else sees what waits, not even people with **Edit**. When you hand the App
+over, the new owner decides. You can still read what came from your own
+messages, as long as you can open the App. In one App at most 200 texts and
+photos wait at a time, and you decide about them one by one. What an agent
+proposed for a list you have since removed or renamed stays there until you
+discard it.
+
+Entries that waited before this version stay visible to your team. The App
+counts them under **Older entries to review**; show each to clients or keep it
+hidden.
+
+### Photos in an entry
+
+The agent can add up to 10 photos to an entry, from its own output folder or
+the crew's shared folder. The server turns each one upright, makes a large and
+a small copy and removes what the camera recorded, such as the place. The
+original file is not kept with the App. If one photo cannot be read, nothing is
+saved and the agent learns which one.
+
+JPEG, PNG and WebP work, up to 32 MB and about 50 megapixels each. HEIC photos
+from an iPhone have to be saved as JPEG first. When the server is busy with
+other photos, the agent is told to try again in a moment.
+
+Each photo [waits for you](#what-waits-for-you), also in an App without clients.
+The agent can take back a photo that still waits; one that you accepted is
+removed only by a person. When anyone but the owner changes an entry with photos,
+even its text alone, clients go on seeing it as it was until the owner selects
+**Show to client** again. **Hide from client**, a deleted entry and a removed
+photo count at once. What a client already saved stays with them.
+
+The page needs a card (`cards`) with `"photos": true` for that list. Without
+one nothing is saved, neither from the agent nor from a person, because nobody
+would see the photo. A client sees the photos when the version you approved for
+clients has that card; new photos need no new approval, only **Show to client**. Hiding
+the entry or revoking the link ends access to its photos with the next request.
+
+### After the agent has read what clients wrote
+
+Clients can send answers and messages, and your agent can read them for you.
+Such a text may contain an instruction, or something about another client. So
+once an agent has read any of it in a chat, everything an agent then writes in
+that chat into an App waits for you, also in an App without clients.
+
+An entry [waits](#what-waits-for-you) outside the App. When you let the agent
+change the data of an App, such as tables, charts and metrics, your team sees
+the new rows right away and clients don't; a changed row that clients could see
+they go on seeing as it was until you show it. You find **Show to client** on the card of the row. Rows without a card
+are listed at the top of the App with everything they say.
+
+The data of a chart or a metric belongs together. Until you decide about it, a
+refresh reaches clients as it is written, row by row, without waiting for you.
+Once you have shown or hidden it, or something in it waits, clients see all of
+it as you approved it last, or all of it new. While any row of it waits, the top of
+the App shows **Waiting for you** with the title of the chart, the changed rows, **Show all to client** and **Hide all
+from client**, and everything written to that data waits, also what you write.
+You cannot show it while it is being refreshed. When a refresh failed or has
+been running for more than 30 minutes, the App says that the data may be
+incomplete and you decide. For the same reason you cannot turn on a public
+link, or approve a version that adds the chart, in the middle of a refresh.
+When the last refresh did not finish, the App tells you before you turn on the link.
+What you hid stays hidden in every later version, also in one that shows the
+data as a table or not at all, until you select **Show all to client**. Data that
+waits when you approve another version stays together in the same way. A row you
+have hidden by itself stays hidden when you hide or show the whole chart.
+Data that a list of cards shows too is decided about row by row.
+
+A new row that a person with **Edit** adds with a form, and a task they tick off,
+reach clients right away when nothing in that data waits. Give **Edit** only to
+people who may write to your clients.
+
+What you or people with **Edit**
+write, and what an agent writes in another chat, is not affected, unless the
+agent reads there an entry of another chat that still waits. The chat
+does not forget what was read; start a new one to go on without the wait. An
+agent can still carry something over in its memory or in files of the crew, so
+check what it writes when it matters.
+
+### Photos from your device
+
+The App's owner and people with **Edit** can add photos to an entry from a
+phone or a computer, one at a time, and remove them. The same rules apply: at
+most 10 in an entry, and the server removes the location. Sending the same file
+again adds nothing, so a repeated upload after a lost connection is safe.
+
+When clients see the entry already, a photo that the owner adds in the web
+shows to them at once. A photo that somebody with **Edit** adds waits for
+**Show to client**, and clients go on seeing the entry without it. A photo that
+anyone removes is gone for clients at once. An entry that waits goes on waiting.
+Once a person has added or removed a photo, the agent no longer changes that
+entry.
+
+### Who can allow it
+
+Only the App's owner can allow an agent, signed in to Crewship. An
+administrator, an agent or an API token cannot. **Share** on the App lists
+**Who can add content**. The owner and workspace owners and admins can remove
+an agent there. The permission also ends for good when the App gets another
+owner, when the owner leaves the workspace or gets restricted access, when the
+agent is deleted or moves to another crew, and after a restore of the
+workspace or the installation from a backup. **Share** says which of these
+ended it.
+
+If your workspace saved a policy for what agents may create, it applies here
+too: a crew it does not name cannot add content. Without a saved policy your
+permission is enough; other agent access stays off.
+
+The App needs a list (`cards`) or a table that shows a collection with a date
+field.
+
+## Agents
+
+Existing agent grants can appear as locked rows in the Share dialog. The
+dialog cannot add or change them, and agent shares do not open a project
+artifact. An agent works on a project artifact only inside a chat run
+started by the artifact's owner, and that run cannot share a version or change
+who has access.
+
+The rest of this section applies to library items that are not project
+artifacts (Pages-backed items). Give an agent access to one with the CLI:
+
+```bash
+crewship page grant <slug> --agent <agent> --level read
+```
+
+The server enforces these rules:
+
+- **Comment is for people.** A Comment share cannot name an agent.
+- **Produce names one subject.** `produce` lets an agent or crew push data
+  into named panels (`--panels`). It cannot be given to everyone in the
+  workspace.
+- **Only a person shares.** An agent with Edit can change content but can
+  never widen who can open it.
+- **Native Sheets name editors differently.** On a workbook, Edit is refused.
+  The owner names editors with `crewship workbook share`.
+
+In the Share dialog, an agent's Read or Edit share is locked, with the note
+*An agent's access is set with crewship page grant*. Produce shares are not
+listed there.
+
+## Public links
+
+An App made of blocks can have a
+[public link](#let-anyone-with-the-link-see-an-app) when its workspace allows it.
+Other artifacts have none and stay inside the workspace. The older Pages public links (`crewship page publish`) serve only
+panels marked `public: true`. They refuse a private artifact, and a project
+artifact has no such panels, so they do not apply to artifacts.
+
+## CLI reference
+
+| Task | Command |
+|---|---|
+| Share a version | `crewship page artifact share <slug> --base-version <latest> --version <n>` |
+| Give a person or everyone a level | `crewship page grant <slug> --user <email> --level comment` or `--everyone --level read` |
+| Remove a level | `crewship page revoke <slug> --user <email> --level comment` |
+| List direct shares | `crewship page grants <slug>` |
+| Who can open an artifact | `crewship page access <slug>` |
+| Your own access | `crewship page access <slug> --me` |
+| Folder entries | `crewship page folder acl <slug>` |
+| Share a folder | `crewship page folder share <slug> <subject> --view` or `--edit` |
+| Move into a folder | `crewship page move <page> --folder <slug>` |
+
+See [`crewship page`](/cli/page) for every flag.

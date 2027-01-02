@@ -1,0 +1,508 @@
+---
+title: "Integrations"
+description: "Connect agents to external services via OAuth 2.0, MCP servers, and the official MCP registry."
+icon: "plug"
+stability: stable
+tag: Stable
+---
+
+# Integrations
+
+<Note>
+**The managed Composio UI is now the default.** The `/integrations` page has
+four spaces — **Tools**, **Triggers**, **Channels** and **Webhooks** (see the
+[notifications guide](/guides/notifications#where-this-lives)). Tools is the
+managed integration platform (Composio): connected apps, the catalog and, per
+app, which agents may use it — so you can connect apps via OAuth without
+standing up and maintaining your own MCP servers. Triggers is where routine,
+agent and artifact endpoints that *receive* HTTP requests live (see
+[Incoming webhooks](#incoming-webhooks) below).
+
+The legacy self-hosted MCP connector management UI is restorable by building the
+dashboard with `NEXT_PUBLIC_LEGACY_MCP_INTEGRATIONS=true`. No legacy code or API
+has been removed — the MCP endpoints documented below still work, and
+**credentials are unaffected**. The sections below describe the legacy mechanism.
+</Note>
+
+Crewship supports two integration mechanisms: **OAuth 2.0 connections** for service authentication and **MCP (Model Context Protocol) servers** for extending agent tool capabilities. A third, simpler surface — **incoming webhooks** — lets an external service start work in Crewship with a signed HTTP request and no connected account at all.
+
+## Incoming webhooks
+
+**Integrations → Triggers** lists every endpoint an outside service can POST
+to in one table — *Trigger*, *Starts*, *Checks the sender*, *Last call*,
+*State* — with **Starts** (Routines, Agents, Artifacts) in the panel. A routine
+trigger runs a saved routine with the request body as its `event` input; an
+agent trigger starts a background run; an artifact trigger writes a webhook or
+script panel (artifacts keep theirs per artifact). Opening a trigger gives it
+a page — Overview (Sender → Checks → Becomes → Starts, the URL, recent calls),
+Mapping (routine inputs, edited in place), Calls and Settings (point it at another routine,
+calls per minute, on/off, **Rotate…**, which stops the old secret at once, and
+**Delete…**). Call counts exist only for routine triggers. The filter is
+linkable (`/integrations?space=triggers&starts=routine&target=<id>`; the old
+`?tab=incoming&section=routine&target=<id>` still works).
+
+**Creating one.** Click **New trigger**; it takes three steps:
+
+1. **Goes to** — a Routine, an Agent or an Artifact panel, and which one. A
+   routine trigger can pin the routine's current version (**Pin vN**) or follow
+   **Always latest**. Only a webhook starts a trigger today; schedules stay on
+   the routine.
+2. **Sender and mapping** — **Who sends it** (for a routine: **GitHub** or
+   **Any system**; an agent takes any signed system; an artifact uses a token
+   in the URL), the routine's input **mapping**, **Calls per minute** and an
+   optional name.
+3. **URL** — the URL and secret, shown once. This step closes with **Done**,
+   not with Esc or a click outside.
+
+**Who sends it** is the routine endpoint's format:
+
+| Format | Use it for | Signature the sender must provide |
+|---|---|---|
+| **Signed JSON** (default; `ingress_profile: crewship`) | Any service you control — a script, a CI job, another Crewship | `X-Crewship-Signature: sha256=<HMAC-SHA256 of the raw body>`, optionally with `X-Crewship-Timestamp` |
+| **GitHub pull requests** (`ingress_profile: github`) | A GitHub repository webhook; only `pull_request` `opened` / `synchronize` / `reopened` start the routine, `ping` is acknowledged | GitHub's own `X-Hub-Signature-256` — paste the secret into the repository's webhook settings, content type `application/json`, event **Pull requests** |
+
+The format is fixed once the endpoint exists; to switch a sender's protocol,
+create a new endpoint.
+
+**Mapping.** A routine trigger maps the call to the routine's inputs: each row
+is an input name and what it takes, usually a template such as
+`{{ inputs.event.pull_request.number }}`. Add, change or remove rows on the
+trigger's **Mapping** tab; the edits wait on the page's Save bar and one
+**Save** sends them (`PATCH …/pipeline-webhooks/{id}` with `inputs_template`).
+`event`, `raw` and `headers` always come from the call and cannot be mapped;
+a name used twice or a row without a value cannot be saved. The CLI
+equivalent is `crewship routine webhooks update <id> --inputs-template`.
+
+**Where the URL and secret show.** On **Create** the dialog's last step shows
+the **URL** and the **Secret** once, each with a copy button.
+The routine URL contains the token and is masked afterwards; the secret is
+never displayed again. Copy both now. A GitHub-format URL ends in
+`/github-pull-request` — the suffix is part of what you paste into GitHub.
+Later, an endpoint row offers enable/disable, **Copy URL** (agents only —
+their URL holds no secret), **Rotate secret** (a new secret shown once; the
+URL survives) and **Delete** (senders get `404`; existing receipts are kept).
+
+**From the CLI.** The same endpoints are `crewship routine webhooks create
+--slug <routine> [--ingress-profile github]`, `crewship routine webhooks fire
+<url> --secret … --body …` to send a signed test delivery, and `crewship
+routine webhooks receipts list --webhook <id>` to read what arrived — see
+[`crewship routine webhooks`](/cli/routine#crewship-routine-webhooks) and the
+[Webhooks API reference](/api-reference/webhooks).
+
+## Managed Integrations (Composio)
+
+Crewship's managed integration path uses [Composio](https://composio.dev) so you connect apps once instead of hosting MCP servers yourself.
+
+**Object model**
+
+| Concept | What it is |
+| --- | --- |
+| **Auth config** | Per-app OAuth blueprint (GitHub, Slack, Gmail, …). One per app, shared by all users. The "connector catalog". |
+| **User (`user_id`)** | An end-user identity — the isolation boundary. A user owns a set of connected accounts. |
+| **Connected account** | One user's authorised connection to an app (OAuth tokens). |
+
+**How isolation works.** An agent is bound to exactly **one `user_id`** and therefore sees only that user's connected accounts — never anyone else's. To give 30 mailboxes to 30 agents, create 30 users (one per mailbox) and bind each agent to its user; the per-agent MCP URL is scoped server-side, so an agent cannot reach another user's accounts even in principle. Use Composio **projects** only for coarse isolation (per environment, or per customer/workspace) — not per agent.
+
+**Giving agents an app.** Open the app under **Integrations → Tools** and its
+**Access** tab: each agent, grouped by crew, is **Off**, **Read-only** or
+**Full** (a custom tool list is picked on the agent and kept here). Changes
+are a draft: the page's Save bar counts the agents changed, **Save** writes one
+bind per agent and **Discard** puts them back. An agent the server refuses
+keeps its change and is named in the error; the others are saved. The panel
+search on Tools finds apps and also tools by name across every connected app
+(`GITHUB_CREATE_PULL_REQUEST`); a hit opens that app on **Tools** with the tool
+marked. The CLI equivalent is `crewship integration composio tools <app>
+--search <text>`.
+
+**Enabling.** An owner or admin of the workspace adds a Composio **project API key** in the app (Integrations → **API key**) or with `crewship integration composio key set`. It is validated and stored encrypted. Each workspace needs its own; the server's `COMPOSIO_API_KEY` is not used. Billing is by tool calls (Composio free tier = 20K/mo), not by number of users or connected accounts.
+
+<Warning>
+**One key opens one Composio project.** Every connected account, user and
+trigger in that project is visible to anyone who works with Composio in a
+workspace with a key to it. Two different keys alone do not prove two separate
+projects: Composio can issue several keys for one project. To keep workspaces
+apart, create a separate Composio project for each of them.
+</Warning>
+
+### Replacing or removing the key
+
+When an owner or admin saves another key or removes the key, Crewship switches off
+all Composio apps of the workspace's agents, clears the default connector and
+withdraws the copy of the old key it kept for them. New runs do not get it. The
+apps stay listed, so you see what to connect again: connect the accounts with the
+new key and give each agent its apps. Saving the same key again changes nothing.
+
+The key itself stays valid in Composio. To make it useless, revoke it there.
+
+Crewship keeps that copy as a credential named `composio-managed-key`. If you have a
+secret of your own with this name, Crewship does not use or overwrite it. It asks you
+to rename or delete the secret first.
+
+### After an upgrade: connect the apps again
+
+Earlier versions could use one key from the server's configuration for every
+workspace, also when the workspace had its own. The upgrade therefore switches
+off **every** Composio app and clears the default connector. A key that somebody
+saved for the workspace stays. The apps stay listed, without a key, and agents do
+not get them: **Integrations → Tools** and `crewship integration composio key show`
+name each agent and app to connect again. To drop one from the list instead, run
+`crewship integration composio unbind <agent> --app <app>`.
+
+1. If the server ever had `COMPOSIO_API_KEY` or `composio.api_key`, revoke that
+   key **in Composio** before agents work again. Do the same with every earlier
+   key it had, and check that they no longer work. Crewship cannot check this:
+   removing a variable does not invalidate a key, and a key that was removed
+   earlier leaves no trace on the server.
+2. Look through the usage of those keys in Composio.
+3. In each workspace, an owner or admin saves a key from the workspace's own
+   Composio project, connects the accounts and gives each agent its apps again.
+   Saving the key alone switches nothing on.
+
+The upgrade erases no key. A stored key that may be a copy of a shared one is
+suspended: agents do not get it, its value is not shown and it cannot be
+assigned. Revoke it in Composio, then delete the credential, or enter its value
+again if it is yours. A key stays only while it is clear that a person entered it.
+Crewship may not recognize a renamed copy. Revoke all former server keys in Composio
+even if the upgrade reports no copies. A secret whose value an earlier version
+replaced with the key in use can't be recognized either, if somebody renamed it later.
+
+Restoring an older workspace backup does the same with the rows it brings back.
+
+**Inspecting the inventory.** The operator view of the catalog and connected accounts (grouped by user):
+
+```bash
+crewship integration composio inventory
+```
+
+returns the same data as `GET /api/v1/integrations/composio/inventory`. This is an operator/admin view — agents are never handed the full list.
+
+### Connecting an account & binding an agent
+
+The end-to-end flow from a fresh project key to an agent that can drive an app:
+
+```bash
+# 1. Set the project API key (per-workspace, validated + stored encrypted):
+crewship integration composio key set --key ak_… [--label "My project"]
+
+# 2. Browse the app catalog:
+crewship integration composio toolkits --search gmail
+
+# 3. Connect an account — open the printed redirect_url to authorize:
+crewship integration composio connect gmail --user user-42
+
+# 4. Verify the connected account (and its user_id) landed:
+crewship integration composio inventory
+
+# 5. Bind the connected user to an agent with per-app tool scope:
+crewship integration composio bind <agent> --user user-42 \
+  --app gmail:read --app github:full
+
+# 6. Inspect / remove the agent's bindings:
+crewship integration composio bindings <agent>
+crewship integration composio unbind <agent> [--app gmail]
+```
+
+**Account lifecycle.** Refresh, revoke, or permanently remove a connected
+account at the provider:
+
+```bash
+crewship integration composio account {refresh,revoke,remove} <account-id>
+```
+
+### Default connector (`COMPOSIO_DEFAULT_CONNECTOR`)
+
+By default an agent only reaches Composio tools an operator explicitly **bound**
+to it (`crewship integration composio bind`). The server flag
+`COMPOSIO_DEFAULT_CONNECTOR` flips this to a **default-on** model so agents never
+lack a tool they should obviously have (e.g. calendar):
+
+- **ON** — every agent **without** an explicit per-agent Composio binding
+  automatically gets a workspace-wide **default connector**: a Composio MCP
+  server with **full access to all the workspace's connected apps**, scoped to
+  the workspace's default Composio user. No manual bind needed.
+- A **per-agent binding always overrides** the default for that agent — the
+  bound (tool-scoped) server resolves and the default is **not** added, so you
+  can still restrict specific agents.
+- **Legacy (non-Composio) MCP servers are turned OFF** at resolve time while the
+  flag is on (they are **not deleted** — flip the flag back off to restore
+  them). This makes Composio the single managed connector surface.
+- **OFF** (default) — today's behaviour, unchanged: agents get only what's
+  explicitly bound.
+
+The flag is a behaviour switch layered on an already-configured Composio — it
+**never** auto-enables the provider (you still need a project API key). It is
+`false` unless `COMPOSIO_DEFAULT_CONNECTOR=true` (or `1`) is set on the server.
+
+**Provisioning the default.** The default connector needs a Composio
+**`user_id`** (whose connected accounts back it) and a provisioned MCP server.
+Both are set with one operator call:
+
+```bash
+# Auto-derive the user when exactly one Composio user has connected accounts:
+crewship integration composio default enable
+
+# Or pin a specific user explicitly:
+crewship integration composio default set <user_id>
+
+# Inspect the current state (flag, default user/server, connected-user count):
+crewship integration composio default show
+```
+
+`enable` errors if **zero** users have connected accounts ("connect an account
+first") or if **multiple** users exist (pin one with `default set`). Re-running
+is idempotent and refreshes the connector's app set, so apps you connect later
+show up in the default automatically. These map to
+`GET`/`PUT /api/v1/integrations/composio/default`.
+
+### Agent awareness of connected integrations
+
+An agent is told **up front**, in its system prompt, which integrations it can
+already drive. Every MCP server that resolves for the agent — Composio apps as
+well as plain MCP servers — is listed in a `[CONNECTED INTEGRATIONS]` block,
+including the access mode encoded in the display name (e.g.
+`Composio: youtube · Full`).
+
+This exists so an agent never reflexively answers *"I don't have access to your
+YouTube account"* when the YouTube tools are in fact wired in. The block
+instructs the agent to use the matching tools directly and to only report that
+something isn't possible **after** checking the tools available for that app —
+so the user never has to tell it to "go look at the MCP server" first.
+
+Nothing to configure: the block appears automatically whenever the agent
+resolves at least one integration, and is omitted entirely when it has none.
+
+### Troubleshooting Composio errors
+
+Commands that reach Composio's live API (`toolkits`, `inventory`, `connect`,
+`bind`, trigger and account operations) surface any upstream failure as an
+`API error (502)` whose message classifies what went wrong:
+
+| Message starts with | Meaning | Fix |
+|---|---|---|
+| `Composio rejected the configured API key (… HTTP 401/403 …)` | The workspace's key is a placeholder, revoked, or from the wrong project | `crewship integration composio key set --key ak_…` |
+| `Composio rate-limited the request (… HTTP 429 …)` | Project hit Composio's rate limit | Retry shortly |
+| `Composio upstream error (… HTTP 5xx …)` | Composio itself is degraded | Retry shortly; check Composio status |
+| `Composio rejected the request (… HTTP 4xx …)` | Bad request parameters (e.g. an invalid toolkit slug) | The included upstream message says what to change |
+| `Composio API unreachable (…)` | Network failure between the Crewship server and Composio (DNS, dial, TLS, timeout) | Check the server's outbound connectivity and `COMPOSIO_BASE_URL` |
+
+Each message includes Composio's own error text (sanitized and truncated);
+the full upstream response is written to the server log. Note that
+`crewship integration composio key show` only reports whether a key is
+*configured*, not whether Composio accepts it — a placeholder key shows as
+`configured` but fails live calls with the `rejected the configured API key`
+message above. Setting a key with `key set` validates it against Composio
+first: a key Composio rejects is refused with a 400, while a network failure
+during validation is reported as a 502 (`unreachable`) instead of blaming the
+key.
+
+## OAuth 2.0 Integrations
+
+Crewship includes pre-configured OAuth providers for popular services. The implementation uses PKCE (Proof Key for Code Exchange) per RFC 7636 for secure authorization.
+
+### Supported OAuth Providers
+
+| Provider | Auth URL | Default Scopes |
+|----------|----------|---------------|
+| **Google** | `accounts.google.com/o/oauth2/v2/auth` | Gmail, Calendar, Drive |
+| **Slack** | `slack.com/oauth/v2/authorize` | channels:read, chat:write |
+| **GitHub** | `github.com/login/oauth/authorize` | repo, user |
+| **Microsoft** | `login.microsoftonline.com/.../authorize` | Mail, Calendars |
+| **Linear** | `linear.app/oauth/authorize` | read, write |
+| **GitLab** | `gitlab.com/oauth/authorize` | api, read_user |
+| **Cloudflare** | `dash.cloudflare.com/oauth2/authorize` | (custom) |
+| **Stripe** | `connect.stripe.com/oauth/authorize` | read_write |
+| **Notion** | `api.notion.com/v1/oauth/authorize` | (custom) |
+
+### OAuth Flow
+
+<Steps>
+  <Step title="Create OAuth credential">
+    In Settings -> Credentials, create an OAuth2 credential with the client ID, client secret, and selected provider.
+  </Step>
+
+  <Step title="Authorize the connection">
+    Click "Connect" to start the PKCE authorization flow:
+    1. Crewship generates a `code_verifier` (32 random bytes, base64url-encoded)
+    2. Computes `code_challenge` = SHA256(code_verifier), base64url-encoded
+    3. Redirects user to provider's authorization URL
+  </Step>
+
+  <Step title="Token exchange">
+    After the user authorizes, the provider redirects back with an authorization code. Crewship exchanges it for access and refresh tokens using the code_verifier.
+  </Step>
+
+  <Step title="Token storage">
+    Tokens are encrypted with AES-256-GCM and stored in the credentials table. Refresh tokens are used automatically to maintain access.
+  </Step>
+</Steps>
+
+### Auto-Bind
+
+When OAuth credentials are created, the `oauth_autobind` system can automatically configure MCP servers or other integrations that use the credential. This eliminates manual setup for common provider-integration pairs.
+
+## MCP Server Integration
+
+Crewship integrates with the [Model Context Protocol](https://modelcontextprotocol.io/) ecosystem, allowing agents to use tools from external MCP servers.
+
+### MCP Architecture
+
+```
+Agent (Claude Code)
+    |
+    | Reads .mcp.json config
+    v
+Sidecar MCP Gateway (internal/sidecar/mcp_gateway.go)
+    |
+    | Connects to MCP servers
+    v
+MCP Server (stdio or HTTP transport)
+    |
+    v
+External Service (GitHub, Slack, etc.)
+```
+
+### Crew tools on /integrations
+
+**Integrations → Tools → Crew MCP servers** (under *More*) lists every crew-scoped MCP server
+in the workspace: the crew it belongs to (a link to that crew's Settings), how
+many agents may call it, and its auth state as a pill — *Connected*, *No
+credential*, *Expired*, or *No auth needed* for a `stdio` server that takes
+none. The gaps sort first.
+
+**Connect** on a row without a credential binds one to every agent in the crew
+(`PATCH /agents/{id}/integrations/{binding}` for agents that already have a
+binding, `POST /agents/{id}/integrations` for the rest), either from the vault
+or through OAuth for an HTTP endpoint. A crew's own **Needs you** strip and its
+Settings → Integrations list link here as `/integrations?tab=tools&section=crew-tools&server=<id>`,
+which opens that row connecting.
+
+The same list on the CLI: `crewship integration crews-overview`.
+
+### Who gets which server
+
+Every workspace- and crew-scoped MCP server stores its audience in a
+`default_access` column:
+
+| Value | Who resolves the server |
+| --- | --- |
+| `all` (default for new servers) | every agent in the server's scope |
+| `bound-only` | only agents with an explicit agent binding |
+
+An agent binding attaches a credential, a config override or an opt-out to
+**one** agent's use of a server. It never changes the audience, so granting one
+agent an integration cannot take it away from anyone else.
+
+```bash
+crewship integration access github bound-only        # workspace scope
+crewship integration crew update eng <id> --access bound-only   # crew scope
+crewship integration resolve pepa                    # what one agent actually gets
+```
+
+<Warning>
+Before Crewship 2026.08 the audience was inferred from the number of bindings:
+a server nobody was bound to resolved for everyone, and the first binding
+anywhere in the workspace silently revoked it from every other agent. Upgrading
+freezes each existing server at the audience it effectively had — servers that
+already had a binding become `bound-only`, the rest become `all` — so nothing
+changes at the moment of the upgrade.
+</Warning>
+
+### Transport Types
+
+| Transport | Description | Use Case |
+|-----------|-------------|----------|
+| `stdio` | Server runs as a subprocess | Local tools, custom scripts |
+| `streamable-http` | HTTP-based communication | Remote/cloud MCP servers |
+| `sse` | Server-Sent Events | Legacy MCP servers |
+
+### MCP Server Configuration
+
+MCP servers are configured per-crew or per-agent via the `.mcp.json` file:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_TOKEN": "${GH_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+The sidecar merges crew-level and agent-level MCP configurations at runtime. The merged config is written to `/crew/agents/{slug}/.mcp.json` inside the container.
+
+When entering a stdio server through the web UI (integration form or config editor),
+the args string is tokenized quote-aware: `--flag "hello world"` becomes
+`["--flag", "hello world"]`, and an executable path with spaces stays one token when
+quoted. The exact rules are in the
+[MCP guide](/guides/mcp-multi-cli#stdio-servers-local-subprocess).
+
+### MCP Gateway
+
+The `MCPGateway` (`internal/sidecar/mcp_gateway.go`) manages MCP server connections:
+
+1. **Connect:** Establishes connections to all configured MCP servers at sidecar startup (15-second timeout)
+2. **Discover tools:** Queries each server for available tools
+3. **Route calls:** Proxies tool calls from agents to the correct MCP server
+
+### Sidecar MCP Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/mcp/tools` | GET | List all available tools from connected MCP servers |
+| `/mcp/call` | POST | Call a specific tool on an MCP server |
+| `/mcp/status` | GET | Check connection status of all MCP servers |
+
+### MCP Credential Injection
+
+MCP servers can have credentials associated with them:
+
+```go
+type MCPCredInput struct {
+    Token  string `json:"token"`   // Decrypted credential value
+    Type   string `json:"type"`    // "bearer", "api_key", "basic"
+    Header string `json:"header"`  // Custom header name (for api_key type)
+}
+```
+
+The sidecar handles credential injection for MCP server authentication, keeping raw tokens out of the agent's environment.
+
+## MCP Registry
+
+Crewship syncs with the official MCP registry at `registry.modelcontextprotocol.io/v0/servers`. The `SyncMCPRegistry` function (`internal/api/mcp_registry.go`) fetches and caches all registered servers locally. This allows users to browse and install MCP servers from the registry without manual configuration.
+
+<Accordion title="What registry entries include">
+- Server name and display name
+- Description and category
+- Package information (runtime, environment variables)
+- Remote transport configuration
+- Verification status
+</Accordion>
+
+## Crew Connections
+
+Crews can be connected to share context and enable cross-crew operations:
+
+### Connection Endpoints (via Sidecar)
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/crew-connections` | GET | List crew connections |
+| `/crew-connections` | POST | Create a crew connection |
+| `/connections` | GET | List active connections |
+| `/connections/{id}/message` | POST | Send a message to connected crew |
+| `/connections/{id}/messages` | GET | Read messages from connection |
+| `/connections/{id}/files` | GET | Read shared files |
+| `/connections/{id}/files` | POST | Write shared files |
+
+## Integration Testing
+
+The `integration_test_connection.go` handler provides a test endpoint for verifying that integrations are properly configured and credentials are working before deploying to production.
+
+<Tip>
+  When configuring OAuth integrations, always test the connection after setup. OAuth tokens can expire, scopes can be insufficient, and client secrets can be rotated.
+</Tip>

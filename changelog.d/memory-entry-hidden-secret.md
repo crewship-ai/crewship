@@ -1,0 +1,1 @@
+- **A password or key hidden with invisible or full-width characters is no longer saved to memory.** A memory entry added from the chat is now also checked without zero-width characters, soft hyphens and bidi controls, and with full-width letters and colons read as their plain forms. The saved text is unchanged.

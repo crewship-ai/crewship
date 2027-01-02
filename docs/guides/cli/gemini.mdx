@@ -1,0 +1,161 @@
+---
+title: "Gemini CLI"
+description: "Google's coding agent (GEMINI_CLI adapter)"
+icon: "terminal"
+stability: stable
+tag: Stable
+---
+
+`@google/gemini-cli` (v0.73.0 selected stable).
+
+## Install
+
+```bash
+pnpm add -g @google/gemini-cli@0.73.0
+```
+
+## Auth
+
+| Env var | Source |
+|---|---|
+| `GEMINI_API_KEY` | AI Studio (canonical) |
+| `GOOGLE_API_KEY` | Vertex AI (also accepted) |
+
+Crewship's `apiKeyEnvVarsForAdapter("GEMINI_CLI")` accepts either; both are mirrored to the container env so any version of `gemini-cli` finds its key.
+
+Use a **paid** Gemini API key. It is the sign-in path Crewship supports for Gemini CLI.
+
+### Google account login
+
+<Warning>
+**Google AI Pro, Ultra and free personal sign-in no longer work in Gemini CLI.**
+Since 18 June 2026 Google does not serve Gemini CLI requests for Google AI Pro and
+Ultra subscriptions or for free personal use. Google moved those plans to
+Antigravity CLI, and Crewship does not support Antigravity CLI. A Google login
+still works only for an account with a Gemini Code Assist Standard or Enterprise
+license, and that path needs a Google Cloud project (`GOOGLE_CLOUD_PROJECT`), which
+Crewship does not pass to Gemini CLI. Treat the login below as unsupported and use
+a paid API key. Source: [Gemini CLI announcement](https://github.com/google-gemini/gemini-cli/discussions/27274).
+</Warning>
+
+The rest of this section describes how Crewship delivers a stored Google login,
+for credentials created before the change.
+
+A Google AI Pro / Ultra subscription is a **file**, not a variable: Gemini CLI
+reads its "Login with Google" session only from `~/.gemini/oauth_creds.json`
+(the `google-auth-library` credentials object — `access_token`,
+`refresh_token`, `scope`, `token_type`, `id_token`, `expiry_date` in
+milliseconds). Sign in with `gemini` on your own machine, then store the
+**whole** file as a credential:
+
+```bash
+crewship credential create --name "Google AI Pro · jana" \
+  --type AI_CLI_TOKEN --provider GOOGLE --value-stdin < ~/.gemini/oauth_creds.json
+crewship credential assign "Google AI Pro · jana" researcher --env-var-name GEMINI_API_KEY
+```
+
+The slot name on `assign` is the binding's identity, not something Gemini
+reads. A bare token is refused at submit time: the file needs `access_token`,
+`refresh_token` and `expiry_date`, and only the file the CLI wrote has all
+three.
+
+At every run start Crewship renders the login into the agent's
+`~/.gemini/oauth_creds.json` (`/crew/agents/<slug>/.gemini/oauth_creds.json`,
+mode 0600) with the real access and id tokens and **`refresh_token` replaced
+by `1//crewship-managed-no-refresh`**, sets `GOOGLE_GENAI_USE_GCA=true` — the
+variable a headless `gemini` run selects the Google-login path with — and
+carries **no** `GEMINI_API_KEY` / `GOOGLE_API_KEY`, because a key in the
+environment wins over the login file. The run is billed `flat_rate` with
+`CREWSHIP_SUBSCRIPTION_PLAN` set to "Google AI Pro" / "Google AI Ultra" when
+the stored file names its tier in a `plan` field, and "Google AI" otherwise
+(Google's tokens carry no plan claim). Revoking the credential removes the file
+from running containers; unassigning it removes the file at the next run
+start.
+
+<Warning>
+A Google access token lives about **one hour**, and the delivered file cannot
+renew itself — that is the point of the placeholder. Central refresh from the
+stored refresh token is available for `PROVIDER_LOGIN` imports when the server's
+`CREWSHIP_GEMINI_OAUTH_CLIENT_ID` and `CREWSHIP_GEMINI_OAUTH_CLIENT_SECRET` match
+the client that issued the grant. Without that configuration, automatic refresh
+is unavailable. Refresh re-renders the file; uninterrupted use by an already
+running CLI is not a verified guarantee. The file shape is taken from the Gemini CLI
+source (`packages/core/src/code_assist/oauth2.ts`), not measured against a
+running binary — the CLI is not installed on the dev box.
+</Warning>
+
+## Models
+
+| API string | Tier |
+|---|---|
+| `gemini-3-1-pro` | frontier |
+| `gemini-3-1-flash` | fast |
+| `gemini-3-1-flash-lite` | cheap |
+| `gemini-2-5-pro` | frontier — Crewship default (stable GA) |
+| `gemini-2-5-flash` | fast |
+| `gemini-2-5-flash-lite` | cheap |
+
+`gemini-2.0-flash` and `gemini-1.5-pro` are not available in the current Gemini API catalog — removed from picker. Note the dash-separated ID format (`gemini-3-1-pro`, not `gemini-3.1-pro`); Google's `models.list` endpoint returns this canonical form.
+
+## Command shape
+
+```bash
+gemini -p "[SYSTEM]\n<preamble>\n\n[USER]\n<msg>" --output-format stream-json -m <model>
+```
+
+- `-p` — non-interactive prompt mode
+- `--output-format stream-json` — JSONL events (PR #10883)
+- `-m` — model selector
+- `--approval-mode plan` — appended **only for the `MINIMAL` profile** (Gemini's read-only mode; its named-tool allowlist `--allowed-tools` is deprecated in favour of the Policy Engine). `CODING`/`FULL` keep the default flow.
+- System prompt folded into prompt body since headless mode has no `--system-instruction` flag
+
+## MCP
+
+Configured at `/output/<slug>/runs/<run-id>/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "linear": {
+      "httpUrl": "https://mcp.linear.app/sse",
+      "headers": {"Authorization": "Bearer ${LINEAR_TOKEN}"}
+    },
+    "fs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/work"],
+      "env": {"FOO": "${FOO}"}
+    }
+  }
+}
+```
+
+Crewship prefers `httpUrl` (HTTP streaming, current) over `url` (SSE, legacy) — `url` is only emitted when the source explicitly declares `sse` transport. Env-var syntax `${VAR}` or `$VAR` (POSIX); both expanded by gemini-cli at MCP spawn.
+
+<Note>
+Crewship also can add two sidecar-hosted servers into `.gemini/settings.json` (`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory` (`http://127.0.0.1:9119/mcp/memory/<slug>`) and `crewship-routines` (`.../mcp/routines`), both emitted as `httpUrl` entries. Crewship adds `crewship-memory` only when [memory](/guides/agent-memory) is enabled for the run and the sidecar is healthy. If the sidecar reports `memory_configured: false`, Crewship skips the built-in memory server. A user-declared server of the same name wins.
+</Note>
+
+## Memory
+
+Canonical memory set including `GEMINI.md` (Gemini's auto-discovery path) at `/output/<slug>/`.
+
+## Output stream
+
+JSONL per [geminicli.com/docs/cli/headless](https://geminicli.com/docs/cli/headless):
+
+| Event | Notes |
+|---|---|
+| `init` | session bootstrap |
+| `message` | assistant `content` with a boolean `delta` flag, or legacy text in `delta` |
+| `tool_use` | `tool_name`, `tool_id`, `parameters` (snake_case canonical, NOT `name`/`id`/`input`) |
+| `tool_result` | `tool_id` (NOT `tool_use_id`), `status`, `output`, optional structured `error` |
+| `error` | `message` carries the detail. `severity: warning` demoted to system event, `severity: error` is fatal |
+| `result` | `status`, optional `error.message` or legacy error string, and usage `stats`. A terminal failure overrides process exit zero. |
+
+## Troubleshooting
+
+**`gemini: not found`** — npm install failed.
+
+**Auth precedence trap** — if both `GEMINI_API_KEY` (AI Studio) and `GOOGLE_API_KEY` (Cloud) are in the env, GOOGLE wins silently. Use one or the other.
+
+**Exit code 52 with no JSON** — auth failure (issue #20183). Orchestrator detects exit-without-result and surfaces as run error.

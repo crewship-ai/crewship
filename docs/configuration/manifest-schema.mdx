@@ -1,0 +1,332 @@
+---
+title: "Manifest Schema"
+description: "Flat reference for every field in a Crewship workspace manifest (apiVersion crewship/v1)."
+icon: "list-tree"
+stability: stable
+tag: Stable
+---
+
+# Manifest Schema
+
+Flat reference for every field accepted under `apiVersion: crewship/v1`. For the narrative + examples, see [Guides → Workspace Manifests](/guides/manifests). For CLI flags, see [CLI → apply](/cli/apply) and [CLI → export](/cli/export).
+
+The Go type definitions live at `internal/manifest/schema.go`; this page mirrors them.
+
+<Info>
+  Reference order: [Top level](#top-level) → [`metadata`](#metadata) → the two kinds ([`Crew`](#kind-crew) / [`Workspace`](#kind-workspace)) → the reusable building blocks ([`CrewSpec`](#crewspec), [`Devcontainer`](#devcontainer), [`Credential`](#credential), [`Skill`](#skill), [`MCPServer`](#mcpserver), [`Agent`](#agent), [`Service`](#service)) → the [cross-reference](#cross-reference-rules), [shape](#shape-rules), and [size-cap](#size-caps) rules the validator enforces.
+</Info>
+
+## Top level
+
+Every manifest must start with these three keys:
+
+```yaml
+apiVersion: crewship/v1
+kind: Crew | Workspace
+metadata: { … }
+spec: { … }
+```
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `apiVersion` | string | ✓ | Always `crewship/v1` for v1 manifests. Server accepts every past version it has shipped. |
+| `kind` | `"Crew"` \| `"Workspace"` | ✓ | Discriminates the `spec:` shape. |
+| `metadata` | object | ✓ | Identity + descriptive header. |
+| `spec` | object | ✓ | The actual declaration. Shape depends on `kind:`. |
+
+Multi-document YAML is supported via `---` separators — each document is independently typed by its own `apiVersion` + `kind`.
+
+<Note>
+  This page documents the two workspace-bundle kinds, **`Crew`** and
+  **`Workspace`**. The apply pipeline also accepts additional
+  declarative kinds — `Project`, `Label`, `Milestone`, `WorkflowTemplate`,
+  `TriageRule`, `RecurringIssue`, `SavedView`, `Routine`, `FeatureFlag`,
+  `InstanceSetting`, `Recipe`, `CrewTemplate`, `Connector`, `Hook`,
+  `Skill`, and `Issue` — whose document types live under
+  `internal/manifest/kinds`. They share the same `apiVersion` +
+  `metadata` envelope but are out of scope for this schema reference.
+</Note>
+
+## `metadata`
+
+Shared between both kinds. Only `slug` is load-bearing for apply (it's the idempotency key); the rest is descriptive.
+
+For `kind: Crew`, `description`, `icon` and `color` are stored on the crew. They can also be written under `spec`; when both are set, `metadata` wins and the plan warns if the two differ. A `kind: Workspace` document does not store its `metadata`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | string | Human-readable name. |
+| `slug` | string | `[a-z0-9][a-z0-9_-]{0,49}` — workspace-unique identity key. |
+| `description` | string | Free text. |
+| `icon` | string | Crewship icon set (`git-pull-request`, `list-checks`, …). |
+| `color` | string | Tailwind palette name. |
+| `author` | string | Display only — useful for shared manifests. |
+| `version` | string | Semver, display only. |
+| `license` | string | SPDX, display only. |
+| `preferred_language` | string | Workspace-only. Language hint (`cs`, `en`). |
+| `labels` | `map<string,string>` | Free tags. Not yet used by the server. |
+
+## `kind: Crew`
+
+`spec:` is a single `CrewSpec` (described below).
+
+## `kind: Workspace`
+
+`spec:` wraps workspace-scope state and a list of nested crews:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `credentials` | `[]Credential` | Workspace-scope slots shared by every nested crew. |
+| `skills` | `[]Skill` | Workspace-scope skills available to every nested crew. |
+| `crews` | `[]CrewSpec` | One entry per crew in the bundle. |
+
+## `CrewSpec`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `slug` | string | Required for nested crews. In a standalone `kind: Crew` it overrides `metadata.slug`. |
+| `name` | string | The name of a nested crew. In a standalone `kind: Crew` it overrides `metadata.name`. |
+| `description` | string | Used when `metadata.description` is empty. |
+| `icon` | string | Used when `metadata.icon` is empty. |
+| `color` | string | Used when `metadata.color` is empty. |
+| `devcontainer` | `Devcontainer` | Container runtime. Nil → no container, agents run on the host. |
+| `credentials` | `[]Credential` | Crew-scope credential slots. Merged with workspace-scope. |
+| `mcp_servers` | `[]MCPServer` | Crew-scoped MCP integrations. |
+| `skills` | `[]Skill` | Crew-scope skills. Merged with workspace-scope. |
+| `services` | `[]Service` | Sidecar containers (Redis, Postgres, …). An empty list does not remove existing ones; the plan warns. |
+| `agents` | `[]Agent` | (required) At least one agent. |
+
+## `Devcontainer`
+
+Subset of devcontainer.json. Hand-written JSON can be passed through under `raw:` for fields not modelled here. Structured fields take precedence on conflict.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `image` | string | Base runtime image. Glibc Linux only. |
+| `features` | `map<string, object>` | Devcontainer features map. Same shape as the spec. |
+| `env` | `map<string,string>` | Becomes `containerEnv` in the generated config. |
+| `mise` | string | `[tools]` config block fed to mise at provision time. |
+| `runtime_image` | string | Alternative to `image:`; falls back to `image` when empty. |
+| `memory_mb` | int | Container memory cap. 6–262144 (Docker's own minimum); `0` or omitted = server default (`4096`). Below `2048` — one agent CLI's working set — applies with a server warning rather than an error; that floor is the `runtime.agent_min_memory_mb` instance setting. |
+| `cpus` | float | CPU cores. 0.01–512 (Docker's own minimum); `0` or omitted = server default (`2.0`). Below `0.5` applies with a server warning; that floor is the `runtime.agent_min_cpus` instance setting. |
+| `ttl_hours` | int | Idle hours before the crew container is stopped. Omit it for the server default (4 hours); `0` = never stop. |
+| `network_mode` | `"free"` \| `"restricted"` | `free` is open internet. `restricted` allows the provider APIs plus `allowed_domains`. |
+| `allowed_domains` | `[]string` | Sites the crew may reach in `restricted` mode; wildcards such as `*.github.com` work. `[]` clears the list (provider APIs only); leaving the key out keeps the crew's current list. Adding a site needs an owner, admin or a manager of the crew. |
+| `allow_private_endpoints` | bool | Lets the crew reach private and LAN addresses. Owner or admin only. |
+| `raw` | `map<string,any>` | Free-form devcontainer.json keys passed through. |
+
+See [Configuration → Devcontainers](/configuration/devcontainers) for the full devcontainer field reference.
+
+## `Credential`
+
+Slot declaration. **Never** carries values — those arrive at apply-time through `--from-env` or `--secrets-file`.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `env` | string | ✓ | Env var name the agent binds against. Also the workspace-unique credential name. |
+| `provider` | string | ✓ | `ANTHROPIC`, `OPENAI`, `GITHUB`, `NONE`, … |
+| `type` | string | ✓ | `API_KEY`, `OAUTH2`, `CLI_TOKEN`, `AI_CLI_TOKEN`, `SECRET`, `USERPASS`, `SSH_KEY`, `CERTIFICATE`, `GENERIC_SECRET` |
+| `label` | string | — | UI label shown in the "Set value" wizard. |
+| `help_url` | string | — | Link to provider's "where do I find this?" docs. For the reader of the manifest, not stored. |
+| `description` | string | — | |
+| `required` | bool | — | Reserved for a future "soft requirement" mode. Treated as required today. |
+
+A credential that already exists is never rewritten, because the whole workspace shares it. When its type, provider, label or description differs from the manifest, the plan line says that the server keeps its own.
+
+Apply behaviour when a value is **not** supplied:
+
+- `status` set to `PENDING` on the server.
+- UI shows "Needs value" with a CTA.
+- Agent runs needing the credential fail with `credential not configured`.
+- Placeholder is **never** injected into the agent environment — the LLM can't read or leak it.
+
+## `Skill`
+
+Pick **exactly one** of `path:`, `source:`, or `inline:`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `slug` | string | (required) Workspace-unique identity key. |
+| `path` | string | Relative path to a `SKILL.md` file beside the manifest. Recommended for skills longer than a paragraph. |
+| `source` | string | HTTPS URL to a `SKILL.md`. Fetched at apply time. |
+| `ref` | string | Not applied; the plan warns. To pin a version, put the commit in the `source` URL. |
+| `digest` | string | Not checked; the plan warns. |
+| `inline` | string | `SKILL.md` body in the manifest itself. **Hard cap 8 KB.** |
+| `allow_unsafe_license` | bool | Bypass the SPDX allowlist gate (license-allow-list applies otherwise). |
+
+Path resolution uses the manifest's directory as the root. `..` escapes and absolute paths are rejected; symlinks are evaluated and their targets must also stay inside the manifest directory.
+
+## `MCPServer`
+
+Crew-scoped MCP integration. Mirrors what `POST /api/v1/crews/{id}/integrations` accepts.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | ✓ | Crew-unique. |
+| `display_name` | string | — | Falls back to `name`. |
+| `transport` | `"stdio"` \| `"streamable-http"` | ✓ | |
+| `command` | string | conditional | Required for `stdio`. |
+| `args` | `[]string` | — | |
+| `endpoint` | string | conditional | Required for `streamable-http`. |
+| `env_mapping` | `map<string,string>` | — | `{server_env_var: credential_env_name}`. The name must be declared in the merged workspace + crew credential scope. Stored as a `${credential_env_name}` reference that is resolved when the agent runs. |
+| `icon` | string | — | Brand logo hint. |
+| `enabled` | bool | — | Default `true`. |
+
+Applying a changed server updates it in place. The plan line names the fields that change, the variables that are added or replaced, and says when the server is turned on or off. It never shows a value.
+
+- A variable named in `env_mapping` replaces the value stored on the server. If that value was entered by hand, the plan also warns that it is lost.
+- Nothing is removed. An omitted field, an empty `args` and a variable taken out of `env_mapping` leave the server as it is, and the plan says what is kept. Remove them on the server.
+- Changing or removing an existing server needs the OWNER or ADMIN role. Without it apply stops before anything is changed; `--dry-run` still prints the whole plan and then the reason.
+
+## `Agent`
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | string | ✓ | Workspace-unique. |
+| `name` | string | ✓ | Display name. |
+| `description` | string | — | |
+| `role_title` | string | — | Free text job title. |
+| `agent_role` | `"AGENT"` \| `"LEAD"` | — | Default `AGENT`. Max one `LEAD` per crew. |
+| `lead_mode` | `"active"` \| `"passive"` | — | Only meaningful when `agent_role: LEAD`. |
+| `cli_adapter` | enum | — | `CLAUDE_CODE` (default), `OPENCODE`, `CODEX_CLI`, `GEMINI_CLI`, `CURSOR_CLI`, `FACTORY_DROID`. |
+| `llm.provider` | string | — | `ANTHROPIC`, `OPENAI`, `GOOGLE`, `CURSOR`, `FACTORY`, `OLLAMA`. |
+| `llm.model` | string | — | Free string; CLI adapter enforces the right shape. |
+| `tool_profile` | `"FULL"` \| `"CODING"` \| `"MINIMAL"` | — | Default `CODING`. |
+| `timeout_seconds` | int | — | Default `1800`. |
+| `memory_enabled` | bool | — | Enables the file-first agent memory. |
+| `prompt` | string | — | Inline system prompt. Hard cap 64 KB. |
+| `prompt_file` | string | — | Relative path. Mutually exclusive with `prompt:`. |
+| `suggested_prompts` | string | — | The agent's own chat suggestions — the chips under an empty composer — **one per line**, written as a YAML block scalar. At most 8 lines, at most 120 characters each; blank lines are ignored. Omit it to leave the server's value alone and fall back to the role packs. |
+| `skills` | `[]string` | — | Slug references; must resolve in the merged workspace + crew scope. Skills the list does not name are taken away from an existing agent, except the default ones every new agent gets. |
+| `env_refs` | `[]string` | — | Credential names bound as env vars. A name declared in the manifest is created by the same apply; any other name must already exist on the server (for example one created with `crewship credential create`, which keeps the value out of Git). The plan, including `--dry-run`, fails on a name that exists in neither. |
+| `composio_toolkits` | `[]object` | — | Composio apps the agent may use: `toolkit`, `mode` (`read` by default, `full`, `custom`), `tools` for `custom`, `user_id`. See [Composio apps](#composio-apps). |
+
+### Composio apps
+
+Apply adds and changes the listed apps and never takes one away. All of an
+agent's apps are saved together, and only if the agent still holds what the plan
+was made from. If somebody changed them meanwhile, the apply stops with an error
+and leaves the agent's apps as they are; run it again to plan from the new state.
+
+A `custom` list counts as unchanged only when the server can show that it is the
+granted one. Otherwise it is sent, and reported as a change, on every apply. That
+happens once for an app granted before the server kept this record, and every time
+for a list naming a tool the app does not have; remove that tool from the list.
+`custom` with `tools` left out keeps whatever list the agent has. An empty list
+(`tools: []` or `tools: null`) is an error, and nothing is applied: name at least
+one tool. To take an app away, remove it from the manifest and set it to Off in
+Integrations → Tools.
+
+## `Service`
+
+Sidecar container that runs alongside the agent on the crew's bridge network. Agents reach services by name (`redis:6379`, `postgres:5432`) on a private network — sidecars are never published to the host.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | ✓ | DNS label (RFC 1035, 1–63 chars): `[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?`. Becomes the bridge-network alias. |
+| `image` | string | ✓ | Anything `docker pull` can fetch. Pinning a digest is encouraged. |
+| `command` | `[]string` | — | Overrides image ENTRYPOINT + CMD. |
+| `env` | `map<string,string>` | — | Literal env vars (no secrets — use `env_refs:`). |
+| `env_refs` | `[]string` | — | Credential env names to inject from the vault. PENDING credentials are silently omitted. |
+| `ports` | `[]string` | — | `"5432"` or `"5432/tcp"`. Container-internal only. |
+| `volumes` | `[]ServiceVolume` | — | Named volumes only. Bind mounts to host paths are rejected for portability. |
+| `quota_enforced` | bool | — | Opt in to [disk quota enforcement](/guides/service-disk-quotas): read-only root, bounded `/tmp` and `/run`, fixed-size volumes. Every volume then needs `quota_bytes`. |
+| `healthcheck` | `ServiceHealthcheck` | — | Provisioner waits for `HEALTHY` before starting the agent. |
+| `auto_credentials` | `[]AutoCredential` | — | Secrets Crewship generates and manages for the sidecar. Each entry produces an `AUTO_MANAGED` credential row (attributed to the crew's lead agent), is injected into this sidecar's env, and is appended to every crew agent's `env_refs`. Known images (`postgres:*`, `mysql:*`, `mongo:*`, …) get a sugar default merged in. **Refused when the service publishes a port to the host** (external attack surface needs an operator-chosen credential). |
+
+<Warning>
+  **Private once applied — and a bundle cannot re-apply it.** A service whose stored configuration carries `env`, `command`, `healthcheck` or `auto_credentials` is never returned on a read: `services_json` on every crew response becomes the literal `[service configuration withheld: contains private runtime settings]`, for every role. In a Workspace bundle that includes every catalog datastore image, however bare the declaration: `{name: postgres, image: postgres:16}` gets `POSTGRES_USER` plus a generated `POSTGRES_PASSWORD` written into its `env` on the first apply (the sugar defaults above), so it is private from then on. Only a non-catalog image declared with nothing beyond `name`, `image`, `ports`, `env_refs`, `volumes` and `quota_enforced` stays readable.
+
+  Once a crew's services are private, **any** later apply of the bundle that names that crew is refused — with or without a `services:` key — because the apply regenerates auto-managed credentials from the stored snapshot and there is none to read: `crew "<slug>": auto-managed credentials: service configuration is private; refusing to regenerate credentials from a redacted snapshot`. `crewship export` refuses the crew for the same reason, and a `PATCH` with any other `services_json` is `409`. To change such a crew, delete and re-create it from the bundle, or manage it through a top-level [`kind: Crew`](/manifest/crew#private-service-settings) document, which has no sugar and accepts metadata-only edits. Keep the applied manifest — it is the only complete copy.
+</Warning>
+
+### `AutoCredential`
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `name` | string | (required) | Workspace-unique credential name **and** the default env-var name on the sidecar + every crew agent. Use `SCREAMING_SNAKE_CASE`. |
+| `inject_as_env` | string | `name` | Overrides the env-var name the sidecar receives (e.g. `MARIADB_ROOT_PASSWORD`). |
+| `inject_to_agents` | bool | `true` | When `false`, the sidecar uses the secret internally but no agent picks it up. |
+| `length` | int | `32` bytes (64 hex chars) | Random bytes generated before hex-encoding. Minimum `16`, maximum `512`; outside that range the validator refuses the row. |
+| `description` | string | — | Shown in the UI on the "Created by \<agent\>" row. |
+
+### `ServiceVolume`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | string | Per-crew namespaced internally as `crewship-svc-{crew-slug}-{crew-id}-vol-{name}`. Two crews can both declare `pg-data` and get isolated stores — including two crews with the *same slug* in different workspaces, which is why the crew id is in the name (#1732). |
+| `mount` | string | Absolute path inside the sidecar (e.g. `/var/lib/postgresql/data`). |
+| `quota_bytes` | int | Quota-enforced services only, and required there: fixed capacity in bytes, a whole number of MiB from 32 MiB to 64 GiB. |
+| `generation` | int | Quota-enforced services only. Default `1`. A new generation is a new, empty volume; changing `quota_bytes` requires one. |
+
+### `ServiceHealthcheck`
+
+Mirrors docker-compose's healthcheck shape.
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `test` | `[]string` | (required) | `["CMD", …]` or `["CMD-SHELL", "..."]`. |
+| `interval` | duration string | `5s` | Go duration syntax (`5s`, `30s`, `1m`). |
+| `timeout` | duration string | `3s` | |
+| `retries` | int | — | |
+| `start_period` | duration string | `0s` | Grace period before failures count. |
+
+## Cross-reference rules
+
+The validator runs the following cross-checks at validate time (no network, no DB). Every failure is collected into a single `ValidationError` so the author can fix all of them in one pass.
+
+| Rule | Failing message |
+| --- | --- |
+| Every `agent.skills[]` slug must be declared in the merged workspace + crew skill scope | `crew "X" agent "Y" references unknown skill "Z"` |
+| Every `mcp.env_mapping[]` value must be declared in the merged credential scope | `crew "X" mcp "Y": env_mapping[KEY] -> "Z" references unknown credential` |
+| Every `service.env_refs[]` env name must be declared in the merged credential scope | `crew "X" service "Y": env_refs[Z] references unknown credential` |
+
+Agent `env_refs[]` are not checked here: a name may refer to a credential that exists only on the server (created with `crewship credential create`, so the value stays out of Git). The planner checks them instead, so `crewship apply --dry-run` fails with `agent X/Y env_refs[Z]: no such credential` on a name that exists in neither place. Validation alone cannot tell a typo from a credential created outside the manifest, so a typo there is reported by the planner, not here.
+
+## Shape rules
+
+| Rule | Failing message |
+| --- | --- |
+| Slugs must match `^[a-z0-9][a-z0-9_-]{0,49}$` | `<scope>: invalid slug "X" (lowercase letters, digits, '-', '_'; max 50 chars; must start with letter or digit)` |
+| Each skill must have **exactly** one source | zero: `<scope> skill "X": must have one of path, source, or inline` ; more than one: `<scope> skill "X": only one of path, source, or inline may be set` |
+| At most one agent per crew may have `agent_role: LEAD` | `crew "X" crew has more than one LEAD` |
+| `agent_role` must be `AGENT` or `LEAD` | `<agent>: agent_role "X" invalid (want AGENT or LEAD)` |
+| `cli_adapter` must be one of the 6 supported enum values | `<agent>: cli_adapter "X" invalid` |
+| `tool_profile` must be `FULL`, `CODING`, or `MINIMAL` | `<agent>: tool_profile "X" invalid (want FULL, CODING, MINIMAL)` |
+| `suggested_prompts` holds at most 8 non-blank lines | `<agent>: suggested_prompts has N entries (at most 8 are allowed)` |
+| Each `suggested_prompts` line is at most 120 characters | `<agent>: suggested_prompts entry N exceeds 120 characters (it has M)` |
+| Each crew needs at least one agent | `crew "X": at least one agent is required` |
+| Slugs / names unique within scope | `<scope>: duplicate <thing> "X"` (skill / credential / agent / mcp / service / crew) |
+| Service `name` must be a DNS label | `<scope> service "X": name must be a DNS label (lowercase letters/digits/'-', start with letter, end with letter or digit)` |
+| Service volumes must be named (no bind mounts) | `<scope> service "X": volume "Y" looks like a bind mount; manifests only support named volumes for portability` |
+| Service volumes need both `name:` and `mount:`, and `mount:` is unique within the service | `<scope> service "X": volumes[N] needs both name and mount` / `duplicate mount "Y"` |
+| `healthcheck:` requires a `test:` command when set | `<scope> service "X": healthcheck declared without a test command` |
+| MCP transport must be set and known | `transport is required` / `unknown transport "X"` |
+| `stdio` MCP transport requires `command:` | `<scope> mcp "X": stdio transport requires command` |
+| `streamable-http` / `http` / `sse` MCP transport requires `endpoint:` | `<scope> mcp "X": <transport> transport requires endpoint` |
+
+## Size caps
+
+The parser refuses oversized inputs to bound apply-time memory and prevent half-applied state from a malformed file.
+
+| Subject | Cap | Notes |
+| --- | --- | --- |
+| Manifest file itself | 4 MB | |
+| Skill body via `path:` | 512 KB | Mirrors the existing `internal/skills` cap. |
+| Skill body via `inline:` | 8 KB | Use `path:` for larger skills. |
+| Agent `prompt` (inline or via `prompt_file`) | 64 KB | |
+| `services_json` on the server | 64 KB | Across all sidecars in one crew. |
+
+## Apply / sync semantics
+
+For the full apply-mode matrix (default sync vs `--strict` vs `--replace`), see [CLI → apply](/cli/apply).
+
+In short: by default the manifest is the source of truth. Crews / agents / agent_skills / agent_credentials / mcp_servers that exist in the workspace but aren't in the manifest get **deleted** with a confirmation prompt. Skills and credentials themselves are additive-only — delete those via UI or dedicated CLI commands.
+
+## See also
+
+- [Guides → Workspace Manifests](/guides/manifests) — narrative
+- [CLI → apply](/cli/apply)
+- [CLI → export](/cli/export)
+- [Configuration → Devcontainers](/configuration/devcontainers) — for `devcontainer.features` semantics
+- `internal/manifest/schema.go` — Go source of truth
