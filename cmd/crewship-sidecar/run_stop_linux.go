@@ -229,11 +229,11 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 		fmt.Fprintf(diagnostics, format+"\n", args...)
 		return false, nil
 	}
-	// Read while the leader lives: afterwards it has no environment.
-	ownHome, ownRun, _ := runMarkOf(pid, start)
 	if err := unix.PidfdSendSignal(leader, unix.SIGSTOP, nil, 0); err != nil {
 		return false, err
 	}
+	// Read while the leader is held: once it has ended it has no environment.
+	ownHome, ownRun, _ := runMarkOf(pid, start)
 	// Recorded while the leader is alive: its ancestor chain can only shrink
 	// afterwards, so every later adopter of an orphan of the tree is in it.
 	adopters, err := orphanAdoptersOf(pid)
@@ -423,12 +423,15 @@ var runHome = regexp.MustCompile(`^HOME=(/crew/runs/[A-Za-z0-9_-]+/([A-Za-z0-9_-
 // of a terminal session, as the shared terminal server gives every session the
 // environment of the run that started it.
 func runMarkOf(pid int, start uint64) (home, run, environment string) {
+	if before, err := readProcessStat(pid); err != nil || before.start != start {
+		return "", "", "" // the number was reused
+	}
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 	if err != nil || len(raw) == 0 || raw[len(raw)-1] != 0 {
 		return "", "", ""
 	}
 	if again, err := readProcessStat(pid); err != nil || again.start != start {
-		return "", "", "" // the number was reused
+		return "", "", ""
 	}
 	homes := 0
 	for _, v := range strings.Split(string(raw), "\x00") {
