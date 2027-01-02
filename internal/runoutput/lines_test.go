@@ -84,3 +84,34 @@ func TestRetainedLinesFailClosedOnGapLimitAndCallbackError(t *testing.T) {
 		})
 	}
 }
+
+// The start of a message that the capture cut off is no text of the agent.
+func TestLineTornByTheCapture(t *testing.T) {
+	for _, tc := range []struct {
+		data, reason string
+		torn         bool
+	}{
+		{`{"type":"assi`, "output_limit", true},
+		{`{"type":"assi`, "exited", false},
+		{`{"type":"x"}`, "output_limit", false},
+		{"plain words", "execution_cancelled", false},
+	} {
+		var lines []Line
+		d, err := NewLineDecoder(1024, func(l Line) error { lines = append(lines, l); return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []Record{
+			{Sequence: 1, Kind: "accepted"},
+			{Sequence: 2, Kind: "output", Stream: "stdout", Data: []byte("{whole\n" + tc.data)},
+			{Sequence: 3, Kind: "exit", ExitCode: 137, Reason: tc.reason, CompletedAt: "2026-01-02T03:04:05.000Z"},
+		} {
+			if err := d.Push(r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(lines) != 2 || lines[0].TornJSON() || lines[1].TornJSON() != tc.torn {
+			t.Errorf("%q after %s: %+v", tc.data, tc.reason, lines)
+		}
+	}
+}

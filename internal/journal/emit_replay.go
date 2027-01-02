@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -51,6 +52,45 @@ func (w *Writer) EmitReplaySync(ctx context.Context, e Entry) (string, bool, err
 	}
 	w.afterCommit([]Entry{e})
 	return e.ID, true, nil
+}
+
+// EmitReplayBatchSync is EmitReplaySync for many entries: either all of them
+// are recorded in one transaction, or, when some may be recorded already, each
+// one is checked and recorded alone.
+func (w *Writer) EmitReplayBatchSync(ctx context.Context, entries []Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	batch := make([]Entry, len(entries))
+	ids := make([]any, len(entries))
+	for i, e := range entries {
+		if e.ID == "" || e.TS.IsZero() || e.TraceID == "" || e.SpanID == "" {
+			return errors.New("journal replay requires stable id, timestamp, trace and span")
+		}
+		prepared, err := prepareEntry(ctx, e)
+		if err != nil {
+			return err
+		}
+		prepared.replay = true
+		batch[i], ids[i] = prepared, e.ID
+	}
+	var recorded int
+	if err := w.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal_replay_receipts WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, ids...).Scan(&recorded); err != nil {
+		return fmt.Errorf("journal replay receipt lookup: %w", err)
+	}
+	if recorded > 0 {
+		for _, e := range entries {
+			if _, _, err := w.EmitReplaySync(ctx, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := w.persistBatch(ctx, batch); err != nil {
+		return err
+	}
+	w.afterCommit(batch)
+	return nil
 }
 
 // replayFingerprint commits to exactly the immutable storage representation.
