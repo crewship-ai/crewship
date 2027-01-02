@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,34 +179,40 @@ func TestHostRunAgentEndedForItsOutputIsSettled(t *testing.T) {
 // already seen that the helper ended the agent, asks who stopped the run.
 type lateStopContext struct {
 	context.Context
-	stop  context.CancelCauseFunc
+	stop  func()
 	ended func() bool
 }
 
-func (c lateStopContext) arrive() {
+func (c lateStopContext) Value(key any) any {
 	if c.ended() {
 		pcs := make([]uintptr, 32)
 		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 		for more := true; more; {
 			var frame runtime.Frame
 			if frame, more = frames.Next(); strings.HasSuffix(frame.Function, ".explicitStopCaused") {
-				c.stop(ws.ErrExplicitStopRequested)
-				return
+				c.stop()
+				break
 			}
 		}
 	}
+	return c.Context.Value(key)
 }
-
-func (c lateStopContext) Err() error        { c.arrive(); return c.Context.Err() }
-func (c lateStopContext) Value(key any) any { c.arrive(); return c.Context.Value(key) }
 
 // Whoever pressed Stop is told that the agent has stopped, also when the helper
 // was ending it at that very moment.
 func TestHostRunAgentStopBesideTheHelpersEndIsConfirmed(t *testing.T) {
 	r := newProtectedCancelRun(t, "host-stop-beside-end")
 	r.p.output = "breaks"
-	inner, stop := context.WithCancelCause(t.Context())
-	defer stop(nil)
+	inner, person := ws.NewRunStop(t.Context())
+	defer person.End()
+	var once atomic.Bool
+	stop := func() {
+		if once.CompareAndSwap(false, true) {
+			if err := person.Request(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
 	err := r.o.RunAgent(lateStopContext{inner, stop, r.stopped}, r.req, nil)
 	if !ws.StopRequested(inner) {
 		t.Fatalf("the stop never came: %v", err)
