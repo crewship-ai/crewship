@@ -20,7 +20,7 @@ const TAP_CLICK_MS = 500
  *  - A press that takes focus from a field (Save in the save bar) keeps
  *    `data-typing` until it ends: dropping it on pointerdown brought the tab
  *    bar back and moved the button before the click landed. A mouse press ends
- *    with pointerup. A finger's does not: the browser moves focus and clicks
+ *    with pointerup. A finger's or a pen's does not: the browser moves focus and clicks
  *    only after pointerup, so that press ends with the click.
  */
 export function PhoneKeyboard() {
@@ -59,7 +59,7 @@ export function PhoneKeyboard() {
       window.setTimeout(sync, 0)
     }
     const onPointerUp = (e: PointerEvent) => {
-      if (e.pointerType !== "touch") onPressEnd()
+      if (e.pointerType !== "touch" && e.pointerType !== "pen") onPressEnd()
       else if (pressing) {
         window.clearTimeout(tapEnd)
         tapEnd = window.setTimeout(onPressEnd, TAP_CLICK_MS)

@@ -53,9 +53,9 @@ describe("PhoneKeyboard during a press", () => {
   }
   const typing = () => document.documentElement.dataset.typing
 
-  it("keeps data-typing through a tap until its click", () => {
+  it.each(["touch", "pen"])("keeps data-typing through a %s tap until its click", (pointerType) => {
     const { save } = typingThenTouch()
-    fireEvent.pointerUp(save, { pointerType: "touch" })
+    fireEvent.pointerUp(save, { pointerType })
     act(() => { save.focus() })
     act(() => { vi.advanceTimersByTime(50) })
     expect(typing()).toBe("")
