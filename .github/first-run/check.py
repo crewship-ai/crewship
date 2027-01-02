@@ -423,13 +423,13 @@ def neighbour(kind):
     """Agent A works, then agent B of the same crew leaves a detached process (live: B goes on, done: B finished, plain: no such process). Stop A."""
     tag = 'neighbour %s' % kind; c = new_chat('one'); d = new_chat('two'); ta = bg(lambda: send('one', c, 'RUN<<sleep 611; echo NEVER>>'))
     if wait(lambda: alive(611), 90) is None: return result(tag + ': A works', False)
-    left = '' if kind == 'plain' else 'setsid nohup sleep 733 > /dev/null 2>&1 < /dev/null & sleep 2; '
+    left = '' if kind == 'plain' else '(setsid nohup sleep 733 > /dev/null 2>&1 < /dev/null &); sleep 2; '
     box = []; tb = bg(lambda: box.append(send('two', d, 'RUN<<%s>>' % (left + ('echo LEFT' if kind == 'done' else ('sleep 75; echo DONE-B' if kind == 'ends' else 'sleep 622; echo NEVER'))))))
     ok = wait(lambda: (kind == 'plain' or alive(733)) and (alive(75 if kind == 'ends' else 622) if kind != 'done' else last_run(d).get('status') not in ('RUNNING', 'PENDING', None)), 90)
     ps = lambda: sh("ps -eo pid,ppid,pgid,sid,etimes,args --no-headers | grep -E ' sleep (75|611|622|733)$' | grep -v 'sh -c\\|grep'")
-    log('B', last_run(d).get('status'), 'processes\n' + ps()); result(tag + ': the scene is as meant', ok is not None and alive(611) and (kind == 'plain') != alive(733), 'B %s, left process alive %s' % (last_run(d).get('status'), alive(733)))
+    log('B', last_run(d).get('status'), 'processes\n' + ps()); parent = sh("p=$(pgrep -x -f 'sleep 733'); q=$(ps -o ppid= -p ${p:-0} | tr -d ' '); ps -o pid=,args= -p ${q:-0} | cut -c1-120"); log('parent of the left process', repr(parent)); result(tag + ': the scene is as meant', ok is not None and (kind == 'plain' or bool(re.search('docker-init|podman-init|tini', parent))) and alive(611) and (kind == 'plain') != alive(733), 'B %s, left process alive %s' % (last_run(d).get('status'), alive(733)))
     time.sleep(3); scene('before the stop', c, 611); z = time.time(); rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False)
-    result(tag + ': stop confirmed', rc == 0, 'rc=%s after %.1fs %r' % (rc, time.time() - z, out[-300:])); log('right after', ps(), last_run(c).get('status'), works())
+    result(tag + ': stop confirmed', rc == 0, 'rc=%s after %.1fs %r' % (rc, time.time() - z, out[-300:])); log('right after', ps(), 'A', last_run(c).get('status'), 'work', works())
     def answers(who='one'):
         rc, out = send(who, new_chat(who), 'SAY<<NEXT>>', t=60); ok = 'NEXT' in out; log('%.0fs after the stop: %s %s, A run %s, B run %s, work %s, left process %s' % (time.time() - z, who, 'ANSWERS' if ok else 'refuses', last_run(c).get('status'), last_run(d).get('status'), works(), alive(733)), '' if ok else repr(out[-330:])); return ok
     at = wait(answers, 180, 8); result(tag + ': A answers by itself within 3 minutes', at is not None, '%.0fs after the stop' % (time.time() - z)); scene('three minutes or answered', c, 611); log('B', last_run(d).get('status'), ps())
