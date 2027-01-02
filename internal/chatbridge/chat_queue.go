@@ -1457,6 +1457,8 @@ func (b *Bridge) startWait(ctx context.Context, resolver HumanChatResolver, w ch
 	if err != nil || !claimed {
 		return false
 	}
+	b.placeHeld.Delete(w.MessageID)
+	b.broadcastQueue(w.ChatID) // it can no longer be taken back
 	if len(runs) > 0 {
 		// The server stopped during its run. What the agent did is not
 		// known, so only a person starts it again.

@@ -169,6 +169,9 @@ func (b *Bridge) restorePlaceNote(ctx context.Context, w chatqueue.Wait) bool {
 	return false
 }
 
+// heldNoted marks a waiting message whose chat already says what holds it.
+type heldNoted struct{}
+
 // notePlaceHeld says once that w no longer waits for a place: the previous turn
 // of its chat is parked and may stay so until a person ends it.
 func (b *Bridge) notePlaceHeld(ctx context.Context, w chatqueue.Wait) {
@@ -177,8 +180,9 @@ func (b *Bridge) notePlaceHeld(ctx context.Context, w chatqueue.Wait) {
 		b.placeHeld.Delete(w.MessageID)
 		return
 	}
-	since, _ := b.placeHeld.LoadOrStore(w.MessageID, time.Now())
-	if b.convStore == nil || time.Since(since.(time.Time)) < heldNoteAfter {
+	held, _ := b.placeHeld.LoadOrStore(w.MessageID, time.Now())
+	since, pending := held.(time.Time)
+	if !pending || b.convStore == nil || time.Since(since) < heldNoteAfter {
 		return
 	}
 	id := "placewait-held-" + w.MessageID
@@ -189,6 +193,7 @@ func (b *Bridge) notePlaceHeld(ctx context.Context, w chatqueue.Wait) {
 	}
 	for _, m := range msgs {
 		if m.ID == id {
+			b.placeHeld.Store(w.MessageID, heldNoted{})
 			return
 		}
 	}
@@ -203,7 +208,10 @@ func (b *Bridge) notePlaceHeld(ctx context.Context, w chatqueue.Wait) {
 		Timestamp: time.Now().UTC(),
 	}); err != nil {
 		b.logger.Warn("cannot note what a waiting message waits for", "chat_id", w.ChatID, "error", err)
-	} else if err := b.resolver.IncrementMessageCount(ctx, w.ChatID, 1); err != nil {
+		return
+	}
+	b.placeHeld.Store(w.MessageID, heldNoted{})
+	if err := b.resolver.IncrementMessageCount(ctx, w.ChatID, 1); err != nil {
 		b.logger.Warn("increment message count (waiting message held)", "chat_id", w.ChatID, "error", err)
 	}
 	b.broadcastQueue(w.ChatID)
@@ -280,6 +288,7 @@ const withdrawnWaitText = "This message was taken back and will not run on its o
 // noteWithdrawn ends the promise of a waiting message in the chat. The wait is
 // gone already: a lost note must not let the message run.
 func (b *Bridge) noteWithdrawn(ctx context.Context, chatID, messageID string) {
+	b.placeHeld.Delete(messageID)
 	if b.convStore == nil {
 		return
 	}

@@ -28,7 +28,7 @@ import {
 import { StatusPill } from "@/components/ui/status-pill"
 import { toast } from "sonner"
 import { sheetSendGate, waitForSheet } from "@/lib/wait-for-sheet"
-import { withoutAttachedFiles } from "@/lib/attachment-message"
+import { splitAttachmentBlock, withoutAttachedFiles } from "@/lib/attachment-message"
 import { cn } from "@/lib/utils"
 import { historyMetadata, isNativeCraftInstruction } from "@/lib/native-craft-instruction"
 import { encodeApiPathSegment, requireApiPathSegment } from "@/lib/api-path-segment"
@@ -46,7 +46,7 @@ import { useChat, type ChatTurn } from "@/hooks/use-chat"
 import { loadChatHistory, type ChatHistoryResult } from "@/hooks/use-chat-history"
 import { HistoryLoadError } from "./v5/states/history-load-error"
 import { ConversationUnavailable } from "./v5/states/conversation-unavailable"
-import { resendableNotRun, staleSheetOfNotRun } from "@/lib/chat-not-run"
+import { NOT_RUN_PREFIX, resendableNotRun, staleSheetOfNotRun } from "@/lib/chat-not-run"
 import { checkpointSchema } from "@/lib/chat-event-contract"
 import { useSession } from "@/hooks/use-auth"
 import { useWorkspace } from "@/hooks/use-workspace"
@@ -2238,6 +2238,16 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     previousDecisionConnection.current = connectionStatus
     if (connectionStatus === "connected" && previous !== "connected") reconcileDecisions()
   }, [connectionStatus, reconcileDecisions])
+  // A waiting message that was taken back stays in the chat, and its note changes: read it again.
+  const takenBack = useRef(new Set<string>())
+  const waitingBefore = useRef<string[]>([])
+  const placeWaits = queue?.state.placeWaits
+  useEffect(() => {
+    const now = (placeWaits ?? []).map((wait) => wait.messageId)
+    const gone = waitingBefore.current.filter((id) => !now.includes(id) && takenBack.current.delete(id))
+    waitingBefore.current = now
+    if (gone.length) requestHistoryReload()
+  }, [placeWaits, requestHistoryReload])
   // Chat v5 · B4: read the queue when the chat opens and again after every reconnect.
   const queueRefresh = queue?.refresh
   const queueTrusted = design === "v5" && executionProfile === "trusted"
@@ -2763,8 +2773,16 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     }
     return sendFromComposer(text, metadata)
   }
+  // A saved message that waits for a run place is in the conversation already.
+  const savedMessageText = (messageId: string) => {
+    const note = turns.findIndex((turn) => turn.id === NOT_RUN_PREFIX + messageId)
+    const turn = turns.find((t) => t.role === "user" && (t.id === messageId || t.originalMessageId === messageId))
+      ?? turns.slice(0, Math.max(note, 0)).findLast((t) => t.role === "user")
+    const { text, files } = splitAttachmentBlock(turn?.parts.find((part) => part.type === "text")?.content ?? "")
+    return text.trim() || files[0]?.name
+  }
   const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName} editingItemId={queue.editingItemId}
-    onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
+    messageText={savedMessageText} onRemove={(id) => { if (queue.remove(id)) takenBack.current.add(id); else toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
     onEdit={(item) => {
       const result = queue.removeForEdit(item.id, item.content, () => focusComposer())
       if (result === "offline") toast.error(NOT_CONNECTED_QUEUE)

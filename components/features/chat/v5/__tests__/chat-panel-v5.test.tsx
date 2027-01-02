@@ -162,6 +162,28 @@ describe("ChatPanel design", () => {
     expect(chat.queue.remove).toHaveBeenCalledWith("q1")
   })
 
+  it("design=v5 takes back a message that waits for a run place and reads its note again", async () => {
+    const text = (content: string) => [{ id: content, type: "text", content, timestamp: new Date() }]
+    chat.turns = [
+      { id: "m1", role: "user", parts: text("First question"), isStreaming: false, timestamp: new Date() },
+      { id: "notrun-m1", role: "system", parts: text("It runs on its own."), metadata: { waiting_for_place: true }, isStreaming: false, timestamp: new Date() },
+    ]
+    const empty = { chatId: "chat1", paused: false, credentialWaits: [], items: [] as unknown[] }
+    chat.queue.state = { ...empty, placeWaits: [{ chatId: "chat1", messageId: "m1", userId: "h1", agentId: "agent", provider: "", state: "waiting", createdAt: new Date() }] } as never
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+    const page = () => <QueryClientProvider client={client}><ChatPanel agentId="agent" sessionId="chat1" agentName="Native" agentSlug="native" agentMeta={agentMeta as never} design="v5" sessionTitle="Q3 review" /></QueryClientProvider>
+    const view = render(page())
+    fireEvent.click(await screen.findByRole("button", { name: "Remove queued message: First question" }))
+    expect(chat.queue.remove).toHaveBeenCalledWith("m1")
+    const reads = () => state.fetch.mock.calls.filter(([url]) => String(url).includes("/messages")).length
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    const before = reads()
+    chat.queue.state = empty
+    view.rerender(page())
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    expect(screen.queryByTestId("v5-queue")).toBeNull()
+  })
+
   it("design=v5 shows the live model retry with the runtime's name", async () => {
     chat.isStreaming = true
     chat.modelRetry = { runtime: "claude_code", attempt: 2, maxAttempts: 5, reason: "overloaded", status: 503 }
