@@ -592,11 +592,18 @@ func (c *Client) stopRegisteredRun(chatID string, originOnly bool) (done *cancel
 }
 
 // WaitingMessageStopper is a chat handler with saved messages that start by
-// themselves later. StopWaiting takes back userID's own ones in chatID and
-// reports whether there were any.
+// themselves later. StopWaiting keeps userID's own ones in chatID from starting
+// and reports how: StopTookBack, StopPaused, or "" when there were none.
 type WaitingMessageStopper interface {
-	StopWaiting(ctx context.Context, userID, chatID string) (stopped bool, err error)
+	StopWaiting(ctx context.Context, userID, chatID string) (outcome string, err error)
 }
+
+// What a stop did when no run was there to stop (waiting_message of a
+// cancel_result).
+const (
+	StopTookBack = "taken_back"
+	StopPaused   = "paused"
+)
 
 func (c *Client) handleCancelMessage(msg ClientMessage) {
 	var payload struct {
@@ -617,7 +624,7 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		done, ok, taken = c.stopRegisteredRun(payload.ChatID, false)
 		if !ok && withdrew {
 			if payload.RequestID != "" {
-				c.sendCancelResult(payload.ChatID, payload.RequestID, true, "")
+				c.sendStoppedWaiting(payload.ChatID, payload.RequestID, StopTookBack)
 			}
 			return
 		}
@@ -642,12 +649,18 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 			}
 			if !stopped && reason == "" && waiting != nil {
 				// Nothing runs in the chat: what waits there must not start.
-				var err error
-				if stopped, err = waiting.StopWaiting(ctx, c.userID, payload.ChatID); err != nil {
+				outcome, err := waiting.StopWaiting(ctx, c.userID, payload.ChatID)
+				if err != nil {
 					c.hub.logger.Error("cannot take back waiting messages", "session_id", payload.ChatID, "user_id", c.userID, "error", err)
-					if !stopped {
-						reason = CancelReasonNotTaken
+				}
+				if outcome != "" {
+					if payload.RequestID != "" {
+						c.sendStoppedWaiting(payload.ChatID, payload.RequestID, outcome)
 					}
+					return
+				}
+				if err != nil {
+					reason = CancelReasonNotTaken
 				}
 			}
 			if payload.RequestID == "" {
@@ -796,6 +809,14 @@ func (c *Client) sendCancelResult(chatID, requestID string, cancelled bool, reas
 		payload["reason"] = reason
 	}
 	data, _ := json.Marshal(ServerMessage{Type: "cancel_result", Payload: payload})
+	c.safeSend(data)
+}
+
+// sendStoppedWaiting confirms a stop that found no run but kept the person's
+// waiting messages from starting.
+func (c *Client) sendStoppedWaiting(chatID, requestID, outcome string) {
+	data, _ := json.Marshal(ServerMessage{Type: "cancel_result", Payload: map[string]any{
+		"session_id": chatID, "request_id": requestID, "cancelled": true, "waiting_message": outcome}})
 	c.safeSend(data)
 }
 

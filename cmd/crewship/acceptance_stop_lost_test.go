@@ -43,6 +43,14 @@ var stopAnswers = map[string]func(conn *websocket.Conn, f cli.WSMessage) bool{
 		sendCancelAccepted(conn, f)
 		return false
 	},
+	"took back": func(conn *websocket.Conn, f cli.WSMessage) bool {
+		sendStoppedWaiting(conn, f, wsproto.StopTookBack)
+		return true
+	},
+	"paused": func(conn *websocket.Conn, f cli.WSMessage) bool {
+		sendStoppedWaiting(conn, f, wsproto.StopPaused)
+		return true
+	},
 	"stopped at once": func(conn *websocket.Conn, f cli.WSMessage) bool {
 		sendCancelResult(conn, f, true)
 		return true
@@ -54,6 +62,40 @@ func sendStopRefusal(conn *websocket.Conn, request cli.WSMessage, reason string)
 	_ = json.Unmarshal(request.Payload, &payload)
 	_ = websocket.JSON.Send(conn, map[string]any{"type": "cancel_result", "payload": map[string]any{
 		"session_id": payload["session_id"], "request_id": payload["request_id"], "cancelled": false, "reason": reason}})
+}
+
+func sendStoppedWaiting(conn *websocket.Conn, request cli.WSMessage, outcome string) {
+	var payload map[string]any
+	_ = json.Unmarshal(request.Payload, &payload)
+	_ = websocket.JSON.Send(conn, map[string]any{"type": "cancel_result", "payload": map[string]any{
+		"session_id": payload["session_id"], "request_id": payload["request_id"], "cancelled": true, "waiting_message": outcome}})
+}
+
+// A stop that only kept a waiting message from starting does not claim that a
+// run stopped, and says what to do with the message.
+func TestAcceptance_ChatStop_SaysWhatBecameOfAWaitingMessage(t *testing.T) {
+	parallelCLIStub(t)
+	for answer, want := range map[string][]string{
+		"took back": {"Your waiting message in chat " + parityChatID + " was taken back"},
+		"paused":    {"Nothing was running", "is paused", "chat queue send-now " + parityChatID, "chat queue remove " + parityChatID},
+	} {
+		for _, wait := range []string{"--wait=false", "--wait"} {
+			t.Run(answer+" "+wait, func(t *testing.T) {
+				t.Parallel()
+				s := newStopAnswerStub(t, answer)
+				out, errOut, err := s.run("chat", "stop", parityChatID, wait)
+				for _, text := range want {
+					if err != nil || !strings.Contains(out+errOut, text) || strings.Contains(out+errOut, "stopped") {
+						t.Errorf("error %v, says %q, want %q", err, out+errOut, text)
+					}
+				}
+				status := map[string]string{"took back": `"taken_back"`, "paused": `"paused"`}[answer]
+				if out, _, err := s.run("chat", "stop", parityChatID, wait, "--format", "json"); err != nil || !strings.Contains(out, status) {
+					t.Errorf("json = %q, error %v", out, err)
+				}
+			})
+		}
+	}
 }
 
 func newStopAnswerStub(t *testing.T, answer string) *chatParityStub {

@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	wsproto "github.com/crewship-ai/crewship/internal/ws"
 )
 
 // chatStopDefaultWait matches the web chat's own patience for a delivery
@@ -41,8 +42,10 @@ native Craft and Mooring tasks use their separate task cancellation controls.
 
 The cancel is scoped to you: it stops a run you started on this chat, from any
 terminal or browser tab, and is ignored for a run another member started. When
-nothing runs, your messages that wait for a free place or a model credential in
-this chat are taken back: they stay in the chat and do not start on their own.
+nothing runs, your waiting messages in this chat do not start on their own any
+more. Those saved in the chat are taken back. Those in its queue are paused: run
+them with "crewship chat queue send-now" or remove them with "crewship chat queue
+remove".
 
 Without --wait the command returns as soon as the server has taken the stop,
 or says that nothing was running. It exits non-zero when the server did not take
@@ -112,10 +115,9 @@ Examples:
 		var status string
 		if wait {
 			fmt.Fprintf(os.Stderr, "%s[stopping…]%s waiting for the run to confirm\n", cli.Dim, cli.Reset)
-			if err := waitForRunEnd(ws, chatID, requestID, timeout); err != nil {
+			if status, err = waitForRunEnd(ws, chatID, requestID, timeout); err != nil {
 				return err
 			}
-			status = "stopped"
 		} else {
 			status, err = waitForStopAnswer(ws, chatID, requestID, chatStopAnswerWait)
 			if errors.Is(err, errStopNoRun) {
@@ -141,6 +143,10 @@ Examples:
 			cli.PrintSuccess(fmt.Sprintf("Run in chat %s stopped.", chatID))
 		case chatStopNotRunning:
 			cli.PrintSuccess(fmt.Sprintf("Nothing was running in chat %s.", chatID))
+		case wsproto.StopTookBack:
+			cli.PrintSuccess(fmt.Sprintf("Your waiting message in chat %s was taken back. It stays in the chat and does not run on its own.", chatID))
+		case wsproto.StopPaused:
+			cli.PrintSuccess(fmt.Sprintf("Nothing was running in chat %[1]s. Your queued message is paused and does not run on its own. Run it with `crewship chat queue send-now %[1]s <id>` or remove it with `crewship chat queue remove %[1]s <id>`. `crewship chat queue list %[1]s` shows the id.", chatID))
 		default:
 			cli.PrintSuccess(fmt.Sprintf("Stop requested for chat %s (use --wait to confirm).", chatID))
 		}
@@ -341,8 +347,9 @@ func confirmNothingRuns(client *cli.Client, chatID string) error {
 	return fmt.Errorf("%w: %w, and the server did not say whether another one is in progress. Check it with `crewship chat state %s`", errStopUnconfirmed, errStopNoRun, chatID)
 }
 
-// waitForStopAnswer waits until the server has taken the stop ("requested") or
-// has already ended the run ("stopped"). Anything else is an error: a command
+// waitForStopAnswer waits until the server has taken the stop ("requested"),
+// has already ended the run ("stopped") or kept a waiting message from starting
+// ("taken_back", "paused"). Anything else is an error: a command
 // that exits 0 must not leave behind a stop that nobody took.
 func waitForStopAnswer(ws *cli.WSClient, chatID, requestID string, timeout time.Duration) (string, error) {
 	done := make(chan struct{})
@@ -376,7 +383,7 @@ func waitForStopAnswer(ws *cli.WSClient, chatID, requestID string, timeout time.
 				if err := stopResultError(r.msg, cancelled); err != nil {
 					return "", err
 				}
-				return "stopped", nil
+				return stoppedStatus(r.msg), nil
 			}
 		}
 	}
@@ -400,7 +407,8 @@ func stopResultError(msg *cli.WSMessage, cancelled bool) error {
 
 // waitForRunEnd requires the private result of this request. Shared done and
 // unrelated request IDs cannot confirm cancellation.
-func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Duration) error {
+// It returns the status to report.
+func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Duration) (string, error) {
 	done := make(chan struct{})
 	defer close(done)
 	reads := readStopFrames(ws, done)
@@ -412,22 +420,22 @@ func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Dura
 	for {
 		select {
 		case <-legacy:
-			return stopEndedUnconfirmedError()
+			return "", stopEndedUnconfirmedError()
 		case <-deadline.C:
 			if sawDone && !accepted {
-				return stopEndedUnconfirmedError()
+				return "", stopEndedUnconfirmedError()
 			}
-			return cli.WithExitCode(fmt.Errorf("%w within %s — no run of yours was active on this chat, or it was started by another member",
+			return "", cli.WithExitCode(fmt.Errorf("%w within %s — no run of yours was active on this chat, or it was started by another member",
 				errStopUnconfirmed, timeout), cli.ExitGeneric)
 		case r := <-reads:
 			if r.err != nil {
 				if closeReason != "" {
-					return fmt.Errorf("server rejected the connection: %s", closeReason)
+					return "", fmt.Errorf("server rejected the connection: %s", closeReason)
 				}
 				if sawDone && !accepted {
-					return stopEndedUnconfirmedError()
+					return "", stopEndedUnconfirmedError()
 				}
-				return stopLostError()
+				return "", stopLostError()
 			}
 			if reason, ok := cli.CloseReason(r.msg); ok {
 				closeReason = reason
@@ -438,7 +446,10 @@ func waitForRunEnd(ws *cli.WSClient, chatID, requestID string, timeout time.Dura
 				continue
 			}
 			if matched, cancelled := cancellationResult(r.msg, chatID, requestID); matched {
-				return stopResultError(r.msg, cancelled)
+				if err := stopResultError(r.msg, cancelled); err != nil {
+					return "", err
+				}
+				return stoppedStatus(r.msg), nil
 			}
 			if ev, err := cli.ParseChatEvent(r.msg); err == nil && ev != nil && ev.Type == "done" && !accepted && legacy == nil {
 				// Possibly an older server: wait briefly for its answer,
@@ -624,6 +635,20 @@ func cancellationResult(msg *cli.WSMessage, chatID, requestID string) (bool, boo
 		return false, false
 	}
 	return true, result.Cancelled
+}
+
+// stoppedStatus is what a confirmed stop did: "stopped", or what became of a
+// waiting message when nothing was running.
+func stoppedStatus(msg *cli.WSMessage) string {
+	var result struct {
+		WaitingMessage string `json:"waiting_message" yaml:"waiting_message"`
+	}
+	_ = json.Unmarshal(msg.Payload, &result)
+	switch result.WaitingMessage {
+	case wsproto.StopTookBack, wsproto.StopPaused:
+		return result.WaitingMessage
+	}
+	return "stopped"
 }
 
 // stopReasonText explains a cancel_result reason, or the stop_state of a run

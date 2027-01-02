@@ -352,6 +352,9 @@ and, once that exact run has finished, sends its outcome:
 `cancelled:true` means this explicit stop request ended the run and the
 runtime confirmed the stop. A server or hub shutdown, an agent stop
 (`POST /agents/{id}/stop`) or a natural completion never confirms it.
+When nothing ran and the stop kept the caller's own waiting messages from
+starting, the result is `cancelled:true` with `waiting_message`: `taken_back`
+(saved in the chat, stays there) or `paused` (stays in the chat's queue).
 With `reason` `command_may_finish`, the agent has ended but a command it had
 started could not be stopped and may still finish, with its effects.
 `cancelled:false` carries a `reason`:
