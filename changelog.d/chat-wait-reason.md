@@ -1,0 +1,1 @@
+- **The chat says why an agent has not started yet.** A start can wait up to half an hour for free capacity on the server, or for earlier work to finish before the crew's environment is updated. The chat showed only "Working on it…" for the whole wait. It now shows the reason, and the line goes away when the work begins.
