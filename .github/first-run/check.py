@@ -550,6 +550,7 @@ def two_in_order(n):
         time.sleep(.2)
     a, b = seen[12], seen[13]; log(tag, 'first ran', a[:1], a[-1:], 'second ran', b[:1], b[-1:]); result(tag + ': both ran', bool(a and b)); result(tag + ': in the order sent, not at once', bool(a and b) and a[-1] < b[0], '%.1fs between' % (b[0] - a[-1]) if a and b else '')
     for t in ts: t.join(60)
+    late = wait(lambda: 'DONE:SECOND' in ' '.join(m.get('content', '') for m in turns(c) if m['role'] != 'user'), 60, 1); log('the second answer was saved after', late); result(tag + ': each client got the answer to its own message', 'DONE:FIRST' in str(box.get('FIRST')) and 'DONE:SECOND' in str(box.get('SECOND')))
     say = [(m['role'], m.get('content', '')[:70]) for m in turns(c)]; log('the chat', repr(say)); text = ' '.join(x for r, x in say if r != 'user'); result(tag + ': both answers are in the chat once, in order', text.count('DONE:FIRST') == 1 and text.count('DONE:SECOND') == 1 and text.index('DONE:FIRST') < text.index('DONE:SECOND')); result(tag + ': both clients ended by themselves', not any(t.is_alive() for t in ts))
 def quick_stop():
     """Only measured: a stop right after the message was saved, while it is being handed over to the build."""
