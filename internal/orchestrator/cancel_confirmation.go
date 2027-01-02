@@ -87,8 +87,8 @@ func (o *Orchestrator) legacyRunStoppedOnce(ctx context.Context, location RunLoc
 
 // Protected capture owns the underlying process tree and its final result.
 // Stopping an observer or seeing the wrapper exit cannot substitute for that
-// exact retained terminal record. Whoever else ends the run also accepts the
-// reasons of a capture that had already tried to end it: at the run's limit it
+// exact retained terminal record. byPerson is a stop that alone ends the run.
+// Otherwise the capture may have been ending it as well: at the run's limit it
 // closes the output first, and so records an output error.
 func (o *Orchestrator) confirmProtectedRunStop(ctx context.Context, location RunLocation, run RunState, byPerson bool) (runoutput.Snapshot, error) {
 	// Each attempt runs several commands in the container, so they get rarer.

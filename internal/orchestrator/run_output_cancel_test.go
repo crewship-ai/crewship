@@ -8,11 +8,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider/bbolt"
+	"github.com/crewship-ai/crewship/internal/ws"
 )
 
 // protectedCancelRun is one run of the real detached capture whose agent works
@@ -152,6 +155,7 @@ func TestHostRunAgentEndedForItsOutputIsSettled(t *testing.T) {
 		t.Run(tc.output, func(t *testing.T) {
 			r := newProtectedCancelRun(t, "host-output-"+tc.output)
 			r.p.output = tc.output
+			r.req.TimeoutSecs = 300 // a slow disk needs most of a minute for 64 MB
 			var exits []int
 			r.req.OnExecTerminal = func(code int) { exits = append(exits, code) }
 			var text strings.Builder
@@ -168,6 +172,53 @@ func TestHostRunAgentEndedForItsOutputIsSettled(t *testing.T) {
 				t.Fatalf("stopped=%v held=%v status=%s exits=%v text=%d %.80q", r.stopped(), r.held(), r.status(t), exits, text.Len(), text.String())
 			}
 		})
+	}
+}
+
+// lateStopContext lets a person's stop arrive just when RunAgent, which has
+// already seen that the helper ended the agent, asks who stopped the run.
+type lateStopContext struct {
+	context.Context
+	stop  func()
+	ended func() bool
+}
+
+func (c lateStopContext) Value(key any) any {
+	if c.ended() {
+		pcs := make([]uintptr, 32)
+		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+		for more := true; more; {
+			var frame runtime.Frame
+			if frame, more = frames.Next(); strings.HasSuffix(frame.Function, ".explicitStopCaused") {
+				c.stop()
+				break
+			}
+		}
+	}
+	return c.Context.Value(key)
+}
+
+// Whoever pressed Stop is told that the agent has stopped, also when the helper
+// was ending it at that very moment.
+func TestHostRunAgentStopBesideTheHelpersEndIsConfirmed(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-stop-beside-end")
+	r.p.output = "breaks"
+	inner, person := ws.NewRunStop(t.Context())
+	defer person.End()
+	var once atomic.Bool
+	stop := func() {
+		if once.CompareAndSwap(false, true) {
+			if err := person.Request(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	err := r.o.RunAgent(lateStopContext{inner, stop, r.stopped}, r.req, nil)
+	if !ws.StopRequested(inner) {
+		t.Fatalf("the stop never came: %v", err)
+	}
+	if !errors.Is(err, ErrExecutionStopConfirmed) || r.held() || r.status(t) != "cancelled" {
+		t.Fatalf("held=%v status=%s %v", r.held(), r.status(t), err)
 	}
 }
 
