@@ -193,6 +193,11 @@ func TestRuntimeStartFailureReachesChatAndJournal(t *testing.T) {
 func TestHeldNoticeNamesOnlyCommandsTheReaderCanRun(t *testing.T) {
 	turn := &work.ReconciliationHold{WorkID: "w1", SessionID: "c1", HostChat: true, AuthorizedBy: "author"}
 	own := heldNotice(turn, "author", false, true)
+	for _, notice := range []string{own, heldNotice(turn, "someone-else", false, true)} {
+		if !strings.Contains(notice, "If that does not end it, stop the crew, wait until this work is closed, and only then start the crew.") {
+			t.Errorf("notice offers only the stop that may have failed already: %q", notice)
+		}
+	}
 	if !strings.Contains(own, "or stop it with `crewship chat stop c1`") {
 		t.Errorf("author notice = %q", own)
 	}
