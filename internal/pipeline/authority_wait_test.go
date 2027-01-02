@@ -95,6 +95,9 @@ func TestAuthorityCheck_RefusesWithoutAnAnswer(t *testing.T) {
 func TestAuthorityCheck_CancelEndsTheRun(t *testing.T) {
 	db := openFactoryTestDB(t)
 	defer db.Close()
+	mustExec(t, db, `INSERT INTO users(id) VALUES('human')`)
+	mustExec(t, db, `CREATE TABLE workspace_members (workspace_id TEXT, user_id TEXT, access_mode TEXT NOT NULL DEFAULT 'trusted')`)
+	mustExec(t, db, `INSERT INTO workspace_members(workspace_id,user_id) VALUES ('ws_test','human')`)
 	runner := newMockRunner()
 	deps := fullExecutorDeps(t, db, runner)
 	p := saveResumePipeline(t, deps.Store, "cancelled-in-check", resumeLinearDSL)
