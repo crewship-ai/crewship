@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 const testGiB = uint64(1) << 30
@@ -186,6 +191,15 @@ func TestMeasurableDockerRootFindsContainerdSnapshots(t *testing.T) {
 func TestBuildFailureAdvice(t *testing.T) {
 	storage := "Free up disk space on the server and send your message again."
 	config := "Fix the devcontainer configuration and send your message again."
+	again := " Then send your message again."
+	registry := "Check that the server can reach the internet and the image registry." + again
+	access := "Check that the server may use its container runtime and has access to the image registry." + again
+	engine := "Check that Docker, or the container runtime this server uses, is running and reachable." + again
+	slow := "Check the server's internet connection and that its container runtime is not overloaded." + again
+	unknown := "Check the devcontainer configuration, and that the server can download images." + again
+	stored := func(kind setupfail.Kind) error {
+		return errors.New((&setupfail.Error{Step: "build", Kind: kind}).Error())
+	}
 	tests := []struct {
 		name string
 		err  error
@@ -194,8 +208,22 @@ func TestBuildFailureAdvice(t *testing.T) {
 		{"storage refusal", fmt.Errorf("provision: %w: 3.0 GiB free", ErrBuildStorage), storage},
 		{"storage refusal rebuilt from a job's stored text", errors.New("build failed: provision: " + ErrBuildStorage.Error() + ": 3.0 GiB free"), storage},
 		{"a build that ran out of space part-way", errors.New("build failed: committing container: write /var/lib/docker/overlay2/x: No space left on device"), storage},
-		{"an ordinary build failure", errors.New("build failed: docker build failed for crewship-feat:abc: exit status 1"), config},
-		{"no error", nil, config},
+		{"an ordinary build failure", errors.New("build failed: docker build failed for crewship-feat:abc: exit status 1"), unknown},
+		{"a registry that does not resolve", errors.New("pull ghcr.io/x/y: dial tcp: lookup ghcr.io: no such host"), registry},
+		{"a registry that refuses", errors.New("pull x/y: pull access denied for x/y, repository does not exist"), access},
+		{"a socket that refuses", errors.New("permission denied while trying to connect to the Docker daemon socket"), access},
+		{"a pull that ran out of time", fmt.Errorf("pull x/y: %w", context.DeadlineExceeded), slow},
+		{"an engine that is silent", &setupfail.Error{Kind: setupfail.Engine}, engine},
+		{"a build tool without output", setupfail.Build("build", "", errors.New("exit status 1")), engine},
+		{"a setup command without rights", setupfail.Exit("postCreateCommand", "", 1, "mkdir /x: Permission denied", nil).At(1, 2), config},
+		{"an invalid configuration", &setupfail.Error{Kind: setupfail.Config}, config},
+		{"an image that does not exist", errors.New("pull x/y:z: manifest unknown"), config},
+		{"stored: network", stored(setupfail.Network), registry},
+		{"stored: denied", stored(setupfail.Denied), access},
+		{"stored: disk", stored(setupfail.Disk), storage},
+		{"stored: configuration", stored(setupfail.Config), config},
+		{"no build slot", errors.New(setupfail.NoBuildSlot), "Send your message again."},
+		{"no error", nil, "Send your message again."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -203,6 +231,46 @@ func TestBuildFailureAdvice(t *testing.T) {
 				t.Errorf("buildFailureAdvice = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// Every kind of failure has an advice, and only the kinds listed here blame the
+// configuration. A kind added later belongs in the list or gets its own advice.
+func TestBuildFailureAdviceForEveryKind(t *testing.T) {
+	config := map[string]bool{
+		"Config": true, "Privileged": true, "LoaderEnv": true, "Feature": true, "UnsafePath": true,
+		"NotFound": true, "Version": true, "NoCLI": true, "CLICheck": true, "CLIPin": true,
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "../setupfail/setupfail.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]setupfail.Kind{"a kind nobody knows": "brand_new"}
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || len(spec.Values) != 1 {
+			return true
+		}
+		if typ, ok := spec.Type.(*ast.Ident); !ok || typ.Name != "Kind" {
+			return true
+		}
+		if lit, ok := spec.Values[0].(*ast.BasicLit); ok {
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds[spec.Names[0].Name] = setupfail.Kind(value)
+		}
+		return true
+	})
+	if len(kinds) < 25 {
+		t.Fatalf("found only %d kinds", len(kinds))
+	}
+	for name, kind := range kinds {
+		got := buildFailureAdvice(&setupfail.Error{Kind: kind})
+		if got == "" || strings.HasPrefix(got, "Fix the devcontainer configuration") != config[name] {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 
