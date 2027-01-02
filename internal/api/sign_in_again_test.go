@@ -17,12 +17,20 @@ type oneBrowser struct {
 	t       *testing.T
 	h       *NextAuthHandler
 	refresh string
+	// slot: the browser sends its slot and no cookie, as after the cookies ran
+	// out. Only the server's record of the slot then names the old session.
+	slot bool
+	n    int64
 }
 
 func (b *oneBrowser) signIn(user string) (sid string) {
 	b.t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/api/auth/callback/credentials", nil)
-	if b.refresh != "" {
+	var slot *browserSignIn
+	if b.slot {
+		slot = &browserSignIn{Slot: testSlot('m'), N: b.n, Attempt: testSlot('n')}
+		b.n++
+	} else if b.refresh != "" {
 		r.AddCookie(&http.Cookie{Name: "authjs.refresh-token", Value: b.refresh})
 	}
 	tx, err := b.h.db.BeginTx(b.t.Context(), nil)
@@ -30,7 +38,7 @@ func (b *oneBrowser) signIn(user string) (sid string) {
 		b.t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after the commit
-	_, refresh, announce, err := b.h.openBrowserSessionTx(r, tx, signinIdentity{userID: user, email: user + "@example.test"}, nil, time.Now())
+	_, refresh, announce, err := b.h.openBrowserSessionTx(r, tx, signinIdentity{userID: user, email: user + "@example.test"}, slot, time.Now())
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -49,62 +57,69 @@ func (b *oneBrowser) signIn(user string) (sid string) {
 // Signing in again in the same browser keeps the agents the person started
 // before it. Signing out of the new session ends them like any of its own.
 func TestSignInAgainKeepsEarlierWork(t *testing.T) {
+	ranOut := func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, first string) {
+		// Time passes without a write, so nothing here may move the counter.
+		mustExec(t, f.rig.db, `DROP TRIGGER mooring_epoch_user_sessions_update_old`)
+		mustExec(t, f.rig.db, `UPDATE user_sessions SET expires_at='2020-01-01T00:00:00Z' WHERE id=?`, first)
+		b.signIn(f.a.HumanUserID)
+	}
 	const revoke = `UPDATE user_sessions SET revoked_at='2027-01-02T00:00:00Z',revoked_reason='logout' WHERE id=?`
 	for name, tc := range map[string]struct {
 		then func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, first string)
 		ends bool
+		slot bool
 	}{
-		"signs in again": {func(_ *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) { b.signIn(f.a.HumanUserID) }, false},
-		"after the old session ran out": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, first string) {
-			// Time passes without a write, so nothing here may move the counter.
-			mustExec(t, f.rig.db, `DROP TRIGGER mooring_epoch_user_sessions_update_old`)
-			mustExec(t, f.rig.db, `UPDATE user_sessions SET expires_at='2020-01-01T00:00:00Z' WHERE id=?`, first)
-			b.signIn(f.a.HumanUserID)
-		}, false},
+		"signs in again":                {func(_ *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) { b.signIn(f.a.HumanUserID) }, false, false},
+		"after the old session ran out": {ranOut, false, false},
 		"signs in three times": {func(_ *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			b.signIn(f.a.HumanUserID)
 			b.signIn(f.a.HumanUserID)
 			b.signIn(f.a.HumanUserID)
-		}, false},
+		}, false, false},
 		"then signs out": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			b.signIn(f.a.HumanUserID)
 			mustExec(t, f.rig.db, revoke, b.signIn(f.a.HumanUserID))
-		}, true},
+		}, true, false},
 		"signs out, then in again": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, first string) {
 			mustExec(t, f.rig.db, revoke, first)
 			b.signIn(f.a.HumanUserID)
-		}, true},
+		}, true, false},
 		"signs in, out and in again": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			mustExec(t, f.rig.db, revoke, b.signIn(f.a.HumanUserID))
 			b.signIn(f.a.HumanUserID)
-		}, true},
-		"someone else signs in": {func(_ *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) { b.signIn(f.rig.adminID) }, true},
+		}, true, false},
+		"someone else signs in": {func(_ *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) { b.signIn(f.rig.adminID) }, true, false},
 		"someone else in between": {func(_ *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			b.signIn(f.rig.adminID)
 			b.signIn(f.a.HumanUserID)
-		}, true},
+		}, true, false},
 		"the new session is removed": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			mustExec(t, f.rig.db, `DELETE FROM user_sessions WHERE id=?`, b.signIn(f.a.HumanUserID))
-		}, true},
+		}, true, false},
 		"the person is suspended": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			b.signIn(f.a.HumanUserID)
 			mustExec(t, f.rig.db, `UPDATE users SET suspended_at='2027-01-01T00:00:00Z' WHERE id=?`, f.a.HumanUserID)
-		}, true},
+		}, true, false},
 		"all sessions are revoked": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			b.signIn(f.a.HumanUserID)
 			if _, err := sessions.NewDBStore(f.rig.db).RevokeAllForUser(t.Context(), f.a.HumanUserID, sessions.ReasonPasswordChange); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}, true, false},
 		"a chain too long": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, _ string) {
 			for range 66 {
 				b.signIn(f.a.HumanUserID)
 			}
-		}, true},
+		}, true, false},
 		"a chain in a circle": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, first string) {
 			second := b.signIn(f.a.HumanUserID)
 			mustExec(t, f.rig.db, `UPDATE user_sessions SET revoked_at='2027-01-02T00:00:00Z',revoked_reason='new_sign_in',replaced_by=? WHERE id=?`, first, second)
-		}, true},
+		}, true, false},
+		"in the morning, its cookie gone": {ranOut, false, true},
+		"in the morning, someone else signs in": {func(t *testing.T, f *artifactPrincipalFixture, b *oneBrowser, first string) {
+			ranOut(t, f, &oneBrowser{t: t, h: b.h}, first) // in another browser
+			b.signIn(f.rig.adminID)
+		}, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newArtifactPrincipalFixture(t)
@@ -113,7 +128,7 @@ func TestSignInAgainKeepsEarlierWork(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b := &oneBrowser{t: t, h: NewNextAuthHandler(db, newTestLogger(), v, sessions.NewDBStore(db))}
+			b := &oneBrowser{t: t, h: NewNextAuthHandler(db, newTestLogger(), v, sessions.NewDBStore(db)), slot: tc.slot}
 			first := b.signIn(user)
 			source, err := captureOriginalHumanCredential(t.Context(), db, &AuthUser{ID: user, SessionID: first, CredentialExpiresAt: time.Now().Add(time.Hour)}, AuthKindSession, "")
 			if err != nil {
