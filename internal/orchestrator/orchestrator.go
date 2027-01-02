@@ -183,6 +183,9 @@ type AgentRunRequest struct {
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
 	sidecarActive bool
+	// runEnv is the environment the run receives, set by the preflight before it
+	// writes the MCP configuration.
+	runEnv []string
 	// runtimeNetworkKnown records policy from the retained container reservation.
 	// Request fields alone cannot grant Codex shell network access.
 	runtimeNetworkKnown bool
@@ -813,6 +816,7 @@ type Orchestrator struct {
 	// zero-value Orchestrators (tests) work.
 	secretsHoldsMu  sync.Mutex
 	secretsHolds    map[string]int
+	runHomeSweep    runHomeSweep // run_home_sweep.go
 	secretsKeyLocks map[string]*sync.Mutex
 
 	// tmuxCache memoizes whether each container has tmux installed. Avoids a
