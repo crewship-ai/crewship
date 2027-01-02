@@ -229,11 +229,13 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 	// Its settlement still waits for the exact absence probe below (#4820).
 	// So does the end of a run that a person had stopped, and that of an attempt
 	// which is closed already: nobody else is going to end that run.
-	var workOwned, hostChat, closed bool
+	// Work closed once the end of its run was proven leaves the record to us too.
+	var workOwned, hostChat, closed, proven bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=?),
  EXISTS (SELECT 1 FROM work_attempts a JOIN work_items w ON w.id=a.work_id WHERE a.run_id=? AND w.source=? AND w.domain_kind=?),
- `+closedAttemptSQL,
-		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn, run.ID).Scan(&workOwned, &hostChat, &closed); err != nil || workOwned && !hostChat && !closed && !run.StopUnderWay() {
+ `+closedAttemptSQL+`,
+ EXISTS (SELECT 1 FROM work_attempts WHERE run_id=? AND run_status<>'' AND runtime_end_confirmed_at IS NOT NULL)`,
+		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn, run.ID, run.ID).Scan(&workOwned, &hostChat, &closed, &proven); err != nil || workOwned && !hostChat && !closed && !proven && !run.StopUnderWay() {
 		return false
 	}
 	if run.StartReleased {
@@ -253,13 +255,17 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 		// No process can survive inside a positively inspected stopped container.
 	case "running", "idle":
 		alive, err := s.orchestrator.RunIsAliveAt(probeCtx, orchestrator.RunLocation{ContainerID: run.ContainerID, AgentSlug: run.AgentSlug, RunID: run.ID, Managed: run.ManagedLaunch != nil})
-		if err != nil || alive {
+		// A run with a proven end need not be found again. A new start of its
+		// container takes away what names it, and then only the look decides. A
+		// start that may still come holds on, and a chat has its own settlement.
+		unfound := err != nil
+		if alive || unfound && (!proven || hostChat || run.StartingExecID != "" && !run.StartRuledOut) {
 			return false
 		}
 		// The CLI may end with the server while a command it had started works
 		// on in a session of its own. A stop, and work that a person has closed,
 		// need only the end of the agent.
-		if !closed && !run.StopUnderWay() && !s.orchestrator.RunLeftNothing(ctx, run) {
+		if (unfound || !closed && !run.StopUnderWay()) && !s.orchestrator.RunLeftNothing(ctx, run) {
 			return false
 		}
 	default:
