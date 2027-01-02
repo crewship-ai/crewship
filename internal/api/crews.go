@@ -203,8 +203,14 @@ func (h *CrewHandler) SetActivityNoter(n crewActivityNoter) { h.activity = n }
 // request that triggered the restart has already returned 200, so
 // we don't want its cancellation to propagate here -- but we do
 // want its OTel span + auth values so the sidecar call is
-// observable and audited). 60-second timeout still applies via
+// observable and audited). crewStopIPCTimeout still applies via
 // the http.Client to bound the outbound call.
+
+// crewStopIPCTimeout bounds one stop or recycle of a crew: 30 seconds of grace
+// for the container, its audit records before that and its declared services
+// after. Shorter than the three minutes `crewship crew stop` waits, so a person
+// gets this server's answer and not a timeout of their own client.
+const crewStopIPCTimeout = 150 * time.Second
 
 // stopCrewContainerIPC asks crewshipd to stop a crew's runtime container
 // and its sidecars, returning crewshipd's status code.
@@ -224,7 +230,7 @@ func (h *CrewHandler) SetActivityNoter(n crewActivityNoter) { h.activity = n }
 // which crewshipd can resolve itself.
 func (h *CrewHandler) stopCrewContainerIPC(ctx context.Context, crewID string) (int, error) {
 	client := &http.Client{
-		Timeout: 60 * time.Second,
+		Timeout: crewStopIPCTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return net.Dial("unix", h.socketPath)
@@ -253,7 +259,7 @@ func (h *CrewHandler) recycleCrewContainer(ctx context.Context, crewID, action s
 		return errors.New("container control socket unavailable")
 	}
 	client := &http.Client{
-		Timeout: 60 * time.Second,
+		Timeout: crewStopIPCTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return net.Dial("unix", h.socketPath)
