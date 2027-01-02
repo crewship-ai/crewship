@@ -1,0 +1,1 @@
+- **Notices leave room for the messages when a chat has little space.** In a low window, and on a phone while you write, the notices around a chat share one line with the most important one and a button that opens the rest. Before, two notices together could hide every message.

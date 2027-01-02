@@ -1,0 +1,1 @@
+- **Sort rows in Sheets created in Crewship.** Under **Rows & columns**, choose **Sort rows**, enter the full list range, choose whether to keep headings, and sort by up to five columns using Czech, Slovak or English text order.

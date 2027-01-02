@@ -1,0 +1,3 @@
+- **Clearer answers about access.**
+  - A terminal that could not check access offers to reconnect. Only a refusal sends you to an owner or admin.
+  - The counts in an agent's inbox match the lists the person can open.

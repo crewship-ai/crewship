@@ -1,0 +1,1 @@
+- **A slow agent change is saved.** An agent's change to a Craft document that took the application longer than 15 seconds was refused at the end, because its hold on the document had run out. The document is now held only while the finished change is saved, so your editor also stays free in the meantime.

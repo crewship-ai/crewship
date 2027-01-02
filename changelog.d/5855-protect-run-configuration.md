@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** Crewship protects generated configuration in both current and older run output. If a download requires a container read and the sidecar is outdated, rebuild the crew and retry the download.

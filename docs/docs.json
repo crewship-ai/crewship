@@ -1,0 +1,634 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "name": "Crewship",
+  "theme": "mint",
+  "colors": {
+    "primary": "#0F172A",
+    "light": "#38BDF8",
+    "dark": "#0F172A"
+  },
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "favicon": "/favicon.svg",
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "assistant",
+      "chatgpt",
+      "claude",
+      "perplexity",
+      "grok",
+      "aistudio",
+      "devin",
+      "windsurf",
+      "mcp",
+      "add-mcp",
+      "cursor",
+      "vscode",
+      "devin-mcp"
+    ],
+    "display": "header"
+  },
+  "icons": {
+    "library": "lucide"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "icon": "rocket",
+            "pages": [
+              "index",
+              "quickstart",
+              "guides/task-index",
+              "guides/first-projects",
+              "concepts",
+              "features",
+              "guides/use-cases",
+              "guides/writing-good-tasks",
+              "guides/when-not-to-use",
+              "philosophy",
+              "production-checklist",
+              "architecture"
+            ]
+          },
+          {
+            "group": "Guides",
+            "icon": "book-open",
+            "pages": [
+              {
+                "group": "Setup",
+                "icon": "download",
+                "expanded": true,
+                "pages": [
+                  "guides/install",
+                  "guides/installation",
+                  "guides/onboarding",
+                  "guides/auth",
+                  "guides/account-and-top-bar",
+                  "guides/theme-packs",
+                  "guides/admin-cli"
+                ]
+              },
+              "guides/first-crew",
+              "guides/chat-sessions",
+              "guides/document-drafts",
+              "guides/chat-run-images",
+              "guides/document-history-review",
+              "guides/document-formatting-comments",
+              "guides/chat-surface-limits",
+              "guides/multi-user-chat",
+              "guides/slides-native",
+              "guides/ask-forms",
+              "guides/chat-demo-walkthrough",
+              "guides/demo-use-cases",
+              "guides/watching-agent-runs",
+              "guides/manifests",
+              "guides/devcontainers",
+              "guides/crew-image-freshness",
+              "guides/credentials",
+              "guides/auto-managed-credentials",
+              "guides/model-discovery",
+              "guides/multi-provider-llm",
+              {
+                "group": "Skills",
+                "icon": "sparkles",
+                "expanded": false,
+                "pages": [
+                  "guides/skills",
+                  "guides/skills-authoring",
+                  "guides/skills-agent-authored",
+                  "guides/skills-format"
+                ]
+              },
+              "guides/orchestration",
+              "guides/issue-detail",
+              "guides/issue-mentions",
+              "guides/inbox",
+              "guides/search",
+              {
+                "group": "Routines",
+                "icon": "workflow",
+                "expanded": false,
+                "pages": [
+                  "guides/routines",
+                  "guides/calendar",
+                  "guides/routines-cookbook",
+                  "guides/demo-packs",
+                  "guides/routines-migration",
+                  "guides/notifications"
+                ]
+              },
+              {
+                "group": "CLI adapters",
+                "icon": "plug",
+                "expanded": false,
+                "pages": [
+                  "guides/cli-adapters",
+                  "guides/cli-pairing",
+                  "guides/cli/claude-code",
+                  "guides/cli/codex",
+                  "guides/cli/gemini",
+                  "guides/cli/opencode",
+                  "guides/cli/cursor",
+                  "guides/cli/factory-droid"
+                ]
+              },
+              "guides/mcp-multi-cli",
+              "guides/restricted-native-codex",
+              "guides/restricted-login-identity-proof",
+              "guides/keeper",
+              "guides/autonomy-and-self-learning",
+              "guides/keeper-reviews-panel",
+              "guides/ephemeral-agents",
+              "guides/integrations",
+              "guides/git-links",
+              "guides/issue-attachments",
+              "guides/templates",
+              {
+                "group": "Memory",
+                "icon": "brain",
+                "expanded": false,
+                "pages": [
+                  "guides/agent-memory",
+                  "guides/memory-portability",
+                  "guides/memory-provider",
+                  "guides/agent-brief",
+                  "guides/episodic-memory",
+                  "guides/conversation-search",
+                  "guides/consolidate",
+                  "guides/memory-observability",
+                  "guides/llm-middleware",
+                  "guides/encryption-at-rest"
+                ]
+              },
+              {
+                "group": "Observability",
+                "icon": "activity",
+                "expanded": false,
+                "pages": [
+                  "guides/crew-journal",
+                  "guides/activity",
+                  "guides/bottom-dock",
+                  "guides/tracing",
+                  "observability/otlp-setup",
+                  "observability/metrics",
+                  "guides/feedback",
+                  "guides/telemetry",
+                  "guides/chat-telemetry"
+                ]
+              },
+              "guides/scheduling",
+              "guides/files-and-output",
+              "guides/paymaster",
+              "guides/lookout",
+              "guides/harbormaster",
+              "guides/cartographer",
+              "guides/hooks",
+              "guides/automations",
+              "guides/pages",
+              {
+                "group": "Artifacts",
+                "icon": "layers",
+                "pages": [
+                  "guides/artifacts",
+                  "guides/artifacts/library",
+                  "guides/artifacts/sharing-and-access",
+                  "guides/artifacts/project",
+                  "guides/artifacts/design",
+                  "guides/artifacts/dashboard",
+                  "guides/artifacts/interactive",
+                  "guides/artifacts/slides",
+                  "guides/artifacts/word-and-sheet",
+                  "guides/artifacts/agent-documents",
+                  "guides/artifacts/sheet-agent-setup",
+                  "guides/artifacts/chat",
+                  "guides/artifacts/operations"
+                ]
+              },
+              "guides/pages-apps-operations",
+              "guides/quartermaster",
+              "guides/watch-roster",
+              {
+                "group": "Operations",
+                "icon": "wrench",
+                "expanded": false,
+                "pages": [
+                  "guides/backup",
+                  "guides/database-performance",
+                  "guides/docker-socket-proxy",
+                  "guides/service-disk-quotas",
+                  "guides/migrations",
+                  "guides/migration-checklist",
+                  "guides/troubleshooting",
+                  "guides/upgrades"
+                ]
+              }
+            ]
+          },
+          {
+            "group": "Security",
+            "icon": "shield",
+            "pages": [
+              "security/threat-model",
+              "security/rbac",
+              "security/encryption",
+              "security/container-isolation",
+              "security/audit",
+              "security/gdpr",
+              "security/security-headers",
+              "security/backup-instance-security"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "icon": "settings",
+            "pages": [
+              "configuration/environment",
+              "configuration/artifacts",
+              "configuration/yaml-config",
+              "configuration/providers",
+              "configuration/apple-containers",
+              "configuration/devcontainers",
+              "configuration/manifest-schema"
+            ]
+          },
+          {
+            "group": "Manifest Reference",
+            "icon": "file-code",
+            "pages": [
+              "manifest/overview",
+              "manifest/workspace",
+              "manifest/crew",
+              "manifest/agent",
+              "manifest/skill",
+              "manifest/integration",
+              "manifest/connector",
+              "manifest/issue",
+              "manifest/project",
+              "manifest/milestone",
+              "manifest/label",
+              "manifest/recurring_issue",
+              "manifest/triage_rule",
+              "manifest/saved_view",
+              "manifest/workflow_template",
+              "manifest/routine",
+              "manifest/page",
+              "manifest/feature_flag",
+              "manifest/instance_setting",
+              "manifest/hook",
+              "manifest/recipe",
+              "manifest/crew_template"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "CLI Reference",
+        "groups": [
+          {
+            "group": "Getting started",
+            "icon": "terminal",
+            "pages": [
+              "cli/overview",
+              "cli/commands",
+              "cli/api",
+              "cli/ai",
+              "cli/start",
+              "cli/onboarding",
+              "cli/login",
+              "cli/version",
+              "cli/doctor",
+              "cli/paths",
+              "cli/reset",
+              "cli/diagnostics",
+              "cli/telemetry",
+              "cli/ai-workflows",
+              "cli/apply",
+              "cli/export"
+            ]
+          },
+          {
+            "group": "Sessions & identity",
+            "icon": "user",
+            "expanded": false,
+            "pages": [
+              "cli/init",
+              "cli/setup",
+              "cli/auth",
+              "cli/session",
+              "cli/token",
+              "cli/me",
+              "cli/admin",
+              "cli/logout",
+              "cli/whoami"
+            ]
+          },
+          {
+            "group": "Agents & conversations",
+            "icon": "message-circle",
+            "expanded": false,
+            "pages": [
+              "cli/agent",
+              "cli/ask",
+              "cli/chat",
+              "cli/chat-decision",
+              "cli/operation",
+              "cli/context",
+              "cli/conversation",
+              "cli/feedback",
+              "cli/run",
+              "cli/resume",
+              "cli/retry",
+              "cli/wait",
+              "cli/watch",
+              "cli/history",
+              "cli/recall",
+              "cli/recap",
+              "cli/inspect",
+              "cli/model",
+              "cli/provider",
+              "cli/rehire"
+            ]
+          },
+          {
+            "group": "Crews, projects & workspaces",
+            "icon": "users",
+            "expanded": false,
+            "pages": [
+              "cli/capacity",
+              "cli/crew",
+              "cli/files",
+              "cli/project",
+              "cli/workspace",
+              "cli/share",
+              "cli/unshare"
+            ]
+          },
+          {
+            "group": "Missions & routines",
+            "icon": "workflow",
+            "expanded": false,
+            "pages": [
+              "cli/mission",
+              "cli/routine",
+              "cli/page",
+              "cli/doc",
+              "cli/slides",
+              "cli/workbook",
+              "cli/mooring",
+              "cli/craft",
+              "cli/pipeline",
+              "cli/webhook",
+              "cli/waitpoint",
+              "cli/signal"
+            ]
+          },
+          {
+            "group": "Artifacts",
+            "icon": "layers",
+            "pages": [
+              "cli/artifacts",
+              "cli/artifacts-design-craft"
+            ]
+          },
+          {
+            "group": "Issues & triage",
+            "icon": "list-checks",
+            "expanded": false,
+            "pages": [
+              "cli/issue",
+              "cli/label",
+              "cli/triage",
+              "cli/recurring",
+              "cli/saved-view",
+              "cli/escalation",
+              "cli/workflow"
+            ]
+          },
+          {
+            "group": "Skills & integrations",
+            "icon": "plug",
+            "expanded": false,
+            "pages": [
+              "cli/skill",
+              "cli/integration",
+              "cli/recipe",
+              "cli/connector",
+              "cli/mcp",
+              "cli/mcp-calls"
+            ]
+          },
+          {
+            "group": "Inbox & notifications",
+            "icon": "inbox",
+            "expanded": false,
+            "pages": [
+              "cli/inbox",
+              "cli/notify",
+              "cli/notifychannel",
+              "cli/digest"
+            ]
+          },
+          {
+            "group": "Memory & journal",
+            "icon": "brain",
+            "expanded": false,
+            "pages": [
+              "cli/memory",
+              "cli/journal",
+              "cli/audit",
+              "cli/privacy"
+            ]
+          },
+          {
+            "group": "Observability",
+            "icon": "activity",
+            "expanded": false,
+            "pages": [
+              "cli/activity",
+              "cli/chain",
+              "cli/logs",
+              "cli/metrics",
+              "cli/presence",
+              "cli/work"
+            ]
+          },
+          {
+            "group": "Cost & paymaster",
+            "icon": "credit-card",
+            "expanded": false,
+            "pages": [
+              "cli/cost",
+              "cli/spend",
+              "cli/paymaster"
+            ]
+          },
+          {
+            "group": "Approvals & hooks",
+            "icon": "shield-check",
+            "expanded": false,
+            "pages": [
+              "cli/approvals",
+              "cli/policy",
+              "cli/hire",
+              "cli/release",
+              "cli/persona",
+              "cli/hooks",
+              "cli/automation",
+              "cli/checkpoint",
+              "cli/keeper",
+              "cli/network-wait"
+            ]
+          },
+          {
+            "group": "Configuration & system",
+            "icon": "settings",
+            "expanded": false,
+            "pages": [
+              "cli/config",
+              "cli/preferences",
+              "cli/server",
+              "cli/system",
+              "cli/instance",
+              "cli/backup",
+              "cli/recover",
+              "cli/features",
+              "cli/feature-flag",
+              "cli/runtimes",
+              "cli/eval",
+              "cli/consolidate",
+              "cli/self-update",
+              "cli/credential",
+              "cli/oauth",
+              "cli/seed",
+              "cli/nuke",
+              "cli/db"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "icon": "wrench",
+            "expanded": false,
+            "pages": [
+              "cli/diff",
+              "cli/now",
+              "cli/today",
+              "cli/explain",
+              "cli/expose",
+              "cli/lint",
+              "cli/open",
+              "cli/plan",
+              "cli/prompt",
+              "cli/slash",
+              "cli/shell",
+              "cli/tui",
+              "cli/completion",
+              "cli/copy-prompt",
+              "cli/template",
+              "cli/decisions"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "API",
+            "icon": "globe",
+            "pages": [
+              "api-reference/overview",
+              "api-reference/openapi",
+              "api-reference/auth",
+              "api-reference/onboarding",
+              "api-reference/workspaces",
+              "api-reference/crews",
+              "api-reference/agents",
+              "api-reference/runs",
+              "api-reference/pipelines",
+              "api-reference/routines",
+              "api-reference/schedules",
+              "api-reference/waitpoints",
+              "api-reference/missions",
+              "api-reference/issues",
+              "api-reference/projects",
+              "api-reference/labels",
+              "api-reference/milestones",
+              "api-reference/recurring-issues",
+              "api-reference/saved-views",
+              "api-reference/pages",
+              "api-reference/artifacts",
+              "api-reference/mooring",
+              "api-reference/triage",
+              "api-reference/workflow-templates",
+              "api-reference/credentials",
+              "api-reference/skills",
+              "api-reference/recipes",
+              "api-reference/integrations",
+              "api-reference/connectors",
+              "api-reference/conversations",
+              "api-reference/preferences",
+              "api-reference/privacy",
+              "api-reference/notification-channels",
+              "api-reference/inbox",
+              "api-reference/webhooks",
+              "api-reference/work-items",
+              "api-reference/websocket",
+              "api-reference/admin",
+              "api-reference/keeper",
+              "api-reference/feature-flags",
+              "api-reference/instance-settings",
+              "api-reference/policies",
+              "api-reference/backup",
+              "api-reference/provisioning",
+              "api-reference/runtime",
+              "api-reference/port-expose",
+              "api-reference/journal",
+              "api-reference/chains",
+              "api-reference/paymaster",
+              "api-reference/approvals",
+              "api-reference/chat-decisions",
+              "api-reference/checkpoints",
+              "api-reference/hooks",
+              "api-reference/automations",
+              "api-reference/feedback",
+              "api-reference/presence",
+              "api-reference/memory",
+              "api-reference/eval",
+              "api-reference/consolidate",
+              "api-reference/slash-commands",
+              "api-reference/internal"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Changelog",
+        "groups": [
+          {
+            "group": "Changelog",
+            "icon": "rss",
+            "pages": [
+              "changelog/overview"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "seo": {
+    "metatags": {
+      "canonical": "https://docs.crewship.ai"
+    }
+  },
+  "footerSocials": {
+    "github": "https://github.com/crewship-ai/crewship"
+  }
+}

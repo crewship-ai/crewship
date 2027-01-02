@@ -1,0 +1,1 @@
+- **A document preview is checked again after the computer slept.** It is hidden until your access is confirmed, and nothing can be downloaded from it before that.

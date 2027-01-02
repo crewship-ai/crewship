@@ -1,0 +1,19 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "terrace",
+      "ifVersion": 0,
+      "value": {
+        "done": true
+      }
+    },
+    {
+      "id": "pond",
+      "ifVersion": 0,
+      "value": {
+        "done": true
+      }
+    }
+  ]
+}

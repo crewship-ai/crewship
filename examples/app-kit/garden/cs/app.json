@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "lang": "cs",
+  "title": "Zahrada u jezera (ukázka)",
+  "theme": {
+    "style": "editorial",
+    "accent": "#2F6B45"
+  },
+  "logo": {
+    "file": "brand/logo.png",
+    "alt": "Zahrady U Jezera (smyšlená firma)"
+  },
+  "screens": [
+    {
+      "id": "garden",
+      "title": "Vaše zahrada",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Zahrada u jezera",
+          "subtitle": "Ukázka. Zahrada, firma i obrázky jsou smyšlené.",
+          "image": {
+            "file": "views/garden.png",
+            "alt": "Kresba zahrady s terasou, jezírkem a čtyřmi stromy"
+          }
+        },
+        {
+          "id": "intro",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Tato stránka patří vaší zahradě. Najdete tu návrh, výkresy a fotky z prací a postupně ji doplňujeme."
+            }
+          ]
+        },
+        {
+          "id": "model",
+          "type": "model",
+          "title": "Projděte se zahradou",
+          "file": "models/garden.glb",
+          "image": {
+            "file": "photos/planting.png",
+            "alt": "Celá zahrada od jihovýchodního rohu"
+          },
+          "description": "Návrh ve 3D. Rostliny jsou nakreslené tak, jak budou vypadat asi za pět let."
+        },
+        {
+          "id": "views",
+          "type": "gallery",
+          "title": "Jak to bude vypadat",
+          "images": [
+            {
+              "file": "views/terrace.png",
+              "alt": "Pohled přes trávník na terasu a stůl",
+              "caption": "Od živého plotu k terase"
+            },
+            {
+              "file": "views/garden.png",
+              "alt": "Zahrada shora od jihozápadního rohu",
+              "caption": "Pohled shora"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "progress",
+      "title": "Postup",
+      "blocks": [
+        {
+          "id": "tasks",
+          "type": "tasks",
+          "title": "Co nás čeká",
+          "source": {
+            "collection": "tasks",
+            "sort": "due",
+            "limit": 50
+          },
+          "fields": {
+            "title": "task",
+            "note": "note",
+            "due": "due"
+          },
+          "done": "tasks-done"
+        },
+        {
+          "id": "photos",
+          "type": "gallery",
+          "title": "Ze stavby",
+          "images": [
+            {
+              "file": "photos/start.png",
+              "alt": "Prázdný pozemek před domem",
+              "caption": "Než jsme začali"
+            },
+            {
+              "file": "photos/paths.png",
+              "alt": "Hotová terasa, nášlapné kameny a jezírko",
+              "caption": "Terasa, cesta a jezírko"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "documents",
+      "title": "Dokumenty",
+      "blocks": [
+        {
+          "id": "offer",
+          "type": "file",
+          "file": "docs/cenova-nabidka.pdf",
+          "title": "Cenová nabídka",
+          "description": "Ukázka. Všechny částky jsou smyšlené."
+        },
+        {
+          "id": "plan",
+          "type": "file",
+          "file": "docs/vykres.pdf",
+          "title": "Osazovací plán a zpevněné plochy",
+          "description": "Jeden list A3, rozměry v metrech"
+        }
+      ]
+    },
+    {
+      "id": "diary",
+      "title": "Deník",
+      "blocks": [
+        {
+          "id": "entries",
+          "type": "cards",
+          "title": "Co jsme udělali",
+          "source": {
+            "collection": "diary",
+            "sort": "-sent_at",
+            "limit": 50
+          },
+          "photos": true,
+          "fields": {
+            "title": "what",
+            "date": "sent_at",
+            "text": "note"
+          }
+        },
+        {
+          "id": "new-entry",
+          "type": "form",
+          "title": "Nový zápis",
+          "collection": "diary",
+          "submit": "Přidat do deníku",
+          "author": true,
+          "fields": [
+            {
+              "name": "what",
+              "label": "Co jsme udělali",
+              "kind": "text",
+              "required": true
+            },
+            {
+              "name": "note",
+              "label": "Podrobnosti",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "questions",
+      "title": "Otázky",
+      "blocks": [
+        {
+          "id": "wishes",
+          "type": "form",
+          "title": "Než objednáme rostliny",
+          "answers": true,
+          "submit": "Odeslat odpovědi",
+          "fields": [
+            {
+              "name": "colours",
+              "label": "Které barvy máte rádi a které ne?",
+              "kind": "long_text",
+              "required": true
+            },
+            {
+              "name": "time",
+              "label": "Kolik času chcete zahradě věnovat?",
+              "kind": "choice",
+              "required": true,
+              "options": [
+                "Méně než hodinu týdně",
+                "1 až 3 hodiny týdně",
+                "Více než 3 hodiny týdně",
+                "Žádný, někdo se o ni postará"
+              ]
+            },
+            {
+              "name": "children",
+              "label": "Budou si na zahradě hrát děti?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "animals",
+              "label": "Budou zahradu užívat zvířata?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "wishes",
+              "label": "Co dalšího si přejete?",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

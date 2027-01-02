@@ -1,0 +1,217 @@
+---
+title: "Files and Output"
+description: "Agent file system layout, file upload/download APIs, shared crew space, and real-time file events via WebSocket."
+icon: "folder-open"
+stability: stable
+tag: Stable
+---
+
+# Files and Output
+
+Every crew container has a structured file system that separates agent workspaces, output, secrets, and shared space. Crewship provides REST APIs for listing, uploading, and downloading files, plus real-time WebSocket events for file changes.
+
+## Agent File System Layout
+
+Inside each crew container, the file system is organized into purpose-specific directories:
+
+```
+Crew Container (crewship-team-{slug})
+├── /workspace/              # Temporary scratch space
+├── /output/{agent-slug}/    # Agent output (visible in the UI Files panel)
+├── /secrets/{agent-slug}/   # Read-only credential files
+├── /crew/
+│   ├── agents/{slug}/       # Per-agent home directory
+│   │   ├── .memory/         # Persistent memory files
+│   │   └── .mcp.json        # MCP server config
+│   └── shared/              # Cross-agent shared space
+```
+
+| Directory | Purpose | Visibility |
+|-----------|---------|------------|
+| `/workspace/` | Temporary files, scratch space for agent work | Internal to container |
+| `/output/{slug}/` | Agent output files | Visible in UI Files panel |
+| `/crew/shared/` | Files shared between all agents in the crew | All agents in the crew |
+| `/secrets/{slug}/` | Credential files (read-only, in-memory tmpfs — written at run start, removed at run end, never on the host disk) | Per-agent, injected per run |
+| `/crew/agents/{slug}/` | Agent home directory with memory and config | Per-agent |
+
+## File Listing
+
+List files for a specific agent or an entire crew.
+
+### Agent Files
+
+```
+GET /api/v1/agents/{agentId}/files
+```
+
+Query parameters:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `recursive` | `boolean` | List files recursively (default: false) |
+| `subdir` | `string` | Subdirectory to list within the agent's output |
+
+The endpoint resolves the agent's crew and slug, then fetches files from the container via IPC.
+
+### Crew Files
+
+```
+GET /api/v1/crews/{crewId}/files
+```
+
+Query parameters:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `agent_slug` | `string` | Filter files by a specific agent slug |
+| `recursive` | `boolean` | List files recursively (default: false) |
+| `subdir` | `string` | Subdirectory to list |
+
+## File Download
+
+Download a file from an agent's or crew's container.
+
+### Agent File Download
+
+```
+GET /api/v1/agents/{agentId}/files/download?path={filePath}
+```
+
+### Crew File Download
+
+```
+GET /api/v1/crews/{crewId}/files/download?path={filePath}
+```
+
+<Warning>
+  File paths are sanitized server-side. Absolute paths and path traversal (`..`) are rejected. Only relative paths within the container's file system are accepted.
+</Warning>
+
+The response streams the file as `application/octet-stream` with a `Content-Disposition` header for the filename.
+
+### Symbolic links
+
+A download through a symbolic link, such as `latest.md`, works when you may read the file it leads to. Otherwise the answer is `404`, as for a file that does not exist. Saving, moving and copying through a link is refused with `409`: use the path of the original file. Deleting a link removes only the link, wherever it leads.
+
+After an upgrade, a file that only the crew container can read may answer `409` while the crew still runs in the container from before the upgrade. On Docker and Podman you do not need to do anything: Crewship replaces the container at the crew's next start that finds it idle. To open the file sooner, run `crewship crew start <crew>` while the crew is idle. On Apple Containers, Crewship does not replace the container on its own.
+
+## Table previews in chat
+
+CSV and TSV artifacts open as read-only tables with row filtering, column sorting and virtualized rows. Column letters and row numbers always refer to the original file, including after filtering or sorting. Quoted separators, multiline fields, escaped quotes, Unicode and empty cells are preserved. Formula-like values remain text.
+
+Select source rows and choose **Ask about selection** to append a visible reference to your existing chat draft. Nothing is sent automatically. The reference includes the file path, source agent, original cell coordinates, selected values and a SHA-256 snapshot identity. A refreshed file clears the old selection. File reads still require your current access; denial removes the displayed snapshot.
+
+Parsing runs in a cancellable local worker with a five-second timeout. Preview limits are 5 MiB UTF-8 input, 20,000 rows, 100 columns, 200,000 cells and 32,768 characters per cell. Selection is limited to 200 cells and 12,000 UTF-8 bytes of context. Exceeding a limit produces an explicit download fallback rather than a truncated table. File contents are not sent to an external parser.
+
+XLSX artifacts use the same read-only grid with a worksheet selector. Original worksheet names, row numbers and column letters appear in selection context. Saved numeric and string values are preserved; dates use ISO timestamps. Formatting, merged-cell layout, charts and images are outside the preview. Formulas are never calculated: cached results are shown, and formulas without saved results have an explicit marker. XLS and XLSM remain download only.
+
+XLSX parsing runs in a separate local worker using pinned MIT-licensed `read-excel-file` 9.3.12. A streaming ZIP/XML preflight counts actual decompressed output before the reader sees a normalized workbook. Limits are 5 MiB input, 20 MiB total expanded ZIP data, 128 ZIP entries, 10 worksheets, 20,000 rows, 100 columns, 200,000 rectangular cells across sheets, 32,768 characters per cell and 10 MiB displayed text. A five-second timeout terminates the worker. Sparse coordinates and repeated shared strings count toward the cell/text budgets. These are input/output budgets, not a browser heap guarantee.
+
+Encrypted, damaged, macro-enabled, DTD-bearing or externally linked workbooks receive an explicit download fallback. ZIP paths, duplicates, checksums and XML depth/node counts are checked. Preview parsing never executes macros, formulas or cell HTML, and does not fetch external relationships. Selection uses the same draft-only, versioned 200-cell / 12,000-byte limit as CSV/TSV.
+
+## File Upload
+
+Upload a file to an agent's or crew's container.
+
+### Agent File Save
+
+```
+PUT /api/v1/agents/{agentId}/files/save?path={filePath}
+```
+
+### Crew File Save
+
+```
+PUT /api/v1/crews/{crewId}/files/save?path={filePath}
+```
+
+The request body contains the raw file content. The `path` query parameter specifies the destination path inside the container. A file may be up to the instance upload limit, 80 MiB by default (`uploads.file_mib`, set under **Admin → Infrastructure → Limits**). Only Excel workbooks may go above 80 MiB, up to 256 MiB. Every API response carries the current limit in `X-Crewship-Upload-Limit-MiB`.
+
+<Note>
+  File save operations require the `create` permission (MANAGER role or above). MEMBER and VIEWER role users cannot upload files.
+</Note>
+
+## Output Directory Convention
+
+Agents write their output to `/output/{agent-slug}/`. Per-run deliverables live under `/output/{agent-slug}/runs/{runID}/` and supported formats appear under **Output files** in the **Artifacts** panel of the chat's right drawer. That panel also lists documents edited in the chat and the agent's document access, but its output files have no versions or sharing: they are not versioned artifacts (see [Artifacts in chat](/guides/artifacts/chat) for the difference). Hidden/internal directories and attachments remain excluded from that list; the existing file API still authorizes listing and reads. This directory is the primary location surfaced in the UI Files panel. When an agent produces output files (generated code, reports, images), they should be written to this directory.
+
+```
+/output/
+├── viktor/
+│   ├── report.md
+│   ├── generated-code.ts
+│   └── analysis/
+│       └── results.json
+├── elena/
+│   └── design-spec.pdf
+```
+
+The UI Files panel displays these files per-agent, allowing users to browse and download output without direct container access.
+
+## Shared Crew Space
+
+The `/crew/shared/` directory is accessible to all agents in a crew. Use it for:
+
+- Shared configuration files
+- Inter-agent data exchange
+- Common resources needed by multiple agents
+
+Any agent in the crew can read from and write to this directory.
+
+The `/crew/shared/.memory/` subdirectory holds **crew shared memory** -- FTS5-indexed knowledge shared across all agents. By convention the Lead agent writes to `CREW.md`, which all agents can search; `topics/*.md` files in the same directory are indexed, but the `memory.search` tool does not return them. See the [Memory System](/guides/agent-memory) guide for details.
+
+## File Events via WebSocket
+
+File changes inside crew containers are broadcast in real-time via WebSocket on the `crew:{crewId}` channel, as `file.event` messages.
+
+### Subscribing
+
+```json
+{
+  "type": "subscribe",
+  "channel": "crew:{crewId}"
+}
+```
+
+### Event Types
+
+| Event | Description |
+|-------|-------------|
+| `file_created` | A new file was created in the output directory |
+| `file_modified` | An existing file was modified |
+| `file_deleted` | A file was deleted |
+
+### Event Payload
+
+```json
+{
+  "type": "file.event",
+  "channel": "crew:crew-uuid",
+  "payload": {
+    "event": "file_created",
+    "path": "viktor/report.md",
+    "agent": "viktor",
+    "size": 4096,
+    "timestamp": "2025-01-15T10:30:00Z"
+  }
+}
+```
+
+<Note>
+  File watching uses `fsnotify` under the hood. The file watcher monitors the storage base path for changes and broadcasts events to all WebSocket clients subscribed to the relevant crew channel.
+</Note>
+
+## Channel Authorization
+
+Subscribing to `crew:{crewId}` requires membership in the crew's workspace. The WebSocket hub verifies workspace membership before allowing the subscription.
+
+## What's Next
+
+<CardGroup cols={2}>
+  <Card title="WebSocket Reference" icon="plug" href="/api-reference/websocket">
+    Full WebSocket protocol reference including all channel types and event formats.
+  </Card>
+  <Card title="Container Isolation" icon="shield" href="/security/container-isolation">
+    How file system permissions and UID boundaries protect agent data.
+  </Card>
+</CardGroup>

@@ -1,0 +1,168 @@
+agents:
+- name: Alex
+  slug: alex
+  crew_slug: engineering
+  role_title: Sales & Shipping Lead
+  agent_role: LEAD
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: alex
+  suggested_prompts: 'Explain what the customer team lead does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Sam
+  slug: sam
+  crew_slug: engineering
+  role_title: Sales Assistant
+  agent_role: AGENT
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: sam
+  suggested_prompts: 'Explain what the sales assistant does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Robin
+  slug: robin
+  crew_slug: engineering
+  role_title: Shipping Assistant
+  agent_role: AGENT
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: robin
+  suggested_prompts: 'Explain what the shipping assistant does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Jordan
+  slug: jordan
+  crew_slug: quality
+  role_title: Finance Assistant
+  agent_role: LEAD
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: jordan
+  suggested_prompts: 'Explain what the finance assistant does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Casey
+  slug: casey
+  crew_slug: quality
+  role_title: Marketing Assistant
+  agent_role: AGENT
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  ask_forms_slug: casey
+  prompt_slug: casey
+  suggested_prompts: 'Explain what the marketing assistant does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Morgan
+  slug: morgan
+  crew_slug: ops
+  role_title: Operations Lead
+  agent_role: LEAD
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: morgan
+  suggested_prompts: 'Explain what the operations lead does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Riley
+  slug: riley
+  crew_slug: ops
+  role_title: Container Monitor
+  agent_role: AGENT
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: riley
+  suggested_prompts: 'Explain what the container monitor does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Taylor
+  slug: taylor
+  crew_slug: engineering
+  role_title: Customer Data Analyst
+  agent_role: AGENT
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: taylor
+  suggested_prompts: 'Explain what the customer data analyst does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Jamie
+  slug: jamie
+  crew_slug: engineering
+  role_title: Workflow Tester
+  agent_role: AGENT
+  cli_adapter: CLAUDE_CODE
+  llm_provider: ANTHROPIC
+  llm_model: claude-haiku-5-5
+  tool_profile: FULL
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: jamie
+  suggested_prompts: 'Explain what the workflow tester does in this demo.
+
+    Show me the sample records and explain the next action.
+
+    What happened in the latest routine run?'
+- name: Ollie
+  slug: ollie
+  crew_slug: local-ai
+  role_title: Local Model Assistant
+  agent_role: AGENT
+  cli_adapter: OPENCODE
+  llm_provider: OLLAMA
+  llm_model: ollama/qwen2.5-coder:7b
+  tool_profile: CODING
+  timeout_seconds: 7200
+  memory_enabled: true
+  prompt_slug: ollie
+  requires_env: CREWSHIP_SEED_OLLAMA

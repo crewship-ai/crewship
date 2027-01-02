@@ -1,0 +1,1 @@
+- **Updated Go dependencies include security fixes for HTTP, HTTP/2, multipart forms and JSON.** The project specifies Go 1.27.5 and `golang.org/x/net` v0.65.0.

@@ -1,0 +1,1 @@
+- **The chat keeps following a reply while it is being written.** A tap in the message box no longer stops the chat from following the reply.

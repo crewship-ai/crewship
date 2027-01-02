@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "collections": [
+    "day",
+    "work",
+    "know",
+    "control",
+    "run",
+    "sources",
+    "try",
+    "kinds",
+    "words",
+    "later"
+  ]
+}

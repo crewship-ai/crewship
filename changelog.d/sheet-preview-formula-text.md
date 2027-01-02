@@ -1,0 +1,1 @@
+- **Sheet previews show the formula when a file has no result for it.** Workbooks written by scripts often leave results out, and those cells looked empty.

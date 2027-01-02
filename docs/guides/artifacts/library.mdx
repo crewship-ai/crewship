@@ -1,0 +1,725 @@
+---
+title: "Artifacts library"
+description: "Find, preview and open your artifacts in one place, then use versions, restore and history."
+icon: "library"
+stability: stable
+tag: Stable
+---
+
+The Artifacts library at `/artifacts` lists everything people and agents made
+in a workspace: Apps, Word documents, sheets, slide decks, designs, Docs and
+files. From the library you can search and filter artifacts, check an
+artifact's details without leaving the list, and open it to see its content,
+versions and history.
+
+<Note>
+The library at `/artifacts`, where the sidebar **Artifacts** link points, is always on. The kinds in it are switched on separately:
+
+| What | Needs |
+|---|---|
+| Apps made by an agent: the viewer, versions, history and restore | the workspace flag `artifact_projects` (on by default, unless disabled; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on) |
+| Live data in an App, and the templates that use it | the switch above, plus the workspace flag `artifact_dashboard_data` (on by default; `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` forces it on). Without it, the App opens and shows no live numbers. |
+| Slide decks in the viewer | the first switch above. **New artifact** does not offer new decks at present. |
+| Designs: editing. An existing Design is listed and opens read-only without them. **New artifact** does not offer new Designs at present. | build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`, and the workspace flag `artifacts_design` (or `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`) |
+
+The default production build leaves the build-time switches above off. Enable a workspace
+flag with `crewship feature-flag enable <key>`; see
+[feature-flag](/cli/feature-flag).
+</Note>
+
+## Artifact kinds
+
+Each artifact holds one kind of content. The kind decides what opens it and
+whether it has versions.
+
+The library groups kinds as **Artifacts** (many people at once) and **Craft**
+(one editor at a time).
+
+| Kind | Family | What it is | Versions | Made by |
+|---|---|---|---|---|
+| Docs | Artifact | A shared document or canvas (board) | Yes | An agent, from chat. **New artifact** does not offer it |
+| Slides | Artifact | A deck you can present | Yes | An agent, from chat |
+| Design | Artifact | A shared canvas with screens; a design system shows as **Design · Library** | Yes | **New artifact** does not offer it |
+| App | Artifact | A dashboard, a site or a tool. **App · Static** is a multi-file HTML project; an App with an application, or a project that runs its own scripts (an interactive app, such as the Crewship Showcase), runs it. An App can keep [live data](/guides/artifacts/dashboard). A Page with panels (monitors and queues that crews fill, see [Pages](/guides/pages)) is an App too | Yes. Pages with panels: no | An agent from chat, or you as an empty App with panels |
+| Word | Craft | A document that one person edits at a time | Yes (native documents) | You, or an agent from chat |
+| Sheet | Craft | A workbook with formulas | Yes (native workbooks) | You, when the workspace offers Sheet: blank, or from an `.xlsx` or `.xlsm` file |
+| PDF, CAD, FigCraft | Craft | A PDF, a DXF drawing or a `.figcraft` design in its own editor | Yes | You, from an uploaded or sample file, when the application is installed |
+| Presentation | Craft | A PowerPoint file (`.pptx`) in DeckCraft | Yes | You, blank or from an uploaded file, when DeckCraft is installed. No Crewship release includes it yet |
+
+Dashboard is not a separate kind. An App with data collections says in its
+header how old its data is and lists its **Sources** in the drawer; a Page with
+panels says whether its panels are current. An App without data shows neither.
+
+Cards, the kind chips above the list, the detail under a row and the
+artifact's own header all use the same kind. The library knows a design system
+and an interactive app from the list itself, before you open them, so a design
+system is counted under **Designs** and an interactive app under **Apps**
+everywhere. Older searches and links keep working: `kind:project` finds Apps,
+and `kind:dashboard` and `kind:page` find the Apps with data and the Pages with
+panels.
+
+Each item in the library shows its version state:
+
+- **Shared vN**: people with access see version N.
+- **Not shared**: the artifact has versions, but none is shared yet.
+- No chip: the kind has no versions, such as an App made from a Page with panels.
+
+Other marks show that an item is **Private**, **Test** or **Archived**.
+
+**Created by an agent** marks an artifact that an agent created in a chat. The
+gallery and the table show it as a small robot icon, the list as text. To see
+only these, open **Filter** and choose **Created by an agent** under
+**Origin**, or search for `is:agent`. An artifact without the mark is not
+necessarily made by a person: older artifacts, and pages that an agent saved
+in another way, have no such record. The mark stays when the agent or the chat
+is deleted. It goes away when the person whose chat it was is erased.
+
+## Open the library
+
+1. In the sidebar, under **Work**, click **Artifacts**.
+2. The library opens on **All artifacts**, in the **Gallery** layout, with
+   Apps and files in one list. Kind chips above the list (**All**, **Apps**,
+   **Word** and so on) narrow it to one kind.
+3. On the left, the side panel has a search box, a **Filter** button, the main
+   lists (**All artifacts**, **Needs attention**, **Recently opened**,
+   **Mine**, **Favorites**), a short **Needs attention** list, then **Folders**
+   and **Tidy up**.
+
+### The Needs attention rule
+
+An artifact needs attention when one of these is true, checked in this order:
+
+1. **Your recovered draft**: this browser kept unsaved edits to a native Word
+   document after its edit lock was lost. Only you see it, and only in this
+   browser.
+2. **Refresh failed**: at least one of its panels failed to refresh and keeps
+   its last confirmed data.
+3. **Data is stale**: at least one panel is past its refresh window, and you
+   own the artifact.
+
+Archived and test-made items never need attention. Having no shared
+version is not a reason. The **Needs attention** view lists all of them. The short list in the
+side panel shows up to three: drafts first, then failed refreshes, then stale
+data, newest first within each. A proposal waiting for review or another person
+holding the edit lock shows in the open artifact's status chip instead. The
+rule lives in `components/features/artifacts-library/attention.ts`.
+
+An empty workspace shows **No artifacts yet** with a **New artifact** button.
+If the workspace holds only blank items, the message says how many are in
+**Empty** and offers **Show empty**.
+
+## Find an artifact
+
+### Search
+
+Type in **Search artifacts…** at the top of the side panel. Text matches the
+name or the address (slug). You can also use these operators:
+
+| Operator | Matches |
+|---|---|
+| `kind:app`, `kind:design`, `kind:word`, `kind:slides`, … | That kind; the plural form also works |
+| `kind:dashboard` | Apps with data, and Pages with panels |
+| `is:shared` | Artifacts with a shared version |
+| `is:unshared` or `is:draft` | Artifacts with versions but no shared version |
+| `is:private` | Artifacts only their owner can open |
+| `is:empty` | Artifacts with nothing in them yet |
+| `owner:you` | Artifacts whose owner name contains the text, ignoring case: `you` for your own, or part of a crew name |
+
+For example, `kind:dashboard is:shared sales` finds shared Apps with data whose
+name contains "sales". If you search from **Clean up**, **Test items**,
+**Empty** or **Archive**, the library switches to **All artifacts**.
+
+### Filter
+
+1. Click **Filter** next to the search box.
+2. A block opens with the groups **Who can open**, **Version** and **Owner**.
+   They start folded; click a group's heading to expand it. Kinds are not in
+   this block; use the kind chips above the list.
+3. Pick values: **Who can open** has **Everyone with access** and
+   **Private**, **Version** has **Has a shared version**,
+   **No shared version yet** and **No versions**. It says whether a shared
+   version exists, not who can open the artifact now. The count
+   next to each value is how many items you would see if you picked it. **Version** values with no matching artifact are
+   hidden unless you already selected them. **Clear** in the block's header
+   drops these filters.
+4. To close the block, press <kbd>Esc</kbd> or click **Filter** again.
+   Chips under the main lists show the filters you set; click a chip's
+   remove button to drop that filter.
+
+### Views and folders
+
+The main lists and **Tidy up** in the side panel:
+
+- **Mine**: artifacts you own.
+- **Favorites**: artifacts you starred.
+- **Clean up**: names that repeat with a number or date, such as
+  "Smoke test 1", "Smoke test 2", "Smoke test 3". It only suggests what to
+  tidy up.
+- **Test items**: artifacts the server marks as made by tests or probes.
+- **Empty**: artifacts with nothing in them yet.
+- **Archive**: archived artifacts. Restore them here, or delete them for good.
+
+Empty, test and archived items appear only in their own view, never in
+**All artifacts**, **Mine** or **Favorites**. One exception: a blank item you
+created yourself with **New artifact**, such as an empty **App**,
+stays in **All artifacts**, **Mine** and search, so you can find it again
+before crews fill it. It also stays in **Empty**. **Clean up**, **Test items**,
+**Empty** and **Archive** appear under **Tidy up** only when they hold
+something. Nothing in these views is deleted on its own; only **Archive** offers
+[deletion](/guides/artifacts/sharing-and-access#delete-archived-artifacts).
+
+**Folders** lists your folders with their item counts, and **Unfiled** for
+artifacts in no folder. Click a folder to list only what it holds; click it
+again to leave it.
+
+### Sort, group and layout
+
+Above the list:
+
+- **Sort and group** (the arrows icon): **Sort by** **Last edited** (the
+  default), **Name** or **Kind**; **Group by** **None**, **Kind** or
+  **Folder**.
+- Layout: **Gallery** (the default), **List** or **Table**. **Table** has the
+  columns **Name**, **Kind**, **Shared**, **Folder** and **Updated**.
+- A Sheet shows its first cells in **Gallery**, in the detail under its row and
+  on its card in a chat. A Word document and a PDF show their first page, a
+  presentation its first slide that is not hidden, a CAD drawing its model and a
+  FigCraft design the picture saved in its file. You see the version you may open. Until the preview is
+  ready, or when there is none, the card keeps its drawing or icon. When you
+  lose access, the preview leaves an open card too.
+
+The view, search and filters are kept in the address (`view`, `q`, `kind`,
+`access`, `version`, `owner`, `folder`). A reload keeps them, and you can send
+the link to someone.
+
+## Check details and open an artifact
+
+In **Gallery** and **Table**, a click on an artifact opens it. In **List**, a
+click shows the details under the row without leaving the list:
+
+1. Click a row. Below it you see a picture, **Version**, **Folder**, **Who can
+   open** (with **Manage**) and **Owner**, plus **Open**, **Share** and
+   **Star** buttons.
+2. To open the artifact, click **Open** or press <kbd>Enter</kbd>.
+3. To close the details, click the row again or press <kbd>Esc</kbd>.
+
+To move through the list from the keyboard, press <kbd>J</kbd> for the next
+item and <kbd>K</kbd> for the previous one. In **List** the details follow.
+
+An open artifact has its own address, `/artifacts/<id>`, where `<id>` is the
+artifact's permanent ID. Links in the older forms `/artifacts?item=<slug>`,
+`/artifacts/<slug>` and `/artifacts/@<id>` still work and move to the ID
+address. To go back to the list, click
+**All artifacts** or press <kbd>Esc</kbd>.
+
+### What the detail view shows
+
+Every kind opens in the same frame. While an artifact is open, the side panel
+shows the list you opened it from, so the next artifact is one click away.
+
+- **The header** reads `Artifacts › folder › name`. Click the folder (or
+  **All artifacts**) to go back. **…** is the artifact menu. It holds actions
+  such as **Copy link**, **Move to folder…**, **Add to favorites**, **Version
+  history** where the kind has one, and **Info**. An action you can't use stays
+  in the menu, greyed out, with the reason under it.
+- **The status chip** says what is happening, for example **Saving…**,
+  **Saved · v4**, **Jana is editing**, **Read-only** or **Stale · 1 panel**.
+  Click it for details. **Saved** appears only after the server confirms the
+  version. A kind with no live signal shows no chip.
+- **Also on the right of the header**, where the kind supports them: the
+  version, who else is here, the kind's tools (for an App **Add a comment** and
+  **Open full screen**), **Comments**, **Agent**, **History** and **Share**.
+  **Share** appears only if you may change who can open the artifact.
+- **The panel on the right** holds the kind's own tabs plus **Agent**,
+  **Comments**, **History** and **Info**. **Info** shows the kind, version,
+  owner, folder, link and who can open the artifact. On a tablet the panel
+  covers the right side; on a phone it fills the screen.
+- **Agent** offers only what the server supports for that kind. **Ask** opens
+  chat with the artifact as context and your request as an unsent draft.
+  **Propose** appears on an App when you can send comments to its agent.
+  **Edit** appears for a native Word or Sheet when the server allows agent
+  tasks and you can edit; it starts the Craft agent task.
+
+On a phone the header shows only the back button, the name, the status chip,
+**…** and **Share**. **Ask an agent**, **Comments** and the kind's tools move
+into **…**.
+
+The body depends on the kind:
+
+- **App**: the page itself, from the header down. **…** also has **Page: …**
+  (when there is more than one screen), **Preview size** and **Reload page**.
+  For an App you can edit, **…** has **Edit source**.
+- **Slides**: the deck viewer.
+- **Design**: the design canvas.
+- An **App** made of panels: the panels. **…** › **Edit** opens the panel
+  editor if you can edit.
+- **Native Word and Sheet**: the Craft editor opens inside
+  the detail when the server confirms editing is available. Readers without
+  edit access get the shared preview. `/pages/<slug>` leads back to the
+  artifact detail. Version history is in the **History** tab.
+
+If an address does not open, the frame says what the server answered:
+**Sign in to open this artifact**, **You don’t have access** or **This
+artifact doesn’t exist**, each with **Back to Artifacts**. Nothing of the
+artifact is shown behind these pages. If the server gives no clear answer,
+the library shows **This artifact is not available.**
+
+## Create an artifact
+
+1. **New artifact** in the top bar is a split button:
+   - The main part opens the **New artifact** dialog on the kind you last
+     started from this button or its menu (the first kind you can make the
+     first time). Press **N** in the library list for the same; it does nothing
+     while you type or while a dialog is open.
+   - The arrow (or **Shift+N**) opens the menu. **Pinned** lists up to five
+     kinds; press **1**–**5** to start one. **Recent** lists up to three
+     kinds you started lately that aren't pinned. **All kinds** shows the kinds
+     grouped **Artifacts** and **Craft**, with a family filter (**All**,
+     **Artifacts**, **Craft**). **Find a kind or file type…** searches names,
+     editors (WordCraft, GridCraft) and file types (`.docx`, `.xlsx`, `.csv`);
+     **Enter** starts the first result. A kind this workspace can't create
+     shows **Off**. Its reason says whether an administrator turned the
+     application off or it is not ready on this server.
+   - Click the star next to a kind to pin or unpin it. **Edit** reorders the
+     pins and **Reset to default** brings back the first five kinds. A sixth
+     pin is refused with **Pinned is full (5)**.
+   - Pins and recent kinds are your own preferences: they follow you across
+     devices and are kept per workspace. Nobody else sees them.
+   - On a phone there is one button, **+**. It opens the same menu.
+
+   Over **All artifacts** you see the guide **Everything your crew makes**
+   until you click **Got it**. Pick a kind there to list only that kind; on a
+   phone the guide is shorter and you pick a kind from the row under it. **Show
+   the guide on Home** in the menu brings it back.
+2. In the **New artifact** dialog you can still change the kind: **App**,
+   **Word document**, **Sheet**, **PDF document**, **CAD drawing** or
+   **FigCraft design**. Only kinds this workspace can create are offered; some
+   others are listed under **Coming**. **Word document** is offered when the
+   server confirms a Word editor (native Word `wordcraft_native`, the
+   WordCraft SDK or commands); **Sheet** when it confirms native Sheet
+   (`gridcraft_native`).
+3. Enter a **Name**. Pick a **Folder**, or leave it **Unfiled**. If an
+   artifact of the same kind and name is already in that folder, a warning
+   offers **Open it** instead.
+4. Under **Start with**, choose how to start:
+   - **App**: **Describe it**, **From template** or **Empty, with panels**.
+     With **Empty, with panels**, click **Create app**; crews add panels on
+     their next run. For the other two, click **Continue in chat**: chat opens
+     with your request as a draft. Before you send it, click **+** ›
+     **New artifact…** › **App** and one of its starter prompts, so the message
+     carries **New App**. Delete the starter text it adds. Without **New App**
+     the message is a plain chat message and no artifact is made. The agent
+     creates the artifact unfiled; you can file it afterwards.
+   - **Word document**: **Blank** to open an empty document with you holding
+     the lock, or **Describe it** to have an agent write the first draft. For
+     **Describe it**, click **Continue in chat**, then pick **Word** the same
+     way, so the message carries **New Word**.
+   - **Sheet**: **Blank**, or **Upload .xlsx or .xlsm**.
+   - **PDF document**, **CAD drawing**, **FigCraft design**: **Upload a file**
+     or **Sample file**.
+   - **Presentation**: **Blank**, or **Upload a file**. Crewship checks that
+     the file is a PowerPoint presentation before it becomes version 1; `.ppt`,
+     `.pptm` and password-protected files are refused. Before your first save
+     over an uploaded file, Crewship says what DeckCraft may not keep; the
+     uploaded file stays as version 1. **Save As** and exports in DeckCraft
+     download a copy and make no version. **Present** shows the slides in full
+     screen. **Presentation** stays **Off** until
+     DeckCraft is installed. Slides you already have keep opening.
+
+Without a folder, you and the workspace owners and admins can open the
+new artifact. Others can open it only after you share it. If you pick a
+folder, the dialog shows **People with access to** that folder.
+
+Who can create: an Owner, Admin or Manager, or a member with the
+`page.create` capability. The server checks this on every create. A member
+who can't create, such as a Viewer, doesn't see **New artifact** in the bar
+or in the empty library; this includes an App
+that an agent makes for you.
+
+## Edit and reopen a PDF, CAD drawing or FigCraft design
+
+Each application needs to be available on your server. Only one person can
+edit a file at a time. If you see a preview, choose **Edit**. For a manual
+edit, wait for **Editing** before changing the file. **Save As** downloads a
+copy and leaves the version in Crewship unchanged.
+
+### Add a line to a CAD drawing
+
+1. Create a CAD drawing from the sample `apartment.dxf` or upload a `.dxf`
+   file. Choose **Create and edit**. The CAD upload accepts DXF drawings.
+2. Click the canvas. Type `line` and press Enter. Type `123,456` and press
+   Enter. Type `789,1234` and press Enter again. The second pair is relative
+   to the first point. Press Escape to finish.
+3. Press Ctrl+S (Command+S on Mac) and wait for **Saved**. Return to
+   **Artifacts**, open the same drawing and check that the line is there.
+
+### Draw a rectangle in FigCraft
+
+1. Create a FigCraft design from `glass-and-vectors.figcraft` or upload a
+   `.figcraft` file. Choose **Create and edit**. This editor expects the
+   FigCraft file format.
+2. Click the canvas, press R and drag diagonally to draw a rectangle.
+3. Press Ctrl+S (Command+S on Mac). While the status says **Unsaved changes**,
+   keep the editor open. After **Saved**, reopen the design from **Artifacts**
+   and check the rectangle.
+
+### Add a note to a PDF in chat
+
+This example requires a `.pdf` file in the chat's **Files** and an agent
+with PDF editing tools. Use a copy for practice.
+
+1. Open the PDF from **Files**. Choose **Edit** if you see the preview.
+   Check the current version.
+2. Turn on **Allow agent edits** for this document. If the switch is missing
+   or disabled, this workflow is unavailable.
+3. Ask the agent to “Add one note on page 1 that says ‘Check the due date’.
+   Leave the rest of the PDF unchanged.”
+4. Wait for the version number to increase. The agent's edit creates a saved
+   version. Reopen the same PDF from **Files** and check the note on page 1.
+
+## Versions
+
+Apps made by an agent, slide decks and designs keep immutable, numbered
+versions (v1, v2, …), and so do native Word documents, sheets and files. Each
+save by an agent or a person adds a new version. Two versions matter most:
+
+- **Latest**: the newest version. Its owner, and people with edit access,
+  work on it.
+- **Shared**: the version other readers see. Until a version is shared,
+  readers can't open the artifact.
+
+For Apps and slide decks, what you can see depends on your access:
+
+| Who | Sees |
+|---|---|
+| The owner | Every version and the full history, and can share and restore |
+| A person with edit access | The latest version, and the shared version |
+| Anyone else with access | Only the shared version |
+
+The steps below are for an App.
+
+### View an older version
+
+1. Open the artifact. The header shows the version you see, for example **v3
+   Latest**. Click it. The menu lists **Latest · v3** and, when it differs,
+   **Shared · v2** (marked **What readers see**). On a phone, open **…** ›
+   **Version: v3 · Latest**.
+2. Pick **Shared** to see the version readers get. A banner says
+   **You see the shared version v2, the one people with the link get.** and
+   names the latest version.
+3. For any other version, choose **Version history** in the same menu and click
+   **View** next to it. A banner says **You are viewing v1. Latest is v3.**;
+   click **Back to latest** to return.
+
+You can't comment on an older version; comments go on the latest one.
+
+### Share a version
+
+1. Open the artifact. To share a version other than the latest, show it first.
+2. Click **Share** in the header.
+3. Under **Shared version**, the dialog says which version readers see. Click
+   **Share v3…**.
+4. The question says **v3 becomes the version that readers see.** Click
+   **Share v3**. People who can edit always see the latest version.
+
+Only the owner can share a version. The same dialog also sets who has access.
+For slide decks, open **History** and click **Share…** next to a version.
+
+### Restore an older version
+
+Restoring never rewrites history. It copies an older version into a new
+version on top.
+
+1. Open the artifact and choose **Version history** from the version menu or
+   **…**. The list says, for example, **3 versions · restore makes a new
+   version, nothing is deleted**. Each row shows the version number, who saved
+   it, its message and when, with **Latest** and **Shared** marked.
+2. Next to the version you want back, click **Restore as new version**.
+3. A notice says **Restored v1 as v4 · nothing deleted**, and the new row says
+   **Restored from v1**.
+4. The shared version does not change. To show the restored content to
+   readers, share the new version.
+
+Only the owner can restore. If someone saved a newer version while you
+were looking, the restore is refused and a banner says
+**Someone saved a newer version while you were working. Nothing was
+overwritten.**
+
+## History and storage limits
+
+The history of each App made by an agent, slide deck and design has its own
+storage budget. The server configures history limits for native Word
+documents and sheets separately.
+
+| Limit | Value |
+|---|---|
+| History per artifact (all versions together) | 256 MiB |
+| One version | 32 MiB |
+| Files in one version | 256 |
+| Warning | at 80% of the history budget |
+
+Files with identical content are stored once per artifact. Restoring an
+older version therefore takes up almost no new space.
+
+The history is kept in full (`keep-all`): nothing is pruned or deleted
+automatically. A person with edit access works on the latest version
+(`latest-version-only`) and can open the shared one. A reader who only sees the shared version gets
+that one version (`shared-version-only`), never the older ones.
+
+When a project's history passes 80%, people who can edit it see a banner
+in the viewer,
+**This project is close to its limit**. It shows how much is used, for
+example **205 MB of 256 MB (80%)**, with a **Review versions** button
+that opens the version history.
+
+When a save would go over a limit, it is refused with HTTP 413, and the
+viewer shows **Saving is paused**: **History is full, so this was not
+saved.** Existing versions stay intact, and your draft comment stays in
+place. A version with more than 256 files is refused as invalid.
+
+## Favorites and recently opened
+
+- To star an artifact, click **Star** in the details under its row, or open it
+  and choose **…** › **Add to favorites**. Click **Starred** (or **Remove from
+  favorites**) to remove it.
+- **Favorites** lists your starred artifacts. **Recently opened** lists the
+  last ones you opened, newest first.
+
+Both lists are personal. They follow you to other devices and nobody else
+sees them. **Favorites** and **Recently opened** leave out empty, test and
+archived items, except a blank item you created yourself.
+
+## Troubleshooting
+
+| You see | Why | What to do |
+|---|---|---|
+| A project does not open | Projects are turned off for this workspace | Ask a workspace owner or admin to run `crewship feature-flag enable artifact_projects` |
+| The **New artifact** menu shows a kind as **Off**, or lacks it | That kind's build flag or workspace switch is off, or you can't create artifacts | See the table at the top of this page |
+| **This artifact isn't available** | The artifact was archived, or you are not allowed to see that version | Ask the owner to share it with you |
+| **Saving is paused** | The history or a single version reached its limit | Ask an agent to make the artifact smaller, or save a copy |
+
+## Related
+
+- [Pages](/guides/pages): panel Pages that crews keep filled
+- [Docs history and compare](/guides/document-history-review):
+  history for the separate Docs backend
+- [Native Word and Sheet editing](/guides/artifacts/word-and-sheet):
+  Craft custody, confirmed saves and recovery
+- [feature-flag](/cli/feature-flag): enable workspace flags
+
+
+## Publish a Library and pin it in other projects
+
+A Design System artifact is the Library. Saving a version does not change any
+other project: the Library's **owner** chooses the published version with
+`crewship page artifact library publish <slug> --version <n>`. Editors keep
+saving draft versions; they do not publish.
+
+A project that uses the Library keeps its own copy of the published
+`design-system.json`, made with `crewship page artifact pin set`. The copy is a
+record the project owns:
+
+- restoring or editing the Library never changes it;
+- deleting the Library, or losing your access to it, keeps the copy;
+- losing access does block the next update;
+- everyone who can read the project can read the copy (tokens, Library name,
+  and the font and licence files the pin carries), even without access to the
+  Library, and the copy survives unsharing the Library. Pin only what all of
+  the project's readers may see.
+
+### What a pin carries
+
+Tokens are closed literals (hex colours, pixels, plain font-family names), so
+they cannot reference other files. Besides `design-system.json`, a pin carries
+the Library's **font files** and the **licence files** that let them travel:
+
+- Store a font in the Library as a text file with a font extension
+  (`.woff2`, `.woff`, `.ttf`, `.otf`) whose content is a base64 data URL,
+  for example `data:font/woff2;base64,d09GMg…`. The bytes must start like the
+  format the extension names.
+- An optional `fonts.json` names each font's family, weight and style, and may
+  give its licence as an SPDX id:
+
+  ```json
+  {"schema_version": 1, "fonts": [
+    {"file": "fonts/Inter-Regular.woff2", "family": "Inter", "weight": 400, "style": "normal"},
+    {"file": "fonts/Brand.woff2", "family": "Brand", "license": "LicenseRef-Proprietary"}
+  ]}
+  ```
+
+- A font is copied only with a redistributable licence:
+  - an explicit `license` in `fonts.json` of `OFL-1.1`, `OFL-1.0`,
+    `Apache-2.0`, `MIT`, `UFL-1.0`, `CC0-1.0`, `Bitstream-Vera` or
+    `BSD-3-Clause` (any other id keeps the font out, whatever licence files
+    say);
+  - without one, a `LICENSE`, `OFL` or `COPYING` file **next to the font**
+    titled with the SIL Open Font License 1.1, Apache License 2.0, the Ubuntu
+    Font Licence 1.0, the MIT License or CC0 1.0 Universal;
+  - without either, a licence file at the **Library root** only when it is a
+    font licence (OFL or UFL). A root MIT or Apache `LICENSE` usually covers
+    the repository's code, so it never lets an undeclared font travel; declare
+    the font's `license` in `fonts.json` instead.
+
+  Only the licence's title line counts (for example
+  `SIL OPEN FONT LICENSE Version 1.1`), at the start of a line; a sentence that
+  merely mentions a licence, such as "not under the SIL Open Font License",
+  does not. The licence file is copied with the font.
+- A font without such a licence, over 1 MiB, or one that would take the pin
+  past 4 MiB is listed with the reason and never copied. The 4 MiB covers
+  every copied byte, the licence files included. Nothing is ever downloaded.
+
+Publishing refuses a version whose `fonts.json` or font files are invalid.
+`crewship page artifact pin files <slug>` returns the carried files, bytes in
+base64; each copy is checked against its SHA-256 whenever its bytes are read.
+The pin itself, `pin show` and `pin check` list the files without loading the
+bytes. The project's Library notice lists the fonts its pin left behind, with
+the reason.
+
+A pin made before fonts travelled with a Library holds the published version
+but no files. `pin check` then reports `dependencies_missing` together with
+`update_available`, and applying the same version copies the fonts without
+changing the tokens.
+
+### Previews render from the pin
+
+A project that pins a Library previews with its own copy, never the live
+Library, so edits, restores and publications change nothing until someone
+applies an update:
+
+- a static project preview gets the pinned default theme as CSS custom
+  properties, first in its `<head>` so the project's own styles still win:
+  `--ds-color-<name>`, `--ds-space-<name>`, `--ds-radius-<name>`,
+  `--ds-font-<name>` and `--ds-font-size-<name>`, plus an `@font-face` for each
+  copied font that `fonts.json` names. Use them as
+  `color: var(--ds-color-primary)`;
+- Slides can name pin tokens in an optional `slides-library.json` file in the
+  consumer's saved project. For example:
+  `{"schema_version":1,"background":"canvas","text_color":"ink","typography":"body"}`.
+  The first two names select color tokens; the third selects the text size,
+  weight and font family. The preview, thumbnails and Present use the resolved
+  values. A missing token or uncopied font keeps the saved styling for that
+  property. The PDF still uses the saved deck.
+
+
+Previews of interactive Apps and Apps with data do not apply the pinned theme yet.
+
+When the owner publishes a different version, `crewship page artifact pin check`
+reports **update available** with the token paths it adds, removes and changes,
+the font and licence files it adds, removes and changes, and the fonts it would
+leave behind with the reason.
+Nothing changes until someone with Edit on the project applies exactly the
+reviewed state with `pin set --version <published> --if-pinned-library <library>
+--if-pinned-version <pinned>`. Workspace administrators cannot pin a Library
+they reach only through their administrator role. Full reference:
+[CLI: Library publication and pins](/cli/artifacts#library-publication-and-pins).
+
+## Design System token preview
+
+A Design System is a Project artifact whose version includes a file named
+`design-system.json`. It uses the same versions, access rules and sharing as
+Projects. It is separate from the collaborative Design canvas and does not
+apply tokens to another artifact automatically.
+
+The read-only preview needs `NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM=true` in the
+web build, plus the Project server flag described above. For example, build from source with:
+
+```bash
+NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM=true make build
+```
+
+1. Ask an authorized agent to create a Project containing `index.html` and the
+   token file, or supply those files through `crewship page artifact create`.
+2. Open the artifact in the library. The viewer badge reads **Design System**.
+   It displays color swatches, typography samples, spacing and radius samples,
+   and optional component names and descriptions. With the Library view
+   (Design · Library), a system with more than one theme shows a theme switch
+   beside the search box: each swatch and each component preview then uses
+   that theme's values. Every swatch shows the contrast ratio of white or
+   black text on it (whichever is higher) and its WCAG 2 level (**AAA**,
+   **AA**, **AA large** or **Low**), plus the colour's usage note and, when the system has more than one
+   theme, its value in every theme. The chat artifact pane lists every
+   theme's value and usage note too. Text styles are grouped when the file names groups.
+   **Files** in the section list shows every file of the shown version with
+   its path, type and size. **View** shows a file as plain text (the first
+   64 KiB of UTF-8 text; nothing is rendered or run) and **Download** saves it under its
+   own name. The Library shows colors, typography, spacing, corner radius,
+   components, the README and component previews; it has no shadows or
+   assets section, so such files appear only under **Files**.
+3. Use the version picker to inspect retained token values you may read. The
+   owner can restore an old version as a new version and share it separately.
+   The preview has no token editor; publish a complete manifest to change it.
+
+A minimal `design-system.json` is:
+
+```json
+{
+  "schema_version": 1,
+  "name": "Harbor",
+  "colors": {"primary": "#1d4ed8"},
+  "typography": {"body": {"size": 16, "weight": 400}},
+  "spacing": {"md": 16},
+  "radii": {"sm": 4},
+  "components": [{"name": "Button", "description": "Primary action"}]
+}
+```
+
+### Themes (schema 2)
+
+Schema 2 adds themes. A schema 1 file keeps working exactly as before;
+nothing converts it, and its download is the file as stored.
+
+```json
+{
+  "schema_version": 2,
+  "name": "Harbor",
+  "themes": [{"id": "light", "name": "Light"}, {"id": "dark", "name": "Dark"}],
+  "colors": {
+    "surface": {"value": {"light": "#f4f1ea", "dark": "#0b1726"}, "usage": "Page background."},
+    "ink": {"value": {"light": "#0f1f33", "dark": "{surface}"}},
+    "accent": "#e8833a"
+  },
+  "typography": {"body": {"size": 15, "weight": 400, "group": "Text"}},
+  "spacing": {"md": 16},
+  "radii": {"sm": 4}
+}
+```
+
+- `themes` is required in schema 2: 1 to 8 entries with a unique `id` (a
+  token name) and a `name` of at most 40 characters. The first theme is the
+  default.
+- A colour is a hex value (the same in every theme), an alias such as
+  `"{surface}"`, or `{"value": {<theme id>: hex or alias}, "usage": …}`.
+  The value must name the first theme; a theme it leaves out takes the first
+  theme's value. Naming a theme that `themes` does not declare rejects the file.
+- An alias names another colour and resolves in each theme separately, up to
+  16 steps. An alias to a missing colour, or a cycle, rejects the file.
+- `usage` is plain text of at most 280 characters.
+- A text style may have a `group` of at most 40 characters.
+- Aliases, `usage`, `themes` and `group` are rejected in a schema 1 file.
+
+A file with a `schema_version` newer than this version of Crewship reads
+shows **This Design System uses format version N, which this version of
+Crewship cannot show. The file is unchanged.** instead of a partial view.
+
+### Limits
+
+The file must be at most 32 KiB and have exactly one entry in the manifest.
+`schema_version`, `colors`, `typography`, `spacing` and `radii` are required;
+`name` and `components` are optional. Unknown fields or duplicate JSON keys
+reject the whole preview. Each token group permits at most 128 entries. Token
+names start with a lowercase letter and contain only lowercase letters,
+digits and hyphens, at most 48 characters; `constructor` and `prototype`
+are reserved.
+
+Colors are literal six-digit hex values. Spacing and radii are integer pixels
+from 0 to 4096. Typography requires integer `size` from 1 to 512 and optionally
+`font_family` (a plain font-family list), `weight` (100–900 in steps of 100),
+and `line_height` (0.5–4). The optional component list holds at most 64 uniquely
+named entries with plain-text names up to 80 characters and descriptions up
+to 280. Tokens cannot contain CSS expressions, markup or URLs.
+
+An invalid file shows **This Design System file is invalid or uses an
+unsupported format.** Saving a Project does not validate this preview format:
+correct the token file and publish a new complete version. With the preview
+flag off it remains a normal Project. A Slides manifest takes precedence over
+the Design System preview; keep these formats in separate artifacts.

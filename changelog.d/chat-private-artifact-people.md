@@ -1,0 +1,1 @@
+- **Adding a person no longer locks a chat that was used for a private artifact.** `crewship chat participants add` and the matching API call turned such a chat into a group, and then nobody could open it, not even its author. The request is now refused with a clear message, and nothing in the chat changes.

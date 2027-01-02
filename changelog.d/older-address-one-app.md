@@ -1,0 +1,1 @@
+- **An App opened from an older link was drawn twice.** `/artifacts/<slug>` changed to the address with the ID by a navigation, which threw the open App away with a click or a place in it. Only the address changes now and the App stays.

@@ -1,0 +1,1 @@
+- Provisioning cancels stalled command attachments and bounds captured output. Scratch cleanup can still remove its temporary container when the stop request stalls.

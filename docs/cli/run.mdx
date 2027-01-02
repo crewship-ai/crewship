@@ -1,0 +1,471 @@
+---
+title: "Run"
+description: "Run an agent with a prompt, stream the response, optionally hop into an interactive REPL."
+icon: "play"
+stability: stable
+tag: Stable
+---
+
+# crewship run
+
+`run` invokes a named agent and streams its response over WebSocket. Unlike `ask`, the agent slug is positional (no `default-agent` fallback) and the command supports interactive sessions, follow-ups on an existing chat, and shell-friendly streaming. Defined in `cmd/crewship/cmd_run.go`.
+
+```bash
+crewship run <agent-slug> [prompt] [flags]
+crewship run list --view running_agents [--limit <size>]
+crewship run list [--status <status>] [--agent <slug-or-id>] [--mission <id-or-identifier>] [--trigger <type>] [--tag <tag>] [--limit <size>] [--page <number>]
+crewship run insights
+```
+
+Each invocation creates a new chat by default (origin=`CLI`, so the web UI sidebar tags it). Pass `--chat <chat-id>` to continue an existing thread. Auth: `crewship login` plus workspace context. Both checks are skipped in `--dry-run` / `--estimate` offline modes.
+
+## Subcommands
+
+| Command | Purpose |
+| --- | --- |
+| `run <agent-slug> [prompt]` | Start (or continue) a streamed run. |
+| `run list` | List recent runs across every agent in the workspace (`GET /api/v1/runs`). |
+| `run get <run-id>` | One run in detail, including session provenance (`GET /api/v1/runs/{id}`). |
+| `run insights` | Fleet-ops snapshot over a window — outcome split, duration percentiles, and breakdowns by trigger/crew/model across the workspace's **ad-hoc agent runs** (`GET /api/v1/runs/insights`). Routine runs are listed by `run list` but not aggregated here. |
+
+### Session provenance
+
+`run get` answers the questions a run record could not answer before: **which CLI binary served this run, on which credential, and did everything it was configured with actually load.** The values are ground truth from the CLI's own session-init event, not from what Crewship asked for.
+
+```
+$ crewship run get msg_1786552750441963636_4bd885e80dc9485e
+ID:               msg_1786552750441963636_4bd885e80dc9485e
+Status:           COMPLETED
+Kind:             agent
+Agent:            riley
+Model:            claude-haiku-4-5
+CLI version:      2.1.204
+Auth source:      ANTHROPIC_API_KEY
+Permission mode:  bypassPermissions
+Session:          sess-9f1c
+MCP skipped:      crewship-memory (invalid_config)
+Tools denied:     Bash ×39, Write
+```
+
+| Field | Why it is there |
+| --- | --- |
+| `CLI version` | Agent containers install the CLI from a devcontainer feature, i.e. **latest**, while the adapter is validated against a pinned version. Without this, the two drift with nothing to point at. |
+| `Auth source` | Which auth path resolved — i.e. whether the credential Crewship mounted is the one in use. Reported from a closed set; anything unrecognised reads `other` rather than being stored verbatim. |
+| `Permission mode` | Confirms the permission flags took effect. |
+| `MCP skipped` | **A finding, not a label.** A `--mcp-config` entry that fails validation is skipped and the run continues, exiting 0 — an agent that lost its memory server this way looks perfectly healthy. `run list` flags it under the table for the same reason. |
+| `Tools denied` | Tools the CLI refused to let the agent use. Without it, a blocked run reads as one that *chose* not to act, sending you after a prompt problem instead of a permission rule. Tool names only — the denied input is arbitrary agent-generated text and never reaches the run record. A `×N` suffix is how many times that tool was refused: one refusal is an agent that tried, forty is an agent hammering a wall. |
+
+Both lists are deduplicated, bounded, and honest about what they could not read:
+
+- **A shortfall line.** `… and 2 more the CLI reported in a shape this record could not identify` means the CLI named more than the record can show. The alarm is never dropped for want of a readable name — a partial list that reads as complete is worse than one that admits it is partial.
+- **`(list capped)`** means the run hit the per-list bound. Only a run in real trouble reaches it — an agent retrying a denied tool in a loop, or an `--mcp-config` where most entries fail validation.
+- **`unrecognized_shape`** as a name means the CLI reported the field in a shape this build does not enumerate. The report is still surfaced, because whether a session was degraded is decided by the CLI having reported it, never by our being able to parse it.
+
+The same rule holds on every surface: the chat card, the `run.session_init` journal entry and this view all treat presence as the signal.
+
+Fields are omitted entirely when unknown (older runs, and non-Claude adapters, which report none of this) — absence means "never reported", not "empty".
+
+The same provenance is recorded twice more: as a `run.session_init` journal entry at session start (`crewship journal --type run.session_init`, severity `error` when a server was skipped), and, only when an MCP server was skipped, on a warning line in the chat while the run is live (its card carries the start details). The journal entry and the run record are the durable copies — the chat line is live-stream only.
+
+## Update one existing Document
+
+With Docs enabled, read your saved personal Document with
+`crewship doc read @<page-id> --format json`. Copy its schema, revision and
+generation into a target file, using the immutable Page ID. With `"schema": 3`
+(a Document created before schema 4 became the default) the run edits directly;
+with `"schema": 4`, `"schema": 5` or `"schema": 6` (the document's own schema) it can only
+propose changes, which you accept or reject (see
+[Proposing on a schema 4, 5 or 6 document](/cli/doc#proposing-on-a-schema-4-5-or-6-document)):
+
+```json
+{"submission_id":"introduction-pass-1","page_id":"<page-id>","schema":3,"rev":7,"generation":2}
+```
+
+```bash
+crewship run ada --chat <chat-id> --document-target target.json "Rewrite the introduction and preserve the rest"
+```
+
+The file is a closed JSON object of at most 1024 bytes. The server checks your
+current authority and retains this explicit purpose before admitting the run.
+Only your own native personal Document in your own private chat is supported;
+shared, folder, crew and application targets require a different workflow.
+The Document retains its existing private audience, including workspace owners.
+Interactive, plan and restricted runs cannot use this flag. Ordinary follow-up
+text and Page context do not authorize an update.
+
+A stale revision or revoked permission stops the edit. Keep the original target
+packet when investigating an uncertain result; check the saved Document before
+starting another run. Reopen its Latest panel to see the saved revision. The
+browser composer’s targeted Update action is not enabled by this CLI slice.
+
+## Start one artifact task
+
+An artifact comment queued with **Send to agent** (or `page artifact comment
+--send-to-agent`) stays `pending` until the artifact's source chat receives a
+message carrying its explicit purpose. `--artifact-target` sends that message
+from the CLI. The file is a closed JSON object of at most 2048 bytes:
+
+```json
+{"submission_id":"artifact-comment-<comment-id>","page_id":"<page-id>","comment_id":"<comment-id>","base_version":3}
+```
+
+Add `"kind":"design"` for a Design comment. For a new artifact from a
+description ("Describe it"), send `{"submission_id":"<unique-id>"}` alone.
+
+```bash
+crewship run ada --chat <source-chat-id> --artifact-target target.json "Apply the queued comment"
+```
+
+The server binds the purpose to your stored message and current credential. Chat
+delivery requires a browser session or an unrestricted CLI token. It refuses any
+other chat, page, version or comment. Unknown fields, a comment without a page, or a non-positive base are
+refused before anything is sent (exit `2`). Interactive, plan and restricted runs
+cannot use this flag. `page artifact comment --send-to-agent --wait` builds this
+packet for you.
+
+## Flags
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `-p`, `--prompt <text>` | (unset) | Prompt text, `@path` to read a file, or `@-` for stdin. |
+| `--interactive` | `false` | Drop into a REPL after the first prompt. Ctrl-D exits, Ctrl-C cancels the current turn. |
+| `--project-file-version <version-id>` | (unset) | Explicit immutable project input for a restricted native run; repeat up to 16 times. Trusted runs reject this selection. |
+| `--chat <chat-id>` | (unset) | Continue an existing chat instead of creating one. |
+| `--document-target <file>` | (unset) | Explicit original Document target for one trusted, non-interactive update in an existing private chat. |
+| `--artifact-target <file>` | (unset) | Explicit artifact purpose (`artifact_project_intent`) for one trusted, non-interactive message in the artifact's source chat. Mutually exclusive with `--document-target`. |
+| `--no-stream` | `false` | Wait for completion and print the final text only. |
+| `--wait` | `false` | Alias for `--no-stream` — same spelling as `crewship pipeline run --wait` / `crewship hire --wait` / `crewship mission start --wait`, for scripts that want one consistent "block until done" flag across commands. |
+| `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = no explicit chat limit). |
+| `-q`, `--quiet` | `false` | Suppress `[agent: …]` / `[thinking]` / `[done]` stderr chatter. |
+| `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). With `--queue-if-busy` it also bounds the wait in the queue. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy`, then wait for its answer. See [Queue when the agent is busy](#queue-when-the-agent-is-busy). Not with `--interactive`. |
+| `--client-message-id <id>` | — | Your own id for this message (1–128 letters, digits, `.` `_` `:` `-`), with `--chat`. Running the command again with the same id never runs the message twice. See [Retry without running twice](#retry-without-running-twice). Not with `--interactive`. |
+| `--with-git-diff` | `false` | Append `git diff` as context. |
+| `--with-git-staged` | `false` | Append `git diff --staged`. |
+| `--with-git-log` | `false` | Append the last 20 commits. |
+| `--with-git-status` | `false` | Append `git status -s`. |
+| `--with-file <path>` | (unset) | Append file contents. Repeatable. |
+| `--with-cmd <shell>` | (unset) | Append the stdout of a shell command. Repeatable. |
+| `--paste` | `false` | Append the system clipboard (`pbpaste` / `wl-paste` / `xclip` / `xsel`). |
+| `--stdin` | `false` | Read stdin to EOF and append it as context after the prompt. Without it, stdin is read only when no prompt is given. |
+| `--dry-run` | `false` | Print the assembled prompt and exit. No auth, no server. |
+| `--estimate` | `false` | Print token-count + cost estimate and exit. |
+| `--markdown` | `false` | Force markdown ANSI styling. |
+| `--no-markdown` | `false` | Disable markdown ANSI styling. |
+| `--save <path>` | (unset) | Tee the agent's text (no ANSI) to `path` via an atomic tempfile — committed on a clean `done`, discarded on error. |
+| `--plan` | `false` | Request a step-by-step plan through the prompt; tools remain available. |
+| `--effort <level>` | (unset) | Reasoning effort: `minimal|low|medium|high|xhigh`. |
+| `--show-thinking` | `false` | Surface reasoning blocks on stdout (un-truncated). |
+| `--attach <file>` | (unset) | Upload a file into the chat and name it in the message, exactly as the web composer does. Repeatable. A message may consist of attachments alone. |
+| `--page <slug>` | (unset) | Attach a Page as context (`page_context`). The server checks that you and the agent can read it and appends its snapshot. Not with `--interactive` or `--create-document`. |
+| `--artifact <page>` | (unset) | Attach an artifact as a reference (`metadata.artifact_refs`). Takes a page slug, or `@<page id>`; the CLI reads the page and sends its id. Repeatable, at most 10. Only takes effect where the workspace has `artifact_agent_access_modes` on (otherwise the server ignores it); the server checks each page as you read it as an ordinary member and refuses an unavailable one with `an attached artifact is not available`. Refused client-side (exit 2) with an empty value, one over 128 characters or containing `/` or a control character, more than 10, or `--page`, `--create-document`, `--ask-form`, `--document-target` or `--interactive`. |
+| `--ask-form <form-id>` | (unset) | Submit one of the agent's ask forms into an existing `--chat`, answered with `--var`. The form's rendered message is the text; do not pass a prompt. |
+| `--var <name=value>` | (unset) | With `--ask-form`: answer one field. Repeat for more fields; repeat a name for a multi-value. A `file`/`photo` field takes a local path, which is uploaded. A money field `amount` takes its currency as `amount_currency`. |
+| `--create-document` | `false` | Ask the agent to create a new private Document from this message — the composer's "Create document" intent. The server accepts it only in a private chat with a trusted human sender and the feature enabled. |
+
+Stdin is read in exactly two cases. With no prompt argument and no `--prompt`, piped stdin is read to EOF and becomes the prompt (`echo hi | crewship run mia`). With a prompt given, stdin is appended as context only when you pass `--stdin` (`git diff | crewship run mia --stdin "review"`). Otherwise stdin is never touched, so a harness, CI step or cron job whose stdin is a pipe nobody closes cannot hang the command; when stdin is a pipe or a file the CLI prints a one-line `[stdin not read …]` hint on stderr.
+
+## Examples
+
+### Run an agent
+
+```bash
+crewship run daniel "Create a REST API for the orders service"
+```
+
+### Read the prompt from a file
+
+```bash
+crewship run daniel --prompt @task.txt
+crewship run daniel --prompt @-          # stdin
+```
+
+### Continue an existing chat
+
+```bash
+crewship run daniel --chat c_abc123 "follow-up: now write the integration test"
+```
+
+`--chat` skips the `POST /api/v1/agents/{id}/chats` step and sends the prompt straight to the existing session over `agent:{agentId}` WS.
+
+### Stdin as context
+
+```bash
+cat issue.md | crewship run daniel --stdin "fix this bug"
+git diff | crewship run code-review --stdin "review" --with-git-status
+```
+
+### Interactive REPL
+
+```bash
+crewship run daniel --interactive
+# [agent: daniel] Ready. Type your message (Ctrl+D to exit):
+#
+# > help me design the migration
+# ...response streams...
+# > now write it
+```
+
+Ctrl-C cancels the current turn (sends a `cancel` message over WS) without killing the REPL. A second Ctrl-C exits.
+
+### Cancel-friendly streaming
+
+```bash
+crewship run daniel "long-running task"
+# Ctrl-C or SIGTERM → sends cancel and prints "[stopping…]"
+# "[cancelled]" appears only when the run's own terminal event confirms it
+# A second Ctrl-C/SIGTERM exits the process immediately
+```
+
+SIGTERM is handled like Ctrl-C, so `timeout 10m crewship run …`, a CI runner
+or a supervisor stops the run server-side instead of orphaning it. A confirmed
+stop exits 0 with whatever output arrived. If no confirmation arrives within
+30 seconds, or the connection is lost first, the command exits non-zero: the
+agent may still be working. To stop a run from another terminal, use
+[`crewship chat stop`](/cli/chat).
+
+### Queue when the agent is busy
+
+```bash
+crewship run daniel --chat c_abc123 --queue-if-busy "and then check the tests"
+# [queued] the agent is busy; your message waits in the queue (position 1) …
+# [running] your queued message is running now
+# … the answer streams as usual
+```
+
+By default a message sent while the agent is still working bounces with
+`agent_busy` and exits non-zero. With `--queue-if-busy` the send carries
+`queue_if_busy`; a busy agent answers with a private `message_queued` frame and
+the message waits in the chat's queue. The command keeps the connection open,
+skips the frames of the run that is still going, and prints the answer once its
+own queued message runs. When the agent is free the message runs at once, as
+without the flag.
+
+While the message waits, Ctrl-C, SIGTERM or `--timeout` end the wait, not the
+message: it stays queued, the command exits non-zero and says how to remove it
+(`crewship chat queue remove <chat-id> <item-id>`) or follow it
+(`crewship chat stream <chat-id>`). Ctrl-C sends no stop then; once the queued
+message is running, Ctrl-C stops it like any run. If the message leaves the
+queue without running (someone removed it), the command exits non-zero. A
+paused queue is reported with the `crewship chat queue send-now` command that
+resumes it. Restricted chats have no queue and reject the flag.
+
+### Retry without running twice
+
+```bash
+crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check the deploy"
+# the connection drops before the answer; run the same command again:
+crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check the deploy"
+# [already accepted] this message was sent earlier (message msg_…); nothing ran again. …
+```
+
+The server accepts a `--client-message-id` at most once per chat and person
+and remembers it for at least 30 days, also after the message ran and across a
+restart. A repeat starts nothing: when the first send is saved (it ran, runs
+now, or was kept as not run) the command says so and exits `0` without
+streaming (follow the chat with `crewship chat stream <chat-id>`); when it
+still waits in the queue, the command waits for that queued message like
+`--queue-if-busy`; when it was removed from the queue before it ran, the
+command exits non-zero. Use a new id for every new message. The flag needs
+`--chat`: an id is remembered per chat. Combine it with `--queue-if-busy` to
+queue the first send when the agent is busy.
+
+### Attach files, a Page or a form
+
+```bash
+# Files: uploaded into the chat, then named in the message
+crewship run daniel --chat c_abc123 --attach ./trace.log --attach ./screenshot.png "what broke?"
+
+# A Page as context (the server snapshots it)
+crewship run daniel --chat c_abc123 --page fleet "summarise this page"
+
+# Artifacts as references the run may read (workspace flag artifact_agent_access_modes)
+crewship run daniel --artifact fleet --artifact @pg_9f3a "compare these two"
+
+# An ask form, answered from the command line
+crewship run lucy --chat c_abc123 --ask-form receipt \
+  --var supplier=Vodafone --var amount=1249 --var amount_currency=CZK --var document=./IMG_4821.heic
+```
+
+Attachments use the web composer's exact wording — `I've attached a file to this
+message. The path is relative to your working directory:` followed by
+`- attachments/<chat-id>/<file>` lines. An ask form is rendered with the same
+renderer the server uses and carries the `ask_submission` envelope; the server
+re-renders it and refuses a submission whose text does not match. `run` prints
+`[form delivered]` when the server confirms it saved the submission, and exits
+non-zero with the refusal (`[form refused] …`) otherwise. Preview a form's
+message first with `crewship agent ask-preview`.
+
+### Save the answer to disk
+
+```bash
+crewship run daniel "generate ADR for sidecar isolation" --save adr.md
+```
+
+Saved bytes are sanitised — any ANSI / OSC sequences a tool result emitted are stripped before they hit the file, so `cat adr.md` is safe.
+
+### List recent runs
+
+The command shows one page at a time, starting at page 1. The server defaults
+to 50 runs per page. Use `crewship run list --page 2` for the next page.
+The `--page` flag accepts integers from 1 to 1,000,000. Set `--limit` to
+choose the page size (1–100). Keep the same filters and page size when
+requesting subsequent pages.
+
+Use `crewship run list --view running_agents --limit 10` to see running agent
+runs only. This view has a fixed selection and accepts neither list filters
+nor `--page`, including an explicit `--page 1`.
+
+With `--format json`, `run list` still returns an array. Both `run list` and
+`run get` preserve `mission_id`, `mission_identifier`, `crew_slug`, `pipeline_slug`
+and `pipeline_status` when the server supplies them. Older runs can omit them.
+
+For the regular list, the server applies all supplied filters before pagination.
+
+| Flag | Match |
+|------|-------|
+| `--status` | `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `TIMEOUT`. The CLI uppercases the value. |
+| `--agent` | Agent slug or ID. |
+| `--mission` | Mission ID or issue identifier such as `ENG-4`. The command fails if the mission cannot be found in this workspace. |
+| `--trigger` | Exact trigger type, including case. |
+| `--tag` | One exact value in the run's `metadata.tags` array. |
+
+```bash
+crewship run list --agent viktor --status failed --limit 10 --page 2 --format json
+crewship run list --mission ENG-4 --trigger MANUAL --tag 'release candidate'
+```
+
+```bash
+crewship run list
+# ID                AGENT      STATUS     KIND      TRIGGER  CREATED              FINISHED
+# r_xxxxxxx         daniel     COMPLETED  agent     CLI      2026-05-19 14:02     2026-05-19 14:04
+# r_yyyyyyy         viktor     RUNNING    agent     CLI      2026-05-19 14:18     -
+# run_zzzzzzz       viktor     COMPLETED  pipeline           2026-05-19 13:00     2026-05-19 13:01
+```
+
+`KIND` says which engine produced the row: `agent` for an ad-hoc agent/chat run,
+`pipeline` for a routine run (#2284). A routine run's `TRIGGER` cell is empty —
+the pipeline engine does not populate it — so the column is how a script tells
+the two apart without guessing. `run get` shows the same value as its `Kind:`
+row.
+
+Use `--format json` for piping (`crewship run list --format json | jq '.[] | select(.status=="FAILED")'`).
+
+#### When a `RUNNING` row ends without a result
+
+A run stays `RUNNING` while its process may still be alive. The server ends it
+on its own, with the reason in the terminal entry's `reason`, once nothing can
+be executing it any more:
+
+| Reason | Status | When |
+|---|---|---|
+| `detached_exec_confirmed_gone` | `FAILED` | The agent outlived its step or run timeout, ignored the stop, and the server later confirmed its runtime gone. No exit result survived, so the run is failed rather than completed. The agent is admitted again at the same moment. |
+| `confirmed_runtime_stop` | `CANCELLED` | The run was stopped (agent stop, caller cancellation) and its runtime took longer to end than the stop waited; the server recorded it once the runtime was confirmed gone. |
+| `agent_deleted` | `CANCELLED` | The run's agent was deleted, the run started more than 10 minutes ago, and no runtime record of that agent is still open or waiting for its own history. Checked every 5 minutes. |
+| `recovered_runtime_absent` / `server_restart` | `CANCELLED` | A recovered run whose runtime vanished, or a server restart (unchanged). |
+
+A run owned by durable work (an assignment, webhook or schedule attempt) keeps
+its own outcome; these passes never overwrite it. Its `agent.run.*` audit row
+still records how the runtime ended, which can differ from the outcome the work
+ledger settles. When the server cannot tell
+whether a runtime is gone, the run stays `RUNNING` and the agent stays busy
+rather than reporting an outcome nobody confirmed. For a tmux run whose server
+has exited, "gone" needs no tmux process in the container and an empty process
+group for the run's pane, so a background child that ignored the hangup keeps
+the run open. A tmux client failing for another reason, a `/proc` that hides
+other users' processes, or a missing pane identity also keep it open.
+
+### Fleet-ops insights
+
+```bash
+crewship run insights
+crewship run insights --window 7d
+crewship run insights --crew backend
+crewship run insights --agent viktor --window 30d --format json
+```
+
+`run insights` aggregates the workspace's **ad-hoc agent runs** — chat, CLI,
+webhook and cron invocations of an agent — over a window into an ops snapshot:
+success/fail split, duration percentiles (p50/p95), and breakdowns by trigger,
+crew, and model. Routine runs are **not** counted: `run list` reads both engines
+(#2284), but the insights aggregate and the `stats` tiles were deliberately left
+ad-hoc-only, so a workspace that only runs routines reports `No runs in this
+window` here. Backed by `GET /api/v1/runs/insights?window=<w>`.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--window <w>` | `24h` | Aggregation window — one of `24h`, `7d`, `30d`. |
+| `--agent <slug-or-id>` | — | Only this agent's runs. Resolved to an id before the request; an unknown agent is refused with a `Did you mean` hint rather than answered with an empty snapshot. Sent as `agent_id`. |
+| `--crew <slug-or-id>` | — | Only this crew's runs. Resolved to an id before the request; an unknown crew is refused with a plain `crew not found` (no near-match hint). Sent as `crew_id`. Combines with `--agent` (AND). |
+
+The scope is applied **before** the aggregate is computed, so totals,
+percentiles and every breakdown describe that agent or crew alone — not a
+workspace-wide snapshot with one section filtered.
+
+Honours the global `--format json` / `--format yaml` / `--format ndjson` for
+scripting; the default is a human-readable table.
+
+## Streaming protocol
+
+`run` subscribes to `session:{chatId}` and posts via `agent:{agentId}`. Event types it renders:
+
+| Event | Where it goes | Visible |
+| --- | --- | --- |
+| `text` | stdout (sanitised; markdown-styled if enabled) | always |
+| `thinking` | stderr (truncated) or stdout (`--show-thinking`) | unless `--quiet` |
+| `tool_call` | stderr, `[tool] …` | unless `--quiet` |
+| `tool_result` | stderr, `[result] …` | `--verbose` only |
+| `status` | stderr, `[status] …` | unless `--quiet` |
+| `error` | stderr, `[error] …`; exit non-zero | always |
+| `agent_busy` | stderr, `[busy] …` (or `[server full] …` when `metadata.code` is `server_capacity`); exit `9` | always |
+| `crew_provisioning` | stderr, `[building] …`; keeps waiting | unless `--quiet` |
+| `result` | stderr, `[summary] $0.0123 · 1200 in / 340 out tokens · 2 turns` | unless `--quiet` |
+| `user_message` | stderr, `[form delivered]` when it confirms an `--ask-form` submission; otherwise not shown | unless `--quiet` |
+| `ask_submission_error` | stderr, `[form refused] …`; exit non-zero | always |
+| `assignment_*`, `escalation_*`, `peer_query_*`, `port_expose_created`, `system`, `image` | stderr, one line each (`[delegated] …`, `[escalation] …`) | unless `--quiet` |
+| `done` | stderr, `[done]` (or `[cancelled]` after a stop); commit `--save` tempfile | unless `--quiet` |
+
+An agent runs one message at a time. A send that arrives while the agent
+already has a live run is bounced with `agent_busy` and no `done` follows it —
+that frame ends the exchange. `run` reports it and exits non-zero rather than
+waiting, so retry once the live run finishes. When the agent was free but the
+server had no run place left (`max_concurrent_runs` or the crew limit), the
+same frame carries `metadata.code: server_capacity`; `run` prints
+`[server full]` and exits `9` as well. With `--queue-if-busy` the message is
+queued in both cases.
+
+When the crew's environment image has to be built first — a new crew, or a
+cache image that was removed — the send gets `crew_provisioning` followed by a
+`done`. That `done` only closes the deferral: the server replays the message
+on the same session once the build finishes, and `run` keeps waiting for that
+run's own answer and `done`. A `crew_provisioning` with status `failed` means
+the build never started; `run` exits non-zero instead of waiting. Its
+`metadata.reason` is `environment_missing` when the crew's selected image is no
+longer on the server: rebuild it with [`crewship crew rebuild`](/cli/crew#crewship-crew-rebuild),
+then send the message again.
+
+Chat sends bounce; assignment dispatches do not. A dispatch that loses the same
+per-agent lock — an `/assign` or an `@mention` of a busy agent — is queued
+behind the live run with `queued_reason: agent_busy` and drained by the
+completion pump instead. Prefer that route when you want work to wait its turn
+rather than be rejected.
+
+A dropped WebSocket connection mid-run exits non-zero, also with `--no-stream`, which prints the part of the reply that arrived, so wrapping scripts (`crewship run x "y" || alert`) catch it.
+
+## Common errors
+
+- **`prompt is required (provide as argument, --prompt flag, or use --interactive)`** — every path requires content unless you're starting a REPL.
+- **`ws read: ...`** — the WebSocket dropped before `done`. Most often a server restart.
+- **`connection closed before the reply was complete: ...`** — the same with `--no-stream`. The part of the reply that arrived is printed, and `--save` writes no file.
+- **`agent error: <message>`** — the model or a tool returned a hard error event. The exit code is non-zero and the message is sanitised before display.
+- **`agent busy: <message>`** — the agent already had a live run, so this message was rejected and never reached it. Nothing ran and nothing was persisted; send it again once the agent is free. Exits `9`, so a script can tell it from a failed run.
+- **`server at capacity: <message>`** — the agent was free, but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), so the message did not run. In a private chat it is kept as not run. Try again in a moment, or pass `--queue-if-busy` to wait in the queue. Exits `9`, like a busy agent.
+- **`environment build failed to start: <message>`** — the crew needed a new environment image and the build could not be queued. Nothing ran; fix the cause shown and send again.
+- **`save commit: ...`** — `--save` tempfile couldn't be atomically renamed (disk full, permission denied). Reported separately from a stream error so neither one masks the other.
+
+## See also
+
+- [`crewship ask`](/cli/ask) — one-shot variant with default-agent resolution.
+- [`crewship chat`](/cli/chat) — re-read the chat after the run.
+- [`crewship agent`](/cli/agent) — manage agents, including `stop` and `logs`.
+- [Runs API](/api-reference/runs) — `GET /api/v1/runs`.
