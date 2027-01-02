@@ -806,6 +806,11 @@ func (s *Server) Shutdown() error {
 		s.logger.Warn("Sheet engine sessions did not close in time")
 	}
 
+	if s.apiRouter != nil {
+		if assign := s.apiRouter.Assignments(); assign != nil {
+			assign.StopWaiting()
+		}
+	}
 	var firstErr error
 	if s.managedServer != nil {
 		firstErr = s.managedServer.Shutdown(ctx)
