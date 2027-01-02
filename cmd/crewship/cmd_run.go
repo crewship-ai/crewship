@@ -376,10 +376,23 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 		if err != nil {
 			return err
 		}
-		stop, detach := installRunStop(ws, chatID)
-		defer detach()
-		activeRunStop = stop
-		return streamEvents(src, quiet, md, save)
+		for {
+			stop, detach := installRunStop(ws, chatID)
+			activeRunStop = stop
+			err := streamEvents(src, quiet, md, save)
+			detach()
+			var kept *keptWaiting
+			if !errors.As(err, &kept) {
+				return err
+			}
+			activeRunStop = nil
+			if stop.wasRequested() {
+				return &queuedWaitError{ChatID: chatID, MessageID: kept.MessageID, Reason: "interrupted"}
+			}
+			if src, err = qw.awaitKept(kept); err != nil {
+				return err
+			}
+		}
 	}
 
 	// SIGINT/SIGTERM: the first asks the server to stop the run and keeps
@@ -415,10 +428,11 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 
 	var src chatEventSource = ws
 	var stop *runStop
+	var qw *queueWait
 	if runQueueIfBusy || runClientMessageID != "" || runExistingChat {
 		// The stop handler waits for the queued message's own turn
 		// (run_queue.go).
-		qw := newQueueWait(ws, chatID, runQueueTimeout, quiet)
+		qw = newQueueWait(ws, chatID, runQueueTimeout, quiet)
 		defer qw.close()
 		if err := sendRunMessageWithExtras(ws, "agent:"+agentID, chatID, prompt, maxTurns, targets...); err != nil {
 			return fmt.Errorf("send message: %w", err)
@@ -431,9 +445,6 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 			return err
 		}
 		src = turn
-		s, detach := installRunStop(ws, chatID)
-		defer detach()
-		stop = s
 	} else {
 		s, detach := installRunStop(ws, chatID)
 		defer detach()
@@ -454,7 +465,28 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	if !quiet {
 		onBuild = printBuildProgress
 	}
-	res := collectAgentStreamWithProgress(src, 0, onBuild, stop)
+	var res collectResult
+	for {
+		detach := func() {}
+		if qw != nil {
+			stop, detach = installRunStop(ws, chatID)
+		}
+		res = collectAgentStreamWithProgress(src, 0, onBuild, stop)
+		detach()
+		if res.Kept == nil || qw == nil {
+			break
+		}
+		if stop.wasRequested() {
+			return &queuedWaitError{ChatID: chatID, MessageID: res.Kept.MessageID, Reason: "interrupted"}
+		}
+		var err error
+		if src, err = qw.awaitKept(res.Kept); err != nil {
+			return err
+		}
+	}
+	if res.Kept != nil {
+		return res.Kept
+	}
 	if !res.Cancelled && (res.StopEndedUnconfirmed || stop.endedUnconfirmed()) {
 		// The run is over, but the server never confirmed that the stop
 		// ended it (an older server). Its output is printed; the outcome is
@@ -868,6 +900,9 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 			return joinErrs(busyErr)
 		case "error":
 			flush()
+			if kept, ok := keptFrame(event); ok {
+				return joinErrs(kept)
+			}
 			// Don't commit save — defer Close in the caller discards the
 			// tempfile so an aborted run never overwrites a previous artefact.
 			// Sanitise once and reuse so both the stderr line and the

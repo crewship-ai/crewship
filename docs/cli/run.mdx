@@ -250,6 +250,13 @@ queue without running (someone removed it), the command exits non-zero. A
 paused queue is reported with the `crewship chat queue send-now` command that
 resumes it. Restricted chats have no queue and reject the flag.
 
+A message can also be saved and still have to wait: for a free run place, when
+its crew or the server is full, or for the agent's model credential, when that
+is missing once the queued message's turn comes. The command says so on a
+`[queued]` line and waits in the same way for the answer, with the same exit
+codes. Do not send the message again, it runs on its own. Take it back with
+`crewship chat stop <chat-id>`.
+
 ### Retry without running twice
 
 ```bash

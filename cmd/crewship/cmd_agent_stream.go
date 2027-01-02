@@ -30,6 +30,9 @@ type chatEventSource interface {
 type collectResult struct {
 	Text      string
 	StreamErr string
+	// Kept: the message did not run yet, it waits and runs on its own later.
+	// StreamErr holds the same text.
+	Kept      *keptWaiting
 	GotDone   bool
 	Cancelled bool
 	// StopEndedUnconfirmed: a stop was requested, a done followed, and the
@@ -170,6 +173,7 @@ func collectAgentStreamWithProgress(src chatEventSource, timeout time.Duration, 
 				// use (stderr print, returned error string) is uniformly
 				// safe and callers don't have to remember to.
 				res.StreamErr = sanitizeTerminal(event.Content)
+				res.Kept, _ = keptFrame(event)
 				res.Text = string(fullText)
 				return res
 			case "done":

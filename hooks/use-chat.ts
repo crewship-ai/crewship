@@ -2195,6 +2195,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // A known outcome stays in the thread; a toast would be gone after a moment.
     if (stopState) patchRunStatus("running", stopState)
     else if (notTaken) toast.warning("The server could not take your Stop, for example because it is restarting. The agent may still be working. Press Stop again.")
+    // The same words whether nobody's run or somebody else's goes on: the answer does not tell which.
+    else if (reason === "no_active_run") toast.warning("There was no run of yours to stop in this chat. Only the person who started a run can stop it while the agent works.")
     else toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
   }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent, patchRunStatus, setBuildWait])
 

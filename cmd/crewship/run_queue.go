@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -72,14 +73,19 @@ var queueRemovedGrace = 5 * time.Second
 // queuedWaitError ends a queued wait without an answer. The message itself
 // stays queued unless Reason is "removed".
 type queuedWaitError struct {
-	ChatID  string
-	ItemID  string
-	Reason  string // interrupted · timeout · removed · closed · undecided
-	Timeout time.Duration
-	Cause   error
+	ChatID string
+	ItemID string
+	// MessageID instead of ItemID: a saved message that waits (run_kept.go).
+	MessageID string
+	Reason    string // interrupted · timeout · removed · closed · undecided
+	Timeout   time.Duration
+	Cause     error
 }
 
 func (e *queuedWaitError) Error() string {
+	if e.MessageID != "" {
+		return e.keptText()
+	}
 	stays := fmt.Sprintf("message %s stays queued in chat %s; remove it with `crewship chat queue remove %s %s`, or follow it with `crewship chat stream %s`",
 		e.ItemID, e.ChatID, e.ChatID, e.ItemID, e.ChatID)
 	switch e.Reason {
@@ -120,6 +126,8 @@ type queueWait struct {
 	// runBegun: a run_begin on this chat arrived while the send was
 	// undecided, so the run it opened is most likely this send's own.
 	runBegun bool
+	// waited is the time earlier waits of this send took from timeout.
+	waited time.Duration
 
 	reads   chan queueRead
 	done    chan struct{}
@@ -168,12 +176,8 @@ func (w *queueWait) awaitTurn() (chatEventSource, error) {
 		defer signal.Stop(sig)
 		interrupt = sig
 	}
-	var deadline <-chan time.Time
-	if w.timeout > 0 {
-		t := time.NewTimer(w.timeout)
-		defer t.Stop()
-		deadline = t.C
-	}
+	deadline, stopDeadline := w.startWaiting()
+	defer stopDeadline()
 	var grace <-chan time.Time
 	var graceTimer *time.Timer
 	defer func() {
@@ -245,6 +249,20 @@ func (w *queueWait) awaitTurn() (chatEventSource, error) {
 			}
 			// Anything else on the channel belongs to another run.
 		}
+	}
+}
+
+// startWaiting bounds one wait by what is left of the timeout, which counts
+// only the time this send waits. done ends the count; a nil deadline never fires.
+func (w *queueWait) startWaiting() (deadline <-chan time.Time, done func()) {
+	if w.timeout <= 0 {
+		return nil, func() {}
+	}
+	began := time.Now()
+	t := time.NewTimer(w.timeout - w.waited)
+	return t.C, func() {
+		t.Stop()
+		w.waited += time.Since(began)
 	}
 }
 
@@ -462,9 +480,26 @@ type queueReplaySource struct {
 	held  []queueRead
 	reads <-chan queueRead
 	done  <-chan struct{}
+	kept  bool
 }
 
+// ReadMessage ends the source after the frame that says the message waits:
+// what follows is for awaitKept, and a reader that is a frame ahead would
+// lose it.
 func (s *queueReplaySource) ReadMessage() (*cli.WSMessage, error) {
+	if s.kept {
+		return nil, io.EOF
+	}
+	msg, err := s.read()
+	if err == nil {
+		if event, perr := cli.ParseChatEvent(msg); perr == nil {
+			_, s.kept = keptFrame(event)
+		}
+	}
+	return msg, err
+}
+
+func (s *queueReplaySource) read() (*cli.WSMessage, error) {
 	if len(s.held) > 0 {
 		r := s.held[0]
 		s.held = s.held[1:]

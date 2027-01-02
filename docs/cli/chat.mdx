@@ -742,8 +742,9 @@ sharing a chat ID does not make those tasks part of `chat stop`.
 Sends `cancel_message` over the WebSocket, the frame the chat's Stop button
 sends. Without `--wait` it returns as soon as the server has taken the stop, and
 waits at most 20 seconds for that answer. When nothing is running in the chat it
-says so and exits `0`; when a run is in progress that you cannot stop, it exits
-`1`. The server scopes a cancel to its sender: it stops a run **you** started on
+says so and exits `0`; when somebody else's run is in progress, it says that
+nothing was stopped and exits `1`. While the agent works this holds for a
+workspace OWNER or ADMIN too. The server scopes a cancel to its sender: it stops a run **you** started on
 that chat — from this terminal, another one or a browser tab. The CLI sends a
 unique request ID; the server acknowledges it (`cancel_accepted`) and answers
 with a private `cancel_result` once that exact run has ended (see the [WebSocket
