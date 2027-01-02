@@ -13,13 +13,14 @@ func TestDeniedSocketInSeparatesAccessFromAStoppedRuntime(t *testing.T) {
 	sock := func(path string) socketCandidate { return socketCandidate{path, "unix://" + path, "docker"} }
 	dial := func(path string) error {
 		switch path {
-		case "/denied.sock":
+		case "/denied.sock", "/unreadable/podman.sock":
 			return &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EACCES)}
 		case "/stopped.sock":
 			return fmt.Errorf("dial: %w", syscall.ECONNREFUSED)
 		}
 		return fmt.Errorf("dial: %w", syscall.ENOENT)
 	}
+	exists := func(path string) bool { return path == "/denied.sock" || path == "/stopped.sock" }
 	for _, tc := range []struct {
 		name, dockerHost string
 		candidates       []socketCandidate
@@ -28,11 +29,13 @@ func TestDeniedSocketInSeparatesAccessFromAStoppedRuntime(t *testing.T) {
 		{"no socket", "", []socketCandidate{sock("/absent.sock")}, ""},
 		{"stopped runtime", "", []socketCandidate{sock("/stopped.sock")}, ""},
 		{"access denied", "", []socketCandidate{sock("/absent.sock"), sock("/denied.sock")}, "/denied.sock"},
+		{"unreadable folder", "", []socketCandidate{sock("/unreadable/podman.sock")}, ""},
+		{"unreadable folder before a denied socket", "", []socketCandidate{sock("/unreadable/podman.sock"), sock("/denied.sock")}, "/denied.sock"},
 		{"configured endpoint denied", "unix:///denied.sock", nil, "/denied.sock"},
 		{"configured endpoint decides alone", "unix:///stopped.sock", []socketCandidate{sock("/denied.sock")}, ""},
 		{"remote endpoint", "tcp://docker.example:2375", []socketCandidate{sock("/denied.sock")}, ""},
 	} {
-		if got := deniedSocketIn(tc.dockerHost, tc.candidates, dial); got != tc.want {
+		if got := deniedSocketIn(tc.dockerHost, tc.candidates, exists, dial); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -64,5 +67,25 @@ func TestDeniedSocketOnARealSocket(t *testing.T) {
 	}
 	if got := DeniedSocket(t.Context()); got != want {
 		t.Fatalf("socket without rights = %q, want %q", got, want)
+	}
+}
+
+// /run/podman is readable by root only, also on a host where nothing listens
+// in it. That is a stopped or missing runtime, not a refused one.
+func TestDeniedSocketIgnoresAFolderItCannotRead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "podman")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() != 0 {
+		// Owned by this user, so take the rights away; root reads it anyway.
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(dir, "podman.sock"))
+	if got := DeniedSocket(t.Context()); got != "" {
+		t.Fatalf("a folder without a socket reported as denied: %q", got)
 	}
 }

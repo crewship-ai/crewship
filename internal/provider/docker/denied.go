@@ -14,7 +14,7 @@ import (
 // one without a runtime; the remedy is access to the socket, not starting or
 // installing anything. Ask only after Detect found no live runtime.
 func DeniedSocket(ctx context.Context) string {
-	return deniedSocketIn(os.Getenv("DOCKER_HOST"), candidateSockets(), func(path string) error {
+	return deniedSocketIn(os.Getenv("DOCKER_HOST"), candidateSockets(), pathExists, func(path string) error {
 		dialCtx, cancel := context.WithTimeout(ctx, socketPingTimeout)
 		defer cancel()
 		conn, err := (&net.Dialer{}).DialContext(dialCtx, "unix", path)
@@ -25,14 +25,16 @@ func DeniedSocket(ctx context.Context) string {
 	})
 }
 
-func deniedSocketIn(dockerHost string, candidates []socketCandidate, dial func(path string) error) string {
+func deniedSocketIn(dockerHost string, candidates []socketCandidate, exists func(path string) bool, dial func(path string) error) string {
 	if dockerHost != "" {
 		// The server uses this endpoint and no other.
 		candidates = []socketCandidate{{host: dockerHost}}
 	}
 	for _, c := range candidates {
 		path, local := strings.CutPrefix(c.host, "unix://")
-		if local && errors.Is(dial(path), fs.ErrPermission) {
+		// A folder this user may not read refuses the dial the same way, whether
+		// or not a socket is in it. Like Detect, count only a socket that is seen.
+		if local && exists(path) && errors.Is(dial(path), fs.ErrPermission) {
 			return path
 		}
 	}
