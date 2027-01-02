@@ -1,0 +1,1 @@
+- **A message sent from an App or a Design runs after a long wait.** When the crew's environment took a long time to build, the message could be refused once it was ready.
