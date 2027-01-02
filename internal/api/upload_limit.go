@@ -30,7 +30,7 @@ func withUploadLimit(store *ratelimitcfg.Store, next http.Handler) http.Handler 
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			r = r.WithContext(context.WithValue(r.Context(), uploadLimitKey{}, int64(mib)<<20))
 		}
-		if chatMultipartUpload(r) || fileSaveUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r) {
+		if chatMultipartUpload(r) || fileSaveUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r) || issueAttachmentUpload(r) {
 			n := uploadReservation(r)
 			if !reserveUpload(n) {
 				noteUploadRefusal(r, uploadRefusedBusy)
@@ -64,6 +64,24 @@ func fileSaveUpload(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// An attachment of an issue has its own fixed limit, above the one of an
+// ordinary request.
+func issueAttachmentUpload(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api/v1/crews/")
+	if !ok {
+		return false
+	}
+	crew, tail, ok := strings.Cut(rest, "/issues/")
+	if !ok || !chatUploadSegment(crew) {
+		return false
+	}
+	issue, ok := strings.CutSuffix(tail, "/attachments")
+	return ok && chatUploadSegment(issue)
 }
 
 // An authenticated upload arrives at the client's pace. The server reads every
@@ -133,6 +151,8 @@ func uploadReservation(r *http.Request) int64 {
 	most := uploadLimit(r)
 	if entryPhotoUpload(r) {
 		most = maxEntryPhotoForm
+	} else if issueAttachmentUpload(r) {
+		most = maxAttachmentBytes + maxAttachmentEnvelope
 	} else if artifactFilesUpload(r) {
 		most = maxArtifactFilesImportBytes + artifactFilesFormOverhead
 	} else if chatMultipartUpload(r) {

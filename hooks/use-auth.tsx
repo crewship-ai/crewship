@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react"
 import { forgetRoutineAttempts } from "@/lib/routine-attempts"
+import { forgetQueuedEdits } from "@/lib/queued-edit-sign-out"
 import { z } from "zod"
 import { QueryClientContext } from "@tanstack/react-query"
 import { AUTH_EVENT, AUTH_CHANNEL, broadcastSignOut, refreshAnySession } from "@/lib/api-fetch"
@@ -803,7 +804,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (!(await askSignOutAgain())) return false
       if (sessionRef.current?.user.id !== signingOutHuman || refreshGen.current !== startingGeneration) return false
     }
-    if (signingOutHuman) { forgetRoutineAttempts(signingOutHuman); sweepAskDrafts(signingOutHuman) }
+    if (signingOutHuman) { forgetRoutineAttempts(signingOutHuman); sweepAskDrafts(signingOutHuman); forgetQueuedEdits(signingOutHuman) }
     const gen = ++refreshGen.current // An older session read must not revive a signed-out writer.
     purgeOtherE2Recovery(null)
     const finalize = async (): Promise<boolean> => {
