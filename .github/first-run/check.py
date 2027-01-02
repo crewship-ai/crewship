@@ -386,7 +386,7 @@ def stop_probe(again=True):
         q = time.time(); rc, out = send('one', w, 'SAY<<NEXT>>', t=120); result('stop probe: %s answers' % h, 'NEXT' in out, '%.1fs %r' % (time.time() - q, out[-260:]))
     log('chat', repr(spoken(c)[:400]), '| state', repr(cli('chat', 'state', c, js=False)[1][-300:]))
     print('--- server log from the stop on\n' + sh("sudo journalctl -u crewship --since '%s' --no-pager -o cat | grep -vE 'ensure timings|launch timings|keeper|memory watcher' | cut -c1-520 | head -60" % since), flush=True)
-def stop_free(rescue):
+def stop_free(rescue, pause=True):
     """After an unconfirmed stop: when does the agent work again, by itself or after its crew was stopped?"""
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep 611; echo NEVER>>'))
     if wait(lambda: alive(611), 90) is None: return result('free: work started', False)
@@ -395,13 +395,30 @@ def stop_free(rescue):
         rc, out = send('one', new_chat('one'), 'SAY<<NEXT>>', t=60); ok = 'NEXT' in out; log('%.0fs after the stop: agent %s, run %s, work %s' % (time.time() - z, 'ANSWERS' if ok else 'refuses', last_run(c).get('status'), works()), '' if ok else repr(out[-200:])); return ok
     if rescue:
         answers(); q = time.time(); rc, out = cli('crew', 'stop', 'first', js=False, t=240); log('crew stop rc', rc, 'took %.0fs' % (time.time() - q), repr(out[-200:]))
-        at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None) and not works(), 120, 1); log('closed after', at); time.sleep(5)
+        at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None) and not works(), 120, 1) if pause else 'not waited for'; log('closed after', at, last_run(c).get('status'), works())
         rc, out = cli('crew', 'start', 'first', js=False, t=300); log('crew start rc', rc, repr(out[-160:])); q = time.time(); at = wait(answers, 60, 5)
-        result('free: agent works after crew stop, wait, start', at is not None, '%s s after the start' % (at if at is None else round(time.time() - q)))
+        result('free: agent works after crew stop, %s' % ('wait, start' if pause else 'start at once'), at is not None, '%s s after the start' % (at if at is None else round(time.time() - q)))
     else:
         at = wait(answers, 330, 15); result('free: agent works again by itself within 5 minutes', at is not None, '%.0fs after the stop' % (time.time() - z))
     scene('end', c, 611); log('agent', repr(cli('agent', 'get', 'one', js=False)[1][-400:]))
     print('--- server log\n' + sh("sudo journalctl -u crewship --since '-9 min' --no-pager -o cat | grep -E 'retained|nonterminal|occup|held|forced|reconcil' | grep -v 'ensure timings' | cut -c1-420 | tail -40"), flush=True)
+def held_after(kind):
+    """After a time limit or a cancelled routine: does the agent answer at once, and if not, when?"""
+    if kind == 'limit':
+        who = 'brief'; c = new_chat(who); rc, out = send(who, c, 'RUN<<sleep 611; echo NEVER>>'); log('limit: client rc', rc, repr(out[-260:]), 'run', last_run(c).get('status'))
+    else:
+        who = 'two'; p = '/tmp/r-held.json'; json.dump({'dsl_version': '1.0', 'name': 'r-held', 'description': 'cancel check', 'steps': [{'id': 'w', 'type': 'agent_run', 'agent_slug': who, 'prompt': 'RUN<<sleep 611; echo NEVER>>'}]}, open(p, 'w'))
+        log(cli('routine', 'save', '--name', 'r-held', '--definition', p, '--author-crew', 'first', '--author-agent', who, '--description', 'cancel check', '--trigger-manual', js=False)[0])
+        rc, out = cli('routine', 'run', 'r-held', '--async', js=False); m = re.search(r'(run_[A-Za-z0-9_]+|prun_[A-Za-z0-9_]+|[a-z]*run[_-][A-Za-z0-9]+)', out); rid = str(m and m.group(1))
+        if wait(lambda: alive(611), 90) is None: return result('held: work started', False, out[-200:])
+        time.sleep(3); log('cancel', cli('routine', 'cancel', rid, js=False))
+    z = time.time()
+    def answers():
+        rc, out = send(who, new_chat(who), 'SAY<<NEXT>>', t=60); ok = 'NEXT' in out; log('%.0fs after the %s: agent %s, command alive %s, work %s' % (time.time() - z, kind, 'ANSWERS' if ok else 'refuses', alive(611), works()), '' if ok else repr(out[-200:])); return ok
+    at = wait(answers, 330, 15); result('held: agent works again after the %s within 5 minutes' % kind, at is not None, '%.0fs after' % (time.time() - z)); result('held: the command ended', not alive(611))
+    if at is None:
+        cli('crew', 'stop', 'first', js=False, t=240); q = time.time(); wait(lambda: not works(), 120, 1); time.sleep(5); cli('crew', 'start', 'first', js=False, t=300); result('held: agent works after crew stop, wait, start', wait(answers, 60, 5) is not None, '%.0fs' % (time.time() - q))
+    print('--- server log\n' + sh("sudo journalctl -u crewship --since '-9 min' --no-pager -o cat | grep -E 'retained|nonterminal|occup|held|forced|reconcil|deadline' | grep -v 'timings' | cut -c1-420 | tail -30"), flush=True)
 def issue_crash():
     """A crash during an issue, with a detached process that outlives its command. Nobody stops the crew."""
     name = 'issue, crash, crew left alone'; cmd, bg_ = 97, 233; first_reply(); hosts(name + ' before', 'before.example.com')
@@ -561,5 +578,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'issuecrash': (issue_crash,), 'stopa': (first_reply, stop_probe), 'stopb': (first_reply, stop_probe), 'stopc': (first_reply, stop_probe), 'stopd': (first_reply, lambda: stop_probe(False)), 'stopnew': (first_reply, lambda: [stop_probe(), stop_probe()]), 'stopself': (first_reply, lambda: stop_free(False)), 'stoprescue': (first_reply, lambda: stop_free(True)), 'rootlessshipped': (first_reply,), 'rootlessopen': (first_reply, told_stop, tools, lambda: restart_live(False)), 'toldstop': (first_reply, told_stop), 'toldlimit': (first_reply, told_limit), 'toldroutine': (first_reply, told_routine), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'issuecrash': (issue_crash,), 'stopa': (first_reply, stop_probe), 'stopb': (first_reply, stop_probe), 'stopc': (first_reply, stop_probe), 'stopd': (first_reply, lambda: stop_probe(False)), 'stopnew': (first_reply, lambda: [stop_probe(), stop_probe()]), 'stopself': (first_reply, lambda: stop_free(False)), 'stoprescue': (first_reply, lambda: stop_free(True)), 'stopnowait': (first_reply, lambda: stop_free(True, False)), 'heldlimit': (first_reply, lambda: held_after('limit')), 'heldroutine': (first_reply, lambda: held_after('routine')), 'rootlessshipped': (first_reply,), 'rootlessopen': (first_reply, told_stop, tools, lambda: restart_live(False)), 'toldstop': (first_reply, told_stop), 'toldlimit': (first_reply, told_limit), 'toldroutine': (first_reply, told_routine), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
