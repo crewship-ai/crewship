@@ -27,12 +27,11 @@ export function stopStateText(stopState?: ChatStopState): { title: string; body:
   }
 }
 
-/** An agent that was found at work after the server had restarted. */
+/** An agent, or a command it started, that was found at work after the server had restarted. */
 export function survivedRestartText(survived: ChatSurvivedRestart): { title: string; body: string } {
-  const title = "Crewship restarted. The agent is still working."
-  return survived === "reply_kept"
-    ? { title, body: "Its output is still being collected. The chat takes new messages again once it has ended." }
-    : { title, body: "Its reply will be lost, and it may not be able to save changes to documents. You can wait until it ends, or stop it. Then check what it did." }
+  return survived === "reply_unknown"
+    ? { title: "Crewship restarted. The agent is still working.", body: "Its reply may be incomplete or lost. The chat takes new messages again once it has ended." }
+    : { title: "Crewship restarted. The agent, or a command it started, is still working.", body: "The reply will be lost, and changes to documents may not be saved. You can wait until it ends, or stop it. Then check what was done." }
 }
 
 /** A run that a stop did not certainly end. The box below keeps its Stop, to ask again. */

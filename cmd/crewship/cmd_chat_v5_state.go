@@ -105,16 +105,16 @@ func describeChatRunState(chatID string, st *chatRunState) string {
 		return "The server did not report a run state for this chat."
 	}
 	if st.Status == "running" && st.Survived != "" && st.StopState == "" {
-		reply := "Its reply will be lost, and it may not be able to save changes to documents."
-		if st.Survived == "reply_kept" {
-			reply = "Its output is still being collected."
+		who, reply := "the agent, or a command it started,", "The reply will be lost, and changes to documents may not be saved."
+		if st.Survived == "reply_unknown" {
+			who, reply = "the agent", "Its reply may be incomplete or lost."
 		}
 		run := ""
 		if st.RunID != "" {
 			run = " (run " + st.RunID + ")"
 		}
-		return fmt.Sprintf("The server restarted and the agent is still working%s. %s The chat takes new messages again once it has ended. "+
-			"The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.", run, reply, chatID)
+		return fmt.Sprintf("The server restarted and %s is still working%s. %s The chat takes new messages again once it has ended. "+
+			"The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.", who, run, reply, chatID)
 	}
 	if st.HeldReason == "needs_reconciliation" && st.WorkID != "" {
 		// The server lost track of the run (a restart while its runtime may

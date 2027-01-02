@@ -37,8 +37,8 @@ export interface ChatRunState {
   environmentWait?: { content: string; metadata: Record<string, unknown> }
 }
 
-/** `reply_kept`: its output is still collected. `reply_lost`: only the earlier server could read it. */
-export type ChatSurvivedRestart = "reply_kept" | "reply_lost"
+/** `reply_unknown`: nobody knows whether its output is still collected. `reply_lost`: only the earlier server could read it. */
+export type ChatSurvivedRestart = "reply_unknown" | "reply_lost"
 
 /**
  * - `refused`: the stop did not reach the agent, which goes on working.
@@ -93,7 +93,7 @@ export function parseChatRunState(raw: unknown): ChatRunState | null {
     ...(value.held_reason === "needs_reconciliation" ? { held: true } : {}),
     ...environmentWait(value.environment_wait),
     ...(STOP_STATES.has(value.stop_state) ? { stopState: value.stop_state as ChatStopState } : {}),
-    ...(value.survived_restart === "reply_kept" || value.survived_restart === "reply_lost" ? { survivedRestart: value.survived_restart } : {}),
+    ...(value.survived_restart === "reply_unknown" || value.survived_restart === "reply_lost" ? { survivedRestart: value.survived_restart } : {}),
     ...(typeof value.interrupted_at === "string" && !Number.isNaN(Date.parse(value.interrupted_at)) ? { interruptedAt: value.interrupted_at } : {}),
   }
 }

@@ -31,7 +31,7 @@ export function runStateView({ runState, isStreaming = false, agentName, canSend
     return { kind: "held", label: "The agent may still be working", ...(runState.stopState ? { stopState: runState.stopState } : {}) }
   }
   if (runState?.status === "running" && runState.survivedRestart && !isStreaming) {
-    return { kind: "held", label: "The agent is still working", survivedRestart: runState.survivedRestart }
+    return { kind: "held", label: "The agent or its command is still working", survivedRestart: runState.survivedRestart }
   }
   if (isStreaming || runState?.status === "running") return { kind: "working", label: "Agent is working" }
   switch (runState?.status) {

@@ -13,7 +13,7 @@ import (
 // proof for anything else: the record it is found by lies in the container.
 type survivor struct {
 	working   bool // the last look found it
-	replyKept bool // its output is collected without the earlier server
+	protected bool // it began with its output collected apart from the server
 }
 
 // noteSurvivor keeps what the last look for run found. Anything but a found
@@ -32,7 +32,7 @@ func (s *Server) noteSurvivor(run orchestrator.RunState, working bool) {
 	if s.survivors == nil {
 		s.survivors = make(map[string]survivor)
 	}
-	s.survivors[run.ID] = survivor{working: working, replyKept: run.Output != nil}
+	s.survivors[run.ID] = survivor{working: working, protected: run.Output != nil}
 	s.survivorsMu.Unlock()
 	if old.working != working && s.wsHub != nil {
 		s.wsHub.PublishRunState(run.ChatID)
@@ -56,15 +56,15 @@ func (s *Server) survivedRestart(runID string) string {
 	switch run := s.survivors[runID]; {
 	case !run.working:
 		return ""
-	case run.replyKept:
-		return chatrunstate.SurvivedReplyKept
+	case run.protected:
+		return chatrunstate.SurvivedReplyUnknown
 	default:
 		return chatrunstate.SurvivedReplyLost
 	}
 }
 
-// lookForProtectedSurvivor looks for the agent of a chat's run whose output is
-// collected without a server. Recovery itself waits for that output only.
+// lookForProtectedSurvivor looks for the agent of a chat's run that began with
+// its output collected apart from the server. Recovery itself waits for that output only.
 func (s *Server) lookForProtectedSurvivor(ctx context.Context, run orchestrator.RunState) {
 	if run.ChatID == "" || run.Output == nil || s.orchestrator == nil {
 		return

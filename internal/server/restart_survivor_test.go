@@ -91,9 +91,10 @@ func TestChatSaysWhatBecameOfTheStopOfASurvivor(t *testing.T) {
 	require.Empty(t, st.SurvivedRestart)
 }
 
-// The output of a protected run outlives the server as well, so nothing is lost
-// while its agent works. Nothing is claimed once the runtime does not know it.
-func TestChatSaysThatTheOutputOfAProtectedSurvivorIsCollected(t *testing.T) {
+// A protected run may have lost its collector together with the server, so the
+// chat promises no reply and denies none. It claims nothing at all once the
+// runtime does not find the agent.
+func TestChatPromisesNoReplyOfAProtectedSurvivor(t *testing.T) {
 	c, box := newLostChat(t, 0, "")
 	c.s.recoveredRuntimes = map[string]orchestrator.RunState{c.run.ID: c.run}
 	for _, tc := range []struct {
@@ -101,9 +102,9 @@ func TestChatSaysThatTheOutputOfAProtectedSurvivorIsCollected(t *testing.T) {
 		exec endedExec
 		want string
 	}{
-		{"its agent works", endedExec{running: true}, chatrunstate.SurvivedReplyKept},
+		{"its agent works", endedExec{running: true}, chatrunstate.SurvivedReplyUnknown},
 		{"no answer", endedExec{err: errors.New("the runtime does not answer")}, ""},
-		{"it works after all", endedExec{running: true}, chatrunstate.SurvivedReplyKept},
+		{"it works after all", endedExec{running: true}, chatrunstate.SurvivedReplyUnknown},
 		{"it ended", endedExec{}, ""},
 	} {
 		box.exec = tc.exec

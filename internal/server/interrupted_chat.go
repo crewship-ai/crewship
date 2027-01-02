@@ -28,8 +28,8 @@ const unknownResultChatMessage = "The agent has ended, but its result is not kno
 const unknownResultCommandChatMessage = "The agent has ended, but its result is not known. A command or routine step it had started may still finish, with its effects. Check what it did before you send your message again."
 
 // outlivedServerChatMessage closes the turn of an agent that was found at work
-// after a restart. It ended later, and nobody was left to read its reply.
-const outlivedServerChatMessage = "The server restarted while the agent was working. The agent went on and has ended since, but its reply was lost. Check what it did before you send your message again."
+// after a restart, itself or a command it had started. That ended later, and nobody was left to read its reply.
+const outlivedServerChatMessage = "The server restarted while the agent was working. The agent, or a command it started, went on and has ended since, but the reply was lost. Check what it did before you send your message again."
 
 // settleInterruptedChat settles the host chat turn of runID once its runtime
 // is confirmed gone, and reports whether the turn is (now or already) closed

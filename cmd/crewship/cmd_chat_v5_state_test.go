@@ -202,12 +202,12 @@ func TestDescribeChatRunStateOfAnAgentThatOutlivedTheServer(t *testing.T) {
 	if got := describeChatRunState("c_1", &st); !strings.Contains(got, "still working (run r_1)") || !strings.Contains(got, "reply will be lost") || !strings.Contains(got, "crewship chat stop c_1") {
 		t.Fatalf("lost: %s", got)
 	}
-	st.Survived = "reply_kept"
-	if got := describeChatRunState("c_1", &st); strings.Contains(got, "lost") || !strings.Contains(got, "still being collected") {
-		t.Fatalf("kept: %s", got)
+	st.Survived = "reply_unknown"
+	if got := describeChatRunState("c_1", &st); strings.Contains(got, "will be lost") || !strings.Contains(got, "may be incomplete or lost") {
+		t.Fatalf("unknown: %s", got)
 	}
 	st.StopState = "refused"
-	if got := describeChatRunState("c_1", &st); strings.Contains(got, "still being collected") {
+	if got := describeChatRunState("c_1", &st); strings.Contains(got, "may be incomplete or lost") {
 		t.Fatalf("the stop says more: %s", got)
 	}
 }
