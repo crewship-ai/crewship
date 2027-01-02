@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 // covAsgRig: workspace + crew + 2 agents (lead assigns to worker) + chat
@@ -522,6 +523,11 @@ func TestUserFacingAssignmentError(t *testing.T) {
 			name: "unanchored timed-out substring is NOT a run timeout",
 			raw:  "container error: operation timed out after 30s",
 			want: "The run failed. Details in the run journal.",
+		},
+		{
+			name: "interrupted work passes verbatim",
+			raw:  work.ReasonAssignmentInterrupted,
+			want: work.ReasonAssignmentInterrupted,
 		},
 		{
 			// Curated reason produced by fix/assignments-running-recovery's
