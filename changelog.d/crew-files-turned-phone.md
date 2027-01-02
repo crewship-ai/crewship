@@ -1,0 +1,1 @@
+- **Turning a phone keeps unsaved text in a crew file.** The dock closed or went away with it.

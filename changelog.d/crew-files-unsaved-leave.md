@@ -1,0 +1,1 @@
+- **Unsaved text in a crew file is no longer dropped without a question.** The Terminal button at the top of a crew page and the back arrow to the crew list now ask first, like the other ways out of the editor.

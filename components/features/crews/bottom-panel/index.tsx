@@ -134,18 +134,27 @@ export function BottomPanel({
   )
   const clampedHeight = Math.min(height, ceiling)
 
-  useEffect(() => {
-    setTab(firstTab)
-    setOpen(initialOpen)
-  }, [firstTab, initialOpen])
+  // The page can ask for another tab or state, as when a phone is turned and
+  // its width becomes a desktop's. Not over a file with unsaved text.
+  const unsaved = fileDirty && open && tab === "files"
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the page asks, not once the text is saved
+  useEffect(() => { if (!unsaved) setTab(firstTab) }, [firstTab])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
+  useEffect(() => { if (!unsaved) setOpen(initialOpen) }, [initialOpen])
 
   useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
+
+  // Another tab and collapsing both take the Files editor away.
+  const leaveFiles = (go: () => void) => leaveFileEdits(unsaved, () => { setFileDirty(false); go() })
+  const showTab = (next: BottomTab) => {
+    if (next === tab && open) return
+    leaveFiles(() => { setTab(next); setOpen(true) })
+  }
 
   // "Terminal" in the top bar: open on that tab; a new `at` opens it again.
   useEffect(() => {
     if (!request || !tabIds.includes(request.tab)) return
-    setTab(request.tab)
-    setOpen(true)
+    showTab(request.tab)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request
   }, [request?.at])
 
@@ -193,13 +202,6 @@ export function BottomPanel({
     setDragging(true)
     document.body.style.userSelect = "none"
     document.body.style.cursor = "ns-resize"
-  }
-
-  // Another tab and collapsing both take the Files editor away.
-  const leaveFiles = (go: () => void) => leaveFileEdits(fileDirty && open && tab === "files", () => { setFileDirty(false); go() })
-  const handleTab = (next: BottomTab) => {
-    if (next === tab && open) return
-    leaveFiles(() => { setTab(next); setOpen(true) })
   }
 
   return (
@@ -275,7 +277,7 @@ export function BottomPanel({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => handleTab(id)}
+              onClick={() => showTab(id)}
               className={cn(
                 "px-2.5 py-1 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap",
                 active && "bg-foreground/[0.06] text-foreground",

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { cleanup, render, waitFor, fireEvent, screen } from "@testing-library/react"
+import { registerNavigationGuard } from "@/hooks/use-navigation-guard"
 
 const h = vi.hoisted(() => ({ search: "" }))
 vi.mock("next/navigation", () => ({
@@ -34,8 +35,9 @@ vi.mock("@/components/features/crews/crew-canvas", async () => {
 vi.mock("@/components/features/crews/agent-canvas", () => ({ AgentCanvas: () => <p>agent</p> }))
 vi.mock("@/components/features/crews/crews-panel", async (original) => ({
   ...(await original<object>()),
-  CrewsPanel: (p: { onCrewSelect: (slug: string) => void; onAgentSelect: (a: { slug: string; crewSlug: string | null }) => void }) => (
+  CrewsPanel: (p: { onBack: () => void; onCrewSelect: (slug: string) => void; onAgentSelect: (a: { slug: string; crewSlug: string | null }) => void }) => (
     <>
+      <button type="button" onClick={() => p.onBack()}>back to the list</button>
       <button type="button" onClick={() => p.onCrewSelect("dev")}>crew from the panel</button>
       <button type="button" onClick={() => p.onAgentSelect({ slug: "ana", crewSlug: "dev" })}>agent from the panel</button>
     </>
@@ -77,6 +79,7 @@ describe("leaving a crew with unsaved edits", () => {
     ["agent from the panel", "agent", "ana"],
     ["agent from the page", "agent", "ana"],
     ["submit-new-crew", "crew", "h2-new"],
+    ["back to the list", "crew", null],
   ])("%s asks; Stay keeps the text, Discard goes", async (button, key, value) => {
     setWidth(1440)
     renderLayout()
@@ -92,5 +95,18 @@ describe("leaving a crew with unsaved edits", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" }))
     await waitFor(() => expect(new URLSearchParams(window.location.search).get(key)).toBe(value))
     expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+
+  it("back to the list waits for an open file with unsaved text", async () => {
+    setWidth(1440)
+    renderLayout()
+    await screen.findByTestId("crew-canvas")
+    let leave = () => {}
+    const unregister = registerNavigationGuard((retry) => { leave = retry; return false })
+    fireEvent.click(screen.getByRole("button", { name: "back to the list" }))
+    expect(new URLSearchParams(window.location.search).get("crew")).toBe("ops")
+    leave()
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("crew")).toBeNull())
+    unregister()
   })
 })
