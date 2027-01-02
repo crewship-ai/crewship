@@ -9,3 +9,7 @@
   a time limit and a cancelled routine now end such a process too, not only a stop
   by a person. Processes of other runs and of earlier ones, shared terminal
   sessions and crew services are left alone.
+- **An agent is available again by itself after a stop nobody could confirm.** When
+  a process that may belong to the run keeps a stop from being confirmed, the agent
+  stays unavailable while that process works. It then stayed so until its crew was
+  stopped. It is now free about half a minute after the process has ended.

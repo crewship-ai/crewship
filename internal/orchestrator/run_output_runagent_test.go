@@ -66,6 +66,7 @@ type runAgentHostExecutor struct {
 	stopPath      string
 	stopDirectory string
 	stopFails     bool
+	unproven      bool   // the stop ends the agent, but confirms nothing
 	output        string // "floods" or "breaks" once the agent is at work
 }
 
@@ -153,7 +154,7 @@ func (e runAgentHostExecutor) Stop(_ context.Context, id string) error {
 		if err := os.WriteFile(e.stopPath, []byte("stop"), 0600); err != nil {
 			return err
 		}
-		if e.stopDirectory != "" {
+		if e.stopDirectory != "" && !e.unproven {
 			return runoutput.RecordHostStopConfirmed(e.stopDirectory, id)
 		}
 		return nil
@@ -169,6 +170,7 @@ type runAgentHostProvider struct {
 	completionPath      string
 	stopPath            string
 	providerStopReceipt bool
+	stopUnproven        bool
 	helperStopFails     bool
 	output              string
 	stopsToFail         atomic.Int64  // of the server's own stops
@@ -207,7 +209,14 @@ func (p *runAgentHostProvider) RestoreHostCapture(input runoutput.HostInput, _ s
 		if p.providerStopReceipt {
 			stopDirectory = input.Directory
 		}
-		return runAgentHostExecutor{stopPath: p.stopPath, stopDirectory: stopDirectory, stopFails: p.stopsToFail.Add(-1) >= 0}, io.NopCloser(strings.NewReader("")), nil
+		// The capture names its own agent: a test can have several at work.
+		var own struct {
+			StopPath string `json:"stop_path"`
+		}
+		if err := json.Unmarshal(input.Authority, &own); err != nil {
+			return nil, nil, err
+		}
+		return runAgentHostExecutor{stopPath: own.StopPath, stopDirectory: stopDirectory, stopFails: p.stopsToFail.Add(-1) >= 0, unproven: p.stopUnproven}, io.NopCloser(strings.NewReader("")), nil
 	}
 	return nil, nil, errors.New("completed fixture must not restore")
 }

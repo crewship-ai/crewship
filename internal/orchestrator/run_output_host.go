@@ -400,7 +400,10 @@ func (o *Orchestrator) AcknowledgeRetainedRunResult(ctx context.Context, run Run
 		return errors.New("retained terminal acknowledgement mismatched source")
 	}
 	if snapshot.Result.Reason != "exited" && !o.forcedHostEndConfirmed(ctx, run, snapshot) {
-		return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", ErrHostCaptureUnconfirmed)
+		// The work may have been settled by this proof.
+		if ended, _, err := o.RunEndedLeavingNothing(ctx, run); err != nil || !ended {
+			return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", ErrHostCaptureUnconfirmed)
+		}
 	}
 	status := ""
 	if len(authoritativeStatus) > 1 {

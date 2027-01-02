@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,10 @@ type detachedHold struct {
 // detachedWatchCap is an alert deadline, never permission to reopen admission.
 // After the alert, polling backs off while the safety fence stays in place.
 const detachedWatchCap = 24 * time.Hour
+
+// leftoverLookMaxGap bounds the growing time between two looks for what the
+// ended agent of a held run left behind. Each look is an exec in its container.
+const leftoverLookMaxGap = 30 * time.Second
 
 // Holds are keyed by run: runs admitted concurrently before a hold appeared
 // must each retain their capacity and cleanup ownership when they detach.
@@ -132,6 +137,8 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 		restopped = time.Now()
 		return true
 	}
+	var nextLook time.Time
+	lookGap := poll
 	for {
 		select {
 		case <-h.done:
@@ -209,6 +216,18 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					run.ContainerID = h.containerID
 					ended, err := RunRuntimeEnded(ctx, o.container, run)
 					terminal = err == nil && ended
+				}
+				if !terminal && run.ID == h.runID && !time.Now().Before(nextLook) {
+					// A stop may have ended the agent without confirming it, and
+					// no later one can. This is the proof its work is settled by.
+					ended, why, err := o.RunEndedLeavingNothing(ctx, run)
+					terminal = err == nil && ended
+					if strings.HasSuffix(why, heldByLook) { // what it left may work for hours
+						nextLook = time.Now().Add(lookGap)
+						if lookGap *= 2; lookGap > leftoverLookMaxGap {
+							lookGap = leftoverLookMaxGap
+						}
+					}
 				}
 				cancel()
 				if terminal {
