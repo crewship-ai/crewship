@@ -65,8 +65,10 @@ Changing your password **signs out your other active browser sessions** —
 the session you run this from stays logged in. **CLI tokens keep working**
 unless you pass `--revoke-cli-tokens`, which revokes every CLI token on your
 account, including the one the command runs with (sign in again with
-`crewship login` afterwards). Agents already working for you stop, including
-those started from this session or with a CLI token. The web dialog offers the same choice as
+`crewship login` afterwards). Agents already answering in your chats can
+finish their reply, but can no longer save or hand on work, including those
+started from this session or with a CLI token. Issues already handed to agents
+continue. The web dialog offers the same choice as
 "Also revoke all CLI tokens". It calls
 [`POST /api/v1/users/me/password`](/api-reference/auth#post-/api/v1/users/me/password).
 
