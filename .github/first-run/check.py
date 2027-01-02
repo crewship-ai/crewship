@@ -236,20 +236,26 @@ def watch(over, mark, limit):
         if over(): return round(time.time() - s, 1), ended, live and alive(mark)
         time.sleep(1)
     return None, ended, alive(mark)
-def restart_live(orphan=False):
-    name = 'command outlives its agent' if orphan else 'live agent'
-    c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep 150; echo LATE>>'))
-    if wait(lambda: alive(150), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
-    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(150), 'agent', agents()); own_group()
-    if not alive(150): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
-    if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(150), 'agent', agents() or 'none')
-    other = []; o = bg(lambda: (time.sleep(20), other.append((alive(150), send('one', new_chat('one'), 'SAY<<OTHER>>')[1][-260:]))))
-    at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 150, 330)
+def upgrade():
+    before = sh('systemctl show -p MainPID --value crewship'); log('before the upgrade', sh('crewship version | head -1'), 'pid', before); s = time.time()
+    out = sh('sudo apt-get install -y --allow-downgrades --no-install-recommends ./pkg/crewship_*_linux_amd64.deb 2>&1 | tail -4', 300); pid = sh('systemctl show -p MainPID --value crewship')
+    if pid == before: sh('sudo systemctl restart crewship', 200)
+    log('after the upgrade', sh('crewship version | head -1'), 'pid', sh('systemctl show -p MainPID --value crewship'), 'restarted by the package', pid != before, 'took %.0fs' % (time.time() - s), out[-300:])
+def restart_live(orphan=False, act=None, mark=150):
+    name = 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
+    c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
+    if wait(lambda: alive(mark), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
+    time.sleep(3); log('record before restart', *captured(c)); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'agent', agents()); own_group()
+    if not alive(mark): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
+    if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(mark), 'agent', agents() or 'none')
+    other = []; o = bg(lambda: (time.sleep(20), other.append((alive(mark), send('one', new_chat('one'), 'SAY<<OTHER>>')[1][-260:]))))
+    at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), mark, mark + 180)
     result(name + ': not released while it works', not (at is not None and live), 'run over after %ss, work ended after %ss, work alive when released: %s' % (at, ended, live))
     if at is None: probe(c)
     result(name + ': released after the work ended', at is not None, 'status=%s messages=%r' % (last_run(c).get('status'), [m['content'][:260] for m in turns(c) if m['role'] != 'user']))
     o.join(); log('message to the same agent meanwhile (work alive, answer):', other); t.join()
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
+def upgrade_live(): restart_live(False, upgrade, 260)
 def restart_orphan(): restart_live(True)
 def restart_issue():
     out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<pwd | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
@@ -334,5 +340,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
