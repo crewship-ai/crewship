@@ -89,7 +89,7 @@ func (s *Store) SettleInterruptedAssignment(ctx context.Context, runID string, e
 	settled := true
 	switch assignment {
 	case "COMPLETED":
-		to = StateSucceeded
+		to, reason = StateSucceeded, "completed"
 	case "FAILED", "TIMEOUT":
 		to = StateFailed
 	case "CANCELLED":
