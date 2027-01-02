@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
@@ -94,6 +95,14 @@ func TestCraftTaskOutlivesItsAccessToken(t *testing.T) {
 		t.Fatalf("the task ends %s", n.String)
 	}
 	r.m.human.clock = &collaborationAdmissionTestClock{boot: r.e.grant.Boot, now: 24 * time.Hour}
+	// The server takes the attempt before it records the person, the fixture after.
+	end, err := artifactrun.AccessEnd(t.Context(), r.f.rig.db, r.f.a.RunID, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, r.f.rig.db, `UPDATE artifact_run_principals SET expires_at=? WHERE run_id=?`, tsformat.Format(end), r.f.a.RunID)
+	later(t, r.f.rig.db, moreThanADay)
+	expireSession(t, r.f.rig.db, r.f.a.HumanUserID)
 	if w := r.change(t); w.Code != 200 {
 		t.Fatalf("change: %d %s", w.Code, w.Body)
 	}
@@ -117,7 +126,6 @@ func TestCraftTaskStopsWithItsPerson(t *testing.T) {
 	}
 	for name, sql := range map[string]string{
 		"signed out":             `UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE user_id=?`,
-		"session expired":        `UPDATE user_sessions SET expires_at='2027-01-01T00:00:00Z' WHERE user_id=?`,
 		"account suspended":      `UPDATE users SET suspended_at='2027-01-01T00:00:00Z' WHERE id=?`,
 		"account rights changed": `UPDATE users SET authority_revision=authority_revision+1 WHERE id=?`,
 		"left the workspace":     `DELETE FROM workspace_members WHERE user_id=?`,

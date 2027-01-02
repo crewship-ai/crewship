@@ -59,7 +59,8 @@ func On(ctx context.Context, db featureflags.RowQuerier, workspaceID string) (bo
 // the agent itself, not by a routine's schedule.
 const SourceAgentSchedule = "schedule"
 
-// MaxTTL bounds a recorded run even when its end is never reported.
+// MaxTTL bounds a recorded run without a work item even when its end is never
+// reported (see AccessEnd).
 const MaxTTL = 2 * time.Hour
 
 // ttlSlack covers the time between recording a run and its agent starting,
@@ -131,10 +132,14 @@ func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string,
 	}
 	capability := Prefix + hex.EncodeToString(secret)
 	now := time.Now().UTC()
+	end, err := AccessEnd(ctx, db, run.RunID, now, ttl)
+	if err != nil {
+		return "", err
+	}
 	// A run id is recorded once. A second Record for the same id (a retry or
 	// a replay) is refused rather than handed a second live capability.
 	res, err := db.ExecContext(ctx, `INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,source_ref,capability_sha256,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`,
-		run.RunID, run.WorkspaceID, run.CrewID, run.AgentID, run.Trigger, run.Source, Digest(capability), tsformat.Format(now), tsformat.Format(now.Add(ttl)))
+		run.RunID, run.WorkspaceID, run.CrewID, run.AgentID, run.Trigger, run.Source, Digest(capability), tsformat.Format(now), tsformat.Format(end))
 	if err != nil {
 		return "", err
 	}

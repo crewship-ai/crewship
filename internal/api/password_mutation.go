@@ -75,11 +75,10 @@ func acknowledgePasswordSessions(ctx context.Context, tx *sql.Tx, user, expected
 	}
 	// A later audit append must not leave a new active sibling outside the
 	// selected IDs. Reset revokes every session; change preserves only the
-	// caller's session and already expired siblings.
+	// caller's session.
 	var remaining bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_sessions
-		WHERE user_id=? AND revoked_at IS NULL AND id!=?
-		AND (?='' OR julianday(expires_at) IS NULL OR julianday(expires_at)>julianday('now')))`, user, keep, keep).Scan(&remaining); err != nil {
+		WHERE user_id=? AND revoked_at IS NULL AND id!=?)`, user, keep).Scan(&remaining); err != nil {
 		return err
 	}
 	if remaining {

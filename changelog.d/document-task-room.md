@@ -1,0 +1,1 @@
+- **You can keep giving an agent tasks from a document.** Finished tasks no longer use up the limit of tasks the server keeps, so a new one is not refused after many finished ones.

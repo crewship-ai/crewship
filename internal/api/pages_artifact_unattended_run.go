@@ -176,6 +176,9 @@ WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.end
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if err != nil && limit.Equal(artifactrun.NoEnd) {
+		return errUnattendedRun
+	}
 	if err == nil {
 		if (source != "webhook" && source != "schedule" && source != "pipeline_step") || itemWS != a.WorkspaceID || itemAgent != a.AgentID || itemCrew != a.CrewID || !memoryRunStateIsLive(state) || generation != attemptGeneration || endedAt.Valid {
 			return errUnattendedRun

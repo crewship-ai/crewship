@@ -19,6 +19,8 @@ type originalCredentialSnapshot struct {
 	reference       auth.OriginalCredential
 	scopes          sql.NullString
 	tokenHash, tier string
+	// outlived: the session has expired, and a run it started may still finish.
+	outlived bool
 }
 
 const originalSessionQuery accessreads.Query = `SELECT s.created_at,s.expires_at,s.revoked_at,CAST(u.authority_revision AS TEXT) FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.suspended_at IS NULL WHERE s.id=? AND s.user_id=?`
@@ -48,8 +50,14 @@ func loadOriginalCredential(ctx context.Context, q pageAuthQueryer, user, kind, 
 	}
 	if expires.Valid {
 		expiry, err := time.Parse(time.RFC3339Nano, expires.String)
-		if err != nil || !time.Now().Before(expiry) {
+		if err != nil {
 			return result, errContentCredentialNotCurrent
+		}
+		if !time.Now().Before(expiry) {
+			if kind != AuthKindSession || !artifactRunOutlivesSession(ctx, q, user, id) {
+				return result, errContentCredentialNotCurrent
+			}
+			result.outlived = true
 		}
 		result.reference.ExpiresAt = expiry.UTC().Format(time.RFC3339Nano)
 	}
@@ -141,6 +149,9 @@ func validateOriginalHumanCredential(ctx context.Context, q pageAuthQueryer, ori
 		originalExpiry = limit
 	}
 	currentExpiry, _ := current.reference.Expiry()
+	if current.outlived {
+		currentExpiry = time.Time{} // the run's own limit remains
+	}
 	expiry := earlierExpiry(originalExpiry, currentExpiry)
 	if !expiry.IsZero() && !time.Now().Before(expiry) {
 		return time.Time{}, errContentCredentialNotCurrent
@@ -180,12 +191,35 @@ func withSessionSignIn(ctx context.Context, source auth.OriginalCredential) cont
 // that run and its person. Everything else about the session (signed out,
 // expired, account changed) is checked by the caller.
 func artifactRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
-	if given, ok := ctx.Value(sessionSignInKey{}).(auth.OriginalCredential); ok {
-		// No limit of its own: the caller still ends it with the session.
-		return time.Time{}, original.Kind == AuthKindSession && original == given
+	if original.Kind != AuthKindSession {
+		return time.Time{}, false
 	}
+	if limit, ok := recordedRunSignInLimit(ctx, q, original); ok {
+		return limit, true
+	}
+	// No limit of its own: the caller still ends it with the session.
+	given, ok := ctx.Value(sessionSignInKey{}).(auth.OriginalCredential)
+	return time.Time{}, ok && original == given
+}
+
+// artifactRunOutlivesSession reports whether the marked run was started with
+// this session of this person. Such a run may finish after the session has
+// expired; only signing out (or any other revocation) ends it. A new run is not
+// recorded yet, so it cannot start with an expired session.
+func artifactRunOutlivesSession(ctx context.Context, q pageAuthQueryer, user, session string) bool {
 	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
-	if !ok || original.Kind != AuthKindSession || original.UserID != run.userID {
+	if !ok || run.userID != user {
+		return false
+	}
+	var started bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_run_principals WHERE run_id=? AND human_user_id=? AND source_credential_kind=? AND source_credential_id=?)`,
+		run.runID, user, AuthKindSession, session).Scan(&started)
+	return err == nil && started
+}
+
+func recordedRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
+	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
+	if !ok || original.UserID != run.userID {
 		return time.Time{}, false
 	}
 	var until string
