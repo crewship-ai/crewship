@@ -52,7 +52,17 @@ func TestLedgerPlace_ASecondAgentWaitsWhileTheFirstIsStarting(t *testing.T) {
 				t.Errorf("ChatsStarting = %d %v, want background work to leave the promised place", agents, forAgent)
 			}
 
-			err := b.HandleChatMessage(context.Background(), "user-1", "chat-b", "B1", func(ws.ChatEvent) {}, ledgerQueueOptIn)
+			second := make(chan error, 1)
+			go func() {
+				second <- b.HandleChatMessage(context.Background(), "user-1", "chat-b", "B1", func(ws.ChatEvent) {}, ledgerQueueOptIn)
+			}()
+			var err error
+			select {
+			case err = <-second:
+			case <-time.After(independentAgentWait):
+				end(c, stop)
+				t.Fatal("the second agent is starting too although the crew has one place")
+			}
 			var queued *ws.MessageQueued
 			if !errors.As(err, &queued) {
 				t.Fatalf("send while the last place is being taken: %v, want it queued", err)
