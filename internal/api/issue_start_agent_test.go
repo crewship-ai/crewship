@@ -260,6 +260,14 @@ func TestSecAgentStartIssue_StopOutlivesAgentStatusChanges(t *testing.T) {
 		for how, stop := range map[string]func(t *testing.T, f startFixture){
 			"stop": func(t *testing.T, f startFixture) { f.asPerson(t, personStop, nil) },
 			"bulk": func(t *testing.T, f startFixture) { f.asPerson(t, personBulk, bulk(f, "CANCELLED")) },
+			"mission": func(t *testing.T, f startFixture) {
+				f.asPerson(t, func(h *IssueHandler) http.HandlerFunc {
+					return func(w http.ResponseWriter, r *http.Request) {
+						r.SetPathValue("missionId", f.issue)
+						NewMissionHandler(h.db, nil, nil, h.logger).Update(w, r)
+					}
+				}, map[string]any{"status": "CANCELLED"})
+			},
 		} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				f := newStartFixture(t)
