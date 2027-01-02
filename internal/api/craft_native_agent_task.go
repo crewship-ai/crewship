@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -78,7 +77,8 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 		}
 		return craftNativeAgentRefusal{reason: reason}
 	}
-	if len(m.entries) >= 128 {
+	m.makeTaskRoomLocked(ctx, tx)
+	if len(m.entries) >= craftNativeAgentRoom {
 		return zero, refuse(craftNativeAgentReasonCapacity)
 	}
 	if application, ok := m.documents.resolveDocument(proof.application, proof.pin); !ok || application.application.Store.Format == mooring.NativeFormatWorkbook ||
@@ -136,17 +136,21 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 	if err != nil || boot == "" || now < 0 {
 		return zero, refuse(craftNativeAgentReasonClockUnavailable)
 	}
-	ttl := time.Hour
-	if !proof.expiry.IsZero() && time.Until(proof.expiry) < ttl {
-		ttl = time.Until(proof.expiry)
+	// The request itself was checked above with its access token. The task has no
+	// end of its own: it is served while the person's session lasts, which every
+	// check looks up again. A command line token's own end still applies.
+	deadline, workDeadline := craftNativeAgentNoEnd, time.Time{}
+	if source.Kind != AuthKindSession && !proof.expiry.IsZero() {
+		ttl := time.Until(proof.expiry)
+		if ttl <= 0 {
+			return zero, refuse(craftNativeAgentReasonCredentialExpiring)
+		}
+		if now > craftNativeAgentNoEnd-ttl {
+			return zero, refuse(craftNativeAgentReasonClockUnavailable)
+		}
+		deadline, workDeadline = now+ttl, proof.expiry
 	}
-	if ttl <= 0 {
-		return zero, refuse(craftNativeAgentReasonCredentialExpiring)
-	}
-	if now > time.Duration(math.MaxInt64)-ttl {
-		return zero, refuse(craftNativeAgentReasonClockUnavailable)
-	}
-	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *original, MessageID: input.MessageID, AgentID: original.AgentID, CrewID: crew, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction}
+	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *original, MessageID: input.MessageID, AgentID: original.AgentID, CrewID: crew, Proof: proof, Boot: boot, Deadline: deadline, Instruction: instruction, Task: true}
 	g.Mode, g.ModeExplicit = craftNativeAgentMode(input.Mode, craftNativePersonalSpace(rec, source.UserID))
 	g.Epochs, err = craftNativeAgentEpochs(ctx, tx, g, true)
 	if err != nil {
@@ -160,7 +164,7 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 		return zero, refuse(craftNativeAgentReasonTaskTooLarge)
 	}
 	sum := sha256.Sum256(raw)
-	accepted, err := work.NewStore(m.human.pages.db).AcceptTx(ctx, tx, work.AcceptRequest{WorkspaceID: ws, Source: work.SourceChat, SourceRef: input.MessageID, DomainKind: craftNativeAgentDomain, DomainID: rec.ID, AgentID: original.AgentID, CrewID: crew, SessionID: input.ChatID, Class: work.ClassChat, AuthorizedByUserID: source.UserID, AuthorizedScope: "pages:write", InputJSON: string(raw), InputSHA256: hex.EncodeToString(sum[:]), TargetRevision: "whole-native", DeadlineAt: time.Now().Add(ttl)})
+	accepted, err := work.NewStore(m.human.pages.db).AcceptTx(ctx, tx, work.AcceptRequest{WorkspaceID: ws, Source: work.SourceChat, SourceRef: input.MessageID, DomainKind: craftNativeAgentDomain, DomainID: rec.ID, AgentID: original.AgentID, CrewID: crew, SessionID: input.ChatID, Class: work.ClassChat, AuthorizedByUserID: source.UserID, AuthorizedScope: "pages:write", InputJSON: string(raw), InputSHA256: hex.EncodeToString(sum[:]), TargetRevision: "whole-native", DeadlineAt: workDeadline})
 	if err != nil {
 		return zero, err
 	}

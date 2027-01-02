@@ -53,7 +53,7 @@ describe("createAgentSchema", () => {
     expect(result.success).toBe(false)
   })
 
-  it("timeout_seconds must be 30-7200", () => {
+  it("timeout_seconds is 0 for no limit, or 30 seconds to 24 hours", () => {
     const tooLow = createAgentSchema.safeParse({
       ...validAgent,
       timeout_seconds: 29,
@@ -62,7 +62,7 @@ describe("createAgentSchema", () => {
 
     const tooHigh = createAgentSchema.safeParse({
       ...validAgent,
-      timeout_seconds: 7201,
+      timeout_seconds: 86401,
     })
     expect(tooHigh.success).toBe(false)
 
@@ -71,13 +71,14 @@ describe("createAgentSchema", () => {
       timeout_seconds: 3600,
     })
     expect(valid.success).toBe(true)
+    expect(createAgentSchema.safeParse({ ...validAgent, timeout_seconds: 0 }).success).toBe(true)
   })
 
   it("applies correct default values", () => {
     const result = createAgentSchema.parse(validAgent)
     expect(result.agent_role).toBe("AGENT")
     expect(result.cli_adapter).toBe("CLAUDE_CODE")
-    expect(result.timeout_seconds).toBe(1800)
+    expect(result.timeout_seconds).toBe(0)
     expect(result.tool_profile).toBe("CODING")
   })
 

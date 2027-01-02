@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import {
   timeAgo,
   formatDuration,
+  formatRunLimit,
   formatTimeout,
   formatDate,
   formatShortDate,
@@ -78,6 +79,12 @@ describe("formatDuration", () => {
     expect(formatDuration(3_600_000)).toBe("1h")
     expect(formatDuration(7_500_000)).toBe("2h 5m")
     expect(formatDuration(7 * 24 * 3_600_000)).toBe("168h")
+  })
+})
+
+describe("formatRunLimit", () => {
+  it.each([[0, "No limit"], [45, "45 s"], [1800, "30 min"], [5400, "90 min"], [7200, "2 h"], [null, null], [undefined, null]])("%s seconds is %s", (seconds, text) => {
+    expect(formatRunLimit(seconds)).toBe(text)
   })
 })
 

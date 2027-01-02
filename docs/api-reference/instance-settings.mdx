@@ -25,6 +25,15 @@ back as `***`, even on the same request that set them (write-only on read):
 - `instance.first_user_id`
 - `schema.version`
 
+**Time limit for agents' document access.** By default an agent can read and
+change a person's documents, Apps and Designs for as long as its run works. Set
+`runtime.agent_artifact_access_max_minutes` to a whole number of minutes to end
+that access earlier in every new run; `0`, an empty value or no setting means no
+limit. A value that is not a number keeps the bound of a run without a work
+item: one hour for a person's message, up to two hours for a webhook or a
+schedule. Stopping the run, signing out and losing access always end it at once.
+Routine steps keep their own limit.
+
 ---
 
 ## List Settings

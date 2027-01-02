@@ -35,13 +35,13 @@ func TestAdapterArgvMatchesUpstreamRef(t *testing.T) {
 			// --tools: without it the model gets the whole harness catalogue —
 			// Task, Workflow, Cron*, TaskCreate, … — none of which Crewship backs.
 			// --no-session-persistence: clean container reuse, no leftover state.
-			// --max-turns: runaway loop killer at the Claude side.
-			mustHave: []string{"--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--system-prompt", "--setting-sources", "--strict-mcp-config", "--tools", "--no-session-persistence", "--max-turns"},
+			// --max-turns: only for a run somebody capped, see TestClaudeAdapter_MaxTurns.
+			mustHave: []string{"--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--system-prompt", "--setting-sources", "--strict-mcp-config", "--tools", "--no-session-persistence"},
 			// --bare also REPLACES the built-in tool catalogue with
 			// {Bash, Edit, Read}; --tools can only subtract from that set. Both
 			// flags together mean the allowlist above silently means nothing —
 			// see adapter_claude.go and #1932 for the measurements.
-			mustNotHave:      []string{"--bare"},
+			mustNotHave:      []string{"--bare", "--max-turns"},
 			pinnedNpmVersion: "@anthropic-ai/claude-code@2.1.346",
 		},
 		{

@@ -9,7 +9,7 @@ import { EntityChip } from "@/components/ui/detail"
 import { ConceptIcon } from "@/components/ui/concept-icon"
 import { usePagedList } from "@/hooks/use-paged-list"
 import { entityHref } from "@/lib/entity-links"
-import { formatRelativeTime } from "@/lib/time"
+import { formatRelativeTime, formatRunLimit } from "@/lib/time"
 
 import { CrCard, CrKv, CrLine, CrNote } from "./cr-card"
 import { formatSpend } from "./crew-spend"
@@ -24,12 +24,6 @@ function useRuns30d(workspaceId: string, agentId: string, revision: number) {
   const q = new URLSearchParams({ workspace_id: workspaceId, window: "30d", agent_id: agentId })
   const { data } = useWorkspaceResource<{ totals: { succeeded: number; failed: number; running: number } }>(`/api/v1/runs/insights?${q}`, revision, true)
   return data?.totals ?? null
-}
-
-function limitLabel(seconds: number | null | undefined): string | null {
-  if (!seconds || seconds <= 0) return null
-  if (seconds % 3600 === 0) return `${seconds / 3600} h`
-  return `${Math.round(seconds / 60)} min`
 }
 
 /**
@@ -57,7 +51,7 @@ export function AgentOverview({ workspaceId, agent, inbox, runs, chats, error, o
 
   const total = totals ? totals.succeeded + totals.failed + totals.running : null
   const finished = totals && totals.succeeded + totals.failed > 0 ? `${Math.round((totals.succeeded / (totals.succeeded + totals.failed)) * 100)} %` : "—"
-  const limit = limitLabel(agent.timeout_seconds)
+  const limit = formatRunLimit(agent.timeout_seconds)
   const lastChat = chats?.[0]
 
   return (

@@ -252,7 +252,7 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 		if errors.As(err, &refusal) {
 			return nil, none, nil, nil, gridCraftAgentRefusal(refusal.reason)
 		}
-		return nil, none, nil, nil, craftagent.Refuse(craftagent.ReasonNotBound, nil)
+		return nil, none, nil, nil, m.craftBindingRefusal(r.Context(), a, doc, err)
 	}
 	if e.chat == nil {
 		return nil, none, nil, nil, craftagent.Refuse(craftagent.ReasonNotBound, nil)
@@ -286,6 +286,20 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 	return svc, b, adapter, ctx, nil
 }
 
+// craftBindingRefusal says why the run may not use the document: its person's
+// sign-in no longer holds, or nothing more than that there is none. The check
+// that refused goes to the operator's log only.
+func (m *craftNativeAgentManager) craftBindingRefusal(ctx context.Context, a *artifactRunAuthority, page string, err error) *craftagent.Refusal {
+	reason := craftagent.ReasonNotBound
+	if source, readErr := m.human.pages.artifactPrincipalOriginalCredential(ctx, a); readErr == nil && source.Kind != "" {
+		if _, signErr := m.human.pages.validateArtifactPrincipalOriginalCredential(ctx, a, scopeSelf); originalCredentialAdmissionError(signErr) {
+			reason = craftagent.ReasonSignIn
+		}
+	}
+	slog.WarnContext(ctx, "craft document refused to a run", "run_id", a.RunID, "page_id", page, "reason", reason, "error", err)
+	return craftagent.Refuse(reason, nil)
+}
+
 // craftAgentAttachmentOf is the chat attachment a chat document was made
 // from, or "".
 func craftAgentAttachmentOf(ctx context.Context, db *sql.DB, workspace, page string) string {
@@ -300,7 +314,10 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	if e.grant.Application != craftapps.Sheet {
 		return m.bindCraftAgentGeneric(ctx, e, a)
 	}
-	if m.toolAuthority(ctx, e) != nil || !m.human.apps.agentsAllow(ctx, craftapps.Sheet, craftapps.OpAlways) {
+	if err := m.toolAuthority(ctx, e); err != nil {
+		return nil, none, nil, m.craftBindingRefusal(ctx, a, e.grant.Scope.ArtifactID, err)
+	}
+	if !m.human.apps.agentsAllow(ctx, craftapps.Sheet, craftapps.OpAlways) {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonNotBound, nil)
 	}
 	if m.config.GridCraftMCPPilot == nil || m.config.GridCraftMCPReader == nil || !m.config.GridCraftMCPPilot(ctx, a.AgentID, a.CrewID) {

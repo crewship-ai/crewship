@@ -88,7 +88,7 @@ func (h *PageHandler) checkArtifactContentRun(ctx context.Context, a *artifactRu
 		return errArtifactProjectAccess
 	}
 	// An approval of something else can keep the run's principal alive longer
-	// (approvedRun); adding content ends with the hour of the message itself.
+	// (approvedRun); adding content ends with the time of the message itself.
 	var expiry string
 	if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT expires_at FROM artifact_run_principals WHERE run_id=?`, a.RunID).Scan(&expiry); err != nil {
 		return errArtifactProjectAccess

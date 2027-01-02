@@ -17,6 +17,9 @@ CREATE TABLE workspaces (id TEXT PRIMARY KEY);
 CREATE TABLE crews (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL);
 CREATE TABLE agents (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, crew_id TEXT);
 CREATE TABLE pages (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL);
+CREATE TABLE work_items (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+CREATE TABLE work_attempts (work_id TEXT, generation INTEGER, run_id TEXT, ended_at TEXT);
+CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE feature_flags (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE feature_flag_overrides (id TEXT PRIMARY KEY, flag_id TEXT NOT NULL, workspace_id TEXT NOT NULL, enabled INTEGER NOT NULL);
 INSERT INTO workspaces VALUES ('ws'),('ws-off');
@@ -116,8 +119,8 @@ func TestEnd_EndsOnceAndTheRowIsOtherwiseImmutable(t *testing.T) {
 	}
 	c, _ := time.Parse(time.RFC3339Nano, created)
 	e, _ := time.Parse(time.RFC3339Nano, expires)
-	if e.Sub(c) < 365*24*time.Hour {
-		t.Fatalf("a run without a limit loses its access at %s", expires)
+	if got := e.Sub(c); got != MaxTTL {
+		t.Fatalf("ttl %s, want the bound %s", got, MaxTTL)
 	}
 	if _, err := db.Exec(`UPDATE artifact_unattended_runs SET agent_id='other' WHERE run_id='run-end'`); err == nil {
 		t.Fatal("the run's agent could be changed")
@@ -148,5 +151,61 @@ func TestMatches_RefusesAnythingElse(t *testing.T) {
 	}
 	if !Matches(c, d) || Matches(c, "") {
 		t.Fatal("digest compare")
+	}
+}
+
+// Without a time limit of its own (0) the access is open only for a run that is
+// at work, and a routine step keeps its bound even then. A webhook or the
+// agent's own schedule always has a work item.
+func TestRecord_HowLongTheAccessLasts(t *testing.T) {
+	const never = time.Duration(-1)
+	for name, tc := range map[string]struct {
+		run     Run
+		ttl     time.Duration
+		working bool
+		setting string
+		want    time.Duration
+	}{
+		"no work item, no limit":                 {run: Run{Trigger: TriggerWebhook}, want: MaxTTL},
+		"no work item, half an hour":             {run: Run{Trigger: TriggerWebhook}, ttl: 30 * time.Minute, want: 30 * time.Minute},
+		"webhook at work":                        {run: Run{Trigger: TriggerWebhook}, working: true, want: never},
+		"schedule at work":                       {run: Run{Trigger: TriggerScheduled, Source: SourceAgentSchedule}, working: true, want: never},
+		"webhook at work, set by an admin":       {run: Run{Trigger: TriggerWebhook}, working: true, setting: "90", want: 90 * time.Minute},
+		"routine step at work":                   {run: Run{Trigger: TriggerRoutine, Bounded: true}, working: true, want: MaxTTL},
+		"scheduled routine step at work":         {run: Run{Trigger: TriggerScheduled, Bounded: true}, ttl: 35 * time.Minute, working: true, want: 35 * time.Minute},
+		"routine step at work, set by an admin":  {run: Run{Trigger: TriggerRoutine, Bounded: true}, working: true, setting: "20", want: 20 * time.Minute},
+		"routine step at work, a longer setting": {run: Run{Trigger: TriggerRoutine, Bounded: true}, working: true, setting: "600", want: MaxTTL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openDB(t)
+			if tc.working {
+				if _, err := db.Exec(`INSERT INTO work_items VALUES('w',3); INSERT INTO work_attempts VALUES('w',3,'run',NULL)`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.setting != "" {
+				if _, err := db.Exec(`INSERT INTO app_settings VALUES(?,?)`, SettingMaxAccessMinutes, tc.setting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := tc.run
+			run.WorkspaceID, run.CrewID, run.AgentID, run.RunID = "ws", "crew", "agent", "run"
+			if capability, err := Record(t.Context(), db, run, tc.ttl); err != nil || capability == "" {
+				t.Fatalf("capability=%q err=%v", capability, err)
+			}
+			var created, expires string
+			if err := db.QueryRow(`SELECT created_at,expires_at FROM artifact_unattended_runs WHERE run_id='run'`).Scan(&created, &expires); err != nil {
+				t.Fatal(err)
+			}
+			c, _ := time.Parse(time.RFC3339Nano, created)
+			e, _ := time.Parse(time.RFC3339Nano, expires)
+			if tc.want == never {
+				if !e.Equal(NoEnd) {
+					t.Fatalf("ends at %s, want no end", expires)
+				}
+			} else if got := e.Sub(c); got != tc.want {
+				t.Fatalf("lasts %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/appengine"
+	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/runauthority"
@@ -694,7 +695,7 @@ func (h *gridcraftHTTP) run(ctx context.Context, tx *sql.Tx, run, workspace stri
 }
 
 // approvedRun is the run a person approves a change for. A run that carries
-// only its sender's record is approved here for the first time: its hour for
+// only its sender's record is approved here for the first time: its time for
 // what was approved starts now, as for a run without any record. A later
 // approval, and one for a run recorded for its own purpose, extends nothing.
 func (h *gridcraftHTTP) approvedRun(ctx context.Context, r *http.Request, tx *sql.Tx, run, workspace, authority string) (a artifactRunAuthority, err error) {
@@ -704,7 +705,11 @@ func (h *gridcraftHTTP) approvedRun(ctx context.Context, r *http.Request, tx *sq
 		if err = h.retainOrdinaryHumanRun(r, tx, run, workspace, authority); err != nil {
 			return a, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artifact_run_principals SET approval_expires_at=? WHERE run_id=? AND approval_expires_at=''`, tsformat.Format(time.Now().UTC().Add(time.Hour)), run)
+		end, endErr := artifactrun.AccessEnd(ctx, tx, run, time.Now().UTC(), artifactRunBound)
+		if endErr != nil {
+			return a, endErr
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE artifact_run_principals SET approval_expires_at=? WHERE run_id=? AND approval_expires_at=''`, tsformat.Format(end), run)
 	}
 	if err != nil {
 		return a, err

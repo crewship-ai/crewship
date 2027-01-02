@@ -319,7 +319,8 @@ func (rt *craftNativeAgentRuntime) capturePrincipal(ctx context.Context, e *craf
 		return err
 	}
 	g := e.grant
-	if err = captureOriginalUserArtifactPrincipalContextQuery(ctx, tx, a.RunID, g.Scope.WorkspaceID, g.AgentID, g.CrewID, g.Original.ChatID, g.MessageID, &g.Original); err != nil {
+	// The task may have waited for its agent longer than an access token lasts.
+	if err = captureOriginalUserArtifactPrincipalContextQuery(withSessionSignIn(ctx, g.Source), tx, a.RunID, g.Scope.WorkspaceID, g.AgentID, g.CrewID, g.Original.ChatID, g.MessageID, &g.Original); err != nil {
 		return err
 	}
 	if requested {

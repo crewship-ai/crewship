@@ -31,6 +31,15 @@ func waited(t *testing.T) func(*artifactPrincipalFixture) {
 	}
 }
 
+// sheetCall is the agent's own call on the Sheet of its chat.
+func (r *craftCreateRig) sheetCall(body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/craft-native/chat-run", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(r.f.pages.artifactMasterToken, r.a.WorkspaceID, r.a.CrewID), r.a.WorkspaceID, r.a.AgentID, r.a.RunID))
+	w := httptest.NewRecorder()
+	r.m.chatRunTool(w, req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxInternalTokenWS, r.a.WorkspaceID), ctxInternalTokenCrew, r.a.CrewID)))
+	return w
+}
+
 func (r *craftCreateRig) tryCreate(app, request string) *httptest.ResponseRecorder {
 	return r.tools(r.a.RunID, map[string]any{"op": "create", "app": app, "name": "Nabídka", "request_id": request})
 }
@@ -57,13 +66,7 @@ func TestWaitedMessageFillsASheet(t *testing.T) {
 		return json.RawMessage(`{"result":{"values":[[null]]}}`), nil
 	}
 	made := r.create(t, "sheet", "Ceník", "", "one")
-	call := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/craft-native/chat-run", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(r.f.pages.artifactMasterToken, r.a.WorkspaceID, r.a.CrewID), r.a.WorkspaceID, r.a.AgentID, r.a.RunID))
-		w := httptest.NewRecorder()
-		r.m.chatRunTool(w, req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxInternalTokenWS, r.a.WorkspaceID), ctxInternalTokenCrew, r.a.CrewID)))
-		return w
-	}
+	call := r.sheetCall
 	var lease struct {
 		Generation string `json:"generation"`
 	}
@@ -108,7 +111,6 @@ func TestWaitedMessageStopsWithItsPerson(t *testing.T) {
 	now := tsformat.Format(time.Now())
 	for name, end := range map[string]string{
 		"signed out":             `UPDATE user_sessions SET revoked_at='` + now + `' WHERE id='original-session' AND ?1<>''`,
-		"session expired":        `UPDATE user_sessions SET expires_at='2027-01-01T00:00:00Z' WHERE id='original-session' AND ?1<>''`,
 		"account suspended":      `UPDATE users SET suspended_at='` + now + `' WHERE id=?1`,
 		"account rights changed": `UPDATE users SET authority_revision=authority_revision+1 WHERE id=?1`,
 		"left the workspace":     `DELETE FROM workspace_members WHERE user_id=?1`,
@@ -138,6 +140,30 @@ func TestWaitedMessageStopsWithItsPerson(t *testing.T) {
 			t.Fatalf("made a document: %d %s", w.Code, w.Body)
 		}
 	})
+}
+
+// A message may wait longer than its session lasts. It then starts no run: not
+// when the server asks whether it may, and not when the run is first recorded.
+// A run recorded before is not affected (TestLongChatRunAfterItsSessionExpired).
+func TestWaitedMessageStartsNothingAfterItsSession(t *testing.T) {
+	r := newCraftCreateRig(t, waited(t))
+	expireSession(t, r.db, r.a.HumanUserID)
+	h := NewInternalHandler(r.db, "synthetic-chatrun-master", newTestLogger())
+	if receipt, err := h.originalHumanChatReceipt(t.Context(), r.a.ChatID, r.a.HumanUserID, r.f.receipt, nil); err != nil || receipt != nil {
+		t.Errorf("the kept message may run: %v %v", receipt, err)
+	}
+	capture := func(run string) error {
+		return captureArtifactChatPrincipalContextQuery(t.Context(), r.db, run, r.a.WorkspaceID, r.a.AgentID, r.a.CrewID, r.a.ChatID, r.a.MessageID, r.f.receipt)
+	}
+	if capture("after-the-session") == nil {
+		t.Error("a new run was recorded")
+	}
+	if n := r.count(t, `SELECT count(*) FROM artifact_run_principals WHERE run_id='after-the-session'`); n != 0 {
+		t.Error("the refused run has a record")
+	}
+	if err := capture(r.a.RunID); err != nil {
+		t.Errorf("the running run: %v", err)
+	}
 }
 
 // The rule is for the marked run and its own session only.
