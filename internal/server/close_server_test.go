@@ -33,6 +33,7 @@ func newServerForTest(t testing.TB, cfg *config.Config, logger *slog.Logger, dep
 		s.wsHub.SetRunStateProvider(nil)
 		s.wsHub.SetDetachedChatStopper(nil)
 		s.wsHub.SetDeferredChatStopper(nil)
+		s.wsHub.SetEnvironmentWaits(nil)
 		s.wsHub.SetStreamAuthenticator(nil)
 		s.wsHub.SetChatHandler(nil)
 		s.wsHub.SetChannelAuthorizer(nil)
