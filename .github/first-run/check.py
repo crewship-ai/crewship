@@ -501,7 +501,7 @@ def first_message(n, slow=0):
     slug = 'new%d' % n; who = slug + 'a'; tag = 'new crew %d, %s' % (n, 'stop %ss into the build' % slow if slow else 'stop at work'); mark = 640 + n
     must('crew', 'create', '--name', slug, '--slug', slug, '--allow-private-endpoints')
     if slow:
-        json.dump({'image': 'mcr.microsoft.com/devcontainers/javascript-node:26-trixie', 'postCreateCommand': 'sleep 60'}, open('/tmp/slow.json', 'w')); log('slow environment', cli('crew', 'config', slug, '--devcontainer', '/tmp/slow.json', js=False))
+        json.dump({'image': 'mcr.microsoft.com/devcontainers/javascript-node:26-trixie', 'postCreateCommand': 'sleep 60; echo %d' % n}, open('/tmp/slow.json', 'w')); log('slow environment', cli('crew', 'config', slug, '--devcontainer', '/tmp/slow.json', js=False))
     must('agent', 'create', '--crew', slug, '--name', who, '--slug', who, '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/scripted', '--tool-profile', 'FULL', '--memory')
     c = new_chat(who); box = []; z = time.time(); events = lambda: cli('journal', '--crew', slug, js=False)[1]
     stop = lambda chat: cli('chat', 'stop', chat, '--wait', '--timeout', '60s', js=False)
