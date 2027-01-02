@@ -56,8 +56,18 @@ Each socket gets a **1.5-second ping timeout** (`socketPingTimeout`) to prevent 
 Some Linux distributions ship an AppArmor profile for rootful Podman that
 refuses signals between processes of one container when the container also runs
 with `no-new-privileges`, as every crew does. It was seen on Debian 13 with
-Podman 5.4.2 and on Ubuntu 26.04 with Podman 5.7.0. Docker and rootless Podman
-are not known to be affected.
+Podman 5.4.2, on Ubuntu 24.04 with Podman 4.9.3 and on Ubuntu 26.04 with Podman
+5.7.0. Moving to Podman 5 therefore does not remove the limit. Docker and
+rootless Podman are not known to be affected.
+
+<Warning>
+  **With the DEB package on Ubuntu and rootful Podman, Stop does not end the
+  agent.** The packaged service runs as the `crewship` account. In that setup
+  the agent keeps working after Stop on Ubuntu 24.04 and 26.04, and Stop reports
+  that it could not be confirmed. On Ubuntu 24.04 the agent's time limit did not
+  end it either. The chat stays busy meanwhile. Use Docker on these systems if
+  you need Stop and time limits to work.
+</Warning>
 
 The kernel then stacks the container's profile on the profile of `crun`, so the
 processes carry a label such as `containers-default-0.62.2//&crun`. The rules of
@@ -70,8 +80,8 @@ sudo podman exec <container> cat /proc/self/attr/current
 
 If it contains `//&crun` and the profile lacks a rule for it:
 
-- **Stop** ends a Claude Code, OpenCode or Codex agent through Podman, from outside the
-  container. A command the agent had already started may still finish, with its
+- Except in the packaged setup above, **Stop** ends a Claude Code, OpenCode or
+  Codex agent through Podman, from outside the container. A command the agent had already started may still finish, with its
   effects, and Stop says so.
 - For an agent with another CLI, or one that runs in a terminal session because
   the crew's image contains `tmux`, Stop reports that it is not verified there.

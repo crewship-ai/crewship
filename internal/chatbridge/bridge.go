@@ -1711,6 +1711,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// did not pick yields to an older waiting chat like it would to a busy
 	// agent, and waits in the mailbox for its turn.
 	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
+	// A direct send yields to older messages of its own chat that wait for
+	// the agent or a run place, and joins the queue behind them: a place can
+	// come free before the mailbox wakes, and the send would run first.
+	if msgOpt.QueuedItemID == "" && msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
+		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID)
+	}
 	admitted, serverFull := !mailboxOwed, false
 	if admitted && usesHostChatAdmission(ctx, info) {
 		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)

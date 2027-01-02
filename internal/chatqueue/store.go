@@ -727,6 +727,23 @@ func (s *Store) OlderChatWaits(ctx context.Context, agentID, chatID string) (boo
 	return n > 0, nil
 }
 
+// ChatWaitsForAgent reports whether chatID has a queued message that waits in
+// agentID's mailbox and could start. Paused messages, and a chat held by a
+// starting item or a credential wait, do not count: nothing would run them
+// soon, so a new message must not line up behind them.
+func (s *Store) ChatWaitsForAgent(ctx context.Context, agentID, chatID string) (bool, error) {
+	if agentID == "" || chatID == "" {
+		return false, nil
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_queued_messages
+		WHERE agent_id = ? AND chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart, agentID, chatID).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("check the chat's mailbox wait: %w", err)
+	}
+	return n > 0, nil
+}
+
 // MailboxChats lists the chats whose queue waits for agentID and could start
 // now, ordered by the time their oldest queued item was queued, oldest
 // first, at most limit. A chat with a starting item or a credential wait is
