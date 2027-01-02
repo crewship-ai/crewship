@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
@@ -236,6 +237,9 @@ type RunStore struct {
 	// sourceStopped, if set, says whether a person stopped the agent run that
 	// started a routine. See SetSourceStopped.
 	sourceStopped func(ctx context.Context, agentRunID string) (bool, error)
+	// earlierAgent and waitsForAgent: see SetEarlierAgent.
+	earlierAgent  func(ctx context.Context, runID string) (bool, error)
+	waitsForAgent *sync.Map
 	// reader, if set, limits the lists to runs this person may read.
 	reader *string
 }
@@ -250,7 +254,7 @@ type TerminalNotifier func(ctx context.Context, runID string, status RunStatus)
 
 // NewRunStore wraps a DB handle.
 func NewRunStore(db *sql.DB) *RunStore {
-	return &RunStore{db: db}
+	return &RunStore{waitsForAgent: &sync.Map{}, db: db}
 }
 
 // ReadableBy returns a store whose ListByPipeline, ListByTag and FailureGroups

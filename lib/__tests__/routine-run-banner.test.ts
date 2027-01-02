@@ -34,6 +34,17 @@ describe("routineRunBanner", () => {
     expect(banner.detail).not.toMatch(/Skipped:|Notified/)
   })
 
+  it("says that a resumed run waits for the agent of the previous run", () => {
+    const run = { status: "running", current_step_id: "extract", waiting_reason: "Waiting for the agent of the previous run to stop." }
+    const banner = routineRunBanner({ run, steps })
+    expect(banner.tone).toBe("warn")
+    expect(banner.title).toBe("Waiting for the agent of the previous run to stop.")
+    expect(banner.title + banner.detail).not.toMatch(/person|restart/)
+    expect(routineRunBanner({ run: { ...run, status: "cancelled" }, steps }).title).toBe("Run stopped")
+    const stopped = "run cancelled while it waited for the agent of the previous run; that agent may still finish its work, with its effects"
+    expect(routineRunBanner({ run: { ...run, status: "cancelled", error_message: stopped }, steps }).detail).toMatch(/agent .* may still finish/)
+  })
+
   it("names who needs to decide, why, and when the decision expires", () => {
     const banner = routineRunBanner({
       run: { status: "waiting", current_step_id: "decide" },

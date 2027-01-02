@@ -187,6 +187,9 @@ Output formats:
 			if v, ok := run["current_step_id"].(string); ok && v != "" {
 				fmt.Printf("\nCurrent step: %s\n", v)
 			}
+			if v, ok := run["waiting_reason"].(string); ok && v != "" {
+				fmt.Printf("%s\n", v)
+			}
 			// Warnings are non-fatal, run-scoped issues — currently only a
 			// failed after_all/on_failure lifecycle hook (a teardown step
 			// like credential-release or cost-meter-close). They don't
